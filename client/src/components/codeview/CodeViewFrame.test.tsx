@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { useRef } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../utils/codeMode', () => ({ codeModeAvailable: () => true }));
@@ -13,12 +13,16 @@ vi.mock('../../utils/api', () => ({
   api: {
     getSessionSummary: (...a: unknown[]) => getSessionSummary(...a),
     getBoardCards: (...a: unknown[]) => getBoardCards(...a),
+    getOnDemandReview: vi.fn(async () => ({ review: null, history: [], running: false })),
+    listOnDemandReviewBranches: vi.fn(async () => ({ branches: [], supported: true })),
   },
 }));
 
+import OnDemandReviewButton from '../OnDemandReviewButton';
+import DesktopSessionTitleBar from './DesktopSessionTitleBar';
 import CodeViewFrame, { CodeViewToggle } from './CodeViewFrame';
 import { useCodeView, type UseCodeViewParams } from './useCodeView';
-import { CODE_VIEW_LAYOUT_KEY, type CodeViewApi } from './codeViewModel';
+import { CODE_VIEW_LAYOUT_KEY, type CodeViewApi, type MainViewTarget } from './codeViewModel';
 
 type Listener = (event: any) => void;
 
@@ -115,6 +119,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function flush() {
@@ -125,6 +130,55 @@ async function flush() {
 }
 
 describe('CodeViewFrame', () => {
+  it.each([false, true])(
+    'holds the workbench for the real title bar Review branch menu with left chat (collapsed=%s)',
+    async (collapsed) => {
+      vi.stubGlobal('innerWidth', 1440);
+      localStorage.setItem(CODE_VIEW_LAYOUT_KEY, JSON.stringify({ side: 'left', collapsed }));
+      const { api } = fakeCodeView();
+      const view = render(
+        <>
+          <DesktopSessionTitleBar
+            session={{ id: 's1', name: 'Review session' }}
+            onRename={vi.fn()}
+            viewToggle={<CodeViewToggle view="code" onChange={vi.fn()} />}
+            reviewAction={
+              <OnDemandReviewButton
+                session={{
+                  id: 's1',
+                  runner_kind: 'desktop',
+                  runner_machine_id: 'm1',
+                  runner_online: true,
+                  owner_user_id: 'u1',
+                }}
+                currentUserId="u1"
+                machineId="m1"
+                localServer={false}
+              />
+            }
+          >
+            Session actions
+          </DesktopSessionTitleBar>
+          <Harness api={api} />
+        </>,
+      );
+      await flush();
+      const rect = { x: 220, y: 40, width: 800, height: 600 };
+      expect(api.setRect).toHaveBeenLastCalledWith(rect);
+      fireEvent.click(screen.getByRole('button', { name: 'Choose the branch to review against' }));
+      await screen.findByRole('textbox', { name: 'Branch to review against' });
+      await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
+      expect(api.snapshot).toHaveBeenCalled();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(rect));
+      fireEvent.click(screen.getByRole('button', { name: 'Choose the branch to review against' }));
+      await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
+      fireEvent.mouseDown(document.body);
+      await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(rect));
+      view.unmount();
+    },
+  );
+
   it('shows the session and reports the workbench rectangle, then null when the Code view leaves', async () => {
     const { api } = fakeCodeView();
     const view = render(<Harness api={api} />);
@@ -339,5 +393,144 @@ describe('CodeViewFrame', () => {
     await flush();
     expect(api.show).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('code-view-status').textContent).toContain('Opening the editor');
+  });
+});
+
+/** Real main-route transitions, including unmounting the chat on Board/Wiki. */
+function RoutedHarness({ api }: { api: CodeViewApi | null }) {
+  const [target, navigate] = useState<MainViewTarget>({ view: 'chat' });
+  const [sessionId, selectSession] = useState<string | null>('s1');
+  const controller = useCodeView({
+    enabled: true,
+    session: sessionId ? { id: sessionId } : null,
+    projectId: 'p',
+    onSessionPage: target.view === 'chat',
+    currentView: target.view,
+    wikiProjectId: target.wikiProjectId,
+    api,
+    hubUrl: REF.hubUrl,
+    openView: navigate,
+    openLog: vi.fn(),
+    insertIntoComposer: () => true,
+    sendToAgent: vi.fn(),
+    notify: vi.fn(),
+  });
+  return (
+    <>
+      <span data-testid="route">{target.view}</span>
+      <span data-testid="selected">{sessionId}</span>
+      {controller.sessionViewActive && (
+        <div data-testid="session-bar">
+          <CodeViewToggle view={controller.view} onChange={controller.setView} />
+        </div>
+      )}
+      <button onClick={() => navigate({ view: 'settings' })}>Settings</button>
+      <button onClick={() => navigate({ view: 'kanban:p' })}>Standalone board</button>
+      <button
+        onClick={() => {
+          selectSession('s2');
+          navigate({ view: 'chat' });
+        }}
+      >
+        Second session
+      </button>
+      <button
+        onClick={() => {
+          selectSession('s1');
+          navigate({ view: 'chat' });
+        }}
+      >
+        First session
+      </button>
+      <button
+        onClick={() => {
+          selectSession(null);
+          navigate({ view: 'kanban:p' });
+        }}
+      >
+        No session
+      </button>
+      {target.view === 'chat' && (
+        <CodeViewFrame controller={controller} epic={{}} onOpenView={controller.openMainView}>
+          <div data-testid="session-chat">Session chat</div>
+        </CodeViewFrame>
+      )}
+    </>
+  );
+}
+
+describe('four session views in the main window', () => {
+  it('routes Board/Wiki through existing pages, hides the workbench and returns to the same session', async () => {
+    const { api } = fakeCodeView();
+    render(<RoutedHarness api={api} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+    await flush();
+    expect(api.show).toHaveBeenCalledWith(REF);
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    await flush();
+    expect(screen.getByTestId('route')).toHaveTextContent('kanban:p');
+    expect(screen.getByTestId('selected')).toHaveTextContent('s1');
+    expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('session-chat')).toBeNull();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+    fireEvent.click(screen.getByRole('button', { name: 'Wiki' }));
+    await flush();
+    expect(screen.getByTestId('route')).toHaveTextContent('wiki');
+    expect(screen.getByRole('button', { name: 'Wiki' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+    await flush();
+    expect(screen.getByTestId('session-chat')).toBeTruthy();
+    expect(api.show).toHaveBeenLastCalledWith(REF);
+    expect(api.setRect).toHaveBeenLastCalledWith({ x: 220, y: 40, width: 800, height: 600 });
+    expect(api.close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    await flush();
+    expect(screen.queryByTestId('code-view')).toBeNull();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+  });
+
+  it('remembers each session view in memory and keeps standalone project pages independent', async () => {
+    const { api } = fakeCodeView();
+    render(<RoutedHarness api={api} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Second session' }));
+    await flush();
+    expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'First session' }));
+    await flush();
+    expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('route')).toHaveTextContent('kanban:p');
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(screen.queryByTestId('session-bar')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Standalone board' }));
+    expect(screen.queryByTestId('session-bar')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'No session' }));
+    expect(screen.queryByTestId('session-bar')).toBeNull();
+  });
+
+  it('falls back to Chat if the selected session can no longer use Code here', async () => {
+    const { api } = fakeCodeView();
+    const view = render(<RoutedHarness api={api} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+    await flush();
+    view.rerender(<RoutedHarness api={null} />);
+    await flush();
+    expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('code-view')).toBeNull();
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
+  });
+
+  it('routes editor Board and Wiki requests into the same switch state', async () => {
+    const { api, emit } = fakeCodeView();
+    render(<RoutedHarness api={api} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+    await flush();
+    act(() => emit('focusPanelTab', { ...REF, tab: 'board' }));
+    await flush();
+    expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
+    act(() => emit('focusPanelTab', { ...REF, tab: 'wiki' }));
+    await flush();
+    expect(screen.getByRole('button', { name: 'Wiki' })).toHaveAttribute('aria-pressed', 'true');
+    expect(api.setRect).toHaveBeenLastCalledWith(null);
   });
 });

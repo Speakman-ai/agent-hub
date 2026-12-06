@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import DesktopSessionTitleBar from './codeview/DesktopSessionTitleBar';
 import RemoteLinkBadge from './RemoteLinkBadge';
 import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
 import {
@@ -127,7 +128,39 @@ function fallbackModelsForEngine(engine: any) {
   return ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5'];
 }
 
-export default function TopBar({
+export default function TopBar(props: any) {
+  if (
+    window.electronAPI?.isElectron &&
+    props.activeSessionId &&
+    props.desktopTitleBar &&
+    !props.simple
+  ) {
+    return (
+      <DesktopSessionTitleBar
+        key={props.activeSessionId}
+        {...props.desktopTitleBar}
+        session={props.desktopRunSession}
+        projectId={props.projectId}
+        viewToggle={props.viewToggle}
+        showToast={props.showToast}
+        reviewAction={
+          props.showOnDemandReview !== false ? (
+            <OnDemandReviewButton
+              session={props.desktopRunSession}
+              currentUserId={getAuthRecord()?.user?.id ?? null}
+              showToast={props.showToast}
+            />
+          ) : null
+        }
+      >
+        <SessionHeaderActions {...props} overflow viewToggle={null} showOnDemandReview={false} />
+      </DesktopSessionTitleBar>
+    );
+  }
+  return <SessionHeaderActions {...props} />;
+}
+
+function SessionHeaderActions({
   agent,
   accentColor,
   onNewSession,
@@ -165,6 +198,7 @@ export default function TopBar({
   canForward,
   /** Messaging-style shell: keep engine and model, drop the Hub chrome. */
   simple = false,
+  overflow = false,
 }: any) {
   const [modelOpen, setModelOpen] = useState(false);
   const [engineOpen, setEngineOpen] = useState(false);
@@ -228,17 +262,20 @@ export default function TopBar({
   return (
     <div
       className={`flex items-center justify-between electron-no-drag ${
-        simple
-          ? 'px-3 md:px-4 py-2 border-b border-white/10 bg-gray-950'
-          : 'px-3 md:px-6 py-2 md:py-3 border-b-2 border-gray-800 bg-gray-900/50'
+        overflow
+          ? 'desktop-session-actions flex-col items-stretch gap-3 p-3'
+          : simple
+            ? 'px-3 md:px-4 py-2 border-b border-white/10 bg-gray-950'
+            : 'px-3 md:px-6 py-2 md:py-3 border-b-2 border-gray-800 bg-gray-900/50'
       }`}
-      style={simple ? undefined : { borderBottomColor: headerAccent }}
+      style={simple || overflow ? undefined : { borderBottomColor: headerAccent }}
     >
-      <div className="flex items-center gap-3">
+      <div className={overflow ? 'flex flex-wrap items-center gap-3' : 'flex items-center gap-3'}>
         {/* Mobile sidebar toggle */}
         <button
           onClick={onToggleSidebar}
-          className="md:hidden text-gray-400 hover:text-white p-2 min-w-[44px] min-h-[44px] flex items-center justify-center"
+          aria-label="Open sidebar"
+          className={`${overflow ? '' : 'md:hidden'} text-gray-400 hover:text-white p-2 min-w-[44px] min-h-[44px] flex items-center justify-center`}
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -287,7 +324,13 @@ export default function TopBar({
               </span>
             )}
             <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
+              <div
+                className={
+                  overflow
+                    ? 'flex flex-wrap items-center gap-2 min-w-0'
+                    : 'flex items-center gap-2 min-w-0'
+                }
+              >
                 <h2 className="font-semibold truncate">{agent.name}</h2>
                 {activeSessionId && !simple && (
                   <button
@@ -337,7 +380,7 @@ export default function TopBar({
                   </span>
                 )}
                 {!simple && viewToggle}
-                {!simple && !viewToggle && codeModeAvailable(desktopRunSession) && (
+                {!simple && !overflow && !viewToggle && codeModeAvailable(desktopRunSession) && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -352,7 +395,7 @@ export default function TopBar({
                     Open in Code mode
                   </button>
                 )}
-                {!simple && codeModeElsewhereReason(desktopRunSession) && (
+                {!simple && !overflow && codeModeElsewhereReason(desktopRunSession) && (
                   <button
                     type="button"
                     disabled
@@ -378,7 +421,11 @@ export default function TopBar({
           </>
         )}
       </div>
-      <div className="flex items-center gap-1.5 md:gap-3">
+      <div
+        className={
+          overflow ? 'flex flex-wrap items-center gap-2' : 'flex items-center gap-1.5 md:gap-3'
+        }
+      >
         {/* Desktop: Engine Selector */}
         {agent && (
           <div className="hidden sm:flex items-center gap-1.5" ref={engineRef}>

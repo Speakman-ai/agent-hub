@@ -104,6 +104,7 @@ export default function OnDemandReviewBranchMenu({
       ref={box}
       className="absolute right-0 top-full z-50 mt-1 w-72 rounded-md border border-gray-700 bg-gray-900 p-2 text-[11px] text-gray-300 shadow-lg"
       data-testid="on-demand-review-branch-menu"
+      data-code-view-hold=""
     >
       <input
         autoFocus

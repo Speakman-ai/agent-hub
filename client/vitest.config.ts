@@ -33,6 +33,8 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
+    // Chromium geometry checks run separately with npm run test:layout.
+    exclude: ['**/node_modules/**', 'src/**/*.browser-layout.test.tsx'],
     coverage: {
       reporter: ['text', 'lcov'],
       include: ['src/utils/**', 'src/hooks/**'],

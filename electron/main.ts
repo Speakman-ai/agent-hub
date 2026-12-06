@@ -161,6 +161,7 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
 } from '../shared/utils/desktopRunnerProtocol.js';
 import { colors } from '../shared/designTokens.js';
+import { mainWindowFrame } from './main-window-frame.js';
 import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-browser-inspect.js';
 import { createDevtoolsRouter } from './debug-browser-control.js';
 import { createDebugBrowserPerf, nodePerfFiles } from './debug-browser-perf.js';
@@ -1415,8 +1416,7 @@ function createWindow() {
     minHeight: 600,
     title: 'Agent Hub',
     backgroundColor: colors.canvas,
-    titleBarStyle: 'hiddenInset', // macOS: integrated title bar
-    trafficLightPosition: { x: 16, y: 16 },
+    ...mainWindowFrame(process.platform),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
