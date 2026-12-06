@@ -1,9 +1,11 @@
 /**
  * The interleaving behind a refused auto-merge, end to end: a Finalize run
- * parks at ready to push with head A recorded, another epic card merges while
- * it waits, and the push then runs. The real push step, push gate, run table,
- * sibling rebaser and land guard run against throwaway git repos; only the
- * native PR service and the PR author lookup are stubbed.
+ * parks at ready to push with head A recorded and lets go of the worktree
+ * lock, another epic card merges while it waits, and the push then runs. The
+ * real push step, push gate, run table, worktree lock, sibling rebaser and
+ * land guard run against throwaway git repos; only the native PR service and
+ * the PR author lookup are stubbed. The git-mocked version is
+ * `finalize-merge-race-mocked.test.ts`.
  */
 import '../test/setup.js';
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
@@ -19,6 +21,10 @@ import { createPushAndCreatePr } from './push-and-create-pr.js';
 import { headPushRefusal } from './pr-merge-intent.js';
 import { createEpicSiblingRebaser, type SiblingRebaseStmts } from '../epic-sibling-rebase.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
+import {
+  releaseSessionWorktreeLock,
+  tryAcquireSessionWorktreeLock,
+} from '../session-worktree-lock.js';
 import type { NativePrService } from '../native-pr/service.js';
 import type {
   FinalizeRunRow,
@@ -73,8 +79,11 @@ interface World {
   validated: string;
 }
 
-/** Hosted bare repo, a writer for main, and a session worktree parked at ready to push. */
-function setup(): World {
+/**
+ * Hosted bare repo, a writer for main, and a session worktree whose Finalize
+ * run is parked at ready to push, or still in its checks when `inChecks`.
+ */
+function setup(inChecks = false): World {
   const projectId = `race-${randomUUID().slice(0, 8)}`;
   const project = { id: projectId, name: projectId, gitHost: 'agenthub' } as Project;
   const bare = path.join(config.dataDir, 'git', `${projectId}.git`);
@@ -101,7 +110,6 @@ function setup(): World {
   stmts.updateSessionWorktreePath.run(worktree, branch, sessionId);
   stmts.updateSessionFinalizeAutomation.run('merge', sessionId);
 
-  // Review and checks passed on A; the run parked at ready to push.
   const runId = randomUUID();
   stmts.insertFinalizeRun.run(
     runId,
@@ -111,8 +119,8 @@ function setup(): World {
     branch,
     validated,
     randomUUID(),
-    'ready_to_push',
-    null,
+    inChecks ? 'running' : 'ready_to_push',
+    inChecks ? 'checks' : null,
     'agent_block',
     worktree,
     'user-1',
@@ -122,11 +130,14 @@ function setup(): World {
     Date.now(),
     'full',
   );
-  getDb()
-    .prepare(
-      `UPDATE finalize_runs SET validated_head_sha = ?, reviewer_verdict = 'approved' WHERE id = ?`,
-    )
-    .run(validated, runId);
+  if (!inChecks) {
+    // Review and checks passed on A; the run parked at ready to push.
+    getDb()
+      .prepare(
+        `UPDATE finalize_runs SET validated_head_sha = ?, reviewer_verdict = 'approved' WHERE id = ?`,
+      )
+      .run(validated, runId);
+  }
 
   return {
     project,
@@ -236,6 +247,40 @@ describe('Finalize push racing a sibling merge', () => {
     expect(headPushRefusal(stmts, w.project.id, remoteHead)).toBeNull();
     // Pushed: the session is never rebased onto later merges.
     expect((await rebaser.onCardMerged('card-a')).get(w.session.id)).toBe('skipped');
+  });
+
+  it('leaves the branch alone after Finalize releases the worktree lock at ready to push', async () => {
+    const w = setup(true);
+    const { rebaser, notes } = rebaserFor(w);
+
+    // Review and checks run under the Finalize worktree lock; card A merges.
+    expect(tryAcquireSessionWorktreeLock(w.session.id, 'finalize')).toBe(true);
+    commit(w.writer, 'other.txt', 'card A');
+    git(w.writer, 'push', '-q', 'origin', 'main');
+    expect((await rebaser.onCardMerged('card-a')).get(w.session.id)).toBe('deferred');
+
+    // Checks pass: the run parks at ready to push and releases the lock. A
+    // rebase that had queued behind the lock would run now and move the branch.
+    stmts.updateFinalizeRunReviewerVerdict.run('approved', w.run.id);
+    stmts.markFinalizeRunReadyToPush.run(w.validated, w.run.id);
+    releaseSessionWorktreeLock(w.session.id, 'finalize');
+    await new Promise((r) => setTimeout(r, 50));
+    const retry = rebaser.lockRetryFor(w.session.id);
+    if (retry) expect(await retry).toBe('deferred');
+    expect(rebaser.pendingSessionIds()).toEqual([w.session.id]);
+    expect(git(w.worktree, 'rev-parse', 'HEAD')).toBe(w.validated);
+    expect(notes).toEqual([]);
+
+    const parked = { ...w, run: stmts.getFinalizeRun.get(w.run.id) as FinalizeRunRow };
+    const { outcome } = await push(parked);
+
+    expect(outcome).toMatchObject({ ok: true });
+    const remoteHead = git(w.bare, 'rev-parse', `refs/heads/${w.branch}`);
+    expect(remoteHead).toBe(w.validated);
+    expect((stmts.getFinalizeRun.get(w.run.id) as FinalizeRunRow).status).toBe('pushed');
+    expect(headPushRefusal(stmts, w.project.id, remoteHead)).toBeNull();
+    expect(await rebaser.onTurnTail(w.session.id)).toBe('skipped');
+    expect(git(w.worktree, 'rev-parse', 'HEAD')).toBe(w.validated);
   });
 
   it('still ships the recorded commit when the worktree moves after the gate', async () => {
