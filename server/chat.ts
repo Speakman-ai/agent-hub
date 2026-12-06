@@ -528,7 +528,7 @@ import {
   projectHasAwsSsoProfiles,
 } from './project-aws-spawn.js';
 import { resolveProjectAwsMonitoringProfile } from './project-aws-profiles.js';
-import { effectiveSessionPrBaseBranch } from './kanban-pr-base.js';
+import { effectiveSessionPrBaseBranch, resolveSessionPrBaseBranch } from './kanban-pr-base.js';
 import { pendingRetargetBase, sessionTargetNoteFor } from './session-retarget.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
 import { resolveDefaultBranch } from './git-default-branch.js';
@@ -4655,6 +4655,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             },
             sessionMode: normalizeSessionMode(session!.session_mode),
             cliSessionId: session!.engine_session_id || null,
+            // A new worktree on the machine starts from the PR target, as a
+            // Hub worktree does.
+            baseBranch: resolveSessionPrBaseBranch(stmts as Stmts, session!),
             devServer: localDevServerSpecFromConfig((project as Project).prEnv?.devServer),
             // The machine applies the mode's read-only flags and git block;
             // the prompt alone does not enforce them.

@@ -57,6 +57,12 @@ import {
   resolveCardSessionId,
 } from '../kanban-caller-session.js';
 import { parsePrBaseBranchInput } from '../kanban-pr-base.js';
+import {
+  epicWorkersFollowingEpicBase,
+  needsDefaultBaseForPinning,
+  pinEpicWorkersToPreviousBase,
+} from '../epic-base-pin.js';
+import { resolveDefaultBranch } from '../git-default-branch.js';
 import { isAgentHubHosted } from '../native-pr/host.js';
 import { prsForEpicFeatureBranch } from '../native-pr/epic-branch-link.js';
 import { loadAssignableUsers, normalizeAssignedUserId } from '../kanban-assigned-user.js';
@@ -2107,124 +2113,158 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     res.json(createdEpicFinal);
   });
 
-  router.put('/api/projects/:projectId/board/epics/:epicId', (req: Request, res: Response) => {
-    const epic = stmts.getKanbanEpic.get(req.params.epicId) as KanbanEpicRow | undefined;
-    if (!epic) return res.status(404).json({ error: 'Epic not found' });
-    // Epic IDs are global and project access is checked on the URL's project,
-    // so refuse an epic from another project's board before any write.
-    const { board: epicBoard } = getOrCreateBoard(stmts, req.params.projectId as string);
-    if (epic.board_id !== epicBoard.id) {
-      return res.status(404).json({ error: 'Epic not found' });
-    }
-    const parsedEpic = parseBody(UpdateEpicRequestSchema, req, res);
-    if (!parsedEpic) return;
-    const {
-      name,
-      description,
-      color,
-      autonomous,
-      autonomousInterval,
-      autonomousMaxConcurrent,
-      autonomousModel,
-      autonomousSendIt,
-      orchestrationBudgets,
-      labels,
-      assignedUserId,
-    } = parsedEpic;
-
-    const hasEpicPrBasePut = parsedEpic.prBaseBranch !== undefined;
-    const hasLabels = labels !== undefined;
-    let nextEpicPrBaseField: string | null | undefined;
-    if (hasEpicPrBasePut) {
-      const parsedBranch = parsePrBaseBranchInput(parsedEpic.prBaseBranch);
-      if (!parsedBranch.ok) return res.status(400).json({ error: parsedBranch.error });
-      nextEpicPrBaseField = parsedBranch.value;
-    }
-    let normalizedAssignedUser: string | null = null;
-    if (assignedUserId !== undefined) {
-      const normalizedUser = normalizeAssignedUserId(
+  router.put(
+    '/api/projects/:projectId/board/epics/:epicId',
+    async (req: Request, res: Response) => {
+      // The only await in this handler, done before the epic is read so every
+      // read and write below runs in one synchronous step and a concurrent
+      // update cannot be overwritten by a stale snapshot.
+      let defaultBase: string | null = null;
+      const rawNextBase = req.body?.prBaseBranch ?? req.body?.pr_base_branch;
+      if (needsDefaultBaseForPinning(stmts, req.params.epicId as string, rawNextBase)) {
+        const cwd = findProject(req.params.projectId as string)?.cwd;
+        defaultBase = cwd ? await resolveDefaultBranch(cwd).catch(() => null) : null;
+      }
+      const epic = stmts.getKanbanEpic.get(req.params.epicId) as KanbanEpicRow | undefined;
+      if (!epic) return res.status(404).json({ error: 'Epic not found' });
+      // Epic IDs are global and project access is checked on the URL's project,
+      // so refuse an epic from another project's board before any write.
+      const { board: epicBoard } = getOrCreateBoard(stmts, req.params.projectId as string);
+      if (epic.board_id !== epicBoard.id) {
+        return res.status(404).json({ error: 'Epic not found' });
+      }
+      const parsedEpic = parseBody(UpdateEpicRequestSchema, req, res);
+      if (!parsedEpic) return;
+      const {
+        name,
+        description,
+        color,
+        autonomous,
+        autonomousInterval,
+        autonomousMaxConcurrent,
+        autonomousModel,
+        autonomousSendIt,
+        orchestrationBudgets,
+        labels,
         assignedUserId,
-        loadRequestAssignableUsers(req),
-      );
-      if (normalizedUser === 'invalid') {
-        return res.status(400).json({ error: 'Invalid assignedUserId' });
+      } = parsedEpic;
+
+      const hasEpicPrBasePut = parsedEpic.prBaseBranch !== undefined;
+      const hasLabels = labels !== undefined;
+      let nextEpicPrBaseField: string | null | undefined;
+      if (hasEpicPrBasePut) {
+        const parsedBranch = parsePrBaseBranchInput(parsedEpic.prBaseBranch);
+        if (!parsedBranch.ok) return res.status(400).json({ error: parsedBranch.error });
+        nextEpicPrBaseField = parsedBranch.value;
       }
-      normalizedAssignedUser = normalizedUser;
-    }
-
-    const nextAutonomousModel =
-      autonomousModel !== undefined
-        ? autonomousModel && String(autonomousModel).trim()
-          ? String(autonomousModel).trim()
-          : null
-        : epic.autonomous_model;
-
-    let nextOrchestrationJson: string | null =
-      (epic as { orchestration_budgets_json?: string | null }).orchestration_budgets_json ?? null;
-    if (orchestrationBudgets !== undefined) {
-      if (orchestrationBudgets === null) {
-        nextOrchestrationJson = null;
-      } else if (typeof orchestrationBudgets === 'object' && orchestrationBudgets !== null) {
-        const sanitized = sanitizeOrchestrationBudgetsPartial(orchestrationBudgets);
-        nextOrchestrationJson = sanitized ? JSON.stringify(sanitized) : null;
-      }
-    }
-
-    // NOTE: enabling autonomous on this epic no longer disables any other epic
-    // on the board. A board may run multiple epics autonomously at once; each is
-    // dispatched independently by the autonomous loop (see `runAutonomousLoop`).
-
-    // Stamp the user who flipped autonomous on, so
-    // `resolveAutonomousOwnerUserId` can fall back to them when an
-    // autonomous-dispatched card lacks card-level owner signals.
-    // Only fires on a 0 → 1 transition; a no-op rewrite (autonomous=1
-    // → 1) keeps the original enabler so we don't churn the column
-    // every time the UI saves the epic for an unrelated field change.
-    const turningAutonomousOn = !!(autonomous && !epic.autonomous);
-    if (turningAutonomousOn) {
-      const enablerId = resolveOwnerUserId(req as AuthenticatedRequest);
-      if (enablerId) {
-        stmts.setEpicAutonomousEnabledBy.run(enablerId, req.params.epicId);
-        ensureOrchestratedEpicManager(
-          req.params.projectId as string,
-          req.params.epicId as string,
-          enablerId,
+      let normalizedAssignedUser: string | null = null;
+      if (assignedUserId !== undefined) {
+        const normalizedUser = normalizeAssignedUserId(
+          assignedUserId,
+          loadRequestAssignableUsers(req),
         );
-        handOverEpicManager(req.params.epicId as string, enablerId);
+        if (normalizedUser === 'invalid') {
+          return res.status(400).json({ error: 'Invalid assignedUserId' });
+        }
+        normalizedAssignedUser = normalizedUser;
       }
-    }
 
-    stmts.updateKanbanEpic.run(
-      name ?? epic.name,
-      description ?? epic.description,
-      color ?? epic.color,
-      autonomous ?? epic.autonomous,
-      autonomousInterval ?? epic.autonomous_interval,
-      autonomousMaxConcurrent ?? epic.autonomous_max_concurrent,
-      nextAutonomousModel,
-      nextOrchestrationJson,
-      hasEpicPrBasePut ? (nextEpicPrBaseField ?? null) : (epic.pr_base_branch ?? null),
-      hasLabels ? (labels ?? null) : (epic.labels ?? null),
-      req.params.epicId,
-    );
+      const previousEpicBase = epic.pr_base_branch?.trim() || null;
+      if (hasEpicPrBasePut && (nextEpicPrBaseField ?? null) !== previousEpicBase) {
+        // Workers already running keep the base they were cut from. When that
+        // base cannot be named, refuse the change rather than move them.
+        const previousBase = previousEpicBase ?? defaultBase;
+        if (!previousBase && epicWorkersFollowingEpicBase(stmts, epic).length > 0) {
+          return res.status(409).json({
+            error:
+              "Could not read the project's default branch, so running workers could not keep their current base. Try again, or set the target once no cards are in progress.",
+          });
+        }
+        try {
+          pinEpicWorkersToPreviousBase(stmts, epic, previousBase);
+        } catch (err) {
+          console.warn(`[board] could not pin running workers of epic ${epic.id}:`, err);
+          return res.status(500).json({
+            error:
+              'Could not keep running workers on their current base; the target was not changed.',
+          });
+        }
+      }
 
-    // "Auto Merge" override is persisted via a standalone setter so the main
-    // updateKanbanEpic call sites stay untouched. Only write when the payload
-    // explicitly carried the field; omitting it preserves the stored value.
-    if (autonomousSendIt !== undefined) {
-      stmts.setEpicAutonomousSendIt.run(autonomousSendIt ? 1 : 0, req.params.epicId);
-    }
+      const nextAutonomousModel =
+        autonomousModel !== undefined
+          ? autonomousModel && String(autonomousModel).trim()
+            ? String(autonomousModel).trim()
+            : null
+          : epic.autonomous_model;
 
-    if (assignedUserId !== undefined) {
-      stmts.setKanbanEpicAssignedUser.run(normalizedAssignedUser, req.params.epicId);
-    }
+      let nextOrchestrationJson: string | null =
+        (epic as { orchestration_budgets_json?: string | null }).orchestration_budgets_json ?? null;
+      if (orchestrationBudgets !== undefined) {
+        if (orchestrationBudgets === null) {
+          nextOrchestrationJson = null;
+        } else if (typeof orchestrationBudgets === 'object' && orchestrationBudgets !== null) {
+          const sanitized = sanitizeOrchestrationBudgetsPartial(orchestrationBudgets);
+          nextOrchestrationJson = sanitized ? JSON.stringify(sanitized) : null;
+        }
+      }
 
-    const updatedEpic = stmts.getKanbanEpic.get(req.params.epicId) as KanbanEpicRow;
-    scheduleAutonomousEpic(req.params.projectId as string, updatedEpic);
+      // NOTE: enabling autonomous on this epic no longer disables any other epic
+      // on the board. A board may run multiple epics autonomously at once; each is
+      // dispatched independently by the autonomous loop (see `runAutonomousLoop`).
 
-    broadcast({ type: 'kanban_update', projectId: req.params.projectId });
-    res.json(updatedEpic);
-  });
+      // Stamp the user who flipped autonomous on, so
+      // `resolveAutonomousOwnerUserId` can fall back to them when an
+      // autonomous-dispatched card lacks card-level owner signals.
+      // Only fires on a 0 → 1 transition; a no-op rewrite (autonomous=1
+      // → 1) keeps the original enabler so we don't churn the column
+      // every time the UI saves the epic for an unrelated field change.
+      const turningAutonomousOn = !!(autonomous && !epic.autonomous);
+      if (turningAutonomousOn) {
+        const enablerId = resolveOwnerUserId(req as AuthenticatedRequest);
+        if (enablerId) {
+          stmts.setEpicAutonomousEnabledBy.run(enablerId, req.params.epicId);
+          ensureOrchestratedEpicManager(
+            req.params.projectId as string,
+            req.params.epicId as string,
+            enablerId,
+          );
+          handOverEpicManager(req.params.epicId as string, enablerId);
+        }
+      }
+
+      stmts.updateKanbanEpic.run(
+        name ?? epic.name,
+        description ?? epic.description,
+        color ?? epic.color,
+        autonomous ?? epic.autonomous,
+        autonomousInterval ?? epic.autonomous_interval,
+        autonomousMaxConcurrent ?? epic.autonomous_max_concurrent,
+        nextAutonomousModel,
+        nextOrchestrationJson,
+        hasEpicPrBasePut ? (nextEpicPrBaseField ?? null) : (epic.pr_base_branch ?? null),
+        hasLabels ? (labels ?? null) : (epic.labels ?? null),
+        req.params.epicId,
+      );
+
+      // "Auto Merge" override is persisted via a standalone setter so the main
+      // updateKanbanEpic call sites stay untouched. Only write when the payload
+      // explicitly carried the field; omitting it preserves the stored value.
+      if (autonomousSendIt !== undefined) {
+        stmts.setEpicAutonomousSendIt.run(autonomousSendIt ? 1 : 0, req.params.epicId);
+      }
+
+      if (assignedUserId !== undefined) {
+        stmts.setKanbanEpicAssignedUser.run(normalizedAssignedUser, req.params.epicId);
+      }
+
+      const updatedEpic = stmts.getKanbanEpic.get(req.params.epicId) as KanbanEpicRow;
+      scheduleAutonomousEpic(req.params.projectId as string, updatedEpic);
+
+      broadcast({ type: 'kanban_update', projectId: req.params.projectId });
+      res.json(updatedEpic);
+    },
+  );
 
   router.post(
     '/api/projects/:projectId/board/epics/:epicId/assign-lead-to-cards',

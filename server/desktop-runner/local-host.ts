@@ -312,7 +312,10 @@ export interface LocalRunnerHostDeps {
    * preview run in the linked folder, and no workspace is reported.
    */
   prepareWorktree?: (
-    args: Pick<LocalWorktreeArgs, 'repoDir' | 'projectId' | 'agentId' | 'sessionId' | 'reuseOnly'>,
+    args: Pick<
+      LocalWorktreeArgs,
+      'repoDir' | 'projectId' | 'agentId' | 'sessionId' | 'reuseOnly' | 'baseBranch'
+    >,
   ) => Promise<LocalWorktreeResult>;
   /**
    * Create a local-server session's own worktree before its first turn, for
@@ -835,6 +838,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     sessionId: string,
     agentId: string,
     reuseOnly: boolean,
+    baseBranch: string | null = null,
   ): Promise<ResolvedFolder> {
     for (let removal = cleaning.get(sessionId); removal; removal = cleaning.get(sessionId)) {
       await removal;
@@ -855,7 +859,14 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const promise = (async (): Promise<ResolvedFolder> => {
       let result: LocalWorktreeResult;
       try {
-        result = await prepare({ repoDir, projectId: project.id, agentId, sessionId, reuseOnly });
+        result = await prepare({
+          repoDir,
+          projectId: project.id,
+          agentId,
+          sessionId,
+          reuseOnly,
+          ...(baseBranch ? { baseBranch } : {}),
+        });
       } catch (err) {
         // Git's message names local paths; only a fixed reason goes to the Hub.
         logger.warn(
@@ -1671,7 +1682,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       const { folder, note } =
         knownFolder(project, sessionId) ??
-        (await resolveFolder(project, sessionId, agentId, reuseOnly));
+        (await resolveFolder(project, sessionId, agentId, reuseOnly, frame.baseBranch ?? null));
       state.folder = folder;
       if (!state.detached && deps.prepareWorktree) {
         await reportWorkspace(hub.hubUrl, sessionId, folder, note);

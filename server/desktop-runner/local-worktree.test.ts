@@ -94,6 +94,25 @@ const args = (extra: Partial<Parameters<typeof ensureLocalSessionWorktree>[0]> =
 });
 
 describe('ensureLocalSessionWorktree', () => {
+  it('cuts the session branch from the target branch the Hub names', async () => {
+    git(upstream, 'checkout', '-q', '-b', 'feature/epic');
+    commit(upstream, 'epic.txt', 'epic');
+    git(upstream, 'push', '-q', 'origin', 'feature/epic');
+    const r = await ensureLocalSessionWorktree(args({ baseBranch: 'feature/epic' }));
+    expect(r).toMatchObject({ kind: 'worktree', created: true, note: null });
+    if (r.kind !== 'worktree') throw new Error('expected a worktree');
+    expect(existsSync(path.join(r.path, 'epic.txt'))).toBe(true);
+    expect(git(r.path, 'rev-parse', 'HEAD')).toBe(git(upstream, 'rev-parse', 'HEAD'));
+  });
+
+  it('falls back to the default branch with a note when origin lacks the target', async () => {
+    const r = await ensureLocalSessionWorktree(args({ baseBranch: 'feature/missing' }));
+    expect(r).toMatchObject({ kind: 'worktree', created: true });
+    if (r.kind !== 'worktree') throw new Error('expected a worktree');
+    expect(r.note).toContain('feature/missing');
+    expect(existsSync(path.join(r.path, 'b.txt'))).toBe(true);
+  });
+
   it('fetches, then cuts the session branch from the updated origin default branch', async () => {
     const provision = vi.fn();
     const r = await ensureLocalSessionWorktree(args({ provisionDependencies: provision }));

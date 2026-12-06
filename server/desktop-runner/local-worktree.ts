@@ -2,7 +2,8 @@
  * The git worktree a desktop-run session works in on the owner's machine.
  *
  * A desktop-run session opens the way a Hub session does: on its own branch
- * (`agent-hub/<agentId>/session-<id>`) cut from an up-to-date default branch,
+ * (`agent-hub/<agentId>/session-<id>`) cut from an up-to-date default branch
+ * (or the session's target branch when the Hub names one),
  * in its own checkout, so the linked folder the user works in is never
  * touched. Unlike Hub sessions, which are shallow clones authenticated with a
  * stored token, this is a `git worktree` of the linked repo: it shares its
@@ -40,6 +41,12 @@ export interface LocalWorktreeArgs {
    * folder, so their resume id keeps matching the folder it was started in.
    */
   reuseOnly?: boolean;
+  /**
+   * Cut a new branch from `origin/<baseBranch>` (the session's PR target)
+   * instead of the default branch. Falls back to the default, with a note,
+   * when origin has no such branch.
+   */
+  baseBranch?: string | null;
   /** Link or install dependencies in a new worktree (not awaited). */
   provisionDependencies?: (repoDir: string, worktreeDir: string) => Promise<void> | void;
   fetchTimeoutMs?: number;
@@ -303,10 +310,34 @@ export async function ensureLocalSessionWorktree(
     logGitFailure('git fetch failed', err);
     fetchError = gitFailureReason(err, 'git fetch failed');
   }
-  const def = await defaultBranch(repoDir, {
-    askRemote: !fetchError,
-    timeout: args.fetchTimeoutMs ?? FETCH_TIMEOUT_MS,
-  });
+  const fetchTimeout = args.fetchTimeoutMs ?? FETCH_TIMEOUT_MS;
+  const wanted = args.baseBranch?.trim() || null;
+  if (!fetchError && wanted) {
+    const wantedRef = `refs/remotes/origin/${wanted}`;
+    try {
+      await git(
+        repoDir,
+        ['fetch', '--quiet', 'origin', `+refs/heads/${wanted}:${wantedRef}`],
+        fetchTimeout,
+      );
+    } catch (err) {
+      logGitFailure('git fetch of the target branch failed', err);
+    }
+    if (await gitOk(repoDir, ['rev-parse', '--verify', '--quiet', wantedRef])) {
+      await git(repoDir, [
+        'worktree',
+        'add',
+        '--no-track',
+        '-b',
+        branch,
+        wtPath,
+        `origin/${wanted}`,
+      ]);
+      provision(args, wtPath);
+      return { kind: 'worktree', path: wtPath, branch, created: true, note: null };
+    }
+  }
+  const def = await defaultBranch(repoDir, { askRemote: !fetchError, timeout: fetchTimeout });
   let base: string;
   let note: string | null = null;
   const remoteRef = def ? `refs/remotes/origin/${def}` : null;
@@ -339,6 +370,11 @@ export async function ensureLocalSessionWorktree(
       ? `Could not fetch origin (${fetchError}).`
       : `origin has no ${def ?? 'default'} branch.`;
     note = `${why} Branch ${branch} was cut from the local ${localRef === 'HEAD' ? 'checkout' : localRef} instead, which may be behind.`;
+  }
+  if (wanted && !note) {
+    note = `origin has no ${wanted} branch, so branch ${branch} was cut from ${base} instead.`;
+  } else if (wanted && note) {
+    note = `${note} The target branch ${wanted} could not be used.`;
   }
   // --no-track: a bare `git push` must never target the default branch.
   await git(repoDir, ['worktree', 'add', '--no-track', '-b', branch, wtPath, base]);

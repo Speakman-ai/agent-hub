@@ -34,6 +34,7 @@ import LinkedTodosPanel from '../components/LinkedTodosPanel';
 import { epicManagerWaitLabel } from '@shared/utils/desktopRunSession';
 import { epicRunTargetLabel, epicRunTargetWait } from '@shared/utils/epicRunTarget';
 import EpicRunTargetPicker from '../components/EpicRunTargetPicker';
+import EpicTargetBranchPicker from '../components/EpicTargetBranchPicker';
 
 function phaseFormFromRow(phase: any) {
   return {
@@ -864,6 +865,13 @@ export default function EpicDetailScreen({ route, navigation }: any) {
           />
 
           <EpicRunTargetPicker projectId={projectId} epic={epic} />
+          <EpicTargetBranchPicker
+            projectId={projectId}
+            epic={epic}
+            cards={cards}
+            columns={columns}
+            onChanged={() => void loadBoard()}
+          />
 
           <View style={styles.actionRow}>
             <TouchableOpacity
