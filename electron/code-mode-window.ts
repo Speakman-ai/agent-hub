@@ -28,6 +28,7 @@ import {
   type PanelLoadState,
 } from './code-mode-panel.js';
 import { DEFAULT_PANEL_TAB, type PanelTab } from '../shared/utils/panelRoute.js';
+import { applyEditorUiFont } from './editor-ui-font.js';
 import { colors } from '../shared/designTokens.js';
 import {
   CODE_MODE_PARTITION,
@@ -111,6 +112,7 @@ export function createCodeModeWindow(
     },
   });
   editor.setBackgroundColor(colors.canvas);
+  applyEditorUiFont(editor.webContents);
   // No partition: the panel shares the main window's session, so the sign-in
   // and the remote auth header injector already cover a remote Hub. The
   // injector only adds credentials for the connection's own remote origin, so

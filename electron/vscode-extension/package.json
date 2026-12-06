@@ -663,6 +663,56 @@
         "view": "agentHub.checks",
         "contents": "No failed checks or review findings for this session."
       }
+    ],
+    "themes": [
+      {
+        "id": "agent-hub-dark",
+        "label": "Agent Hub Dark",
+        "uiTheme": "vs-dark",
+        "path": "./themes/agent-hub-dark-color-theme.json"
+      }
+    ],
+    "colors": [
+      {
+        "id": "agentHub.agentChange.addedBorder",
+        "description": "Bar beside lines an agent turn added, while they wait for Accept or Reject.",
+        "defaults": {
+          "dark": "editorGutter.addedBackground",
+          "light": "editorGutter.addedBackground",
+          "highContrast": "editorGutter.addedBackground",
+          "highContrastLight": "editorGutter.addedBackground"
+        }
+      },
+      {
+        "id": "agentHub.agentChange.modifiedBorder",
+        "description": "Bar beside lines an agent turn changed, while they wait for Accept or Reject.",
+        "defaults": {
+          "dark": "editorGutter.modifiedBackground",
+          "light": "editorGutter.modifiedBackground",
+          "highContrast": "editorGutter.modifiedBackground",
+          "highContrastLight": "editorGutter.modifiedBackground"
+        }
+      },
+      {
+        "id": "agentHub.agentChange.deletedBorder",
+        "description": "Line where an agent turn removed lines, while it waits for Accept or Reject.",
+        "defaults": {
+          "dark": "editorGutter.deletedBackground",
+          "light": "editorGutter.deletedBackground",
+          "highContrast": "editorGutter.deletedBackground",
+          "highContrastLight": "editorGutter.deletedBackground"
+        }
+      },
+      {
+        "id": "agentHub.inlineEdit.border",
+        "description": "Bar beside the lines an inline edit is rewriting.",
+        "defaults": {
+          "dark": "charts.purple",
+          "light": "charts.purple",
+          "highContrast": "charts.purple",
+          "highContrastLight": "charts.purple"
+        }
+      }
     ]
   }
 }

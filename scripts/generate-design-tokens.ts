@@ -1,19 +1,23 @@
 /**
- * Writes the shared design tokens into files that cannot import them.
+ * Writes the shared design tokens into files that cannot import them: the
+ * shell page's CSS variables, the editor theme, its contributions in the
+ * extension manifest and the chat code block colors.
  * `electron/design-tokens.test.ts` fails when the output is stale.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withShellTokens } from '../electron/design-tokens-shell.js';
+import { GENERATED_FILES, readCurrent } from '../electron/design-tokens-generated.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const shell = path.join(root, 'electron/code-mode-shell.html');
-const before = fs.readFileSync(shell, 'utf8');
-const after = withShellTokens(before);
-if (after !== before) {
-  fs.writeFileSync(shell, after);
-  console.log('updated electron/code-mode-shell.html');
-} else {
-  console.log('electron/code-mode-shell.html is up to date');
+for (const file of GENERATED_FILES) {
+  const before = readCurrent(root, file.path);
+  const after = file.expected(before);
+  if (after !== before) {
+    fs.mkdirSync(path.dirname(path.join(root, file.path)), { recursive: true });
+    fs.writeFileSync(path.join(root, file.path), after);
+    console.log(`updated ${file.path}`);
+  } else {
+    console.log(`${file.path} is up to date`);
+  }
 }

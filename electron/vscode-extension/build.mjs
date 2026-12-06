@@ -23,6 +23,11 @@ export const BUNDLE_INFO_NAME = 'bundle.json';
 /** Files under media/ the manifest points at (the view container icon). */
 export const MEDIA = ['agent-hub.svg'];
 
+/** Theme files the manifest contributes, relative to the extension root. */
+export function themeFiles(pkg) {
+  return (pkg.contributes?.themes ?? []).map((theme) => theme.path.replace(/^\.\//, ''));
+}
+
 /** `<version>-h<hash>`; a prerelease tag that never starts with a digit. */
 export function stampVersion(version, bundle) {
   const hash = createHash('sha256').update(bundle).digest('hex').slice(0, 12);
@@ -136,9 +141,18 @@ export async function buildExtension({ outDir = path.join(HERE, 'dist'), log = c
   });
   const bundle = Buffer.from(result.outputFiles[0].contents);
   const media = MEDIA.map((file) => fs.readFileSync(path.join(HERE, 'media', file)));
+  const themes = themeFiles(pkg).map((file) => ({
+    name: `extension/${file}`,
+    data: fs.readFileSync(path.join(HERE, file)),
+  }));
   const version = stampVersion(
     pkg.version,
-    Buffer.concat([bundle, Buffer.from(JSON.stringify(pkg)), ...media]),
+    Buffer.concat([
+      bundle,
+      Buffer.from(JSON.stringify(pkg)),
+      ...media,
+      ...themes.map((theme) => theme.data),
+    ]),
   );
   const manifest = { ...pkg, version };
   delete manifest.private;
@@ -151,6 +165,7 @@ export async function buildExtension({ outDir = path.join(HERE, 'dist'), log = c
       name: `extension/media/${file}`,
       data: media[MEDIA.indexOf(file)],
     })),
+    ...themes,
   ]);
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, VSIX_NAME), vsix);

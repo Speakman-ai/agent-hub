@@ -1,5 +1,6 @@
-/* Import highlight.js theme */
-@import 'highlight.js/styles/github-dark.css';
+/* Code block colors, generated from the shared syntax tokens so chat code
+   looks like the same code in the Code mode editor. */
+@import './styles/syntax-highlight.css';
 
 @tailwind base;
 @tailwind components;

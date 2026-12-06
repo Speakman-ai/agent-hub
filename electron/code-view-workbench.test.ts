@@ -11,6 +11,7 @@ class FakeWebContents extends EventEmitter {
   closed = false;
   openHandler: ((d: { url: string }) => { action: string }) | null = null;
   session = { cookies: { set: vi.fn(async () => {}) } };
+  insertCSS = vi.fn(async (_css: string) => 'key');
   devtools: unknown[] = [];
   debugger = Object.assign(new EventEmitter(), {
     attached: false,
@@ -148,6 +149,7 @@ vi.mock('electron', () => ({
 }));
 
 const { createCodeViewWorkbench } = await import('./code-view-workbench.js');
+const { EDITOR_UI_FONT_CSS } = await import('./editor-ui-font.js');
 const { codeModeMenuTemplate } = await import('./code-mode-shortcuts.js');
 const { CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT } =
   await import('./code-mode-layout.js');
@@ -216,6 +218,14 @@ describe('Code view workbench in the main window', () => {
       panel: null,
       panelDivider: null,
     });
+  });
+
+  it("gives the editor the app's UI font on each load, not the shell page", () => {
+    const { editor, shellView } = open();
+    editor.webContents.emit('dom-ready');
+    shellView.webContents.emit('dom-ready');
+    expect(editor.webContents.insertCSS).toHaveBeenCalledWith(EDITOR_UI_FONT_CSS);
+    expect(shellView.webContents.insertCSS).not.toHaveBeenCalled();
   });
 
   it('splits the rectangle with the browser when shown, and gives it back when hidden', async () => {

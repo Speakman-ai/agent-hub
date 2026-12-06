@@ -13,6 +13,7 @@ class FakeWebContents extends EventEmitter {
   closed = false;
   openHandler: ((d: { url: string }) => { action: string }) | null = null;
   session = { cookies: { set: vi.fn(async () => {}) } };
+  insertCSS = vi.fn(async (_css: string) => 'key');
   url = '';
   loadURL = vi.fn(async (url: string) => {
     this.loads.push(url);
@@ -124,6 +125,7 @@ const { createCodeModeWindow, CODE_MODE_PARTITION, CODE_MODE_SHELL_CHANNELS, DIV
   await import('./code-mode-window.js');
 const { createCodeModePanelRegistry, CODE_MODE_INSERT_CHANNEL } =
   await import('./code-mode-panel.js');
+const { EDITOR_UI_FONT_CSS } = await import('./editor-ui-font.js');
 
 const HUB = 'https://example.com/hub';
 
@@ -151,6 +153,16 @@ function fire(wc: FakeWebContents, event: string, ...args: unknown[]) {
 }
 
 beforeEach(() => openExternal.mockClear());
+
+describe('Code mode editor view', () => {
+  it("gets the app's UI font on each load; the panel keeps its own", () => {
+    const { editor, panel } = open();
+    fire(editor.webContents, 'dom-ready');
+    fire(panel.webContents, 'dom-ready');
+    expect(editor.webContents.insertCSS).toHaveBeenCalledWith(EDITOR_UI_FONT_CSS);
+    expect(panel.webContents.insertCSS).not.toHaveBeenCalled();
+  });
+});
 
 describe('Code mode panel for a local-server session', () => {
   const LOCAL = 'http://localhost:3051';
