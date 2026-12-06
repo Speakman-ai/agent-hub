@@ -257,6 +257,7 @@ import {
 } from './code-mode-panel.js';
 import { urlOrigin } from './remote-auth-scope.js';
 import { buildPreviewExclusionsMessage } from './preview-exclusions.js';
+import { embeddablePreviewHeaders } from './preview-frame-headers.js';
 import { parseFileOpenRequest } from './code-mode-worktree-path.js';
 import {
   createRefSearch,
@@ -376,6 +377,41 @@ function installRemoteApiKeyInjector() {
       }),
     );
     callback({ requestHeaders: details.requestHeaders });
+  });
+}
+
+/** Whether `url` is a page of the local UI, the configured remote Hub or a saved org server. */
+function isHubPageUrl(url: string): boolean {
+  const origin = urlOrigin(url);
+  if (!origin) return false;
+  const hubUrls = [...localUiOrigins()];
+  const config = readConnectionConfig();
+  if (config.mode === 'remote' && config.remoteUrl) hubUrls.push(config.remoteUrl);
+  for (const org of serverConnections.readServers()) {
+    if (org.remote_url) hubUrls.push(org.remote_url);
+  }
+  return hubUrls.some((u) => urlOrigin(u) === origin);
+}
+
+// A desktop-run session's preview pane frames http://localhost:<port> directly.
+function installPreviewFrameHeaders() {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    let topUrl: string | null = null;
+    try {
+      topUrl = details.frame?.top?.url ?? details.webContents?.getURL() ?? null;
+    } catch {
+      topUrl = null;
+    }
+    const headers = embeddablePreviewHeaders(
+      {
+        url: details.url,
+        resourceType: details.resourceType,
+        topUrl,
+        responseHeaders: details.responseHeaders,
+      },
+      isHubPageUrl,
+    );
+    callback(headers ? { responseHeaders: headers } : {});
   });
 }
 
@@ -2764,6 +2800,7 @@ function buildMenu() {
 app.whenReady().then(async () => {
   buildMenu();
   installRemoteApiKeyInjector();
+  installPreviewFrameHeaders();
   installMediaPermissionHandler();
 
   // Always start the local server — it's lightweight and ensures switching
