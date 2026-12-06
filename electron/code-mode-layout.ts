@@ -6,6 +6,7 @@
  */
 import { promises as fsp, readFileSync } from 'fs';
 import path from 'path';
+import { layout } from '../shared/designTokens.js';
 
 export const CODE_MODE_SHELL_CHANNELS = {
   status: 'code-mode-shell:status',
@@ -49,8 +50,17 @@ export function editorBounds(size: { width: number; height: number }, panelWidth
 
 export type BrowserOrientation = 'side' | 'bottom';
 
-/** Height of the browser's tab strip and address bar, drawn by the window's own page. */
-export const BROWSER_CHROME_HEIGHT = 72;
+/** The shell's #browser-chrome top border, blue while the browser has focus. */
+export const BROWSER_CHROME_FOCUS_BORDER = 2;
+/** The shell's #browser-bar: navigation buttons and the address field. */
+export const BROWSER_ADDRESS_BAR_HEIGHT = 40;
+/**
+ * Height of the browser's tab strip and address bar, drawn by the window's own
+ * page. The browser view sits right under it, so it must equal the shell's
+ * #browser-chrome height.
+ */
+export const BROWSER_CHROME_HEIGHT =
+  BROWSER_CHROME_FOCUS_BORDER + layout.tabStrip + BROWSER_ADDRESS_BAR_HEIGHT;
 /** The flow recording bar under the address bar, and each prompt row it adds. */
 export const FLOW_BAR_HEIGHT = 64;
 export const FLOW_PROMPT_ROW_HEIGHT = 30;

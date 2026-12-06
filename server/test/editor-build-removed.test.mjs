@@ -320,6 +320,10 @@ const SAMPLES = {
     '\t\tif (isWeb) {\n\t\t\t// Agent Hub: the built-in AI features are never offered in this build.\n\t\t\tChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(true);\n\t\t\treturn;\n\t\t}',
   'lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts':
     "\t\t[ChatAIDisabledSettingId]: {\n\t\t\ttype: 'boolean',\n\t\t\tdefault: true,\n\t\t},",
+  'lib/vscode/src/vs/workbench/browser/parts/editor/editorTabsControl.ts':
+    '\tprivate static readonly EDITOR_TAB_HEIGHT = {\n\t\tnormal: 35 as const,\n\t\tcompact: 22 as const,',
+  'lib/vscode/src/vs/workbench/browser/part.ts':
+    '\tprivate static readonly HEADER_HEIGHT = 35;\n\tprivate static readonly TITLE_HEIGHT = 35;',
 };
 
 describe('the committed series against a copy', () => {

@@ -9,11 +9,54 @@
 //   string that came back through another file fails the workflow instead of
 //   shipping.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { STYLE_OVERRIDES, STYLE_PATCH } from './lib.mjs';
 
 export const AGENT_HUB_NAME = 'Agent Hub';
+
+export const EDITOR_LAYOUT_FILE = 'editor-build/editor-layout.json';
+
+/**
+ * Heights VS Code fixes in TypeScript that Agent Hub's own bars match
+ * (layout.tabStrip in shared/designTokens.ts), recorded for the pinned
+ * upstream in editor-layout.json.
+ */
+export function parseEditorLayout(text) {
+  const raw = JSON.parse(text);
+  for (const key of ['editorTabHeight', 'partTitleHeight']) {
+    if (!Number.isInteger(raw?.[key]) || raw[key] <= 0) {
+      throw new Error(`${EDITOR_LAYOUT_FILE} '${key}' must be a positive integer.`);
+    }
+  }
+  return { editorTabHeight: raw.editorTabHeight, partTitleHeight: raw.partTitleHeight };
+}
+
+export const EDITOR_LAYOUT = parseEditorLayout(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../editor-layout.json'), 'utf8'),
+);
+
+/** Source rules that fail when upstream moves a height recorded in editor-layout.json. */
+export function editorLayoutRules(rec = EDITOR_LAYOUT) {
+  const fix = `update ${EDITOR_LAYOUT_FILE} and layout.tabStrip in shared/designTokens.ts`;
+  return [
+    {
+      patch: STYLE_PATCH.name,
+      file: 'lib/vscode/src/vs/workbench/browser/parts/editor/editorTabsControl.ts',
+      what: `EditorTabsControl.EDITOR_TAB_HEIGHT.normal is no longer ${rec.editorTabHeight}; ${fix}`,
+      present: [
+        new RegExp(`EDITOR_TAB_HEIGHT\\s*=\\s*\\{\\s*normal:\\s*${rec.editorTabHeight}\\b`),
+      ],
+    },
+    {
+      patch: STYLE_PATCH.name,
+      file: 'lib/vscode/src/vs/workbench/browser/part.ts',
+      what: `PartLayout.TITLE_HEIGHT is no longer ${rec.partTitleHeight}; ${fix}`,
+      present: [new RegExp(`\\bTITLE_HEIGHT\\s*=\\s*${rec.partTitleHeight}\\s*;`)],
+    },
+  ];
+}
 
 /**
  * User-visible strings that must not appear anywhere in the patched VS Code
@@ -127,6 +170,7 @@ export const SOURCE_RULES = [
     what: 'an upstream rule the Agent Hub stylesheet overrides (update STYLE_OVERRIDES and the stylesheet)',
     present: [new RegExp(`(^|,|\\n)${escapeRegExp(o.selector)}\\s*(,|\\{)`, 'm')],
   })),
+  ...editorLayoutRules(),
 ];
 
 function escapeRegExp(s) {

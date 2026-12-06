@@ -127,7 +127,7 @@
         --ah-space-1_5: 6px;
         --ah-space-2_5: 10px;
         --ah-title-bar-height: 40px;
-        --ah-tab-strip-height: 36px;
+        --ah-tab-strip-height: 35px;
         --ah-status-bar-height: 24px;
         --ah-divider-width: 1px;
       }
@@ -283,7 +283,7 @@
       }
       #browser-chrome {
         flex: none;
-        height: 72px;
+        height: 77px;
         display: flex;
         flex-direction: column;
         background: var(--ah-color-subtle);
@@ -295,7 +295,8 @@
       #browser-tabs-row {
         display: flex;
         align-items: stretch;
-        height: 30px;
+        height: var(--ah-tab-strip-height);
+        flex: none;
         background: var(--ah-color-canvas);
         overflow: hidden;
       }
