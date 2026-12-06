@@ -10,8 +10,16 @@ const CLOUD = 'cloud';
  * Where the epic's worker sessions run: Cloud (the default) or one of the
  * signed-in person's desktop machines. Only the person who started the epic
  * can pick a machine. Hidden for people with no machine and a cloud epic.
+ * `onChanged` runs after a saved change, so views that cache the target (the
+ * chat's forward cards) can reload it. `compact` fits the session's epic pane.
  */
-export default function EpicRunTargetSection({ projectId, epicId, epic }: any) {
+export default function EpicRunTargetSection({
+  projectId,
+  epicId,
+  epic,
+  onChanged,
+  compact = false,
+}: any) {
   // Each piece of state names the epic it belongs to, so after switching
   // epics nothing from the previous one renders or drives the picker.
   const [loaded, setLoaded] = useState<{ key: string; view: any } | null>(null);
@@ -72,6 +80,7 @@ export default function EpicRunTargetSection({ projectId, epicId, epic }: any) {
       if (key !== epicKey.current) return;
       refreshGen.current++;
       setLoaded({ key, view: updated });
+      onChanged?.(updated);
     } catch (err: any) {
       setFailure({ key, message: err?.message || 'Could not change where workers run.' });
     } finally {
@@ -81,7 +90,9 @@ export default function EpicRunTargetSection({ projectId, epicId, epic }: any) {
 
   return (
     <section
-      className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-5 py-4"
+      className={`rounded-xl border border-white/[0.08] bg-white/[0.02] ${
+        compact ? 'mb-3 px-3 py-2.5' : 'px-5 py-4'
+      }`}
       data-testid="epic-run-target"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">

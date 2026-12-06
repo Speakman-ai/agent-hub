@@ -262,6 +262,15 @@ export function createOrchestrateLaunchClient(deps: {
   }
 
   /**
+   * Load a chat again after something changed on the server. A load already
+   * in flight may have been answered before the change, so a fresh one
+   * follows it instead of sharing it.
+   */
+  function reload(sessionId: string): Promise<void> {
+    return (loads.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => load(sessionId));
+  }
+
+  /**
    * Reload every chat this client holds launch state for. Call when the
    * WebSocket (re)connects: events sent while it was down are gone, so a card
    * could otherwise wait on a start, cancel or settings change it missed. A
@@ -276,18 +285,16 @@ export function createOrchestrateLaunchClient(deps: {
     }
     return Promise.all(
       [...chats].map((chat) =>
-        (loads.get(chat) ?? Promise.resolve())
-          .catch(() => {})
-          .then(() => load(chat))
-          .catch(() => {
-            /* the panel offers a retry; the next reconnect tries again */
-          }),
+        reload(chat).catch(() => {
+          /* the panel offers a retry; the next reconnect tries again */
+        }),
       ),
     ).then(() => {});
   }
 
   return {
     load,
+    reload,
     refreshAll,
 
     /** Save Default build or Auto start. Rejects when the server did not take it. */
