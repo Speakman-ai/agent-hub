@@ -1,5 +1,8 @@
 /** Electron preload bridge (see electron/preload). */
 interface ElectronAPI {
+  onSessionViewRequest?: (
+    callback: (view: 'chat' | 'code' | 'board' | 'wiki') => void,
+  ) => () => void;
   isElectron?: boolean;
   /** Windows native controls share the client title bar in this desktop build. */
   titleBarOverlay?: boolean;
@@ -128,6 +131,14 @@ interface CodeViewRect {
 }
 
 interface CodeViewApi {
+  setShortcutsBlocked?: (blocked: boolean) => void;
+  onPaneFocus?: (
+    callback: (event: {
+      sessionId: string;
+      hubUrl?: string;
+      pane: 'editor' | 'browser' | 'panel' | null;
+    }) => void,
+  ) => () => void;
   /** Show a session's workbench, starting its editor or reusing the running one. */
   show(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
   /** The workbench's rectangle in CSS pixels of the viewport; null hides it and stops nothing. Send on every resize and zoom change. */

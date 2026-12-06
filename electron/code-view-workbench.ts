@@ -13,6 +13,8 @@
  */
 import { View, WebContentsView, type BrowserWindow } from 'electron';
 import { CODE_MODE_PARTITION, type Rect } from './code-mode-layout.js';
+import type { KeyInput } from './code-mode-shortcuts.js';
+import { SESSION_VIEW_CHANNEL } from './code-view-shortcuts.js';
 import { colors } from '../shared/designTokens.js';
 import { createWorkbench, type WorkbenchOptions } from './code-mode-workbench.js';
 import { applyEditorUiFont } from './editor-ui-font.js';
@@ -22,6 +24,7 @@ export function createCodeViewWorkbench(
   opts: WorkbenchOptions & {
     /** The main window the workbench is shown in. */
     mainWindow: BrowserWindow;
+    hubUrl?: string;
     shellHtml: string;
     shellPreload: string;
     events: HostedWorkbenchEvents;
@@ -61,6 +64,18 @@ export function createCodeViewWorkbench(
 
   const workbench = createWorkbench({
     ...opts,
+    onPaneFocus: () => {
+      main.webContents.send('code-view:pane-focus', {
+        sessionId: opts.sessionId,
+        hubUrl: opts.hubUrl,
+        pane: workbench.pane(),
+      });
+      opts.onPaneFocus?.();
+    },
+    hostedShortcuts: {
+      allowed: () => attached && !!bounds && (opts.events.shortcutsAllowed?.() ?? true),
+      showView: (view) => main.webContents.send(SESSION_VIEW_CHANNEL, view),
+    },
     surface: {
       container,
       // Above the shell page, below the browser tabs and the cover.
@@ -85,7 +100,7 @@ export function createCodeViewWorkbench(
     },
     insertIntoComposer: (insert) => opts.events.insertIntoComposer(insert),
     togglePanel: () => opts.events.togglePanel(),
-    close: () => opts.events.close(),
+    close: () => main.close(),
   });
 
   // The page's chat stands in for the panel: while this workbench is attached,
@@ -141,6 +156,8 @@ export function createCodeViewWorkbench(
     loadEditor: workbench.loadEditor,
     onRetry: workbench.onRetry,
     switchFocus: workbench.switchFocus,
+    pageKey: (event: { preventDefault(): void }, input: KeyInput) =>
+      workbench.onKey('panel')(event, input),
     toggleBrowser: workbench.toggleBrowser,
     openInBrowser: workbench.openInBrowser,
     debugBrowser: workbench.debugBrowser,

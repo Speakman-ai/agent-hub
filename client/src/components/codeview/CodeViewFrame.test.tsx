@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../utils/codeMode', () => ({ codeModeAvailable: () => true }));
@@ -20,8 +20,10 @@ vi.mock('../../utils/api', () => ({
 
 import { workbenchOverlay, WORKBENCH_OVERLAY_SELECTOR } from './workbenchOverlay';
 import OnDemandReviewButton from '../OnDemandReviewButton';
+import MessageInput from '../MessageInput';
 import DesktopSessionTitleBar from './DesktopSessionTitleBar';
 import CodeViewFrame, { CodeViewToggle } from './CodeViewFrame';
+import { useCodeModeMenu } from '../../hooks/useCodeModeMenu';
 import { useCodeView, type UseCodeViewParams } from './useCodeView';
 import { CODE_VIEW_LAYOUT_KEY, type CodeViewApi, type MainViewTarget } from './codeViewModel';
 
@@ -33,6 +35,7 @@ function fakeCodeView() {
     insertIntoComposer: new Set(),
     focusPanelTab: new Set(),
     toggleChat: new Set(),
+    paneFocus: new Set(),
   };
   const sub = (name: string) => (cb: Listener) => {
     listeners[name].add(cb);
@@ -51,6 +54,7 @@ function fakeCodeView() {
     onInsertIntoComposer: vi.fn(sub('insertIntoComposer')),
     onFocusPanelTab: vi.fn(sub('focusPanelTab')),
     onToggleChat: vi.fn(sub('toggleChat')),
+    onPaneFocus: vi.fn(sub('paneFocus')),
   };
   const emit = (name: string, event: unknown) => {
     for (const l of [...listeners[name]]) l(event);
@@ -60,8 +64,14 @@ function fakeCodeView() {
 
 const REF = { hubUrl: 'https://hub.example.com', projectId: 'p', sessionId: 's1' };
 
-function Harness(props: Partial<UseCodeViewParams> & { api: CodeViewApi; startInCode?: boolean }) {
-  const { api, startInCode = true, ...rest } = props;
+function Harness(
+  props: Partial<UseCodeViewParams> & {
+    api: CodeViewApi;
+    startInCode?: boolean;
+    composer?: ReactNode;
+  },
+) {
+  const { api, startInCode = true, composer, ...rest } = props;
   const params: UseCodeViewParams = {
     enabled: true,
     session: { id: 's1', project_id: 'p', linked_epic_id: 'e1' },
@@ -89,6 +99,7 @@ function Harness(props: Partial<UseCodeViewParams> & { api: CodeViewApi; startIn
       ) : null}
       <CodeViewFrame controller={controller} epic={{}} onOpenView={params.openView}>
         <div data-testid="chat">
+          {composer ?? <textarea aria-label="Message" data-message-composer />}
           chat <code data-file-ref="">src/app.ts:42</code>
           <a href="/projects/p/board?card=c9">card link</a>
         </div>
@@ -421,6 +432,10 @@ function RoutedHarness({ api }: { api: CodeViewApi | null }) {
     sendToAgent: vi.fn(),
     notify: vi.fn(),
   });
+  useCodeModeMenu({ id: sessionId } as never, 'p', vi.fn(), {
+    active: controller.sessionViewActive,
+    setView: controller.setView,
+  });
   return (
     <>
       <span data-testid="route">{target.view}</span>
@@ -539,4 +554,83 @@ describe('four session views in the main window', () => {
     expect(screen.getByRole('button', { name: 'Wiki' })).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
   });
+});
+
+it('keyboard focus reveals chat and focuses its composer, with a ring only for chat', async () => {
+  const { api, emit } = fakeCodeView();
+  render(
+    <Harness
+      api={api}
+      composer={<MessageInput onSend={vi.fn()} onCancel={vi.fn()} disabled={false} />}
+    />,
+  );
+  await flush();
+  const composer = screen.getByRole('textbox');
+  const fileInput = screen.getByTestId('chat').querySelector('input[type="file"]');
+  expect(fileInput).toHaveClass('hidden');
+  expect(fileInput).not.toBeDisabled();
+  expect(
+    fileInput!.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  // MessageInput focuses on mount; move focus away so only the keyboard request can restore it.
+  screen.getByRole('button', { name: 'Code' }).focus();
+  expect(composer).not.toHaveFocus();
+  act(() => emit('toggleChat', REF));
+  await flush();
+  expect(screen.getByTestId('code-view-chat-column')).toHaveClass('hidden');
+  act(() => {
+    emit('focusPanelTab', { ...REF, tab: 'chat' });
+    emit('paneFocus', { ...REF, pane: 'panel' });
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  expect(screen.getByTestId('chat-focus-ring')).toBeTruthy();
+  act(() => emit('paneFocus', { ...REF, sessionId: 'other', pane: 'editor' }));
+  expect(screen.getByTestId('chat-focus-ring')).toBeTruthy();
+  act(() => emit('paneFocus', { ...REF, pane: 'editor' }));
+  expect(screen.queryByTestId('chat-focus-ring')).toBeNull();
+});
+
+it('native view requests share title-bar navigation and keep the session on Board and Wiki', async () => {
+  let request!: (view: 'chat' | 'code' | 'board' | 'wiki') => void;
+  window.electronAPI = {
+    onSessionViewRequest: (cb) => {
+      request = cb;
+      return () => {};
+    },
+  };
+  const { api } = fakeCodeView();
+  const mounted = render(<RoutedHarness api={api} />);
+  try {
+    for (const [view, route] of [
+      ['code', 'chat'],
+      ['board', 'kanban:p'],
+      ['wiki', 'wiki'],
+      ['chat', 'chat'],
+    ] as const) {
+      act(() => request(view));
+      await flush();
+      expect(screen.getByTestId('selected')).toHaveTextContent('s1');
+      expect(screen.getByTestId('route')).toHaveTextContent(route);
+      expect(
+        screen.getByRole('button', { name: view[0].toUpperCase() + view.slice(1) }),
+      ).toHaveAttribute('aria-pressed', 'true');
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    act(() => request('code'));
+    expect(screen.getByTestId('route')).toHaveTextContent('settings');
+  } finally {
+    mounted.unmount();
+    delete window.electronAPI;
+  }
+});
+
+it('cancels pending composer focus when leaving Code instead of replaying it on return', async () => {
+  const { api, emit } = fakeCodeView();
+  render(<Harness api={api} />);
+  await flush();
+  act(() => emit('focusPanelTab', { ...REF, tab: 'chat' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+  await flush();
+  expect(screen.getByRole('textbox', { name: 'Message' })).not.toHaveFocus();
 });

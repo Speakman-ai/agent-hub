@@ -170,7 +170,7 @@ describe('View > Toggle Browser', () => {
 
   it('main wires it to the focused Code mode window', () => {
     const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
-    expect(main).toMatch(/onToggleBrowser: \(\) => \{\s*codeModeWindows\.toggleBrowser\(\);/);
+    expect(main).toMatch(/action === 'toggleBrowser'\) codeModeWindows\.toggleBrowser\(\)/);
   });
 });
 

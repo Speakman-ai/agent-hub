@@ -76,7 +76,6 @@ import {
   fileMenuTemplate,
   helpMenuTemplate,
   openRecentItems,
-  viewModeMenuItems,
 } from './app-menu.js';
 import {
   createAppUpdater,
@@ -112,6 +111,14 @@ import {
   createUnsavedFilesQuery,
   createUnsavedQuitGuard,
 } from './code-mode-unsaved-files.js';
+import {
+  SESSION_VIEW_CHANNEL,
+  matchSessionView,
+  routeCodeViewKey,
+  sessionViewMenuItems,
+  mainWindowViewMenuItems,
+  type SessionView,
+} from './code-view-shortcuts.js';
 import { codeModeMenuTemplate, type CodeModeShellAction } from './code-mode-shortcuts.js';
 import { DESKTOP_SETUP_CHANNELS } from './desktop-setup-channels.js';
 import { RECENT_FOLDERS_ADD_CHANNEL, createRecentFolders } from './recent-folders.js';
@@ -721,18 +728,19 @@ function liveMainWindow(): BrowserWindow | null {
 // The Code view: a session's workbench inside the main window, over a
 // rectangle its page reserves (code-view-host.ts).
 const codeViewHost = createCodeViewHost({
-  createWorkbench: ({ sessionId, folder, events }) => {
+  createWorkbench: ({ sessionId, folder, hubUrl, events }) => {
     const win = liveMainWindow();
     if (!win) throw new Error('The Agent Hub window is closed.');
     ensureDebugBrowserSession();
     return createCodeViewWorkbench({
       ...workbenchOptions(sessionId, folder),
       mainWindow: win,
+      hubUrl,
       shellHtml: path.join(__dirname, 'code-mode-shell.html'),
       shellPreload: path.join(__dirname, 'code-mode-shell-preload.cjs'),
       events,
       onPaneFocus: () => {
-        if (process.platform === 'darwin') buildMenu();
+        buildMenu();
       },
     });
   },
@@ -761,7 +769,7 @@ const codeViewHost = createCodeViewHost({
   confirmClose: (sessionIds) => confirmCodeModeClose(sessionIds, false),
   // The macOS menu's editor items and Close act on the session on screen.
   onActiveChange: () => {
-    if (process.platform === 'darwin' && app.isReady()) buildMenu();
+    if (app.isReady()) buildMenu();
   },
   log: (message) => console.log(message),
 });
@@ -804,7 +812,7 @@ const codeModeWindows = createCodeModeWindows({
   confirmClose: (sessionIds, quitting) => confirmCodeModeClose(sessionIds, quitting),
   // The macOS menu bar enables the editor items once the editor is up.
   onEditorReadyChange: () => {
-    if (process.platform === 'darwin' && app.isReady()) buildMenu();
+    if (app.isReady()) buildMenu();
   },
   // Read at call time: the followers are created below.
   shipState: {
@@ -1507,6 +1515,32 @@ function createWindow() {
   // The zoom applies after the event; place the workbench once it has.
   win.webContents.on('zoom-changed', () => setImmediate(refreshCodeView));
   win.webContents.on('did-navigate', () => codeViewHost.pageNavigated());
+  win.webContents.on('before-input-event', (event, input) => {
+    const hosted = codeViewHost.activeSession();
+    // A popup owns its keystrokes, even though its workbench remains loaded.
+    // Ignore menu accelerators only during popups; Quit and other app keys
+    // keep working in chat. Routed keys prevent their own menu accelerator.
+    win.webContents.setIgnoreMenuShortcuts(codeViewHost.shortcutsBlocked());
+    if (codeViewHost.shortcutsBlocked()) return;
+    const view = matchSessionView(input, process.platform);
+    if (view) {
+      event.preventDefault();
+      showSessionView(view);
+    } else if (hosted) {
+      if (
+        !codeModeWindows.readySessions().includes(hosted) &&
+        routeCodeViewKey(input, {
+          platform: process.platform,
+          pane: 'panel',
+          active: true,
+          blocked: false,
+          editorConnected: false,
+        }).action === 'consume'
+      )
+        event.preventDefault();
+      else codeViewHost.pageKey(event, input);
+    }
+  });
   win.on('focus', () => codeViewHost.pageFocused());
   win.on(
     'close',
@@ -1943,6 +1977,11 @@ ipcMain.on(CODE_VIEW_RECT_CHANNEL, (event, raw: unknown) => {
   if (!senderMayUseCodeView(event)) return;
   const parsed = parseCodeViewRect(raw);
   if (parsed.ok) codeViewHost.setRect(parsed.rect);
+});
+
+ipcMain.on('code-view:shortcuts-blocked', (event, blocked) => {
+  if (senderMayUseCodeView(event) && typeof blocked === 'boolean')
+    codeViewHost.setShortcutsBlocked(blocked);
 });
 
 ipcMain.on(CODE_VIEW_PAGE_FOCUS_CHANNEL, (event) => {
@@ -2459,6 +2498,11 @@ function confirmCodeModeClose(sessionIds: () => string[], quitting: boolean): Pr
   })(sessionIds);
 }
 
+function showSessionView(view: SessionView): void {
+  if (codeViewHost.shortcutsBlocked()) return;
+  liveMainWindow()?.webContents.send(SESSION_VIEW_CHANNEL, view);
+}
+
 /** Bring back the Hub window (View > Cloud mode). */
 function showCloudMode(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -2706,14 +2750,22 @@ const holdQuitForStagedUpdate = createUpdateQuitGuard({
  * items around them.
  */
 function codeModeAppMenu(sessionId: string): MenuItemConstructorOptions[] {
+  const hosted = codeViewHost.activeSession() === sessionId;
   const editorMenus = codeModeMenuTemplate(
     {
+      hosted,
+      blocked: () => hosted && codeViewHost.shortcutsBlocked(),
       focusedPane: () => codeModeWindows.focused()?.pane ?? null,
       editorReady: () => codeModeWindows.readySessions().includes(sessionId),
-      runCommand: (command) => void codeModeWindows.runCommand(sessionId, command),
+      runCommand: (command) => {
+        if (hosted) codeModeWindows.focusEditor(sessionId);
+        void codeModeWindows.runCommand(sessionId, command);
+      },
       shell: (action) => {
-        if (action === 'closeWindow') codeModeWindows.closeWindow(sessionId);
-        else if (action === 'togglePanel') codeModeWindows.togglePanel();
+        if (action === 'closeWindow') {
+          if (hosted) liveMainWindow()?.close();
+          else codeModeWindows.closeWindow(sessionId);
+        } else if (action === 'togglePanel') codeModeWindows.togglePanel();
         else if (action === 'toggleBrowser') codeModeWindows.toggleBrowser();
         else if (action === 'switchFocus') codeModeWindows.switchFocus(sessionId);
         else runAppShortcut(action);
@@ -2748,10 +2800,12 @@ function codeModeAppMenu(sessionId: string): MenuItemConstructorOptions[] {
           click: () => editorImportWindows.open('menu', BrowserWindow.getFocusedWindow()),
         },
       ],
-      View: [
-        { label: 'Cloud mode', accelerator: 'CmdOrCtrl+Shift+1', click: showCloudMode },
-        { label: 'Code mode', accelerator: 'CmdOrCtrl+Shift+2', click: showCodeMode },
-      ],
+      View: hosted
+        ? sessionViewMenuItems(showSessionView)
+        : [
+            { label: 'Cloud mode', accelerator: 'CmdOrCtrl+Shift+1', click: showCloudMode },
+            { label: 'Code mode', accelerator: 'CmdOrCtrl+Shift+2', click: showCodeMode },
+          ],
     },
   );
   const view = editorMenus.find((m) => m.label === 'View');
@@ -2791,7 +2845,13 @@ function codeModeAppMenu(sessionId: string): MenuItemConstructorOptions[] {
 }
 
 function buildMenu() {
-  const focusedCodeMode = process.platform === 'darwin' ? codeModeWindows.focused() : null;
+  const hosted = liveMainWindow()?.isFocused() ? codeViewHost.activeSession() : null;
+  const focusedCodeMode =
+    process.platform === 'darwin'
+      ? hosted
+        ? { sessionId: hosted }
+        : codeModeWindows.focused()
+      : null;
   if (focusedCodeMode) {
     Menu.setApplicationMenu(Menu.buildFromTemplate(codeModeAppMenu(focusedCodeMode.sessionId)));
     return;
@@ -2828,21 +2888,20 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
-        ...viewModeMenuItems(
-          {
-            onCloudMode: showCloudMode,
-            // The Hub page knows the current session; it opens it, or falls
-            // back to the last Code mode window when that session has none.
-            onCodeMode: showCodeMode,
-            onToggleHubPanel: () => {
-              codeModeWindows.togglePanel();
-            },
-            onToggleBrowser: () => {
-              codeModeWindows.toggleBrowser();
-            },
+        ...mainWindowViewMenuItems({
+          showView: showSessionView,
+          codeActive: !!codeViewHost.activeSession(),
+          platform: process.platform,
+          shell: (action) => {
+            if (codeViewHost.shortcutsBlocked()) return;
+            const sessionId = codeViewHost.activeSession();
+            if (!sessionId) return;
+            if (action === 'switchFocus') codeModeWindows.switchFocus(sessionId);
+            else if (action === 'togglePanel') codeModeWindows.togglePanel();
+            else if (action === 'toggleBrowser') codeModeWindows.toggleBrowser();
           },
-          { codeMode: codeModeHere.supported },
-        ),
+        }),
+
         { role: 'reload' },
         { role: 'forceReload' },
         { role: 'toggleDevTools' },
@@ -2933,7 +2992,7 @@ app.on('browser-window-created', (_event, win) => {
 
 // macOS: the menu bar follows the focused window (Code mode or the Hub).
 app.on('browser-window-focus', () => {
-  if (process.platform === 'darwin') buildMenu();
+  buildMenu();
 });
 
 app.on('window-all-closed', () => {

@@ -44,6 +44,9 @@ export function fileMenuTemplate(
   return { label: 'File', submenu };
 }
 
+/** Hosted focus cycle: Alt+Cmd+P is the editor's Preserve Case on macOS. */
+export const CODE_VIEW_FOCUS_ACCELERATOR = 'CmdOrCtrl+Alt+Shift+P';
+
 /** Shortcut for View > Toggle Agent Hub Panel; not bound by VS Code by default. */
 export const TOGGLE_HUB_PANEL_ACCELERATOR = 'CmdOrCtrl+Alt+A';
 

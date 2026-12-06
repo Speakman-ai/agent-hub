@@ -1053,6 +1053,7 @@ function MessageInput(
 
         <textarea
           ref={textareaRef}
+          data-message-composer
           value={value}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
