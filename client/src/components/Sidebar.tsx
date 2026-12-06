@@ -1,3 +1,5 @@
+import FilesTree from './codeview/FilesTree';
+import { useFilesSplit } from './codeview/useFilesSplit';
 import ProjectIcon from './ProjectIcon';
 import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
@@ -136,6 +138,7 @@ const SESSION_ACTION_BTN =
 export default function Sidebar({
   /** When true, shows a loading overlay on the nav body (org switcher stays usable). */
   isLoading = false,
+  codeFiles = null,
   projects = [],
   agents: _agents,
   activeAgentId,
@@ -313,6 +316,7 @@ export default function Sidebar({
   onOpenKanbanEpics,
   kanbanRefreshKey = 0,
 }: any) {
+  const filesSplit = useFilesSplit();
   const [hoveredSession, setHoveredSession] = useState<any>(null);
   const [folderMenuSessionId, setFolderMenuSessionId] = useState<string | null>(null);
   const [creatingFolderAgentId, setCreatingFolderAgentId] = useState<string | null>(null);
@@ -878,7 +882,11 @@ export default function Sidebar({
       </div>
 
       {/* Work for the selected organization, plus the personal Hub destinations. */}
-      <div className="sidebar-scroll flex-1 overflow-y-auto min-h-0 relative overscroll-y-contain">
+      <div
+        ref={filesSplit.container}
+        className="sidebar-scroll flex-1 overflow-y-auto min-h-0 relative overscroll-y-contain"
+        style={codeFiles ? { flex: `${filesSplit.split} 1 0` } : undefined}
+      >
         {isLoading && (
           <div
             className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-gray-900/85 backdrop-blur-[1px] pointer-events-none"
@@ -2409,6 +2417,21 @@ export default function Sidebar({
         </div>
       </div>
 
+      {codeFiles && (
+        <>
+          <div
+            {...filesSplit.separator}
+            className="h-1 shrink-0 cursor-row-resize touch-none border-t border-gh-borderMuted hover:bg-gh-accent focus-visible:bg-gh-accent"
+          />
+          <div
+            ref={filesSplit.files}
+            className="flex min-h-0 flex-col"
+            style={{ flex: `${100 - filesSplit.split} 1 0` }}
+          >
+            <FilesTree api={codeFiles.api} session={codeFiles.session} />
+          </div>
+        </>
+      )}
       {/* Bottom nav */}
       <div data-testid="sidebar-footer" className="border-t border-gray-800 p-3 space-y-1">
         {showAiSignInGuide && <AiSignInHint target="Settings" onDismiss={onDismissAiSignInGuide} />}

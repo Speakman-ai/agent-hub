@@ -60,7 +60,10 @@ describe('preload codeView API', () => {
       'activeEditorRef',
       'close',
       'confirmPageFocus',
+      'files',
       'getState',
+      'onEditorState',
+      'onFilesChanged',
       'onFocusPanelTab',
       'onInsertIntoComposer',
       'onPaneFocus',
@@ -176,4 +179,23 @@ it('subscribes before advertising hosted open support and withdraws it on cleanu
   expect(send).toHaveBeenLastCalledWith('code-view:open-ready', false);
   emit('code-view:open-request', target);
   expect(receive).toHaveBeenCalledOnce();
+});
+
+it('forwards scoped Files operations and removes both live subscriptions', async () => {
+  const { codeView, invoke, emit } = run(true);
+  const ref = { hubUrl: 'https://hub.test', projectId: 'p', sessionId: 's' };
+  await codeView.files({ ...ref, op: 'list', path: 'src' });
+  expect(invoke).toHaveBeenCalledWith('code-view:files', { ...ref, op: 'list', path: 'src' });
+  for (const [method, channel] of [
+    ['onFilesChanged', 'code-view:files-changed'],
+    ['onEditorState', 'code-view:editor-state'],
+  ]) {
+    const listener = vi.fn();
+    const off = codeView[method](listener);
+    emit(channel, ref);
+    expect(listener).toHaveBeenCalledWith(ref);
+    off();
+    emit(channel, ref);
+    expect(listener).toHaveBeenCalledTimes(1);
+  }
 });

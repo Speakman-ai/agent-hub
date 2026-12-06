@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { writeFileSync, mkdtempSync, mkdirSync, readdirSync, existsSync } from 'fs';
+import { writeFileSync, mkdtempSync, mkdirSync, readdirSync, existsSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   readVersion,
+  installCrossPlatformKoffiForMac,
   readDarwinEsbuildDirVersion,
   readNativeDarwinEsbuildVersion,
   crossDarwinEsbuildPackageSpec,
@@ -724,5 +725,29 @@ describe('update feed publishing', () => {
     const ok = fakeDeps();
     await preflightUpdateFeed({ ...ok.deps, probeFile: '/tmp/x' });
     expect(ok.events[0]).toBe(`put s3://bkt/${FEED_PREFLIGHT_KEY}`);
+  });
+});
+
+describe('Koffi binaries for both macOS installers', () => {
+  it.each(['arm64', 'x64'] as const)('installs the matching other CPU binary from %s', (arch) => {
+    const root = mkdtempSync(join(tmpdir(), 'koffi-package-'));
+    try {
+      const moduleDir = join(root, 'node_modules/koffi');
+      mkdirSync(moduleDir, { recursive: true });
+      writeFileSync(join(moduleDir, 'package.json'), JSON.stringify({ version: '3.4.0' }));
+      const other = arch === 'arm64' ? 'x64' : 'arm64';
+      const install = vi.fn((spec: string) => {
+        expect(spec).toBe(`@koromix/koffi-darwin-${other}@3.4.0`);
+        const dir = join(root, `node_modules/@koromix/koffi-darwin-${other}`);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '3.4.0' }));
+      });
+      expect(() => installCrossPlatformKoffiForMac(root, arch, vi.fn())).toThrow('cannot package');
+      installCrossPlatformKoffiForMac(root, arch, install);
+      installCrossPlatformKoffiForMac(root, arch, install);
+      expect(install).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

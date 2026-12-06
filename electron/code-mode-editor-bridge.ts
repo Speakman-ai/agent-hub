@@ -1,3 +1,4 @@
+import type { CodeEditorState } from '../shared/codeViewFiles.js';
 /**
  * Electron main's end of the editor bridge (see code-mode-editor-protocol.ts).
  *
@@ -167,6 +168,7 @@ export interface EditorBridgeDeps {
   /** Which editor AI purposes have a provider set up; read without a model request. */
   aiProviders?(): AiProvidersReady;
   /** The extension's answer to a `refQuery` event; false when no search waits for it. */
+  editorState?(target: EditorBridgeTarget, state: CodeEditorState): void;
   refAnswer?(sessionId: string, answer: RefAnswer): boolean;
   /** The extension's answer to an `unsavedQuery` event; false when no query waits for it. */
   unsavedAnswer?(sessionId: string, answer: UnsavedAnswer): boolean;
@@ -386,6 +388,10 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
     if (msg.type === 'ack') {
       const token = registrationFor(rawToken)!.token;
       settle(token, (p) => (p.id === msg.id ? { ok: true } : null));
+      return { status: 200, body: { ok: true } };
+    }
+    if (msg.type === 'editorState') {
+      deps.editorState?.(target, msg.state);
       return { status: 200, body: { ok: true } };
     }
     if (msg.type === 'refAnswer') {

@@ -315,6 +315,17 @@ function codeViewApi() {
       ipcRenderer.on('code-view:pane-focus', handler);
       return () => ipcRenderer.removeListener('code-view:pane-focus', handler);
     },
+    files: (payload) => ipcRenderer.invoke('code-view:files', payload),
+    onFilesChanged: (callback) => {
+      const handler = (_event, data) => callback(data);
+      ipcRenderer.on('code-view:files-changed', handler);
+      return () => ipcRenderer.removeListener('code-view:files-changed', handler);
+    },
+    onEditorState: (callback) => {
+      const handler = (_event, data) => callback(data);
+      ipcRenderer.on('code-view:editor-state', handler);
+      return () => ipcRenderer.removeListener('code-view:editor-state', handler);
+    },
     show: (payload) => ipcRenderer.invoke('code-view:show', payload),
     /**
      * Where the workbench goes, in CSS pixels of this page's viewport, or null

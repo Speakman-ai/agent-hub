@@ -133,6 +133,15 @@ interface CodeViewRect {
 }
 
 interface CodeViewApi {
+  files?(
+    payload: CodeViewSessionRef & import('../../shared/codeViewFiles').CodeFilesRequest,
+  ): Promise<import('../../shared/codeViewFiles').CodeFilesResult>;
+  onFilesChanged?(callback: (event: CodeViewSessionRef) => void): () => void;
+  onEditorState?(
+    callback: (
+      event: CodeViewSessionRef & { state: import('../../shared/codeViewFiles').CodeEditorState },
+    ) => void,
+  ): () => void;
   setShortcutsBlocked?: (blocked: boolean) => void;
   onPaneFocus?: (
     callback: (event: {
@@ -149,7 +158,7 @@ interface CodeViewApi {
   close(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Open a worktree file in a loaded session's editor. Absent in older desktop apps. */
   openFile?(
-    payload: CodeViewSessionRef & import('./utils/fileRef').FileRef,
+    payload: CodeViewSessionRef & import('./utils/fileRef').FileRef & { preview?: boolean },
   ): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Search a loaded session's worktree files and symbols for the composer's `@` picker. Absent in older desktop apps. */
   searchRefs?(

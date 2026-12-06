@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { build } from 'esbuild';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type * as vscode from 'vscode';
@@ -160,12 +160,21 @@ describe('extension ship state', () => {
 });
 
 describe('bundled protocol', () => {
-  it('imports nothing, so it can be bundled into the extension', () => {
+  it('bundles without runtime dependencies while allowing erased type imports', async () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
-    const source = readFileSync(
-      path.join(here, '..', '..', 'code-mode-editor-protocol.ts'),
-      'utf8',
-    );
-    expect(source).not.toMatch(/^import /m);
+    const result = await build({
+      entryPoints: [path.join(here, '..', '..', 'code-mode-editor-protocol.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node20',
+      write: false,
+      metafile: true,
+    });
+    // A shared type must not add code to the bundle or an external runtime import.
+    expect(Object.keys(result.metafile.inputs)).toHaveLength(1);
+    for (const output of Object.values(result.metafile.outputs)) {
+      expect(output.imports).toEqual([]);
+    }
   });
 });

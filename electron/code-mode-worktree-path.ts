@@ -10,12 +10,17 @@ import { spawn } from 'child_process';
 import { randomBytes } from 'crypto';
 import { constants as fsConstants, promises as fsp } from 'fs';
 import path from 'path';
+import { createRequire } from 'module';
+
 import { MAX_PATH_LENGTH } from './code-mode-editor-protocol.js';
+
+const require = createRequire(import.meta.url);
 
 export interface FileOpenRequest {
   path: string;
   line?: number;
   column?: number;
+  preview?: boolean;
 }
 
 export type WorktreePathResult =
@@ -32,7 +37,7 @@ export function parseFileOpenRequest(
 ): { ok: true; value: FileOpenRequest } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object') return { ok: false, error: 'Missing file.' };
   const r = raw as Record<string, unknown>;
-  const p = typeof r.path === 'string' ? r.path.trim() : '';
+  const p = typeof r.path === 'string' ? r.path : '';
   if (!p || p.length > MAX_PATH_LENGTH || p.includes('\0')) {
     return { ok: false, error: 'That is not a file path.' };
   }
@@ -40,7 +45,12 @@ export function parseFileOpenRequest(
   const column = positive(r.column);
   return {
     ok: true,
-    value: { path: p, ...(line ? { line } : {}), ...(column ? { column } : {}) },
+    value: {
+      ...(typeof r.preview === 'boolean' ? { preview: r.preview } : {}),
+      path: p,
+      ...(line ? { line } : {}),
+      ...(column ? { column } : {}),
+    },
   };
 }
 
@@ -66,6 +76,7 @@ function inside(root: string, target: string): boolean {
 export async function resolveWorktreePath(
   worktree: string,
   requested: string,
+  kind: 'file' | 'directory' | 'any' = 'file',
 ): Promise<WorktreePathResult> {
   const shown = requested.length > 200 ? `${requested.slice(0, 200)}…` : requested;
   let root: string;
@@ -91,7 +102,10 @@ export async function resolveWorktreePath(
     return { ok: false, error: `${shown} is outside this session's worktree.` };
   }
   const stat = await fsp.stat(real);
-  if (!stat.isFile()) return { ok: false, error: `${shown} is a folder, not a file.` };
+  if (kind === 'file' && !stat.isFile())
+    return { ok: false, error: `${shown} is a folder, not a file.` };
+  if (kind === 'directory' && !stat.isDirectory())
+    return { ok: false, error: `${shown} is not a folder.` };
   return { ok: true, path: real, relative: path.relative(root, real).split(path.sep).join('/') };
 }
 
@@ -173,6 +187,7 @@ export type WorktreeWriteResult = { ok: true } | { ok: false; error: string };
 /** Test seam: runs after the last check, right before the file is written or deleted. */
 export interface WorktreeWriteHooks {
   beforeMutation?: () => Promise<void> | void;
+  beforeRename?: () => Promise<void> | void;
 }
 
 // Windows has no O_NOFOLLOW. There the temp file's random name plus O_EXCL is
@@ -198,18 +213,20 @@ const ANCHORED_SCRIPT = String.raw`
 const fs = require('fs');
 const path = require('path');
 let req = null;
+let renameReady = false;
 let buf = Buffer.alloc(0);
 const reply = (r) => process.stdout.write(JSON.stringify(r) + '\n', () => process.exit(0));
 const lstat = (p) => {
   try { return fs.lstatSync(p, { bigint: true }); }
   catch (e) { if (e.code === 'ENOENT') return null; throw e; }
 };
-const where = () => {
-  const rel = path.relative(req.root, fs.realpathSync.native('.'));
+const contained = (resolved) => {
+  const rel = path.relative(req.root, resolved);
   if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return 'outside';
   if (rel.split(path.sep).some((s) => s.toLowerCase() === '.git')) return 'git';
   return null;
 };
+const where = () => contained(fs.realpathSync.native('.'));
 const walk = () => {
   const st = fs.lstatSync('.', { bigint: true });
   if (fs.realpathSync.native('.') !== req.root || String(st.dev) !== req.dev || String(st.ino) !== req.ino) return 'moved';
@@ -224,11 +241,79 @@ const walk = () => {
   }
   return null;
 };
+// Node rename overwrites. These kernel operations atomically refuse any existing
+// destination, including directories and symlinks. No check/rename fallback.
+const renameExclusive = (source, destination) => {
+  const koffi = require(req.nativeModule);
+  let result;
+  let code;
+  if (process.platform === 'linux') {
+    const lib = koffi.load(null);
+    const rename = lib.func('int renameat2(int, const char *, int, const char *, unsigned int)');
+    result = rename(-100, source, -100, destination, 1); // AT_FDCWD, RENAME_NOREPLACE
+    code = koffi.errno();
+  } else if (process.platform === 'darwin') {
+    const lib = koffi.load('/usr/lib/libSystem.B.dylib');
+    result = lib.func('int renamex_np(const char *, const char *, unsigned int)')(source, destination, 4); // RENAME_EXCL
+    code = koffi.errno();
+  } else if (process.platform === 'win32') {
+    const lib = koffi.load('kernel32.dll');
+    const move = lib.func('int __stdcall MoveFileExW(const char16_t *, const char16_t *, uint32_t)');
+    const lastError = lib.func('uint32_t __stdcall GetLastError()');
+    // Zero flags deliberately excludes REPLACE_EXISTING and COPY_ALLOWED.
+    result = move(source, destination, 0) ? 0 : -1;
+    code = lastError();
+  } else {
+    throw new Error('Atomic no-replace rename is unavailable on this platform.');
+  }
+  if (result !== 0 && (process.platform === 'win32' ? code === 80 || code === 183 : code === 17)) return false;
+  if (result !== 0) throw new Error('Rename refused (OS error ' + code + '); an existing destination is never replaced.');
+  return true;
+};
 const mutate = () => {
   const bad = where();
   if (bad) return reply({ ok: false, reason: bad });
   const name = req.segments[req.segments.length - 1];
+  if (req.op === 'list') {
+    const entries = [];
+    for (const child of fs.readdirSync('.', { withFileTypes: true })) {
+      if (child.name.toLowerCase() === '.git') continue;
+      let directory = child.isDirectory();
+      if (child.isSymbolicLink()) {
+        try {
+          if (contained(fs.realpathSync.native(child.name))) continue;
+          directory = fs.statSync(child.name).isDirectory();
+          if (contained(fs.realpathSync.native(child.name))) continue;
+        } catch { continue; }
+      }
+      entries.push({ name: child.name, directory });
+    }
+    return reply(where() ? { ok: false, reason: 'moved' } : { ok: true, entries });
+  }
   const existing = lstat(name);
+  if (req.op === 'createFile' || req.op === 'createFolder') {
+    if (existing) return reply({ ok: false, reason: 'error', message: 'An item already exists at that path.' });
+    if (req.op === 'createFolder') fs.mkdirSync(name);
+    else fs.closeSync(fs.openSync(name, req.flags, 0o644));
+    if (where()) {
+      try { if (req.op === 'createFolder') fs.rmdirSync(name); else fs.unlinkSync(name); } catch {}
+      return reply({ ok: false, reason: 'moved' });
+    }
+    return reply({ ok: true });
+  }
+  if (req.op === 'stageTrash') {
+    // Destination was minted by main in a private sibling folder, never by the page.
+    fs.renameSync(name, req.destination);
+    return reply({ ok: true });
+  }
+  if (req.op === 'rename') {
+    if (!renameReady) {
+      renameReady = true;
+      if (req.pauseRename) return process.stdout.write('readyRename\n');
+    }
+    if (!renameExclusive(name, req.destination)) return reply({ ok: false, reason: 'exists' });
+    return reply(where() ? { ok: false, reason: 'moved' } : { ok: true });
+  }
   if (existing && existing.isDirectory()) return reply({ ok: false, reason: 'folder' });
   if (req.op === 'remove') {
     if (existing) fs.unlinkSync(name);
@@ -259,7 +344,7 @@ const step = (line) => {
     if (!req) {
       req = JSON.parse(line);
       const bad = walk();
-      if (bad === 'missing') return reply({ ok: true });
+      if (bad === 'missing') return reply(req.op === 'remove' ? { ok: true } : { ok: false, reason: 'broken' });
       if (bad) return reply({ ok: false, reason: bad });
       if (req.pause) return process.stdout.write('ready\n');
     }
@@ -279,11 +364,26 @@ process.stdin.on('data', (chunk) => {
 });
 `;
 
-type HelperReason = 'outside' | 'git' | 'moved' | 'broken' | 'notFolder' | 'folder' | 'error';
-type HelperReply = { ok: true } | { ok: false; reason: HelperReason; message?: string };
+type HelperReason =
+  | 'exists'
+  | 'outside'
+  | 'git'
+  | 'moved'
+  | 'broken'
+  | 'notFolder'
+  | 'folder'
+  | 'error';
+export interface WorktreeDirectoryEntry {
+  name: string;
+  directory: boolean;
+}
+type HelperReply =
+  | { ok: true; entries?: WorktreeDirectoryEntry[] }
+  | { ok: false; reason: HelperReason; message?: string };
 
 interface HelperRequest {
-  op: 'write' | 'remove';
+  op: 'write' | 'remove' | 'createFile' | 'createFolder' | 'rename' | 'stageTrash' | 'list';
+  destination?: string;
   segments: string[];
   create: boolean;
   temp?: string;
@@ -297,6 +397,10 @@ function runAnchored(
   request: HelperRequest,
   hooks: WorktreeWriteHooks,
 ): Promise<HelperReply> {
+  const nativeModule =
+    request.op === 'rename'
+      ? require.resolve('koffi').replace(/app\.asar([/\\])/, 'app.asar.unpacked$1')
+      : undefined;
   return fsp.lstat(root, { bigint: true }).then(
     (rootStat) =>
       new Promise<HelperReply>((resolve, reject) => {
@@ -329,8 +433,10 @@ function runAnchored(
           while ((i = out.indexOf('\n')) >= 0) {
             const line = out.slice(0, i);
             out = out.slice(i + 1);
-            if (line === 'ready') {
-              Promise.resolve(hooks.beforeMutation?.()).then(
+            if (line === 'ready' || line === 'readyRename') {
+              Promise.resolve(
+                line === 'ready' ? hooks.beforeMutation?.() : hooks.beforeRename?.(),
+              ).then(
                 () => child.stdin.write('go\n'),
                 (err: unknown) => {
                   child.kill();
@@ -364,6 +470,8 @@ function runAnchored(
             dev: String(rootStat.dev),
             ino: String(rootStat.ino),
             pause: Boolean(hooks.beforeMutation),
+            pauseRename: Boolean(hooks.beforeRename),
+            nativeModule,
           })}\n`,
         );
       }),
@@ -372,6 +480,8 @@ function runAnchored(
 
 function refusal(reason: HelperReason, relative: string, verb: string): string {
   switch (reason) {
+    case 'exists':
+      return 'An item already exists at that path.';
     case 'outside':
       return `${relative} is outside this session's worktree.`;
     case 'git':
@@ -455,4 +565,113 @@ export function removeWorktreeFile(
     'remove',
     hooks,
   );
+}
+
+/** Create without overwriting, anchored to the parent inode like restore writes. */
+export function createWorktreeEntry(
+  worktree: string,
+  relative: string,
+  directory: boolean,
+  hooks: WorktreeWriteHooks = {},
+): Promise<WorktreeWriteResult> {
+  return anchored(
+    worktree,
+    relative,
+    (segments) => ({
+      op: directory ? 'createFolder' : 'createFile',
+      segments,
+      create: false,
+      flags: TEMP_FLAGS,
+    }),
+    'create',
+    hooks,
+  );
+}
+
+/** Rename within one parent; a rename never follows the final symlink. */
+export function renameWorktreeEntry(
+  worktree: string,
+  relative: string,
+  destination: string,
+  hooks: WorktreeWriteHooks = {},
+): Promise<WorktreeWriteResult> {
+  const dest = targetSegments(destination);
+  const source = targetSegments(relative);
+  if (!dest || !source || dest.slice(0, -1).join('/') !== source.slice(0, -1).join('/')) {
+    return Promise.resolve({ ok: false, error: 'Rename must stay in the same folder.' });
+  }
+  return anchored(
+    worktree,
+    relative,
+    (segments) => ({ op: 'rename', segments, create: false, destination: dest.at(-1) }),
+    'rename',
+    hooks,
+  );
+}
+
+/**
+ * Move the selected entry from an inode-anchored parent to a private sibling
+ * of the worktree before handing a pathname to the OS trash API. No segment
+ * of that pathname is inside the mutable worktree. Same-volume rename is
+ * atomic; if staging cannot be atomic (EXDEV), it fails without a copy/delete
+ * fallback. OS trash failure keeps the staged item and reports its recovery
+ * path. Cleanup only removes an empty staging directory, never its contents.
+ */
+export async function trashWorktreeEntry(
+  worktree: string,
+  relative: string,
+  trash: (stagedPath: string) => Promise<void>,
+  hooks: WorktreeWriteHooks = {},
+): Promise<WorktreeWriteResult> {
+  const segments = targetSegments(relative);
+  if (!segments) return { ok: false, error: 'Choose an entry inside this worktree.' };
+  const root = await fsp.realpath(worktree);
+  const staging = await fsp.mkdtemp(path.join(path.dirname(root), '.agent-hub-trash-'));
+  const stagedPath = path.join(staging, segments.at(-1)!);
+  try {
+    const result = await anchored(
+      root,
+      relative,
+      (parts) => ({ op: 'stageTrash', segments: parts, create: false, destination: stagedPath }),
+      'trash',
+      hooks,
+    );
+    if (!result.ok) return result;
+    await trash(stagedPath);
+    return { ok: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // A failed helper reply can still follow a successful rename. Always
+    // check staging before reporting failure so the recovery location is kept.
+    try {
+      await fsp.lstat(stagedPath);
+      return {
+        ok: false,
+        error: `Could not move ${relative} to Trash. Your item is safe at ${stagedPath}. ${message}`,
+      };
+    } catch {
+      return { ok: false, error: `Could not move ${relative} to Trash. ${message}` };
+    }
+  } finally {
+    await fsp.rmdir(staging).catch(() => undefined);
+  }
+}
+
+/** Enumerate one directory against the helper's held cwd, never a checked pathname. */
+export async function listWorktreeDirectory(
+  worktree: string,
+  relative: string,
+  hooks: WorktreeWriteHooks = {},
+): Promise<WorktreeDirectoryEntry[]> {
+  const segments = relative === '' ? [] : targetSegments(relative);
+  if (!segments) throw new Error('Choose a directory inside this worktree.');
+  const root = await fsp.realpath(worktree);
+  // The helper walks all but the final segment. The sentinel is never opened.
+  const reply = await runAnchored(
+    root,
+    { op: 'list', segments: [...segments, '.listing'], create: false },
+    hooks,
+  );
+  if (!reply.ok) throw new Error(reply.message ?? refusal(reply.reason, relative, 'list'));
+  return reply.entries ?? [];
 }

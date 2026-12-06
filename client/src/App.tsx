@@ -8196,6 +8196,11 @@ export default function App({ initialView }: any = {}) {
             ) : (
               <>
                 <Sidebar
+                  codeFiles={
+                    codeView.onScreen && codeView.api?.files && codeView.session
+                      ? { api: codeView.api, session: codeView.session }
+                      : null
+                  }
                   showAiSignInGuide={showAiSignInGuide && !currentView.startsWith('settings')}
                   onDismissAiSignInGuide={dismissAiSignInGuide}
                   desktopUpdateHintVersion={

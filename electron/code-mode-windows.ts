@@ -685,6 +685,7 @@ export function createCodeModeWindows(deps: CodeModeWindowsDeps) {
     const result = await push(sessionId, {
       type: 'openFile',
       path: resolved.path,
+      ...(typeof request.preview === 'boolean' ? { preview: request.preview } : {}),
       line: request.line ?? 1,
       column: request.column ?? 1,
     });

@@ -85,7 +85,8 @@
   "dependencies": {
     "better-sqlite3": "^12.11.1",
     "electron-updater": "^6.8.12",
-    "jsonc-parser": "^3.3.1"
+    "jsonc-parser": "^3.3.1",
+    "koffi": "3.4.0"
   },
   "build": {
     "appId": "com.agenthub.app",
@@ -113,7 +114,9 @@
       "shared/**/*",
       "node_modules/better-sqlite3/**/*",
       "node_modules/bindings/**/*",
-      "node_modules/file-uri-to-path/**/*"
+      "node_modules/file-uri-to-path/**/*",
+      "node_modules/koffi/**/*",
+      "node_modules/@koromix/koffi-*/**/*"
     ],
     "mac": {
       "target": [

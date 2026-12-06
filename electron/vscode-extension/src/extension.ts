@@ -1,3 +1,4 @@
+import { watchEditorState } from './editor-state.js';
 /**
  * Agent Hub extension for the Code mode editor. Shows the session's linked
  * card and branch in the status bar, sends panel commands and selections to
@@ -89,6 +90,15 @@ export interface ActivateOptions {
 /** Open `path` at a 1-based line and column and focus the editor. */
 export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'openFile' }>) {
   try {
+    // The Files rail opens resources (including images and custom editors), preserving
+    // their saved cursor. Chat references still select a specific text location below.
+    if (typeof event.preview === 'boolean') {
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(event.path), {
+        preview: event.preview,
+        preserveFocus: false,
+      });
+      return;
+    }
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(event.path));
     const pos = doc.validatePosition(
       new vscode.Position(Math.max(0, event.line - 1), Math.max(0, event.column - 1)),
@@ -96,7 +106,7 @@ export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'open
     const range = new vscode.Range(pos, pos);
     const editor = await vscode.window.showTextDocument(doc, {
       selection: range,
-      preview: false,
+      preview: event.preview ?? false,
       preserveFocus: false,
     });
     editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
@@ -277,6 +287,8 @@ export function activate(
       : config
         ? (onEvent: (event: EditorBridgeEvent) => void) => connectEvents(config, onEvent)
         : null;
+  const editorState = send ? watchEditorState(send) : null;
+  context.subscriptions.push({ dispose: () => editorState?.dispose() });
   const events = connect?.((event) => {
     // Ack on receipt so main stops resending; an open that then fails says so here.
     void send?.({ type: 'ack', id: event.id });
