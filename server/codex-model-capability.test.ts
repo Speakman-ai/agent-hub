@@ -11,8 +11,20 @@ import {
   codexHomeFromEnv,
   __resetCodexModelsCacheMemo,
 } from './codex-model-capability.js';
+import { CODEX_AUTO_MODEL } from './codex-auth.js';
 
-const BASELINE = ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.2'];
+// Mirrors config: the static codex list is the known gated ids, plus one
+// ungated id to cover the pass-through branch.
+const KNOWN = [
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
+];
+const BASELINE = ['gpt-ungated'];
 
 function writeCache(home: string, models: string[], clientVersion = '0.144.0'): string {
   mkdirSync(home, { recursive: true });
@@ -95,70 +107,94 @@ describe('codex-model-capability', () => {
 
     it('returns only advertised gated models, in canonical order', () => {
       const home = join(dir, 'adv');
-      // Advertised out of order + includes a non-gated slug.
-      writeCache(home, ['gpt-5.6-luna', 'gpt-5.5', 'gpt-5.6-sol']);
+      // Advertised out of order + includes non-gated slugs.
+      writeCache(home, ['gpt-6.1-terra', 'gpt-6-sol', 'gpt-6.2-astra', 'gpt-5.6-sol']);
       const out = advertisedCapabilityModels(readCodexModelsCache(home));
-      expect(out).toEqual(['gpt-5.6-sol', 'gpt-5.6-luna']);
+      expect(out).toEqual(['gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-sol']);
     });
   });
 
   describe('resolveSelectableCodexModels', () => {
-    it('returns baseline only when cache is null (safe fallback)', () => {
+    it('returns the ungated baseline only when cache is null', () => {
       expect(resolveSelectableCodexModels(BASELINE, null)).toEqual(BASELINE);
     });
 
-    it('returns baseline only when the CLI advertises no gated models (0.142.0 host)', () => {
-      const home = join(dir, 'old');
-      writeCache(home, ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'], '0.142.0');
-      expect(resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home))).toEqual(BASELINE);
-    });
-
-    it('prepends advertised gated models when the CLI can serve them (0.144.0 host)', () => {
-      const home = join(dir, 'new');
-      writeCache(home, ['gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4'], '0.144.0');
-      expect(resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home))).toEqual([
-        'gpt-5.6-sol',
-        ...BASELINE,
+    it('offers only "let Codex pick" when no model is verified', () => {
+      // An empty list reads as "not authenticated" to clients, which then move
+      // Codex sessions to another engine.
+      expect(resolveSelectableCodexModels(KNOWN, null)).toEqual([CODEX_AUTO_MODEL]);
+      const home = join(dir, 'none');
+      writeCache(home, ['gpt-5.6-sol'], '0.156.1');
+      expect(resolveSelectableCodexModels(KNOWN, readCodexModelsCache(home))).toEqual([
+        CODEX_AUTO_MODEL,
       ]);
     });
 
-    it('leads with GPT-6 Astra when the CLI advertises it (2026-09-03 host)', () => {
-      const home = join(dir, 'astra');
-      writeCache(home, ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.5'], '0.146.0');
-      const out = resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home));
-      expect(out[0]).toBe('gpt-6-astra');
-      expect(out[0]).toBe(CODEX_DEFAULT_MODEL);
-      expect(out).toEqual(['gpt-6-astra', 'gpt-5.6-sol', ...BASELINE]);
+    it('drops "let Codex pick" once a model is verified', () => {
+      const home = join(dir, 'some');
+      writeCache(home, ['gpt-6-sol'], '0.156.1');
+      expect(
+        resolveSelectableCodexModels([...KNOWN, CODEX_AUTO_MODEL], readCodexModelsCache(home)),
+      ).toEqual(['gpt-6-sol']);
     });
 
-    it('offers advertised GPT-6 tiers in canonical order', () => {
-      const home = join(dir, 'gpt6');
-      writeCache(home, ['gpt-6-luna', 'gpt-6-astra', 'gpt-6-sol'], '0.156.1');
-      expect(resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home))).toEqual([
+    it('offers only the gpt-6 tiers a 0.156.1 host advertises', () => {
+      const home = join(dir, 'old');
+      writeCache(home, ['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol'], '0.156.1');
+      expect(resolveSelectableCodexModels(KNOWN, readCodexModelsCache(home))).toEqual([
         'gpt-6-astra',
         'gpt-6-sol',
         'gpt-6-luna',
+      ]);
+    });
+
+    it('never offers a known gated id the account cache omits', () => {
+      // Workspace admins can disable a tier; the static known-ids list must
+      // not bring it back.
+      const home = join(dir, 'ws');
+      writeCache(home, ['gpt-6-astra', 'gpt-6-sol'], '0.156.1');
+      const out = resolveSelectableCodexModels(KNOWN, readCodexModelsCache(home));
+      expect(out).toEqual(['gpt-6-astra', 'gpt-6-sol']);
+      expect(out).not.toContain('gpt-6-luna');
+    });
+
+    it('leads with GPT-6.2 Astra when the CLI advertises it', () => {
+      const home = join(dir, 'astra');
+      writeCache(home, ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra'], '0.174.0');
+      const out = resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home));
+      expect(out[0]).toBe(CODEX_DEFAULT_MODEL);
+      expect(out).toEqual(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', ...BASELINE]);
+    });
+
+    it('offers advertised tiers in canonical order', () => {
+      const home = join(dir, 'all');
+      writeCache(home, ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra'], '0.174.0');
+      expect(resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home))).toEqual([
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6.1-sol',
+        'gpt-6.1-terra',
         ...BASELINE,
       ]);
     });
 
-    it.each(['gpt-6-sol', 'gpt-6-luna'])('only exposes %s when advertised', (model) => {
+    it.each(['gpt-6.2-sol', 'gpt-6.1-terra'])('only exposes %s when advertised', (model) => {
       const home = join(dir, model);
-      writeCache(home, [model], '0.156.1');
+      writeCache(home, [model], '0.174.0');
       expect(resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home))).toEqual([
         model,
         ...BASELINE,
       ]);
     });
 
-    it('de-duplicates if a gated model somehow appears in the baseline', () => {
+    it('de-duplicates a gated model that also appears in the baseline', () => {
       const home = join(dir, 'dup');
-      writeCache(home, ['gpt-5.6-sol']);
+      writeCache(home, ['gpt-6.2-sol']);
       const out = resolveSelectableCodexModels(
-        ['gpt-5.6-sol', 'gpt-5.5'],
+        ['gpt-6.2-sol', 'gpt-ungated'],
         readCodexModelsCache(home),
       );
-      expect(out).toEqual(['gpt-5.6-sol', 'gpt-5.5']);
+      expect(out).toEqual(['gpt-6.2-sol', 'gpt-ungated']);
     });
   });
 
@@ -172,26 +208,21 @@ describe('codex-model-capability', () => {
     });
   });
 
-  it('orders GPT-6 tiers before GPT-5.6 tiers without an unsuffixed alias', () => {
-    expect(CODEX_CAPABILITY_MODELS).toEqual([
-      'gpt-6-astra',
-      'gpt-6-sol',
-      'gpt-6-luna',
-      'gpt-5.6-sol',
-      'gpt-5.6-terra',
-      'gpt-5.6-luna',
-    ]);
-    expect(CODEX_CAPABILITY_MODELS).not.toContain('gpt-5.6');
+  it('gates every current Codex model, newest first', () => {
+    expect(CODEX_CAPABILITY_MODELS).toEqual(KNOWN);
+    for (const retired of ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.6']) {
+      expect(CODEX_CAPABILITY_MODELS).not.toContain(retired);
+    }
   });
 
-  it('CODEX_DEFAULT_MODEL is GPT-6 Astra — the newest capability-gated model', () => {
-    expect(CODEX_DEFAULT_MODEL).toBe('gpt-6-astra');
+  it('CODEX_DEFAULT_MODEL is GPT-6.2 Astra, the newest capability-gated model', () => {
+    expect(CODEX_DEFAULT_MODEL).toBe('gpt-6.2-astra');
     // The default must stay the head of the picker list: capability resolution
     // prepends advertised gated models newest-first, so a default further down
     // would leave the picker's top entry disagreeing with the default.
     expect(CODEX_DEFAULT_MODEL).toBe(CODEX_CAPABILITY_MODELS[0]);
     const allAdvertised = {
-      clientVersion: '0.144.0',
+      clientVersion: '0.174.0',
       modelSlugs: new Set(CODEX_CAPABILITY_MODELS),
       path: '/tmp/models_cache.json',
     };

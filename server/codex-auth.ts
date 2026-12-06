@@ -36,27 +36,23 @@ export interface CodexAuthInfo {
 }
 
 /**
- * Models empirically accepted under `auth_mode: chatgpt` on codex-cli 0.122.
+ * Models accepted under `auth_mode: chatgpt` on codex-cli 0.156.
  * Keep in sync with server/config.ts → engineValidModels['codex-cli']. Any
  * model outside this set will be stripped from `--model` to let Codex fall
  * back to its ChatGPT default. API-key mode is permissive and we don't
  * filter there.
  */
 export const CODEX_CHATGPT_ALLOWED_MODELS: readonly string[] = [
-  // This is the *baseline* — models accepted under ChatGPT OAuth by every
-  // codex-cli we ship against, safe to forward without a capability check.
+  // Models safe to forward under ChatGPT OAuth without a capability check.
+  // Empty: every Codex model is gated by the account's `models_cache.json`
+  // (see codex-model-capability.ts), because workspace admins enable models
+  // per workspace and newer ids need a newer CLI. Gated ids pass through
+  // `shouldPassModelFlag`'s `extraAllowed` param only when advertised, so an
+  // unavailable or stale persisted id drops --model and Codex uses its default.
   //
-  // The gpt-5.6 family (gpt-5.6-sol/terra/luna) is intentionally NOT baseline:
-  // it needs codex-cli >= 0.144.0, and on an older binary the ChatGPT backend
-  // rejects it with HTTP 400 ("requires a newer version of Codex"). Those IDs
-  // are allowed through `shouldPassModelFlag`'s `extraAllowed` param ONLY when
-  // the installed CLI advertises them (see codex-model-capability.ts), so a
-  // stale/persisted gpt-5.6-* on an old host still drops --model and falls back
-  // to the ChatGPT default rather than spinning forever.
-  'gpt-5.5',
-  'gpt-5.4',
-  'gpt-5.4-mini',
-  'gpt-5.2',
+  // Every gpt-5.x id is retired for ChatGPT sign-in (gpt-5.5 on 2026-10-14,
+  // gpt-5.4 / gpt-5.4-mini on 2026-08-31, gpt-5.2 earlier, the gpt-5.6 tiers
+  // dropped from the picker on 2026-12-02). They still pass under API-key auth.
 ];
 
 /**
@@ -92,6 +88,14 @@ export function detectCodexAuthMode(codexHome?: string): CodexAuthInfo {
 }
 
 /**
+ * Picker choice meaning "let Codex pick": offered when the account's models
+ * cache can't be read or lists none of our ids, so an authenticated Codex
+ * stays selectable without advertising unverified model ids. Never forwarded
+ * as `--model`.
+ */
+export const CODEX_AUTO_MODEL = 'codex-default';
+
+/**
  * Decide whether `--model <id>` should be passed to `codex exec`. Under
  * ChatGPT OAuth, only the curated allowlist is safe; everything else gets
  * rejected with HTTP 400 by the ChatGPT backend. Under apikey/unknown, we
@@ -102,12 +106,12 @@ export function shouldPassModelFlag(
   model: string | null | undefined,
   /**
    * Capability-derived model IDs the installed codex-cli advertises (e.g.
-   * gpt-5.6-sol once the host is on >= 0.144.0). Allowed in addition to the
+   * gpt-6.2-sol once the host CLI serves it). Allowed in addition to the
    * static baseline so a selected+advertised newer model isn't stripped.
    */
   extraAllowed?: readonly string[],
 ): boolean {
-  if (!model) return false;
+  if (!model || model === CODEX_AUTO_MODEL) return false;
   if (mode !== 'chatgpt') return true;
   if (CODEX_CHATGPT_ALLOWED_MODELS.includes(model)) return true;
   return !!extraAllowed && extraAllowed.includes(model);

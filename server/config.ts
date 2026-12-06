@@ -31,7 +31,8 @@ import { normalizeSmtpConfig } from './smtp-config.js';
 import { coerceDesktopRuntimeMode } from './desktop/desktop-runtime.js';
 import { coerceReviewerSandboxMode } from './finalize/reviewer-read-access.js';
 import { coerceExecApprovalPatterns } from './desktop/computer-exec-patterns.js';
-import { CODEX_DEFAULT_MODEL } from './codex-model-capability.js';
+import { CODEX_CAPABILITY_MODELS, CODEX_DEFAULT_MODEL } from './codex-model-capability.js';
+import { CODEX_AUTO_MODEL } from './codex-auth.js';
 import { MUSE_DEFAULT_MODEL, MUSE_MODELS, applyMuseSpawnEnv } from './muse-cli.js';
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
 import { resolveDedupThreshold } from './skill-lessons.js';
@@ -251,7 +252,7 @@ const DEFAULT_ENGINE_VALID_MODELS: Record<string, string[]> = {
   // Gemini CLI is unusable anyway (Pro free tier zeroed to `limit: 0` on
   // 2026-04-01). `buildAuthenticatedModelConfig` also filters RAG-only engines
   // defensively, so a stray file-config entry can't re-advertise it either.
-  // Codex model IDs per https://developers.openai.com/codex/models.
+  // Codex model IDs per https://learn.chatgpt.com/docs/models.
   // IMPORTANT: the list below is the intersection of models accepted under
   // BOTH auth modes (ChatGPT OAuth and API-key). Under ChatGPT OAuth the
   // codex backend rejects older/API-only IDs with:
@@ -259,17 +260,20 @@ const DEFAULT_ENGINE_VALID_MODELS: Record<string, string[]> = {
   //   ChatGPT account." (HTTP 400, surfaced as a `turn.failed` JSONL event).
   // Empirically the following fail under ChatGPT:
   //   gpt-5, gpt-5-mini, gpt-5-codex, gpt-5.2-codex, gpt-5.1-codex-max,
-  //   gpt-5.3-codex-spark (Pro-only research preview), gpt-5.3-codex (no longer
-  //   accepted as of June 2026), and the bare gpt-5.6 id (as of July 2026:
-  //   rejected with the same HTTP 400 and not recognized by codex-cli). The
-  //   tiered gpt-5.6 family is exposed separately through capability gating.
-  // These currently succeed under ChatGPT OAuth and are the only IDs we
-  // allow the UI to select. The client (TopBar) and mobile (engineOptions) read
-  // this list from GET /api/config/models, so there is nothing to hand-sync
-  // there. Runtime guard in chat.ts will drop --model when an unsupported/stale
+  //   gpt-5.3-codex-spark, gpt-5.3-codex, the bare gpt-5.6 id, and every
+  //   other gpt-5.x id (gpt-5.5 retired 2026-10-14, gpt-5.4 / gpt-5.4-mini
+  //   2026-08-31, gpt-5.6 tiers dropped 2026-12-02).
+  // This list is the set of known Codex ids, used to validate requests that
+  // carry no account context (kanban assign, forward, autonomous). Every id is
+  // capability-gated per account (codex-model-capability.ts): the picker and
+  // per-user saves offer only what the account's models_cache.json lists, and
+  // spawns drop --model for an id the account's cache does not list.
+  // CODEX_AUTO_MODEL ("let Codex pick") is offered only when no id is verified.
+  // The client (TopBar) and mobile (engineOptions) read the resolved list from
+  // GET /api/config/models, so there is nothing to hand-sync there. Runtime guard in chat.ts will drop --model when an unsupported/stale
   // ID is still persisted on a session (so resumes from old DBs do not spin
   // forever).
-  'codex-cli': ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.2'],
+  'codex-cli': [...CODEX_CAPABILITY_MODELS, CODEX_AUTO_MODEL],
   // Keep CLI model IDs aligned with the web and mobile pickers.
   'grok-cli': [
     'grok-4.7',
@@ -290,10 +294,9 @@ const DEFAULT_ENGINE_DEFAULT_MODELS: Record<string, string> = {
   'claude-code': 'claude-opus-5-5',
   'cursor-agent': 'grok-4.7-high',
   // No `gemini-cli` default — Gemini is RAG-only, not a selectable engine.
-  // Codex: GPT-6 Astra is the preferred model when the installed CLI advertises
-  // the capability-gated family (Astra, then the gpt-5.6 tiers). Older CLIs keep
-  // the baseline list and runtime forwarding drops the default when its metadata
-  // is unavailable.
+  // Codex: GPT-6.2 Astra is the preferred model when the installed CLI
+  // advertises it. Older CLIs default to the newest selectable model instead
+  // (see buildAuthenticatedModelConfig).
   'codex-cli': CODEX_DEFAULT_MODEL,
   'grok-cli': 'grok-4.7',
   'muse-code': MUSE_DEFAULT_MODEL,

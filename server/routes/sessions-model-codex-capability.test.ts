@@ -31,7 +31,7 @@ function makeSession(overrides: Partial<SessionRow> = {}): SessionRow {
     agent_id: 'agent-1',
     name: 'Codex session',
     engine: 'codex-cli',
-    model: 'gpt-5.5',
+    model: 'gpt-6-astra',
     owner_user_id: 'user-owner',
     engine_session_id: null,
     use_worktree: 1,
@@ -70,9 +70,9 @@ function makeApp(options: { session?: Partial<SessionRow> } = {}) {
     config: {
       publicUrl: null,
       dataDir: '/tmp/data',
-      // Static baseline: no gpt-5.6-* here on purpose (the whole point of the bug).
+      // Static known ids: every one is gated, so only the cache makes it selectable.
       engineValidModels: {
-        'codex-cli': ['gpt-5.5', 'gpt-5-codex'],
+        'codex-cli': ['gpt-6-astra', 'gpt-6-sol'],
         'claude-code': ['sonnet', 'opus'],
       },
     },
@@ -101,65 +101,65 @@ describe('PUT /api/sessions/:sessionId/model — codex capability overlay', () =
   });
 
   it('persists a capability-gated model the installed codex CLI advertises', async () => {
-    // gpt-5.6-sol is NOT in the static baseline but IS advertised by the cache —
+    // gpt-6.2-sol is NOT in the static baseline but IS advertised by the cache —
     // exactly the picker-vs-save mismatch that made 5.6 "revert" to 5.5.
-    readCodexModelsCacheForUser.mockReturnValue(cacheAdvertising(['gpt-5.6-sol', 'gpt-5.5']));
+    readCodexModelsCacheForUser.mockReturnValue(cacheAdvertising(['gpt-6.2-sol', 'gpt-6-astra']));
     const { app, stmts } = makeApp();
 
     const res = await request(app)
       .put('/api/sessions/sess-1/model')
-      .send({ model: 'gpt-5.6-sol' })
+      .send({ model: 'gpt-6.2-sol' })
       .expect(200);
 
-    expect(stmts.updateSessionModel.run).toHaveBeenCalledWith('gpt-5.6-sol', 'sess-1');
-    expect(res.body.model).toBe('gpt-5.6-sol');
+    expect(stmts.updateSessionModel.run).toHaveBeenCalledWith('gpt-6.2-sol', 'sess-1');
+    expect(res.body.model).toBe('gpt-6.2-sol');
   });
 
   it('resolves the capability cache from the session owner', async () => {
-    readCodexModelsCacheForUser.mockReturnValue(cacheAdvertising(['gpt-5.6-sol']));
+    readCodexModelsCacheForUser.mockReturnValue(cacheAdvertising(['gpt-6.2-sol']));
     const { app } = makeApp({ session: { owner_user_id: 'user-owner' } });
 
-    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-5.6-sol' }).expect(200);
+    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-6.2-sol' }).expect(200);
 
     expect(readCodexModelsCacheForUser).toHaveBeenCalledWith('user-owner', '/tmp/data');
   });
 
-  it('rejects a 5.6 sibling the cache does not advertise', async () => {
-    readCodexModelsCacheForUser.mockReturnValue(cacheAdvertising(['gpt-5.6-sol']));
+  it('rejects a 6.x sibling the cache does not advertise', async () => {
+    readCodexModelsCacheForUser.mockReturnValue(cacheAdvertising(['gpt-6.2-sol']));
     const { app, stmts } = makeApp();
 
     await request(app)
       .put('/api/sessions/sess-1/model')
-      .send({ model: 'gpt-5.6-terra' })
+      .send({ model: 'gpt-6.1-terra' })
       .expect(400);
 
     expect(stmts.updateSessionModel.run).not.toHaveBeenCalled();
   });
 
-  it('still accepts a static baseline model when no cache is present', async () => {
+  it('rejects a known gpt-6 model when no cache is present', async () => {
     readCodexModelsCacheForUser.mockReturnValue(null);
     const { app, stmts } = makeApp();
 
-    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-5.5' }).expect(200);
+    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-6-astra' }).expect(400);
 
-    expect(stmts.updateSessionModel.run).toHaveBeenCalledWith('gpt-5.5', 'sess-1');
+    expect(stmts.updateSessionModel.run).not.toHaveBeenCalled();
   });
 });
 
 describe('PUT /api/sessions/:sessionId/model during a turn', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    readCodexModelsCacheForUser.mockReturnValue(null);
+    readCodexModelsCacheForUser.mockReturnValue(cacheAdvertising(['gpt-6-astra', 'gpt-6-sol']));
   });
 
   it('saves the selected model before interrupting with Continue', async () => {
     const { app, session, deps } = makeApp();
     deps.activeProcesses.set(session.id, { kind: 'guest', kill: vi.fn() });
     vi.mocked(deps.handleChat).mockImplementation(async () => {
-      expect(session.model).toBe('gpt-5-codex');
+      expect(session.model).toBe('gpt-6-sol');
     });
 
-    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-5-codex' }).expect(200);
+    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-6-sol' }).expect(200);
 
     expect(deps.handleChat).toHaveBeenCalledExactlyOnceWith(null, {
       type: 'chat',
@@ -171,7 +171,7 @@ describe('PUT /api/sessions/:sessionId/model during a turn', () => {
     expect(deps.broadcast).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'session-updated',
-        session: expect.objectContaining({ id: session.id, model: 'gpt-5-codex' }),
+        session: expect.objectContaining({ id: session.id, model: 'gpt-6-sol' }),
       }),
     );
   });
@@ -180,7 +180,7 @@ describe('PUT /api/sessions/:sessionId/model during a turn', () => {
     const { app, stmts, deps } = makeApp();
     stmts.getActiveTask.get.mockReturnValue({ status: 'running', pid: null });
 
-    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-5-codex' }).expect(200);
+    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-6-sol' }).expect(200);
 
     expect(deps.handleChat).toHaveBeenCalledWith(
       null,
@@ -190,14 +190,14 @@ describe('PUT /api/sessions/:sessionId/model during a turn', () => {
 
   it('does not send Continue for an idle session', async () => {
     const { app, deps } = makeApp();
-    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-5-codex' }).expect(200);
+    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-6-sol' }).expect(200);
     expect(deps.handleChat).not.toHaveBeenCalled();
   });
 
   it('does not send Continue for a completed task row', async () => {
     const { app, stmts, deps } = makeApp();
     stmts.getActiveTask.get.mockReturnValue({ status: 'done', pid: null });
-    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-5-codex' }).expect(200);
+    await request(app).put('/api/sessions/sess-1/model').send({ model: 'gpt-6-sol' }).expect(200);
     expect(deps.handleChat).not.toHaveBeenCalled();
   });
 

@@ -19,11 +19,11 @@ import {
 const mockConfig = {
   engineValidModels: {
     'claude-code': ['claude-sonnet-4-5-20250929', 'claude-opus-4-8'],
-    'codex-cli': ['gpt-5.2', 'gpt-5.5'],
+    'codex-cli': ['test-codex-model-a', 'test-codex-model-b'],
   },
   engineDefaultModels: {
     'claude-code': 'claude-sonnet-4-5-20250929',
-    'codex-cli': 'gpt-5.5',
+    'codex-cli': 'test-codex-model-b',
   },
   defaultModel: 'claude-sonnet-4-5-20250929',
 };
@@ -154,14 +154,18 @@ describe('POST /api/agents/bulk-engine — per-user overrides', () => {
     const app = mount(userId);
     const res = await request(app)
       .post('/api/agents/bulk-engine')
-      .send({ engine: 'codex-cli', model: 'gpt-5.2' })
+      .send({ engine: 'codex-cli', model: 'test-codex-model-a' })
       .expect(200);
 
-    expect(res.body).toMatchObject({ updated: 1, engine: 'codex-cli', model: 'gpt-5.2' });
+    expect(res.body).toMatchObject({
+      updated: 1,
+      engine: 'codex-cli',
+      model: 'test-codex-model-a',
+    });
 
     const prefs = getUserPreferencesRow(userId);
     expect(prefs.agentEngineOverrides?.['a-shared']).toEqual({ engine: 'codex-cli' });
-    expect(prefs.agentModelOverrides?.['a-shared']).toBe('gpt-5.2');
+    expect(prefs.agentModelOverrides?.['a-shared']).toBe('test-codex-model-a');
     expect(prefs.agentEngineOverrides?.['a-private']).toBeUndefined();
 
     expect(projects[0].agents[0].engine).toBe('claude-code');
@@ -177,25 +181,27 @@ describe('POST /api/agents/bulk-engine — per-user overrides', () => {
       .send({ engine: 'codex-cli', model: 'not-a-real-model' })
       .expect(200);
 
-    expect(res.body.model).toBe('gpt-5.5');
-    expect(getUserPreferencesRow(userId).agentModelOverrides?.['a-shared']).toBe('gpt-5.5');
+    expect(res.body.model).toBe('test-codex-model-b');
+    expect(getUserPreferencesRow(userId).agentModelOverrides?.['a-shared']).toBe(
+      'test-codex-model-b',
+    );
   });
 
   it('accepts a capability-gated codex model advertised by the caller cache', async () => {
     readCodexModelsCacheForUser.mockReturnValue({
       clientVersion: '0.144.0',
-      modelSlugs: new Set(['gpt-5.6-sol', 'gpt-5.5']),
+      modelSlugs: new Set(['gpt-6.2-sol', 'test-codex-model-b']),
       path: '/tmp/models_cache.json',
     });
     const app = mount(userId);
     const res = await request(app)
       .post('/api/agents/bulk-engine')
-      .send({ engine: 'codex-cli', model: 'gpt-5.6-sol' })
+      .send({ engine: 'codex-cli', model: 'gpt-6.2-sol' })
       .expect(200);
 
-    expect(res.body).toMatchObject({ updated: 1, engine: 'codex-cli', model: 'gpt-5.6-sol' });
+    expect(res.body).toMatchObject({ updated: 1, engine: 'codex-cli', model: 'gpt-6.2-sol' });
     expect(readCodexModelsCacheForUser).toHaveBeenCalledWith(userId, '/tmp/data');
-    expect(getUserPreferencesRow(userId).agentModelOverrides?.['a-shared']).toBe('gpt-5.6-sol');
+    expect(getUserPreferencesRow(userId).agentModelOverrides?.['a-shared']).toBe('gpt-6.2-sol');
   });
 
   it('returns 401 without authUserId', async () => {
@@ -254,7 +260,7 @@ describe('POST /api/agents/bulk-engine — per-user overrides', () => {
       const app = mount(userId);
       const res = await request(app)
         .post('/api/agents/bulk-engine')
-        .send({ engine: 'codex-cli', model: 'gpt-5.2' })
+        .send({ engine: 'codex-cli', model: 'test-codex-model-a' })
         .expect(200);
 
       // Only the one real, visible agent is updated — not the Hub assistant.

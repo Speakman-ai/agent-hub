@@ -434,7 +434,7 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
       { userId: authedReq.authUserId ?? null },
     );
 
-    // Capability-gated Codex list: surface newer models (gpt-5.6-*) only when
+    // Capability-gated Codex list: surface newer models (gpt-6.1-* / gpt-6.2-*) only when
     // the installed codex-cli advertises them in its models cache, so the
     // picker self-heals across a host CLI upgrade instead of offering a model
     // the binary can't serve. Falls back to the static baseline when no cache.

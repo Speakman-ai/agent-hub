@@ -8,17 +8,17 @@
 //     "fetched_at": "...",
 //     "etag": "...",
 //     "client_version": "0.144.0",
-//     "models": [ { "slug": "gpt-5.6-sol", ... }, { "slug": "gpt-5.5", ... }, ... ]
+//     "models": [ { "slug": "gpt-6.2-sol", ... }, { "slug": "gpt-6-sol", ... }, ... ]
 //   }
 //
-// Newer models (the gpt-5.6 family) require codex-cli >= 0.144.0. On an older
+// Newer models (the gpt-6.1 / gpt-6.2 family) need a newer codex-cli. On an older
 // binary the ChatGPT backend rejects them with HTTP 400 ("requires a newer
 // version of Codex") and the cache simply doesn't list them. Rather than
 // hard-code a model list that drifts from the installed binary, we derive the
 // *capability-gated* slice of the selectable list from this cache at runtime:
 // a gated model is offered only when the installed CLI actually advertises its
-// slug. This makes exposure self-healing — gpt-5.6-sol appears automatically
-// once the host crosses 0.144.0 and its cache refreshes, and never before.
+// slug. This makes exposure self-healing: gpt-6.2-sol appears automatically
+// once the host CLI is new enough and its cache refreshes, and never before.
 //
 // Read-only with respect to Codex; never spawns the CLI.
 // All reads are wrapped so a missing / malformed cache collapses to "no extra
@@ -28,6 +28,7 @@ import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 import { ensurePerUserHome } from './per-user-home.js';
+import { CODEX_AUTO_MODEL } from './codex-auth.js';
 import { userCodexHome, usesUserCliHome } from './local-cli-home.js';
 import {
   hasPopulatedCodexDeviceAuth,
@@ -41,23 +42,28 @@ import {
  * Ordered newest-first — advertised entries are prepended to the baseline list
  * so the picker surfaces the newest capable model at the top.
  *
- * Astra leads the list as the preferred default when advertised. Sol and Luna
- * follow it, with each tier gated independently by the account's cache.
+ * Model ids per https://learn.chatgpt.com/docs/models. Astra leads the list as
+ * the preferred default when advertised; each tier is gated independently by
+ * the account's cache, since workspace admins enable models per workspace and
+ * newer ids need a newer CLI. Every Codex model is gated: the static baseline
+ * is empty (see codex-auth.ts).
  */
 export const CODEX_CAPABILITY_MODELS: readonly string[] = [
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
   'gpt-6-astra',
   'gpt-6-sol',
   'gpt-6-luna',
-  'gpt-5.6-sol',
-  'gpt-5.6-terra',
-  'gpt-5.6-luna',
 ];
 
 /**
  * Preferred Codex model. Always the newest capability-gated id, so the default
  * matches the top of the picker. It is still gated: `buildAuthenticatedModelConfig`
  * drops it from `engineDefaultModels` when the installed CLI doesn't advertise
- * it, and `shouldPassModelFlag` drops `--model` at spawn time.
+ * it (the picker then defaults to the newest selectable model), and
+ * `shouldPassModelFlag` drops `--model` at spawn time.
  */
 export const CODEX_DEFAULT_MODEL = CODEX_CAPABILITY_MODELS[0];
 
@@ -159,17 +165,23 @@ export function advertisedCapabilityModelsForEnv(env: {
 
 /**
  * Resolve the selectable Codex model list: capability-gated models the installed
- * CLI advertises (newest-first) followed by the always-available baseline. Any
- * baseline entry that is *also* a gated model (defensive) is de-duplicated.
+ * CLI advertises (newest-first) followed by any baseline entry that is not
+ * gated. A gated id in the baseline is offered only when advertised, so the
+ * static known-ids list in config never bypasses the account's cache.
+ *
+ * When nothing is verified (no readable cache, or it lists none of our ids)
+ * the list is `[CODEX_AUTO_MODEL]` rather than empty: clients read an empty
+ * list as "engine not authenticated" and would move Codex sessions away.
  */
 export function resolveSelectableCodexModels(
   baseline: readonly string[],
   cache: CodexModelsCache | null,
 ): string[] {
   const advertised = advertisedCapabilityModels(cache);
-  const seen = new Set(advertised);
-  const rest = baseline.filter((m) => !seen.has(m));
-  return [...advertised, ...rest];
+  const gated = new Set(CODEX_CAPABILITY_MODELS);
+  const rest = baseline.filter((m) => !gated.has(m) && m !== CODEX_AUTO_MODEL);
+  const out = [...advertised, ...rest];
+  return out.length > 0 ? out : [CODEX_AUTO_MODEL];
 }
 
 /**

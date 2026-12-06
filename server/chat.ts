@@ -5566,7 +5566,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // dropped so Codex falls back to its built-in ChatGPT default rather
         // than 400ing the turn. API-key / unknown modes keep the prior
         // pass-through behavior.
-        // Capability-gated newer models (gpt-5.6-*) are allowed through only
+        // Capability-gated newer models (gpt-6.1-* / gpt-6.2-*) are allowed through only
         // when the installed CLI advertises them in the spawn's codex home —
         // matching what /api/config/models offers as selectable. The helper
         // reads auth.json from that same home as well; using the process-global

@@ -194,6 +194,7 @@ import { enrichSessionWithAgents } from '../session-agents.js';
 import { getDesign } from '../designs-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import type { AuthenticatedRequest } from '../auth.js';
+import { CODEX_AUTO_MODEL } from '../codex-auth.js';
 import {
   readCodexModelsCacheForUser,
   resolveSelectableCodexModels,
@@ -368,7 +369,7 @@ export function buildSummarizeSpawnArgs(
     // `--skip-git-repo-check` lets us run outside a git cwd, and
     // `--sandbox read-only` keeps the summary pass from mutating anything.
     const args: string[] = ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only'];
-    if (model) {
+    if (model && model !== CODEX_AUTO_MODEL) {
       args.push('--model', model);
     }
     args.push(userPromptPlaceholder);

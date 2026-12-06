@@ -30,7 +30,7 @@ export interface BuildModelConfigOpts {
   /**
    * Capability-resolved selectable model list for `codex-cli`, overriding the
    * static `cfg.engineValidModels['codex-cli']`. Lets the route surface newer
-   * models (e.g. gpt-5.6-sol) only when the installed CLI advertises them, and
+   * models (e.g. gpt-6.2-sol) only when the installed CLI advertises them, and
    * hide them otherwise. When omitted, the static config list is used as-is.
    */
   codexSelectableModels?: readonly string[];
@@ -72,7 +72,9 @@ export function buildAuthenticatedModelConfig(
 
     const configuredDefault = cfg.engineDefaultModels[engine];
     let def = allowed.includes(configuredDefault) ? configuredDefault : '';
-    if (engine === 'cursor-agent' && !def && allowed.length > 0) {
+    // Codex: the preferred default is capability-gated, so an older installed
+    // CLI that doesn't serve it falls back to the newest selectable model.
+    if ((engine === 'cursor-agent' || engine === 'codex-cli') && !def && allowed.length > 0) {
       def = allowed[0];
     }
     engineDefaultModels[engine] = def;

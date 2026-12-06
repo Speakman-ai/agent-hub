@@ -210,37 +210,37 @@ describe('buildOneShotSpawnArgs — muse-code', () => {
 });
 
 describe('buildOneShotSpawnArgs — codex-cli', () => {
-  it('passes the Luna default when the installed CLI advertises it', () => {
-    const home = codexHomeWithModels(['gpt-5.6-luna']);
+  it('passes the GPT-6.2 Sol model when the installed CLI advertises it', () => {
+    const home = codexHomeWithModels(['gpt-6.2-sol']);
     const out = buildOneShotSpawnArgs(
-      { engine: 'codex-cli', model: 'gpt-5.6-luna', prompt: 'P', env: { CODEX_HOME: home } },
+      { engine: 'codex-cli', model: 'gpt-6.2-sol', prompt: 'P', env: { CODEX_HOME: home } },
       CFG,
     );
     expect(out.args).toContain('--model');
-    expect(out.args).toContain('gpt-5.6-luna');
+    expect(out.args).toContain('gpt-6.2-sol');
   });
 
-  it('drops the Luna default when the installed CLI does not advertise it', () => {
-    const home = codexHomeWithModels(['gpt-5.5']);
+  it('drops the GPT-6.2 Sol model when the installed CLI does not advertise it', () => {
+    const home = codexHomeWithModels(['gpt-6-sol']);
     const out = buildOneShotSpawnArgs(
-      { engine: 'codex-cli', model: 'gpt-5.6-luna', prompt: 'P', env: { CODEX_HOME: home } },
+      { engine: 'codex-cli', model: 'gpt-6.2-sol', prompt: 'P', env: { CODEX_HOME: home } },
       CFG,
     );
     expect(out.args).not.toContain('--model');
-    expect(out.args).not.toContain('gpt-5.6-luna');
+    expect(out.args).not.toContain('gpt-6.2-sol');
   });
 
   it('uses the resolved data-dir Codex home for both auth and capability probes', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'agent-hub-codex-data-'));
     tempHomes.push(dataDir);
     const codexHome = join(dataDir, 'host-creds', 'home', '.codex');
-    writeCodexHomeWithModels(codexHome, ['gpt-5.6-luna']);
+    writeCodexHomeWithModels(codexHome, ['gpt-6.2-sol']);
     const out = buildOneShotSpawnArgs(
-      { engine: 'codex-cli', model: 'gpt-5.6-luna', prompt: 'P', env: {} },
+      { engine: 'codex-cli', model: 'gpt-6.2-sol', prompt: 'P', env: {} },
       { ...CFG, dataDir } as AppConfig,
     );
     expect(out.args).toContain('--model');
-    expect(out.args).toContain('gpt-5.6-luna');
+    expect(out.args).toContain('gpt-6.2-sol');
   });
 
   it('emits exec --json --skip-git-repo-check --sandbox read-only and the body', () => {

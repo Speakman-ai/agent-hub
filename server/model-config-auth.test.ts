@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildAuthenticatedModelConfig } from './model-config-auth.js';
+import { CODEX_AUTO_MODEL } from './codex-auth.js';
+import { CODEX_CAPABILITY_MODELS, resolveSelectableCodexModels } from './codex-model-capability.js';
 import type { AppConfig } from './types.js';
 
 function makeConfig(): AppConfig {
@@ -153,10 +155,10 @@ describe('buildAuthenticatedModelConfig', () => {
     expect(out.engineDefaultModels['codex-cli']).toBe('gpt-5.5');
   });
 
-  it('uses the capability-gated Luna default only when the CLI advertises it', () => {
+  it('uses the capability-gated default only when the CLI advertises it', () => {
     const cfg = makeConfig();
-    cfg.engineDefaultModels['codex-cli'] = 'gpt-5.6-luna';
-    cfg.engineValidModels['codex-cli'] = ['gpt-5.5', 'gpt-5.4'];
+    cfg.engineDefaultModels['codex-cli'] = 'gpt-6.2-astra';
+    cfg.engineValidModels['codex-cli'] = ['gpt-6-astra', 'gpt-6-sol'];
     const auth = {
       'claude-code': false,
       'cursor-agent': false,
@@ -166,12 +168,61 @@ describe('buildAuthenticatedModelConfig', () => {
       'muse-code': false,
     } as const;
 
-    expect(buildAuthenticatedModelConfig(cfg, auth).engineDefaultModels['codex-cli']).toBe('');
     expect(
       buildAuthenticatedModelConfig(cfg, auth, {
-        codexSelectableModels: ['gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4'],
+        codexSelectableModels: ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6-sol'],
       }).engineDefaultModels['codex-cli'],
-    ).toBe('gpt-5.6-luna');
+    ).toBe('gpt-6.2-astra');
+  });
+
+  it('falls back to the newest selectable Codex model when the default is not advertised', () => {
+    // An installed CLI that predates gpt-6.2 must still get a usable default
+    // instead of an empty one.
+    const cfg = makeConfig();
+    cfg.engineDefaultModels['codex-cli'] = 'gpt-6.2-astra';
+    cfg.engineValidModels['codex-cli'] = ['gpt-6-astra', 'gpt-6-sol'];
+    const auth = {
+      'claude-code': false,
+      'cursor-agent': false,
+      'gemini-cli': false,
+      'codex-cli': true,
+      'grok-cli': false,
+      'muse-code': false,
+    } as const;
+
+    expect(buildAuthenticatedModelConfig(cfg, auth).engineDefaultModels['codex-cli']).toBe(
+      'gpt-6-astra',
+    );
+    expect(
+      buildAuthenticatedModelConfig(cfg, auth, {
+        codexSelectableModels: ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol'],
+      }).engineDefaultModels['codex-cli'],
+    ).toBe('gpt-6.1-sol');
+  });
+
+  it('keeps authenticated Codex selectable when its models cache is missing', () => {
+    // Mirrors GET /api/config/models: a fresh or unreadable Codex home has no
+    // cache. An empty list would read as "signed out" to web and mobile, which
+    // then move Codex sessions to another engine.
+    const cfg = makeConfig();
+    cfg.engineDefaultModels['codex-cli'] = CODEX_CAPABILITY_MODELS[0];
+    cfg.engineValidModels['codex-cli'] = [...CODEX_CAPABILITY_MODELS, CODEX_AUTO_MODEL];
+    const auth = {
+      'claude-code': true,
+      'cursor-agent': false,
+      'gemini-cli': false,
+      'codex-cli': true,
+      'grok-cli': false,
+      'muse-code': false,
+    } as const;
+
+    const out = buildAuthenticatedModelConfig(cfg, auth, {
+      codexSelectableModels: resolveSelectableCodexModels(cfg.engineValidModels['codex-cli'], null),
+    });
+
+    expect(out.engineAuth['codex-cli']).toBe(true);
+    expect(out.engineValidModels['codex-cli']).toEqual([CODEX_AUTO_MODEL]);
+    expect(out.engineDefaultModels['codex-cli']).toBe(CODEX_AUTO_MODEL);
   });
 
   it('override is ignored when codex is unauthenticated (empty list)', () => {

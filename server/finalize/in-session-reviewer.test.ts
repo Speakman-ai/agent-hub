@@ -20,7 +20,7 @@
  * them and we inject a `spawn` fake that drives stream-parser events
  * via a fake stdout.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import type { Readable } from 'stream';
 import type { ChildProcess } from 'child_process';
@@ -32,6 +32,31 @@ import type { ChildProcess } from 'child_process';
 vi.mock('../per-user-cli-spawn.js', () => ({
   resolveSessionCliSpawnEnv: vi.fn(() => ({})),
 }));
+
+// Codex models are gated by the account's models cache. Advertise the fixture
+// models so model resolution doesn't depend on the host's ~/.codex.
+const { readCodexModelsCacheForUser, FIXTURE_CODEX_CACHE } = vi.hoisted(() => {
+  const FIXTURE_CODEX_CACHE = {
+    clientVersion: '0.156.1',
+    modelSlugs: new Set(['gpt-6-sol', 'gpt-6-luna']) as ReadonlySet<string>,
+    path: '/tmp/models_cache.json',
+  };
+  return {
+    FIXTURE_CODEX_CACHE,
+    readCodexModelsCacheForUser: vi.fn<() => typeof FIXTURE_CODEX_CACHE | null>(
+      () => FIXTURE_CODEX_CACHE,
+    ),
+  };
+});
+vi.mock('../codex-model-capability.js', async () => {
+  const actual = await vi.importActual<typeof import('../codex-model-capability.js')>(
+    '../codex-model-capability.js',
+  );
+  return { ...actual, readCodexModelsCacheForUser };
+});
+beforeEach(() => {
+  readCodexModelsCacheForUser.mockReturnValue(FIXTURE_CODEX_CACHE);
+});
 
 import {
   runReviewerTurn,
@@ -117,14 +142,14 @@ const fakeConfig: AppConfig = {
   defaultModel: 'claude-opus-4-8',
   engineValidModels: {
     'claude-code': ['claude-opus-4-8'],
-    'codex-cli': ['gpt-5.4'],
+    'codex-cli': ['gpt-6-sol'],
     'cursor-agent': ['composer-2.5'],
     'gemini-cli': ['gemini-2.5-pro'],
     'grok-cli': ['grok-4.6'],
   },
   engineDefaultModels: {
     'claude-code': 'claude-opus-4-8',
-    'codex-cli': 'gpt-5.4',
+    'codex-cli': 'gpt-6-sol',
     'cursor-agent': 'composer-2.5',
     'gemini-cli': 'gemini-2.5-pro',
     'grok-cli': 'grok-4.6',
@@ -699,6 +724,38 @@ describe('runReviewerTurn — happy path (approved)', () => {
     );
   });
 
+  it('lets Codex pick its own model when the account has no models cache', async () => {
+    readCodexModelsCacheForUser.mockReturnValue(null);
+    const assistantText = `Looks fine.
+
+<agenthub:review-verdict>
+{"verdict":"approved","threads":[]}
+</agenthub:review-verdict>`;
+    const { spawnFn, capturedArgs } = makeCodexSpawnFake(assistantText);
+    const { deps } = makeDeps(spawnFn, {
+      getEnrichedAgent: vi.fn().mockReturnValue({ ...makeReviewer(), engine: 'codex-cli' }),
+    });
+
+    const result = await runReviewerTurn(deps, {
+      runId: 'run-codex-no-cache',
+      worktreePath: '/tmp/wt',
+      card: fakeCard,
+      project: fakeProject,
+      inputs: fakeInputs,
+      sessionId: 'sess-1',
+    });
+
+    expect(result.verdict).toBe('approved');
+    expect(capturedArgs[0]?.bin).toBe('/fake/codex');
+    expect(capturedArgs[0]?.args).not.toContain('--model');
+    expect(capturedArgs[0]?.args).not.toContain('codex-default');
+    expect(result.reviewedBy).toEqual({
+      engine: 'codex-cli',
+      model: 'codex-default',
+      fallback: false,
+    });
+  });
+
   it('uses the configured reviewer engine instead of a stale per-user engine override', async () => {
     const ownerId = 'codex-review-owner';
     initOrgsDb();
@@ -740,7 +797,7 @@ describe('runReviewerTurn — happy path (approved)', () => {
     expect(capturedArgs[0]?.bin).toBe('/fake/codex');
     expect(capturedArgs[0]?.args).toContain('exec');
     expect(capturedArgs[0]?.args).toContain('--model');
-    expect(capturedArgs[0]?.args).toContain('gpt-5.4');
+    expect(capturedArgs[0]?.args).toContain('gpt-6-sol');
   });
 
   it('accepts bare trailing fenced JSON when agenthub tags are omitted', async () => {
@@ -1273,7 +1330,7 @@ describe('runReviewerTurn — engine failover', () => {
     // engine's Claude-specific reviewer model.
     const codexCall = capturedArgs.find((c) => c.bin === '/fake/codex')!;
     expect(codexCall.args).toContain('--model');
-    expect(codexCall.args).toContain('gpt-5.4');
+    expect(codexCall.args).toContain('gpt-6-sol');
     expect(codexCall.args).not.toContain('claude-opus-4-8');
     // A single message is persisted, carrying the switch banner above the review.
     expect(messages).toHaveLength(1);
@@ -1482,7 +1539,7 @@ describe('runReviewerTurn — engine failover', () => {
     initOrgsDb();
     createUser({ id: ownerId, username: ownerId, passwordHash: 'x' });
     replaceUserPreferencesJson(ownerId, {
-      agentModelOverrides: { 'rev-1': 'gpt-5.4-mini' },
+      agentModelOverrides: { 'rev-1': 'gpt-6-luna' },
     });
 
     const { spawnFn, capturedArgs } = makeDispatchSpawnFake([
@@ -1498,7 +1555,7 @@ describe('runReviewerTurn — engine failover', () => {
       ...fakeConfig,
       engineValidModels: {
         ...fakeConfig.engineValidModels,
-        'codex-cli': ['gpt-5.4', 'gpt-5.4-mini'],
+        'codex-cli': ['gpt-6-sol', 'gpt-6-luna'],
       },
     } as unknown as AppConfig;
     const { deps } = makeDeps(spawnFn, {
@@ -1523,9 +1580,9 @@ describe('runReviewerTurn — engine failover', () => {
     expect(result.verdict).toBe('approved');
     const codexCall = capturedArgs.find((c) => c.bin === '/fake/codex')!;
     expect(codexCall.args).toContain('--model');
-    // Owner's dropdown pick wins over the Codex default (gpt-5.4).
-    expect(codexCall.args).toContain('gpt-5.4-mini');
-    expect(codexCall.args).not.toContain('gpt-5.4');
+    // Owner's dropdown pick wins over the Codex default (gpt-6-sol).
+    expect(codexCall.args).toContain('gpt-6-luna');
+    expect(codexCall.args).not.toContain('gpt-6-sol');
     expect(codexCall.args).not.toContain('claude-opus-4-8');
   });
 });
@@ -1665,7 +1722,7 @@ function makeStepSpawnFake(steps: ProviderStep[]): {
 }
 
 function codexReviewer(extra: Record<string, unknown> = {}): EnrichedAgent {
-  return { ...makeReviewer(), engine: 'codex-cli', model: 'gpt-5.4', ...extra } as EnrichedAgent;
+  return { ...makeReviewer(), engine: 'codex-cli', model: 'gpt-6-sol', ...extra } as EnrichedAgent;
 }
 
 const turnArgs = (runId: string) => ({
@@ -1700,7 +1757,7 @@ describe('runReviewerTurn: transient provider errors', () => {
     const result = await runReviewerTurn(deps, turnArgs('run-capacity'));
 
     expect(result.verdict).toBe('approved');
-    expect(result.reviewedBy).toEqual({ engine: 'codex-cli', model: 'gpt-5.4', fallback: false });
+    expect(result.reviewedBy).toEqual({ engine: 'codex-cli', model: 'gpt-6-sol', fallback: false });
     expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/codex', '/fake/codex', '/fake/codex']);
     // Exponential with equal jitter at random()=0: half of 20s, then half of 40s.
     expect(sleep.mock.calls.map((c) => c[0])).toEqual([10_000, 20_000]);
@@ -1717,7 +1774,7 @@ describe('runReviewerTurn: transient provider errors', () => {
     expect(details[0]).toMatchObject({
       kind: 'review_retry_wait',
       engine: 'codex-cli',
-      model: 'gpt-5.4',
+      model: 'gpt-6-sol',
       cause: 'capacity',
       attempt: 2,
       maxAttempts: 4,
@@ -1848,7 +1905,7 @@ describe('runReviewerTurn: transient provider errors', () => {
     const err = await runReviewerTurn(deps, turnArgs('run-exhaust')).catch((e) => e);
 
     expect(err).toBeInstanceOf(ReviewerModelUnavailableError);
-    expect((err as Error).message).toContain('gpt-5.4 on codex-cli');
+    expect((err as Error).message).toContain('gpt-6-sol on codex-cli');
     expect((err as Error).message).toContain('was at capacity after 4 attempts');
     expect(capturedArgs).toHaveLength(4);
     expect(sleep).toHaveBeenCalledTimes(3);
@@ -1856,7 +1913,7 @@ describe('runReviewerTurn: transient provider errors', () => {
     expect(reportPhaseDetail.mock.calls.at(-1)?.[1]).toEqual({
       kind: 'review_model_unavailable',
       engine: 'codex-cli',
-      model: 'gpt-5.4',
+      model: 'gpt-6-sol',
       cause: 'capacity',
       attempts: 4,
     });
@@ -1878,7 +1935,7 @@ describe('runReviewerTurn: transient provider errors', () => {
       getEnrichedAgent: vi.fn().mockReturnValue({
         ...makeReviewer(),
         model: 'claude-opus-4-8',
-        reviewFallback: { engine: 'codex-cli', model: 'gpt-5.4' },
+        reviewFallback: { engine: 'codex-cli', model: 'gpt-6-sol' },
       }),
     });
 
@@ -1886,13 +1943,13 @@ describe('runReviewerTurn: transient provider errors', () => {
 
     expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/claude', '/fake/claude', '/fake/codex']);
     const codexCall = capturedArgs[2]!;
-    expect(codexCall.args).toContain('gpt-5.4');
-    expect(result.reviewedBy).toEqual({ engine: 'codex-cli', model: 'gpt-5.4', fallback: true });
+    expect(codexCall.args).toContain('gpt-6-sol');
+    expect(result.reviewedBy).toEqual({ engine: 'codex-cli', model: 'gpt-6-sol', fallback: true });
     expect(messages).toHaveLength(1);
-    expect(messages[0]?.content).toContain('Reviewed with the fallback model gpt-5.4 (Codex)');
+    expect(messages[0]?.content).toContain('Reviewed with the fallback model gpt-6-sol (Codex)');
     // The second wait announces the switch before it happens.
     const waits = reportPhaseDetail.mock.calls.map((c) => c[1]).filter(Boolean);
-    expect(waits[1]).toMatchObject({ nextEngine: 'codex-cli', nextModel: 'gpt-5.4' });
+    expect(waits[1]).toMatchObject({ nextEngine: 'codex-cli', nextModel: 'gpt-6-sol' });
   });
 
   it('never switches model when no fallback is configured', async () => {
@@ -2006,7 +2063,7 @@ describe('runReviewerTurn: transient provider errors', () => {
     expect(err).toBeInstanceOf(ReviewerModelUnavailableError);
     expect(capturedArgs).toHaveLength(2);
     expect(sleep.mock.calls.map((c) => c[0])).toEqual([2_500]);
-    expect(onRetryWait.mock.calls[0]?.[0]).toContain('gpt-5.4 (Codex) is at capacity');
+    expect(onRetryWait.mock.calls[0]?.[0]).toContain('gpt-6-sol (Codex) is at capacity');
     expect(onRetryWait.mock.calls.at(-1)?.[0]).toBeNull();
     // On-demand reviews have no Finalize run to annotate.
     expect(reportPhaseDetail).not.toHaveBeenCalled();
