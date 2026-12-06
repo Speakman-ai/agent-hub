@@ -15,6 +15,7 @@ import {
   detectCodexAuthMode,
   shouldPassModelFlag,
   CODEX_CHATGPT_ALLOWED_MODELS,
+  CODEX_AUTO_MODEL,
 } from './codex-auth.js';
 
 describe('detectCodexAuthMode', () => {
@@ -89,40 +90,54 @@ describe('shouldPassModelFlag', () => {
     for (const m of CODEX_CHATGPT_ALLOWED_MODELS) {
       expect(shouldPassModelFlag('chatgpt', m)).toBe(true);
     }
-    // Empirical rejects under auth_mode=chatgpt. gpt-5.3-codex joined this set
-    // as of June 2026, and gpt-5.6 as of July 2026 — both rejected under ChatGPT
-    // OAuth, so they must be dropped from --model just like the older API-only IDs.
+    // Rejected under auth_mode=chatgpt: every gpt-5.x id is retired for ChatGPT
+    // sign-in, so they must be dropped from --model.
     for (const bad of [
       'gpt-5',
       'gpt-5-mini',
       'gpt-5-codex',
       'gpt-5.2-codex',
       'gpt-5.1-codex-max',
+      'gpt-5.2',
       'gpt-5.3-codex',
       'gpt-5.3-codex-spark',
+      'gpt-5.4',
+      'gpt-5.4-mini',
+      'gpt-5.5',
       'gpt-5.6',
+      'gpt-5.6-sol',
     ]) {
       expect(shouldPassModelFlag('chatgpt', bad)).toBe(false);
     }
   });
 
-  it('under chatgpt, capability extraAllowed lets an advertised newer model through', () => {
-    // gpt-5.6-sol is not baseline, so it's dropped without capability info...
-    expect(shouldPassModelFlag('chatgpt', 'gpt-5.6-sol')).toBe(false);
-    // ...but forwarded when the installed CLI advertises it (extraAllowed).
-    expect(shouldPassModelFlag('chatgpt', 'gpt-5.6-sol', ['gpt-5.6-sol'])).toBe(true);
-    // A gated model NOT advertised is still dropped even with a non-empty set.
-    expect(shouldPassModelFlag('chatgpt', 'gpt-5.6-luna', ['gpt-5.6-sol'])).toBe(false);
-    // Baseline models are unaffected by (and don't require) extraAllowed.
-    expect(shouldPassModelFlag('chatgpt', 'gpt-5.5', [])).toBe(true);
+  it('never forwards "let Codex pick" as --model, in any auth mode', () => {
+    for (const mode of ['chatgpt', 'apikey', 'unknown'] as const) {
+      expect(shouldPassModelFlag(mode, CODEX_AUTO_MODEL, [CODEX_AUTO_MODEL])).toBe(false);
+    }
+  });
+
+  it('gates every Codex model: nothing is forwarded without capability info', () => {
+    expect(CODEX_CHATGPT_ALLOWED_MODELS).toEqual([]);
+  });
+
+  it('under chatgpt, capability extraAllowed lets an advertised model through', () => {
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6.2-sol')).toBe(false);
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6.2-sol', ['gpt-6.2-sol'])).toBe(true);
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6.1-terra', ['gpt-6.2-sol'])).toBe(false);
+  });
+
+  it('drops a gpt-6 model the account cache does not list (workspace-disabled)', () => {
+    // Workspace admins enable models per workspace, so a gpt-6 tier the
+    // account's cache omits must fall back to the Codex default.
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6-luna', ['gpt-6-astra', 'gpt-6-sol'])).toBe(false);
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6-luna', ['gpt-6-luna'])).toBe(true);
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6-luna')).toBe(false);
   });
 
   it('keeps the capability-gated default out of the static allowlist', () => {
-    expect(CODEX_CHATGPT_ALLOWED_MODELS).not.toContain('gpt-5.6-luna');
-    expect(shouldPassModelFlag('chatgpt', 'gpt-5.6-luna')).toBe(false);
-    expect(shouldPassModelFlag('chatgpt', 'gpt-5.6-luna', ['gpt-5.6-luna'])).toBe(true);
-    // Regression: the deprecated gpt-5.3-codex must NOT be forwarded under
-    // ChatGPT OAuth — it is rejected by the backend and would spin forever.
-    expect(CODEX_CHATGPT_ALLOWED_MODELS).not.toContain('gpt-5.3-codex');
+    expect(CODEX_CHATGPT_ALLOWED_MODELS).not.toContain('gpt-6.2-astra');
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6.2-astra')).toBe(false);
+    expect(shouldPassModelFlag('chatgpt', 'gpt-6.2-astra', ['gpt-6.2-astra'])).toBe(true);
   });
 });

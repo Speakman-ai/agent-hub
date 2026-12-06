@@ -25,18 +25,14 @@ export const ENGINE_MODELS: Record<string, any> = {
     { id: 'composer-2.5', label: 'Composer 2.5', short: 'Composer 2.5' },
     { id: 'cursor-grok-4.5-high', label: 'Cursor Grok 4.5', short: 'Grok 4.5' },
   ],
-  // Codex — only models accepted under ChatGPT OAuth. Older IDs (gpt-5,
-  // gpt-5-mini, gpt-5-codex, gpt-5.2-codex, gpt-5.1-codex-max) plus gpt-5.3-codex
-  // and the bare gpt-5.6 id are rejected with HTTP 400 by the ChatGPT backend.
-  // The gpt-5.6 family is capability-gated by the server. This is only the
-  // offline fallback; the live list comes from GET /api/config/models.
+  // Codex: only models accepted under ChatGPT OAuth. Every gpt-5.x id is
+  // rejected with HTTP 400 by the ChatGPT backend. The gpt-6.1 / gpt-6.2
+  // family is capability-gated by the server. This is only the offline
+  // fallback; the live list comes from GET /api/config/models.
   'codex-cli': [
     { id: 'gpt-6-astra', label: 'GPT-6 Astra', short: 'Astra' },
-    { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', short: '5.6 Sol' },
-    { id: 'gpt-5.5', label: 'GPT-5.5', short: '5.5' },
-    { id: 'gpt-5.4', label: 'GPT-5.4', short: '5.4' },
-    { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini', short: '5.4 Mini' },
-    { id: 'gpt-5.2', label: 'GPT-5.2', short: '5.2' },
+    { id: 'gpt-6-sol', label: 'GPT-6 Sol', short: '6 Sol' },
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna', short: '6 Luna' },
   ],
   // Grok Build CLI — xAI. Keep in sync with server/config.ts →
   // engineValidModels['grok-cli'].
@@ -78,15 +74,24 @@ export const HISTORICAL_MODEL_LABELS: Record<string, { label: string; short: str
   // Superseded by claude-fable-5-2 (Fable 5.2); labels retained for history.
   'claude-fable-5-1': { label: 'Fable 5.1', short: 'Fable' },
   'claude-fable-5': { label: 'Fable 5', short: 'Fable' },
+  // Offered when the account's Codex models cache lists no known model.
+  'codex-default': { label: 'Codex default', short: 'Default' },
+  // Capability-gated: absent from the offline fallback list, but the server
+  // can advertise them, so keep labels.
+  'gpt-6.2-astra': { label: 'GPT-6.2 Astra', short: '6.2 Astra' },
+  'gpt-6.2-sol': { label: 'GPT-6.2 Sol', short: '6.2 Sol' },
+  'gpt-6.1-sol': { label: 'GPT-6.1 Sol', short: '6.1 Sol' },
+  'gpt-6.1-terra': { label: 'GPT-6.1 Terra', short: '6.1 Terra' },
   // Retired from selection (rejected under ChatGPT OAuth).
   'gpt-5.3-codex': { label: 'GPT-5.3 Codex', short: '5.3 Codex' },
   'gpt-5.6': { label: 'GPT-5.6', short: '5.6' },
-  // Capability-gated siblings of the default: absent from the offline
-  // fallback list, but the server can advertise them, so keep labels.
-  'gpt-6-sol': { label: 'GPT-6 Sol', short: '6 Sol' },
-  'gpt-6-luna': { label: 'GPT-6 Luna', short: '6 Luna' },
+  'gpt-5.6-sol': { label: 'GPT-5.6 Sol', short: '5.6 Sol' },
   'gpt-5.6-terra': { label: 'GPT-5.6 Terra', short: '5.6 Terra' },
   'gpt-5.6-luna': { label: 'GPT-5.6 Luna', short: '5.6 Luna' },
+  'gpt-5.5': { label: 'GPT-5.5', short: '5.5' },
+  'gpt-5.4': { label: 'GPT-5.4', short: '5.4' },
+  'gpt-5.4-mini': { label: 'GPT-5.4 Mini', short: '5.4 Mini' },
+  'gpt-5.2': { label: 'GPT-5.2', short: '5.2' },
 };
 export function modelDisplay(id: any) {
   const known = Object.values(ENGINE_MODELS)

@@ -1,13 +1,13 @@
 /**
  * Regression: per-user model / engine overrides must accept the
- * capability-gated Codex models the installed CLI advertises (gpt-5.6-sol
+ * capability-gated Codex models the installed CLI advertises (gpt-6.2-sol
  * etc.), not just the static `config.engineValidModels['codex-cli']` baseline.
  *
- * The bug: `/api/config/models` offers gpt-5.6-sol whenever the user's
+ * The bug: `/api/config/models` offers gpt-6.2-sol whenever the user's
  * `models_cache.json` advertises the slug (see codex-model-capability.ts), but
  * the override PUTs validated against the static baseline only, so saving the
  * offered model 400'd with "Unknown model" and a persisted pick was silently
- * dropped from the GET response — "can't use gpt-5.6 for codex anymore".
+ * dropped from the GET response — the pick never persists.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
@@ -25,9 +25,9 @@ const mockConfig: {
   apiKey: null,
   engineValidModels: {
     'claude-code': ['claude-opus-5'],
-    // Real baseline: the gpt-5.6 family / gpt-6-astra are NOT here — they are
+    // Real baseline: the gpt-6.1 / gpt-6.2 family is NOT here — they are
     // capability-gated and only surface when the models cache advertises them.
-    'codex-cli': ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.2'],
+    'codex-cli': ['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna'],
     'cursor-agent': ['composer-2.5'],
   },
   get dataDir() {
@@ -80,20 +80,20 @@ describe('agent-model-overrides — codex capability gating', () => {
   it('rejects a gated codex model when the CLI cache does not advertise it', async () => {
     // A per-user cache that advertises only baseline slugs — the first readable
     // cache wins, so capability resolves to baseline and the host ~/.codex
-    // fallback (which may advertise gpt-5.6 on a dev box) is never consulted.
-    writeUserCodexCache('u1', ['gpt-5.5', 'gpt-5.4']);
+    // fallback (which may advertise gpt-6.2 on a dev box) is never consulted.
+    writeUserCodexCache('u1', ['gpt-6-astra', 'gpt-6-sol']);
     const app = buildStubbedApp('u1');
     const r = await supertest(app)
       .put('/api/auth/me/agent-model-overrides/reviewer')
-      .send({ model: 'gpt-5.6-sol' });
+      .send({ model: 'gpt-6.2-sol' });
     expect(r.status).toBe(400);
-    expect(String(r.body.error)).toMatch(/gpt-5\.6-sol/);
+    expect(String(r.body.error)).toMatch(/gpt-6\.2-sol/);
   });
 
-  it.each(['gpt-5.6-sol', 'gpt-6-sol', 'gpt-6-luna'])(
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra'])(
     'accepts and persists advertised %s',
     async (model) => {
-      writeUserCodexCache('u1', ['gpt-6-astra', model, 'gpt-5.5']);
+      writeUserCodexCache('u1', ['gpt-6-astra', model]);
       const app = buildStubbedApp('u1');
 
       const put = await supertest(app)
@@ -110,25 +110,25 @@ describe('agent-model-overrides — codex capability gating', () => {
   );
 
   it('whole-map PUT accepts a gated codex model the cache advertises', async () => {
-    writeUserCodexCache('u1', ['gpt-6-astra', 'gpt-5.6-sol']);
+    writeUserCodexCache('u1', ['gpt-6.2-astra', 'gpt-6.1-sol']);
     const app = buildStubbedApp('u1');
     const r = await supertest(app)
       .put('/api/auth/me/agent-model-overrides')
-      .send({ agentModelOverrides: { reviewer: 'gpt-6-astra' } });
+      .send({ agentModelOverrides: { reviewer: 'gpt-6.2-astra' } });
     expect(r.status).toBe(200);
-    expect(r.body.agentModelOverrides.reviewer).toBe('gpt-6-astra');
+    expect(r.body.agentModelOverrides.reviewer).toBe('gpt-6.2-astra');
   });
 
   it('engine-override PUT accepts a gated codex model the cache advertises', async () => {
-    writeUserCodexCache('u1', ['gpt-6-astra', 'gpt-5.6-sol']);
+    writeUserCodexCache('u1', ['gpt-6.2-astra', 'gpt-6.1-sol']);
     const app = buildStubbedApp('u1');
     const r = await supertest(app)
       .put('/api/auth/me/agent-engine-overrides/reviewer')
-      .send({ engine: 'codex-cli', model: 'gpt-5.6-sol' });
+      .send({ engine: 'codex-cli', model: 'gpt-6.1-sol' });
     expect(r.status).toBe(200);
     expect(r.body.agentEngineOverrides.reviewer).toEqual({
       engine: 'codex-cli',
-      model: 'gpt-5.6-sol',
+      model: 'gpt-6.1-sol',
     });
   });
 });

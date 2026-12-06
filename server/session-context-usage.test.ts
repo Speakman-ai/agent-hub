@@ -103,6 +103,10 @@ describe('contextWindowForModel', () => {
     expect(contextWindowForModel('claude-code', 'claude-opus-4-6[1m]')).toBe(1_000_000);
     expect(contextWindowForModel('gemini-cli', 'gemini-2.5-pro')).toBe(1_048_576);
     expect(contextWindowForModel('codex-cli', 'gpt-5-codex')).toBe(272_000);
+    expect(contextWindowForModel('codex-cli', 'gpt-6.2-sol')).toBe(500_000);
+    expect(contextWindowForModel('codex-cli', 'gpt-6.1-sol')).toBe(500_000);
+    expect(contextWindowForModel('codex-cli', 'gpt-6.2-astra')).toBe(272_000);
+    expect(contextWindowForModel('codex-cli', 'gpt-6-sol')).toBe(272_000);
     expect(contextWindowForModel('cursor-agent', 'sonnet-4.5')).toBe(200_000);
     expect(contextWindowForModel('cursor-agent', 'auto')).toBeNull();
   });

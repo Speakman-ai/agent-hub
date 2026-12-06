@@ -252,7 +252,7 @@ describe('POST /api/sessions/:sessionId/forward', () => {
 
     const res = await request
       .post(`/api/sessions/${srcSession.id}/forward`)
-      .send({ targetAgentId: agentA.id, model: 'gpt-5.4' }) // codex model, not claude-code
+      .send({ targetAgentId: agentA.id, model: 'gpt-6-sol' }) // codex model, not claude-code
       .expect(400);
 
     expect(res.body.error).toMatch(/not valid for engine/i);
@@ -264,14 +264,14 @@ describe('POST /api/sessions/:sessionId/forward', () => {
     ]);
 
     // agentA is claude-code, but the fork targets a Codex model via the engine
-    // override. The gpt-5.4 model is now valid because the engine is codex-cli.
+    // override. The gpt-6-sol model is now valid because the engine is codex-cli.
     const res = await request
       .post(`/api/sessions/${srcSession.id}/forward`)
-      .send({ targetAgentId: agentA.id, engine: 'codex-cli', model: 'gpt-5.4' })
+      .send({ targetAgentId: agentA.id, engine: 'codex-cli', model: 'gpt-6-sol' })
       .expect(201);
 
     expect(res.body.session.engine).toBe('codex-cli');
-    expect(res.body.session.model).toBe('gpt-5.4');
+    expect(res.body.session.model).toBe('gpt-6-sol');
   });
 
   it('returns 400 for an unknown engine override', async () => {

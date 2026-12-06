@@ -6167,7 +6167,7 @@ function HubApp({
       const available = modelConfig?.engineValidModels?.[engine];
       if (Array.isArray(available) && available.length > 0) return available[0];
       if (engine === 'cursor-agent') return 'grok-4.7-high';
-      if (engine === 'codex-cli') return 'gpt-5.6-sol';
+      if (engine === 'codex-cli') return 'gpt-6-astra';
       if (engine === 'grok-cli') return 'grok-4.7';
       if (engine === 'muse-code') return 'muse-spark-1.3';
       return 'claude-opus-5-5';

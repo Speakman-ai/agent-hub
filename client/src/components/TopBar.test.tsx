@@ -223,24 +223,28 @@ describe('<TopBar /> engine picker', () => {
   });
 
   it('reflects codex-cli as the active engine and exposes current Codex models', () => {
-    // Regression: previously the Codex dropdown offered gpt-5, gpt-5-mini,
-    // gpt-5-codex, gpt-5.2-codex, and gpt-5.1-codex-max — all rejected with
-    // HTTP 400 under ChatGPT OAuth. The current allowlist must only offer
-    // models the ChatGPT backend accepts. Sol is capability-gated by the
-    // server and included in the offline fallback for the web picker.
-    renderTopBar({ sessionEngine: 'codex-cli', sessionModel: 'gpt-5.6-sol' });
+    // The offline fallback offers only models the ChatGPT backend accepts:
+    // the gpt-6 generation. Every gpt-5.x id is retired for ChatGPT sign-in.
+    renderTopBar({ sessionEngine: 'codex-cli', sessionModel: 'gpt-6-sol' });
     const trigger = screen.getByRole('button', { name: /select engine/i });
     expect((trigger as any).textContent).toMatch(/Codex/);
 
     const modelTrigger = screen.getByTitle(/^Model: /);
     fireEvent.click(modelTrigger as any);
     // Present:
-    expect(screen.getAllByText(/^GPT-5.6 Sol$/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/^GPT-5.5$/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/^GPT-5.4$/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/GPT-5.4 Mini/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/^GPT-5.2$/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/^GPT-6 Astra$/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/^GPT-6 Sol$/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/^GPT-6 Luna$/).length).toBeGreaterThan(0);
     // Absent (deprecated / rejected under ChatGPT OAuth):
+    for (const retired of [
+      /^GPT-5.6 Sol$/,
+      /^GPT-5.5$/,
+      /^GPT-5.4$/,
+      /GPT-5.4 Mini/,
+      /^GPT-5.2$/,
+    ]) {
+      expect(screen.queryByText(retired)).toBeNull();
+    }
     expect(screen.queryByText(/^GPT-5.6$/)).toBeNull();
     expect(screen.queryByText(/GPT-5.3 Codex/)).toBeNull();
     expect(screen.queryByText(/GPT-5.2 Codex/)).toBeNull();

@@ -171,7 +171,9 @@ export function contextWindowForModel(
   if (m.includes('[1m]')) return 1_000_000;
   if (engine === 'claude-code') return 200_000;
   if (engine === 'gemini-cli' || m.includes('gemini')) return 1_048_576;
-  if (engine === 'codex-cli' || m.startsWith('gpt-5') || m.includes('codex')) return 272_000;
+  // Codex serves Sol at 500K by default, every other Codex model at 272K.
+  if (/^gpt-6\.\d+-sol$/.test(m)) return 500_000;
+  if (engine === 'codex-cli' || m.startsWith('gpt-') || m.includes('codex')) return 272_000;
   if (engine === 'grok-cli' || m.includes('grok')) return 256_000;
   if (m.includes('claude') || m.includes('sonnet') || m.includes('opus') || m.includes('haiku')) {
     return 200_000;

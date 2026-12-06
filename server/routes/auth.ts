@@ -2294,13 +2294,13 @@ function filterStoredAgentEngineOverrides(
  * Selectable model ids for an engine, keyed by the requesting user.
  *
  * The static `config.engineValidModels` is the baseline. Codex's newer,
- * capability-gated models (gpt-6-astra / gpt-5.6-sol / -terra / -luna) live
+ * capability-gated models (gpt-6.2-astra / -sol, gpt-6.1-sol / -terra) live
  * outside that list — they're advertised at runtime only when the installed
  * codex-cli's `models_cache.json` lists the slug, and `/api/config/models`
  * resolves them per-user via `resolveSelectableCodexModels`. Mirror that exact
  * resolution here so override validation accepts precisely what the picker
- * offered the user. Without it the picker offers gpt-5.6-sol but the save 400s
- * and the pick never persists ("can't use gpt-5.6 for codex").
+ * offered the user. Without it the picker offers gpt-6.2-sol but the save 400s
+ * and the pick never persists.
  */
 function allowedModelsForEngine(engine: string, userId?: string | null): string[] {
   const staticAllowed = config.engineValidModels[engine];

@@ -61,10 +61,16 @@ const MODEL_LABELS = {
   'grok-4.7-high-fast': { label: 'Grok 4.7 Fast', short: '4.7 Fast' },
   'cursor-grok-4.6-high': { label: 'Cursor Grok 4.6', short: 'Grok 4.6' },
   'cursor-grok-4.5-high': { label: 'Cursor Grok 4.5', short: 'Grok 4.5' },
-  // gpt-5.3-codex / bare gpt-5.6 are retired from selection (rejected under
-  // ChatGPT OAuth); labels retained so historical sessions render cleanly.
+  // gpt-5.x ids are retired from selection (rejected under ChatGPT OAuth);
+  // labels retained so historical sessions render cleanly.
   'gpt-5.3-codex': { label: 'GPT-5.3 Codex', short: '5.3 Codex' },
   'gpt-5.6': { label: 'GPT-5.6', short: '5.6' },
+  // Offered when the account's Codex models cache lists no known model.
+  'codex-default': { label: 'Codex default', short: 'Default' },
+  'gpt-6.2-astra': { label: 'GPT-6.2 Astra', short: '6.2 Astra' },
+  'gpt-6.2-sol': { label: 'GPT-6.2 Sol', short: '6.2 Sol' },
+  'gpt-6.1-sol': { label: 'GPT-6.1 Sol', short: '6.1 Sol' },
+  'gpt-6.1-terra': { label: 'GPT-6.1 Terra', short: '6.1 Terra' },
   'gpt-6-sol': { label: 'GPT-6 Sol', short: '6 Sol' },
   'gpt-6-luna': { label: 'GPT-6 Luna', short: '6 Luna' },
   'gpt-6-astra': { label: 'GPT-6 Astra', short: 'Astra' },
@@ -114,8 +120,7 @@ function fallbackModelsForEngine(engine: any) {
       'composer-2.5',
       'cursor-grok-4.5-high',
     ];
-  if (engine === 'codex-cli')
-    return ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.2'];
+  if (engine === 'codex-cli') return ['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna'];
   if (engine === 'grok-cli')
     return [
       'grok-4.7',

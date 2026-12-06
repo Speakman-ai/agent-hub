@@ -23,11 +23,11 @@ describe('resolveCodexModelSelection', () => {
     return home;
   }
 
-  it.each(['gpt-6-sol', 'gpt-6-luna'])(
+  it.each(['gpt-6.2-sol', 'gpt-6.1-terra'])(
     'forwards %s only for an account advertising it',
     (model) => {
       const supportedHome = makeCodexHome('chatgpt', [model]);
-      const unsupportedHome = makeCodexHome('chatgpt', ['gpt-6-astra']);
+      const unsupportedHome = makeCodexHome('chatgpt', ['gpt-6-astra', 'gpt-6-sol']);
       expect(resolveCodexModelSelection(model, { CODEX_HOME: supportedHome }).passModel).toBe(true);
       expect(resolveCodexModelSelection(model, { CODEX_HOME: unsupportedHome }).passModel).toBe(
         false,
@@ -35,10 +35,10 @@ describe('resolveCodexModelSelection', () => {
     },
   );
 
-  it('uses the spawn environment home for a per-user GPT-5.6 capability check', () => {
-    const home = makeCodexHome('chatgpt', ['gpt-5.6-luna']);
+  it('uses the spawn environment home for a per-user GPT-6.2 capability check', () => {
+    const home = makeCodexHome('chatgpt', ['gpt-6.2-astra']);
 
-    const selection = resolveCodexModelSelection('gpt-5.6-luna', { CODEX_HOME: home });
+    const selection = resolveCodexModelSelection('gpt-6.2-astra', { CODEX_HOME: home });
 
     expect(selection).toEqual({
       passModel: true,
@@ -48,19 +48,19 @@ describe('resolveCodexModelSelection', () => {
   });
 
   it('uses the spawn home auth mode when the process home is different', () => {
-    const home = makeCodexHome('chatgpt', ['gpt-5.5']);
+    const home = makeCodexHome('chatgpt', ['gpt-6-sol']);
 
-    const selection = resolveCodexModelSelection('gpt-5.6-luna', { CODEX_HOME: home });
+    const selection = resolveCodexModelSelection('gpt-6.2-astra', { CODEX_HOME: home });
 
     expect(selection.authMode).toBe('chatgpt');
     expect(selection.passModel).toBe(false);
   });
 
   it('honors a resolved host Codex home even when HOME points elsewhere', () => {
-    const home = makeCodexHome('chatgpt', ['gpt-5.5']);
-    const processHome = makeCodexHome('apikey', ['gpt-5.6-luna']);
+    const home = makeCodexHome('chatgpt', ['gpt-6-sol']);
+    const processHome = makeCodexHome('apikey', ['gpt-6.2-astra']);
 
-    const selection = resolveCodexModelSelection('gpt-5.6-luna', { HOME: processHome }, home);
+    const selection = resolveCodexModelSelection('gpt-6.2-astra', { HOME: processHome }, home);
 
     expect(selection.codexHome).toBe(home);
     expect(selection.authMode).toBe('chatgpt');
