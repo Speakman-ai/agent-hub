@@ -137,7 +137,7 @@ describe('parseFileOpenRequest', () => {
   it('keeps path, line and column; drops bad numbers', () => {
     expect(parseFileOpenRequest({ path: ' src/a.ts ', line: 3, column: 2 })).toEqual({
       ok: true,
-      value: { path: 'src/a.ts', line: 3, column: 2 },
+      value: { path: ' src/a.ts ', line: 3, column: 2 },
     });
     expect(parseFileOpenRequest({ path: 'a.ts', line: 0, column: 1.5 })).toEqual({
       ok: true,

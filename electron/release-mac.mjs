@@ -459,6 +459,27 @@ function installCrossPlatformEsbuildForServer() {
   run('npm', ['install', '--no-save', '--force', spec], { cwd: serverDir });
 }
 
+/** npm normally installs only the host CPU; both DMGs need their own Koffi binary. */
+export function installCrossPlatformKoffiForMac(
+  root = ROOT,
+  arch = process.arch,
+  install = (spec) =>
+    run('npm', ['install', '--no-save', '--package-lock=false', '--force', spec], { cwd: root }),
+) {
+  const other = arch === 'arm64' ? 'x64' : arch === 'x64' ? 'arm64' : null;
+  if (!other) throw new Error(`Unsupported macOS build architecture: ${arch}`);
+  const version = JSON.parse(
+    readFileSync(join(root, 'node_modules/koffi/package.json'), 'utf8'),
+  ).version;
+  const name = `@koromix/koffi-darwin-${other}`;
+  const target = join(root, 'node_modules', name, 'package.json');
+  if (existsSync(target) && JSON.parse(readFileSync(target, 'utf8')).version === version) return;
+  install(`${name}@${version}`);
+  if (!existsSync(target) || JSON.parse(readFileSync(target, 'utf8')).version !== version) {
+    throw new Error(`Missing ${name}@${version}; cannot package atomic file rename.`);
+  }
+}
+
 /**
  * Turn the `latest-mac.yml` electron-builder wrote into the published feed:
  * only the zips (Squirrel.Mac installs those, never the DMGs), pointed at the
@@ -545,6 +566,7 @@ export async function main() {
   //    The build machine only gets its native @esbuild/darwin-* from npm ci.
   //    The other macOS arch is needed so tsx works inside that arch's DMG.
   installCrossPlatformEsbuildForServer();
+  installCrossPlatformKoffiForMac();
 
   // 3. Build and sign both DMGs (and update zips) in one electron-builder invocation
   console.log(`\nmacOS signing mode: ${signingMode}`);

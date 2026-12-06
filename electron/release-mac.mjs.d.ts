@@ -67,3 +67,9 @@ export function preflightUpdateFeed(deps: {
   upload: (args: string[]) => void;
   head: (url: string) => Promise<PublicHead>;
 }): Promise<void>;
+
+export function installCrossPlatformKoffiForMac(
+  root?: string,
+  arch?: string,
+  install?: (spec: string) => void,
+): void;

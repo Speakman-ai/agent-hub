@@ -192,6 +192,7 @@ export function resetVscodeMock(): void {
   mockState.settings.clear();
   mockState.output.clear();
   mockState.activeTextEditor = undefined;
+  window.tabGroups.activeTabGroup.activeTab = undefined;
   mockState.missingFiles.clear();
   mockState.shown.length = 0;
   mockState.textDocuments.length = 0;
@@ -359,6 +360,8 @@ export class InlineCompletionItem {
 }
 
 export const languages = {
+  getDiagnostics: vi.fn(() => []),
+  onDidChangeDiagnostics: vi.fn(() => disposable()),
   registerInlineCompletionItemProvider: vi.fn((selector: unknown, provider: unknown) => {
     const entry = { selector, provider };
     mockState.inlineProviders.push(entry);
@@ -762,7 +765,12 @@ export const window = {
     mockState.activeEditorListeners.push(listener);
     return disposable();
   }),
-  tabGroups: { all: [] as Array<{ tabs: Array<{ input: unknown; isDirty?: boolean }> }> },
+  tabGroups: {
+    all: [] as Array<{ tabs: Array<{ input: unknown; isDirty?: boolean }> }>,
+    activeTabGroup: { activeTab: undefined as { input: unknown; isDirty: boolean } | undefined },
+    onDidChangeTabs: vi.fn(() => disposable()),
+    onDidChangeTabGroups: vi.fn(() => disposable()),
+  },
   createStatusBarItem: vi.fn((id: string, alignment: number, priority: number) => {
     const item: MockStatusBarItem = {
       id,
@@ -844,6 +852,7 @@ export const window = {
   get visibleTextEditors() {
     return mockState.visibleEditors;
   },
+  onDidChangeTextEditorSelection: vi.fn(() => disposable()),
   onDidChangeVisibleTextEditors: vi.fn(() => disposable()),
   createTextEditorDecorationType: vi.fn((options: unknown) => {
     const type = { key: `decoration-${mockState.decorationTypes.length}`, options, dispose() {} };

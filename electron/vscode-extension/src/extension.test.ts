@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  commands,
   memento,
   mockDocument,
   mockState,
@@ -332,6 +333,25 @@ describe('epic view', () => {
 });
 
 describe('open file from the panel', () => {
+  it('opens preview tabs for a single click and pins them for a double click', async () => {
+    const { push } = harness();
+    for (const preview of [true, false]) {
+      push({
+        type: 'openFile',
+        id: preview ? 'e1' : 'e2',
+        path: '/work/session-1/src/a.ts',
+        line: 1,
+        column: 1,
+        preview,
+      });
+      await flush();
+      expect(commands.executeCommand).toHaveBeenCalledWith(
+        'vscode.open',
+        expect.objectContaining({ fsPath: '/work/session-1/src/a.ts' }),
+        expect.objectContaining({ preview }),
+      );
+    }
+  });
   it('acks the event, then opens the path at the line and column and reveals it', async () => {
     const { push, send } = harness();
     push({ type: 'openFile', id: 'e1', path: '/work/session-1/src/a.ts', line: 2, column: 3 });

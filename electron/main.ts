@@ -1,3 +1,4 @@
+import { createFilesController } from './code-view-files-ipc.js';
 /**
  * Electron main process for Agent Hub.
  *
@@ -731,6 +732,17 @@ function liveMainWindow(): BrowserWindow | null {
 
 // The Code view: a session's workbench inside the main window, over a
 // rectangle its page reserves (code-view-host.ts).
+const codeFiles = createFilesController({
+  state: () => codeViewHost.state(),
+  folder: (id) => codeModeWindows.folderOf(id),
+  shell: {
+    trashItem: (p) => shell.trashItem(p),
+    showItemInFolder: (p) => shell.showItemInFolder(p),
+    copy: (text) => clipboard.writeText(text),
+  },
+  send: (channel, value) => liveMainWindow()?.webContents.send(channel, value),
+  runCommand: (id, command) => codeModeWindows.runCommand(id, command),
+});
 const codeViewHost = createCodeViewHost({
   createWorkbench: ({ sessionId, folder, hubUrl, events }) => {
     const win = liveMainWindow();
@@ -768,7 +780,10 @@ const codeViewHost = createCodeViewHost({
       win.show();
       win.focus();
     },
-    send: (channel, payload) => liveMainWindow()?.webContents.send(channel, payload),
+    send: (channel, payload) => {
+      liveMainWindow()?.webContents.send(channel, payload);
+      if (channel === 'code-view:state-changed') codeFiles.reconcile();
+    },
   },
   confirmClose: (sessionIds) => confirmCodeModeClose(sessionIds, false),
   // The macOS menu's editor items and Close act on the session on screen.
@@ -850,6 +865,7 @@ const aiModelGateway = createAiModelGateway({
 const editorBridge = createEditorBridge({
   ai: aiModelGateway,
   // Read at call time: the search is created right below.
+  editorState: (target, state) => codeFiles.editorState(target, state),
   refAnswer: (sessionId, answer) => codeModeRefSearch.answer(sessionId, answer),
   unsavedAnswer: (sessionId, answer) => codeModeUnsavedFiles.answer(sessionId, answer),
   closeWindow: (sessionId) => codeModeWindows.closeWindow(sessionId),
@@ -1528,6 +1544,7 @@ function createWindow() {
   win.webContents.on('zoom-changed', () => setImmediate(refreshCodeView));
   win.webContents.on('did-navigate', () => {
     codeViewOpenReady = false;
+    codeFiles.dispose();
     codeViewHost.pageNavigated();
   });
   win.webContents.on('before-input-event', (event, input) => {
@@ -1570,6 +1587,7 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    codeFiles.dispose();
     codeViewHost.mainWindowClosed();
   });
 }
@@ -2085,6 +2103,18 @@ function loadedCodeViewSessionId(
   }
   return { ok: true, sessionId: parsed.value.sessionId };
 }
+
+ipcMain.handle('code-view:files', async (event, payload) => {
+  try {
+    const allowed = loadedCodeViewSessionId(event, payload);
+    if (!allowed.ok) return allowed;
+    const parsed = authorizeCodeView(event, payload);
+    if (!parsed.ok) return parsed;
+    return await codeFiles.request(parsed.value, payload);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
 
 // The composer's `@` picker for a session loaded in the Code view, answered by
 // the same editor search as the panel. Paths stay worktree-relative.

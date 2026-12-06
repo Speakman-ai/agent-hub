@@ -1,3 +1,4 @@
+import type { CodeEditorState } from '../shared/codeViewFiles.js';
 /**
  * Messages between the bundled Agent Hub editor extension and Electron main.
  *
@@ -13,7 +14,8 @@
  * response open, reconnecting with backoff. Each `data:` line is one
  * EditorBridgeEvent as JSON.
  *
- * This file is bundled into the extension, so it imports nothing.
+ * This file is bundled into the extension and has no runtime dependencies.
+ * Shared type-only imports are erased during the build.
  */
 
 /** Env vars the runtime passes to code-server. Only names with this prefix are accepted. */
@@ -111,6 +113,7 @@ export type EditorBridgeRequest =
   | { type: 'cancelReview' }
   /** The answer to a `refQuery` event, matched by `searchId`. */
   | { type: 'refAnswer'; answer: RefAnswer }
+  | { type: 'editorState'; state: CodeEditorState }
   /** The answer to an `unsavedQuery` event, matched by `queryId`. */
   | { type: 'unsavedAnswer'; answer: UnsavedAnswer }
   /** Open the desktop app's Settings on AI providers, where editor AI keys are entered. */
@@ -314,7 +317,7 @@ export type ComposerInsert = EditorSelection | AgentPrompt;
 /** Main to extension, over the events stream. */
 export type EditorBridgeEventBody =
   /** Open `path` (absolute, already checked to be inside the worktree) at a 1-based line and column. */
-  | { type: 'openFile'; path: string; line: number; column: number }
+  | { type: 'openFile'; path: string; line: number; column: number; preview?: boolean }
   /** A turn finished; `turn` lists what changed in the worktree during it. */
   | { type: 'turnChanges'; turn: TurnChangesSummary }
   /** A turn pushed earlier is no longer kept (its snapshot was dropped); forget it. */
@@ -383,6 +386,7 @@ export const EDITOR_COMMANDS = [
   'workbench.actions.view.problems',
   'workbench.action.terminal.toggleTerminal',
   'workbench.action.toggleSidebarVisibility',
+  'workbench.action.closeSidebar',
   'workbench.action.togglePanel',
   'workbench.action.toggleZenMode',
   'workbench.action.openSettings',
@@ -643,6 +647,12 @@ export function parseEditorBridgeRequest(
           }
         : selection;
     }
+    case 'editorState': {
+      const state = parseCodeEditorState(r.state);
+      return state
+        ? { ok: true, value: { type: 'editorState', state } }
+        : { ok: false, message: 'Invalid editor state.' };
+    }
     case 'refAnswer': {
       const answer = parseRefAnswer(r.answer);
       return answer
@@ -680,6 +690,27 @@ export function isRelativeWorktreePath(value: string): boolean {
   if (!value || value.length > MAX_PATH_LENGTH || value.includes('\0')) return false;
   if (value.startsWith('/') || value.includes('\\') || /^[A-Za-z]:/.test(value)) return false;
   return value.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+export function parseCodeEditorState(raw: unknown): CodeEditorState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (r.path !== null && (typeof r.path !== 'string' || !isRelativeWorktreePath(r.path)))
+    return null;
+  if (typeof r.dirty !== 'boolean' || typeof r.language !== 'string' || r.language.length > 100)
+    return null;
+  for (const field of ['line', 'column', 'problems']) {
+    if (typeof r[field] !== 'number' || !Number.isSafeInteger(r[field]) || (r[field] as number) < 0)
+      return null;
+  }
+  return {
+    path: r.path as string | null,
+    dirty: r.dirty,
+    language: r.language,
+    line: r.line as number,
+    column: r.column as number,
+    problems: r.problems as number,
+  };
 }
 
 export function parseEditorSelection(
@@ -790,7 +821,14 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;
   if (!isLine(r.line) || !isLine(r.column)) return null;
-  return { type: 'openFile', id: r.id, path: r.path, line: r.line, column: r.column };
+  return {
+    type: 'openFile',
+    id: r.id,
+    path: r.path,
+    line: r.line,
+    column: r.column,
+    ...(typeof r.preview === 'boolean' ? { preview: r.preview } : {}),
+  };
 }
 
 // ── Ship state ──────────────────────────────────────────────────────────────
