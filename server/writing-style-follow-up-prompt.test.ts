@@ -62,6 +62,7 @@ vi.mock('./project-model.js', () => ({
 import { buildEnrichedPrompt } from './chat.js';
 import {
   ANSWER_SCALE_RULE,
+  DIAGRAM_RULE,
   WRITING_STYLE_BLOCK,
   WRITING_STYLE_FOLLOW_UP_BLOCK,
 } from './writing-style-prompt.js';
@@ -117,6 +118,21 @@ describe('writing-style prompt blocks', () => {
 
     it('decouples answer length from how much work the answer took', () => {
       expect(WRITING_STYLE_BLOCK).toMatch(/no bearing on how long it should be/i);
+    });
+  });
+
+  describe('diagram rule', () => {
+    it('tells agents to draw diagrams as mermaid fences instead of ASCII art', () => {
+      expect(DIAGRAM_RULE).toMatch(/```mermaid/);
+      expect(DIAGRAM_RULE).toMatch(/not ASCII art/i);
+      expect(WRITING_STYLE_BLOCK).toContain(DIAGRAM_RULE);
+    });
+
+    it('ships on the first turn and is reminded on every later turn', () => {
+      const first = buildEnrichedPrompt(makeProject(), makeAgent(), { isFirstMessage: true });
+      expect(first).toContain(DIAGRAM_RULE);
+      const later = buildEnrichedPrompt(makeProject(), makeAgent(), { isFirstMessage: false });
+      expect(later).toMatch(/```mermaid fence, never ASCII box art/);
     });
   });
 
