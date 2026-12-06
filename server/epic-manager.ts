@@ -836,7 +836,9 @@ export class EpicManager implements EpicManagerPort {
     for (const row of rows) {
       if (row.kind !== 'ready' || !row.card_id || !this.isOffered(row.card_id)) continue;
       const card = this.deps.stmts.getKanbanCard.get(row.card_id) as KanbanCardRow | undefined;
-      if (!card) continue;
+      // A card taken off the epic after it was queued would be refused at
+      // Session forward, so the manager must not be told to start it.
+      if (!card || card.epic_id !== epicId) continue;
       ready.set(card.id, { card, agentId: row.agent_id ?? '', phaseId: row.phase_id });
     }
     // A forward already posted is still in its Auto start countdown. Listing
