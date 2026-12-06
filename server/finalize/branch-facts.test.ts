@@ -135,3 +135,17 @@ describe('branch-facts commit parsing', () => {
     expect(await collectPrDiffStat(sessionPath, 'nope', ENV)).toBe('');
   });
 });
+
+describe('branch-facts for a pinned head', () => {
+  it('describes the pushed commit, not later commits on the branch', async () => {
+    await commitFile(sessionPath, 'pushed.txt', 'p', 'Pushed commit');
+    const pushed = await git(sessionPath, 'rev-parse', 'HEAD');
+    await commitFile(sessionPath, 'later.txt', 'l', 'Later commit');
+
+    const commits = await collectPrCommits(sessionPath, 'main', ENV, pushed);
+    expect(commits.map((c) => c.subject)).toEqual(['Pushed commit']);
+    const diffStat = await collectPrDiffStat(sessionPath, 'main', ENV, pushed);
+    expect(diffStat).toContain('pushed.txt');
+    expect(diffStat).not.toContain('later.txt');
+  });
+});

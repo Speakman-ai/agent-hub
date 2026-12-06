@@ -457,7 +457,9 @@ export type EpicWorkerEventKind =
   /** A worker finished on its machine and waits for someone to press Finalize. */
   | 'finalize_wait'
   /** A worker's approved Finalize run sits at ready to push and automation has not pushed it. */
-  | 'finalize_parked';
+  | 'finalize_parked'
+  /** A worker's PR was pushed, but the automated merge was refused; it waits for a person. */
+  | 'merge_blocked';
 
 export interface EpicWorkerEvent {
   kind: EpicWorkerEventKind;

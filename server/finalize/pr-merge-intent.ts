@@ -107,6 +107,13 @@ export function headPushRefusal(
   return null;
 }
 
+/**
+ * Broadcast when an automated merge of a Finalize-pushed PR was refused and the
+ * PR waits for a person. The notification fan-out turns it into an inbox entry
+ * for the session owner.
+ */
+export const AUTO_MERGE_BLOCKED_EVENT = 'finalize_auto_merge_blocked';
+
 /** Why an automated push left its PR open, phrased for the session timeline. */
 export type PrWaitReason =
   | { kind: 'manual_merge' }

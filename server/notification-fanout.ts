@@ -74,6 +74,7 @@ import {
 } from '../shared/utils/notificationCategories.js';
 import type { BroadcastFn } from './types.js';
 import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
+import { AUTO_MERGE_BLOCKED_EVENT } from './finalize/pr-merge-intent.js';
 
 export const NOTIFICATION_CREATED_EVENT = 'notification_created';
 
@@ -604,6 +605,30 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         projectId: str(data.projectId) ?? null,
         sourceKey: `card_assigned:${cardId}:${userId}:${str(data.assignmentId) ?? uuidv4()}`,
         recipients: { kind: 'users', userIds: [userId] },
+      };
+    }
+
+    case AUTO_MERGE_BLOCKED_EVENT: {
+      const sessionId = broadcastSessionId(data);
+      const prUrl = str(data.prUrl);
+      if (!sessionId || !prUrl) return null;
+      const name = str(data.sessionName);
+      const detail = str(data.detail);
+      return {
+        category: 'escalation',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title: 'Pull request waits for a merge',
+        body: `${name ? `"${name}"` : 'A session'} pushed, but auto-merge did not go through${detail ? ` (${detail})` : ''}`,
+        data: {
+          projectId: data.projectId,
+          sessionId,
+          prUrl,
+          type: 'escalation',
+        },
+        projectId: str(data.projectId) ?? null,
+        sourceKey: `auto_merge_blocked:${sessionId}:${prUrl}:${detail ?? ''}`,
+        recipients: { kind: 'session', sessionId },
       };
     }
 

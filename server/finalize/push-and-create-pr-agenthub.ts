@@ -29,6 +29,8 @@ import {
   collectPrCommits,
   collectPrDiffStat,
   execGit,
+  prHeadRevision,
+  recordPushUpstream,
   resolveExpectedRemoteSha,
   resolvePrSummaryOverride,
   type PrSummaryConfig,
@@ -110,15 +112,21 @@ export async function pushAndCreateNativePr(
     args.branch,
     process.env,
   );
-  await execGit('git', buildForceWithLeasePushArgs(args.branch, expectedRemoteSha), {
+  await execGit('git', buildForceWithLeasePushArgs(args.branch, expectedRemoteSha, args.headSha), {
     cwd: args.worktreePath,
     timeout: PUSH_TIMEOUT_MS,
     maxBuffer: MAX_BUFFER,
   });
+  await recordPushUpstream(args.worktreePath, args.branch, args.headSha, process.env);
 
   const [commits, diffStat] = await Promise.all([
-    collectPrCommits(args.worktreePath, args.baseBranch, process.env),
-    collectPrDiffStat(args.worktreePath, args.baseBranch, process.env),
+    collectPrCommits(args.worktreePath, args.baseBranch, process.env, prHeadRevision(args.headSha)),
+    collectPrDiffStat(
+      args.worktreePath,
+      args.baseBranch,
+      process.env,
+      prHeadRevision(args.headSha),
+    ),
   ]);
   const override =
     config || complete

@@ -103,11 +103,12 @@ export async function collectPrCommits(
   worktreePath: string,
   baseBranch: string,
   env: NodeJS.ProcessEnv,
+  head = 'HEAD',
 ): Promise<CommitInfo[]> {
   const ref = await resolveBaseRef(worktreePath, baseBranch, env);
   if (!ref) return [];
   try {
-    const { stdout } = await execGit('git', ['log', `${ref}..HEAD`, '-z', '--format=%s%n%b'], {
+    const { stdout } = await execGit('git', ['log', `${ref}..${head}`, '-z', '--format=%s%n%b'], {
       cwd: worktreePath,
       env,
       timeout: READ_TIMEOUT_MS,
@@ -129,16 +130,17 @@ export async function collectPrCommits(
   }
 }
 
-/** `git diff --stat <base>...HEAD`, or `''` when the base ref does not resolve. */
+/** `git diff --stat <base>...<head>`, or `''` when the base ref does not resolve. */
 export async function collectPrDiffStat(
   worktreePath: string,
   baseBranch: string,
   env: NodeJS.ProcessEnv,
+  head = 'HEAD',
 ): Promise<string> {
   const ref = await resolveBaseRef(worktreePath, baseBranch, env);
   if (!ref) return '';
   try {
-    const { stdout } = await execGit('git', ['diff', '--stat', `${ref}...HEAD`], {
+    const { stdout } = await execGit('git', ['diff', '--stat', `${ref}...${head}`], {
       cwd: worktreePath,
       env,
       timeout: READ_TIMEOUT_MS,
