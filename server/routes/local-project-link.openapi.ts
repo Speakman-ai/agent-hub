@@ -41,6 +41,10 @@ export const ProjectRemoteLinkSchema = registerComponent(
         .optional()
         .openapi({ description: '`owner/repo` when `source` is `github`.' }),
       linkedAt: z.string(),
+      gateway: z.boolean().optional().openapi({
+        description:
+          "The project's data lives on the Hub; the desktop server forwards the project's REST calls to it.",
+      }),
     })
     .openapi({ description: "A local project's link to a project on a remote Hub." }),
 );
@@ -113,6 +117,10 @@ export const LinkBody = z
         description:
           "When no remote points at the project's repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is.",
       }),
+    gateway: z.boolean().optional().openapi({
+      description:
+        "Serve the project's data from the Hub: the desktop server forwards its project, session and agent calls there. Off by default, which keeps the local data.",
+    }),
   })
   .openapi({ description: 'Body for PUT /api/local/projects/{projectId}/remote-link.' });
 

@@ -32,7 +32,7 @@ import type {
 export const REMOTE_PROXY_PREFIX = '/api/local/remote-proxy';
 export const BOARD_URL_ENV = 'AGENT_HUB_BOARD_URL';
 export const BOARD_PROJECT_ENV = 'AGENT_HUB_BOARD_PROJECT_ID';
-const REMOTE_PROXY_TIMEOUT_MS = 30_000;
+export const REMOTE_PROXY_TIMEOUT_MS = 30_000;
 
 type RemoteTarget = Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'>;
 

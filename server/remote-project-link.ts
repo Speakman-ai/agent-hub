@@ -12,6 +12,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isLocalBundledServer } from './local-mode.js';
+import { forgetHubGatewayProject } from './hub-gateway.js';
 import { projectWorksInPlace } from './project-mode.js';
 import {
   getRemoteHubBridge,
@@ -546,6 +547,8 @@ export interface GitRemoteAction {
 export interface LinkInput extends CheckInput {
   /** Add or repoint a remote when the check finds none. */
   gitRemote?: GitRemoteAction;
+  /** Serve the project's data from the Hub through the gateway (`hub-gateway.ts`). */
+  gateway?: boolean;
 }
 
 export interface LinkDeps {
@@ -628,8 +631,10 @@ export async function linkLocalProject(
     source: check.source === 'github' ? 'github' : 'hub',
     ...(check.source === 'github' && check.githubRepo ? { githubRepo: check.githubRepo } : {}),
     linkedAt: (deps.now?.() ?? new Date()).toISOString(),
+    ...(input.gateway ? { gateway: true } : {}),
   };
   project.remoteLink = remoteLink;
+  forgetHubGatewayProject(project.id);
   deps.saveProjects();
   deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
   return { remoteLink, check };
@@ -642,6 +647,7 @@ export function unlinkLocalProject(deps: LinkDeps, project: Project | null): voi
   const p = project;
   if (!p.remoteLink) return;
   delete p.remoteLink;
+  forgetHubGatewayProject(p.id);
   deps.saveProjects();
   deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
 }

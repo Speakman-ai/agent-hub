@@ -10238,6 +10238,37 @@ components:
         - createdAt
         - updatedAt
       description: Scheduled AI digest posted into a channel as a system message.
+    HubGatewayError:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          enum:
+            - hub_offline
+            - hub_auth
+            - project_ambiguous
+          description: "`hub_offline` (HTTP 502): the Hub did not answer within the remote timeout. `hub_auth` (HTTP 422): there is no saved sign-in for the Hub, or the Hub rejected it. `project_ambiguous` (HTTP 409): a session or message id belongs to several linked projects and the request has no `X-Agent-Hub-Project` header naming one of them."
+        projectId:
+          type: string
+          nullable: true
+          description: Local id of the linked project; null for `project_ambiguous`.
+        hub:
+          type: string
+          nullable: true
+          description: Host of the linked Hub.
+        projectIds:
+          type: array
+          items:
+            type: string
+          description: "`project_ambiguous` only: the linked projects that have the id."
+      required:
+        - error
+        - code
+        - projectId
+        - hub
+      description: Returned by any forwarded route of a linked project when its Hub cannot serve it. Never contains the Hub key.
     InfraAlertRoutingEntry:
       type: object
       properties:
@@ -13345,6 +13376,9 @@ components:
           description: "`owner/repo` when `source` is `github`."
         linkedAt:
           type: string
+        gateway:
+          type: boolean
+          description: The project's data lives on the Hub; the desktop server forwards the project's REST calls to it.
       required:
         - hubId
         - hubUrl
@@ -48802,6 +48836,66 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HubChatErrorResponse"
+  /api/local/hub-gateway/projects:
+    get:
+      tags:
+        - Local
+      summary: List linked projects served by their Hub
+      description: "Desktop app only. Projects whose REST calls the local server forwards to the linked Hub project, with the reachability seen on the last forwarded call. Project, session, agent (`/api/agents/{id}/...` and `GET /api/agents?projectId=`) and message routes of these projects are answered by the Hub with project ids rewritten to the local id; the bare `/api/projects/{id}` row stays local. Agents on a linked Hub carry ids unique on this machine, `hub~{hubKey}~{agentId}` (hubKey: 12 hex chars of the SHA-256 of the Hub base URL), in every response (agent lists, `agent_id`-style fields) and are rewritten back on requests; `/api/agents/{id}/...` with such an id goes to that Hub through any project linked to it, and any other agent id stays local. Project ids of every linked project on the Hub are rewritten both ways, not only the routed one. A session or message id goes to the project named by the `X-Agent-Hub-Project` header (the project the UI shows) once that project's Hub confirms it; otherwise to the linked project it was seen on (`project_ambiguous` when several), else to whichever linked Hub has it. A local session or message stays local. `GET /api/projects` and `GET /api/agents` list each linked project's agents from its Hub. `POST /api/agents` with a linked `projectId` creates the agent on that Hub. Errors use `HubGatewayError`."
+      responses:
+        "200":
+          description: Linked projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        projectId:
+                          type: string
+                          description: Local project id.
+                        hub:
+                          type: string
+                          description: Hub host.
+                        hubUrl:
+                          type: string
+                        remoteProjectId:
+                          type: string
+                          description: Project id on the Hub.
+                        status:
+                          type: string
+                          enum:
+                            - unknown
+                            - ok
+                            - offline
+                            - signed_out
+                          description: Result of the last forwarded call; `unknown` before the first.
+                      required:
+                        - projectId
+                        - hub
+                        - hubUrl
+                        - remoteProjectId
+                        - status
+                required:
+                  - projects
+        "404":
+          description: Not a desktop server.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+                  - code
   /api/projects/{projectId}/infra/alert-routing:
     get:
       tags:
@@ -52220,6 +52314,9 @@ paths:
                     - action
                     - name
                   description: "When no remote points at the project's repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is."
+                gateway:
+                  type: boolean
+                  description: "Serve the project's data from the Hub: the desktop server forwards its project, session and agent calls there. Off by default, which keeps the local data."
               required:
                 - hubId
                 - remoteProjectId

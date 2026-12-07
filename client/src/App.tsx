@@ -263,6 +263,11 @@ import {
   pendingLessonCountsSnapshot,
 } from '@shared/utils/pendingLessonCounts';
 import { api } from './utils/api';
+import {
+  gatewayProjectHeaders,
+  projectIdForAgent,
+  setGatewayProjectHint,
+} from './utils/gatewayProject';
 import { openSummariesChannel } from './utils/summariesChannel';
 import { shouldSuppressToast } from './utils/toastPolicy';
 import {
@@ -2253,8 +2258,9 @@ function HubApp({
   if (!diffFileCountRefresherRef.current) {
     diffFileCountRefresherRef.current = createDiffFileCountRefresher({
       fetchCount: async (sessionId: any) => {
-        const res = await fetch(`${getApiBase()}/sessions/${sessionId}/changes`, {
-          headers: getAuthHeaders(),
+        const url = `${getApiBase()}/sessions/${sessionId}/changes`;
+        const res = await fetch(url, {
+          headers: { ...getAuthHeaders(), ...gatewayProjectHeaders(url) },
         });
         if (!res.ok) return null;
         const body = await res.json();
@@ -5321,9 +5327,10 @@ function HubApp({
   const stopSessionPreviewRuntime = useCallback(async (sessionId: any) => {
     if (!sessionId) return;
     try {
-      await fetch(`${getApiBase()}/sessions/${encodeURIComponent(sessionId)}/preview/stop`, {
+      const url = `${getApiBase()}/sessions/${encodeURIComponent(sessionId)}/preview/stop`;
+      await fetch(url, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: { ...getAuthHeaders(), ...gatewayProjectHeaders(url) },
       });
     } catch {
       /* ignore */
@@ -7293,8 +7300,7 @@ function HubApp({
     if (currentView === 'support' && supportProjectId) return supportProjectId;
     if (currentView === 'replays' && replaysProjectId) return replaysProjectId;
     if (currentView === 'security' && securityProjectId) return securityProjectId;
-    const byAgent = projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId));
-    return byAgent?.id || projects[0]?.id || null;
+    return projectIdForAgent(projects, activeAgentId) || projects[0]?.id || null;
   }, [
     currentView,
     workflowEditRoute,
@@ -7308,6 +7314,10 @@ function HubApp({
     projects,
     activeAgentId,
   ]);
+
+  useEffect(() => {
+    setGatewayProjectHint(currentProjectId);
+  }, [currentProjectId]);
 
   // Build the handler map inline — useKeyboardShortcuts reads the latest map
   // via a ref, so rebuilding on every render is cheap and avoids stale closures.

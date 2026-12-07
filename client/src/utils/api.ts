@@ -3,6 +3,7 @@ import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
+import { gatewayProjectHeaders } from './gatewayProject';
 import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { SessionPoller } from '@shared/utils/sessionPoller';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
@@ -736,6 +737,8 @@ export interface ProjectRemoteLinkWire {
   source?: 'hub' | 'github';
   githubRepo?: string;
   linkedAt: string;
+  /** The project's data is served by the Hub through the desktop gateway. */
+  gateway?: boolean;
 }
 
 export type GitTransportWire = 'https' | 'ssh';
@@ -852,6 +855,7 @@ async function fetchJSON<T = any>(url: string, options: FetchJsonOptions = {}): 
       headers: {
         'Content-Type': 'application/json',
         ...authHeaders,
+        ...gatewayProjectHeaders(url),
         ...(fetchOpts.headers as Record<string, string> | undefined),
       },
       signal: fetchOpts.signal || (timeoutMs === null ? undefined : AbortSignal.timeout(timeoutMs)),
@@ -3850,7 +3854,7 @@ export const api = {
   deleteAgent: (agentId: any) =>
     fetch(`${getApiBase()}/agents/${agentId}`, {
       method: 'DELETE',
-      headers: { ...getAuthHeaders() },
+      headers: { ...getAuthHeaders(), ...gatewayProjectHeaders(`/agents/${agentId}`) },
     }).then((res: any) => {
       if (!res.ok) throw new Error(`API error: ${res.status}`);
       return null;
@@ -5134,12 +5138,13 @@ export const api = {
   post: (url: any, data: any) =>
     fetchJSON(url, { method: 'POST', ...(data && { body: JSON.stringify(data) }) }),
   del: (url: any) =>
-    fetch(`${getApiBase()}${url}`, { method: 'DELETE', headers: { ...getAuthHeaders() } }).then(
-      (res: any) => {
-        if (!res.ok) throw new Error(`API error: ${res.status}`);
-        return res.json().catch(() => null);
-      },
-    ),
+    fetch(`${getApiBase()}${url}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders(), ...gatewayProjectHeaders(String(url)) },
+    }).then((res: any) => {
+      if (!res.ok) throw new Error(`API error: ${res.status}`);
+      return res.json().catch(() => null);
+    }),
 
   // Server Logs
   getServerLogs: () => fetchJSON('/server-logs'),

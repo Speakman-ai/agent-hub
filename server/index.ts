@@ -458,6 +458,8 @@ import { isLocalBundledServer } from './local-mode.js';
 import { onApiKeysRevoked, verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
 import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
+import createHubGatewayRoutes from './routes/hub-gateway.js';
+import { createHubGatewayMiddleware } from './hub-gateway.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
 import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
@@ -2862,6 +2864,17 @@ export const routeDeps: RouteDeps = {
 // (not 403) so we don't leak the existence of private projects to
 // non-members. DELETE on the project itself is allowed through so the
 // route handler can apply its own Owner kill-switch logic.
+// Desktop app: a project linked to a Hub with `remoteLink.gateway` is served
+// by that Hub. Mounted ahead of every project, session and agent router so
+// the client keeps calling the normal paths. Local mode only.
+app.use(
+  createHubGatewayMiddleware({
+    findProject,
+    getProjects,
+    hasLocalSession: (id) => !!stmts!.getSession.get(id),
+    hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
+  }),
+);
 app.use('/api/projects/:projectId', createProjectVisibilityGate({ findProject }));
 app.use(createOrganizationRuntimeRoutes(routeDeps));
 
@@ -3129,6 +3142,7 @@ app.use(
 );
 app.use(createLocalProjectLinkRoutes(routeDeps));
 app.use(createLocalRemoteProxyRoutes(routeDeps));
+app.use(createHubGatewayRoutes(routeDeps));
 app.use(createLocalCloudFinalizeRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
