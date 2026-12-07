@@ -59,3 +59,87 @@ registerPath({
     401: { description: 'No valid personal API key was offered.' },
   },
 });
+
+const ChromeConnectRequestSchema = z
+  .object({
+    requestId: z.string(),
+    sessionId: z.string(),
+    reason: z.string().openapi({ description: 'What the agent wants the Chrome for.' }),
+    requestedAt: z.number(),
+    expiresAt: z.number(),
+  })
+  .openapi({ description: 'A turn parked until the session owner connects their Chrome.' });
+
+const SessionIdParam = z.object({ sessionId: z.string() });
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/chrome-connect',
+  tags: ['Chrome extension'],
+  summary: 'The Connect your Chrome card of a session',
+  description:
+    "Whether the session's turn waits for the caller's Chrome (the agent's `chrome` op `connect`), and whether a Chrome of the caller is connected now. Only the session owner may read it. The card closes when the owner's extension connects; another user's extension never resumes it.",
+  request: { params: SessionIdParam },
+  responses: {
+    200: {
+      description: 'Card state.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            request: ChromeConnectRequestSchema.nullable(),
+            connected: z.boolean(),
+            hubUrl: z
+              .string()
+              .nullable()
+              .openapi({ description: "The Hub's public address when configured." }),
+          }),
+        },
+      },
+    },
+    401: {
+      description: 'No per-user identity on the request.',
+      content: { 'application/json': { schema: ErrorSchema } },
+    },
+    404: {
+      description: 'No such session, or the caller does not own it.',
+      content: { 'application/json': { schema: ErrorSchema } },
+    },
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/sessions/{sessionId}/chrome-connect/cancel',
+  tags: ['Chrome extension'],
+  summary: 'Cancel a Connect your Chrome card',
+  description:
+    'Ends the wait; the agent gets a refusal observation and the turn continues. `requestId` must match the open card, so a stale Cancel cannot end a newer one.',
+  request: {
+    params: SessionIdParam,
+    body: {
+      content: { 'application/json': { schema: z.object({ requestId: z.string() }) } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Cancelled.',
+      content: { 'application/json': { schema: z.object({ ok: z.literal(true) }) } },
+    },
+    400: {
+      description: 'requestId missing.',
+      content: { 'application/json': { schema: ErrorSchema } },
+    },
+    401: {
+      description: 'No per-user identity on the request.',
+      content: { 'application/json': { schema: ErrorSchema } },
+    },
+    404: {
+      description: 'No such session, or the caller does not own it.',
+      content: { 'application/json': { schema: ErrorSchema } },
+    },
+    409: {
+      description: 'Nothing is waiting, or the card was already closed.',
+      content: { 'application/json': { schema: ErrorSchema } },
+    },
+  },
+});

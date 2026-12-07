@@ -135,6 +135,7 @@ import FinalizeChecksLiveBlock from './components/finalize/FinalizeChecksLiveBlo
 import FinalizeStepLogModal from './components/finalize/FinalizeStepLogModal';
 import ResolveSessionPrBanner from './components/ResolveSessionPrBanner';
 import SessionApprovalBanner from './components/SessionApprovalBanner';
+import ChromeConnectCard, { CHROME_CONNECT_WS_EVENT } from './components/ChromeConnectCard';
 import SessionPollerBanner from './components/SessionPollerBanner';
 import { APPROVAL_WS_EVENT } from './components/ApprovalActions';
 import {
@@ -3679,6 +3680,12 @@ function HubApp({
         case 'approval_requested':
         case 'approval_resolved':
           window.dispatchEvent(new CustomEvent(APPROVAL_WS_EVENT, { detail: data }));
+          break;
+
+        // The Connect your Chrome card opens and closes with the turn's wait.
+        case 'chrome_connect_requested':
+        case 'chrome_connect_resolved':
+          window.dispatchEvent(new CustomEvent(CHROME_CONNECT_WS_EVENT, { detail: data }));
           break;
 
         // Support ticket queue
@@ -10102,6 +10109,9 @@ function HubApp({
                           onOpenSettings={(view) => setCurrentView(view)}
                         />
                         {activeSessionId && <SessionApprovalBanner sessionId={activeSessionId} />}
+                        {activeSessionId && (
+                          <ChromeConnectCard sessionId={activeSessionId} wsConnected={connected} />
+                        )}
                         <MessageInput
                           ref={messageInputRef}
                           onSend={handleSend}

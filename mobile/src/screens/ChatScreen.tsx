@@ -23,6 +23,7 @@ import StreamingMessage from '../components/StreamingMessage';
 import ThinkingIndicator from '../components/ThinkingIndicator';
 import MessageInput from '../components/MessageInput';
 import SessionApprovalCard from '../components/SessionApprovalCard';
+import ChromeConnectCard from '../components/ChromeConnectCard';
 import SessionPollerBanner from '../components/SessionPollerBanner';
 import SessionEngineModelSheet from '../components/SessionEngineModelSheet';
 import AgentSwitcher from '../components/AgentSwitcher';
@@ -870,6 +871,7 @@ export default function ChatScreen({
             </SessionForwardDockContext.Provider>
 
             <SessionApprovalCard sessionId={activeSessionId ?? null} />
+            <ChromeConnectCard sessionId={activeSessionId ?? null} wsConnected={connected} />
             {orchestrateParentId || panelChips.length > 0 ? (
               <ScrollView
                 horizontal

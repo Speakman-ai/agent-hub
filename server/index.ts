@@ -368,6 +368,7 @@ import {
 } from './chrome-extension/hub-wiring.js';
 import { setChromeMachineRelay } from './chrome-extension/session-transport.js';
 import { chromeSessionLive, requestChromeAccess } from './chrome-extension/chrome-session-grant.js';
+import { waitForChromeConnect } from './chrome-extension/chrome-connect-handoff.js';
 import createEpicRunTargetRoutes from './routes/epic-run-target.js';
 import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
@@ -3118,7 +3119,12 @@ app.use(createMeBrowserProfilesRoutes(routeDeps));
 app.use(createApprovalsRoutes(routeDeps));
 app.use(createLocalRemoteHubsRoutes({ broadcast }));
 app.use(createDesktopRunnersRoutes());
-app.use(createChromeExtensionRoutes());
+app.use(
+  createChromeExtensionRoutes({
+    ownerOf: getSessionOwner,
+    hubUrl: () => config.publicUrl ?? null,
+  }),
+);
 app.use(createLocalProjectLinkRoutes(routeDeps));
 app.use(createLocalRemoteProxyRoutes(routeDeps));
 app.use(createLocalCloudFinalizeRoutes(routeDeps));
@@ -3296,6 +3302,23 @@ const chromeExtensionHub = installChromeExtensionHub(server, {
           sessionLive: () =>
             chromeSessionLive(stmts!.getSession.get(sessionId) as SessionRow | undefined),
         },
+      );
+    },
+    // A desktop-run session's Connect your Chrome card is shown and waited on here.
+    requestConnect: (userId, sessionId, reason) => {
+      const row = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+      const found = row ? findAgent(row.agent_id) : null;
+      return waitForChromeConnect(
+        {
+          sessionId,
+          ownerUserId: userId,
+          agentId: row?.agent_id ?? '',
+          agentName: found?.agent.name ?? null,
+          projectId: found?.project?.id ?? null,
+          sessionName: row?.name ?? null,
+        },
+        reason,
+        { broadcast, isConnected: () => chromeExtensionRegistry.isConnected(userId) },
       );
     },
   },

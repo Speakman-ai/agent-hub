@@ -30,6 +30,10 @@ import {
 } from './chrome-extension/chrome-react.js';
 import { chromeTransportFor } from './chrome-extension/session-transport.js';
 import {
+  createChromeConnect,
+  createRelayedChromeConnect,
+} from './chrome-extension/chrome-connect-handoff.js';
+import {
   chromeSessionLive,
   createChromeSessionGate,
   createRelayedChromeSessionGate,
@@ -7585,6 +7589,26 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 });
                 const c = await runChromeReActStep(sessionId, action.chrome, {
                   transport: chromeTransport,
+                  // The Connect your Chrome card waits on the Hub the extension dials.
+                  connect: cloudRun
+                    ? createRelayedChromeConnect(chromeTransport, {
+                        isCancelled: () => isReactChainCancelRequested(sessionId),
+                      })
+                    : createChromeConnect(
+                        {
+                          sessionId,
+                          ownerUserId: session!.owner_user_id ?? null,
+                          agentId: agent.id,
+                          agentName: agent.name,
+                          projectId: project?.id ?? null,
+                          sessionName: session!.name ?? null,
+                        },
+                        {
+                          broadcast,
+                          isConnected: () => chromeTransport.connected() === true,
+                          isCancelled: () => isReactChainCancelRequested(sessionId),
+                        },
+                      ),
                   // Only the owner's answer opens their Chrome to this session;
                   // a desktop-run session's Hub raises and holds that answer.
                   sessionGate: cloudRun

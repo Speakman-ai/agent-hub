@@ -9,6 +9,7 @@ import { attachChromeExtensionWebSocket } from './websocket.js';
 import type { ChromeExtensionRegistry } from './registry.js';
 import { createChromeHubRelay, type ChromeHubRelayDeps } from './hub-relay.js';
 import { clearChromeSessionGrant } from './chrome-session-grant.js';
+import { abortChromeConnect, attachChromeConnectToRegistry } from './chrome-connect-handoff.js';
 import {
   CHROME_MAX_LISTED_SESSIONS,
   type ChromeExtensionSessionInfo,
@@ -73,6 +74,7 @@ export function observeBroadcastForChrome(
 ): void {
   if (data.type !== 'session_deleted' || typeof data.sessionId !== 'string') return;
   clearChromeSessionGrant(data.sessionId);
+  abortChromeConnect(data.sessionId, 'the session was archived or deleted');
   deps.registry.closeSession(deps.ownerOf(data.sessionId), data.sessionId);
 }
 
@@ -114,12 +116,15 @@ export function installChromeExtensionHub(
   };
   deps.registry.on('list-sessions', onList);
   const relay = createChromeHubRelay({ ...deps.relay, chrome: deps.registry });
+  // A Connect your Chrome card resumes when its owner's extension dials in.
+  const detachConnect = attachChromeConnectToRegistry(deps.registry);
   return {
     /** Recheck every socket's key now (after a revocation). */
     revalidate: () => socket.revalidate(),
     close() {
       socket.close();
       relay.dispose();
+      detachConnect();
       deps.registry.off('list-sessions', onList);
     },
   };

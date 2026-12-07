@@ -157,13 +157,13 @@ describe('runChromeReActStep', () => {
           's1',
         ),
       ).toBe(false);
-      expect(
-        await chromePromptSectionFor(
-          transport(() => r, null),
-          's1',
-          true,
-        ),
-      ).toBe('');
+      const section = await chromePromptSectionFor(
+        transport(() => r, null),
+        's1',
+        true,
+      );
+      expect(section).toContain('"op":"connect"');
+      expect(section).not.toContain('new_tab');
     }
     const yes = transport(
       () => ({ ok: true, tab: null, data: { op: 'probe', connected: true } }),

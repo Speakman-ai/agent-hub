@@ -23,6 +23,8 @@ import type { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
 import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import { notConnectedResult, type ChromeExtensionRegistry } from './registry.js';
 import { chromeOpClass } from './chrome-react.js';
+import { abortChromeConnect } from './chrome-connect-handoff.js';
+import type { ChromeConnectOutcome } from '../../shared/utils/chromeConnect.js';
 import {
   cancelChromeAccessCards,
   chromeRelayPermitted,
@@ -46,6 +48,15 @@ export interface ChromeHubRelayDeps {
    * Chrome. Without it every `chrome_access` is refused, so access stays closed.
    */
   requestAccess?(userId: string, sessionId: string, forOp: string): Promise<ChromeAccessOutcome>;
+  /**
+   * Put up the Connect your Chrome card for the owner on this Hub and wait
+   * for their extension. Without it `chrome_connect` is refused.
+   */
+  requestConnect?(
+    userId: string,
+    sessionId: string,
+    reason: string,
+  ): Promise<{ outcome: ChromeConnectOutcome | 'already_connected'; detail?: string }>;
   logger?: { warn: (m: string) => void };
 }
 
@@ -90,6 +101,9 @@ export async function answerChromeOp(
     endChromeOnceGrant(userId, frame.sessionId);
     return { ...base, result: { ok: true, tab: null, data: { op: 'chrome_access_done' } } };
   }
+  if (op === 'chrome_connect' || op === 'chrome_connect_cancel') {
+    return { ...base, result: await answerConnect(deps, userId, machineId, frame, op) };
+  }
   if (op === 'probe') {
     // Answered here: the extension has no probe, and only a yes counts.
     if (!chromeRelayAllowed(deps, userId, machineId, frame.sessionId)) {
@@ -133,6 +147,41 @@ export async function answerChromeOp(
     result = notConnectedResult(op);
   }
   return { ...base, result };
+}
+
+async function answerConnect(
+  deps: ChromeHubRelayDeps,
+  userId: string,
+  machineId: string,
+  frame: RunnerChromeOpFrame,
+  op: 'chrome_connect' | 'chrome_connect_cancel',
+): Promise<DevtoolsResult> {
+  if (!chromeRelayAllowed(deps, userId, machineId, frame.sessionId)) {
+    return notConnectedResult(op);
+  }
+  if (op === 'chrome_connect_cancel') {
+    abortChromeConnect(frame.sessionId, 'the user stopped this turn');
+    return { ok: true, tab: null, data: { op: 'chrome_connect', outcome: 'aborted' } };
+  }
+  if (!deps.requestConnect) {
+    return { ok: false, op, code: 'failed', error: 'This Hub cannot wait for your Chrome.' };
+  }
+  const reason = String((frame.action as { reason?: unknown }).reason ?? '');
+  try {
+    const r = await deps.requestConnect(userId, frame.sessionId, reason);
+    return {
+      ok: true,
+      tab: null,
+      data: { op: 'chrome_connect', outcome: r.outcome, ...(r.detail ? { detail: r.detail } : {}) },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      op,
+      code: 'failed',
+      error: `The Hub could not wait for your Chrome: ${(err as Error)?.message || 'unknown error'}.`,
+    };
+  }
 }
 
 async function answerAccess(

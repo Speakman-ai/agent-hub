@@ -1,3 +1,4 @@
+import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
 import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
@@ -1760,6 +1761,14 @@ export const api = {
     ),
   deleteBrowserProfile: (profileId: string): Promise<{ ok: true }> =>
     fetchJSON(`/me/browser-profiles/${encodeURIComponent(profileId)}`, { method: 'DELETE' }),
+  // The Connect your Chrome card of a session (the agent's chrome connect op).
+  getChromeConnect: (sessionId: string): Promise<ChromeConnectStateWire> =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/chrome-connect`),
+  cancelChromeConnect: (sessionId: string, requestId: string): Promise<{ ok: true }> =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/chrome-connect/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId }),
+    }),
   // Approvals the signed-in user's agents asked for, and the rules "Always allow" saved.
   listMyApprovals: (
     params: { status?: ApprovalWire['status']; sessionId?: string } = {},

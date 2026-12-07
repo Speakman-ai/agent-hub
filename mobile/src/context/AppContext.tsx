@@ -107,6 +107,8 @@ import {
 import { NOTIFICATION_WS_EVENTS } from '../utils/notificationInboxStore';
 import { APPROVAL_WS_EVENTS } from '@shared/utils/approvals';
 import { approvalEvents } from '../utils/approvalEvents';
+import { chromeConnectEvents } from '../utils/chromeConnectEvents';
+import { CHROME_CONNECT_WS_EVENTS } from '@shared/utils/chromeConnect';
 import {
   listenForNotificationResponses,
   registerApprovalPushCategory,
@@ -611,6 +613,10 @@ export function AppProvider({ children }: any) {
       }
       if (APPROVAL_WS_EVENTS.has(data.type)) {
         approvalEvents.emit(data);
+        return;
+      }
+      if (CHROME_CONNECT_WS_EVENTS.has(data.type)) {
+        chromeConnectEvents.emit(data);
         return;
       }
       const forActiveSession = data.sessionId && data.sessionId === activeSessionIdRef.current;

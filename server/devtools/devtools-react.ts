@@ -872,6 +872,7 @@ export function formatDevtoolsData(
     case 'flow_internal':
     case 'chrome_access':
     case 'chrome_access_done':
+    case 'chrome_connect':
     case 'probe':
       return [head];
     default:

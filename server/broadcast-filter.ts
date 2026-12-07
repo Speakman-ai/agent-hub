@@ -32,6 +32,10 @@ import { canViewProject, type VisibilityCaller } from './project-visibility.js';
 import type { Project } from './types.js';
 import { eventSessionId, type BroadcastEvent } from './event-project-resolver.js';
 import type { WsVisibilityStamp } from './session-ownership.js';
+import {
+  CHROME_CONNECT_REQUESTED_EVENT,
+  CHROME_CONNECT_RESOLVED_EVENT,
+} from '../shared/utils/chromeConnect.js';
 import { HUB_CHAT_EVENT_TYPES } from './hub-chat-events.js';
 import { isOrganizationSystemProject } from '../shared/utils/hub.js';
 import type { OrganizationSessionIdentity } from './organization-session-identity.js';
@@ -95,6 +99,10 @@ const SESSION_OWNER_ONLY_EVENT_TYPES = new Set([
   'background_shell_log',
   'sidebar_opened',
   'sidebar_closed',
+  // The Connect your Chrome card carries the session name and the agent's
+  // reason; its REST view is owner-only, so its events are too.
+  CHROME_CONNECT_REQUESTED_EVENT,
+  CHROME_CONNECT_RESOLVED_EVENT,
 ]);
 const GOOGLE_CHAT_USER_EVENT_TYPES = new Set([
   'google_chat_message',

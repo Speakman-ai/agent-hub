@@ -34030,6 +34030,160 @@ paths:
           description: The extension subprotocol was not offered.
         "401":
           description: No valid personal API key was offered.
+  /api/sessions/{sessionId}/chrome-connect:
+    get:
+      tags:
+        - Chrome extension
+      summary: The Connect your Chrome card of a session
+      description: Whether the session's turn waits for the caller's Chrome (the agent's `chrome` op `connect`), and whether a Chrome of the caller is connected now. Only the session owner may read it. The card closes when the owner's extension connects; another user's extension never resumes it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Card state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request:
+                    type: object
+                    nullable: true
+                    properties:
+                      requestId:
+                        type: string
+                      sessionId:
+                        type: string
+                      reason:
+                        type: string
+                        description: What the agent wants the Chrome for.
+                      requestedAt:
+                        type: number
+                      expiresAt:
+                        type: number
+                    required:
+                      - requestId
+                      - sessionId
+                      - reason
+                      - requestedAt
+                      - expiresAt
+                    description: A turn parked until the session owner connects their Chrome.
+                  connected:
+                    type: boolean
+                  hubUrl:
+                    type: string
+                    nullable: true
+                    description: The Hub's public address when configured.
+                required:
+                  - request
+                  - connected
+                  - hubUrl
+        "401":
+          description: No per-user identity on the request.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such session, or the caller does not own it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/sessions/{sessionId}/chrome-connect/cancel:
+    post:
+      tags:
+        - Chrome extension
+      summary: Cancel a Connect your Chrome card
+      description: Ends the wait; the agent gets a refusal observation and the turn continues. `requestId` must match the open card, so a stale Cancel cannot end a newer one.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestId:
+                  type: string
+              required:
+                - requestId
+      responses:
+        "200":
+          description: Cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "400":
+          description: requestId missing.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: No per-user identity on the request.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such session, or the caller does not own it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Nothing is waiting, or the card was already closed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/ci-runs:
     get:
       tags:

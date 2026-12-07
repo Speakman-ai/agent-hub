@@ -974,6 +974,11 @@ export type DevtoolsHeapCompareResult =
 export type DevtoolsOkData =
   | { op: 'chrome_access'; scope: 'once' | 'session' }
   | { op: 'chrome_access_done' }
+  | {
+      op: 'chrome_connect';
+      outcome: 'connected' | 'already_connected' | 'cancelled' | 'timeout' | 'aborted';
+      detail?: string;
+    }
   | { op: 'probe'; connected: true }
   | { op: 'tabs'; tabs: DevtoolsTabInfo[] }
   | ({ op: 'console' } & DevtoolsListData<
@@ -1027,6 +1032,8 @@ export interface DevtoolsRequest {
    * owner's permission before the chrome op `forOp`; `chrome_access_done`
    * reports that op finished, ending an Allow once answer;
    * `chrome_access_cancel` reports the turn waiting on it stopped.
+   * `chrome_connect` waits on the Hub for the owner's extension to connect
+   * (the Connect your Chrome card); `chrome_connect_cancel` ends that wait.
    */
   action:
     | DevtoolsAction
@@ -1035,6 +1042,8 @@ export interface DevtoolsRequest {
     | { op: 'chrome_access'; forOp: string }
     | { op: 'chrome_access_done' }
     | { op: 'chrome_access_cancel' }
+    | { op: 'chrome_connect'; reason: string }
+    | { op: 'chrome_connect_cancel' }
     | DevtoolsFlowInternalAction;
   /**
    * The origin the server checked policy for. Electron refuses the op when
