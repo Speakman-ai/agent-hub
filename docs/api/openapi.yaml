@@ -17552,6 +17552,51 @@ components:
         - createdAt
         - updatedAt
         - canManage
+    ProjectGroupsErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+      description: Error envelope.
+    ProjectGroups:
+      type: object
+      properties:
+        labels:
+          type: array
+          items:
+            type: string
+          description: The caller's group labels in display order. Only labels some project carries.
+        projects:
+          type: object
+          additionalProperties:
+            type: string
+          description: Project id to group label for the projects the caller has labelled.
+      required:
+        - labels
+        - projects
+      description: The caller's own grouping of projects in the project switcher.
+    UpdateProjectGroupsRequest:
+      type: object
+      properties:
+        projectId:
+          type: string
+          minLength: 1
+          description: Project to label. Requires `label`.
+        label:
+          type: string
+          nullable: true
+          maxLength: 60
+          description: Label for `projectId`. Trimmed; null, empty or whitespace clears the label.
+        labels:
+          type: array
+          items:
+            type: string
+            maxLength: 60
+          maxItems: 500
+          description: New label order. Listed labels come first; unlisted ones keep their order after them. Unknown labels are ignored.
+      additionalProperties: false
     ProjectTransferError:
       type: object
       properties:
@@ -67055,6 +67100,60 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatTriggerErrorResponse"
+  /api/me/project-groups:
+    get:
+      tags:
+        - Projects
+      summary: Get the caller's project group labels
+      description: Per user. Only projects the caller can see are returned. On the desktop app, labels for Hub-linked projects are stored locally under the local project id.
+      responses:
+        "200":
+          description: Label order and project-to-label map.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectGroups"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectGroupsErrorResponse"
+    put:
+      tags:
+        - Projects
+      summary: Set or clear a project's group label, or reorder labels
+      description: A label that no project carries any more is dropped from the order.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProjectGroupsRequest"
+      responses:
+        "200":
+          description: The updated grouping.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectGroups"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectGroupsErrorResponse"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectGroupsErrorResponse"
+        "404":
+          description: Project not found or not visible to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectGroupsErrorResponse"
   /api/projects/{projectId}/stats:
     get:
       tags:

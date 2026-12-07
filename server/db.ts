@@ -86,6 +86,7 @@ import { backfillPhaseAutonomousDefaults } from './migrations/backfill-phase-aut
 import { backfillEpicStates } from './migrations/backfill-epic-states.js';
 import { ensureUserNotificationPrefsSchema } from './migrations/user-notification-prefs.js';
 import { ensureSessionFoldersSchema } from './migrations/session-folders.js';
+import { ensureProjectGroupsSchema } from './migrations/project-groups.js';
 import { ensureOrganizationDispatchSchema } from './organization-dispatch-schema.js';
 import { repairCardSessionLinks } from './migrations/repair-card-session-links.js';
 import { repairPushCiSucceededRuns } from './migrations/repair-push-ci-succeeded-runs.js';
@@ -4221,6 +4222,7 @@ function initDb(dataDir: string): void {
   // folds each device's enabled_events into its owner's push switches.
   ensureUserNotificationPrefsSchema(db);
   ensureSessionFoldersSchema(db);
+  ensureProjectGroupsSchema(db);
   // Keep privacy/runtime identity after an organization agent is removed from its roster.
   // The session remains owned by its initiating user under normal retention.
   db.exec(`CREATE TABLE IF NOT EXISTS organization_workflow_sessions (

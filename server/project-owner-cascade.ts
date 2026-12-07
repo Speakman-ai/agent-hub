@@ -31,6 +31,7 @@ import { purgeProjectWikiFiles } from './wiki-files.js';
 import { queueDesktopWorktreeCleanupsForAgent } from './desktop-runner/worktree-cleanup.js';
 import { getDb } from './db.js';
 import { deleteProjectTransferImports } from './project-transfer.js';
+import { deleteProjectGroupLabelsForProject } from './project-groups-store.js';
 
 export interface CascadeDeps {
   stmts: Stmts;
@@ -86,6 +87,8 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   stmts.deleteBoardsByProject.run(project.id);
   // A reused project id must not treat a bundle as already imported.
   deleteProjectTransferImports(getDb(), project.id);
+  // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.
+  deleteProjectGroupLabelsForProject(project.id);
   stmts.deleteWorkflowsByProject.run(project.id);
   for (const agent of project.agents ?? []) {
     queueDesktopWorktreeCleanupsForAgent(agent.id);
