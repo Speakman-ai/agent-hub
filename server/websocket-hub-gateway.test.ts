@@ -137,6 +137,42 @@ describe('WebSocket wiring of the Hub gateway relay', () => {
     });
   });
 
+  it('answers a resync with the preview state too, not only the list snapshots', async () => {
+    const gateway: HubGatewayWs = {
+      active: () => false,
+      forward: vi.fn(async () => false),
+      sync: vi.fn(),
+      close: vi.fn(),
+      resync: vi.fn(),
+      statusEvents: () => [],
+    };
+    const runtime = {
+      listActive: () => [
+        {
+          id: 'g1',
+          session_id: 's1',
+          status: 'starting',
+          url: 'http://localhost:4100',
+          port: 4100,
+        },
+      ],
+      getLogTail: () => [],
+    };
+    await withServer(gateway, { getPreviewSnapshotRuntime: () => runtime }, async (ws) => {
+      const got: Array<Record<string, unknown>> = [];
+      await new Promise((r) => setTimeout(r, 100));
+      ws.on('message', (raw) => got.push(JSON.parse(raw.toString())));
+      ws.send(JSON.stringify({ type: 'snapshots_resync' }));
+      await vi.waitFor(
+        () =>
+          expect(got).toContainEqual(
+            expect.objectContaining({ type: 'agenthub_preview', sessionId: 's1', previewId: 'g1' }),
+          ),
+        { timeout: 2000 },
+      );
+    });
+  });
+
   it('tells a newly connected UI socket every linked project status', async () => {
     const status = { type: 'hub_gateway_status', projectId: 'local-a', status: 'offline' };
     const gateway: HubGatewayWs = {

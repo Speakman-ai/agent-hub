@@ -39,6 +39,8 @@ interface FakeHub {
   resyncs: number;
   /** Delay before answering a resync, or null to never answer it. */
   resyncDelayMs: number | null;
+  /** Further events a resync is answered with (preview, Finalize, queues). */
+  resyncExtras: Array<Record<string, unknown>>;
 }
 
 async function startHub(): Promise<FakeHub> {
@@ -54,6 +56,7 @@ async function startHub(): Promise<FakeHub> {
     activeTasks: [],
     resyncs: 0,
     resyncDelayMs: 0,
+    resyncExtras: [],
     send(event) {
       for (const s of hub.sockets) if (s.readyState === s.OPEN) s.send(JSON.stringify(event));
     },
@@ -77,6 +80,7 @@ async function startHub(): Promise<FakeHub> {
           if (ws.readyState !== ws.OPEN) return;
           ws.send(JSON.stringify({ type: 'active-tasks-snapshot', tasks: hub.activeTasks }));
           ws.send(JSON.stringify({ type: 'awaiting-input-snapshot', items: [] }));
+          for (const e of hub.resyncExtras) ws.send(JSON.stringify(e));
         }, hub.resyncDelayMs);
         return;
       }
@@ -471,6 +475,79 @@ describe('hub gateway websocket relay', () => {
     // The reconnect snapshot is relayed even though it is empty, so the UI drops the turn.
     await waitFor(() => taskSnapshots(hub.url).length > before);
     expect(taskSnapshots(hub.url).at(-1)).toEqual([]);
+  });
+
+  it('shows a running turn to a UI that reloads after it started, with local ids', async () => {
+    makeGateway().sync();
+    await waitFor(() => taskSnapshots(hub.url).length >= 1);
+    hub.activeTasks = [{ sessionId: 's1', messageId: 'm1', agentId: 'dev', projectId: 'acme' }];
+    hub.resyncExtras = [
+      { type: 'queue_updated', sessionId: 's1', queue: [] },
+      {
+        type: 'agenthub_preview',
+        kind: 'preview_starting',
+        sessionId: 's1',
+        previewId: 'g1',
+        projectId: 'acme',
+      },
+      {
+        type: 'finalize_run_phase_changed',
+        run_id: 'r1',
+        session_id: 's1',
+        phase: 'checks',
+        status: 'running',
+        snapshot: true,
+      },
+    ];
+    // The desktop UI reloads: its new socket asks every Hub to send its state again.
+    gw.resync();
+    await waitFor(() => relayed('finalize_run_phase_changed').length === 1);
+    expect(taskSnapshots(hub.url).at(-1)).toEqual([
+      {
+        sessionId: 's1',
+        messageId: 'm1',
+        agentId: localAgentId(hub.url, 'dev'),
+        projectId: 'local-a',
+      },
+    ]);
+    expect(relayed('agenthub_preview')[0]).toMatchObject({ sessionId: 's1', projectId: 'local-a' });
+    expect(relayed('queue_updated')).toHaveLength(1);
+    // Every relayed entry is tagged with its Hub, so the UI never lets it replace a local one.
+    for (const e of delivered.filter((d) => d.type !== 'hub_gateway_status')) {
+      expect(e.gatewayHub).toBe(hubKey(hub.url));
+    }
+    // The Hub's periodic broadcast is relayed the same way, and the turn ending clears it.
+    hub.send({ type: 'active-tasks-snapshot', tasks: [] });
+    await waitFor(() => taskSnapshots(hub.url).at(-1)?.length === 0);
+  });
+
+  it("clears a Hub's running turns as soon as its socket drops, not at the reconnect", async () => {
+    hub.activeTasks = [{ sessionId: 's1', messageId: 'm1', agentId: 'dev', projectId: 'acme' }];
+    makeGateway({ baseBackoffMs: 5_000, maxBackoffMs: 5_000 }).sync();
+    await waitFor(() => taskSnapshots(hub.url).at(-1)?.length === 1);
+    hub.sockets[0].terminate();
+    await waitFor(() => hubGatewayStatus(target()) === 'offline');
+    await waitFor(() => taskSnapshots(hub.url).at(-1)?.length === 0);
+    expect(hub.sockets).toHaveLength(1);
+    for (const type of ['awaiting-input-snapshot', 'background-shells-snapshot']) {
+      expect(delivered.some((e) => e.type === type && e.gatewayHub === hubKey(hub.url))).toBe(true);
+    }
+  });
+
+  it('does not send empty snapshots on every failed reconnect attempt', async () => {
+    makeGateway().sync();
+    await waitFor(() => taskSnapshots(hub.url).length >= 1);
+    hub.rejectWith = null;
+    await new Promise<void>((r) => {
+      for (const s of hub.sockets) s.terminate();
+      hub.wss.close(() => r());
+    });
+    await waitFor(() => hubGatewayStatus(target()) === 'offline');
+    await waitFor(() => taskSnapshots(hub.url).at(-1)?.length === 0);
+    const after = taskSnapshots(hub.url).length;
+    // Several backoff attempts fail against the closed port.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(taskSnapshots(hub.url).length).toBe(after);
   });
 
   it('relays snapshot entries of sessions it has never seen when the Hub names their project', async () => {
