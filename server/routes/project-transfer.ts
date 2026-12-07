@@ -1,0 +1,174 @@
+/**
+ * Project transfer endpoints: stream a project's bundle out, and apply one to
+ * an existing project. Owner/Admin only. Format and import rules live in
+ * server/project-transfer.ts.
+ */
+import type { EventEmitter } from 'node:events';
+import { Router, type Request, type Response } from 'express';
+import type Database from 'better-sqlite3';
+import { getDb } from '../db.js';
+import { requireRole } from '../roles.js';
+import { resolveActingUserId } from '../acting-user.js';
+import { getUserById } from '../users-store.js';
+import { getMembershipRole } from '../memberships-store.js';
+import { getActiveOrgId } from '../orgs.js';
+import {
+  TRANSFER_CONTENT_TYPE,
+  TransferError,
+  exportProjectBundle,
+  importProjectBundle,
+  ndjsonLines,
+} from '../project-transfer.js';
+import type { BroadcastFn, Project } from '../types.js';
+
+/** A single bundle line above this is refused rather than buffered. */
+const MAX_LINE_BYTES = 64 * 1024 * 1024;
+
+export interface ProjectTransferRouteDeps {
+  findProject: (projectId: string) => Project | null;
+  broadcast: BroadcastFn;
+  /** Defaults to the active org's database, read once per request. */
+  db?: () => Database.Database;
+  /** Defaults to: the user exists and belongs to the active org. */
+  userExists?: (userId: string) => boolean;
+  /** Longest bundle line accepted, in UTF-8 bytes. */
+  maxLineBytes?: number;
+}
+
+function defaultUserExists(userId: string): boolean {
+  try {
+    if (!getUserById(userId)) return false;
+    return getMembershipRole(userId, getActiveOrgId()) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves on the stream's next `drain` or `close`, removing both listeners
+ * whichever fires, so repeated backpressure waits do not pile up listeners.
+ */
+export function waitForDrainOrClose(stream: EventEmitter): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      stream.off('drain', done);
+      stream.off('close', done);
+      resolve();
+    };
+    stream.on('drain', done);
+    stream.on('close', done);
+  });
+}
+
+export default function createProjectTransferRoutes(deps: ProjectTransferRouteDeps): Router {
+  const router = Router();
+  const dbFor = deps.db ?? getDb;
+  const userExists = deps.userExists ?? defaultUserExists;
+
+  router.get(
+    '/api/projects/:projectId/transfer/export',
+    requireRole('Admin'),
+    async (req: Request, res: Response) => {
+      const project = deps.findProject(req.params.projectId as string);
+      if (!project) return res.status(404).json({ error: 'Project not found' });
+      const rawBundleId = req.query.bundleId;
+      if (
+        rawBundleId !== undefined &&
+        (typeof rawBundleId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(rawBundleId))
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'bundleId must be 1-200 characters of [A-Za-z0-9._:-].' });
+      }
+      // Pin the org's handle: the active org may change while the stream drains.
+      const db = dbFor();
+      let closed = false;
+      res.on('close', () => {
+        closed = true;
+      });
+      const lines = exportProjectBundle({
+        db,
+        project,
+        bundleId: typeof rawBundleId === 'string' ? rawBundleId : undefined,
+      });
+      res.status(200);
+      res.setHeader('Content-Type', `${TRANSFER_CONTENT_TYPE}; charset=utf-8`);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${project.id.replace(/[^A-Za-z0-9._-]/g, '-')}-transfer.ndjson"`,
+      );
+      try {
+        for (const line of lines) {
+          if (closed) return;
+          if (!res.write(`${JSON.stringify(line)}\n`)) {
+            await waitForDrainOrClose(res);
+          }
+        }
+        res.end();
+      } catch (err) {
+        console.error(`[project-transfer] export of ${project.id} failed:`, err);
+        // Headers are gone; no end line tells the importer the bundle is cut short.
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Export failed' });
+        } else {
+          res.write(`${JSON.stringify({ type: 'error', error: 'Export failed' })}\n`);
+          res.end();
+        }
+      }
+    },
+  );
+
+  router.post(
+    '/api/projects/:projectId/transfer/import',
+    requireRole('Admin'),
+    async (req: Request, res: Response) => {
+      const project = deps.findProject(req.params.projectId as string);
+      if (!project) return res.status(404).json({ error: 'Project not found' });
+      if (!req.is(TRANSFER_CONTENT_TYPE)) {
+        return res.status(415).json({
+          error: `Send the bundle as ${TRANSFER_CONTENT_TYPE}, one JSON object per line.`,
+        });
+      }
+      const db = dbFor();
+      try {
+        const result = await importProjectBundle(
+          {
+            db,
+            project,
+            importingUserId: resolveActingUserId(req, null),
+            userExists,
+          },
+          ndjsonLines(req, deps.maxLineBytes ?? MAX_LINE_BYTES),
+        );
+        if (result.status !== 'already_imported') {
+          try {
+            deps.broadcast({ type: 'kanban_update', projectId: project.id });
+            deps.broadcast({
+              type: 'projects_updated',
+              reason: 'project-transfer-import',
+              projectId: project.id,
+            });
+          } catch {
+            /* best-effort */
+          }
+        } else {
+          req.resume();
+        }
+        res.status(result.status === 'in_progress' ? 202 : 200).json(result);
+      } catch (err) {
+        req.resume();
+        if (err instanceof TransferError) {
+          return res.status(err.status).json({
+            error: err.message,
+            ...(err.line ? { line: err.line } : {}),
+            ...(err.position ? { position: err.position } : {}),
+          });
+        }
+        console.error(`[project-transfer] import into ${project.id} failed:`, err);
+        res.status(500).json({ error: 'Import failed' });
+      }
+    },
+  );
+
+  return router;
+}

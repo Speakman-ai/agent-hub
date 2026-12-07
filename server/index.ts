@@ -459,6 +459,7 @@ import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
 import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
+import createProjectTransferRoutes from './routes/project-transfer.js';
 import createLocalNetworkRoutes from './routes/local-network.js';
 import {
   createLocalNetworkGate,
@@ -3123,6 +3124,7 @@ app.use(createLocalRemoteProxyRoutes(routeDeps));
 app.use(createLocalCloudFinalizeRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
+app.use(createProjectTransferRoutes(routeDeps));
 app.use(
   createLocalNetworkRoutes({
     localMode: () => LOCAL_MODE,
