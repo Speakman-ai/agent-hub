@@ -19,7 +19,7 @@ export function useFilesSplit() {
     separator: {
       role: 'separator',
       tabIndex: 0,
-      'aria-label': 'Resize Sessions and Files',
+      'aria-label': 'Resize Sessions and Changes',
       'aria-orientation': 'horizontal' as const,
       'aria-valuemin': 20,
       'aria-valuemax': 80,

@@ -296,6 +296,7 @@ import {
   isLocalBundledDeployment,
 } from './utils/auth';
 import { createRefreshScheduler, kanbanEventTargetsProject } from '@shared/utils/kanbanRefresh';
+import { boardUpdateMovesChangesBase } from './components/codeview/changesTreeModel';
 import { readCollapsedColumnIds, writeCollapsedColumnIds } from './utils/kanbanColumnCollapse';
 import { isWorkflowProject } from './utils/projectMode';
 import { mapDelegationRowsToLiveShape } from './utils/delegationsHydrate';
@@ -3568,6 +3569,9 @@ function HubApp({
 
         case 'kanban_update':
           window.dispatchEvent(new CustomEvent('kanban_update', { detail: data }));
+          if (boardUpdateMovesChangesBase(data, codeViewSessionRef.current)) {
+            setCodeViewBoardTick((n) => n + 1);
+          }
           if (
             kanbanEventTargetsProject(data.projectId, kanbanContextProjectIdRef.current) ||
             kanbanEventTargetsProject(data.projectId, scopingProjectIdRef.current)
@@ -5588,6 +5592,10 @@ function HubApp({
     openView: openMainView,
     openLog: setPanelLog,
   });
+  const codeViewSessionRef = useRef(codeView.session);
+  codeViewSessionRef.current = codeView.session;
+  /** Bumped when the board changes in the Code view's project: a card or epic target moves its base. */
+  const [codeViewBoardTick, setCodeViewBoardTick] = useState(0);
   // The old preload is tied to one session. Never attach its editor to another chat.
   const legacyApi =
     legacyCodeMode && legacyCodeMode.sessionId === activeSessionId ? legacyCodeMode.api : null;
@@ -8348,7 +8356,17 @@ function HubApp({
               <Sidebar
                 codeFiles={
                   codeView.onScreen && codeView.api?.files && codeView.session
-                    ? { api: codeView.api, session: codeView.session }
+                    ? {
+                        api: codeView.api,
+                        session: codeView.session,
+                        // Both counters only grow, so their sum changes whenever either does.
+                        reloadToken:
+                          (codeChangedTickBySession[codeView.session.sessionId] || 0) +
+                          codeViewBoardTick,
+                        baseHint:
+                          sessions.find((s: any) => s.id === codeView.session!.sessionId)
+                            ?.pr_base_branch ?? null,
+                      }
                     : null
                 }
                 showAiSignInGuide={showAiSignInGuide && !currentView.startsWith('settings')}

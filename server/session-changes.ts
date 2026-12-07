@@ -618,3 +618,164 @@ function inferStatusFromDiff(diff: string): ChangeStatus {
   if (/^copy from /m.test(diff)) return 'copied';
   return 'modified';
 }
+
+// Session commits: the Code view's Commits section lists what the session
+// committed on top of its base, and opens one commit's own diff.
+
+/** Cap on commits returned for one session. */
+export const MAX_SESSION_COMMITS = 200;
+
+export interface SessionCommit {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  author: string;
+  /** ISO 8601 author date. */
+  date: string;
+}
+
+export interface SessionCommitsResult {
+  baseBranch: string | null;
+  baseSha: string | null;
+  /** Newest first. */
+  commits: SessionCommit[];
+  truncated: boolean;
+}
+
+export interface SessionCommitFiles {
+  sha: string;
+  /** The commit's first parent, or null for a root commit (diffed against the empty tree). */
+  parentSha: string | null;
+  files: Omit<SessionChangeFile, 'untracked'>[];
+  truncated: boolean;
+}
+
+const FULL_SHA_RE = /^[0-9a-f]{40}$/;
+
+/** A full lowercase commit SHA, or null. Short or symbolic refs are refused. */
+export function parseCommitSha(raw: unknown): string | null {
+  return typeof raw === 'string' && FULL_SHA_RE.test(raw) ? raw : null;
+}
+
+/** Parse `git log -z --format=%H%x1f%h%x1f%s%x1f%an%x1f%aI` output. */
+export function parseCommitLogZ(out: string): SessionCommit[] {
+  const commits: SessionCommit[] = [];
+  for (const record of out.split('\0')) {
+    const [sha, shortSha, subject, author, date] = record.replace(/^\n/, '').split('\x1f');
+    if (!sha || !FULL_SHA_RE.test(sha)) continue;
+    commits.push({
+      sha,
+      shortSha: shortSha ?? sha.slice(0, 7),
+      subject: subject ?? '',
+      author: author ?? '',
+      date: date ?? '',
+    });
+  }
+  return commits;
+}
+
+/**
+ * The commits on HEAD since the session base (`<merge-base>..HEAD`), newest
+ * first. A branch session only: a folder edited in place has no session
+ * commits of its own.
+ */
+export async function listSessionCommits(
+  opts: ComputeChangesOptions,
+): Promise<SessionCommitsResult> {
+  const exec = opts.exec ?? gitExecForWorktree(opts.io);
+  if (opts.diffBase === 'working-tree') {
+    return { baseBranch: null, baseSha: null, commits: [], truncated: false };
+  }
+  const { baseBranch, baseSha } = await resolveAnchor(exec, opts);
+  if (!(await revParse(exec, 'HEAD'))) {
+    return { baseBranch, baseSha: null, commits: [], truncated: false };
+  }
+  const range = baseSha === EMPTY_TREE_SHA ? ['HEAD'] : [`${baseSha}..HEAD`];
+  const r = await exec([
+    'log',
+    '-z',
+    `--max-count=${MAX_SESSION_COMMITS + 1}`,
+    '--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI',
+    ...range,
+    '--',
+  ]);
+  assertGitOk('log', r);
+  const commits = parseCommitLogZ(r.stdout);
+  return {
+    baseBranch,
+    baseSha: baseSha === EMPTY_TREE_SHA ? null : baseSha,
+    commits: commits.slice(0, MAX_SESSION_COMMITS),
+    truncated: commits.length > MAX_SESSION_COMMITS,
+  };
+}
+
+async function commitParent(exec: GitExec, sha: string): Promise<string | null> {
+  return revParse(exec, `${sha}^1^{commit}`);
+}
+
+/** The files one commit changed against its first parent. */
+export async function computeCommitFiles(
+  opts: ComputeChangesOptions & { sha: string },
+): Promise<SessionCommitFiles> {
+  const exec = opts.exec ?? gitExecForWorktree(opts.io);
+  const parentSha = await commitParent(exec, opts.sha);
+  const from = parentSha ?? EMPTY_TREE_SHA;
+  const [nameStatusRes, numstatRes] = await Promise.all([
+    exec(['diff', '-M', '-z', '--name-status', from, opts.sha]),
+    exec(['diff', '-M', '-z', '--numstat', from, opts.sha]),
+  ]);
+  assertGitOk('diff --name-status', nameStatusRes);
+  assertGitOk('diff --numstat', numstatRes);
+  const numstat = parseNumstatZ(numstatRes.stdout);
+  const files = parseNameStatusZ(nameStatusRes.stdout)
+    .filter((s) => !isHubManagedChangePath(s.path))
+    .map((s) => {
+      const stat = numstat.get(s.path);
+      return {
+        path: s.path,
+        ...(s.oldPath ? { oldPath: s.oldPath } : {}),
+        status: s.status,
+        additions: stat?.additions ?? 0,
+        deletions: stat?.deletions ?? 0,
+        binary: stat?.binary ?? false,
+      };
+    })
+    .sort((a, b) => a.path.localeCompare(b.path));
+  const truncated = files.length > MAX_CHANGED_FILES;
+  return {
+    sha: opts.sha,
+    parentSha,
+    files: truncated ? files.slice(0, MAX_CHANGED_FILES) : files,
+    truncated,
+  };
+}
+
+/** One file's diff within one commit, against the commit's first parent. */
+export async function computeCommitFileDiff(
+  opts: ComputeChangesOptions & { sha: string; file: string },
+): Promise<FileDiffResult> {
+  const exec = opts.exec ?? gitExecForWorktree(opts.io);
+  const file = resolveWorktreeRelativePath(opts.file);
+  if (!file) throw new UnsafePathError(opts.file);
+  const parentSha = await commitParent(exec, opts.sha);
+  const from = parentSha ?? EMPTY_TREE_SHA;
+  // A pathspec of the new path alone hides the source's deletion from rename
+  // detection, so a rename would read as a whole-file addition. Find the
+  // source in the commit and give git both paths.
+  const statusRes = await exec(['diff', '-M', '-z', '--name-status', from, opts.sha]);
+  assertGitOk('diff --name-status', statusRes);
+  const entry = parseNameStatusZ(statusRes.stdout).find((s) => s.path === file);
+  const paths = entry?.oldPath ? [entry.oldPath, file] : [file];
+  const r = await exec(['diff', '-M', from, opts.sha, '--', ...paths]);
+  if (r.code !== 0) throw new GitCommandError('diff', r);
+  const unifiedDiff = r.stdout;
+  const binary = /^Binary files .* differ$/m.test(unifiedDiff);
+  const tooLarge = Buffer.byteLength(unifiedDiff, 'utf8') > MAX_FILE_DIFF_BYTES;
+  return {
+    path: file,
+    status: inferStatusFromDiff(unifiedDiff),
+    binary,
+    unifiedDiff: tooLarge || binary ? '' : unifiedDiff,
+    tooLarge,
+  };
+}
