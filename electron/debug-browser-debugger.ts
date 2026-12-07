@@ -76,7 +76,7 @@ import {
   loadThroughPage,
   type SourceResolver,
 } from './debug-browser-sources.js';
-import { SERIALIZE_VALUE } from './debug-browser-page-scripts.js';
+import { SERIALIZE_VALUE } from '../shared/utils/devtoolsPageScripts.js';
 import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktree-path.js';
 
 /** Library code by URL, skipped when stepping: node_modules, Vite's client and prebundled deps, webpack's runtime. */

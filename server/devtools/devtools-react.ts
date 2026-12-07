@@ -184,6 +184,15 @@ export interface DevtoolsStepDeps {
   audit?: typeof logBrowserToolAudit;
   /** The tool the ops run under; the Code mode debug browser when absent. */
   surface?: DevtoolsSurface;
+  /**
+   * The human's own signed-in browser (their Chrome): every control op that
+   * changes it is judged by site, not only input. Page loads (navigate,
+   * back, forward, reload) are judged by where they go before they are
+   * taken, history steps included, and closing a tab by that tab's site:
+   * a blocked site is refused, an "ask" site (or a require-approval rule)
+   * asks first.
+   */
+  humansOwnBrowser?: boolean;
   /** Recorded flows: the session folder and where placeholder values come from. */
   flows?: Pick<
     FlowStepDeps,

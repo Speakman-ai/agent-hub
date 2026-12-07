@@ -35,6 +35,7 @@ import {
 } from './devtools-site-policy.js';
 import type { BrowserGateResult } from '../browser-domain-policy.js';
 import {
+  DEBUG_BROWSER_SURFACE,
   errorMarkdown,
   finish,
   originOf,
@@ -42,9 +43,9 @@ import {
   siteRefusal,
   tabLabel,
   tabRefusal,
-  trailer,
   type DevtoolsStepDeps,
   type DevtoolsStepOutcome,
+  type DevtoolsSurface,
   type SiteRefusal,
 } from './devtools-react.js';
 import {
@@ -117,10 +118,11 @@ export function controlDescription(
   a: DevtoolsControlAction,
   site: string,
   embeddedIn?: string,
+  place = DEBUG_BROWSER_SURFACE.place,
 ): string {
   const on = embeddedIn
-    ? `in a frame of ${site} embedded in ${embeddedIn} in the debug browser`
-    : `on ${site} in the debug browser`;
+    ? `in a frame of ${site} embedded in ${embeddedIn} in ${place}`
+    : `on ${site} in ${place}`;
   switch (a.op) {
     case 'click':
       return `Click ${JSON.stringify(cut(a.target, 80))} ${on}`;
@@ -177,8 +179,12 @@ function statusLines(s: DevtoolsControlStatus): string[] {
 }
 
 /** The observation lines of a control op that ran. */
-export function formatControlData(tab: DevtoolsTabInfo | null, d: DevtoolsControlData): string[] {
-  const lines = [`## Devtools: ${d.op}${tabLabel(tab)}`, '', d.summary];
+export function formatControlData(
+  tab: DevtoolsTabInfo | null,
+  d: DevtoolsControlData,
+  surface: DevtoolsSurface = DEBUG_BROWSER_SURFACE,
+): string[] {
+  const lines = [`## ${surface.title}: ${d.op}${tabLabel(tab)}`, '', d.summary];
   for (const h of d.dialogsHandled ?? []) {
     lines.push(
       `Answered a ${h.type} dialog ("${cut(h.message, 160)}"): ${h.accepted ? 'accepted' : 'dismissed'}.`,
@@ -335,6 +341,8 @@ export async function runDevtoolsControlStep(
   deps: DevtoolsStepDeps,
 ): Promise<DevtoolsStepOutcome> {
   const audit = deps.audit ?? logBrowserToolAudit;
+  const surface = deps.surface ?? DEBUG_BROWSER_SURFACE;
+  const tool = surface.tool;
   const op = action.op;
   const kind = devtoolsControlOpKind(op);
   const args = controlAuditArgs(action);
@@ -345,7 +353,7 @@ export async function runDevtoolsControlStep(
   ): DevtoolsStepOutcome => {
     audit({
       chatSessionId: sessionId,
-      op: `devtools:${op}`,
+      op: `${tool}:${op}`,
       ok: out.hostExit === 0,
       hostExit: out.hostExit,
       detail: `kind=${kind} ${outcome}${args ? ` ${args}` : ''}`,
@@ -359,7 +367,7 @@ export async function runDevtoolsControlStep(
   const refuse = (refusal: SiteRefusal, what: string, at: string | null) =>
     done(
       {
-        markdown: refusalMarkdown(op, what, refusal),
+        markdown: refusalMarkdown(op, what, refusal, surface),
         hostExit: 1,
         hostDetail:
           refusal.reason === 'blocked'
@@ -367,7 +375,7 @@ export async function runDevtoolsControlStep(
             : refusal.reason === 'unknown_origin'
               ? 'unknown_origin'
               : 'hub_policy_unavailable',
-        haltRemaining: `devtools ${op} on ${refusal.site} was refused (${refusal.reason})`,
+        haltRemaining: `${tool} ${op} on ${refusal.site} was refused (${refusal.reason})`,
       },
       refusal.reason,
       at,
@@ -386,7 +394,7 @@ export async function runDevtoolsControlStep(
   const failed = (r: Extract<DevtoolsResult, { ok: false }>, at: string | null) =>
     done(
       {
-        markdown: errorMarkdown(op, r),
+        markdown: errorMarkdown(op, r, surface),
         hostExit: r.code === 'no_window' ? 2 : 1,
         hostDetail: r.code,
       },
@@ -409,10 +417,11 @@ export async function runDevtoolsControlStep(
               op,
               `The ${op} did not complete (${r.code}), and tab ${r.tab.id} is now on a page the agent may not read, so the error's details are not shown`,
               refusedTab,
+              surface,
             ),
             hostExit: 1,
             hostDetail: r.code,
-            haltRemaining: `devtools ${op} failed on ${refusedTab.site} (${refusedTab.reason})`,
+            haltRemaining: `${tool} ${op} failed on ${refusedTab.site} (${refusedTab.reason})`,
           },
           `${r.code}_on_${refusedTab.reason}`,
           null,
@@ -432,7 +441,7 @@ export async function runDevtoolsControlStep(
       // Nothing on the page was read or changed: answer with the agent's own
       // state only (its rules, emulation, throttling and notes), nothing the
       // page produced (address, title, dialogs, values).
-      const lines = formatControlData(null, agentOwnedData(r.data as DevtoolsControlData));
+      const lines = formatControlData(null, agentOwnedData(r.data as DevtoolsControlData), surface);
       lines.push(
         '',
         `Tab ${tab.id} is on ${landed.site}, which the agent may not read (${landed.reason === 'blocked' ? "blocked by the human's browser profile policy" : landed.reason === 'unknown_origin' ? 'a page with no identifiable site' : 'the site policy could not be checked'}), so its address and title are not shown.`,
@@ -446,10 +455,11 @@ export async function runDevtoolsControlStep(
             op,
             `The ${op} ran, but tab ${tab.id} is now on a page the agent may not read, so what it shows is not reported`,
             landed,
+            surface,
           ),
           hostExit: 1,
           hostDetail: landed.reason === 'blocked' ? 'blocked_domain' : landed.reason,
-          haltRemaining: `devtools ${op} landed on ${landed.site} (${landed.reason})`,
+          haltRemaining: `${tool} ${op} landed on ${landed.site} (${landed.reason})`,
         },
         `landed_${landed.reason}`,
         tab.url,
@@ -458,9 +468,10 @@ export async function runDevtoolsControlStep(
     const lines = formatControlData(
       tab,
       judgeFrames(judgeDialogs(r.data as DevtoolsControlData, policy), policy),
+      surface,
     );
     if (notice) lines.splice(3, 0, notice);
-    lines.push(...trailer(tab));
+    lines.push(...surface.trailer(tab));
     const data = r.data as DevtoolsControlData;
     return done(
       {
@@ -482,6 +493,55 @@ export async function runDevtoolsControlStep(
     }
     return answer(await drive(sessionId, action), action.url ?? null);
   }
+  if (op === 'close_tab' && deps.humansOwnBrowser) {
+    // Closing one of the human's tabs is judged by that tab's site, like input on it.
+    const listed = await drive(sessionId, { op: 'tabs' });
+    if (!listed.ok) return failed(listed, null);
+    const tabs = listed.data.op === 'tabs' ? listed.data.tabs : [];
+    const target =
+      action.tab !== undefined ? tabs.find((t) => t.id === action.tab) : tabs.find((t) => t.active);
+    if (!target) {
+      return failed(
+        {
+          ok: false,
+          op,
+          code: 'no_tab',
+          error:
+            action.tab !== undefined
+              ? `No tab ${action.tab}. List them with {"op":"tabs"}.`
+              : 'There is no tab to close.',
+        },
+        null,
+      );
+    }
+    const refusal = tabRefusal(target, policy);
+    if (refusal) return refuse(refusal, `Closing tab ${target.id}`, target.url);
+    const check: DevtoolsSiteCheck = {
+      kind: 'input',
+      action: 'devtools_close_tab',
+      url: siteOf(target),
+      description: `Close tab ${target.id} (${hostOf(target.url)}) in ${surface.place}`,
+    };
+    const verdict = deps.sitePolicy
+      ? await deps.sitePolicy.authorize(check)
+      : await authorizeWithGate(undefined, check);
+    if (!verdict.proceed) return refused(verdict, target.url);
+    if (deps.sitePolicy) {
+      policy = await deps.sitePolicy.snapshot();
+      const after = tabRefusal(target, policy);
+      if (after) return refuse(after, `Closing tab ${target.id}`, target.url);
+    }
+    // Pinned to the site that was checked: the browser keeps a tab that moved since.
+    return answer(
+      await drive(
+        sessionId,
+        { op: 'close_tab', tab: target.id },
+        { expectOrigin: tabSiteOrigin(target) },
+      ),
+      target.url,
+      verdict.notice,
+    );
+  }
   if (op === 'switch_tab' || op === 'close_tab') {
     return answer(await drive(sessionId, action), null);
   }
@@ -496,7 +556,9 @@ export async function runDevtoolsControlStep(
     const error =
       action.tab !== undefined
         ? `No tab ${action.tab}. Open tabs: ${tabs.map((t) => t.id).join(', ') || 'none'}. List them with {"op":"tabs"}.`
-        : 'The Browser view has no open tab. Open one with {"op":"new_tab","url":"…"}.';
+        : surface === DEBUG_BROWSER_SURFACE
+          ? 'The Browser view has no open tab. Open one with {"op":"new_tab","url":"…"}.'
+          : `No tab is open in ${surface.place}. Open one with {"tool":"${tool}","op":"new_tab","url":"…"}.`;
     return failed({ ok: false, op, code: 'no_tab', error }, null);
   }
   const pinned = { ...action, tab: target.id } as DevtoolsControlAction;
@@ -504,13 +566,80 @@ export async function runDevtoolsControlStep(
 
   if (kind === 'none') return answer(await drive(sessionId, pinned), url);
 
-  if (op === 'navigate' || op === 'back' || op === 'forward') {
-    if (op === 'navigate' && action.url !== 'about:blank') {
-      const refusal = destinationRefusal(action.url, policy);
-      if (refusal) return refuse(refusal, `Navigating to ${hostOf(action.url)}`, action.url);
+  if (op === 'navigate' || op === 'back' || op === 'forward' || op === 'reload') {
+    /**
+     * Where the op will load a page, judged before it is loaded: blocked
+     * refused, and with `humansOwnBrowser` an ask site (or a require rule)
+     * approved first. Returns the approval's notice, or the refusal.
+     */
+    const clearDestination = async (
+      dest: string,
+      what: string,
+    ): Promise<{ notice?: string } | { out: DevtoolsStepOutcome }> => {
+      const refusal = destinationRefusal(dest, policy);
+      if (refusal) return { out: refuse(refusal, what, dest) };
+      if (!deps.humansOwnBrowser) return {};
+      // `input` is gated: an approval on ask sites and require rules, none elsewhere.
+      const check: DevtoolsSiteCheck = {
+        kind: 'input',
+        action: 'devtools_navigate',
+        url: dest,
+        description: `${what} in ${surface.place}`,
+      };
+      const verdict = deps.sitePolicy
+        ? await deps.sitePolicy.authorize(check)
+        : await authorizeWithGate(undefined, check);
+      if (!verdict.proceed) return { out: refused(verdict, dest) };
+      if (deps.sitePolicy) {
+        // Rules may have changed while the human decided.
+        policy = await deps.sitePolicy.snapshot();
+        const after = destinationRefusal(dest, policy);
+        if (after) return { out: refuse(after, what, dest) };
+      }
+      return verdict.notice ? { notice: verdict.notice } : {};
+    };
+    if (op === 'navigate') {
+      let notice: string | undefined;
+      if (action.url !== 'about:blank') {
+        const cleared = await clearDestination(action.url, `Load ${hostOf(action.url)}`);
+        if ('out' in cleared) return cleared.out;
+        notice = cleared.notice;
+      }
+      return answer(await drive(sessionId, pinned), action.url, notice);
     }
-    // Leaving a page is always allowed, even a refused one; where it lands is checked after.
-    return answer(await drive(sessionId, pinned), op === 'navigate' ? action.url : url);
+    if (!deps.humansOwnBrowser) {
+      // Leaving a page is always allowed, even a refused one; where it lands is checked after.
+      // A reload stays on the tab's own site, judged below like any op on it.
+      if (op !== 'reload') return answer(await drive(sessionId, pinned), url);
+    } else if (op === 'reload') {
+      // Reloading loads the tab's own site again, signed in as the human.
+      const cleared = await clearDestination(siteOf(target), `Reload ${hostOf(url)}`);
+      if ('out' in cleared) return cleared.out;
+      return answer(
+        await drive(sessionId, pinned, { expectOrigin: tabSiteOrigin(target) }),
+        url,
+        cleared.notice,
+      );
+    } else {
+      // A history step: ask the browser where it goes, judge that, then take
+      // the step only while it still goes there.
+      const peek = await drive(sessionId, { ...pinned, peek: true } as DevtoolsControlAction);
+      if (!peek.ok) return answer(peek, url);
+      const dest = peek.data.op === op ? (peek.data as DevtoolsControlData).page?.url : undefined;
+      if (!dest) {
+        return failed(
+          { ok: false, op, code: 'failed', error: `The browser did not say where ${op} goes.` },
+          url,
+        );
+      }
+      const cleared = await clearDestination(dest, `Go ${op} to ${hostOf(dest)}`);
+      if ('out' in cleared) return cleared.out;
+      return answer(
+        await drive(sessionId, { ...pinned, expectUrl: dest } as DevtoolsControlAction),
+        dest,
+        cleared.notice,
+      );
+    }
   }
 
   // The tab's own site: a refused site refuses every op on it.
@@ -556,8 +685,8 @@ export async function runDevtoolsControlStep(
       action: devtoolsApprovalAction(kind),
       url: frame ? `${frame.origin ?? frame.url}/` : siteOf(target),
       description: frame
-        ? controlDescription(action, frame.origin ?? frame.url, site)
-        : controlDescription(action, site),
+        ? controlDescription(action, frame.origin ?? frame.url, site, surface.place)
+        : controlDescription(action, site, undefined, surface.place),
     };
     const verdict = deps.sitePolicy
       ? await deps.sitePolicy.authorize(check)

@@ -106,10 +106,23 @@ describe('chrome hub relay', () => {
     );
   });
 
-  it('does not relay ops other than reads', async () => {
+  it('relays drive ops with the origin the machine checked, and refuses desktop-only ops', async () => {
     const { d, drive } = deps();
-    const reply = await answerChromeOp(d, 'ana', 'mac-1', frame('s1', 'click'));
-    expect(reply.result).toMatchObject({ ok: false, code: 'refused' });
+    await answerChromeOp(d, 'ana', 'mac-1', {
+      ...frame('s1', 'click'),
+      expectOrigin: 'https://github.com',
+    });
+    expect(drive).toHaveBeenCalledWith(
+      'ana',
+      's1',
+      { op: 'click' },
+      { expectOrigin: 'https://github.com' },
+    );
+    drive.mockClear();
+    for (const op of ['evaluate', 'intercept', 'trace', 'set_breakpoint', 'flow_run']) {
+      const reply = await answerChromeOp(d, 'ana', 'mac-1', frame('s1', op));
+      expect(reply.result).toMatchObject({ ok: false, code: 'refused' });
+    }
     expect(drive).not.toHaveBeenCalled();
   });
 

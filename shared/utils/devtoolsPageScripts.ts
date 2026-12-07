@@ -1,5 +1,5 @@
 /**
- * Functions the control ops run inside a debug browser page, as source text
+ * Functions the control ops run inside a page (the desktop debug browser, the Chrome extension), as source text
  * for Runtime.callFunctionOn. They run in an isolated world (its own
  * globals, the page's DOM), so a page that overrides querySelector or
  * focus cannot change what they do.
@@ -360,70 +360,47 @@ export const SERIALIZE_VALUE = `function (max) {
 }`;
 
 /**
- * Where keyboard input would land: follows focus into iframes the page can
- * reach (same origin, so the site the op was checked for). A focused frame
- * whose document cannot be reached (another site, or a sandboxed frame)
- * means the keys would go to a document nobody checked: `ok` false, with
- * the frame's address.
+ * What a pointer event at (x, y) in the viewport hits, followed into open
+ * shadow roots and into reachable frames in whatever order they nest.
+ * `unreadable` names a frame whose document cannot be reached (another site,
+ * sandboxed); `el` is then that frame element. A closed shadow root stops at
+ * its host (see RESOLVE_FOCUS).
  */
-export const FOCUS_FRAME = `function () {
-  let doc = document;
-  for (let depth = 0; depth < 20; depth++) {
-    const el = doc.activeElement;
-    if (!el) return { ok: true };
-    const tag = el.tagName;
-    if (tag !== 'IFRAME' && tag !== 'FRAME' && tag !== 'OBJECT' && tag !== 'EMBED') return { ok: true };
-    let inner = null;
-    try { inner = el.contentDocument; } catch (e) { inner = null; }
-    if (!inner) return { ok: false, frame: String(el.src || el.data || tag.toLowerCase()).slice(0, 200) };
-    doc = inner;
-  }
-  return { ok: false, frame: 'deeply nested frames' };
-}`;
-
-/**
- * Where a pointer event at (x, y) in the viewport would land: follows the hit
- * element into reachable iframes; `ok` false when it is a frame whose
- * document cannot be reached (another site or sandboxed).
- */
-export const POINT_FRAME = `function (x, y) {
-  let doc = document;
+const RESOLVE_POINT = `function resolvePoint(x, y) {
+  let scope = document;
   let px = x;
   let py = y;
-  for (let depth = 0; depth < 20; depth++) {
-    const el = typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(px, py) : null;
-    if (!el) return { ok: true };
+  let el = null;
+  for (let depth = 0; depth < 50; depth++) {
+    const hit = typeof scope.elementFromPoint === 'function' ? scope.elementFromPoint(px, py) : null;
+    if (!hit || hit === el) return { el: el, unreadable: null };
+    el = hit;
+    if (el.shadowRoot) { scope = el.shadowRoot; continue; }
     const tag = el.tagName;
-    if (tag !== 'IFRAME' && tag !== 'FRAME' && tag !== 'OBJECT' && tag !== 'EMBED') return { ok: true };
+    if (tag !== 'IFRAME' && tag !== 'FRAME' && tag !== 'OBJECT' && tag !== 'EMBED') return { el: el, unreadable: null };
     let inner = null;
     try { inner = el.contentDocument; } catch (e) { inner = null; }
-    if (!inner) return { ok: false, frame: String(el.src || el.data || tag.toLowerCase()).slice(0, 200) };
+    if (!inner) return { el: el, unreadable: String(el.src || el.data || tag.toLowerCase()).slice(0, 200) };
     const r = el.getBoundingClientRect();
     px -= r.left + (el.clientLeft || 0);
     py -= r.top + (el.clientTop || 0);
-    doc = inner;
+    scope = inner;
+    el = null;
   }
-  return { ok: false, frame: 'deeply nested frames' };
+  return { el: el, unreadable: 'deeply nested frames or components' };
 }`;
 
-/**
- * The element keyboard input goes to: the focused element, followed into
- * frames the page can reach. Null when focus is on the page itself or in a
- * frame of another site (FOCUS_FRAME refuses that one).
- */
-export const ACTIVE_ELEMENT = `function () {
-  let doc = document;
-  for (let depth = 0; depth < 20; depth++) {
-    const el = doc.activeElement;
-    if (!el || el === doc.body || el === doc.documentElement) return null;
-    const tag = el.tagName;
-    if (tag !== 'IFRAME' && tag !== 'FRAME') return el;
-    let inner = null;
-    try { inner = el.contentDocument; } catch (e) { inner = null; }
-    if (!inner) return null;
-    doc = inner;
-  }
-  return null;
+/** Whether a pointer event at (x, y) lands in a document the page can reach; `frame` names the one it cannot. */
+export const POINT_FRAME = `function (x, y) {
+  const resolvePoint = ${RESOLVE_POINT};
+  const p = resolvePoint(x, y);
+  return p.unreadable ? { ok: false, frame: p.unreadable } : { ok: true };
+}`;
+
+/** The element a pointer event at (x, y) hits, for asking the protocol about a closed shadow root. */
+export const POINT_NODE = `function (x, y) {
+  const resolvePoint = ${RESOLVE_POINT};
+  return resolvePoint(x, y).el;
 }`;
 
 /** Whether an element (`this`) takes typed text, and how to name it. */
@@ -436,4 +413,140 @@ export const FIELD_INFO = `function () {
   if (this.id) desc += '#' + this.id;
   else if (this.getAttribute('name')) desc += '[name=' + this.getAttribute('name') + ']';
   return { editable, disabled, readonly: !!this.readOnly, desc };
+}`;
+
+/**
+ * Whether the page waits for the person: a CAPTCHA or bot check, or a
+ * sign-in form (a visible password or one-time-code field). In their own
+ * browser the agent hands these to the person instead of filling them in.
+ */
+export const SIGN_IN_GATE = `function () {
+  const shown = (el) => {
+    // Each element by its own window: it may sit in an embedded frame.
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const st = win.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  // The document, every open shadow root and every frame document the page
+  // can reach (sign-in forms sit in web components and same-site frames too),
+  // in whatever order they nest, as the keyboard resolver follows them.
+  const roots = [document];
+  for (let i = 0; i < roots.length && roots.length < 500; i++) {
+    for (const el of roots[i].querySelectorAll('*')) {
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inner = null;
+        try { inner = el.contentDocument; } catch (e) { inner = null; }
+        if (inner) roots.push(inner);
+      }
+    }
+  }
+  const any = (sel) => roots.some((r) => Array.from(r.querySelectorAll(sel)).some(shown));
+  const captcha = 'iframe[src*="recaptcha"],iframe[src*="hcaptcha.com"],iframe[src*="challenges.cloudflare.com"],iframe[src*="arkoselabs"],.g-recaptcha,.h-captcha,.cf-turnstile,#challenge-form,#cf-challenge-running';
+  if (any(captcha)) return { kind: 'captcha' };
+  const secret = 'input[type=password],input[autocomplete="current-password"],input[autocomplete="one-time-code"]';
+  if (any(secret)) return { kind: 'sign_in' };
+  return { kind: null };
+}`;
+
+/** Whether a field (`this`) takes a password or one-time code. */
+export const SECRET_FIELD = `function () {
+  if (this.tagName !== 'INPUT') return { secret: false };
+  const type = String(this.type || '').toLowerCase();
+  const ac = String(this.getAttribute('autocomplete') || '').toLowerCase();
+  return { secret: type === 'password' || /(^|\\s)(current-password|new-password|one-time-code)(\\s|$)/.test(ac) };
+}`;
+
+/**
+ * The one place page scripts find where keyboard input goes: the focused
+ * element, followed into open shadow roots and into frames the page can
+ * reach, in whatever order they nest. `unreadable` names what it could not
+ * look into (a frame of another site or a sandboxed one, nesting too deep);
+ * `el` is then that frame element. A closed shadow root cannot be seen from
+ * a page at all: `el` is its host, and callers that must know ask the
+ * DevTools protocol (DOM.describeNode with pierce) about `el`.
+ */
+const RESOLVE_FOCUS = `function resolveFocus() {
+  let el = document.activeElement;
+  for (let depth = 0; el; depth++) {
+    if (depth > 50) return { el: el, unreadable: 'deeply nested frames or components' };
+    const root = el.shadowRoot;
+    if (root && root.activeElement) { el = root.activeElement; continue; }
+    const tag = el.tagName;
+    if (tag === 'IFRAME' || tag === 'FRAME' || tag === 'OBJECT' || tag === 'EMBED') {
+      let inner = null;
+      try { inner = el.contentDocument; } catch (e) { inner = null; }
+      if (!inner) return { el: el, unreadable: String(el.src || el.data || tag.toLowerCase()).slice(0, 200) };
+      el = inner.activeElement;
+      continue;
+    }
+    break;
+  }
+  const none = !el || el.tagName === 'BODY' || el.tagName === 'HTML';
+  return { el: none ? null : el, unreadable: null };
+}`;
+
+/**
+ * Where keyboard input would land: `ok` false when it is inside a frame
+ * whose document cannot be reached (another site, or a sandboxed frame),
+ * which means the keys would go to a document nobody checked, with the
+ * frame's address.
+ */
+export const FOCUS_FRAME = `function () {
+  const resolveFocus = ${RESOLVE_FOCUS};
+  const f = resolveFocus();
+  return f.unreadable ? { ok: false, frame: f.unreadable } : { ok: true };
+}`;
+
+/**
+ * The element keyboard input goes to (see RESOLVE_FOCUS). Null when focus is
+ * on the page itself or somewhere the page cannot reach (FOCUS_FRAME refuses that).
+ */
+export const ACTIVE_ELEMENT = `function () {
+  const resolveFocus = ${RESOLVE_FOCUS};
+  const f = resolveFocus();
+  return f.unreadable ? null : f.el;
+}`;
+
+/**
+ * The element focus resolves to, even a frame the page cannot read into:
+ * for asking the DevTools protocol whether it hosts a closed shadow root.
+ */
+export const FOCUSED_NODE = `function () {
+  const resolveFocus = ${RESOLVE_FOCUS};
+  return resolveFocus().el;
+}`;
+
+/**
+ * Whether the element keyboard input goes to now is a password or one-time
+ * code field. `secret: null` when the real input cannot be seen (a frame of
+ * another site, nesting too deep), which the caller treats as secret. A
+ * closed shadow root answers false here; the caller checks FOCUSED_NODE
+ * over the protocol for one.
+ */
+export const FOCUSED_SECRET = `function () {
+  const resolveFocus = ${RESOLVE_FOCUS};
+  const f = resolveFocus();
+  if (f.unreadable) return { secret: null };
+  const el = f.el;
+  if (!el || el.tagName !== 'INPUT') return { secret: false };
+  const type = String(el.type || '').toLowerCase();
+  const ac = String(el.getAttribute('autocomplete') || '').toLowerCase();
+  return { secret: type === 'password' || /(^|\\s)(current-password|new-password|one-time-code)(\\s|$)/.test(ac) };
+}`;
+
+/**
+ * Whether the person may be typing somewhere the input watch cannot hear:
+ * the page has focus (its tab is in front, its window focused) and that
+ * focus is inside a frame the page cannot reach, whose events never reach
+ * this document. `focused` says whether the page has focus at all, so the
+ * caller knows to ask the protocol about a closed shadow root too.
+ */
+export const FOREIGN_FRAME_FOCUS = `function () {
+  if (!document.hasFocus()) return { busy: false, focused: false };
+  const resolveFocus = ${RESOLVE_FOCUS};
+  const f = resolveFocus();
+  return { busy: !!f.unreadable, frame: f.unreadable, focused: true };
 }`;

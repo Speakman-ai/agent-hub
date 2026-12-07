@@ -727,7 +727,19 @@ interface InputCommon extends TabArg {
 
 export type DevtoolsControlAction =
   | ({ op: 'navigate'; url: string; dialog?: DialogPolicy; timeoutMs?: number } & TabArg)
-  | ({ op: 'back' | 'forward' | 'reload'; dialog?: DialogPolicy; timeoutMs?: number } & TabArg)
+  | ({ op: 'reload'; dialog?: DialogPolicy; timeoutMs?: number } & TabArg)
+  | ({
+      op: 'back' | 'forward';
+      dialog?: DialogPolicy;
+      timeoutMs?: number;
+      /**
+       * Set by the server, never by the agent's parser: `peek` answers where
+       * the step would go without taking it; `expectUrl` takes it only while
+       * it still goes there (the destination the server authorized).
+       */
+      peek?: boolean;
+      expectUrl?: string;
+    } & TabArg)
   | ({
       op: 'click';
       button: 'left' | 'right' | 'middle';
@@ -1699,6 +1711,11 @@ export interface DevtoolsControlData {
   frame?: DevtoolsFrameInfo;
   /** For new_tab and switch_tab: the tab the agent works in now. */
   tab?: DevtoolsTabInfo;
+  /**
+   * The page now waits for the person (a sign-in form or a CAPTCHA), in a
+   * browser that hands these to them: their own Chrome.
+   */
+  handoff?: 'sign_in' | 'captcha';
 }
 
 /** What a tab's emulation overrides are, in words ("none" when there are none). */

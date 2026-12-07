@@ -26,7 +26,7 @@ import {
   MASK_SECRET_FIELD,
   RESOLVE_TARGET,
   SERIALIZE_VALUE,
-} from './debug-browser-page-scripts.js';
+} from '../shared/utils/devtoolsPageScripts.js';
 import { parseKeyChord, type DevtoolsControlAction } from '../shared/utils/devtoolsControl.js';
 import { parseDevtoolsAction, type DevtoolsResult } from '../shared/utils/devtoolsTool.js';
 import { flowSecretToken } from '../shared/utils/devtoolsFlows.js';

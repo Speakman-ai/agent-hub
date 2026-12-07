@@ -30,7 +30,7 @@ import {
   READ_FIELD,
   RESOLVE_TARGET,
   SELECT_OPTIONS,
-} from './debug-browser-page-scripts.js';
+} from '../shared/utils/devtoolsPageScripts.js';
 import { isDomainHeld } from '../shared/utils/devtoolsControl.js';
 import {
   FLOW_MAX_PLACEHOLDERS,

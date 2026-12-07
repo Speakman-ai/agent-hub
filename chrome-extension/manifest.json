@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agent Hub",
-  "description": "Lets your Agent Hub agents read the tabs you share with their session, in your own signed-in Chrome.",
+  "description": "Lets your Agent Hub agents read and drive the tabs you share with their session, in your own signed-in Chrome.",
   "version": "0.1.0",
   "minimum_chrome_version": "125",
   "background": { "service_worker": "background.js", "type": "module" },

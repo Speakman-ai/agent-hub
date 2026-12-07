@@ -263,6 +263,25 @@ describe('session tab groups', () => {
     expect(h.t.api.ungroup).toHaveBeenCalledWith([3]);
   });
 
+  it('keeps a tab in its session when Chrome refuses to close it, and says so', async () => {
+    const h = setup();
+    await h.tabs.attachTab('s1', 1, { label: 'Mail' });
+    (h.t.api.remove as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('Tabs cannot be edited right now'),
+    );
+    await expect(h.tabs.closeTab('s1', 1)).rejects.toThrow(/did not close the tab/);
+    expect(h.tabs.tabOf('s1', 1)).not.toBeNull();
+    expect(
+      h.tabs
+        .resolve('s1')
+        ?.browser.listTabs()
+        .map((t) => t.id),
+    ).toEqual([1]);
+    // A removal that works drops it.
+    expect(await h.tabs.closeTab('s1', 1)).toBe(true);
+    expect(h.tabs.tabOf('s1', 1)).toBeNull();
+  });
+
   it('picks its tabs up again after the worker restarts', async () => {
     const h = setup();
     await h.tabs.attachTab('s1', 1, { label: 'One' });

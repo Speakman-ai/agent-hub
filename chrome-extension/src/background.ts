@@ -5,6 +5,7 @@
 import { HubConnection, type SocketLike } from './hub-connection.js';
 import { SessionTabs, type SavedSessionTabs } from './session-tabs.js';
 import { createExtensionHost } from './extension-host.js';
+import { createChromeControl, type ChromeControl } from './control.js';
 import { hubSettings } from './settings.js';
 import { publishConnectionState } from './state-feed.js';
 import type { ActionReply, ExtensionRequest, StateReply } from './messages.js';
@@ -34,8 +35,11 @@ const tabs = new SessionTabs({
   tabGroups: chrome.tabGroups as never,
   debuggerApi: chrome.debugger as unknown as ChromeDebuggerApi,
   save: (state) => void chrome.storage.session.set({ [SAVED_TABS_KEY]: state }),
+  onTabAttached: (_sessionId, tabId, target) => control.watch(tabId, target),
   log,
 });
+
+const control: ChromeControl = createChromeControl({ tabs, log });
 
 const connection = new HubConnection({
   createSocket: (url, protocols) => new WebSocket(url, protocols) as unknown as SocketLike,
@@ -50,6 +54,7 @@ const connection = new HubConnection({
 
 const host = createExtensionHost({
   tabs,
+  control,
   send: (frame) => connection.send(frame),
   log,
 });

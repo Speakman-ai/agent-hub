@@ -10,7 +10,10 @@ import { chromeTransportFor } from './session-transport.js';
 import { ChromeExtensionRegistry } from './registry.js';
 import type { DevtoolsSitePolicy } from '../devtools/devtools-site-policy.js';
 import type { DevtoolsResult, DevtoolsTabInfo } from '../../shared/utils/devtoolsTool.js';
-import { CHROME_NOT_CONNECTED_ERROR } from '../../shared/utils/chromeExtensionProtocol.js';
+import {
+  CHROME_DRIVE_OPS,
+  CHROME_NOT_CONNECTED_ERROR,
+} from '../../shared/utils/chromeExtensionProtocol.js';
 
 const audit = vi.fn();
 
@@ -62,19 +65,19 @@ function policy(blockedHost: string | null): DevtoolsSitePolicy {
       blockedBy: (u: string) =>
         blockedHost && new URL(u).hostname === blockedHost ? blockedHost : null,
     }),
-    authorize: async () => ({ ok: true }) as never,
+    authorize: async () => ({ proceed: true, host: null }),
   };
 }
 
 describe('chrome op classes', () => {
-  it('reads read ops, refuses advanced ops as desktop-only and drive ops as unavailable', () => {
+  it('reads read ops, drives drive ops, refuses advanced ops as desktop-only', () => {
     expect(chromeOpClass('screenshot')).toBe('read');
     expect(chromeOpClass('network_detail')).toBe('read');
     expect(chromeOpClass('trace')).toBe('desktop_only');
     expect(chromeOpClass('set_breakpoint')).toBe('desktop_only');
     expect(chromeOpClass('flow_run')).toBe('desktop_only');
     expect(chromeOpClass('intercept')).toBe('desktop_only');
-    expect(chromeOpClass('click')).toBe('drive');
+    for (const op of CHROME_DRIVE_OPS) expect(chromeOpClass(op)).toBe('drive');
     expect(chromeOpClass('new_tab')).toBe('open');
     expect(chromeOpClass('bogus')).toBe('unknown');
   });
@@ -210,15 +213,36 @@ describe('runChromeReActStep', () => {
     expect(parseChromeAction({ op: 'new_tab' }).ok).toBe(false);
   });
 
-  it('refuses advanced ops naming the desktop Code mode browser, and drive ops', async () => {
+  it('refuses every advanced op naming the desktop Code mode browser', async () => {
     const t = transport(reads(tab('https://mail.test/')));
-    const adv = await runChromeReActStep('s1', { op: 'trace' }, { transport: t, audit });
-    expect(adv.hostDetail).toBe('desktop_only');
-    expect(adv.markdown).toMatch(/Code mode window/);
-    const drv = await runChromeReActStep('s1', { op: 'click' }, { transport: t, audit });
-    expect(drv.hostDetail).toBe('not_supported');
+    const advanced = [
+      'trace',
+      'heap',
+      'coverage',
+      'set_breakpoint',
+      'pause',
+      'step_over',
+      'flow_run',
+      'flow_list',
+      'intercept',
+      'intercept_list',
+      'intercept_remove',
+      'evaluate',
+      'set_cookie',
+      'set_storage',
+      'upload',
+      'emulate',
+      'throttle',
+    ];
+    for (const op of advanced) {
+      expect(chromeOpClass(op)).toBe('desktop_only');
+      const parsed = parseChromeAction({ op });
+      expect(parsed.ok).toBe(true);
+      const out = await runChromeReActStep('s1', { op }, { transport: t, audit });
+      expect(out.hostDetail).toBe('desktop_only');
+      expect(out.markdown).toMatch(/desktop app's Code mode window/);
+    }
     expect(t.drive).not.toHaveBeenCalled();
-    expect(chromeOpClass('new_tab')).toBe('open');
   });
 
   it('reads a page through the transport with the chrome surface', async () => {
@@ -264,6 +288,333 @@ describe('runChromeReActStep', () => {
     );
     expect(out).toMatchObject({ hostDetail: 'chrome_denied', haltRemaining: 'chrome_denied' });
     expect(t.drive).not.toHaveBeenCalled();
+  });
+});
+
+describe('chrome drive ops', () => {
+  beforeEach(() => audit.mockReset());
+
+  /** A browser with one tab: reads list it, drive ops answer with a control result. */
+  function driving(t: DevtoolsTabInfo, landedOn: DevtoolsTabInfo = t, extra = {}) {
+    return transport((a) => {
+      if (a.op === 'tabs') return { ok: true, tab: null, data: { op: 'tabs', tabs: [t] } };
+      return {
+        ok: true,
+        tab: landedOn,
+        data: { op: a.op, summary: `Did ${a.op}.`, ...extra },
+      } as DevtoolsResult;
+    });
+  }
+
+  function askPolicy(answer: 'allow' | 'deny', blockedHost: string | null = null) {
+    const checks: Array<{ kind: string; url: string; description: string }> = [];
+    const p: DevtoolsSitePolicy = {
+      snapshot: policy(blockedHost).snapshot,
+      authorize: async (check) => {
+        checks.push(check as never);
+        return answer === 'allow'
+          ? { proceed: true, host: new URL(check.url).host, notice: 'Approved by the human.' }
+          : {
+              proceed: false,
+              markdown: '## Chrome: click denied',
+              hostDetail: 'approval_denied',
+              summary: 'denied',
+              halt: 'denied',
+            };
+      },
+    };
+    return { p, checks };
+  }
+
+  it('parses a drive op with the devtools control parser and runs it on the pinned tab', async () => {
+    const parsed = parseChromeAction({
+      op: 'type',
+      target: 'input[name=q]',
+      text: 'hub',
+      submit: true,
+    });
+    expect(parsed).toMatchObject({
+      ok: true,
+      action: { op: 'type', text: 'hub', submit: true, clear: true },
+    });
+    if (!parsed.ok) throw new Error(parsed.detail);
+    const t = driving(tab('https://github.com/'));
+    const { p, checks } = askPolicy('allow');
+    const out = await runChromeReActStep('s1', parsed.action, {
+      transport: t,
+      sitePolicy: p,
+      audit,
+    });
+    expect(out.hostExit).toBe(0);
+    expect(out.markdown).toContain('## Chrome: type (tab 7');
+    expect(out.markdown).toContain('Approved by the human.');
+    expect(out.markdown).toContain("Surface: chrome (the human's own Chrome");
+    // Listed first, then sent pinned to the tab and the origin that was checked.
+    expect(t.drive.mock.calls[0][1]).toEqual({ op: 'tabs' });
+    expect(t.drive.mock.calls[1][1]).toMatchObject({ op: 'type', tab: 7 });
+    expect(t.drive.mock.calls[1][2]).toEqual({ expectOrigin: 'https://github.com' });
+    expect(checks[0]).toMatchObject({ kind: 'input', url: 'https://github.com/' });
+    expect(checks[0].description).toContain("in the human's Chrome");
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ op: 'chrome:type', ok: true }));
+  });
+
+  it('refuses input on a blocked site without driving it', async () => {
+    const t = driving(tab('https://evil.test/'));
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'click', target: 'a', button: 'left', clickCount: 1, modifiers: [] } as never,
+      { transport: t, sitePolicy: askPolicy('allow', 'evil.test').p, audit },
+    );
+    expect(out).toMatchObject({ hostExit: 1, hostDetail: 'blocked_domain' });
+    expect(out.markdown).toContain('## Chrome: click refused');
+    expect(out.haltRemaining).toMatch(/^chrome click/);
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('refuses a navigate to a blocked destination before it reaches the browser', async () => {
+    const t = driving(tab('https://github.com/'));
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'navigate', url: 'https://evil.test/' } as never,
+      { transport: t, sitePolicy: askPolicy('allow', 'evil.test').p, audit },
+    );
+    expect(out.hostDetail).toBe('blocked_domain');
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('asks before navigating to an ask site, and a denial never reaches the browser', async () => {
+    const t = driving(tab('https://github.com/'));
+    const { p, checks } = askPolicy('deny');
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'navigate', url: 'https://bank.test/pay' } as never,
+      { transport: t, sitePolicy: p, audit },
+    );
+    expect(checks[0]).toMatchObject({
+      kind: 'input',
+      action: 'devtools_navigate',
+      url: 'https://bank.test/pay',
+    });
+    expect(checks[0].description).toContain("in the human's Chrome");
+    expect(out).toMatchObject({ hostExit: 1, hostDetail: 'approval_denied' });
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('navigates once the human allows the destination', async () => {
+    const t = driving(tab('https://github.com/'), tab('https://bank.test/pay'));
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'navigate', url: 'https://bank.test/pay' } as never,
+      { transport: t, sitePolicy: askPolicy('allow').p, audit },
+    );
+    expect(out.hostExit).toBe(0);
+    expect(out.markdown).toContain('Approved by the human.');
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs', 'navigate']);
+  });
+
+  /** A browser whose back step would load `dest`. */
+  function history(dest: string) {
+    const here = tab('https://github.com/');
+    return transport((a: any) => {
+      if (a.op === 'tabs') return { ok: true, tab: null, data: { op: 'tabs', tabs: [here] } };
+      if (a.peek) {
+        return {
+          ok: true,
+          tab: here,
+          data: {
+            op: a.op,
+            summary: 'peek',
+            page: { url: dest, title: '', navigated: false, loading: false },
+          },
+        } as DevtoolsResult;
+      }
+      return {
+        ok: true,
+        tab: tab(dest),
+        data: { op: a.op, summary: `Went ${a.op}.` },
+      } as DevtoolsResult;
+    });
+  }
+
+  it('refuses a back step whose history destination is blocked, before taking it', async () => {
+    const t = history('https://evil.test/inbox');
+    const out = await runChromeReActStep('s1', { op: 'back', timeoutMs: 5000 } as never, {
+      transport: t,
+      sitePolicy: askPolicy('allow', 'evil.test').p,
+      audit,
+    });
+    expect(out.hostDetail).toBe('blocked_domain');
+    const sent = t.drive.mock.calls.map((c) => c[1]);
+    expect(sent.map((a) => a.op)).toEqual(['tabs', 'back']);
+    expect(sent[1]).toMatchObject({ peek: true });
+  });
+
+  it('asks before a back step to an ask site; a denial never takes it', async () => {
+    const t = history('https://bank.test/');
+    const { p, checks } = askPolicy('deny');
+    const out = await runChromeReActStep('s1', { op: 'forward', timeoutMs: 5000 } as never, {
+      transport: t,
+      sitePolicy: p,
+      audit,
+    });
+    expect(checks[0]).toMatchObject({ action: 'devtools_navigate', url: 'https://bank.test/' });
+    expect(out.hostDetail).toBe('approval_denied');
+    expect(t.drive.mock.calls.filter((c) => !c[1].peek).map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('takes an allowed history step only to the destination it checked', async () => {
+    const t = history('https://a.test/');
+    const out = await runChromeReActStep('s1', { op: 'back', timeoutMs: 5000 } as never, {
+      transport: t,
+      sitePolicy: askPolicy('allow').p,
+      audit,
+    });
+    expect(out.hostExit).toBe(0);
+    expect(t.drive.mock.calls[2][1]).toMatchObject({ op: 'back', expectUrl: 'https://a.test/' });
+  });
+
+  it('asks before reloading an ask site; a denial never reloads', async () => {
+    const t = driving(tab('https://bank.test/'));
+    const { p, checks } = askPolicy('deny');
+    const out = await runChromeReActStep('s1', { op: 'reload', timeoutMs: 5000 } as never, {
+      transport: t,
+      sitePolicy: p,
+      audit,
+    });
+    expect(checks[0]).toMatchObject({ action: 'devtools_navigate', url: 'https://bank.test/' });
+    expect(out.hostDetail).toBe('approval_denied');
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('asks before opening an ask site in a new tab', async () => {
+    const t = driving(tab('https://github.com/'));
+    const { p, checks } = askPolicy('deny');
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'new_tab', url: 'https://bank.test/' } as never,
+      { transport: t, sitePolicy: p, audit },
+    );
+    expect(checks[0]).toMatchObject({ action: 'devtools_navigate', url: 'https://bank.test/' });
+    expect(out.hostDetail).toBe('approval_denied');
+    expect(t.drive).not.toHaveBeenCalled();
+  });
+
+  it('refuses to close a tab on a blocked site', async () => {
+    const t = driving(tab('https://evil.test/'));
+    const out = await runChromeReActStep('s1', { op: 'close_tab', tab: 7 } as never, {
+      transport: t,
+      sitePolicy: askPolicy('allow', 'evil.test').p,
+      audit,
+    });
+    expect(out.hostDetail).toBe('blocked_domain');
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('asks before closing a tab on an ask site; a denial keeps it open', async () => {
+    const t = driving(tab('https://bank.test/'));
+    const { p, checks } = askPolicy('deny');
+    const out = await runChromeReActStep('s1', { op: 'close_tab', tab: 7 } as never, {
+      transport: t,
+      sitePolicy: p,
+      audit,
+    });
+    expect(checks[0]).toMatchObject({ action: 'devtools_close_tab', url: 'https://bank.test/' });
+    expect(out.hostDetail).toBe('approval_denied');
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('closes an allowed tab pinned to the site it checked', async () => {
+    const t = driving(tab('https://github.com/'));
+    const out = await runChromeReActStep('s1', { op: 'close_tab' } as never, {
+      transport: t,
+      sitePolicy: askPolicy('allow').p,
+      audit,
+    });
+    expect(out.hostExit).toBe(0);
+    expect(t.drive.mock.calls[1][1]).toEqual({ op: 'close_tab', tab: 7 });
+    expect(t.drive.mock.calls[1][2]).toEqual({ expectOrigin: 'https://github.com' });
+  });
+
+  it('stops when the human denies the ask approval', async () => {
+    const t = driving(tab('https://bank.test/'));
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'click', target: 'Pay', button: 'left', clickCount: 1, modifiers: [] } as never,
+      { transport: t, sitePolicy: askPolicy('deny').p, audit },
+    );
+    expect(out).toMatchObject({
+      hostExit: 1,
+      hostDetail: 'approval_denied',
+      haltRemaining: 'denied',
+    });
+    expect(t.drive.mock.calls.map((c) => c[1].op)).toEqual(['tabs']);
+  });
+
+  it('withholds a page a click landed on when that site is blocked', async () => {
+    const t = driving(tab('https://github.com/'), tab('https://evil.test/'));
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'click', target: 'a', button: 'left', clickCount: 1, modifiers: [] } as never,
+      { transport: t, sitePolicy: askPolicy('allow', 'evil.test').p, audit },
+    );
+    expect(out.hostDetail).toBe('blocked_domain');
+    expect(out.markdown).toContain('may not read');
+  });
+
+  it('passes a sign-in hand-off from the extension to the agent', async () => {
+    const t = driving(tab('https://github.com/'), tab('https://github.com/login'), {
+      handoff: 'sign_in',
+      details: ['This tab is on a sign-in form. Ask the human to sign in in that tab themselves.'],
+    });
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'navigate', url: 'https://github.com/login' } as never,
+      {
+        transport: t,
+        sitePolicy: askPolicy('allow').p,
+        audit,
+      },
+    );
+    expect(out.hostExit).toBe(0);
+    expect(out.markdown).toContain('sign-in form');
+  });
+
+  it('reports a busy tab as the extension answered it', async () => {
+    const t = transport((a) =>
+      a.op === 'tabs'
+        ? { ok: true, tab: null, data: { op: 'tabs', tabs: [tab('https://github.com/')] } }
+        : { ok: false, op: a.op, code: 'busy', error: 'The human is using this tab right now.' },
+    );
+    const out = await runChromeReActStep('s1', { op: 'scroll', direction: 'down' } as never, {
+      transport: t,
+      sitePolicy: askPolicy('allow').p,
+      audit,
+    });
+    expect(out).toMatchObject({ hostExit: 1, hostDetail: 'busy' });
+    expect(out.markdown).toContain('## Chrome: scroll failed');
+  });
+
+  it('asks the session gate before any drive op reaches the browser', async () => {
+    const t = driving(tab('https://github.com/'));
+    const gate = vi.fn(async () => ({
+      allow: false as const,
+      markdown: '## Chrome: denied',
+      hostDetail: 'chrome_denied',
+    }));
+    const out = await runChromeReActStep(
+      's1',
+      { op: 'navigate', url: 'https://github.com/' } as never,
+      { transport: t, sitePolicy: askPolicy('allow').p, sessionGate: gate, audit },
+    );
+    expect(gate).toHaveBeenCalledWith('s1', 'navigate');
+    expect(out.hostDetail).toBe('chrome_denied');
+    expect(t.drive).not.toHaveBeenCalled();
+  });
+
+  it('describes the drive ops in the prompt while connected', async () => {
+    const section = await chromePromptSectionFor(driving(tab('https://github.com/')), 's1', true);
+    for (const op of CHROME_DRIVE_OPS) expect(section).toContain(`\`${op}\``);
+    expect(section).toMatch(/Never type a password/);
   });
 });
 

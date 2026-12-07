@@ -51,6 +51,29 @@ export const CHROME_EXTENSION_CLOSE = {
 /** The extension sends a frame at least this often, which keeps its service worker awake. */
 export const CHROME_EXTENSION_KEEPALIVE_MS = 20_000;
 
+/**
+ * The devtools control ops the extension runs on a session's tabs (new_tab
+ * opens one). The other control ops (script, storage writes, uploads,
+ * interception, emulation) work only in the desktop Code mode browser.
+ */
+export const CHROME_DRIVE_OPS = [
+  'navigate',
+  'back',
+  'forward',
+  'reload',
+  'click',
+  'type',
+  'select',
+  'scroll',
+  'wait',
+  'press',
+  'hover',
+  'dialog',
+  'switch_tab',
+  'close_tab',
+] as const;
+export const CHROME_DRIVE_OP_SET: ReadonlySet<string> = new Set(CHROME_DRIVE_OPS);
+
 /** One session the user can attach a tab to, as the extension lists it. */
 export interface ChromeExtensionSessionInfo {
   id: string;

@@ -2,7 +2,7 @@ import '../test/setup.js';
 import { existsSync } from 'fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
-import { MASK_SECRET_FIELD, READ_FIELD } from '../../electron/debug-browser-page-scripts.js';
+import { MASK_SECRET_FIELD, READ_FIELD } from '../../shared/utils/devtoolsPageScripts.js';
 import {
   FLOW_RECORDER_BINDING,
   FLOW_RECORDER_SCRIPT,
