@@ -1210,6 +1210,28 @@ describe('helpers', () => {
     expect(added.replacedKeyRevoke).toEqual({ status: 'skipped' });
   });
 
+  it('names this machine for uploads whether or not local sessions are allowed', async () => {
+    let allowed = true;
+    const runner = {
+      status: vi.fn(
+        () => ({ allowed }) as ReturnType<Parameters<typeof withRunnerOps>[1]['status']>,
+      ),
+      setAllowed: vi.fn(),
+      setAutomatedTurnsAllowed: vi.fn(),
+      setWorkerSessionCap: vi.fn(),
+      setReviewerEngine: vi.fn(),
+      sync: vi.fn(),
+    };
+    const service = { list: () => [HUB] } as unknown as RemoteHubService;
+    const bridge = withRunnerOps(service, runner, { id: () => 'mac-1', name: () => 'Studio Mac' });
+    const expected = { machineId: 'mac-1', machineName: 'Studio Mac' };
+    expect(bridge.runnerMachine!({ url: HUB.url })).toEqual(expected);
+    allowed = false;
+    expect(bridge.runnerMachine!({ url: HUB.url })).toEqual(expected);
+    expect(() => bridge.runnerMachine!({})).toThrow(/url is required/);
+    expect(withRunnerOps(service, runner).runnerMachine!({ url: HUB.url })).toBeNull();
+  });
+
   it('adds the runner status and opt-in op to the Remote Hubs bridge', async () => {
     const runner = {
       status: vi.fn(() => ({

@@ -6,7 +6,12 @@ import type Database from 'better-sqlite3';
 import type { Project } from '../types.js';
 import type { Role } from '../roles.js';
 import { EventEmitter } from 'node:events';
-import createProjectTransferRoutes, { waitForDrainOrClose } from './project-transfer.js';
+import createProjectTransferRoutes, {
+  defaultFindUserMachine,
+  waitForDrainOrClose,
+  type ProjectTransferRouteDeps,
+} from './project-transfer.js';
+import { desktopRunnerTarget, desktopTurnDecision } from '../desktop-runner/session-runner.js';
 import {
   ProjectBundleImporter,
   TransferError,
@@ -40,6 +45,7 @@ function app(
   role: Role = 'Admin',
   userId: string | null = 'admin-1',
   maxLineBytes?: number,
+  findUserMachine?: ProjectTransferRouteDeps['findUserMachine'],
 ): Express {
   const a = express();
   a.use(express.json());
@@ -54,6 +60,7 @@ function app(
       db: () => db,
       userExists: (id) => KNOWN_USERS.has(id),
       maxLineBytes,
+      findUserMachine,
     }),
   );
   return a;
@@ -897,5 +904,125 @@ describe('waitForDrainOrClose', () => {
     await closing;
     expect(stream.listenerCount('drain')).toBe(0);
     expect(stream.listenerCount('close')).toBe(0);
+  });
+});
+
+describe('project transfer from a desktop machine', () => {
+  // admin-1's machine; any other id is someone else's or unknown here.
+  const machines: ProjectTransferRouteDeps['findUserMachine'] = (_db, userId, machineId) =>
+    userId === 'admin-1' && machineId === 'mac-own'
+      ? { machineId, machineName: 'Studio Mac' }
+      : null;
+  const desktopApp = (userId: string | null = 'admin-1') =>
+    app('Admin', userId, undefined, machines);
+
+  function sessionsOf(target: Project) {
+    return db
+      .prepare(
+        `SELECT name, owner_user_id, runner_kind, runner_machine_id, runner_machine_name
+           FROM sessions WHERE agent_id IN (?, ?) ORDER BY name`,
+      )
+      .all(`${target.id}-dev`, `${target.id}-qa`) as Array<Record<string, string | null>>;
+  }
+
+  it("lists uploaded sessions under Local for the caller's own machine", async () => {
+    const target = emptyTarget();
+    const res = await request(desktopApp())
+      .post(
+        `/api/projects/${target.id}/transfer/import?runnerMachineId=mac-own&runnerMachineName=ignored`,
+      )
+      .set('Content-Type', 'application/x-ndjson')
+      .send(await exportBundle(seedSource()))
+      .expect(200);
+    expect(res.body.status).toBe('completed');
+    const all = sessionsOf(target);
+    // The QA agent's session cannot run on a machine and stays Cloud.
+    expect(all.find((r) => r.name === 'Child session')).toMatchObject({ runner_kind: null });
+    const rows = all.filter((r) => r.name !== 'Child session');
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      // The Hub's own name for the machine wins over the one sent; every
+      // session belongs to the uploader so their runner may take its turns.
+      expect(row).toMatchObject({
+        owner_user_id: 'admin-1',
+        runner_kind: 'desktop',
+        runner_machine_id: 'mac-own',
+        runner_machine_name: 'Studio Mac',
+      });
+    }
+
+    // The owner's next message runs on that machine.
+    const target0 = desktopRunnerTarget(rows[0] as never)!;
+    expect(target0).toEqual({ kind: 'desktop', machineId: 'mac-own', machineName: 'Studio Mac' });
+    expect(
+      desktopTurnDecision(
+        target0,
+        rows[0].owner_user_id,
+        { senderUserId: 'admin-1', fromServer: false, fromQueue: false },
+        { online: true, automatedTurnsAllowed: true },
+      ),
+    ).toEqual({ action: 'allow' });
+  });
+
+  it('imports as before without the machine field', async () => {
+    const target = emptyTarget();
+    await importBundle(target, await exportBundle(seedSource()), desktopApp()).expect(200);
+    const rows = sessionsOf(target);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.runner_kind).toBeNull();
+      expect(row.runner_machine_id).toBeNull();
+    }
+    expect(rows).toContainEqual(
+      expect.objectContaining({ name: 'Main session', owner_user_id: 'alice' }),
+    );
+  });
+
+  it("refuses another user's machine, or a caller with no user, before staging anything", async () => {
+    const bundle = await exportBundle(seedSource());
+    for (const [a, machine] of [
+      [desktopApp(), 'mac-someone-else'],
+      [desktopApp(null), 'mac-own'],
+    ] as const) {
+      const target = emptyTarget();
+      const res = await request(a)
+        .post(`/api/projects/${target.id}/transfer/import?runnerMachineId=${machine}`)
+        .set('Content-Type', 'application/x-ndjson')
+        .send(bundle)
+        .expect(409);
+      expect(res.body.error).toMatch(/not.*one of your desktop machines/);
+      expect(sessionsOf(target)).toEqual([]);
+      expect(
+        db
+          .prepare('SELECT COUNT(*) AS n FROM project_transfer_imports WHERE project_id = ?')
+          .get(target.id),
+      ).toEqual({ n: 0 });
+    }
+  });
+
+  it('refuses a malformed machine id', async () => {
+    const target = emptyTarget();
+    await request(desktopApp())
+      .post(
+        `/api/projects/${target.id}/transfer/import?runnerMachineId=${encodeURIComponent('a b/c')}`,
+      )
+      .set('Content-Type', 'application/x-ndjson')
+      .send(await exportBundle(seedSource()))
+      .expect(400);
+  });
+
+  it('knows a machine the user already ran sessions on while it is offline', () => {
+    const agent = `pt-seen-${uuidv4().slice(0, 8)}-dev`;
+    db.prepare(
+      `INSERT INTO sessions (id, agent_id, name, engine, model, owner_user_id, runner_kind,
+         runner_machine_id, runner_machine_name)
+       VALUES (?, ?, 'Seen', 'claude', 'opus', 'seen-user', 'desktop', 'mac-seen', 'Laptop')`,
+    ).run(uuidv4(), agent);
+    expect(defaultFindUserMachine(db, 'seen-user', 'mac-seen')).toEqual({
+      machineId: 'mac-seen',
+      machineName: 'Laptop',
+    });
+    expect(defaultFindUserMachine(db, 'other-user', 'mac-seen')).toBeNull();
+    expect(defaultFindUserMachine(db, 'seen-user', 'mac-unknown')).toBeNull();
   });
 });

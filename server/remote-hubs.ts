@@ -197,6 +197,33 @@ export async function listRemoteHubs(): Promise<RemoteHub[]> {
   return bridge.request<RemoteHub[]>('list');
 }
 
+export interface RunnerMachine {
+  machineId: string;
+  machineName: string;
+}
+
+/**
+ * This computer's desktop runner identity for a Hub, from Electron main's
+ * runner settings. Null outside the desktop app, or when local sessions from
+ * that Hub are turned off here.
+ */
+export async function getRunnerMachine(url: string): Promise<RunnerMachine | null> {
+  if (!bridge.available()) return null;
+  let result: RunnerMachine | null;
+  try {
+    result = await bridge.request<RunnerMachine | null>('runnerMachine', { url });
+  } catch (err) {
+    // A desktop app that predates the op: its runner cannot be named.
+    if (err instanceof RemoteHubBridgeError && err.code === 'invalid_request') return null;
+    throw err;
+  }
+  if (!result || typeof result.machineId !== 'string' || !result.machineId) return null;
+  return {
+    machineId: result.machineId,
+    machineName: typeof result.machineName === 'string' ? result.machineName : '',
+  };
+}
+
 /** The personal key for a Hub. Hold it only as long as the request needs it. */
 export async function getRemoteHubKey(url: string): Promise<string> {
   return (await getRemoteHubCredential(url)).key;

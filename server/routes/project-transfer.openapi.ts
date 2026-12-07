@@ -116,6 +116,20 @@ registerPath({
     'Reads the body as a stream and stages its rows by bundle position. Slices may come in any order and overlap, each request starting with the header; nothing is written to the project until the `end` line and every position before it have arrived. The bundle is then applied in position order, one transaction per chunk; an interrupted apply resumes on the next request for the bundle. Every row gets a new id derived from the bundle id and this project, and every reference (card to epic, phase, session; blocker; spec item; session to card, epic and parent session; epic manager session) is remapped. Rows are appended: columns match by name (new ones keep their source order, color and creation time, after existing columns), positions go below existing ones, a taken wiki slug gets an `-imported` suffix, and nothing existing is changed. Authorship naming a user who is not a member here falls to the importing user. Each source agent is matched to a target agent (same id, then role, then name, then the first agent), and every field naming it follows: session and roster agents, message authors, card assignees, and comment and wiki authors written by that agent; names that are no source agent stay as they are. Links to support tickets are dropped. Imported epics do not run autonomously. Until complete the response lists the missing positions. A newer export run of the same bundle id restarts staging if nothing was applied yet; a request still carrying the replaced run, or an older run, is refused. Re-sending a completed bundle writes nothing.',
   request: {
     params: ProjectParams,
+    query: z.object({
+      runnerMachineId: z
+        .string()
+        .regex(/^[A-Za-z0-9._:-]{1,128}$/)
+        .optional()
+        .openapi({
+          description:
+            "Desktop app uploads: the caller's own desktop machine the bundle's sessions ran on. Imported sessions then run on that machine (`runner_kind` `desktop`), list under Local for it, and belong to the caller. Refused with 409 unless the machine is connected to this Hub as the caller's runner or the caller already ran sessions on it here.",
+        }),
+      runnerMachineName: z.string().max(255).optional().openapi({
+        description:
+          'Display name for that machine, used only when this Hub has no name for it yet.',
+      }),
+    }),
     body: { required: true, content: { 'application/x-ndjson': { schema: BundleBody } } },
   },
   responses: {
@@ -130,7 +144,7 @@ registerPath({
     },
     400: {
       description:
-        'Malformed bundle or line, or a row that failed to apply (`position`). Chunks applied before it stay applied.',
+        'Malformed bundle, line or `runnerMachineId`, or a row that failed to apply (`position`). Chunks applied before it stay applied.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
     401: { description: 'Not authenticated.' },
@@ -138,7 +152,7 @@ registerPath({
     404: notFound,
     409: {
       description:
-        'The staged rows include sessions (header counts are not trusted) and this project has no agents to own them, checked before anything is applied; a position resent with different content; an end line contradicting an earlier one; a re-export of a bundle id whose import already started applying; or a request whose export run was replaced by a newer one.',
+        "`runnerMachineId` is not one of the caller's desktop machines; the staged rows include sessions (header counts are not trusted) and this project has no agents to own them, checked before anything is applied; a position resent with different content; an end line contradicting an earlier one; a re-export of a bundle id whose import already started applying; or a request whose export run was replaced by a newer one.",
       content: { 'application/json': { schema: ErrorResponse } },
     },
     413: {

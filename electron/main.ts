@@ -532,7 +532,10 @@ const desktopRunner = createDesktopRunner({
       req,
     ),
 });
-const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner);
+const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner, {
+  id: () => desktopRunnerSettings.machineId(),
+  name: () => os.hostname(),
+});
 
 // Code mode editor: one local code-server per open worktree folder,
 // downloaded into userData on first use.

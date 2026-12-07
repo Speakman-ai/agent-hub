@@ -4,7 +4,9 @@ import {
   REMOTE_HUB_BRIDGE_REQUEST,
   REMOTE_HUB_BRIDGE_RESPONSE,
   REMOTE_HUB_NETWORK_OP_TIMEOUT_MS,
+  RemoteHubBridgeError,
   createRemoteHubBridge,
+  getRunnerMachine,
   listRemoteHubs,
   remoteHubFetch,
   setRemoteHubBridge,
@@ -208,6 +210,61 @@ describe('remoteHubFetch', () => {
       expect(await listRemoteHubs()).toEqual([]);
     } finally {
       setRemoteHubBridge(prev);
+    }
+  });
+});
+
+describe('getRunnerMachine', () => {
+  function withBridge(request: RemoteHubBridge['request'], available = true) {
+    const prev = setRemoteHubBridge({ available: () => available, request });
+    return () => setRemoteHubBridge(prev);
+  }
+
+  it("returns Electron main's machine for a Hub, or null when there is none", async () => {
+    const calls: unknown[] = [];
+    let restore = withBridge((async (op: string, args: unknown) => {
+      calls.push([op, args]);
+      return { machineId: 'mac-1', machineName: 'Studio Mac' };
+    }) as RemoteHubBridge['request']);
+    try {
+      expect(await getRunnerMachine('https://hub.test')).toEqual({
+        machineId: 'mac-1',
+        machineName: 'Studio Mac',
+      });
+      expect(calls).toEqual([['runnerMachine', { url: 'https://hub.test' }]]);
+    } finally {
+      restore();
+    }
+    restore = withBridge((async () => null) as RemoteHubBridge['request']);
+    try {
+      expect(await getRunnerMachine('https://hub.test')).toBeNull();
+    } finally {
+      restore();
+    }
+    restore = withBridge((async () => ({})) as RemoteHubBridge['request'], false);
+    try {
+      expect(await getRunnerMachine('https://hub.test')).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it('treats a desktop app without the op as no machine, and surfaces other failures', async () => {
+    let restore = withBridge((async () => {
+      throw new RemoteHubBridgeError('invalid_request', 'Unknown op runnerMachine');
+    }) as RemoteHubBridge['request']);
+    try {
+      expect(await getRunnerMachine('https://hub.test')).toBeNull();
+    } finally {
+      restore();
+    }
+    restore = withBridge((async () => {
+      throw new RemoteHubBridgeError('timeout', 'The desktop app did not answer in time.');
+    }) as RemoteHubBridge['request']);
+    try {
+      await expect(getRunnerMachine('https://hub.test')).rejects.toThrow(/did not answer/);
+    } finally {
+      restore();
     }
   });
 });

@@ -67461,6 +67461,22 @@ paths:
           required: true
           name: projectId
           in: path
+        - schema:
+            type: string
+            pattern: ^[A-Za-z0-9._:-]{1,128}$
+            description: "Desktop app uploads: the caller's own desktop machine the bundle's sessions ran on. Imported sessions then run on that machine (`runner_kind` `desktop`), list under Local for it, and belong to the caller. Refused with 409 unless the machine is connected to this Hub as the caller's runner or the caller already ran sessions on it here."
+          required: false
+          description: "Desktop app uploads: the caller's own desktop machine the bundle's sessions ran on. Imported sessions then run on that machine (`runner_kind` `desktop`), list under Local for it, and belong to the caller. Refused with 409 unless the machine is connected to this Hub as the caller's runner or the caller already ran sessions on it here."
+          name: runnerMachineId
+          in: query
+        - schema:
+            type: string
+            maxLength: 255
+            description: Display name for that machine, used only when this Hub has no name for it yet.
+          required: false
+          description: Display name for that machine, used only when this Hub has no name for it yet.
+          name: runnerMachineName
+          in: query
       requestBody:
         required: true
         content:
@@ -67482,7 +67498,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProjectTransferImportResult"
         "400":
-          description: Malformed bundle or line, or a row that failed to apply (`position`). Chunks applied before it stay applied.
+          description: Malformed bundle, line or `runnerMachineId`, or a row that failed to apply (`position`). Chunks applied before it stay applied.
           content:
             application/json:
               schema:
@@ -67502,7 +67518,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProjectTransferError"
         "409":
-          description: The staged rows include sessions (header counts are not trusted) and this project has no agents to own them, checked before anything is applied; a position resent with different content; an end line contradicting an earlier one; a re-export of a bundle id whose import already started applying; or a request whose export run was replaced by a newer one.
+          description: "`runnerMachineId` is not one of the caller's desktop machines; the staged rows include sessions (header counts are not trusted) and this project has no agents to own them, checked before anything is applied; a position resent with different content; an end line contradicting an earlier one; a re-export of a bundle id whose import already started applying; or a request whose export run was replaced by a newer one."
           content:
             application/json:
               schema:
