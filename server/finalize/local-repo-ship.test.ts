@@ -127,7 +127,7 @@ describe('merge into the folder repo', () => {
       title: 'Add feature',
       actor: 'test',
     });
-    expect(result.merged).toBe(true);
+    expect(result).toMatchObject({ merged: true, staleWorktrees: [] });
     expect(git(folder, 'show', 'epic/target:feature.txt')).toBe('feature');
     expect(git(folder, 'log', '-1', '--format=%s', 'epic/target')).toBe('Add feature');
     expect(git(folder, 'rev-parse', 'main')).toBe(mainBefore);
@@ -285,8 +285,12 @@ describe('merge into the folder repo', () => {
     // The one that took the old commit is named, with how to bring it level,
     // and its files are untouched.
     expect(result.note).toContain(early);
-    const fix = /`git (read-tree -m -u \S+ HEAD)`/.exec(result.note)?.[1];
-    expect(fix).toBeTruthy();
+    if (!result.merged) throw new Error('expected a merge');
+    const base = git(folder, 'rev-parse', `${merged}^`);
+    expect(result.staleWorktrees).toEqual([
+      { path: early, oldSha: base, command: `git read-tree -m -u ${base} HEAD` },
+    ]);
+    const fix = result.staleWorktrees[0].command.replace(/^git /, '');
     expect(existsSync(path.join(early, 'feature.txt'))).toBe(false);
     git(early, ...fix!.split(' '));
     expect(git(early, 'status', '--porcelain')).toBe('');

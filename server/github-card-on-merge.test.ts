@@ -94,4 +94,80 @@ describe('handleGithubCardOnMerge', () => {
     expect(row).toMatchObject({ pr_number: 777, head_ref: 'agent-hub/dev/session-x' });
     expect(row.merged_at).toBeGreaterThan(0);
   });
+
+  it('names a worktree left on the old commit in the one merge comment', () => {
+    const projectId = `local-merge-${uuidv4().slice(0, 8)}`;
+    const board = getOrCreateBoard(stmts, projectId);
+    const start = board.columns.find((c) => c.name.toLowerCase() !== 'done')!;
+    const prUrl = 'local-branch:epic/target...agent-hub/dev/session-abc';
+    const cardId = uuidv4();
+    stmts.createKanbanCard.run(
+      cardId,
+      start.id,
+      board.board.id,
+      'Local merge card',
+      '',
+      'medium',
+      null,
+      null,
+      null,
+      null,
+      'test',
+      null,
+      0,
+    );
+    db.prepare('UPDATE kanban_cards SET pr_url = ? WHERE id = ?').run(prUrl, cardId);
+
+    const comments = (id: string) =>
+      (stmts.getKanbanCardComments.all(id) as Array<{ content: string }>).map((c) => c.content);
+
+    handleGithubCardOnMerge(
+      { stmts, broadcast: () => undefined },
+      {
+        projectId,
+        prUrl,
+        mergedBy: 'finalize-automation',
+        mergeMethod: 'squash',
+        staleWorktrees: [{ path: '/work/early', command: 'git read-tree -m -u abc123 HEAD' }],
+      },
+    );
+    const posted = comments(cardId);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain('Merged agent-hub/dev/session-abc into epic/target locally');
+    expect(posted[0]).toContain(
+      '/work/early still has the old epic/target files. Run `git read-tree -m -u abc123 HEAD` in that folder',
+    );
+    expect(posted[0]).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('says nothing about worktrees when none is behind', () => {
+    const projectId = `local-merge-${uuidv4().slice(0, 8)}`;
+    const board = getOrCreateBoard(stmts, projectId);
+    const start = board.columns.find((c) => c.name.toLowerCase() !== 'done')!;
+    const prUrl = 'local-branch:epic/target...agent-hub/dev/session-def';
+    const cardId = uuidv4();
+    stmts.createKanbanCard.run(
+      cardId,
+      start.id,
+      board.board.id,
+      'Local merge card',
+      '',
+      'medium',
+      null,
+      null,
+      null,
+      null,
+      'test',
+      null,
+      0,
+    );
+    db.prepare('UPDATE kanban_cards SET pr_url = ? WHERE id = ?').run(prUrl, cardId);
+    handleGithubCardOnMerge(
+      { stmts, broadcast: () => undefined },
+      { projectId, prUrl, mergedBy: 'finalize-automation', staleWorktrees: [] },
+    );
+    const rows = stmts.getKanbanCardComments.all(cardId) as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows[0])).not.toContain('read-tree');
+  });
 });

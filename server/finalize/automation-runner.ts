@@ -133,6 +133,7 @@ async function autoMergeFinalizedPr(
           prNumber: prNumberFromUrl(prUrl),
           mergedBy: AUTO_MERGE_ACTOR,
           mergeMethod: 'squash',
+          ...(outcome.staleWorktrees?.length ? { staleWorktrees: outcome.staleWorktrees } : {}),
         },
       );
     }

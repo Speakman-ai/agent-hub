@@ -20,7 +20,11 @@
  */
 import type { Project } from '../types.js';
 import { parseNativePrUrl } from '../native-pr/url.js';
-import { mergeIntoLocalRepo, parseLocalShipUrl } from './local-repo-ship.js';
+import {
+  mergeIntoLocalRepo,
+  parseLocalShipUrl,
+  type LocalStaleWorktree,
+} from './local-repo-ship.js';
 import {
   mergeOrEnableGithubAutoMerge,
   type GhRunner,
@@ -55,6 +59,8 @@ export interface AutoMergeReadyPrResult {
   autoEnabled?: boolean;
   /** Human-readable note for logs. */
   note: string;
+  /** Local merges: worktrees left on the base's old commit. */
+  staleWorktrees?: LocalStaleWorktree[];
 }
 
 /** Actor recorded on native merges performed by fire-and-forget automation. */
@@ -94,7 +100,12 @@ export async function autoMergeReadyPr(args: {
       landGuard: args.landGuard,
     });
     if (!result.merged) throw new Error(result.note);
-    return { source: 'local', merged: true, note: result.note };
+    return {
+      source: 'local',
+      merged: true,
+      note: result.note,
+      staleWorktrees: result.staleWorktrees,
+    };
   }
 
   const native = parseNativePrUrl(prUrl);

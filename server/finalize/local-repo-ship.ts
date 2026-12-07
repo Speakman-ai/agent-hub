@@ -285,8 +285,20 @@ async function landLocalBase(args: {
   });
 }
 
+/** A worktree that checked out the base at its old commit while the ref moved. */
+export interface LocalStaleWorktree {
+  path: string;
+  oldSha: string;
+  /** Run in `path` to bring its files level with the moved branch. */
+  command: string;
+}
+
+export function staleWorktreeCommand(oldSha: string): string {
+  return `git read-tree -m -u ${oldSha} HEAD`;
+}
+
 export type LocalMergeResult =
-  | { merged: true; mergedSha: string; note: string }
+  | { merged: true; mergedSha: string; note: string; staleWorktrees: LocalStaleWorktree[] }
   | { merged: false; note: string };
 
 /**
@@ -372,13 +384,19 @@ export async function mergeIntoLocalRepo(args: {
       /* the branch moved or came back; leave it */
     }
   });
+  const staleWorktrees: LocalStaleWorktree[] = stale.map((tree) => ({
+    path: tree,
+    oldSha: baseShaLanded,
+    command: staleWorktreeCommand(baseShaLanded),
+  }));
   return {
     merged: true,
     mergedSha: result.mergedSha,
+    staleWorktrees,
     note:
       `merged ${headBranch} into ${baseBranch} in ${repoPath} sha=${result.mergedSha.slice(0, 12)}` +
       (stale.length
-        ? `; ${stale.join(', ')} checked out ${baseBranch} at its old commit while it moved: run \`git read-tree -m -u ${baseShaLanded} HEAD\` there to bring it level`
+        ? `; ${stale.join(', ')} checked out ${baseBranch} at its old commit while it moved: run \`${staleWorktreeCommand(baseShaLanded)}\` there to bring it level`
         : ''),
   };
 }
