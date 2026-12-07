@@ -8,9 +8,15 @@ import {
   POINT_FRAME,
   RESOLVE_TARGET,
   SELECT_OPTIONS,
+  FOCUSED_NODE,
+  FOCUSED_SECRET,
+  FOREIGN_FRAME_FOCUS,
+  POINT_NODE,
+  SECRET_FIELD,
   SERIALIZE_VALUE,
+  SIGN_IN_GATE,
   STORAGE_WRITE,
-} from './debug-browser-page-scripts.js';
+} from '../shared/utils/devtoolsPageScripts.js';
 
 const PAGE = `<!doctype html><body>
   <nav><a href="/home" id="home">Home</a></nav>
@@ -246,5 +252,155 @@ describe('where input lands', () => {
     });
     (doc as any).elementFromPoint = () => doc.body;
     expect(fn(POINT_FRAME).call(w, 5, 5)).toEqual({ ok: true });
+  });
+});
+
+describe('sign-in and CAPTCHA detection (the Chrome extension hands these to the person)', () => {
+  it('sees a visible password field as a sign-in form, and its field as secret', () => {
+    const { fn, w, doc } = page();
+    expect(fn(SIGN_IN_GATE).call(w)).toEqual({ kind: 'sign_in' });
+    expect(fn(SECRET_FIELD).call(doc.getElementById('pw'))).toEqual({ secret: true });
+    expect(fn(SECRET_FIELD).call(doc.getElementById('email'))).toEqual({ secret: false });
+  });
+
+  it('marks one-time-code fields secret and ignores hidden password fields', () => {
+    const { fn, w, doc } = page();
+    const otp = doc.createElement('input');
+    otp.setAttribute('autocomplete', 'one-time-code');
+    expect(fn(SECRET_FIELD).call(otp)).toEqual({ secret: true });
+    (doc.getElementById('pw') as HTMLElement).style.display = 'none';
+    expect(fn(SIGN_IN_GATE).call(w)).toEqual({ kind: null });
+  });
+
+  it('sees a CAPTCHA first', () => {
+    const { fn, w, doc } = page();
+    const box = doc.createElement('div');
+    box.className = 'g-recaptcha';
+    doc.body.appendChild(box);
+    expect(fn(SIGN_IN_GATE).call(w)).toEqual({ kind: 'captcha' });
+  });
+});
+
+describe('what has keyboard focus (Chrome extension text guard and turn-taking)', () => {
+  it('says whether the focused field is a password field', () => {
+    const { fn, w, doc } = page();
+    (doc.getElementById('email') as HTMLElement).focus();
+    expect(fn(FOCUSED_SECRET).call(w)).toEqual({ secret: false });
+    (doc.getElementById('pw') as HTMLElement).focus();
+    expect(fn(FOCUSED_SECRET).call(w)).toEqual({ secret: true });
+  });
+
+  it('follows focus into an open shadow root to a password field', () => {
+    const { fn, w, doc } = page();
+    const host = doc.createElement('login-box');
+    doc.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const pw = doc.createElement('input');
+    pw.type = 'password';
+    root.appendChild(pw);
+    pw.focus();
+    expect(doc.activeElement).toBe(host);
+    expect(fn(FOCUSED_SECRET).call(w)).toEqual({ secret: true });
+    pw.type = 'text';
+    pw.setAttribute('autocomplete', 'one-time-code');
+    expect(fn(FOCUSED_SECRET).call(w)).toEqual({ secret: true });
+  });
+
+  it('follows focus into an open root on an ordinary div', () => {
+    const { fn, w, doc } = page();
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const pw = doc.createElement('input');
+    pw.type = 'password';
+    host.attachShadow({ mode: 'open' }).appendChild(pw);
+    pw.focus();
+    expect(fn(FOCUSED_SECRET).call(w)).toEqual({ secret: true });
+    expect(fn(ACTIVE_ELEMENT).call(w)).toBe(pw);
+  });
+
+  it('hands a closed root on an ordinary div to the protocol check: the node is its host', () => {
+    const { fn, w, doc } = page();
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const pw = doc.createElement('input');
+    pw.type = 'password';
+    host.attachShadow({ mode: 'closed' }).appendChild(pw);
+    pw.focus();
+    expect(doc.activeElement).toBe(host);
+    expect(fn(FOCUSED_NODE).call(w)).toBe(host);
+  });
+
+  it('sees focus in a cross-site editor inside an open shadow root', () => {
+    const { fn, w, doc } = page();
+    const host = doc.createElement('rich-editor');
+    doc.body.appendChild(host);
+    const frame = doc.createElement('iframe');
+    frame.src = 'https://editor.test/';
+    frame.tabIndex = 0;
+    Object.defineProperty(frame, 'contentDocument', { get: () => null });
+    host.attachShadow({ mode: 'open' }).appendChild(frame);
+    frame.focus();
+    (doc as any).hasFocus = () => true;
+    expect(fn(FOCUS_FRAME).call(w)).toEqual({ ok: false, frame: 'https://editor.test/' });
+    expect(fn(FOREIGN_FRAME_FOCUS).call(w)).toMatchObject({
+      busy: true,
+      frame: 'https://editor.test/',
+    });
+    expect(fn(FOCUSED_SECRET).call(w)).toEqual({ secret: null });
+  });
+
+  it('follows a pointer hit through an open shadow root to a cross-site frame', () => {
+    const { fn, w, doc } = page();
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const frame = doc.createElement('iframe');
+    frame.src = 'https://editor.test/';
+    Object.defineProperty(frame, 'contentDocument', { get: () => null });
+    root.appendChild(frame);
+    (doc as any).elementFromPoint = () => host;
+    (root as any).elementFromPoint = () => frame;
+    expect(fn(POINT_FRAME).call(w, 5, 5)).toEqual({ ok: false, frame: 'https://editor.test/' });
+    expect(fn(POINT_NODE).call(w, 5, 5)).toBe(frame);
+  });
+
+  it('finds a sign-in form inside a same-site frame', () => {
+    const { fn, w, doc } = page();
+    (doc.getElementById('pw') as HTMLElement).remove();
+    expect(fn(SIGN_IN_GATE).call(w)).toEqual({ kind: null });
+    const frame = doc.createElement('iframe');
+    doc.body.appendChild(frame);
+    const inner = frame.contentDocument!;
+    const innerWin = inner.defaultView as any;
+    innerWin.HTMLElement.prototype.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      width: 80,
+      height: 20,
+    });
+    const pw = inner.createElement('input');
+    pw.type = 'password';
+    inner.body.appendChild(pw);
+    expect(fn(SIGN_IN_GATE).call(w)).toEqual({ kind: 'sign_in' });
+    pw.style.display = 'none';
+    expect(fn(SIGN_IN_GATE).call(w)).toEqual({ kind: null });
+  });
+
+  it('finds a sign-in form inside a web component', () => {
+    const { fn, w, doc } = page();
+    (doc.getElementById('pw') as HTMLElement).remove();
+    const host = doc.createElement('login-box');
+    doc.body.appendChild(host);
+    const pw = doc.createElement('input');
+    pw.type = 'password';
+    host.attachShadow({ mode: 'open' }).appendChild(pw);
+    expect(fn(SIGN_IN_GATE).call(w)).toEqual({ kind: 'sign_in' });
+  });
+
+  it('is not busy when focus is in the page itself', () => {
+    const { fn, w, doc } = page();
+    (doc.getElementById('email') as HTMLElement).focus();
+    (doc as any).hasFocus = () => true;
+    expect(fn(FOREIGN_FRAME_FOCUS).call(w)).toMatchObject({ busy: false });
   });
 });

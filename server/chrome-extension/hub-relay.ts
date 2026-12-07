@@ -118,10 +118,10 @@ export async function answerChromeOp(
   }
   if (op === 'chrome_access')
     return { ...base, result: await answerAccess(deps, userId, machineId, frame) };
-  // Reads and new_tab only; the machine's own step judges the site policy
-  // and refuses the rest before asking.
+  // Reads, new_tab and the drive ops only; the machine's own step judges the
+  // site policy and refuses the rest before asking.
   const cls = chromeOpClass(op);
-  if (cls !== 'read' && cls !== 'open') {
+  if (cls !== 'read' && cls !== 'open' && cls !== 'drive') {
     return {
       ...base,
       result: { ok: false, op, code: 'refused', error: 'This op is not relayed to Chrome.' },

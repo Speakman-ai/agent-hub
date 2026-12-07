@@ -3,11 +3,13 @@
  * Chrome, through the Agent Hub extension (chrome-extension/ in the repo).
  *
  * The tool reuses the devtools op surface. Op names and arguments are
- * shared/utils/devtoolsTool.ts; site policy, masking, ask-approvals, refusals
- * and observation text are `runDevtoolsReActStep`'s, with a surface naming
- * this tool. Only the transport differs: each op goes to the extension over
- * its WebSocket (registry.ts), which answers from the tabs of this session's
- * tab group and nothing else.
+ * shared/utils/devtoolsTool.ts and shared/utils/devtoolsControl.ts; site
+ * policy, masking, ask-approvals, refusals and observation text are
+ * `runDevtoolsReActStep`'s for reads and `runDevtoolsControlStep`'s for the
+ * drive ops (`CHROME_DRIVE_OPS`), with a surface naming this tool. Only the
+ * transport differs: each op goes to the extension over its WebSocket
+ * (registry.ts), which answers from the tabs of this session's tab group and
+ * nothing else.
  *
  * Who may reach which browser: the caller passes a transport bound to the
  * session's owner. On the Hub that is `chromeExtensionRegistry.drive` with
@@ -24,7 +26,12 @@ import {
   type DevtoolsStepOutcome,
   type DevtoolsSurface,
 } from '../devtools/devtools-react.js';
-import { NO_SITE_POLICY, type DevtoolsSitePolicy } from '../devtools/devtools-site-policy.js';
+import {
+  NO_SITE_POLICY,
+  authorizeWithGate,
+  type DevtoolsSitePolicy,
+} from '../devtools/devtools-site-policy.js';
+import { runDevtoolsControlStep } from '../devtools/devtools-control-react.js';
 import {
   DEVTOOLS_DESKTOP_ONLY_OP_SET,
   DEVTOOLS_READ_OPS,
@@ -35,19 +42,19 @@ import {
   type DevtoolsResult,
   type DevtoolsTabInfo,
 } from '../../shared/utils/devtoolsTool.js';
-import { isDevtoolsControlOp } from '../../shared/utils/devtoolsControl.js';
+import {
+  isDevtoolsControlOp,
+  type DevtoolsControlAction,
+} from '../../shared/utils/devtoolsControl.js';
 import { isDevtoolsDebuggerOp } from '../../shared/utils/devtoolsDebugger.js';
 import { isDevtoolsFlowOp } from '../../shared/utils/devtoolsFlows.js';
-import { CHROME_NOT_CONNECTED_ERROR } from '../../shared/utils/chromeExtensionProtocol.js';
+import {
+  CHROME_DRIVE_OPS,
+  CHROME_DRIVE_OP_SET,
+  CHROME_NOT_CONNECTED_ERROR,
+} from '../../shared/utils/chromeExtensionProtocol.js';
 
 const READ_OP_SET: ReadonlySet<string> = new Set(DEVTOOLS_READ_OPS);
-
-/** Ops the extension does not offer; they work in the desktop Code mode debug browser. */
-const ADVANCED_CONTROL_OPS: ReadonlySet<string> = new Set([
-  'intercept',
-  'intercept_list',
-  'intercept_remove',
-]);
 
 export type ChromeOpClass = 'connect' | 'read' | 'open' | 'drive' | 'desktop_only' | 'unknown';
 
@@ -55,16 +62,18 @@ export function chromeOpClass(op: string): ChromeOpClass {
   if (op === 'connect') return 'connect';
   if (READ_OP_SET.has(op)) return 'read';
   if (op === 'new_tab') return 'open';
+  if (CHROME_DRIVE_OP_SET.has(op)) return 'drive';
+  // Interception, script, storage writes, uploads, emulation, the debugger,
+  // performance and recorded flows: the desktop Code mode browser's alone.
   if (
     DEVTOOLS_DESKTOP_ONLY_OP_SET.has(op) ||
     isDevtoolsPerfOp(op) ||
     isDevtoolsDebuggerOp(op) ||
     isDevtoolsFlowOp(op) ||
-    ADVANCED_CONTROL_OPS.has(op)
+    isDevtoolsControlOp(op)
   ) {
     return 'desktop_only';
   }
-  if (isDevtoolsControlOp(op)) return 'drive';
   return 'unknown';
 }
 
@@ -79,14 +88,14 @@ export function parseChromeAction(
   if (cls === 'unknown') {
     return {
       ok: false,
-      detail: `chrome action requires op, one of: connect, new_tab, ${DEVTOOLS_READ_OPS.join(', ')}`,
+      detail: `chrome action requires op, one of: connect, new_tab, ${CHROME_DRIVE_OPS.join(', ')}, ${DEVTOOLS_READ_OPS.join(', ')}`,
     };
   }
   if (cls === 'connect') {
     const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
     return { ok: true, action: { op: 'connect', reason } };
   }
-  if (cls !== 'read' && cls !== 'open') return { ok: true, action: { op } };
+  if (cls === 'desktop_only') return { ok: true, action: { op } };
   const parsed = parseDevtoolsAction({ ...raw, op });
   if (!parsed.ok) return { ok: false, detail: parsed.detail.replace(/^devtools\b/, 'chrome') };
   if (cls === 'open' && !(parsed.action as { url?: string }).url) {
@@ -116,15 +125,7 @@ export function chromeDesktopOnlyMarkdown(op: string): string {
   return [
     `## Chrome: ${op} is not available in your Chrome`,
     '',
-    `\`${op}\` (request interception, the JavaScript debugger, performance and memory, recorded flows) works only in the debug browser of the Agent Hub desktop app's Code mode window, through the \`devtools\` tool. The chrome tool can read ${DEVTOOLS_READ_OPS.join(', ')}. Nothing was done.`,
-  ].join('\n');
-}
-
-export function chromeDriveUnavailableMarkdown(op: string): string {
-  return [
-    `## Chrome: ${op} is not available`,
-    '',
-    `The chrome tool opens pages in this session's tab group (new_tab with a url) and reads its tabs (${DEVTOOLS_READ_OPS.join(', ')}); it cannot drive them. Nothing was done.`,
+    `\`${op}\` (request interception, the JavaScript debugger, performance and memory, recorded flows, running script, writing cookies or storage, uploads, emulation and throttling) works only in the debug browser of the Agent Hub desktop app's Code mode window, through the \`devtools\` tool. In the human's Chrome the chrome tool can open pages (new_tab), drive them (${CHROME_DRIVE_OPS.join(', ')}) and read them (${DEVTOOLS_READ_OPS.join(', ')}). Nothing was done.`,
   ].join('\n');
 }
 
@@ -236,9 +237,6 @@ export async function runChromeReActStep(
     return plain(chromeNotConnectedMarkdown(op), 2, 'chrome_not_connected');
   }
   if (cls === 'desktop_only') return plain(chromeDesktopOnlyMarkdown(op), 1, 'desktop_only');
-  if (cls !== 'read' && cls !== 'open') {
-    return plain(chromeDriveUnavailableMarkdown(op), 1, 'not_supported');
-  }
   let release: (() => Promise<void>) | undefined;
   if (deps.sessionGate) {
     const gate = await deps.sessionGate(sessionId, op);
@@ -255,6 +253,18 @@ export async function runChromeReActStep(
         deps,
         plain,
       );
+    }
+    if (cls === 'drive') {
+      // The desktop debug browser's own policy step: the destination of a
+      // navigate, the tab's site for input (blocked refused, ask approved),
+      // and the page the op lands on checked again.
+      return await runDevtoolsControlStep(sessionId, action as DevtoolsControlAction, {
+        context: { drive: deps.transport.drive },
+        ...(deps.sitePolicy ? { sitePolicy: deps.sitePolicy } : {}),
+        surface: CHROME_SURFACE,
+        humansOwnBrowser: true,
+        audit,
+      });
     }
     return await runDevtoolsReActStep(sessionId, action as DevtoolsAction, {
       context: { drive: deps.transport.drive },
@@ -298,6 +308,35 @@ async function runChromeOpenStep(
       haltRemaining: `chrome new_tab to ${refusal.site} (${refusal.reason})`,
     };
   }
+  // A page opens signed in as the human: an ask site (or a require rule) is approved first.
+  const check = {
+    kind: 'input' as const,
+    action: 'devtools_navigate',
+    url: action.url,
+    description: `Open ${hostOf(action.url)} in a new tab of the human's Chrome`,
+  };
+  const verdict = deps.sitePolicy
+    ? await deps.sitePolicy.authorize(check)
+    : await authorizeWithGate(undefined, check);
+  if (!verdict.proceed) {
+    return {
+      ...plain(verdict.markdown, 1, verdict.hostDetail),
+      haltRemaining: verdict.halt,
+    };
+  }
+  if (deps.sitePolicy) {
+    const after = siteRefusal(action.url, await deps.sitePolicy.snapshot());
+    if (after) {
+      return {
+        ...plain(
+          refusalMarkdown('new_tab', `Opening ${hostOf(action.url)}`, after, CHROME_SURFACE),
+          1,
+          after.reason === 'blocked' ? 'blocked_domain' : after.reason,
+        ),
+        haltRemaining: `chrome new_tab to ${after.site} (${after.reason})`,
+      };
+    }
+  }
   const r = await deps.transport.drive(sessionId, action as DevtoolsRequest['action']);
   if (!r.ok) {
     const notConnected = isNotConnected(r);
@@ -322,6 +361,7 @@ async function runChromeOpenStep(
     markdown: [
       `## Chrome: new_tab`,
       '',
+      ...(verdict.notice ? [verdict.notice] : []),
       `Opened ${redactUrlForBrowserAudit(action.url) ?? hostOf(action.url)} in a background tab${tab ? ` (tab ${tab.id})` : ''} in this session's tab group. Read it with {"tool":"chrome","op":"screenshot"} or another read op once it has loaded.`,
       ...CHROME_SURFACE.trailer(tab),
     ].join('\n'),
@@ -353,14 +393,18 @@ Not connected. Only when they ask for their own browser or the task needs their 
 The human's own Chrome is not connected to Agent Hub right now. Keep using the Hub \`browser\` tool for public pages. When the human asks you to use their own browser, or the task needs their logged-in state (their inbox, notifications, accounts, an internal site they are signed in to), emit \`{"tool":"chrome","op":"connect","reason":"Read your GitHub notifications"}\` in a naked \`<agenthub:react>\` block. The turn pauses on a "Connect your Chrome" card that shows them how to install the Agent Hub extension and sign in to this Hub. The observation says when their Chrome connected (then use the chrome tool) or that they cancelled (then do not ask again this turn). \`connect\` is the only chrome op until then.`;
   }
   const reads = DEVTOOLS_READ_OPS.map((op) => `\`${op}\``).join(', ');
+  const drives = CHROME_DRIVE_OPS.map((op) => `\`${op}\``).join(', ');
   if (!firstMessage) {
     return `\n\n## The human's Chrome (chrome tool)
-Their own Chrome is connected. Keep the Hub \`browser\` as the default; use \`chrome\` only when they ask for their browser or the task needs their logged-in state. \`{"tool":"chrome","op":"new_tab","url":"https://…"}\`, reads: ${reads}. The first chrome op of the session waits for their approval.`;
+Their own Chrome is connected. Keep the Hub \`browser\` as the default; use \`chrome\` only when they ask for their browser or the task needs their logged-in state. \`{"tool":"chrome","op":"new_tab","url":"https://…"}\`, drive: ${drives}, reads: ${reads}. The first chrome op of the session waits for their approval. Never type passwords there; hand sign-ins and CAPTCHAs to them.`;
   }
   return `\n\n## The human's Chrome (chrome tool)
 The human's own Chrome is connected to Agent Hub through its extension, signed in as them. The \`chrome\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence) works on the tabs of this session's tab group in that browser, and nothing else.
 - Keep using the Hub \`browser\` tool by default, including for public pages. Use \`chrome\` only when the human asks you to use their browser, or the task needs their logged-in state (their inbox, notifications, accounts, an internal site they are signed in to).
 - \`{"tool":"chrome","op":"new_tab","url":"https://github.com/notifications"}\` opens a page in a new tab of the group. Read with ${reads} (same arguments as the browser tool's inspection ops; \`tab\` picks a tab id from \`tabs\`).
+- Drive the group's tabs with ${drives}, the same ops and arguments as the desktop \`devtools\` tool: \`{"tool":"chrome","op":"click","target":"Sign out"}\`, \`{"tool":"chrome","op":"type","target":"input[name=q]","text":"agent hub","submit":true}\`, \`{"tool":"chrome","op":"navigate","url":"https://…"}\`, \`{"tool":"chrome","op":"back"}\`. \`switch_tab\` changes which tab of the group you work in without bringing it to the front. Running script, storage writes, uploads, interception, the debugger and performance work only in the desktop Code mode browser.
+- It is their browser and they may be using it: when they are typing or clicking in a tab, your op waits a moment and is then refused as busy; wait, or ask in chat.
+- Never type a password or one-time code there (the tool refuses password fields). When a page asks them to sign in or shows a CAPTCHA, the observation says so: ask them to do it in that tab themselves, then continue.
 - The first chrome op of this session waits for the human to allow it (once, or for the rest of the session). If they deny it, do not retry or look for another way into their browser; tell them what you could not do. Their site policy still applies on every site: a blocked site is refused and an "ask" site waits for approval.`;
 }
 

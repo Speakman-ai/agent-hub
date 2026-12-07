@@ -87,6 +87,8 @@ export interface SessionTabsDeps {
   debuggerApi: ChromeDebuggerApi;
   save?: (state: SavedSessionTabs) => void;
   createRecorder?: () => CaptureRecorder;
+  /** A tab joined a session and is being recorded (the drive ops watch it for the person's input). */
+  onTabAttached?: (sessionId: string, tabId: number, target: DebuggerTarget) => void;
   now?: () => number;
   log?: (m: string) => void;
 }
@@ -200,6 +202,68 @@ export class SessionTabs {
     });
     s.recorder.addTab(tabId, target);
     this.persist();
+    try {
+      this.deps.onTabAttached?.(sessionId, tabId, target);
+    } catch (err) {
+      this.log(`[chrome] tab ${tabId} watch failed: ${String((err as Error)?.message ?? err)}`);
+    }
+  }
+
+  /** One of the session's tabs, for the drive ops; null when it is not the session's. */
+  tabOf(
+    sessionId: string,
+    tabId: number,
+  ): { tabId: number; target: DebuggerTarget; title: string; loading: boolean } | null {
+    const t = this.sessions.get(sessionId)?.tabs.get(tabId);
+    return t ? { tabId, target: t.target, title: t.title, loading: t.loading } : null;
+  }
+
+  /** The session's tab the agent works in when an op names none: the one used last. */
+  activeTabOf(sessionId: string): number | null {
+    let best: TabEntry | null = null;
+    for (const t of this.sessions.get(sessionId)?.tabs.values() ?? []) {
+      if (!best || t.lastActive > best.lastActive) best = t;
+    }
+    return best?.tabId ?? null;
+  }
+
+  /** The agent switched to one of the session's tabs. */
+  markActive(sessionId: string, tabId: number): boolean {
+    const t = this.sessions.get(sessionId)?.tabs.get(tabId);
+    if (!t) return false;
+    t.lastActive = this.now();
+    return true;
+  }
+
+  /**
+   * Close one of the session's tabs; false when it is not the session's.
+   * `guard` runs in this queue right before the removal (nothing awaited
+   * between it and the remove call); when it throws, the tab stays.
+   */
+  closeTab(sessionId: string, tabId: number, guard?: () => Promise<void>): Promise<boolean> {
+    return this.serial(async () => {
+      if (!this.sessions.get(sessionId)?.tabs.has(tabId)) return false;
+      await guard?.();
+      if (!this.sessions.get(sessionId)?.tabs.has(tabId)) return false;
+      // Removed first, untracked after: a tab Chrome refused to close stays
+      // the session's (still recorded and drivable), and the failure is reported.
+      try {
+        await this.deps.tabs.remove([tabId]);
+      } catch (err) {
+        if (!this.removed.has(tabId)) {
+          throw new Error(
+            `Chrome did not close the tab: ${String((err as Error)?.message ?? err)}`,
+          );
+        }
+      }
+      this.dropTab(sessionId, tabId, { ungroup: false });
+      return true;
+    });
+  }
+
+  /** The recorder of a session's tabs, for the network state `wait` reads. */
+  recorderOf(sessionId: string): CaptureRecorder | null {
+    return this.sessions.get(sessionId)?.recorder ?? null;
   }
 
   /** Open a page in a new background tab in the session's group. */

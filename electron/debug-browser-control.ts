@@ -32,18 +32,13 @@ import {
   EVALUATE_MAX_TIMEOUT_MS,
   DEVICE_PRESETS,
   NAVIGATION_TIMEOUT_MS,
-  TYPE_KEY_BY_KEY_CHARS,
   controlBadgeText,
   cookieDomainAllowed,
   holdDomain,
   isDomainHeld,
   describeInterceptRule,
-  interceptUrlMatches,
   isDevtoolsControlOp,
-  keyDefinition,
-  modifierBits,
   resolveFrameRef,
-  shiftedKey,
   type DevtoolsControlAction,
   type DevtoolsControlData,
   type DevtoolsControlStatus,
@@ -55,7 +50,6 @@ import {
   type DialogPolicy,
   type EmulationState,
   type InterceptReach,
-  type KeyChord,
   type ThrottleState,
 } from '../shared/utils/devtoolsControl.js';
 import {
@@ -75,22 +69,10 @@ import { createTabInterceptor, type TabInterceptor } from './debug-browser-inter
 import {
   FILE_INPUT_FOR,
   FILE_INPUT_INFO,
-  ACTIVE_ELEMENT,
-  FIELD_INFO,
-  FOCUS_ELEMENT,
-  FOCUS_FRAME,
-  POINT_FRAME,
-  READ_FIELD,
-  MASK_SECRET_FIELD,
-  CHECKED_STATE,
-  READY_STATE,
   RESOLVE_TARGET,
-  SCROLL_POSITION,
-  SCROLL_TO_EDGE,
-  SELECT_OPTIONS,
   SERIALIZE_VALUE,
   STORAGE_WRITE,
-} from './debug-browser-page-scripts.js';
+} from '../shared/utils/devtoolsPageScripts.js';
 import { resolveWorktreePath, type WorktreePathResult } from './code-mode-worktree-path.js';
 import {
   isDevtoolsDebuggerOp,
@@ -106,15 +88,32 @@ import {
   type DevtoolsFlowInternalData,
 } from '../shared/utils/devtoolsFlows.js';
 import type { FlowRunSecrets } from './debug-browser-flows.js';
+import {
+  CONTROL_POLL_MS as POLL_MS,
+  ControlError,
+  HUMAN_IDLE_MS,
+  HUMAN_WAIT_MS,
+  chordEvents,
+  createCdpInput,
+  dialogAnswer,
+  inputTarget,
+  isPageInputOp,
+  unlandedInputError,
+  runPageInputOp,
+  typingSteps,
+  waitTarget as waitPageTarget,
+  waitUrlMatches,
+  waitForHumanIdle,
+  type ControlPage,
+  type TargetInfo,
+  type TargetNeed,
+} from '../shared/utils/devtoolsControlCdp.js';
 
-/** The person's input this recent means they are using the tab. */
-export const HUMAN_IDLE_MS = 1500;
-/** How long an op waits for the person to stop before it is refused. */
-export const HUMAN_WAIT_MS = 3000;
+// Shared with the Chrome extension (shared/utils/devtoolsControlCdp.ts).
+export { HUMAN_IDLE_MS, HUMAN_WAIT_MS, chordEvents, dialogAnswer, typingSteps, waitUrlMatches };
+
 /** The "agent acting" mark stays this long after an op, so a person sees it. */
 export const ACTING_LINGER_MS = 800;
-const POLL_MS = 100;
-const NETWORK_IDLE_MS = 500;
 const ISOLATED_WORLD = 'agenthub-control';
 /** The isolated world evaluate reads a frame's real origin in. */
 const FRAME_CHECK_WORLD = 'agenthub-frame-check';
@@ -246,15 +245,6 @@ export interface BrowserControlDeps {
   /** Override of OP_BUDGET_MS. */
   opBudgetMs?: number;
   actingLingerMs?: number;
-}
-
-class ControlError extends Error {
-  constructor(
-    readonly code: DevtoolsErrorCode,
-    message: string,
-  ) {
-    super(message);
-  }
 }
 
 /** A dialog opened during the op and the op left it for the agent. */
@@ -397,105 +387,9 @@ export function reachText(r: InterceptReach): string {
   return `Rules apply to the page, ${r.frames} out-of-process frame(s), ${r.workers} worker(s) and ${r.serviceWorkers} service worker(s)`;
 }
 
-/** The default answer to a dialog: alerts and leave-page prompts go through; questions wait for the agent. */
 /** The prompt text an op carries for a prompt it opens and accepts. */
 function dialogTextOf(a: DevtoolsControlAction): string | undefined {
   return 'dialogText' in a && typeof a.dialogText === 'string' ? a.dialogText : undefined;
-}
-
-export function dialogAnswer(
-  dialog: DevtoolsDialogInfo,
-  policy: DialogPolicy | undefined,
-): boolean | null {
-  if (policy === 'accept') return true;
-  if (policy === 'dismiss') return false;
-  if (policy === 'leave') return null;
-  return dialog.type === 'alert' || dialog.type === 'beforeunload' ? true : null;
-}
-
-/** Whether a URL matches a `wait` url: a glob with `*`, else a substring. */
-export function waitUrlMatches(want: string, url: string): boolean {
-  return want.includes('*') ? interceptUrlMatches(want, url) : url.includes(want);
-}
-
-/** The key events of one chord, in order. */
-export function chordEvents(chord: KeyChord): Array<Record<string, unknown>> {
-  const events: Array<Record<string, unknown>> = [];
-  let bits = 0;
-  for (const m of chord.modifiers) {
-    const def = keyDefinition(m)!;
-    bits |= modifierBits([m]);
-    events.push({
-      type: 'rawKeyDown',
-      key: def.key,
-      code: def.code,
-      windowsVirtualKeyCode: def.keyCode,
-      modifiers: bits,
-      location: def.location ?? 0,
-    });
-  }
-  const k = chord.key;
-  // With Shift held the key is its shifted form on the keyboard (1 gives !).
-  const shifted = chord.modifiers.includes('Shift') ? shiftedKey(k) : k;
-  // Shortcuts (Control, Alt or Meta held) type no text.
-  const typesText = !!shifted.text && !chord.modifiers.some((m) => m !== 'Shift');
-  const text = typesText ? shifted.text : undefined;
-  const base = {
-    key: shifted.key,
-    code: k.code,
-    windowsVirtualKeyCode: k.keyCode,
-    modifiers: bits,
-    ...(k.location ? { location: k.location } : {}),
-  };
-  events.push({
-    type: text ? 'keyDown' : 'rawKeyDown',
-    ...base,
-    ...(text ? { text, unmodifiedText: text } : {}),
-  });
-  events.push({ type: 'keyUp', ...base });
-  for (const m of [...chord.modifiers].reverse()) {
-    const def = keyDefinition(m)!;
-    bits &= ~modifierBits([m]);
-    events.push({
-      type: 'keyUp',
-      key: def.key,
-      code: def.code,
-      windowsVirtualKeyCode: def.keyCode,
-      modifiers: bits,
-      location: def.location ?? 0,
-    });
-  }
-  return events;
-}
-
-/**
- * How text is typed: key by key for short text, so pages that listen to
- * keydown see each key; characters without a key (accents, emoji) and long
- * text go in as inserted text.
- */
-export function typingSteps(
-  text: string,
-): Array<{ keys: Array<Record<string, unknown>> } | { insert: string }> {
-  if (text.length > TYPE_KEY_BY_KEY_CHARS) return [{ insert: text }];
-  const steps: Array<{ keys: Array<Record<string, unknown>> } | { insert: string }> = [];
-  for (const ch of Array.from(text)) {
-    const def = ch === '\n' ? keyDefinition('Enter') : keyDefinition(ch);
-    if (def && def.code) {
-      const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.keyCode };
-      const typed = def.text ?? ch;
-      steps.push({
-        keys: [
-          { type: 'keyDown', ...base, text: typed, unmodifiedText: typed },
-          { type: 'keyUp', ...base },
-        ],
-      });
-    } else {
-      const last = steps[steps.length - 1];
-      if (last && 'insert' in last) last.insert += ch;
-      else steps.push({ insert: ch });
-    }
-  }
-  return steps;
 }
 
 export function createBrowserControl(deps: BrowserControlDeps) {
@@ -1025,19 +919,14 @@ export function createBrowserControl(deps: BrowserControlDeps) {
   // ------------------------------------------------------- turn-taking
 
   async function waitForHuman(tabId: number): Promise<void> {
-    const deadline = now() + budget(humanWaitMs);
-    for (;;) {
-      const last = lastHuman.get(tabId) ?? 0;
-      const quietFor = now() - last;
-      if (quietFor >= humanIdleMs) return;
-      if (now() >= deadline) {
-        throw new ControlError(
-          'busy',
-          'The human is using this tab right now (clicking or typing in the Browser view), so the agent did not act. Wait for them to finish, or ask in chat.',
-        );
-      }
-      await opSleep(Math.min(POLL_MS * 2, humanIdleMs - quietFor + 10));
-    }
+    await waitForHumanIdle({
+      lastInput: () => lastHuman.get(tabId) ?? 0,
+      now,
+      sleep: opSleep,
+      idleMs: humanIdleMs,
+      deadline: now() + budget(humanWaitMs),
+      where: 'in the Browser view',
+    });
   }
 
   /** An op holds the tab now (queued or running): the overlay covers it. */
@@ -1149,91 +1038,18 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     );
   }
 
-  interface TargetInfo {
-    found: boolean;
-    count: number;
-    desc?: string;
-    visible?: boolean;
-    enabled?: boolean;
-    editable?: boolean;
-    readonly?: boolean;
-    stable?: boolean;
-    covered?: string | null;
-    center?: { x: number; y: number };
-    tag?: string;
-    inputType?: string | null;
-    invalid?: string | null;
-    outOfRange?: boolean;
-    nearest?: string[];
-  }
-
   /**
    * Wait until the target is there, visible, stable and (for input) enabled
-   * and not covered, scrolled into view. Throws an actionable error when the
-   * time runs out.
+   * and not covered, scrolled into view.
    */
-  async function waitTarget(
+  function waitTarget(
     tc: TabControl,
     target: string,
     index: number | undefined,
     timeoutMs: number,
-    need: {
-      enabled?: boolean;
-      uncovered?: boolean;
-      editable?: boolean;
-      /**
-       * The op acts on the element through the DOM, not the pointer (a file
-       * input, a native select): being in the document is enough, hidden or not.
-       */
-      attachedOnly?: boolean;
-    },
+    need: TargetNeed,
   ): Promise<TargetInfo> {
-    const deadline = now() + budget(Math.max(timeoutMs, 0));
-    let info: TargetInfo = { found: false, count: 0 };
-    for (;;) {
-      info = (await callInPage(tc, RESOLVE_TARGET, [target, index ?? 0, 'info', true])) ?? info;
-      const ready =
-        info.found &&
-        (need.attachedOnly || (info.visible && info.stable)) &&
-        (!need.enabled || info.enabled) &&
-        (!need.uncovered || !info.covered) &&
-        (!need.editable || (info.editable && !info.readonly));
-      if (ready) return info;
-      if (now() >= deadline) break;
-      await opSleep(POLL_MS);
-    }
-    const shown = JSON.stringify(target);
-    if (!info.found) {
-      const near = info.nearest?.length ? ` Nearest: ${info.nearest.join('; ')}.` : '';
-      const why = info.invalid
-        ? ` (not valid as CSS or XPath: ${cutText(info.invalid, 120)}; matched as text)`
-        : '';
-      throw new ControlError(
-        'no_match',
-        info.outOfRange
-          ? `${shown} matches fewer elements than index ${index}.${near}`
-          : `No element matches ${shown}${why}.${near} Use CSS, XPath (//…) or the element's visible text, or read the page with {"op":"accessibility"}.`,
-      );
-    }
-    const desc = info.desc ?? shown;
-    const reason =
-      !need.attachedOnly && !info.visible
-        ? 'it is not visible (hidden, display:none or zero size)'
-        : !need.attachedOnly && !info.stable
-          ? 'it kept moving (an animation)'
-          : need.enabled && !info.enabled
-            ? 'it is disabled'
-            : need.uncovered && info.covered
-              ? `another element covers it: ${info.covered}`
-              : need.editable && info.readonly
-                ? 'it is read-only'
-                : need.editable && !info.editable
-                  ? 'it is not a text field'
-                  : 'it did not become ready';
-    throw new ControlError(
-      'not_interactable',
-      `${desc} matched, but the agent cannot act on it: ${reason}. Waited ${timeoutMs} ms.`,
-    );
+    return waitPageTarget(pageOf(tc, navigationMark(tc.tabId)), target, index, timeoutMs, need);
   }
 
   async function elementObject(tc: TabControl, target: string, index?: number) {
@@ -1294,15 +1110,14 @@ export function createBrowserControl(deps: BrowserControlDeps) {
   async function assertInputLands(tabId: number, point?: { x: number; y: number }) {
     const tc = tabs.get(tabId);
     if (!tc) return;
-    const r = point
-      ? await callInPage(tc, POINT_FRAME, [point.x, point.y])
-      : await callInPage(tc, FOCUS_FRAME, []);
-    if (!r?.ok) {
-      throw new ControlError(
-        'refused',
-        `The ${point ? 'pointer' : 'keyboard'} input would land in a frame from another site (${r?.frame ?? 'unknown'}), which the site policy was not checked for, so nothing was sent there. Open that site in its own tab to act on it, or ask the human.`,
-      );
-    }
+    const t = await inputTarget(
+      {
+        call: (fn, args, opts) => callInPage(tc, fn, args, opts),
+        send: (method, params) => pageCmd(tabId, method, params),
+      },
+      point,
+    );
+    if (t.frame !== null) throw unlandedInputError(!!point, t.frame);
   }
 
   /** Whether a dialog came from the tab's own site (its document or a same-site frame). */
@@ -1365,17 +1180,12 @@ export function createBrowserControl(deps: BrowserControlDeps) {
   }
 
   /** Every mouse event: only where it lands in the checked document. */
-  async function mouse(tabId: number, params: Record<string, unknown>) {
-    await assertInputLands(tabId, { x: Number(params.x), y: Number(params.y) });
-    await pageCmd(tabId, 'Input.dispatchMouseEvent', params);
-  }
-
-  /** Every key event: only while focus is in the checked document (a Tab can move it). */
-  async function keyEvents(tabId: number, events: Array<Record<string, unknown>>) {
-    for (const e of events) {
-      await assertInputLands(tabId);
-      await pageCmd(tabId, 'Input.dispatchKeyEvent', e);
-    }
+  /** Input to a tab: every event only where the server checked (see `assertInputLands`). */
+  function inputOf(tabId: number) {
+    return createCdpInput({
+      send: (method, params) => pageCmd(tabId, method, params),
+      beforeInput: (point) => assertInputLands(tabId, point),
+    });
   }
 
   // ------------------------------------------------------- results
@@ -1491,56 +1301,33 @@ export function createBrowserControl(deps: BrowserControlDeps) {
 
   // ------------------------------------------------------- ops
 
-  async function clickAt(
-    tabId: number,
-    x: number,
-    y: number,
-    a: Extract<DevtoolsControlAction, { op: 'click' }>,
-  ) {
-    const modifiers = modifierBits(a.modifiers);
-    const buttons = a.button === 'left' ? 1 : a.button === 'right' ? 2 : 4;
-    await mouse(tabId, { type: 'mouseMoved', x, y, modifiers });
-    for (let i = 1; i <= a.clickCount; i++) {
-      await mouse(tabId, {
-        type: 'mousePressed',
-        x,
-        y,
-        button: a.button,
-        buttons,
-        clickCount: i,
-        modifiers,
-      });
-      await mouse(tabId, {
-        type: 'mouseReleased',
-        x,
-        y,
-        button: a.button,
-        buttons: 0,
-        clickCount: i,
-        modifiers,
-      });
-    }
-  }
-
-  async function typeText(tabId: number, text: string) {
-    for (const step of typingSteps(text)) {
-      if ('insert' in step) {
-        await assertInputLands(tabId);
-        await pageCmd(tabId, 'Input.insertText', { text: step.insert });
-      } else await keyEvents(tabId, step.keys);
-    }
-  }
-
-  async function wheel(tabId: number, x: number, y: number, dx: number, dy: number) {
-    await mouse(tabId, { type: 'mouseWheel', x, y, deltaX: dx, deltaY: dy });
-  }
-
   async function viewportCenter(tabId: number): Promise<{ x: number; y: number }> {
     const m = await cmd(tabId, 'Page.getLayoutMetrics', {});
     const vp = m?.cssLayoutViewport ?? m?.layoutViewport ?? {};
     return {
       x: Math.round(Number(vp.clientWidth ?? 800) / 2),
       y: Math.round(Number(vp.clientHeight ?? 600) / 2),
+    };
+  }
+
+  /** A tab as the shared op bodies drive it; `mark` is the navigation mark the op started at. */
+  function pageOf(tc: TabControl, mark: number): ControlPage {
+    const tabId = tc.tabId;
+    return {
+      call: (fn, args, opts) => callInPage(tc, fn, args, opts),
+      element: (target, index) => elementObject(tc, target, index),
+      release: () => release(tc),
+      input: inputOf(tabId),
+      assertInputLands: () => assertInputLands(tabId),
+      settle: () => settle(tabId, mark),
+      sleep: opSleep,
+      now,
+      budget,
+      remaining,
+      viewportCenter: () => viewportCenter(tabId),
+      url: () => browser.webContentsOf(tabId)?.getURL() ?? '',
+      isLoading: () => browser.webContentsOf(tabId)?.isLoading() ?? false,
+      networkActivity: () => networkActivity(tabId),
     };
   }
 
@@ -2077,87 +1864,6 @@ export function createBrowserControl(deps: BrowserControlDeps) {
     return bytesPerSecond < 0 ? 'unlimited' : `${Math.round((bytesPerSecond * 8) / 1000)} kbit/s`;
   }
 
-  async function waitFor(
-    tc: TabControl,
-    a: Extract<DevtoolsControlAction, { op: 'wait' }>,
-  ): Promise<string> {
-    const tabId = tc.tabId;
-    const deadline = now() + budget(a.timeoutMs);
-    const timeout = (what: string) =>
-      new ControlError(
-        'timeout',
-        `Waited ${a.timeoutMs} ms for ${what}; it did not happen. Raise "timeoutMs" (up to 25000) or check the page with {"op":"screenshot"}.`,
-      );
-    const w = a.for;
-    switch (w.kind) {
-      case 'time': {
-        // Never report a wait it did not do: one longer than the op may still
-        // take is refused up front, before anything waits.
-        const allowed = Math.min(a.timeoutMs, remaining());
-        if (w.ms > allowed) {
-          throw new ControlError(
-            'timeout',
-            `A ${w.ms} ms wait does not fit: the op has ${Math.max(0, Math.floor(allowed))} ms left (its timeoutMs, or the op's time limit of about 27 s). Nothing was waited; use a shorter wait, or several.`,
-          );
-        }
-        await opSleep(w.ms);
-        return `Waited ${w.ms} ms.`;
-      }
-      case 'load':
-      case 'domcontentloaded': {
-        for (;;) {
-          const wc = browser.webContentsOf(tabId);
-          const state = await callInPage(tc, READY_STATE, []).catch(() => 'loading');
-          const done =
-            w.kind === 'load' ? state === 'complete' && !wc?.isLoading() : state !== 'loading';
-          if (done) return `The page reached ${w.kind === 'load' ? 'load' : 'DOMContentLoaded'}.`;
-          if (now() >= deadline) throw timeout(w.kind);
-          await opSleep(POLL_MS);
-        }
-      }
-      case 'networkidle': {
-        // The recorder's network buffer is the record of every request since
-        // the tab was attached, so a request started before this op (or
-        // before the agent first used the tab) counts too.
-        let quietSince = now();
-        let seen = networkActivity(tabId);
-        for (;;) {
-          const activity = networkActivity(tabId);
-          if (activity.open > 0 || activity.lastId !== seen.lastId) quietSince = now();
-          seen = activity;
-          if (activity.open === 0 && now() - quietSince >= NETWORK_IDLE_MS) {
-            return `The network was idle for ${NETWORK_IDLE_MS} ms.`;
-          }
-          if (now() >= deadline) {
-            throw timeout(`the network to go idle (${activity.open} request(s) still open)`);
-          }
-          await opSleep(POLL_MS);
-        }
-      }
-      case 'url':
-        for (;;) {
-          const url = browser.webContentsOf(tabId)?.getURL() ?? '';
-          if (waitUrlMatches(w.url, url)) return `The URL matches ${JSON.stringify(w.url)}.`;
-          if (now() >= deadline) throw timeout(`the URL to match ${JSON.stringify(w.url)}`);
-          await opSleep(POLL_MS);
-        }
-      case 'selector':
-        for (;;) {
-          const info = await callInPage(tc, RESOLVE_TARGET, [w.selector, 0, 'info', false]);
-          const ok =
-            w.state === 'hidden'
-              ? !info?.found || !info.visible
-              : w.state === 'attached'
-                ? !!info?.found
-                : !!(info?.found && info.visible);
-          if (ok)
-            return `${info?.desc ?? JSON.stringify(w.selector)} is ${w.state === 'hidden' ? 'hidden or gone' : w.state}.`;
-          if (now() >= deadline) throw timeout(`${JSON.stringify(w.selector)} to be ${w.state}`);
-          await opSleep(POLL_MS);
-        }
-    }
-  }
-
   /** The body of one op on a tab, inside its queue and turn. */
   async function runOnTab(
     tc: TabControl,
@@ -2209,257 +1915,14 @@ export function createBrowserControl(deps: BrowserControlDeps) {
         policy,
         handled,
         async () => {
+          if (isPageInputOp(a.op)) {
+            return runPageInputOp(
+              pageOf(tc, mark),
+              a as Extract<DevtoolsControlAction, { op: typeof a.op }>,
+              data,
+            );
+          }
           switch (a.op) {
-            case 'click': {
-              const info = await waitTarget(
-                tc,
-                a.target,
-                a.index,
-                a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-                { enabled: true, uncovered: true },
-              );
-              const checkedNow = async (): Promise<boolean | null> => {
-                const objectId = await elementObject(tc, a.target, a.index);
-                const r = await callInPage(tc, CHECKED_STATE, [], { objectId });
-                return typeof r?.checked === 'boolean' ? r.checked : null;
-              };
-              if (a.ensure) {
-                const want = a.ensure === 'checked';
-                const before = await checkedNow();
-                if (before === null) {
-                  throw new ControlError(
-                    'not_interactable',
-                    `${info.desc} is not a checkbox, radio or switch, so it cannot be made ${a.ensure}.`,
-                  );
-                }
-                if (before === want) {
-                  await release(tc);
-                  return data(`${info.desc} is already ${a.ensure}; not clicked.`);
-                }
-              }
-              await clickAt(tabId, info.center!.x, info.center!.y, a);
-              await settle(tabId, mark);
-              if (a.ensure) {
-                const after = await checkedNow().catch(() => null);
-                await release(tc);
-                if (after !== (a.ensure === 'checked')) {
-                  throw new ControlError(
-                    'failed',
-                    `${info.desc} is not ${a.ensure} after the click.`,
-                  );
-                }
-                return data(`Clicked ${info.desc}; it is ${a.ensure} now.`);
-              }
-              const verb =
-                a.clickCount === 2
-                  ? 'Double-clicked'
-                  : a.button === 'right'
-                    ? 'Right-clicked'
-                    : 'Clicked';
-              return data(
-                `${verb} ${info.desc}${info.count > 1 ? ` (match ${(a.index ?? 0) + 1} of ${info.count})` : ''}.`,
-              );
-            }
-            case 'hover': {
-              const info = await waitTarget(
-                tc,
-                a.target,
-                a.index,
-                a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-                { uncovered: true },
-              );
-              await mouse(tabId, { type: 'mouseMoved', x: info.center!.x, y: info.center!.y });
-              await opSleep(100);
-              return data(`Hovered over ${info.desc}.`);
-            }
-            case 'type': {
-              // One path with or without a target: find the field, focus it,
-              // clear it unless appending, type, read it back.
-              let desc: string;
-              let objectId: string;
-              if (a.target) {
-                const info = await waitTarget(
-                  tc,
-                  a.target,
-                  a.index,
-                  a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-                  { enabled: true, editable: true },
-                );
-                desc = info.desc ?? a.target;
-                objectId = await elementObject(tc, a.target, a.index);
-              } else {
-                await assertInputLands(tabId);
-                const active = await callInPage(tc, ACTIVE_ELEMENT, [], { byValue: false });
-                if (!active?.objectId) {
-                  throw new ControlError(
-                    'not_interactable',
-                    'No text field has keyboard focus, so nothing was typed. Pass "target" (the field), or click it first.',
-                  );
-                }
-                objectId = active.objectId as string;
-                const field = await callInPage(tc, FIELD_INFO, [], { objectId });
-                desc = `the focused ${field?.desc ?? 'element'}`;
-                if (!field?.editable || field.disabled || field.readonly) {
-                  throw new ControlError(
-                    'not_interactable',
-                    `${desc} does not take typed text (${field?.disabled ? 'disabled' : field?.readonly ? 'read-only' : 'not a text field'}), so nothing was typed. Use {"op":"press"} for keys.`,
-                  );
-                }
-              }
-              if (a.secret) {
-                // A held secret is masked before it is typed, so no screenshot of
-                // the page shows it afterwards, even if the page reveals the field.
-                const masked = await callInPage(tc, MASK_SECRET_FIELD, [], { objectId }).catch(
-                  () => null,
-                );
-                if (!masked?.ok) {
-                  throw new ControlError(
-                    'failed',
-                    `${desc} could not be masked, so the held value was not typed into it.`,
-                  );
-                }
-              }
-              // Replace selects what the field holds; append puts the caret at its end.
-              const focus = await callInPage(tc, FOCUS_ELEMENT, [a.clear ? 'clear' : 'end'], {
-                objectId,
-              });
-              if (!focus?.focused) {
-                throw new ControlError(
-                  'not_interactable',
-                  `${desc} did not take keyboard focus, so nothing was typed.`,
-                );
-              }
-              if (a.clear && focus.had) {
-                await keyEvents(
-                  tabId,
-                  chordEvents({ modifiers: [], key: keyDefinition('Backspace')! }),
-                );
-              }
-              // A field that cannot place its caret from script (email, number
-              // inputs) gets there with the End key.
-              if (!a.clear && focus.atEnd === false) {
-                await keyEvents(tabId, chordEvents({ modifiers: [], key: keyDefinition('End')! }));
-              }
-              await typeText(tabId, a.text);
-              let after = '';
-              const v = await callInPage(tc, READ_FIELD, [], { objectId }).catch(() => null);
-              if (v?.password || a.secret)
-                after = ` The field holds ${v?.chars ?? 0} character(s).`;
-              else if (v && typeof v.value === 'string') {
-                after = ` The field now holds ${JSON.stringify(cutText(v.value, 120))}${v.chars > 120 ? ` (${v.chars} chars)` : ''}.`;
-              }
-              if (a.submit)
-                await keyEvents(
-                  tabId,
-                  chordEvents({ modifiers: [], key: keyDefinition('Enter')! }),
-                );
-              await release(tc);
-              await settle(tabId, mark);
-              return data(
-                `Typed ${a.text.length} character(s) into ${desc}${a.submit ? ' and pressed Enter' : ''}.${after}`,
-              );
-            }
-            case 'select': {
-              const info = await waitTarget(
-                tc,
-                a.target,
-                a.index,
-                a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-                { enabled: true, attachedOnly: true },
-              );
-              if (info.tag !== 'select') {
-                throw new ControlError(
-                  'not_interactable',
-                  `${info.desc} is not a <select>. For a custom dropdown, click it, then click the option.`,
-                );
-              }
-              const objectId = await elementObject(tc, a.target, a.index);
-              const r = await callInPage(tc, SELECT_OPTIONS, [a.values, !!a.exact], { objectId });
-              await release(tc);
-              if (!r?.ok) {
-                throw new ControlError(
-                  'no_match',
-                  `${info.desc}: ${r?.error ?? 'could not choose'}.${r?.options ? ` Options: ${r.options.join('; ')}` : ''}`,
-                );
-              }
-              await settle(tabId, mark);
-              return data(
-                r.chosen.length
-                  ? `Selected ${r.chosen.map((c: string) => JSON.stringify(c)).join(', ')} in ${info.desc}.`
-                  : `Cleared the selection in ${info.desc}.`,
-              );
-            }
-            case 'press': {
-              let desc = '';
-              if (a.target) {
-                const info = await waitTarget(
-                  tc,
-                  a.target,
-                  a.index,
-                  a.timeoutMs ?? CONTROL_DEFAULT_TIMEOUT_MS,
-                  { enabled: true },
-                );
-                const objectId = await elementObject(tc, a.target, a.index);
-                const focus = await callInPage(tc, FOCUS_ELEMENT, ['keep'], { objectId });
-                await release(tc);
-                // Keys go to whatever has focus: if the target did not take it,
-                // they would land on another element (Enter submitting another form).
-                if (!focus?.focused) {
-                  throw new ControlError(
-                    'not_interactable',
-                    `${info.desc} does not take keyboard focus, so no keys were sent. Target a focusable element (a field, button or link), or click it first.`,
-                  );
-                }
-                desc = ` in ${info.desc}`;
-              }
-              for (const chord of a.keys) await keyEvents(tabId, chordEvents(chord));
-              await settle(tabId, mark);
-              return data(`Pressed ${a.keyNames.join(', ')}${desc}.`);
-            }
-            case 'scroll': {
-              const step = a.amount ?? 600;
-              let point: { x: number; y: number };
-              let what = 'the page';
-              let objectId: string | undefined;
-              if (a.target) {
-                const info = await waitTarget(
-                  tc,
-                  a.target,
-                  a.index,
-                  CONTROL_DEFAULT_TIMEOUT_MS,
-                  {},
-                );
-                point = info.center!;
-                what = info.desc ?? a.target;
-                objectId = await elementObject(tc, a.target, a.index);
-              } else point = await viewportCenter(tabId);
-              if (a.direction === 'top' || a.direction === 'bottom') {
-                const pos = await callInPage(
-                  tc,
-                  SCROLL_TO_EDGE,
-                  [a.direction],
-                  objectId ? { objectId } : {},
-                );
-                await release(tc);
-                return data(
-                  `Scrolled ${what} to the ${a.direction} (y ${pos?.y ?? '?'} of ${pos?.max ?? '?'}).`,
-                );
-              }
-              const dx = a.direction === 'left' ? -step : a.direction === 'right' ? step : 0;
-              const dy = a.direction === 'up' ? -step : a.direction === 'down' ? step : 0;
-              await wheel(tabId, point.x, point.y, dx, dy);
-              await opSleep(150);
-              const pos = await callInPage(
-                tc,
-                SCROLL_POSITION,
-                [],
-                objectId ? { objectId } : {},
-              ).catch(() => null);
-              await release(tc);
-              return data(
-                `Scrolled ${what} ${a.direction} by ${step}px${pos ? ` (y ${pos.y} of ${pos.maxY})` : ''}.`,
-              );
-            }
             case 'upload': {
               const root = worktree;
               if (!root)
@@ -2512,8 +1975,6 @@ export function createBrowserControl(deps: BrowserControlDeps) {
                 `Attached ${a.files.map((f) => JSON.stringify(f)).join(', ')} to ${info.desc}.`,
               );
             }
-            case 'wait':
-              return data(await waitFor(tc, a));
             case 'evaluate': {
               const r = await evaluate(tc, a);
               return data(

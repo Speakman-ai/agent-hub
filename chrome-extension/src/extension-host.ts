@@ -2,9 +2,10 @@
  * What the service worker does with frames from the Hub and requests from
  * the popup, without touching `chrome.*` directly (background.ts wires it).
  *
- * - `op`: run the devtools read with the shared inspector, on the tabs of
- *   that session only (`SessionTabs.resolve`). A session with no tabs here
- *   answers `no_tab`; nothing outside a session's group is ever read.
+ * - `op`: run the devtools read with the shared inspector, or a drive op
+ *   with the control (control.ts), on the tabs of that session only
+ *   (`SessionTabs.resolve`). A session with no tabs here answers `no_tab`;
+ *   nothing outside a session's group is ever read or driven.
  * - `session-closed`: close the session's tab group.
  * - `sessions`: the answer to a popup's request for sessions to attach to.
  */
@@ -20,6 +21,7 @@ import type {
 } from '../../shared/utils/chromeExtensionProtocol.js';
 import type { DevtoolsResult } from '../../shared/utils/devtoolsTool.js';
 import type { SessionTabs } from './session-tabs.js';
+import { CHROME_DRIVE_OPS, type ChromeControl } from './control.js';
 import type { ListSessionsReply } from './messages.js';
 
 export const NO_SESSION_TABS_ERROR =
@@ -31,6 +33,8 @@ export interface ExtensionHostDeps {
   tabs: SessionTabs;
   send(frame: ChromeExtensionToHubFrame): boolean;
   inspector?: Pick<DebugBrowserInspector, 'run'>;
+  /** Runs the drive ops; without it they answer that this extension cannot drive tabs. */
+  control?: Pick<ChromeControl, 'run'>;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (h: unknown) => void;
   log?: (m: string) => void;
@@ -51,6 +55,17 @@ export function createExtensionHost(deps: ExtensionHostDeps) {
     if (op === 'new_tab') return openTab(frame);
     if (!deps.tabs.resolve(sessionId)) {
       return { ok: false, op, code: 'no_tab', error: NO_SESSION_TABS_ERROR };
+    }
+    if (CHROME_DRIVE_OPS.has(op)) {
+      if (!deps.control) {
+        return {
+          ok: false,
+          op,
+          code: 'unknown_request',
+          error: 'This extension cannot drive tabs.',
+        };
+      }
+      return deps.control.run(frame.request);
     }
     try {
       return await inspector.run({ ...frame.request, hubUrl: null });

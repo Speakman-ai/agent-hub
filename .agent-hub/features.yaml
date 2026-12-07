@@ -926,7 +926,7 @@ features:
       - electron/debug-browser-control.ts
       - electron/debug-browser-intercept.ts
       - electron/debug-browser-overlay.ts
-      - electron/debug-browser-page-scripts.ts
+      - shared/utils/devtoolsPageScripts.ts
       - server/devtools/**
       - server/desktop-runner/hub-site-policy.ts
 
@@ -1046,7 +1046,7 @@ features:
       - shared/utils/devtoolsInspector.ts
 
   - id: chrome-extension
-    name: Agent Hub for Chrome (agents read your own Chrome)
+    name: Agent Hub for Chrome (agents read and drive your own Chrome)
     aliases: [chrome extension, chrome tool, my chrome, logged-in browser, share tab with agent]
     description: >-
       An MV3 extension (chrome-extension/, loaded unpacked) signs in to a Hub with the user's account,
@@ -1054,10 +1054,16 @@ features:
       shares from the toolbar popup joins the session's "Agent Hub" tab group, and agents in that session
       read it with the `chrome` ReAct tool: tabs, screenshot, dom, accessibility, console, errors, network,
       network_detail and storage, under the same site policy, masking and approvals as the devtools tool.
+      They also drive those tabs over chrome.debugger: navigate, back, forward, reload, click, type, select,
+      scroll, wait, press, hover, dialog, switch_tab and close_tab, through the desktop debug browser's
+      policy step (blocked sites refused, ask sites raise an approval, the landed page checked again) and
+      its shared op bodies (shared/utils/devtoolsControlCdp.ts). An op waits while the person clicks or
+      types in the tab and is then refused as busy. The agent never types into password or one-time-code
+      fields, and an op that lands on a sign-in form or CAPTCHA tells the agent to hand it to the person.
       Only the session owner's browser is reached, and only that session's tabs. Without a connected
       extension every chrome op answers "Your Chrome is not connected". Archiving or deleting the session
-      closes its group. Interception, debugger, performance and flow ops answer that they work in the
-      desktop Code mode browser. The tool is described in the prompt only while the owner's extension
+      closes its group. Interception, debugger, performance, flow, script, storage-write, upload and
+      emulation ops answer that they work in the desktop Code mode browser. The tool is described in the prompt only while the owner's extension
       is connected, and the first chrome op of a session waits on an approval card (Allow once, Allow
       for this session, Deny); only the owner's answer grants it, and site policy still applies.
     route: /#/chat
@@ -1067,12 +1073,15 @@ features:
       - Open a page, click the Agent Hub toolbar button and share the tab with a session
       - In that session, ask the agent to read the page with the chrome tool
       - Answer the approval card with Allow for this session
+      - Ask the agent to type into the page's search box, submit it, then go back
     proof:
       - "Before the first chrome op runs, the session shows an approval card with Allow once, Allow for this session and Deny"
       - "After Allow for this session, later chrome ops in that session run without another card"
       - The options page says "Connected to <hub>"
       - "The shared tab sits in an 'Agent Hub: <session>' tab group and Chrome shows its debugging bar"
       - "The agent's reply quotes what the page shows, and its observation ends with 'Surface: chrome'"
+      - "The search box in the shared tab fills in, the results page loads, and back returns to the first page"
+      - "While you type in the tab yourself, the agent's next op answers that the human is using this tab"
       - "GET /api/chrome-extension/status returns connected: true for the user"
     paths:
       - chrome-extension/**
@@ -1080,6 +1089,8 @@ features:
       - server/routes/chrome-extension.ts
       - shared/utils/chromeExtensionProtocol.ts
       - shared/utils/approvals.ts
+      - shared/utils/devtoolsControlCdp.ts
+      - shared/utils/devtoolsPageScripts.ts
 
   - id: chrome-connect-card
     name: Connect your Chrome card (agent waits for the extension)
