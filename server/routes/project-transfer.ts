@@ -35,7 +35,7 @@ export interface ProjectTransferRouteDeps {
   maxLineBytes?: number;
 }
 
-function defaultUserExists(userId: string): boolean {
+export function defaultUserExists(userId: string): boolean {
   try {
     if (!getUserById(userId)) return false;
     return getMembershipRole(userId, getActiveOrgId()) !== null;

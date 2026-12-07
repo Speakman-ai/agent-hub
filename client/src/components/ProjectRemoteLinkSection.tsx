@@ -12,6 +12,27 @@ import { isLocalBundledDeployment } from '../utils/auth';
 
 export const OPEN_VIEW_EVENT = 'agenthub:open-view';
 
+/**
+ * What unlinking does, shown before it starts. A project whose data lives on
+ * the Hub gets a downloaded copy; its Hub sessions stay on the Hub.
+ */
+export function unlinkConfirmText(
+  name: string,
+  link: Pick<ProjectRemoteLinkWire, 'projectName' | 'gitRemoteName'>,
+  keepsHubData: boolean,
+): string {
+  const remote = link.gitRemoteName
+    ? ` The git remote "${link.gitRemoteName}" stays in the folder.`
+    : '';
+  if (!keepsHubData)
+    return `Unlink ${name} from ${link.projectName}? The project keeps working locally.${remote}`;
+  return [
+    `Unlink ${name} from ${link.projectName}?`,
+    `This downloads a copy of the Hub project's board, epics, wiki pages and session history to this computer, replacing any copy of the project kept here. ${name} then works locally only. The Hub keeps all its data.`,
+    `Sessions are not moved or stopped: they stay on the Hub and keep running there, including Local sessions this computer runs for the Hub. If one is mid-turn here, unlink is refused until that turn ends. After unlinking, this computer takes no new turns for the Hub project, and the downloaded sessions are history only.${remote}`,
+  ].join('\n\n');
+}
+
 export function hubHost(url: string): string {
   try {
     return new URL(url).host;
@@ -154,7 +175,7 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
         setTransfer(result.transfer);
         const current = result.transfer;
         if (current && current.phase !== 'failed') setError(null);
-        if (current?.phase === 'archived') {
+        if (current?.phase === 'archived' || current?.phase === 'restoring') {
           if (!announced && !link) onProjectsChange?.();
           announced = true;
         } else if (current?.phase === 'waiting' && !mutatingRef.current) {
@@ -225,19 +246,29 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
     }
   };
 
-  const doUnlink = async () => {
-    if (!link || mutatingRef.current) return;
-    const ok = window.confirm(
-      `Unlink ${project.name || project.id} from ${link.projectName}? The project keeps working locally, and the git remote "${link.gitRemoteName}" stays in the folder.`,
-    );
-    if (!ok) return;
+  const doUnlink = async (retry = false) => {
+    // A restore interrupted after saving can leave the link only on the transfer.
+    const current = link ?? (retry ? transfer?.remoteLink : null);
+    if (!current || mutatingRef.current) return;
+    const name = project.name || project.id;
+    const keepsHubData = !!current.gateway || !!transfer;
+    if (!retry && !window.confirm(unlinkConfirmText(name, current, keepsHubData))) return;
     mutatingRef.current = true;
     setMutating('unlink');
+    setError(null);
     try {
-      await api.unlinkProjectRemote(project.id);
+      if (keepsHubData) await api.unlinkProjectRemoteWithDownload(project.id);
+      else await api.unlinkProjectRemote(project.id);
+      setTransfer(null);
       onProjectsChange?.();
     } catch (err) {
-      showToast?.(errorMessage(err, 'Could not unlink'), 'error');
+      void api
+        .getProjectLinkTransfer(project.id)
+        .then((r) => setTransfer(r.transfer))
+        .catch(() => {});
+      const message = errorMessage(err, 'Could not unlink');
+      setError(message);
+      showToast?.(message, 'error');
     } finally {
       mutatingRef.current = false;
       setMutating(null);
@@ -258,7 +289,32 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
         </p>
       </div>
 
-      {(transfer && transfer.phase !== 'archived') || mutating === 'link' ? (
+      {mutating === 'unlink' || transfer?.phase === 'restoring' ? (
+        <div
+          role="status"
+          className="space-y-2 text-xs text-gray-300"
+          data-testid="project-unlink-progress"
+        >
+          <p>
+            {mutating === 'unlink'
+              ? 'Downloading the Hub project to this computer. It stays linked until the copy is in place.'
+              : 'Unlink did not finish. The project is still linked; retry applies the saved download.'}
+          </p>
+          {(error || transfer?.error) && (
+            <p className="text-amber-300">{error || transfer?.error}</p>
+          )}
+          {mutating !== 'unlink' && (
+            <button
+              type="button"
+              onClick={() => doUnlink(true)}
+              className="text-blue-400"
+              data-testid="project-unlink-retry"
+            >
+              Retry unlink
+            </button>
+          )}
+        </div>
+      ) : (transfer && transfer.phase !== 'archived') || mutating === 'link' ? (
         <div
           role="status"
           className="space-y-2 text-xs text-gray-300"
@@ -308,7 +364,7 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
           </div>
           <button
             type="button"
-            onClick={doUnlink}
+            onClick={() => doUnlink()}
             disabled={mutating !== null}
             className="rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50"
             data-testid="project-remote-unlink"

@@ -5,18 +5,34 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type Database from 'better-sqlite3';
 import { getDb } from './db.js';
-import { exportProjectBundle, TRANSFER_CONTENT_TYPE } from './project-transfer.js';
+import {
+  exportProjectBundle,
+  importProjectBundle,
+  ndjsonLines,
+  ProjectBundleImporter,
+  TRANSFER_CONTENT_TYPE,
+  TransferError,
+  TransferHeaderSchema,
+  type TransferHeader,
+} from './project-transfer.js';
 import { remoteHubFetch } from './remote-hubs.js';
 import type { Project, ProjectRemoteLink } from './types.js';
 import type { LinkCheck } from './remote-project-link.js';
 
 export interface LinkTransferState {
   bundleId: string;
-  phase: 'waiting' | 'uploading' | 'failed' | 'imported' | 'archived';
+  /** `restoring`: unlink replaced the local rows and is importing the Hub's copy. */
+  phase: 'waiting' | 'uploading' | 'failed' | 'imported' | 'archived' | 'restoring';
   remoteLink: ProjectRemoteLink;
-  check: LinkCheck;
+  /** Null for a restore of a project that was added from a Hub, never uploaded. */
+  check: LinkCheck | null;
   error: string | null;
+  /** Set once unlink starts restoring: the downloaded bundle being applied locally. */
+  unlink?: { bundleId: string; header: TransferHeader };
 }
+
+/** Phases in which the barrier triggers let rows of the project change. */
+const WRITABLE_PHASES = "('waiting', 'restoring')";
 
 const initialized = new WeakSet<Database.Database>();
 function initialize(db: Database.Database) {
@@ -69,7 +85,7 @@ function initialize(db: Database.Database) {
       const condition = refs
         .map(
           (r) =>
-            `EXISTS (SELECT 1 FROM project_link_transfers WHERE project_id IN (${projectSql(r)}) AND json_extract(state, '$.phase') <> 'waiting')`,
+            `EXISTS (SELECT 1 FROM project_link_transfers WHERE project_id IN (${projectSql(r)}) AND json_extract(state, '$.phase') NOT IN ${WRITABLE_PHASES})`,
         )
         .join(' OR ');
       const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -77,7 +93,10 @@ function initialize(db: Database.Database) {
         op === 'UPDATE'
           ? columns.map(({ name }) => `OLD."${name}" IS NOT NEW."${name}"`).join(' OR ')
           : '1';
-      db.exec(`CREATE TRIGGER IF NOT EXISTS link_archive_${table}_${op}
+      // Recreated on every start so a database from an older build gets the
+      // current phase list.
+      db.exec(`DROP TRIGGER IF EXISTS link_archive_${table}_${op}`);
+      db.exec(`CREATE TRIGGER link_archive_${table}_${op}
         BEFORE ${op} ON ${table} WHEN (${condition}) AND (${changed})
         BEGIN SELECT RAISE(ABORT, 'Local project data is read-only during Hub transfer or in its archive'); END;`);
     }
@@ -136,6 +155,34 @@ export function beginLocalProjectTurn(projectId: string): LocalProjectTurn | nul
   if (getLinkTransfer(projectId)) return null;
   return retainLocalProjectTurn(projectId);
 }
+/** Projects whose unlink is running in this process. */
+const unlinking = new Set<string>();
+export function markProjectUnlinking(projectId: string): () => void {
+  unlinking.add(projectId);
+  return () => unlinking.delete(projectId);
+}
+
+/**
+ * Why the desktop runner may not start work for this project now, or null.
+ * Unlinking replaces the project's session rows, so no runner turn, terminal
+ * or review may begin from the moment unlink starts until it ends, and none
+ * after a restart while a restore is still pending.
+ */
+export function runnerAdmissionClosed(projectId: string): string | null {
+  if (unlinking.has(projectId) || getLinkTransfer(projectId)?.phase === 'restoring')
+    return 'This project is being unlinked from its Hub on this computer. Try again on the Hub.';
+  return null;
+}
+
+let runnerBusySessions: () => string[] = () => [];
+/** The desktop runner's sessions with a turn preparing or running, from accept to end. */
+export function setRunnerBusySessions(fn: () => string[]): void {
+  runnerBusySessions = fn;
+}
+export function runnerBusySessionIds(): string[] {
+  return runnerBusySessions();
+}
+
 export function projectHasPreparingTurn(projectId: string): boolean {
   return !!preparing.get(projectId);
 }
@@ -308,4 +355,175 @@ export function createLinkTransferBarrier(deps: {
       bundleId: state.bundleId,
     });
   };
+}
+
+// ── unlink: download the Hub's copy and restore local ownership ───────────
+
+export interface RestoreContext {
+  db: Database.Database;
+  project: Project;
+  /** Stands in for authors the bundle names that are unknown on this computer. */
+  importingUserId: string | null;
+  userExists: (userId: string) => boolean;
+}
+
+function importerFor(ctx: RestoreContext): ProjectBundleImporter {
+  return new ProjectBundleImporter({
+    db: ctx.db,
+    project: ctx.project,
+    importingUserId: ctx.importingUserId,
+    userExists: ctx.userExists,
+  });
+}
+
+/**
+ * Streams the Hub project's export into this computer's import staging. Writes
+ * no project row: the bundle is applied only by `restoreDownloadedBundle`.
+ * Resolves with the header once every row and the end line arrived.
+ */
+export async function stageHubDownload(
+  ctx: RestoreContext,
+  remoteLink: ProjectRemoteLink,
+  bundleId: string,
+): Promise<TransferHeader> {
+  const response = await remoteHubFetch(
+    remoteLink.hubUrl,
+    `/api/projects/${encodeURIComponent(remoteLink.projectId)}/transfer/export?bundleId=${encodeURIComponent(bundleId)}`,
+    { method: 'GET', signal: AbortSignal.timeout(300_000) },
+  );
+  if (!response.ok || !response.body) {
+    response.body?.cancel().catch(() => {});
+    throw new Error(`The Hub did not send its export (HTTP ${response.status}).`);
+  }
+  // The end line is held back so the shared importer validates and stages
+  // every row without applying any: local rows change only in beginRestore.
+  let header: TransferHeader | null = null;
+  let end: { lines: number; lineNo: number } | null = null;
+  let lineNo = 0;
+  async function* rows() {
+    const source = response.body as unknown as AsyncIterable<Buffer>;
+    for await (const raw of ndjsonLines(source, 64 * 1024 * 1024)) {
+      lineNo++;
+      if (!header) {
+        const h = TransferHeaderSchema.safeParse(JSON.parse(raw));
+        if (!h.success || h.data.bundleId !== bundleId)
+          throw new TransferError('The Hub export did not start with this download’s header.', 502);
+        header = h.data as TransferHeader;
+      } else if (raw.includes('"end"')) {
+        const parsed = JSON.parse(raw) as { type?: string; lines?: number };
+        if (parsed.type === 'end') {
+          end = { lines: Number(parsed.lines), lineNo };
+          continue;
+        }
+      }
+      yield raw;
+    }
+  }
+  const staged = await importProjectBundle(ctx, rows());
+  if (!header || staged.status !== 'in_progress') {
+    throw new Error('The Hub export could not be staged on this computer.');
+  }
+  if (!end) throw new Error('The Hub export was cut short. Retry the unlink.');
+  const finalHeader: TransferHeader = header;
+  const ended: { lines: number; lineNo: number } = end;
+  const importer = importerFor(ctx);
+  importer.begin(finalHeader);
+  importer.recordEnd(ended.lines, ended.lineNo);
+  const progress = importer.progress();
+  if (progress.missing == null || progress.missing.length)
+    throw new Error('The Hub export was cut short. Retry the unlink.');
+  return finalHeader;
+}
+
+/** Drops a download that never reached the restore step. */
+export function discardHubDownload(projectId: string, bundleId: string, db = getDb()): void {
+  db.prepare(
+    'DELETE FROM project_transfer_import_lines WHERE project_id = ? AND bundle_id = ?',
+  ).run(projectId, bundleId);
+  db.prepare(
+    "DELETE FROM project_transfer_imports WHERE project_id = ? AND bundle_id = ? AND status = 'receiving'",
+  ).run(projectId, bundleId);
+}
+
+/** Agents whose sessions are this project's rows, including ones recorded at link time. */
+function projectAgentIds(project: Project, db: Database.Database): string[] {
+  const ids = new Set((project.agents ?? []).map((a) => a.id));
+  const mapped = db
+    .prepare('SELECT agent_id FROM project_link_transfer_agents WHERE project_id = ?')
+    .all(project.id) as { agent_id: string }[];
+  for (const row of mapped) ids.add(row.agent_id);
+  return [...ids];
+}
+
+/**
+ * Atomically switches the project to `restoring` and removes every local row
+ * of it: the read-only archive from linking, and the rows the desktop runner
+ * kept for Hub sessions. The Hub's copy replaces them, so nothing exists twice.
+ * `stillIdle` runs inside the transaction; returning false aborts it.
+ */
+export function beginRestore(
+  ctx: RestoreContext,
+  remoteLink: ProjectRemoteLink,
+  unlink: { bundleId: string; header: TransferHeader },
+  stillIdle: () => boolean,
+): LinkTransferState | null {
+  const { db, project } = ctx;
+  initialize(db);
+  return db.transaction(() => {
+    if (!stillIdle()) return null;
+    const existing = getLinkTransfer(project.id, db);
+    const state: LinkTransferState = existing
+      ? { ...existing, phase: 'restoring', error: null, unlink }
+      : {
+          bundleId: unlink.bundleId,
+          phase: 'restoring',
+          remoteLink,
+          check: null,
+          error: null,
+          unlink,
+        };
+    saveLinkTransfer(project.id, state, db);
+    const agents = JSON.stringify(projectAgentIds(project, db));
+    db.prepare(
+      `DELETE FROM session_events WHERE parent_kind = 'message' AND parent_id IN (
+         SELECT m.id FROM messages m JOIN sessions s ON s.id = m.session_id
+          WHERE s.agent_id IN (SELECT value FROM json_each(?)))`,
+    ).run(agents);
+    db.prepare('DELETE FROM sessions WHERE agent_id IN (SELECT value FROM json_each(?))').run(
+      agents,
+    );
+    db.prepare('DELETE FROM kanban_boards WHERE project_id = ?').run(project.id);
+    db.prepare('DELETE FROM wiki_pages WHERE project_id = ?').run(project.id);
+    db.prepare('DELETE FROM wiki_embeddings WHERE project_id = ?').run(project.id);
+    return state;
+  })();
+}
+
+/**
+ * Applies the staged download, resuming after the last applied chunk on a
+ * retry. Returns once the bundle is completely in the local project.
+ */
+export async function restoreDownloadedBundle(
+  ctx: RestoreContext,
+  state: LinkTransferState,
+): Promise<void> {
+  if (!state.unlink) throw new Error('No download to restore.');
+  const importer = importerFor(ctx);
+  if (!importer.begin(state.unlink.header)) return;
+  // apply() returns false when another request is applying the same bundle.
+  await importer.apply(500);
+  const done = ctx.db
+    .prepare('SELECT status FROM project_transfer_imports WHERE project_id = ? AND bundle_id = ?')
+    .get(ctx.project.id, state.unlink.bundleId) as { status: string } | undefined;
+  if (done?.status !== 'completed') throw new Error('The download is still being applied.');
+}
+
+/** Releases every barrier of the project once local ownership is saved. */
+export function clearLinkTransfer(projectId: string, db = getDb()): void {
+  initialize(db);
+  db.transaction(() => {
+    db.prepare('DELETE FROM project_link_transfer_lines WHERE project_id = ?').run(projectId);
+    db.prepare('DELETE FROM project_link_transfer_agents WHERE project_id = ?').run(projectId);
+    db.prepare('DELETE FROM project_link_transfers WHERE project_id = ?').run(projectId);
+  })();
 }

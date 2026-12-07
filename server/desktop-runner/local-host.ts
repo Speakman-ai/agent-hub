@@ -238,6 +238,8 @@ export interface HostPtySession {
 
 export interface LocalRunnerHostDeps {
   getProjects(): HostProject[];
+  /** Why no new work may start for this local project now (it is being unlinked), or null. */
+  runnerAdmissionClosed?(projectId: string): string | null;
   getSession(sessionId: string): HostSessionRow | undefined;
   createSession(row: {
     id: string;
@@ -759,6 +761,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         `No folder on this computer is linked to ${args.remoteProjectId}.`,
       );
     }
+    const closed = deps.runnerAdmissionClosed?.(project.id);
+    if (closed) throw new HostError('busy', closed);
     const existing = deps.getSession(args.sessionId);
     if (existing && !existing.deleted_at) {
       // Never let a cloud id take over a session of another project.
@@ -1271,6 +1275,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     | { ok: false; code: 'not_linked' | 'no_worktree' | 'failed'; message: string }
   > {
     const project = findLinkedProject(deps.getProjects(), hub, remoteProjectId);
+    const closed = project ? deps.runnerAdmissionClosed?.(project.id) : null;
+    if (closed) return { ok: false, code: 'failed', message: closed };
     if (!project?.cwd) {
       return {
         ok: false,

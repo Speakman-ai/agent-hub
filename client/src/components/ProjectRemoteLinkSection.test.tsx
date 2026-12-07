@@ -13,6 +13,7 @@ import { isLocalBundledDeployment } from '../utils/auth';
     linkProjectRemote: vi.fn(),
     getProjectLinkTransfer: vi.fn(),
     unlinkProjectRemote: vi.fn(),
+    unlinkProjectRemoteWithDownload: vi.fn(),
   },
 }));
 
@@ -57,6 +58,7 @@ beforeEach(() => {
   (api.checkProjectRemoteLink as any).mockResolvedValue(missingCheck);
   (api.linkProjectRemote as any).mockResolvedValue({ remoteLink: link, check: missingCheck });
   (api.unlinkProjectRemote as any).mockResolvedValue({ ok: true });
+  (api.unlinkProjectRemoteWithDownload as any).mockResolvedValue({ ok: true });
 });
 
 describe('ProjectRemoteLinkSection', () => {
@@ -330,6 +332,62 @@ describe('ProjectRemoteLinkSection', () => {
     fireEvent.click(screen.getByTestId('project-remote-unlink'));
     expect(confirm.mock.calls[0][0]).toContain('git remote "agenthub" stays');
     await waitFor(() => expect(api.unlinkProjectRemote).toHaveBeenCalledWith('notes'));
+    expect(api.unlinkProjectRemoteWithDownload).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('confirms what is downloaded and that Hub sessions stay on the Hub before unlinking', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const onProjectsChange = vi.fn();
+    render(
+      <ProjectRemoteLinkSection
+        project={{ ...project, remoteLink: { ...link, gateway: true } }}
+        onProjectsChange={onProjectsChange}
+      />,
+    );
+    fireEvent.click(await screen.findByTestId('project-remote-unlink'));
+    const text = confirm.mock.calls[0][0] as string;
+    expect(text).toContain('board, epics, wiki pages and session history');
+    expect(text).toContain('The Hub keeps all its data');
+    expect(text).toContain('Sessions are not moved or stopped');
+    expect(text).toContain('Local sessions this computer runs for the Hub');
+    await waitFor(() => expect(api.unlinkProjectRemoteWithDownload).toHaveBeenCalledWith('notes'));
+    expect(api.unlinkProjectRemote).not.toHaveBeenCalled();
+    await waitFor(() => expect(onProjectsChange).toHaveBeenCalled());
+    confirm.mockRestore();
+  });
+
+  it('does nothing when the unlink confirm is cancelled', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(
+      <ProjectRemoteLinkSection project={{ ...project, remoteLink: { ...link, gateway: true } }} />,
+    );
+    fireEvent.click(await screen.findByTestId('project-remote-unlink'));
+    expect(api.unlinkProjectRemoteWithDownload).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('shows a failed unlink as still linked and retries without asking again', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const gatewayLink = { ...link, gateway: true };
+    (api.unlinkProjectRemoteWithDownload as any).mockRejectedValueOnce(
+      new Error('Could not download the Hub project'),
+    );
+    const restoring = {
+      bundleId: 'b1',
+      phase: 'restoring',
+      remoteLink: gatewayLink,
+      check: null,
+      error: 'disk full',
+    };
+    render(<ProjectRemoteLinkSection project={{ ...project, remoteLink: gatewayLink }} />);
+    vi.mocked(api.getProjectLinkTransfer).mockResolvedValue({ transfer: restoring as any });
+    fireEvent.click(await screen.findByTestId('project-remote-unlink'));
+    expect(await screen.findByTestId('project-unlink-retry')).toBeTruthy();
+    expect(screen.getByTestId('project-unlink-progress').textContent).toContain('still linked');
+    fireEvent.click(screen.getByTestId('project-unlink-retry'));
+    await waitFor(() => expect(api.unlinkProjectRemoteWithDownload).toHaveBeenCalledTimes(2));
+    expect(confirm).toHaveBeenCalledTimes(1);
     confirm.mockRestore();
   });
 });

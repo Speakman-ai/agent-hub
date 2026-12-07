@@ -13507,13 +13507,30 @@ components:
             - failed
             - imported
             - archived
+            - restoring
         remoteLink:
           $ref: "#/components/schemas/ProjectRemoteLink"
         check:
-          $ref: "#/components/schemas/ProjectLinkCheck"
+          allOf:
+            - $ref: "#/components/schemas/ProjectLinkCheck"
+            - nullable: true
+              description: Null while unlinking a project that was added from a Hub, never uploaded.
         error:
           type: string
           nullable: true
+        unlink:
+          type: object
+          properties:
+            bundleId:
+              type: string
+            header:
+              type: object
+              additionalProperties:
+                nullable: true
+          required:
+            - bundleId
+            - header
+          description: "During `restoring`: the downloaded Hub bundle being applied."
       required:
         - bundleId
         - phase
@@ -52527,7 +52544,7 @@ paths:
       tags:
         - Local
       summary: Unlink a local project from its remote Hub project
-      description: Legacy links only. Transfer-backed links require the unlink/download flow and return download_required; their archive must not be exposed as current data.
+      description: "Legacy links only. Links whose data lives on the Hub (transfer-backed or gateway) return download_required: use POST .../remote-link/unlink, which downloads a copy first."
       parameters:
         - schema:
             type: string
@@ -52568,6 +52585,80 @@ paths:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
         "409":
           description: Current Hub data must be downloaded before unlinking (download_required).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+  /api/local/projects/{projectId}/remote-link/unlink:
+    post:
+      tags:
+        - Local
+      summary: Download the Hub project and unlink
+      description: Downloads a copy of the Hub project's board, epics, wiki and sessions, replaces this computer's rows of the project (its archive from linking and the desktop runner's rows for Hub sessions) with it, then clears the link. The Hub keeps everything; Hub sessions are neither moved nor stopped. Until the copy is applied the project stays linked; a retry resumes the saved download once local rows were replaced.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Unlinked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "400":
+          description: Not a local desktop server, not a work-in-place project, not a git repo, or a bad request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown local project, remote Hub, or remote project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "409":
+          description: Not linked (not_linked), no Hub data to download (not_gateway), linking unfinished or another request running (link_in_progress), or a session is mid-turn on this computer (sessions_running).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "500":
+          description: The download could not be applied (restore_failed); the project is still linked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "502":
+          description: The Hub export failed (download_failed); the project is still linked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "503":
+          description: Not running inside the desktop app.
           content:
             application/json:
               schema:
