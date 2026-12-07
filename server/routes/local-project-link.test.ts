@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import createLocalProjectLinkRoutes from './local-project-link.js';
+import { getDb } from '../db.js';
+import { getLinkTransfer } from '../project-link-transfer.js';
 import { gatewayLinkFor } from '../hub-gateway.js';
 import { setRemoteHubBridge, type RemoteHub, type RemoteHubBridge } from '../remote-hubs.js';
 import type { Project } from '../types.js';
@@ -69,6 +71,10 @@ beforeEach(() => {
     workInPlace: true,
     agents: [],
   } as unknown as Project;
+  getLinkTransfer(project.id);
+  getDb().exec(
+    'DELETE FROM project_link_transfers; DELETE FROM project_link_transfer_agents; DELETE FROM project_link_transfer_lines',
+  );
   saveProjects.mockReset();
   broadcast.mockReset();
   gitHostBody = {
@@ -82,6 +88,14 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
     expect(new Headers(init.headers).get('X-API-Key')).toBe(SECRET);
+    if (url.endsWith('/transfer/import')) {
+      let body = '';
+      for await (const chunk of init?.body as unknown as AsyncIterable<string>) body += chunk;
+      return Response.json({
+        bundleId: JSON.parse(body.split('\n')[0]).bundleId,
+        status: 'completed',
+      });
+    }
     if (url === 'https://hub.example.com/api/projects') {
       return new Response(JSON.stringify(remoteEntries ?? [remoteEntry]), {
         status: projectsStatus,
@@ -115,6 +129,25 @@ afterEach(() => {
 const linkUrl = '/api/local/projects/local-acme/remote-link';
 
 describe('local project link routes', () => {
+  it('uploads before switching ownership and persists a read-only local archive', async () => {
+    git('remote', 'add', 'origin', HOSTED);
+    const res = await request(makeApp())
+      .put(linkUrl)
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(res.status).toBe(200);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/transfer/import'))).toBe(
+      true,
+    );
+    expect(project.remoteLink?.gateway).toBe(true);
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    const status = await request(makeApp()).get(`${linkUrl}/status`);
+    expect(status.status).toBe(200);
+    expect(status.body.transfer).toMatchObject({
+      phase: 'archived',
+      bundleId: project.remoteLink?.archiveBundleId,
+    });
+  });
+
   it('refuses outside local mode', async () => {
     delete process.env.AGENT_HUB_MODE;
     const res = await request(makeApp())
@@ -224,14 +257,14 @@ describe('local project link routes', () => {
     expect(res.body.remoteLink.gitRemoteName).toBe('origin');
   });
 
-  it('turns the Hub gateway on only when the link asks for it', async () => {
+  it('always turns on the Hub gateway after upload, including for legacy callers', async () => {
     git('remote', 'add', 'origin', HOSTED);
     const plain = await request(makeApp())
       .put(linkUrl)
       .send({ hubId: 'h1', remoteProjectId: 'acme' });
     expect(plain.status).toBe(200);
-    expect(plain.body.remoteLink.gateway).toBeUndefined();
-    expect(gatewayLinkFor(project)).toBeNull();
+    expect(plain.body.remoteLink.gateway).toBe(true);
+    expect(gatewayLinkFor(project)?.projectId).toBe('acme');
 
     const served = await request(makeApp())
       .put(linkUrl)
@@ -278,15 +311,16 @@ describe('local project link routes', () => {
     expect(res.body.code).toBe('signed_out');
   });
 
-  it('unlink clears the link and leaves the git remote', async () => {
+  it('does not expose an obsolete archive through the legacy unlink endpoint', async () => {
     git('remote', 'add', 'origin', HOSTED);
     await request(makeApp()).put(linkUrl).send({ hubId: 'h1', remoteProjectId: 'acme' });
     expect(project.remoteLink).toBeDefined();
     saveProjects.mockReset();
     const res = await request(makeApp()).delete(linkUrl);
-    expect(res.status).toBe(200);
-    expect(project.remoteLink).toBeUndefined();
-    expect(saveProjects).toHaveBeenCalled();
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('download_required');
+    expect(project.remoteLink).toBeDefined();
+    expect(saveProjects).not.toHaveBeenCalled();
     expect(git('remote', 'get-url', 'origin').trim()).toBe(HOSTED);
   });
 
@@ -358,6 +392,9 @@ describe('local project link routes', () => {
 
       git('remote', 'remove', 'agenthub');
       delete project.remoteLink;
+      getDb().exec(
+        'DELETE FROM project_link_transfers; DELETE FROM project_link_transfer_agents; DELETE FROM project_link_transfer_lines',
+      );
       const ssh = await request(makeApp())
         .put(linkUrl)
         .send({

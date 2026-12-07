@@ -460,6 +460,7 @@ import { onApiKeysRevoked, verifyApiKey as verifyPersonalApiKey } from './api-ke
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
 import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createHubGatewayRoutes from './routes/hub-gateway.js';
+import { createLinkTransferBarrier } from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { createHubGatewayWs } from './hub-gateway-ws.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
@@ -2877,6 +2878,7 @@ app.use(
     hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
   }),
 );
+if (LOCAL_MODE) app.use(createLinkTransferBarrier({ findProject, findAgent }));
 app.use('/api/projects/:projectId', createProjectVisibilityGate({ findProject }));
 app.use(createOrganizationRuntimeRoutes(routeDeps));
 

@@ -4,6 +4,7 @@ import {
   api,
   type GitTransportWire,
   type ProjectLinkCheckWire,
+  type ProjectLinkTransferWire,
   type ProjectRemoteLinkWire,
   type RemoteHubWire,
 } from '../utils/api';
@@ -34,7 +35,13 @@ function errorMessage(err: unknown, fallback: string): string {
  * project's repo (Hub-hosted or on GitHub); when there is none it can be added
  * here.
  */
-export default function ProjectRemoteLinkSection({ project, onProjectsChange, showToast }: any) {
+export default function ProjectRemoteLinkSection(props: any) {
+  // Settings reuses this section when selecting another project. Remount its
+  // controls so outstanding requests keep their state and locks on the old row.
+  return <ProjectRemoteLinkControls key={props.project?.id} {...props} />;
+}
+
+function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any) {
   const eligible =
     isLocalBundledDeployment() &&
     !!project &&
@@ -57,6 +64,8 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
   // state update renders.
   const [mutating, setMutating] = useState<'link' | 'unlink' | null>(null);
   const mutatingRef = useRef(false);
+  const [transfer, setTransfer] = useState<ProjectLinkTransferWire | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Bumped on every Hub or project change; a check answering for an older
   // selection is dropped so it cannot replace the current one.
@@ -131,24 +140,84 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
     [project?.id, hubId],
   );
 
+  useEffect(() => {
+    if (!eligible) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let announced = false;
+    setTransfer(null);
+    const poll = async () => {
+      try {
+        const result = await api.getProjectLinkTransfer(project.id);
+        if (stopped) return;
+        setStatusError(null);
+        setTransfer(result.transfer);
+        const current = result.transfer;
+        if (current && current.phase !== 'failed') setError(null);
+        if (current?.phase === 'archived') {
+          if (!announced && !link) onProjectsChange?.();
+          announced = true;
+        } else if (current?.phase === 'waiting' && !mutatingRef.current) {
+          mutatingRef.current = true;
+          setMutating('link');
+          void api
+            .linkProjectRemote(project.id, {
+              hubId: current.remoteLink.hubId,
+              remoteProjectId: current.remoteLink.projectId,
+            })
+            .then(() => {
+              if (!stopped) onProjectsChange?.();
+            })
+            .catch(() => {
+              // The next status read distinguishes waiting from upload failure.
+            })
+            .finally(() => {
+              mutatingRef.current = false;
+              // The same project's polling effect can be replaced while this
+              // request runs. Its mutation lock still belongs to these controls.
+              setMutating(null);
+            });
+        }
+      } catch (err) {
+        if (!stopped) setStatusError(errorMessage(err, 'Could not read upload progress'));
+      } finally {
+        if (!stopped) timer = setTimeout(poll, 1000);
+      }
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [eligible, project?.id, link, onProjectsChange]);
+
   if (!eligible || !available || hubs === null) return null;
 
   const doLink = async (gitRemote?: { action: 'add' | 'set-url'; name: string }) => {
     // Submit what the shown check was for, never a selection it does not describe.
     if (mutatingRef.current) return;
-    if (!check || check.hubId !== hubId || check.remoteProject.id !== remoteProjectId) return;
+    const selected = transfer?.phase !== 'archived' && transfer ? transfer.check : check;
+    if (!selected) return;
+    if (!transfer && (selected.hubId !== hubId || selected.remoteProject.id !== remoteProjectId))
+      return;
     mutatingRef.current = true;
     setMutating('link');
     setError(null);
     try {
       await api.linkProjectRemote(project.id, {
-        hubId: check.hubId,
-        remoteProjectId: check.remoteProject.id,
-        ...(check.github ? { transport } : {}),
+        hubId: selected.hubId,
+        remoteProjectId: selected.remoteProject.id,
+        ...(selected.github ? { transport } : {}),
         gitRemote,
       });
+      const result = await api.getProjectLinkTransfer(project.id);
+      setTransfer(result.transfer);
       onProjectsChange?.();
     } catch (err) {
+      void api
+        .getProjectLinkTransfer(project.id)
+        .then((r) => setTransfer(r.transfer))
+        .catch(() => {});
       setError(errorMessage(err, 'Could not link the project'));
     } finally {
       mutatingRef.current = false;
@@ -184,12 +253,39 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
       <div>
         <span className="text-sm text-gray-200">Remote Hub</span>
         <p className="text-xs text-gray-500">
-          Link this folder to a project on a remote Hub so its cards, wiki, and Finalize use that
-          project.
+          Upload this project’s board, epics, wiki and sessions to a Hub. After upload, the Hub
+          holds the project data and this computer keeps a read-only archive.
         </p>
       </div>
 
-      {link ? (
+      {(transfer && transfer.phase !== 'archived') || mutating === 'link' ? (
+        <div
+          role="status"
+          className="space-y-2 text-xs text-gray-300"
+          data-testid="project-link-progress"
+        >
+          <p>
+            {transfer?.phase === 'waiting'
+              ? 'Waiting for local sessions to finish. New local work is paused; linking will continue automatically.'
+              : transfer?.phase === 'failed'
+                ? 'Upload was not confirmed. Local data is untouched and read-only. Retry resumes the same saved upload.'
+                : transfer?.phase === 'imported'
+                  ? 'Upload confirmed. Finishing the switch to Hub data.'
+                  : 'Exporting and uploading board, epics, wiki and sessions…'}
+          </p>
+          {transfer?.error && <p className="text-amber-300">{transfer.error}</p>}
+          {transfer && ['failed', 'imported', 'uploading'].includes(transfer.phase) && (
+            <button
+              type="button"
+              disabled={mutating !== null}
+              onClick={() => doLink()}
+              className="text-blue-400 disabled:opacity-50"
+            >
+              Retry upload
+            </button>
+          )}
+        </div>
+      ) : link ? (
         <div className="flex items-center justify-between gap-3 rounded-md border border-gray-800 bg-gray-900/40 px-3 py-2">
           <div className="min-w-0 text-xs text-gray-300">
             <div className="truncate" data-testid="project-remote-link-summary">
@@ -361,6 +457,11 @@ export default function ProjectRemoteLinkSection({ project, onProjectsChange, sh
                 </div>
               )}
             </div>
+          )}
+          {statusError && (
+            <p role="alert" className="text-xs text-amber-300">
+              {statusError}
+            </p>
           )}
           {error && (
             <p className="text-xs text-red-400" data-testid="project-remote-link-error">

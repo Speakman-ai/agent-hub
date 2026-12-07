@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import ProjectRemoteLinkSection from './ProjectRemoteLinkSection';
 import RemoteLinkBadge from './RemoteLinkBadge';
 import { api } from '../utils/api';
@@ -11,6 +11,7 @@ import { isLocalBundledDeployment } from '../utils/auth';
     listRemoteHubProjects: vi.fn(),
     checkProjectRemoteLink: vi.fn(),
     linkProjectRemote: vi.fn(),
+    getProjectLinkTransfer: vi.fn(),
     unlinkProjectRemote: vi.fn(),
   },
 }));
@@ -43,6 +44,7 @@ const missingCheck = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(api.getProjectLinkTransfer).mockResolvedValue({ transfer: null });
   (isLocalBundledDeployment as any).mockReturnValue(true);
   (api.listRemoteHubs as any).mockResolvedValue({
     available: true,
@@ -209,18 +211,114 @@ describe('ProjectRemoteLinkSection', () => {
     const add = (await screen.findByTestId('project-remote-link-add')) as HTMLButtonElement;
     fireEvent.click(add);
     fireEvent.click(add);
-    await waitFor(() => expect(select.disabled).toBe(true));
-    expect((screen.getByTestId('project-remote-link-hub') as HTMLSelectElement).disabled).toBe(
-      true,
-    );
-    expect(add.disabled).toBe(true);
-    // A selection change cannot start a check that would release the lock.
-    fireEvent.change(select, { target: { value: 'beta' } });
-    expect(api.checkProjectRemoteLink).toHaveBeenCalledTimes(1);
-    expect(add.disabled).toBe(true);
+    expect(await screen.findByTestId('project-link-progress')).toBeTruthy();
+    expect(screen.queryByTestId('project-remote-link-project')).toBeNull();
+    expect(screen.queryByTestId('project-remote-link-submit')).toBeNull();
     expect(api.linkProjectRemote).toHaveBeenCalledTimes(1);
     resolveLink({ remoteLink: link, check: missingCheck });
-    await waitFor(() => expect(select.disabled).toBe(false));
+    await waitFor(() => expect(screen.queryByTestId('project-link-progress')).toBeNull());
+  });
+
+  it('restores a failed upload after reopening and retries its saved target', async () => {
+    const transfer = {
+      bundleId: 'saved-bundle',
+      phase: 'failed' as const,
+      remoteLink: link,
+      check: missingCheck,
+      error: 'Response lost',
+    };
+    vi.mocked(api.getProjectLinkTransfer).mockResolvedValue({ transfer } as any);
+    render(<ProjectRemoteLinkSection project={project} />);
+    expect(await screen.findByText(/Local data is untouched and read-only/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Retry upload'));
+    await waitFor(() =>
+      expect(api.linkProjectRemote).toHaveBeenCalledWith(
+        project.id,
+        expect.objectContaining({ hubId: 'h1', remoteProjectId: 'acme' }),
+      ),
+    );
+  });
+
+  it('explains the idle wait and automatically resumes the saved link', async () => {
+    const transfer = {
+      bundleId: 'waiting',
+      phase: 'waiting' as const,
+      remoteLink: link,
+      check: missingCheck,
+      error: null,
+    };
+    vi.mocked(api.getProjectLinkTransfer).mockResolvedValue({ transfer } as any);
+    vi.mocked(api.linkProjectRemote).mockImplementation(() => new Promise(() => {}));
+    render(<ProjectRemoteLinkSection project={project} />);
+    expect(await screen.findByText(/Waiting for local sessions to finish/)).toBeTruthy();
+    await waitFor(() =>
+      expect(api.linkProjectRemote).toHaveBeenCalledWith(project.id, {
+        hubId: 'h1',
+        remoteProjectId: 'acme',
+      }),
+    );
+  });
+
+  it('resets controls on project switch and does not let an old automatic retry unlock the new project', async () => {
+    const transfer = {
+      bundleId: 'waiting',
+      phase: 'waiting',
+      remoteLink: link,
+      check: missingCheck,
+      error: null,
+    };
+    vi.mocked(api.getProjectLinkTransfer).mockImplementation(
+      async (id) => ({ transfer: id === project.id ? transfer : null }) as any,
+    );
+    let resolveOld!: (value: any) => void;
+    let resolveNew!: (value: any) => void;
+    vi.mocked(api.linkProjectRemote).mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          if (id === project.id) resolveOld = resolve;
+          else resolveNew = resolve;
+        }),
+    );
+    const { rerender } = render(<ProjectRemoteLinkSection project={project} />);
+    await waitFor(() => expect(api.linkProjectRemote).toHaveBeenCalledTimes(1));
+    rerender(<ProjectRemoteLinkSection project={{ ...project, id: 'other' }} />);
+    const select = await screen.findByTestId('project-remote-link-project');
+    await waitFor(() => expect(screen.getByText('Acme')).toBeTruthy());
+    fireEvent.change(select, { target: { value: 'acme' } });
+    fireEvent.click(await screen.findByTestId('project-remote-link-add'));
+    await waitFor(() => expect(api.linkProjectRemote).toHaveBeenCalledTimes(2));
+    await act(async () => resolveOld({ remoteLink: link, check: missingCheck }));
+    expect(screen.getByTestId('project-link-progress')).toBeTruthy();
+    expect(screen.queryByTestId('project-remote-link-project')).toBeNull();
+    await act(async () => resolveNew({ remoteLink: link, check: missingCheck }));
+    expect(await screen.findByTestId('project-remote-link-project')).toBeTruthy();
+  });
+
+  it('releases an automatic retry when its polling effect was replaced on the same project', async () => {
+    const transfer = {
+      bundleId: 'waiting',
+      phase: 'waiting',
+      remoteLink: link,
+      check: missingCheck,
+      error: null,
+    };
+    vi.mocked(api.getProjectLinkTransfer).mockResolvedValue({ transfer } as any);
+    let finish!: (value: any) => void;
+    vi.mocked(api.linkProjectRemote).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { rerender } = render(
+      <ProjectRemoteLinkSection project={project} onProjectsChange={() => {}} />,
+    );
+    await waitFor(() => expect(api.linkProjectRemote).toHaveBeenCalledTimes(1));
+    vi.mocked(api.getProjectLinkTransfer).mockResolvedValue({ transfer: null });
+    rerender(<ProjectRemoteLinkSection project={project} onProjectsChange={() => {}} />);
+    await act(async () => finish({ remoteLink: link, check: missingCheck }));
+    expect(await screen.findByTestId('project-remote-link-project')).toBeTruthy();
+    expect(screen.queryByTestId('project-link-progress')).toBeNull();
   });
 
   it('unlinks after a confirm that says the remote stays', async () => {

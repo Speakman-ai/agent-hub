@@ -13,6 +13,17 @@ import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { gatherSessionStateSignals } from './session-state.js';
+import { getDb, getStmts } from './db.js';
+import { agentActivity } from './devtools/agent-activity.js';
+import {
+  getLinkTransfer,
+  saveLinkTransfer,
+  startLinkTransfer,
+  snapshotLinkTransfer,
+  uploadLinkTransfer,
+  projectHasPreparingTurn,
+} from './project-link-transfer.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { forgetHubGatewayProject } from './hub-gateway.js';
 import { projectWorksInPlace } from './project-mode.js';
@@ -567,7 +578,33 @@ export interface LinkDeps {
   saveProjects: () => void;
   broadcast?: (data: Record<string, unknown>) => void;
   now?: () => Date;
+  busySessionIds?: (project: Project) => string[];
 }
+
+export function localLinkBusySessions(project: Project, db = getDb()): string[] {
+  const agents = JSON.stringify((project.agents ?? []).map((a) => a.id));
+  const rows = db
+    .prepare('SELECT id FROM sessions WHERE agent_id IN (SELECT value FROM json_each(?))')
+    .all(agents) as { id: string }[];
+  const active = new Set(agentActivity.busySessions());
+  const running = db
+    .prepare("SELECT session_id FROM active_tasks WHERE status = 'running'")
+    .all() as { session_id: string }[];
+  for (const row of running) active.add(row.session_id);
+  return rows
+    .filter((s) => {
+      if (active.has(s.id)) return true;
+      const signals = gatherSessionStateSignals(getStmts(), s.id);
+      return (
+        signals.hasRunningBackgroundShell ||
+        signals.hasRunningWorkers ||
+        ['queued', 'running'].includes(signals.finalizeStatus ?? '')
+      );
+    })
+    .map((s) => s.id);
+}
+
+const linking = new Set<string>();
 
 /**
  * Check `folder` and, when no remote points at the project's repo, add or
@@ -642,25 +679,75 @@ export async function linkLocalProject(
   input: LinkInput,
 ): Promise<{ remoteLink: ProjectRemoteLink; check: LinkCheck }> {
   const project = localProjectOrThrow(input.project);
-  const check = await ensureFolderRemote(project.cwd, input.gitRemote, () =>
-    checkLocalProjectLink(input),
-  );
-  const remoteLink: ProjectRemoteLink = {
-    hubId: check.hubId,
-    hubUrl: check.hubUrl,
-    projectId: check.remoteProject.id,
-    projectName: check.remoteProject.name,
-    gitRemoteName: check.matchedRemote!,
-    source: check.source === 'github' ? 'github' : 'hub',
-    ...(check.source === 'github' && check.githubRepo ? { githubRepo: check.githubRepo } : {}),
-    linkedAt: (deps.now?.() ?? new Date()).toISOString(),
-    ...(input.gateway ? { gateway: true } : {}),
-  };
-  project.remoteLink = remoteLink;
-  forgetHubGatewayProject(project.id);
-  deps.saveProjects();
-  deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
-  return { remoteLink, check };
+  const db = getDb();
+  if (linking.has(project.id))
+    throw new ProjectLinkError('link_in_progress', 409, 'Link upload is already in progress.');
+  linking.add(project.id);
+  try {
+    let state = getLinkTransfer(project.id, db);
+    if (
+      state &&
+      (state.remoteLink.hubId !== input.hubId ||
+        state.remoteLink.projectId !== input.remoteProjectId)
+    ) {
+      throw new ProjectLinkError(
+        'transfer_target_locked',
+        409,
+        'Resume the saved transfer to its original Hub project.',
+      );
+    }
+    if (!state) {
+      if (project.remoteLink)
+        throw new ProjectLinkError('already_linked', 409, 'This project is already linked.');
+      const check = await ensureFolderRemote(project.cwd, input.gitRemote, () =>
+        checkLocalProjectLink(input),
+      );
+      const remoteLink: ProjectRemoteLink = {
+        hubId: check.hubId,
+        hubUrl: check.hubUrl,
+        projectId: check.remoteProject.id,
+        projectName: check.remoteProject.name,
+        gitRemoteName: check.matchedRemote!,
+        source: check.source === 'github' ? 'github' : 'hub',
+        ...(check.source === 'github' && check.githubRepo ? { githubRepo: check.githubRepo } : {}),
+        linkedAt: (deps.now?.() ?? new Date()).toISOString(),
+        gateway: true,
+      };
+      state = startLinkTransfer(project, remoteLink, check, db);
+    }
+    if (state.phase === 'waiting') {
+      const busySessionIds = deps.busySessionIds?.(project) ?? localLinkBusySessions(project, db);
+      if (busySessionIds.length || projectHasPreparingTurn(project.id)) {
+        throw new ProjectLinkError(
+          'sessions_running',
+          409,
+          'Waiting for local sessions to finish before uploading. New local turns are paused.',
+          { busySessionIds },
+        );
+      }
+      snapshotLinkTransfer(project, state, db);
+    }
+    if (state.phase === 'uploading' || state.phase === 'failed') {
+      await uploadLinkTransfer(project.id, state, db);
+    }
+    if (state.phase === 'imported') {
+      const previous = project.remoteLink;
+      project.remoteLink = { ...state.remoteLink, archiveBundleId: state.bundleId };
+      try {
+        deps.saveProjects();
+      } catch (err) {
+        project.remoteLink = previous;
+        throw err;
+      }
+      state.phase = 'archived';
+      saveLinkTransfer(project.id, state, db);
+      forgetHubGatewayProject(project.id);
+      deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
+    }
+    return { remoteLink: project.remoteLink!, check: state.check };
+  } finally {
+    linking.delete(project.id);
+  }
 }
 
 /** Clear the link only. The folder and any git remote are left as they are. */
@@ -668,6 +755,12 @@ export function unlinkLocalProject(deps: LinkDeps, project: Project | null): voi
   if (!isLocalBundledServer()) localProjectOrThrow(project);
   if (!project) throw new ProjectLinkError('unknown_project', 404, 'Project not found');
   const p = project;
+  if (getLinkTransfer(p.id))
+    throw new ProjectLinkError(
+      'download_required',
+      409,
+      'This project has a transfer archive. Unlink must download current Hub data before restoring local ownership.',
+    );
   if (!p.remoteLink) return;
   delete p.remoteLink;
   forgetHubGatewayProject(p.id);

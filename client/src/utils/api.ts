@@ -730,6 +730,14 @@ export interface RemoteHubsListWire {
   reuseCandidates: RemoteHubReuseCandidateWire[];
 }
 
+export interface ProjectLinkTransferWire {
+  bundleId: string;
+  phase: 'waiting' | 'uploading' | 'failed' | 'imported' | 'archived';
+  remoteLink: ProjectRemoteLinkWire;
+  check: ProjectLinkCheckWire;
+  error: string | null;
+}
+
 export interface ProjectRemoteLinkWire {
   hubId: string;
   hubUrl: string;
@@ -742,6 +750,7 @@ export interface ProjectRemoteLinkWire {
   linkedAt: string;
   /** The project's data is served by the Hub through the desktop gateway. */
   gateway?: boolean;
+  archiveBundleId?: string;
 }
 
 export type GitTransportWire = 'https' | 'ssh';
@@ -1690,6 +1699,10 @@ export const api = {
       `/local/projects/${encodeURIComponent(projectId)}/remote-link/check?hubId=${encodeURIComponent(hubId)}&remoteProjectId=${encodeURIComponent(remoteProjectId)}`,
       { timeout: 45_000 },
     ),
+  getProjectLinkTransfer: (projectId: string) =>
+    fetchJSON<{ transfer: ProjectLinkTransferWire | null }>(
+      `/local/projects/${encodeURIComponent(projectId)}/remote-link/status`,
+    ),
   linkProjectRemote: (
     projectId: string,
     body: {
@@ -1701,7 +1714,7 @@ export const api = {
   ) =>
     fetchJSON<{ remoteLink: ProjectRemoteLinkWire; check: ProjectLinkCheckWire }>(
       `/local/projects/${encodeURIComponent(projectId)}/remote-link`,
-      { method: 'PUT', body: JSON.stringify(body), timeout: 60_000 },
+      { method: 'PUT', body: JSON.stringify(body), timeout: 180_000 },
     ),
   unlinkProjectRemote: (projectId: string) =>
     fetchJSON<{ ok: true }>(`/local/projects/${encodeURIComponent(projectId)}/remote-link`, {

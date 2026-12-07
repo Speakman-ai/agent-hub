@@ -5,6 +5,7 @@ import { revalidateOrganizationAccess } from './organization-spawn-policy.js';
 import {
   readFileSync,
   writeFileSync,
+  renameSync,
   existsSync,
   mkdirSync,
   rmSync,
@@ -297,7 +298,9 @@ function saveProjects(): void {
     const { ahw: _ahw, ...rest } = p;
     return rest;
   });
-  writeFileSync(PROJECTS_PATH, JSON.stringify(toSave, null, 2) + '\n');
+  const temporary = `${PROJECTS_PATH}.tmp`;
+  writeFileSync(temporary, JSON.stringify(toSave, null, 2) + '\n', { flush: true });
+  renameSync(temporary, PROJECTS_PATH);
   revalidateOrganizationAccess();
 }
 
