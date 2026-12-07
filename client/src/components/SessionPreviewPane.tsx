@@ -39,6 +39,7 @@ import {
   withPreviewTicket,
 } from '../utils/sessionPreviewState';
 import { getApiBase, getAuthHeaders } from '../utils/connection';
+import { gatewayProjectHeaders } from '../utils/gatewayProject';
 
 /**
  * SessionPreviewPane
@@ -558,11 +559,13 @@ export default function SessionPreviewPane({
     // writes back on the response.
     (async () => {
       try {
-        const res = await fetch(`${getApiBase()}/sessions/${proxySessionId}/preview/ticket`, {
+        const ticketUrl = `${getApiBase()}/sessions/${proxySessionId}/preview/ticket`;
+        const res = await fetch(ticketUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...getAuthHeaders(),
+            ...gatewayProjectHeaders(ticketUrl),
           },
           body: '{}',
         });

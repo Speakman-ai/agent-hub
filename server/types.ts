@@ -3848,6 +3848,11 @@ export interface ProjectRemoteLink {
   /** `owner/repo` when `source` is `github`. */
   githubRepo?: string;
   linkedAt: string;
+  /**
+   * The project's data lives on the Hub: the desktop server forwards its REST
+   * calls there (`server/hub-gateway.ts`) instead of serving the local copy.
+   */
+  gateway?: boolean;
 }
 
 export interface Project {

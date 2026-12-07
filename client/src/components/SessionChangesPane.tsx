@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { SessionVerificationEvidence } from './finalize/VerificationEvidencePanel';
 import { getApiBase, getAuthHeaders } from '../utils/connection';
+import { gatewayProjectHeaders } from '../utils/gatewayProject';
 
 const MIN_WIDTH = 360;
 const MAX_WIDTH = 1600;
@@ -184,8 +185,9 @@ export default function SessionChangesPane({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${apiBase}/sessions/${sessionId}/changes`, {
-        headers: getAuthHeaders(),
+      const url = `${apiBase}/sessions/${sessionId}/changes`;
+      const res = await fetch(url, {
+        headers: { ...getAuthHeaders(), ...gatewayProjectHeaders(url) },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json();
@@ -240,8 +242,9 @@ export default function SessionChangesPane({
     // The server derives tracked-vs-untracked itself and rejects any path not
     // in the session's change set, so we only send the file path.
     const qs = new URLSearchParams({ file: path });
-    fetch(`${apiBase}/sessions/${sessionId}/changes/diff?${qs.toString()}`, {
-      headers: getAuthHeaders(),
+    const diffUrl = `${apiBase}/sessions/${sessionId}/changes/diff?${qs.toString()}`;
+    fetch(diffUrl, {
+      headers: { ...getAuthHeaders(), ...gatewayProjectHeaders(diffUrl) },
       signal: controller.signal,
     })
       .then((r: any) => {

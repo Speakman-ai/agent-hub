@@ -1,0 +1,1411 @@
+/**
+ * Desktop Hub gateway: the bundled local server forwards a linked project's
+ * REST calls to the Hub project it is linked to, so the desktop window only
+ * ever talks to localhost and never holds a Hub key.
+ *
+ * A project goes through the gateway when its `remoteLink.gateway` is set
+ * (its data lives on the Hub). The key comes from Electron main per request,
+ * one saved sign-in per Hub URL, shared by every project on that Hub.
+ *
+ * What is forwarded:
+ * - `/api/projects/<localId>/<rest>`: everything under the project. The bare
+ *   `/api/projects/<localId>` row stays local, since it holds the link itself.
+ * - `/api/sessions/<id>/...`, `/api/agents/<id>/...`, `/api/messages/<id>/...`:
+ *   routed by the id (see `resolveRoute`).
+ * - `GET /api/agents?projectId=<localId>`: the Hub's agents of that project.
+ *
+ * Project ids are rewritten local to remote in the path, query and JSON body,
+ * and remote to local in JSON responses (`projectId`, `project_id`, and URLs
+ * under `/api/projects/`). Agent callers (spawn keys, the global key, the
+ * session header) never use the gateway: their access to linked projects is
+ * the allowlisted board proxy in `remote-board-link.ts`.
+ */
+import { createHash } from 'node:crypto';
+import { Readable, pipeline } from 'node:stream';
+import type { NextFunction, Request, Response } from 'express';
+import type Database from 'better-sqlite3';
+import { isLocalBundledServer } from './local-mode.js';
+import { isAgentCaller } from './routes/approvals.js';
+import { RemoteHubBridgeError, remoteHubFetch, remoteKeyRejected } from './remote-hubs.js';
+import { stripPairingCredentials } from './local-network.js';
+import { REMOTE_PROXY_TIMEOUT_MS, remoteHost } from './remote-board-link.js';
+import type { Project, ProjectRemoteLink } from './types.js';
+
+/** Request header naming the local project a session, agent or message id belongs to. */
+export const GATEWAY_PROJECT_HEADER = 'x-agent-hub-project';
+
+export type HubGatewayErrorCode = 'hub_offline' | 'hub_auth' | 'project_ambiguous';
+export type HubGatewayStatus = 'unknown' | 'ok' | 'offline' | 'signed_out';
+
+export interface GatewayTarget {
+  project: Project;
+  link: ProjectRemoteLink;
+}
+
+export interface HubGatewayDeps {
+  findProject: (projectId: string) => Project | null;
+  getProjects: () => Project[];
+  /** Whether the id is a session in the local DB. */
+  hasLocalSession: (sessionId: string) => boolean;
+  /** Whether the id is a message in the local DB. */
+  hasLocalMessage: (messageId: string) => boolean;
+}
+
+// ── link lookup ────────────────────────────────────────────────────────────
+
+/** The project's link when its REST calls go to the Hub, else null. Local mode only. */
+export function gatewayLinkFor(project: Project | null | undefined): ProjectRemoteLink | null {
+  if (!isLocalBundledServer()) return null;
+  const link = project?.remoteLink;
+  if (!link?.gateway || !link.hubUrl || !link.projectId) return null;
+  return link;
+}
+
+export function gatewayTargets(getProjects: () => Project[]): GatewayTarget[] {
+  const out: GatewayTarget[] = [];
+  for (const project of getProjects()) {
+    const link = gatewayLinkFor(project);
+    if (link) out.push({ project, link });
+  }
+  return out;
+}
+
+function normHub(url: string): string {
+  return url.replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Identity of what a link points at: the Hub and the project on it. Every
+ * cache below is keyed by this, never by the local project id, so relinking
+ * or unlinking a project can never reuse what was learned about another Hub
+ * project. The local project is found from the current links when read.
+ */
+export function gatewayLinkKey(link: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'>): string {
+  return `${normHub(link.hubUrl)}\0${link.projectId}`;
+}
+
+/** Linked local projects that currently point at a Hub project. */
+function targetsForRemote(
+  getProjects: () => Project[],
+  hubUrl: string,
+  remoteProjectId: string,
+): GatewayTarget[] {
+  const key = gatewayLinkKey({ hubUrl, projectId: remoteProjectId });
+  return gatewayTargets(getProjects).filter((t) => gatewayLinkKey(t.link) === key);
+}
+
+/** The linked local project for a remote project on a Hub. */
+export function localTargetForRemote(
+  getProjects: () => Project[],
+  hubUrl: string,
+  remoteProjectId: string,
+): GatewayTarget | null {
+  return targetsForRemote(getProjects, hubUrl, remoteProjectId)[0] ?? null;
+}
+
+// ── per-project status ─────────────────────────────────────────────────────
+
+// Keyed by local project id, but each entry remembers the link it was seen
+// on; after a relink it no longer counts.
+const statuses = new Map<string, { status: HubGatewayStatus; link: string; at: string }>();
+let statusListener: ((projectId: string, status: HubGatewayStatus) => void) | null = null;
+
+/** Called when a linked project's reachability changes (for the WebSocket relay and UI). */
+export function setHubGatewayStatusListener(
+  fn: ((projectId: string, status: HubGatewayStatus) => void) | null,
+): void {
+  statusListener = fn;
+}
+
+export function hubGatewayStatus(target: GatewayTarget): HubGatewayStatus {
+  const entry = statuses.get(target.project.id);
+  return entry && entry.link === gatewayLinkKey(target.link) ? entry.status : 'unknown';
+}
+
+export function setHubGatewayStatus(target: GatewayTarget, status: HubGatewayStatus): void {
+  const projectId = target.project.id;
+  const prev = hubGatewayStatus(target);
+  statuses.set(projectId, {
+    status,
+    link: gatewayLinkKey(target.link),
+    at: new Date().toISOString(),
+  });
+  if (prev !== status) {
+    try {
+      statusListener?.(projectId, status);
+    } catch {}
+  }
+}
+
+export function clearHubGatewayStatuses(): void {
+  statuses.clear();
+}
+
+/** Drop what is held for a local project whose link changed or was removed. */
+export function forgetHubGatewayProject(projectId: string): void {
+  statuses.delete(projectId);
+}
+
+// ── errors ─────────────────────────────────────────────────────────────────
+
+export class HubGatewayError extends Error {
+  constructor(
+    readonly code: HubGatewayErrorCode,
+    readonly status: number,
+    readonly projectId: string | null,
+    readonly hubHost: string | null,
+    message: string,
+    readonly projectIds: string[] = [],
+  ) {
+    super(message);
+  }
+
+  toJSON() {
+    return {
+      error: this.message,
+      code: this.code,
+      projectId: this.projectId,
+      hub: this.hubHost,
+      ...(this.projectIds.length ? { projectIds: this.projectIds } : {}),
+    };
+  }
+}
+
+function ambiguous(targets: GatewayTarget[]): HubGatewayError {
+  return new HubGatewayError(
+    'project_ambiguous',
+    409,
+    null,
+    null,
+    `More than one linked project has this id. Send the project in the ${GATEWAY_PROJECT_HEADER} header.`,
+    targets.map((t) => t.project.id),
+  );
+}
+
+function hubAuth(target: GatewayTarget): HubGatewayError {
+  const host = remoteHost(target.link.hubUrl);
+  return new HubGatewayError(
+    'hub_auth',
+    422,
+    target.project.id,
+    host,
+    `Signed out of ${host}. Sign in again to use this project.`,
+  );
+}
+
+function hubOffline(target: GatewayTarget): HubGatewayError {
+  const host = remoteHost(target.link.hubUrl);
+  return new HubGatewayError(
+    'hub_offline',
+    502,
+    target.project.id,
+    host,
+    `${host} is unreachable. This project is offline until it answers.`,
+  );
+}
+
+// ── fetch ──────────────────────────────────────────────────────────────────
+
+/**
+ * Call the target's Hub as the user. The key lookup and the response headers
+ * share one deadline (`REMOTE_PROXY_TIMEOUT_MS`); the body read keeps it until
+ * `done()`. Throws `HubGatewayError` for a dead or missing sign-in and for
+ * network failures, and records the project's status either way.
+ */
+export async function hubGatewayFetch(
+  target: GatewayTarget,
+  path: string,
+  init: RequestInit = {},
+  opts: {
+    timeoutMs?: number;
+    deadlineAt?: number;
+    signal?: AbortSignal;
+    /** Send no Hub credential (the request carries its own, e.g. a preview ticket). */
+    anonymous?: boolean;
+  } = {},
+): Promise<{ res: globalThis.Response; done: () => void }> {
+  let timeoutMs = opts.timeoutMs ?? REMOTE_PROXY_TIMEOUT_MS;
+  if (opts.deadlineAt !== undefined) timeoutMs = Math.min(timeoutMs, opts.deadlineAt - Date.now());
+  if (timeoutMs <= 0) {
+    setHubGatewayStatus(target, 'offline');
+    throw hubOffline(target);
+  }
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ctrl.abort();
+      reject(new Error('timeout'));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  const done = () => {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onAbort);
+  };
+  let res: globalThis.Response;
+  try {
+    const call = opts.anonymous
+      ? fetch(`${target.link.hubUrl.replace(/\/+$/, '')}${path}`, {
+          ...init,
+          redirect: 'manual',
+          signal: ctrl.signal,
+        })
+      : remoteHubFetch(target.link.hubUrl, path, {
+          ...init,
+          redirect: 'manual',
+          signal: ctrl.signal,
+        });
+    res = await Promise.race([call, deadline]);
+  } catch (err) {
+    done();
+    if (
+      err instanceof RemoteHubBridgeError &&
+      (err.code === 'signed_out' || err.code === 'unknown_hub')
+    ) {
+      setHubGatewayStatus(target, 'signed_out');
+      throw hubAuth(target);
+    }
+    setHubGatewayStatus(target, 'offline');
+    throw hubOffline(target);
+  }
+  // Without a key there is no saved sign-in to reject; a 401 belongs to the
+  // request's own credential and goes back to the caller.
+  if (!opts.anonymous && (await remoteKeyRejected(res))) {
+    done();
+    setHubGatewayStatus(target, 'signed_out');
+    throw hubAuth(target);
+  }
+  setHubGatewayStatus(target, 'ok');
+  return { res, done };
+}
+
+// ── id rewriting ───────────────────────────────────────────────────────────
+
+const PROJECT_ID_KEYS = new Set(['projectId', 'project_id']);
+const MAX_WALK_DEPTH = 64;
+
+const AGENT_NS_RE = /^hub~([0-9a-f]{12})~(.+)$/;
+// Keys holding one agent id (`agent_id`, `to_agent_id`, `agentId`,
+// `sessionAgentId`, ...) or a list of them.
+const AGENT_KEY_RE = /(?:^|_)agent_id$|^agentId$|AgentId$/;
+const AGENT_LIST_KEY_RE = /(?:^|_)agent_ids$|^agentIds$|AgentIds$/;
+// Arrays whose items are agents (`id` is the agent id).
+const AGENT_ARRAY_KEYS = new Set(['agents']);
+// Only a navigation field holding a path into the API is a link the UI
+// follows; free text (wiki pages, card descriptions, messages) that mentions
+// such a path, and URLs of other sites, are user content and pass unchanged.
+const NAV_KEY_RE = /(?:^|_)(?:url|href|path|link)s?$|(?:Url|Href|Path|Link)s?$/;
+const PROJECT_PATH_RE = /^\/api\/projects\/([^/?#]+)(?=[/?#]|$)/;
+
+/** Short stable key of a Hub base URL, used in local agent ids. */
+export function hubKey(hubUrl: string): string {
+  return createHash('sha256').update(normHub(hubUrl)).digest('hex').slice(0, 12);
+}
+
+/**
+ * The id the UI sees for an agent on a linked Hub. Agent ids are chosen by
+ * people: unique on one Hub, but repeated across Hubs and by local agents,
+ * while the UI keys selection, caches and routes by agent id alone. Naming
+ * the Hub makes the id unique on this machine and names the agent itself, so
+ * it stays right for an agent of another project on that Hub (a session
+ * advisor) and across relinks.
+ */
+export function localAgentId(hubUrl: string, remoteAgentId: string): string {
+  return `hub~${hubKey(hubUrl)}~${remoteAgentId}`;
+}
+
+export function parseLocalAgentId(id: string): { hubKey: string; agentId: string } | null {
+  const m = AGENT_NS_RE.exec(id);
+  return m ? { hubKey: m[1], agentId: m[2] } : null;
+}
+
+/**
+ * Every linked project on one Hub. Ids in a Hub's answers can name any of its
+ * projects (a card's session, a session's advisor), so rewriting covers the
+ * whole Hub, not just the project a request was routed through.
+ */
+export type HubScope = GatewayTarget[];
+
+/** The linked projects on the target's Hub, the target first. */
+export function hubScope(getProjects: () => Project[], target: GatewayTarget): HubScope {
+  const hub = normHub(target.link.hubUrl);
+  return [
+    target,
+    ...gatewayTargets(getProjects).filter(
+      (t) => t.project.id !== target.project.id && normHub(t.link.hubUrl) === hub,
+    ),
+  ];
+}
+
+type Direction = 'local' | 'remote';
+
+/** A path starting `/api/projects/<id>` with the id mapped; anything else unchanged. */
+function navPath(v: string, projects: Map<string, string>): string {
+  const m = PROJECT_PATH_RE.exec(v);
+  if (!m) return v;
+  let id: string;
+  try {
+    id = decodeURIComponent(m[1]);
+  } catch {
+    return v;
+  }
+  const to = projects.get(id);
+  return to === undefined ? v : `/api/projects/${encodeURIComponent(to)}${v.slice(m[0].length)}`;
+}
+
+/** A Hub API path with its project id made local (redirect targets). */
+export function localApiPath(path: string, scope: HubScope): string {
+  const projects = new Map<string, string>();
+  for (const t of scope)
+    if (!projects.has(t.link.projectId)) projects.set(t.link.projectId, t.project.id);
+  return navPath(path, projects);
+}
+
+function rewrite(
+  value: unknown,
+  scopeIn: GatewayTarget | HubScope,
+  dir: Direction,
+  root?: 'agent' | 'agents',
+): unknown {
+  const scope = Array.isArray(scopeIn) ? scopeIn : [scopeIn];
+  const hubUrl = scope[0].link.hubUrl;
+  const key = hubKey(hubUrl);
+  const projects = new Map<string, string>();
+  for (const t of scope) {
+    const [from, to] =
+      dir === 'local' ? [t.link.projectId, t.project.id] : [t.project.id, t.link.projectId];
+    if (!projects.has(from)) projects.set(from, to);
+  }
+  const project = (v: unknown): unknown =>
+    typeof v === 'string' && projects.has(v) ? projects.get(v) : v;
+  const nav = (v: unknown): unknown => (typeof v === 'string' ? navPath(v, projects) : v);
+  const agent = (v: unknown): unknown => {
+    if (typeof v !== 'string' || !v) return v;
+    if (dir === 'local') return localAgentId(hubUrl, v);
+    const parsed = parseLocalAgentId(v);
+    return parsed && parsed.hubKey === key ? parsed.agentId : v;
+  };
+  const walk = (v: unknown, depth: number, agentObject = false): unknown => {
+    if (depth > MAX_WALK_DEPTH) return v;
+    if (typeof v !== 'object' || v === null) return v;
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
+    if (v && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+        if (PROJECT_ID_KEYS.has(k)) out[k] = project(x);
+        else if (AGENT_KEY_RE.test(k) || (agentObject && k === 'id')) out[k] = agent(x);
+        else if (AGENT_LIST_KEY_RE.test(k) && Array.isArray(x)) out[k] = x.map(agent);
+        else if (AGENT_ARRAY_KEYS.has(k) && Array.isArray(x))
+          out[k] = x.map((item) => walk(item, depth + 1, true));
+        else if (NAV_KEY_RE.test(k) && typeof x === 'string') out[k] = nav(x);
+        else if (NAV_KEY_RE.test(k) && Array.isArray(x)) out[k] = x.map(nav);
+        else out[k] = walk(x, depth + 1);
+      }
+      return out;
+    }
+    return v;
+  };
+  if (root === 'agent') return walk(value, 0, true);
+  if (root === 'agents' && Array.isArray(value)) return value.map((x) => walk(x, 1, true));
+  return walk(value, 0);
+}
+
+/** Request side: local project ids and agent ids of this Hub become the Hub's. */
+export function toRemoteIds(value: unknown, scope: GatewayTarget | HubScope): unknown {
+  return rewrite(value, scope, 'remote');
+}
+
+/**
+ * Response side: the Hub's project ids become the local ones of the projects
+ * that link them, and agent ids get the Hub namespace. `root` says the value
+ * itself is an agent or a list of agents.
+ */
+export function toLocalIds(
+  value: unknown,
+  scope: GatewayTarget | HubScope,
+  root?: 'agent' | 'agents',
+): unknown {
+  return rewrite(value, scope, 'local', root);
+}
+
+// ── id → project table ─────────────────────────────────────────────────────
+
+export type GatewayIdKind = 'session' | 'message';
+
+let dbOverride: Database.Database | null = null;
+const prepared = new WeakSet<Database.Database>();
+
+/** Test seam: use this database for the id table. Pass null to restore. */
+export function setHubGatewayDb(db: Database.Database | null): void {
+  dbOverride = db;
+}
+
+async function routesDb(): Promise<Database.Database> {
+  const db = dbOverride ?? (await import('./db.js')).getDb();
+  if (!prepared.has(db)) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS hub_gateway_owners (
+        kind TEXT NOT NULL,
+        hub_url TEXT NOT NULL,
+        remote_id TEXT NOT NULL,
+        remote_project_id TEXT NOT NULL,
+        seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+        PRIMARY KEY (kind, hub_url, remote_id)
+      );
+    `);
+    prepared.add(db);
+  }
+  return db;
+}
+
+/**
+ * Remember that these session or message ids belong to the target's Hub
+ * project. Rows name the Hub and the remote project, not the local one, since
+ * a local project can be relinked to another Hub project.
+ */
+export async function rememberGatewayIds(
+  target: GatewayTarget,
+  ids: Array<{ kind: GatewayIdKind; id: string }>,
+): Promise<void> {
+  if (!ids.length) return;
+  const db = await routesDb();
+  const stmt = db.prepare(
+    `INSERT INTO hub_gateway_owners (kind, hub_url, remote_id, remote_project_id)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (kind, hub_url, remote_id) DO UPDATE SET
+       remote_project_id = excluded.remote_project_id,
+       seen_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')`,
+  );
+  const hub = normHub(target.link.hubUrl);
+  db.transaction(() => {
+    for (const { kind, id } of ids) stmt.run(kind, hub, id, target.link.projectId);
+  })();
+}
+
+/** The Hub projects an id was seen on, one per Hub. */
+export async function lookupGatewayOwners(
+  kind: GatewayIdKind,
+  id: string,
+): Promise<Array<{ hubUrl: string; remoteProjectId: string }>> {
+  const db = await routesDb();
+  const rows = db
+    .prepare(
+      `SELECT hub_url, remote_project_id FROM hub_gateway_owners WHERE kind = ? AND remote_id = ?`,
+    )
+    .all(kind, id) as Array<{ hub_url: string; remote_project_id: string }>;
+  return rows.map((r) => ({ hubUrl: r.hub_url, remoteProjectId: r.remote_project_id }));
+}
+
+const MAX_LEARNED_IDS = 5000;
+
+/**
+ * Ids worth remembering in a Hub response: sessions (rows with `agent_id`,
+ * and every `session_id` reference) and messages (rows with `session_id` and
+ * `role`).
+ */
+export function collectGatewayIds(value: unknown): Array<{ kind: GatewayIdKind; id: string }> {
+  const out = new Map<string, { kind: GatewayIdKind; id: string }>();
+  const add = (kind: GatewayIdKind, id: unknown) => {
+    if (typeof id !== 'string' || !id || id.length > 200 || out.size >= MAX_LEARNED_IDS) return;
+    out.set(`${kind}\0${id}`, { kind, id });
+  };
+  const walk = (v: unknown, depth: number) => {
+    if (depth > MAX_WALK_DEPTH || out.size >= MAX_LEARNED_IDS) return;
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+      return;
+    }
+    if (!v || typeof v !== 'object') return;
+    const o = v as Record<string, unknown>;
+    if ('agent_id' in o && 'id' in o) add('session', o.id);
+    if ('session_id' in o && 'role' in o && 'id' in o) add('message', o.id);
+    add('session', o.session_id);
+    add('session', o.sessionId);
+    for (const x of Object.values(o)) if (x && typeof x === 'object') walk(x, depth + 1);
+  };
+  walk(value, 0);
+  return [...out.values()];
+}
+
+// ── routing ────────────────────────────────────────────────────────────────
+
+const SEGMENT_OK = (seg: string): boolean => {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(seg);
+  } catch {
+    return false;
+  }
+  return decoded !== '.' && decoded !== '..' && !decoded.includes('/') && !decoded.includes('\\');
+};
+
+const ID_ROUTE_RE = /^\/api\/(sessions|messages)\/([^/]+)(\/.*)?$/;
+const AGENT_ROUTE_RE = /^\/api\/agents\/([^/]+)(\/.*)?$/;
+const PROJECT_ROUTE_RE = /^\/api\/projects\/([^/]+)\/(.+)$/;
+const KIND_BY_ROOT: Record<string, GatewayIdKind> = {
+  sessions: 'session',
+  messages: 'message',
+};
+
+/** Path segments naming one of the target's namespaced agents carry the Hub's id. */
+function remoteSegments(path: string, target: GatewayTarget): string {
+  return path
+    .split('/')
+    .map((seg) => {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        return seg;
+      }
+      const parsed = parseLocalAgentId(decoded);
+      return parsed?.hubKey === hubKey(target.link.hubUrl)
+        ? encodeURIComponent(parsed.agentId)
+        : seg;
+    })
+    .join('/');
+}
+
+export interface GatewayRoute {
+  target: GatewayTarget;
+  /** Hub path (no query) with project ids already rewritten. */
+  path: string;
+  /** Filter a `GET /api/agents` answer down to the remote project. */
+  filterAgents?: boolean;
+  /** The response is one agent (`/api/agents/:id`) or a list of agents. */
+  agentRoot?: 'agent' | 'agents';
+  /** The session's dev preview: a plain proxy to the previewed app. */
+  preview?: boolean;
+}
+
+// Ids a linked project's Hub said it does not have, so a request hinted at
+// that project does not ask its Hub again on every call.
+const NOT_OWNER_TTL_MS = 60_000;
+const notOwners = new Map<string, number>();
+
+function notOwnerKey(kind: GatewayIdKind, target: GatewayTarget, id: string): string {
+  return `${kind}\0${gatewayLinkKey(target.link)}\0${id}`;
+}
+
+function rememberNotOwner(kind: GatewayIdKind, target: GatewayTarget, id: string): void {
+  if (notOwners.size > 5000) notOwners.clear();
+  notOwners.set(notOwnerKey(kind, target, id), Date.now() + NOT_OWNER_TTL_MS);
+}
+
+function knownNotOwner(kind: GatewayIdKind, target: GatewayTarget, id: string): boolean {
+  const key = notOwnerKey(kind, target, id);
+  const until = notOwners.get(key);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  notOwners.delete(key);
+  return false;
+}
+
+export function clearHubGatewayNotOwners(): void {
+  notOwners.clear();
+}
+
+const HINT_PROBE_BUDGET_MS = 3_000;
+
+interface ProbeResult {
+  owners: string[];
+  /** Hubs that could not answer, so an owner may be missing from `owners`. */
+  failures: HubGatewayError[];
+}
+
+/**
+ * Find which linked projects a session id belongs to by asking each
+ * linked Hub, used for an id the table has not seen (a cold start, or a
+ * session created from the web app). Hubs are asked at once. Everything
+ * learned on the way is remembered, and Hubs that failed are reported so the
+ * caller can return their error instead of a local "not found".
+ */
+async function probeOwners(
+  deps: HubGatewayDeps,
+  kind: GatewayIdKind,
+  id: string,
+  deadlineAt: number,
+  only?: GatewayTarget[],
+): Promise<ProbeResult> {
+  if (kind === 'message') return { owners: [], failures: [] };
+  const byHub = new Map<string, GatewayTarget[]>();
+  for (const t of only ?? gatewayTargets(deps.getProjects)) {
+    const hub = normHub(t.link.hubUrl);
+    byHub.set(hub, [...(byHub.get(hub) ?? []), t]);
+  }
+  const readJson = async (target: GatewayTarget, path: string): Promise<unknown> => {
+    const { res, done } = await hubGatewayFetch(
+      target,
+      path,
+      { headers: { Accept: 'application/json' } },
+      { deadlineAt },
+    );
+    try {
+      if (res.status === 404) return null;
+      if (!res.ok) throw hubOffline(target);
+      return await res.json();
+    } catch (err) {
+      if (err instanceof HubGatewayError) throw err;
+      throw hubOffline(target);
+    } finally {
+      done();
+    }
+  };
+  const answers = await Promise.allSettled(
+    [...byHub.values()].map(async (targets): Promise<string[]> => {
+      const first = targets[0];
+      const session = (await readJson(first, `/api/sessions/${encodeURIComponent(id)}`)) as {
+        agent_id?: unknown;
+      } | null;
+      if (typeof session?.agent_id !== 'string') return [];
+      const agentId = session.agent_id;
+      const body = await readJson(first, '/api/agents');
+      const agents = (Array.isArray(body) ? body : []) as Array<{
+        id?: unknown;
+        projectId?: unknown;
+      }>;
+      const owners: string[] = [];
+      for (const t of targets) {
+        const owns = agents.some((a) => a.projectId === t.link.projectId && a.id === agentId);
+        if (owns) {
+          owners.push(t.project.id);
+          await rememberGatewayIds(t, [{ kind, id }]);
+        }
+      }
+      for (const t of targets) {
+        if (!owners.includes(t.project.id)) rememberNotOwner(kind, t, id);
+      }
+      return owners;
+    }),
+  );
+  const result: ProbeResult = { owners: [], failures: [] };
+  for (const a of answers) {
+    if (a.status === 'fulfilled') result.owners.push(...a.value);
+    else if (a.reason instanceof HubGatewayError) result.failures.push(a.reason);
+  }
+  return result;
+}
+
+/**
+ * The linked project an id belongs to, or null for the local server. Throws
+ * `HubGatewayError` when the id is on several linked projects and the request
+ * does not say which (`project_ambiguous`), or when it was not found and a
+ * linked Hub could not be asked (`hub_offline` / `hub_auth`).
+ *
+ * The `X-Agent-Hub-Project` hint is the project the UI is showing. It picks
+ * among the known owners, or names the owner of an id seen nowhere yet; an id
+ * known only on another project goes there, since views can show other
+ * projects' sessions.
+ */
+async function ownerOfId(
+  deps: HubGatewayDeps,
+  kind: GatewayIdKind,
+  id: string,
+  hint: string | null,
+  deadlineAt: number,
+): Promise<GatewayTarget | null> {
+  const asTarget = (projectId: string | null): GatewayTarget | null => {
+    if (!projectId) return null;
+    const project = deps.findProject(projectId);
+    const link = gatewayLinkFor(project);
+    return project && link ? { project, link } : null;
+  };
+  const dedupe = (targets: GatewayTarget[]): GatewayTarget[] => {
+    const seen = new Set<string>();
+    return targets.filter((t) => !seen.has(t.project.id) && !!seen.add(t.project.id));
+  };
+  const toTargets = (ids: string[]): GatewayTarget[] =>
+    dedupe(ids.map(asTarget).filter((t): t is GatewayTarget => !!t));
+
+  // Session and message ids are UUIDs: a local row means it is local.
+  if (kind === 'session' && deps.hasLocalSession(id)) return null;
+  if (kind === 'message' && deps.hasLocalMessage(id)) return null;
+
+  const hintProject = hint ? deps.findProject(hint) : null;
+  const hintTarget = hintProject ? asTarget(hintProject.id) : null;
+  // Owners are Hub projects; they map to whichever local projects link them now.
+  const known = dedupe(
+    (await lookupGatewayOwners(kind, id)).flatMap((o) =>
+      targetsForRemote(deps.getProjects, o.hubUrl, o.remoteProjectId),
+    ),
+  );
+
+  let hintFailure: HubGatewayError | null = null;
+  // The project the UI shows owns the id when its own Hub has it.
+  if (hintTarget) {
+    const hinted = hintTarget.project.id;
+    if (known.some((o) => o.project.id === hinted)) return hintTarget;
+    // Messages cannot be looked up; they are read from the hinted session.
+    if (kind === 'message' && !known.length) return hintTarget;
+    if (kind !== 'message' && !knownNotOwner(kind, hintTarget, id)) {
+      // With an owner already known elsewhere, a slow hinted Hub gets a short
+      // budget so the known owner still answers within the request deadline.
+      const probeDeadline = known.length
+        ? Math.min(
+            deadlineAt,
+            Date.now() + Math.min(HINT_PROBE_BUDGET_MS, (deadlineAt - Date.now()) / 4),
+          )
+        : deadlineAt;
+      const probe = await probeOwners(deps, kind, id, probeDeadline, [hintTarget]);
+      if (probe.owners.includes(hinted)) return hintTarget;
+      // The hinted Hub could not say; an owner already known elsewhere still
+      // answers, and the failure only matters if nothing else does.
+      hintFailure = probe.failures[0] ?? null;
+    }
+  }
+  // A hint naming an unlinked project keeps an id no Hub is known to have local.
+  if (hintProject && !hintTarget && !known.length) return null;
+  if (known.length === 1) return known[0];
+  if (known.length > 1) throw ambiguous(known);
+
+  const probe = await probeOwners(deps, kind, id, deadlineAt);
+  const owners = toTargets(probe.owners);
+  if (owners.length === 1) return owners[0];
+  if (owners.length > 1) throw ambiguous(owners);
+  if (probe.failures.length) throw probe.failures[0];
+  if (hintFailure) throw hintFailure;
+  return null;
+}
+
+/** Where a request goes, or null when the local server handles it. */
+export async function resolveRoute(
+  deps: HubGatewayDeps,
+  method: string,
+  pathname: string,
+  query: URLSearchParams,
+  hint: string | null,
+  deadlineAt: number = Date.now() + REMOTE_PROXY_TIMEOUT_MS,
+  body?: unknown,
+): Promise<GatewayRoute | null> {
+  const projectMatch = PROJECT_ROUTE_RE.exec(pathname);
+  if (projectMatch) {
+    let localId: string;
+    try {
+      localId = decodeURIComponent(projectMatch[1]);
+    } catch {
+      return null;
+    }
+    const project = deps.findProject(localId);
+    const link = gatewayLinkFor(project);
+    if (!project || !link) return null;
+    const rest = projectMatch[2];
+    if (!rest.split('/').every(SEGMENT_OK)) return null;
+    const target = { project, link };
+    return {
+      target,
+      path: `/api/projects/${encodeURIComponent(link.projectId)}/${remoteSegments(rest, target)}`,
+    };
+  }
+
+  if (pathname === '/api/agents' && method === 'GET') {
+    const projectId = query.get('projectId');
+    if (!projectId) return null;
+    const project = deps.findProject(projectId);
+    const link = gatewayLinkFor(project);
+    if (!project || !link) return null;
+    return {
+      target: { project, link },
+      path: '/api/agents',
+      filterAgents: true,
+      agentRoot: 'agents',
+    };
+  }
+
+  // Creating an agent names its project in the body.
+  if (pathname === '/api/agents' && method === 'POST') {
+    const projectId =
+      body && typeof body === 'object' ? (body as { projectId?: unknown }).projectId : undefined;
+    if (typeof projectId !== 'string') return null;
+    const project = deps.findProject(projectId);
+    const link = gatewayLinkFor(project);
+    if (!project || !link) return null;
+    return { target: { project, link }, path: '/api/agents', agentRoot: 'agent' };
+  }
+
+  // Agents on a linked Hub carry its namespace (`localAgentId`); every other
+  // agent id is local.
+  const agentMatch = AGENT_ROUTE_RE.exec(pathname);
+  if (agentMatch) {
+    const [, rawId, tail = ''] = agentMatch;
+    if (!SEGMENT_OK(rawId) || !tail.split('/').slice(1).every(SEGMENT_OK)) return null;
+    let parsed: { hubKey: string; agentId: string } | null;
+    try {
+      parsed = parseLocalAgentId(decodeURIComponent(rawId));
+    } catch {
+      return null;
+    }
+    if (!parsed) return null;
+    const { agentId } = parsed;
+    const onHub = gatewayTargets(deps.getProjects).filter(
+      (t) => hubKey(t.link.hubUrl) === parsed.hubKey,
+    );
+    if (!onHub.length) return null;
+    // Any linked project on that Hub reaches the agent with the same sign-in;
+    // prefer the one whose Hub project lists it, for status and errors.
+    const target =
+      onHub.find((t) =>
+        (hubAgents.get(gatewayLinkKey(t.link))?.agents ?? []).some((a) => a.id === agentId),
+      ) ?? onHub[0];
+    return {
+      target,
+      path: `/api/agents/${encodeURIComponent(agentId)}${remoteSegments(tail, target)}`,
+      ...(tail ? {} : { agentRoot: 'agent' as const }),
+    };
+  }
+
+  const idMatch = ID_ROUTE_RE.exec(pathname);
+  if (!idMatch) return null;
+  const [, root, rawId, tail = ''] = idMatch;
+  if (!SEGMENT_OK(rawId) || !tail.split('/').slice(1).every(SEGMENT_OK)) return null;
+  let id: string;
+  try {
+    id = decodeURIComponent(rawId);
+  } catch {
+    return null;
+  }
+  const target = await ownerOfId(deps, KIND_BY_ROOT[root], id, hint, deadlineAt);
+  if (!target) return null;
+  const base = `/api/${root}/${encodeURIComponent(id)}`;
+  // The previewed app's paths are its own: nothing in them is a Hub id.
+  if (root === 'sessions' && PREVIEW_PROXY_RE.test(`${base}${tail}`)) {
+    return { target, path: `${base}${tail}`, preview: true };
+  }
+  return { target, path: `${base}${remoteSegments(tail, target)}` };
+}
+
+// ── agents of linked projects in local collections ─────────────────────────
+
+const HUB_AGENTS_TTL_MS = 30_000;
+const HUB_AGENTS_TIMEOUT_MS = 5_000;
+// Raw agents of each Hub project, keyed by link; rewritten for the local
+// project that links it when read.
+const hubAgents = new Map<string, { agents: Record<string, unknown>[]; at: number }>();
+
+export function clearHubGatewayAgents(): void {
+  hubAgents.clear();
+}
+
+/**
+ * Load the agents of these linked projects from their Hubs
+ * (`GET /api/projects`, once per Hub) into the cache. Returns the Hubs that
+ * failed; a failed Hub keeps its last answer.
+ */
+async function loadHubAgents(
+  targets: GatewayTarget[],
+  deadlineAt: number,
+): Promise<HubGatewayError[]> {
+  const byHub = new Map<string, GatewayTarget[]>();
+  for (const t of targets) {
+    const hub = normHub(t.link.hubUrl);
+    byHub.set(hub, [...(byHub.get(hub) ?? []), t]);
+  }
+  const results = await Promise.allSettled(
+    [...byHub.values()].map(async (group) => {
+      const { res, done } = await hubGatewayFetch(
+        group[0],
+        '/api/projects',
+        { headers: { Accept: 'application/json' } },
+        { deadlineAt },
+      );
+      let projects: unknown;
+      try {
+        if (!res.ok) throw hubOffline(group[0]);
+        projects = await res.json();
+      } catch (err) {
+        throw err instanceof HubGatewayError ? err : hubOffline(group[0]);
+      } finally {
+        done();
+      }
+      if (!Array.isArray(projects)) throw hubOffline(group[0]);
+      for (const t of group) {
+        const remote = projects.find((p) => (p as { id?: unknown })?.id === t.link.projectId) as
+          | { agents?: unknown }
+          | undefined;
+        const agents = (Array.isArray(remote?.agents) ? remote.agents : []).filter(
+          (a): a is Record<string, unknown> => !!a && typeof a === 'object',
+        );
+        hubAgents.set(gatewayLinkKey(t.link), { agents, at: Date.now() });
+      }
+    }),
+  );
+  return results.flatMap((r) =>
+    r.status === 'rejected' && r.reason instanceof HubGatewayError ? [r.reason] : [],
+  );
+}
+
+/** Refresh stale entries for the project and agent lists; failures keep the last answer. */
+async function refreshHubAgents(deps: HubGatewayDeps): Promise<void> {
+  const now = Date.now();
+  const stale = gatewayTargets(deps.getProjects).filter(
+    (t) => (hubAgents.get(gatewayLinkKey(t.link))?.at ?? 0) + HUB_AGENTS_TTL_MS <= now,
+  );
+  if (stale.length) await loadHubAgents(stale, now + HUB_AGENTS_TIMEOUT_MS);
+}
+
+function localAgents(t: GatewayTarget, scope: HubScope): Record<string, unknown>[] {
+  return (hubAgents.get(gatewayLinkKey(t.link))?.agents ?? []).map((a) => ({
+    ...(toLocalIds(a, scope, 'agent') as Record<string, unknown>),
+    projectId: t.project.id,
+    projectName: t.project.name,
+    cwd: t.project.cwd,
+    ahw: t.project.ahw,
+  }));
+}
+
+/** A linked project's agents are its Hub's, in the project list and the agent list. */
+function withHubAgents(pathname: string, body: unknown, targets: GatewayTarget[]): unknown {
+  if (!Array.isArray(body)) return body;
+  const byId = new Map(targets.map((t) => [t.project.id, t]));
+  const scopeOf = (t: GatewayTarget): HubScope => [
+    t,
+    ...targets.filter((o) => o !== t && normHub(o.link.hubUrl) === normHub(t.link.hubUrl)),
+  ];
+  if (pathname === '/api/projects') {
+    return body.map((p) => {
+      const t = byId.get((p as { id?: unknown })?.id as string);
+      return t ? { ...p, agents: localAgents(t, scopeOf(t)) } : p;
+    });
+  }
+  const kept = body.filter((a) => !byId.has((a as { projectId?: unknown })?.projectId as string));
+  return [...kept, ...targets.flatMap((t) => localAgents(t, scopeOf(t)))];
+}
+
+// ── middleware ─────────────────────────────────────────────────────────────
+
+// Request headers the Hub may see: content negotiation, conditional and range
+// reads, and the non-credential metadata Hub routes read (artifact and upload
+// names and presentation, idempotency, transcription language). Cookies, auth
+// and the session header are local credentials and never leave this machine.
+const FORWARD_REQUEST_HEADERS = [
+  'accept',
+  'accept-language',
+  'content-type',
+  'if-none-match',
+  'if-modified-since',
+  'range',
+  'idempotency-key',
+  'x-filename',
+  'x-artifact-presentation',
+  'x-agent-id',
+  'x-session-id',
+  'x-language',
+];
+// Response headers the UI may see. Never `set-cookie` or anything auth-shaped.
+const PASSTHROUGH_RESPONSE_HEADERS = [
+  'content-type',
+  'content-disposition',
+  'cache-control',
+  'etag',
+  'last-modified',
+  'content-range',
+  'accept-ranges',
+  'x-agent-hub-card-deduplicated',
+  'x-pr-source',
+  'retry-after',
+  // Served files (artifacts, uploads) keep the sandboxing the Hub set on them.
+  'content-security-policy',
+  'x-content-type-options',
+];
+
+/**
+ * Where a Hub redirect sends the UI. A redirect within the Hub becomes the
+ * same path on this server (so it comes back through the gateway, with project
+ * ids made local); one to another origin (a signed storage URL) is passed on
+ * as is, and the browser follows it without any Hub credential.
+ */
+export function localRedirectLocation(
+  location: string,
+  scope: HubScope,
+  requestPath = '/',
+): string | null {
+  const base = scope[0].link.hubUrl.replace(/\/+$/, '');
+  let hub: URL;
+  let to: URL;
+  try {
+    hub = new URL(`${base}/`);
+    // A relative or query-only Location is relative to the URL it answers.
+    to = new URL(location, new URL(`${base}${requestPath}`));
+  } catch {
+    return null;
+  }
+  if (to.origin !== hub.origin) return to.toString();
+  const prefix = hub.pathname.replace(/\/+$/, '');
+  if (prefix && to.pathname !== prefix && !to.pathname.startsWith(`${prefix}/`)) return null;
+  const local = `${to.pathname.slice(prefix.length) || '/'}${to.search}${to.hash}`;
+  return localApiPath(local, scope);
+}
+
+// Routes whose bodies are file bytes, not API data: uploads and downloads of
+// artifacts, wiki files, ticket attachments and the email logo, and project
+// export/import bundles. A JSON file is still a file: ids in it are content.
+const FILE_ROUTES: Array<[method: string, re: RegExp]> = [
+  ['POST', /^\/api\/sessions\/[^/]+\/artifacts\/?$/],
+  ['GET', /^\/api\/sessions\/[^/]+\/artifacts\/[^/]+\/content\/?$/],
+  ['POST', /^\/api\/projects\/[^/]+\/wiki-files\/?$/],
+  ['GET', /^\/api\/projects\/[^/]+\/wiki-files\/[^/]+\/download\/?$/],
+  ['POST', /^\/api\/projects\/[^/]+\/support-tickets\/[^/]+\/attachments\/?$/],
+  ['*', /^\/api\/projects\/[^/]+\/email-logo(?:\/raw)?\/?$/],
+  ['*', /^\/api\/projects\/[^/]+\/(?:transfer\/)?(?:export|import)\/?$/],
+];
+
+// The session's dev preview: requests and answers belong to the previewed
+// app, not to the Hub API, so ids in them are the app's own.
+const PREVIEW_PROXY_RE = /^\/api\/sessions\/[^/]+\/preview\/proxy(?:\/|$)/;
+
+/** Whether a request to this Hub path carries file bytes in either direction. */
+export function isFileRoute(method: string, hubPath: string): boolean {
+  const m = method.toUpperCase();
+  return FILE_ROUTES.some(([fm, re]) => (fm === '*' || fm === m) && re.test(hubPath));
+}
+
+const HOP_BY_HOP = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+// Set by this hop: the body is re-sent decoded, at its own length.
+const PREVIEW_DROP_RESPONSE_HEADERS = new Set([
+  ...HOP_BY_HOP,
+  'content-length',
+  'content-encoding',
+]);
+
+/** The browser's headers for a preview request, minus hop-by-hop and this server's own. */
+function previewRequestHeaders(req: Request): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const [key, value] of Object.entries(req.headers)) {
+    const lower = key.toLowerCase();
+    if (value === undefined || HOP_BY_HOP.has(lower)) continue;
+    if (lower === 'host' || lower === 'content-length' || lower === 'accept-encoding') continue;
+    if (lower === GATEWAY_PROJECT_HEADER) continue;
+    out[lower] = value;
+  }
+  return out;
+}
+
+/** A preview cookie from the Hub, made to stick to this server (no Hub domain). */
+function localCookie(cookie: string): string {
+  return cookie
+    .split(';')
+    .filter((part) => part.trim().split('=')[0].trim().toLowerCase() !== 'domain')
+    .join(';');
+}
+
+function isJsonType(contentType: string | null): boolean {
+  return !!contentType && /\bjson\b/i.test(contentType);
+}
+
+function sendGatewayError(res: Response, err: HubGatewayError): void {
+  res.status(err.status).json(err.toJSON());
+}
+
+/**
+ * The request body for the Hub. API data (`scope` given) is parsed and has
+ * its ids made the Hub's; anything else goes as the exact bytes received.
+ */
+function setRequestBody(
+  req: Request,
+  init: RequestInit & { duplex?: 'half' },
+  scope: HubScope | null,
+): void {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return;
+  const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+  if (scope && isJsonType(req.get('content-type') ?? null) && (rawBody || req.body !== undefined)) {
+    let parsed: unknown = req.body;
+    if (rawBody && rawBody.length) {
+      try {
+        parsed = JSON.parse(rawBody.toString('utf8'));
+      } catch {
+        parsed = req.body;
+      }
+    }
+    init.body = JSON.stringify(toRemoteIds(parsed ?? {}, scope));
+  } else if (rawBody) {
+    init.body = new Uint8Array(rawBody);
+  } else if (req.readableEnded && Buffer.isBuffer(req.body)) {
+    init.body = new Uint8Array(req.body);
+  } else if (!req.readableEnded && (req.get('content-length') || req.get('transfer-encoding'))) {
+    init.body = Readable.toWeb(req) as unknown as ReadableStream;
+    init.duplex = 'half';
+  }
+}
+
+/** Aborted when the client goes away before the response is finished. */
+function watchClient(res: Response): AbortController {
+  const clientGone = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) clientGone.abort();
+  });
+  return clientGone;
+}
+
+/** Apply the redirect policy (`localRedirectLocation`) to a Hub 3xx. */
+function setRedirectLocation(
+  res: Response,
+  upstream: globalThis.Response,
+  scope: HubScope,
+  requestPath: string,
+): void {
+  if (upstream.status < 300 || upstream.status >= 400) return;
+  const location = upstream.headers.get('location');
+  const local = location ? localRedirectLocation(location, scope, requestPath) : null;
+  if (local) res.setHeader('location', local);
+}
+
+/**
+ * Stream a Hub answer to the client as is. pipeline tears both ends down
+ * together: a client that goes away cancels the Hub stream, and a Hub stream
+ * that fails ends the response and marks the project offline.
+ */
+function streamToClient(
+  upstream: globalThis.Response,
+  res: Response,
+  target: GatewayTarget,
+  clientGone: AbortController,
+  method: string,
+  idleMs: number,
+): void {
+  if (!upstream.body || method === 'HEAD') {
+    res.end();
+    return;
+  }
+  const source = Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream);
+  let hubFailed = false;
+  source.once('error', () => {
+    if (!clientGone.signal.aborted) hubFailed = true;
+  });
+  // A finite answer that sends nothing for the remote timeout is a stalled
+  // Hub: give up and say so. The limit restarts with every chunk, so a large
+  // download still completes. Event streams are long-lived by design and end
+  // only on a disconnect or an upstream error.
+  const eventStream = /^text\/event-stream\b/i.test(upstream.headers.get('content-type') ?? '');
+  let idle: NodeJS.Timeout | undefined;
+  const arm = () => {
+    if (eventStream) return;
+    clearTimeout(idle);
+    idle = setTimeout(() => source.destroy(new Error('Hub stopped sending')), idleMs);
+    idle.unref?.();
+  };
+  source.on('data', arm);
+  arm();
+  pipeline(source, res, (err) => {
+    clearTimeout(idle);
+    if (!err || !hubFailed) return;
+    setHubGatewayStatus(target, 'offline');
+    if (!res.headersSent) sendGatewayError(res, hubOffline(target));
+    else res.destroy();
+  });
+}
+
+/**
+ * Forward a request to the session's dev preview. It is a plain proxy to the
+ * previewed app, so the path, query and body are the app's and pass
+ * unchanged, the browser's own headers go along (its preview ticket or
+ * cookie, the app's tokens and cookies) minus the local pairing credential,
+ * and the Hub key never does: the Hub hands request headers on to the app.
+ * The answer comes back as is, except hop-by-hop headers and the redirect
+ * policy for Location.
+ */
+async function forwardPreview(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  route: GatewayRoute,
+  url: string,
+  deadlineAt: number,
+  idleMs: number,
+): Promise<void> {
+  const { target } = route;
+  const q = url.indexOf('?');
+  const search = q >= 0 ? url.slice(q) : '';
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(stripPairingCredentials(previewRequestHeaders(req)))) {
+    for (const v of Array.isArray(value) ? value : [value]) headers.append(name, v);
+  }
+  const method = req.method.toUpperCase();
+  const init: RequestInit & { duplex?: 'half' } = { method, headers };
+  setRequestBody(req, init, null);
+
+  const clientGone = watchClient(res);
+  let upstream: globalThis.Response;
+  let done: () => void;
+  try {
+    ({ res: upstream, done } = await hubGatewayFetch(target, `${route.path}${search}`, init, {
+      signal: clientGone.signal,
+      deadlineAt,
+      anonymous: true,
+    }));
+  } catch (err) {
+    if (err instanceof HubGatewayError) return sendGatewayError(res, err);
+    return next(err);
+  }
+  res.status(upstream.status);
+  for (const [name, value] of upstream.headers) {
+    if (PREVIEW_DROP_RESPONSE_HEADERS.has(name)) continue;
+    if (name === 'set-cookie' || name === 'location') continue;
+    res.setHeader(name, value);
+  }
+  const cookies = upstream.headers.getSetCookie();
+  if (cookies.length) res.setHeader('set-cookie', cookies.map(localCookie));
+  setRedirectLocation(res, upstream, [target], route.path);
+  done();
+  streamToClient(upstream, res, target, clientGone, method, idleMs);
+}
+
+export function createHubGatewayMiddleware(
+  deps: HubGatewayDeps,
+  opts: { timeoutMs?: number } = {},
+) {
+  const timeoutMs = opts.timeoutMs ?? REMOTE_PROXY_TIMEOUT_MS;
+  return async function hubGateway(req: Request, res: Response, next: NextFunction) {
+    if (!isLocalBundledServer()) return next();
+    const url = req.originalUrl || req.url;
+    if (!url.startsWith('/api/')) return next();
+    if (isAgentCaller(req)) return next();
+    const q = url.indexOf('?');
+    const pathname = q >= 0 ? url.slice(0, q) : url;
+    const query = new URLSearchParams(q >= 0 ? url.slice(q + 1) : '');
+    if (
+      req.method === 'GET' &&
+      (pathname === '/api/projects' || (pathname === '/api/agents' && !query.get('projectId')))
+    ) {
+      const linked = gatewayTargets(deps.getProjects);
+      if (!linked.length) return next();
+      await refreshHubAgents(deps).catch(() => {});
+      const json = res.json.bind(res);
+      res.json = (body: unknown) => json(withHubAgents(pathname, body, linked));
+      return next();
+    }
+    const hintHeader = req.get(GATEWAY_PROJECT_HEADER);
+    // One deadline for the whole request: finding the owner and forwarding.
+    const deadlineAt = Date.now() + timeoutMs;
+    let route: GatewayRoute | null;
+    try {
+      route = await resolveRoute(
+        deps,
+        req.method,
+        pathname,
+        query,
+        hintHeader?.trim() || null,
+        deadlineAt,
+        req.body,
+      );
+    } catch (err) {
+      if (err instanceof HubGatewayError) return sendGatewayError(res, err);
+      return next(err);
+    }
+    if (!route) return next();
+    if (route.preview) return forwardPreview(req, res, next, route, url, deadlineAt, timeoutMs);
+    const { target } = route;
+    const scope = hubScope(deps.getProjects, target);
+
+    if (route.filterAgents) query.delete('projectId');
+    for (const [key, value] of [...query.entries()]) {
+      const linkedHere = scope.find((t) => t.project.id === value);
+      if ((key === 'projectId' || key === 'project_id') && linkedHere) {
+        query.set(key, linkedHere.link.projectId);
+      } else if (AGENT_KEY_RE.test(key)) {
+        const parsed = parseLocalAgentId(value);
+        if (parsed?.hubKey === hubKey(target.link.hubUrl)) query.set(key, parsed.agentId);
+      }
+    }
+    const search = query.toString();
+
+    const headers = new Headers();
+    for (const name of FORWARD_REQUEST_HEADERS) {
+      const v = req.get(name);
+      if (v) headers.set(name, v);
+    }
+    const method = req.method.toUpperCase();
+    const opaque = isFileRoute(method, route.path);
+    const init: RequestInit & { duplex?: 'half' } = { method, headers };
+    setRequestBody(req, init, opaque ? null : scope);
+
+    const clientGone = watchClient(res);
+    let upstream: globalThis.Response;
+    let done: () => void;
+    try {
+      ({ res: upstream, done } = await hubGatewayFetch(
+        target,
+        `${route.path}${search ? `?${search}` : ''}`,
+        init,
+        { signal: clientGone.signal, deadlineAt },
+      ));
+    } catch (err) {
+      if (err instanceof HubGatewayError) return sendGatewayError(res, err);
+      return next(err);
+    }
+
+    res.status(upstream.status);
+    setRedirectLocation(res, upstream, scope, route.path);
+    // An agent was created, changed or removed: the next project or agent
+    // list asks the Hub again instead of serving the cached one.
+    if (upstream.ok && method !== 'GET' && route.path.startsWith('/api/agents')) {
+      for (const t of scope) hubAgents.delete(gatewayLinkKey(t.link));
+    }
+    for (const name of PASSTHROUGH_RESPONSE_HEADERS) {
+      const v = upstream.headers.get(name);
+      if (v) res.setHeader(name, v);
+    }
+    const contentType = upstream.headers.get('content-type');
+    // Only Hub API data is parsed, rewritten and read for ids. Files,
+    // attachments, event streams and non-JSON answers are streamed as is.
+    const apiData =
+      !opaque && !upstream.headers.get('content-disposition') && isJsonType(contentType);
+    if (!apiData) {
+      done();
+      streamToClient(upstream, res, target, clientGone, method, timeoutMs);
+      return;
+    }
+    try {
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      done();
+      if (!buf.length) {
+        res.end();
+        return;
+      }
+      let body: unknown;
+      try {
+        body = JSON.parse(buf.toString('utf8'));
+      } catch {
+        res.send(buf);
+        return;
+      }
+      if (route.filterAgents && Array.isArray(body)) {
+        body = body.filter(
+          (a) => (a as { projectId?: unknown })?.projectId === target.link.projectId,
+        );
+      }
+      if (upstream.ok) {
+        await rememberGatewayIds(target, collectGatewayIds(body)).catch(() => {});
+      }
+      res.send(Buffer.from(JSON.stringify(toLocalIds(body, scope, route.agentRoot))));
+    } catch {
+      done();
+      setHubGatewayStatus(target, 'offline');
+      if (!res.headersSent) sendGatewayError(res, hubOffline(target));
+      else res.end();
+    }
+  };
+}
+
+/** Linked projects and their gateway status, for the switcher and settings. */
+export function listGatewayProjects(getProjects: () => Project[]) {
+  return gatewayTargets(getProjects).map(({ project, link }) => ({
+    projectId: project.id,
+    hub: remoteHost(link.hubUrl),
+    hubUrl: link.hubUrl.replace(/\/+$/, ''),
+    remoteProjectId: link.projectId,
+    status: hubGatewayStatus({ project, link }),
+  }));
+}

@@ -1,0 +1,1397 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express, { type Request } from 'express';
+import request from 'supertest';
+import Database from 'better-sqlite3';
+import {
+  clearHubGatewayAgents,
+  clearHubGatewayNotOwners,
+  clearHubGatewayStatuses,
+  collectGatewayIds,
+  createHubGatewayMiddleware,
+  GATEWAY_PROJECT_HEADER,
+  hubGatewayFetch,
+  HubGatewayError,
+  hubGatewayStatus,
+  localAgentId,
+  localRedirectLocation,
+  setHubGatewayDb,
+  toLocalIds,
+  toRemoteIds,
+} from './hub-gateway.js';
+import { upstreamRequestHeaders } from './preview/preview-proxy.js';
+import type { IncomingMessage } from 'node:http';
+import createHubGatewayRoutes from './routes/hub-gateway.js';
+import { setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
+import type { Project } from './types.js';
+
+const HUB_A = 'https://a.example.com';
+const HUB_B = 'https://b.example.com';
+const NS_A = localAgentId(HUB_A, '');
+const NS_B = localAgentId(HUB_B, '');
+const KEYS: Record<string, string> = {
+  [HUB_A]: 'ahub_secretkeyA0000000000',
+  [HUB_B]: 'ahub_secretkeyB0000000000',
+};
+
+function linked(id: string, hubUrl: string, remote: string, gateway = true): Project {
+  return {
+    id,
+    name: id,
+    cwd: `/tmp/${id}`,
+    ahw: `/tmp/${id}`,
+    agents: [],
+    remoteLink: {
+      hubId: `hub-${remote}`,
+      hubUrl,
+      projectId: remote,
+      projectName: remote,
+      gitRemoteName: 'agenthub',
+      linkedAt: '2026-12-01T00:00:00.000Z',
+      gateway,
+    },
+  } as unknown as Project;
+}
+
+let projects: Project[];
+let localLists: { projects: unknown[]; agents: unknown[] } | null;
+let localSessions: Set<string>;
+let db: Database.Database;
+let prevBridge: RemoteHubBridge;
+let prevMode: string | undefined;
+let bridgeSignedOut: Set<string>;
+const fetchMock = vi.fn();
+
+type Call = { url: string; method: string; headers: Headers; body: unknown };
+function calls(): Call[] {
+  return (fetchMock.mock.calls as Array<[string, RequestInit]>).map(([url, init]) => ({
+    url,
+    method: init.method ?? 'GET',
+    headers: new Headers(init.headers),
+    body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+  }));
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+}
+
+/** One fake Hub per base URL. `routes` maps `METHOD path` to a handler. */
+type Handler = (init: RequestInit, url: URL) => Response | Promise<Response>;
+function fakeHubs(routes: Record<string, Record<string, Handler>>) {
+  fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
+    const u = new URL(url);
+    const hub = routes[u.origin];
+    const handler = hub?.[`${init.method ?? 'GET'} ${u.pathname}`];
+    if (!handler) return json({ error: 'not found' }, 404);
+    return handler(init, u);
+  });
+}
+
+function targetOf(id: string) {
+  const project = projects.find((p) => p.id === id)!;
+  return { project, link: project.remoteLink! };
+}
+
+function makeApp(opts: { agentCaller?: boolean; timeoutMs?: number } = {}) {
+  const app = express();
+  // Like the server's global parser, which keeps the exact bytes as rawBody.
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
+  if (opts.agentCaller) {
+    app.use((req, _res, next) => {
+      (req as Request & { authViaApiKey?: boolean }).authViaApiKey = true;
+      next();
+    });
+  }
+  const findProject = (id: string) => projects.find((p) => p.id === id) ?? null;
+  app.use(
+    createHubGatewayMiddleware(
+      {
+        findProject,
+        getProjects: () => projects,
+        hasLocalSession: (id) => localSessions.has(id),
+        hasLocalMessage: () => false,
+      },
+      { timeoutMs: opts.timeoutMs },
+    ),
+  );
+  app.use(createHubGatewayRoutes({ getProjects: () => projects }));
+  app.get('/api/projects', (_req, res, next) =>
+    localLists ? res.json(localLists.projects) : next(),
+  );
+  app.get('/api/agents', (_req, res, next) => (localLists ? res.json(localLists.agents) : next()));
+  // Stands in for the local routers the gateway passes through to.
+  app.use('/api', (req, res) => res.json({ local: true, path: req.originalUrl }));
+  return app;
+}
+
+beforeEach(() => {
+  prevMode = process.env.AGENT_HUB_MODE;
+  process.env.AGENT_HUB_MODE = 'local';
+  projects = [
+    linked('local-a', HUB_A, 'acme'),
+    linked('local-b', HUB_B, 'beta'),
+    { id: 'plain', name: 'plain', cwd: '/tmp/plain', agents: [] } as unknown as Project,
+  ];
+  localSessions = new Set();
+  bridgeSignedOut = new Set();
+  db = new Database(':memory:');
+  setHubGatewayDb(db);
+  clearHubGatewayStatuses();
+  clearHubGatewayNotOwners();
+  clearHubGatewayAgents();
+  localLists = null;
+  fetchMock.mockReset();
+  vi.stubGlobal('fetch', fetchMock);
+  prevBridge = setRemoteHubBridge({
+    available: () => true,
+    request: (async (op: string, args: { url: string }) => {
+      if (op === 'getKey') {
+        if (bridgeSignedOut.has(args.url)) {
+          const { RemoteHubBridgeError } = await import('./remote-hubs.js');
+          throw new RemoteHubBridgeError('signed_out', 'signed out');
+        }
+        return { url: args.url, hubId: 'h', key: KEYS[args.url] };
+      }
+      if (op === 'markSignedOut') return {};
+      throw new Error(`unexpected op ${op}`);
+    }) as RemoteHubBridge['request'],
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  setRemoteHubBridge(prevBridge);
+  setHubGatewayDb(null);
+  db.close();
+  if (prevMode === undefined) delete process.env.AGENT_HUB_MODE;
+  else process.env.AGENT_HUB_MODE = prevMode;
+});
+
+describe('project routes', () => {
+  it('forwards to the linked Hub with its key and rewrites ids both ways', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'POST /api/projects/acme/board/cards': (init) =>
+          json(
+            {
+              id: 'c1',
+              project_id: 'acme',
+              title: (JSON.parse(String(init.body)) as { title: string }).title,
+              url: '/api/projects/acme/board/cards/c1',
+              other: '/api/projects/acme-two/x',
+            },
+            201,
+          ),
+      },
+    });
+    const res = await request(makeApp())
+      .post('/api/projects/local-a/board/cards?projectId=local-a')
+      .send({ title: 'T', projectId: 'local-a' });
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({
+      id: 'c1',
+      project_id: 'local-a',
+      title: 'T',
+      url: '/api/projects/local-a/board/cards/c1',
+      other: '/api/projects/acme-two/x',
+    });
+    const [call] = calls();
+    expect(call.url).toBe(`${HUB_A}/api/projects/acme/board/cards?projectId=acme`);
+    expect(call.headers.get('x-api-key')).toBe(KEYS[HUB_A]);
+    expect(call.body).toEqual({ title: 'T', projectId: 'acme' });
+    expect(JSON.stringify(res.body)).not.toContain('ahub_');
+  });
+
+  it('routes two projects on two Hubs at once, each to its own Hub', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme/wiki': () => json([{ slug: 'a', projectId: 'acme' }]),
+      },
+      [HUB_B]: {
+        'GET /api/projects/beta/wiki': () => json([{ slug: 'b', projectId: 'beta' }]),
+      },
+    });
+    const app = makeApp();
+    const [a, b] = await Promise.all([
+      request(app).get('/api/projects/local-a/wiki'),
+      request(app).get('/api/projects/local-b/wiki'),
+    ]);
+    expect(a.body).toEqual([{ slug: 'a', projectId: 'local-a' }]);
+    expect(b.body).toEqual([{ slug: 'b', projectId: 'local-b' }]);
+    const byUrl = Object.fromEntries(calls().map((c) => [c.url, c.headers.get('x-api-key')]));
+    expect(byUrl[`${HUB_A}/api/projects/acme/wiki`]).toBe(KEYS[HUB_A]);
+    expect(byUrl[`${HUB_B}/api/projects/beta/wiki`]).toBe(KEYS[HUB_B]);
+  });
+
+  it('uploads a session artifact with its name and presentation, as the Hub would get it', async () => {
+    let seen: { headers: Headers; body: string } | null = null;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url === `${HUB_A}/api/sessions/s-up`) return json({ id: 's-up', agent_id: 'acme-dev' });
+      if (url === `${HUB_A}/api/agents`) return json([{ id: 'acme-dev', projectId: 'acme' }]);
+      expect(url).toBe(`${HUB_A}/api/sessions/s-up/artifacts`);
+      seen = { headers: new Headers(init.headers), body: await new Response(init.body).text() };
+      return json({ id: 'art1' }, 201);
+    });
+    const res = await request(makeApp())
+      .post('/api/sessions/s-up/artifacts')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .set('Content-Type', 'text/plain')
+      .set('X-Filename', 'report%20q2.txt')
+      .set('X-Artifact-Presentation', 'inline')
+      .set('Idempotency-Key', 'k1')
+      .send('hello artifact');
+    expect(res.status).toBe(201);
+    expect(seen!.body).toBe('hello artifact');
+    expect(seen!.headers.get('x-filename')).toBe('report%20q2.txt');
+    expect(seen!.headers.get('x-artifact-presentation')).toBe('inline');
+    expect(seen!.headers.get('idempotency-key')).toBe('k1');
+    expect(seen!.headers.get('content-type')).toBe('text/plain');
+  });
+
+  it('passes a Hub redirect on without following it', async () => {
+    const signed = 'https://bucket.s3.amazonaws.com/a1?X-Amz-Signature=abc';
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-art': () => json({ id: 's-art', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme' }]),
+        'GET /api/sessions/s-art/artifacts/a1/content': (_init, u) =>
+          u.searchParams.get('redirect') === '1'
+            ? new Response(null, { status: 302, headers: { Location: signed } })
+            : new Response(null, {
+                status: 302,
+                headers: { Location: '/api/projects/acme/board?x=1' },
+              }),
+      },
+    });
+    const app = makeApp();
+    const res = await request(app)
+      .get('/api/sessions/s-art/artifacts/a1/content?redirect=1')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .redirects(0);
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(signed);
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('ok');
+    // The gateway itself never followed it, so the key went nowhere else.
+    expect(calls().every((c) => c.url.startsWith(HUB_A))).toBe(true);
+    const forwarded = (fetchMock.mock.calls as Array<[string, RequestInit]>).at(-1)![1];
+    expect(forwarded.redirect).toBe('manual');
+
+    // A redirect within the Hub comes back to this server, with local ids.
+    const inner = await request(app)
+      .get('/api/sessions/s-art/artifacts/a1/content')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .redirects(0);
+    expect(inner.status).toBe(302);
+    expect(inner.headers.location).toBe('/api/projects/local-a/board?x=1');
+  });
+
+  it('keeps the bare project row, unlinked projects and non-gateway links local', async () => {
+    projects.push(linked('old-link', HUB_A, 'acme', false));
+    const app = makeApp();
+    for (const path of [
+      '/api/projects/local-a',
+      '/api/projects/plain/board',
+      '/api/projects/old-link/board',
+      '/api/projects/missing/board',
+    ]) {
+      const res = await request(app).get(path);
+      expect(res.body).toEqual({ local: true, path });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does nothing outside the desktop server or for agent callers', async () => {
+    const res1 = await request(makeApp({ agentCaller: true })).get('/api/projects/local-a/board');
+    expect(res1.body.local).toBe(true);
+    process.env.AGENT_HUB_MODE = 'server';
+    const res2 = await request(makeApp()).get('/api/projects/local-a/board');
+    expect(res2.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses dot segments', async () => {
+    const app = makeApp();
+    for (const path of [
+      '/api/projects/local-a/board/%2e%2e%2fsecrets',
+      '/api/projects/local-a/board%2F..%2Fsecrets',
+      '/api/sessions/%2e%2e',
+    ]) {
+      const res = await request(app).get(path);
+      expect(res.body.local).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards only safe headers each way', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme/pulls': () =>
+          json([], 200, {
+            'Set-Cookie': 'hub=1',
+            'X-Api-Key': 'leak',
+            Authorization: 'Bearer x',
+            ETag: '"v1"',
+            'Content-Security-Policy': "sandbox; default-src 'none'",
+            'X-Content-Type-Options': 'nosniff',
+            'Retry-After': '5',
+          }),
+      },
+    });
+    const res = await request(makeApp())
+      .get('/api/projects/local-a/pulls')
+      .set('Cookie', 'local=1')
+      .set('Authorization', 'Bearer local');
+    expect(res.headers['set-cookie']).toBeUndefined();
+    expect(res.headers['x-api-key']).toBeUndefined();
+    expect(res.headers['authorization']).toBeUndefined();
+    expect(res.headers.etag).toBe('"v1"');
+    expect(res.headers['content-security-policy']).toBe("sandbox; default-src 'none'");
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['retry-after']).toBe('5');
+    const [call] = calls();
+    expect(call.headers.get('cookie')).toBeNull();
+    expect(call.headers.get('authorization')).toBeNull();
+  });
+});
+
+describe('session, agent and message routing', () => {
+  it('routes a session id seen in an earlier Hub response', async () => {
+    fakeHubs({
+      [HUB_B]: {
+        'GET /api/projects/beta/sessions': () =>
+          json([{ id: 's-b', agent_id: 'beta-dev', project_id: 'beta' }]),
+        'GET /api/sessions/s-b/messages': () =>
+          json([{ id: 'm1', session_id: 's-b', role: 'user', content: 'hi' }]),
+        'GET /api/messages/m1/events': () => json([]),
+      },
+    });
+    const app = makeApp();
+    await request(app).get('/api/projects/local-b/sessions').expect(200);
+    const msgs = await request(app).get('/api/sessions/s-b/messages');
+    expect(msgs.body[0].content).toBe('hi');
+    await request(app).get('/api/messages/m1/events').expect(200);
+    expect(calls().map((c) => c.url)).toEqual([
+      `${HUB_B}/api/projects/beta/sessions`,
+      `${HUB_B}/api/sessions/s-b/messages`,
+      `${HUB_B}/api/messages/m1/events`,
+    ]);
+  });
+
+  it('finds an unknown session on a cold start by asking each linked Hub', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme', engine: 'claude' }]),
+      },
+      [HUB_B]: {
+        'GET /api/sessions/s-cold': () => json({ id: 's-cold', agent_id: 'beta-dev' }),
+        'GET /api/agents': () => json([{ id: 'beta-dev', projectId: 'beta', engine: 'claude' }]),
+        'PATCH /api/sessions/s-cold': () => json({ ok: true }),
+      },
+    });
+    const app = makeApp();
+    const res = await request(app).patch('/api/sessions/s-cold').send({ name: 'x' });
+    expect(res.body).toEqual({ ok: true });
+    expect(calls().at(-1)?.url).toBe(`${HUB_B}/api/sessions/s-cold`);
+    expect(calls().at(-1)?.method).toBe('PATCH');
+
+    // Remembered: the next call goes straight to the Hub.
+    fetchMock.mockClear();
+    await request(app).patch('/api/sessions/s-cold').send({ name: 'y' });
+    expect(calls().map((c) => c.url)).toEqual([`${HUB_B}/api/sessions/s-cold`]);
+  });
+
+  it('keeps local sessions and unknown ids local', async () => {
+    localSessions.add('s-local');
+    fakeHubs({});
+    const app = makeApp();
+    expect((await request(app).get('/api/sessions/s-local')).body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await request(app).get('/api/sessions/nowhere')).body.local).toBe(true);
+  });
+
+  it('honours the project header', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-x': () => json({ id: 's-x', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme', engine: 'claude' }]),
+      },
+    });
+    const app = makeApp();
+    const res = await request(app).get('/api/sessions/s-x').set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.body).toEqual({ id: 's-x', agent_id: `${NS_A}acme-dev` });
+    // Ownership is confirmed on the hinted Hub once, then the call is forwarded.
+    expect(calls().map((c) => c.url)).toEqual([
+      `${HUB_A}/api/sessions/s-x`,
+      `${HUB_A}/api/agents`,
+      `${HUB_A}/api/sessions/s-x`,
+    ]);
+    fetchMock.mockClear();
+    await request(app).get('/api/sessions/s-x').set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(calls().map((c) => c.url)).toEqual([`${HUB_A}/api/sessions/s-x`]);
+
+    fetchMock.mockClear();
+    const local = await request(app).get('/api/sessions/s-y').set(GATEWAY_PROJECT_HEADER, 'plain');
+    expect(local.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps agent ids without the Hub namespace local', async () => {
+    fakeHubs({});
+    const res = await request(makeApp()).post('/api/agents/dev/sessions').send({});
+    expect(res.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('gives identical agent ids on two Hubs distinct local ids and routes each to its Hub', async () => {
+    const created: string[] = [];
+    localLists = {
+      projects: [
+        { id: 'local-a', agents: [] },
+        { id: 'local-b', agents: [] },
+      ],
+      agents: [],
+    };
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects': () =>
+          json([{ id: 'acme', agents: [{ id: 'dev', projectId: 'acme' }] }]),
+        'POST /api/agents/dev/sessions': () => (
+          created.push('a'),
+          json({ id: 's-a', agent_id: 'dev' }, 201)
+        ),
+        'GET /api/sessions/s-a': () => json({ id: 's-a', agent_id: 'dev' }),
+      },
+      [HUB_B]: {
+        'GET /api/projects': () =>
+          json([{ id: 'beta', agents: [{ id: 'dev', projectId: 'beta' }] }]),
+        'POST /api/agents/dev/sessions': () => (
+          created.push('b'),
+          json({ id: 's-b', agent_id: 'dev' }, 201)
+        ),
+        'GET /api/sessions/s-b': () => json({ id: 's-b', agent_id: 'dev' }),
+      },
+    });
+    const app = makeApp();
+    // What the UI loads: each project's agents, with ids unique on this machine.
+    const list = await request(app).get('/api/projects');
+    const ids = list.body.map((p: { agents: Array<{ id: string }> }) => p.agents[0].id);
+    expect(ids).toEqual([`${NS_A}dev`, `${NS_B}dev`]);
+
+    // Open each agent and start a session, with no project header.
+    const b = await request(app).post(`/api/agents/${ids[1]}/sessions`).send({ agentId: ids[1] });
+    expect(b.status).toBe(201);
+    expect(b.body).toEqual({ id: 's-b', agent_id: `${NS_B}dev` });
+    const a = await request(app).post(`/api/agents/${ids[0]}/sessions`).send({});
+    expect(a.body).toEqual({ id: 's-a', agent_id: `${NS_A}dev` });
+    expect(created).toEqual(['b', 'a']);
+    const postB = calls().find((c) => c.url === `${HUB_B}/api/agents/dev/sessions`);
+    expect(postB?.body).toEqual({ agentId: 'dev' });
+
+    // Each new session is then read from its own Hub.
+    fetchMock.mockClear();
+    await request(app).get('/api/sessions/s-a').expect(200);
+    await request(app).get('/api/sessions/s-b').expect(200);
+    expect(calls().map((c) => c.url)).toEqual([
+      `${HUB_A}/api/sessions/s-a`,
+      `${HUB_B}/api/sessions/s-b`,
+    ]);
+  });
+
+  it('lists agents by project and rewrites agent references in bodies and queries', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/agents': () =>
+          json([
+            { id: 'acme-dev', projectId: 'acme', engine: 'claude' },
+            { id: 'other-dev', projectId: 'other', engine: 'claude' },
+          ]),
+        'POST /api/projects/acme/board/cards': (init) =>
+          json({ id: 'c1', ...(JSON.parse(String(init.body)) as object) }, 201),
+        'GET /api/projects/acme/skills': (_init, u) =>
+          json({ agentId: u.searchParams.get('agentId') }),
+      },
+    });
+    const app = makeApp();
+    const list = await request(app).get('/api/agents?projectId=local-a');
+    expect(list.body).toEqual([{ id: `${NS_A}acme-dev`, projectId: 'local-a', engine: 'claude' }]);
+    const card = await request(app)
+      .post('/api/projects/local-a/board/cards')
+      .send({ title: 'T', agent_id: `${NS_A}acme-dev`, agentIds: [`${NS_A}acme-dev`] });
+    expect(calls().at(-1)?.body).toEqual({
+      title: 'T',
+      agent_id: 'acme-dev',
+      agentIds: ['acme-dev'],
+    });
+    expect(card.body).toMatchObject({ agent_id: `${NS_A}acme-dev` });
+    const skills = await request(app).get(`/api/projects/local-a/skills?agentId=${NS_A}acme-dev`);
+    expect(calls().at(-1)?.url).toBe(`${HUB_A}/api/projects/acme/skills?agentId=acme-dev`);
+    expect(skills.body).toEqual({ agentId: `${NS_A}acme-dev` });
+  });
+
+  it("lists a linked project's Hub agents in the project and agent lists", async () => {
+    localLists = {
+      projects: [
+        { id: 'local-a', name: 'local-a', agents: [{ id: 'stale-local' }] },
+        { id: 'plain', name: 'plain', agents: [{ id: 'p-dev', projectId: 'plain' }] },
+      ],
+      agents: [
+        { id: 'stale-local', projectId: 'local-a' },
+        { id: 'p-dev', projectId: 'plain' },
+      ],
+    };
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects': () =>
+          json([
+            {
+              id: 'acme',
+              name: 'Acme',
+              agents: [{ id: 'hub-dev', name: 'Hub Dev', projectId: 'acme', cwd: '/srv/acme' }],
+            },
+            { id: 'other', agents: [{ id: 'not-mine', projectId: 'other' }] },
+          ]),
+        'POST /api/agents/hub-dev/sessions': () => json({ id: 's-h', agent_id: 'hub-dev' }, 201),
+      },
+      [HUB_B]: { 'GET /api/projects': () => json([{ id: 'beta', agents: [] }]) },
+    });
+    const app = makeApp();
+    const list = await request(app).get('/api/projects');
+    const a = list.body.find((p: { id: string }) => p.id === 'local-a');
+    expect(a.agents).toEqual([
+      {
+        id: `${NS_A}hub-dev`,
+        name: 'Hub Dev',
+        projectId: 'local-a',
+        projectName: 'local-a',
+        cwd: '/tmp/local-a',
+        ahw: '/tmp/local-a',
+      },
+    ]);
+    expect(list.body.find((p: { id: string }) => p.id === 'plain').agents).toEqual([
+      { id: 'p-dev', projectId: 'plain' },
+    ]);
+
+    const agents = await request(app).get('/api/agents');
+    expect(agents.body.map((x: { id: string }) => x.id)).toEqual(['p-dev', `${NS_A}hub-dev`]);
+
+    const created = await request(app).post(`/api/agents/${NS_A}hub-dev/sessions`).send({});
+    expect(created.status).toBe(201);
+    expect(calls().at(-1)?.url).toBe(`${HUB_A}/api/agents/hub-dev/sessions`);
+  });
+
+  it("handles another project's agent on the same Hub (a session advisor) both ways", async () => {
+    projects.push(linked('local-c', HUB_A, 'gamma'));
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-adv': () =>
+          json({
+            id: 's-adv',
+            agent_id: 'acme-dev',
+            agents: [
+              { participantId: 'p1', id: 'acme-dev', projectId: 'acme' },
+              { participantId: 'p2', id: 'g-dev', projectId: 'gamma' },
+            ],
+            links: ['/api/projects/gamma/board'],
+          }),
+        'POST /api/sessions/s-adv/agents': (init) => json(JSON.parse(String(init.body)), 201),
+        'PATCH /api/agents/g-dev': () => json({ id: 'g-dev', projectId: 'gamma' }),
+        'GET /api/sessions/s-adv/messages': () => json([]),
+        'GET /api/agents': () =>
+          json([
+            { id: 'acme-dev', projectId: 'acme' },
+            { id: 'g-dev', projectId: 'gamma' },
+          ]),
+      },
+    });
+    const app = makeApp();
+    const session = await request(app)
+      .get('/api/sessions/s-adv')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(session.status).toBe(200);
+    expect(session.body.agents).toEqual([
+      { participantId: 'p1', id: `${NS_A}acme-dev`, projectId: 'local-a' },
+      { participantId: 'p2', id: `${NS_A}g-dev`, projectId: 'local-c' },
+    ]);
+    expect(session.body.links).toEqual(['/api/projects/local-c/board']);
+
+    // The advisor's id works on its own, and adding it sends the Hub's id.
+    const agent = await request(app).patch(`/api/agents/${NS_A}g-dev`).send({});
+    expect(agent.body).toEqual({ id: `${NS_A}g-dev`, projectId: 'local-c' });
+    const added = await request(app)
+      .post('/api/sessions/s-adv/agents')
+      .send({ agentId: `${NS_A}g-dev`, projectId: 'local-c' });
+    expect(calls().at(-1)?.body).toEqual({ agentId: 'g-dev', projectId: 'gamma' });
+    expect(added.body).toEqual({ agentId: `${NS_A}g-dev`, projectId: 'local-c' });
+  });
+
+  it('returns hub_offline for an agent whose Hub cannot be asked', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const res = await request(makeApp()).get(`/api/agents/${NS_B}dev/sessions`);
+    expect(res.status).toBe(502);
+    expect(res.body).toMatchObject({ code: 'hub_offline', projectId: 'local-b' });
+  });
+
+  it('creates an agent in a linked project on its Hub, then starts a session with it', async () => {
+    let hubAgents = [{ id: 'acme-dev', projectId: 'acme' }];
+    localLists = { projects: [{ id: 'local-a', agents: [] }], agents: [] };
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects': () => json([{ id: 'acme', agents: hubAgents }]),
+        'POST /api/agents': (init) => {
+          const body = JSON.parse(String(init.body)) as { id: string; projectId: string };
+          hubAgents = [...hubAgents, { id: body.id, projectId: body.projectId }];
+          return json({ id: body.id, projectId: body.projectId, name: 'Writer' }, 201);
+        },
+        'POST /api/agents/writer/sessions': () => json({ id: 's-w', agent_id: 'writer' }, 201),
+      },
+    });
+    const app = makeApp();
+    // Lists are cached before the create.
+    await request(app).get('/api/projects').expect(200);
+
+    const created = await request(app)
+      .post('/api/agents')
+      .send({ id: 'writer', projectId: 'local-a', name: 'Writer' });
+    expect(created.status).toBe(201);
+    expect(created.body).toEqual({ id: `${NS_A}writer`, projectId: 'local-a', name: 'Writer' });
+    expect(calls().at(-1)?.body).toEqual({ id: 'writer', projectId: 'acme', name: 'Writer' });
+
+    const list = await request(app).get('/api/projects');
+    expect(list.body[0].agents.map((a: { id: string }) => a.id)).toEqual([
+      `${NS_A}acme-dev`,
+      `${NS_A}writer`,
+    ]);
+
+    const session = await request(app).post(`/api/agents/${created.body.id}/sessions`).send({});
+    expect(session.status).toBe(201);
+    expect(session.body).toEqual({ id: 's-w', agent_id: `${NS_A}writer` });
+    expect(calls().at(-1)?.url).toBe(`${HUB_A}/api/agents/writer/sessions`);
+  });
+
+  it('keeps creating an agent in an unlinked project local', async () => {
+    fakeHubs({});
+    const res = await request(makeApp()).post('/api/agents').send({ id: 'p2', projectId: 'plain' });
+    expect(res.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends an unseen id to the hinted project without asking every Hub', async () => {
+    fakeHubs({
+      [HUB_B]: {
+        'GET /api/sessions/s-new2': () => json({ id: 's-new2', agent_id: 'beta-dev' }),
+        'GET /api/agents': () => json([{ id: 'beta-dev', projectId: 'beta', engine: 'claude' }]),
+      },
+    });
+    const res = await request(makeApp())
+      .get('/api/sessions/s-new2')
+      .set(GATEWAY_PROJECT_HEADER, 'local-b');
+    expect(res.body).toEqual({ id: 's-new2', agent_id: `${NS_B}beta-dev` });
+    expect(calls().every((c) => c.url.startsWith(HUB_B))).toBe(true);
+  });
+
+  it('routes a known id to its owner even when the UI shows another project', async () => {
+    fakeHubs({
+      [HUB_B]: {
+        'GET /api/projects/beta/sessions': () => json([{ id: 's-b2', agent_id: 'beta-dev' }]),
+        'GET /api/sessions/s-b2': () => json({ id: 's-b2' }),
+      },
+    });
+    const app = makeApp();
+    await request(app).get('/api/projects/local-b/sessions').expect(200);
+    const res = await request(app).get('/api/sessions/s-b2').set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.body).toEqual({ id: 's-b2' });
+  });
+});
+
+describe('errors', () => {
+  it('returns hub_offline per project when the Hub does not answer', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const res = await request(makeApp()).get('/api/projects/local-a/board');
+    expect(res.status).toBe(502);
+    expect(res.body).toMatchObject({
+      code: 'hub_offline',
+      projectId: 'local-a',
+      hub: 'a.example.com',
+    });
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('offline');
+  });
+
+  it('returns hub_auth when the Hub rejects the key or there is no sign-in', async () => {
+    fakeHubs({ [HUB_A]: { 'GET /api/projects/acme/board': () => json({ error: 'no' }, 401) } });
+    const app = makeApp();
+    const res = await request(app).get('/api/projects/local-a/board');
+    expect(res.status).toBe(422);
+    expect(res.body).toMatchObject({ code: 'hub_auth', projectId: 'local-a' });
+
+    bridgeSignedOut.add(HUB_B);
+    const res2 = await request(app).get('/api/projects/local-b/board');
+    expect(res2.status).toBe(422);
+    expect(res2.body).toMatchObject({ code: 'hub_auth', projectId: 'local-b' });
+    expect(hubGatewayStatus(targetOf('local-b'))).toBe('signed_out');
+  });
+
+  it('returns hub_offline on a cold lookup when a Hub cannot be asked', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.startsWith(HUB_A)) return json({ error: 'not found' }, 404);
+      throw new TypeError('fetch failed');
+    });
+    const res = await request(makeApp()).get('/api/sessions/s-cold2/messages');
+    expect(res.status).toBe(502);
+    expect(res.body).toMatchObject({ code: 'hub_offline', projectId: 'local-b' });
+  });
+
+  it('returns hub_auth on a cold lookup when a Hub rejects the sign-in', async () => {
+    fakeHubs({
+      [HUB_A]: { 'GET /api/sessions/s-cold3': () => json({ error: 'no' }, 401) },
+    });
+    bridgeSignedOut.add(HUB_B);
+    const res = await request(makeApp()).get('/api/sessions/s-cold3');
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('hub_auth');
+    expect(['local-a', 'local-b']).toContain(res.body.projectId);
+  });
+
+  it('falls through to the local server when every Hub says the id is not theirs', async () => {
+    fakeHubs({});
+    const res = await request(makeApp()).get('/api/sessions/s-none');
+    expect(res.body.local).toBe(true);
+  });
+
+  it('bounds cold discovery and forwarding by one deadline for the request', async () => {
+    fetchMock.mockImplementation((url: string, init: RequestInit) => {
+      if (url.startsWith(HUB_A)) return Promise.resolve(json({ error: 'not found' }, 404));
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    });
+    const started = Date.now();
+    const res = await request(makeApp({ timeoutMs: 150 })).get('/api/sessions/s-slow');
+    expect(res.status).toBe(502);
+    expect(res.body).toMatchObject({ code: 'hub_offline', projectId: 'local-b' });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('reaches a known owner when the hinted Hub is down', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.startsWith(HUB_A)) throw new TypeError('fetch failed');
+      if (url === `${HUB_B}/api/projects/beta/sessions`)
+        return json([{ id: 's-b9', agent_id: 'x' }]);
+      if (url === `${HUB_B}/api/sessions/s-b9`) return json({ id: 's-b9' });
+      return json({ error: 'not found' }, 404);
+    });
+    const app = makeApp();
+    await request(app).get('/api/projects/local-b/sessions').expect(200);
+    const res = await request(app).get('/api/sessions/s-b9').set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: 's-b9' });
+  });
+
+  it('reaches a known owner within the deadline when the hinted Hub hangs', async () => {
+    fetchMock.mockImplementation((url: string, init: RequestInit) => {
+      if (url.startsWith(HUB_A)) {
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      }
+      if (url === `${HUB_B}/api/projects/beta/sessions`)
+        return Promise.resolve(json([{ id: 's-b10', agent_id: 'x' }]));
+      if (url === `${HUB_B}/api/sessions/s-b10`) return Promise.resolve(json({ id: 's-b10' }));
+      return Promise.resolve(json({ error: 'not found' }, 404));
+    });
+    const app = makeApp({ timeoutMs: 800 });
+    await request(app).get('/api/projects/local-b/sessions').expect(200);
+    const started = Date.now();
+    const res = await request(app)
+      .get('/api/sessions/s-b10')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: 's-b10' });
+    expect(Date.now() - started).toBeLessThan(600);
+  });
+
+  it("returns the hinted Hub's error when no other Hub has the id", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.startsWith(HUB_A)) throw new TypeError('fetch failed');
+      return json({ error: 'not found' }, 404);
+    });
+    const res = await request(makeApp())
+      .get('/api/sessions/s-none2')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.status).toBe(502);
+    expect(res.body).toMatchObject({ code: 'hub_offline', projectId: 'local-a' });
+  });
+
+  it('passes other Hub errors through', async () => {
+    fakeHubs({
+      [HUB_A]: { 'GET /api/projects/acme/board/cards/x': () => json({ error: 'nope' }, 403) },
+    });
+    const res = await request(makeApp()).get('/api/projects/local-a/board/cards/x');
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: 'nope' });
+  });
+
+  it('gives up at the deadline instead of hanging', async () => {
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const started = Date.now();
+    const err = await hubGatewayFetch(
+      { project: projects[0], link: projects[0].remoteLink! },
+      '/api/projects/acme/board',
+      {},
+      { timeoutMs: 50 },
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HubGatewayError);
+    expect((err as HubGatewayError).code).toBe('hub_offline');
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('never writes a key to a response or a log line', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => {}),
+    );
+    const app = makeApp();
+    fetchMock.mockRejectedValueOnce(new Error(`boom ${KEYS[HUB_A]}`));
+    const r1 = await request(app).get('/api/projects/local-a/board');
+    fakeHubs({ [HUB_A]: { 'GET /api/projects/acme/board': () => json({ error: 'x' }, 401) } });
+    const r2 = await request(app).get('/api/projects/local-a/board');
+    for (const r of [r1, r2]) {
+      expect(r.text).not.toContain(KEYS[HUB_A]);
+      expect(JSON.stringify(r.headers)).not.toContain(KEYS[HUB_A]);
+    }
+    for (const spy of spies) {
+      expect(JSON.stringify(spy.mock.calls)).not.toContain('ahub_');
+    }
+  });
+});
+
+describe('relinking', () => {
+  function relink(id: string, hubUrl: string, remote: string) {
+    const p = projects.find((x) => x.id === id)!;
+    p.remoteLink = { ...p.remoteLink!, hubUrl, projectId: remote };
+  }
+
+  it('keeps an agent id naming the same Hub agent after relinking on that Hub', async () => {
+    const patched: string[] = [];
+    fakeHubs({
+      [HUB_A]: {
+        'PATCH /api/agents/dev': () => (
+          patched.push('dev'),
+          json({ id: 'dev', projectId: 'acme' })
+        ),
+      },
+    });
+    const app = makeApp();
+    await request(app).patch(`/api/agents/${NS_A}dev`).send({}).expect(200);
+    relink('local-a', HUB_A, 'other');
+    // Same Hub, same agent: the id still names it, never another Hub's `dev`.
+    const res = await request(app).patch(`/api/agents/${NS_A}dev`).send({});
+    expect(res.body).toEqual({ id: `${NS_A}dev`, projectId: 'acme' });
+    expect(patched).toEqual(['dev', 'dev']);
+  });
+
+  it('does not send an agent id to another Hub after relinking there', async () => {
+    const patched: string[] = [];
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects': () =>
+          json([{ id: 'acme', agents: [{ id: 'dev', projectId: 'acme' }] }]),
+        'PATCH /api/agents/dev': () => (patched.push('a'), json({ hub: 'a' })),
+      },
+      [HUB_B]: {
+        'GET /api/projects': () =>
+          json([
+            { id: 'beta', agents: [{ id: 'beta-dev', projectId: 'beta' }] },
+            { id: 'gamma', agents: [{ id: 'dev', projectId: 'gamma' }] },
+          ]),
+        'PATCH /api/agents/dev': () => (patched.push('b'), json({ hub: 'b' })),
+      },
+    });
+    projects = projects.filter((p) => p.id !== 'local-b');
+    const app = makeApp();
+    await request(app).patch(`/api/agents/${NS_A}dev`).send({}).expect(200);
+    relink('local-a', HUB_B, 'beta');
+    const res = await request(app).patch(`/api/agents/${NS_A}dev`).send({});
+    expect(res.body.local).toBe(true);
+    expect(patched).toEqual(['a']);
+  });
+
+  it('follows a session to the local project that links its Hub project now', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme/sessions': () => json([{ id: 's-1', agent_id: 'dev' }]),
+        'GET /api/sessions/s-1': () => json({ id: 's-1' }),
+      },
+    });
+    const app = makeApp();
+    await request(app).get('/api/projects/local-a/sessions').expect(200);
+    relink('local-a', HUB_A, 'gone');
+    projects.push(linked('local-c', HUB_A, 'acme'));
+    fetchMock.mockClear();
+    await request(app).get('/api/sessions/s-1').expect(200);
+    expect(calls().map((c) => c.url)).toEqual([`${HUB_A}/api/sessions/s-1`]);
+  });
+
+  it('forgets the status and the cached agents of the old link', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects': () =>
+          json([
+            { id: 'acme', agents: [{ id: 'acme-dev', projectId: 'acme' }] },
+            { id: 'other', agents: [{ id: 'other-dev', projectId: 'other' }] },
+          ]),
+      },
+    });
+    localLists = { projects: [{ id: 'local-a', agents: [] }], agents: [] };
+    const app = makeApp();
+    let list = await request(app).get('/api/projects');
+    expect(list.body[0].agents.map((a: { id: string }) => a.id)).toEqual([`${NS_A}acme-dev`]);
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await request(app).get('/api/projects/local-a/board');
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('offline');
+
+    relink('local-a', HUB_A, 'other');
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('unknown');
+    list = await request(app).get('/api/projects');
+    expect(list.body[0].agents.map((a: { id: string }) => a.id)).toEqual([`${NS_A}other-dev`]);
+  });
+});
+
+describe('status route and helpers', () => {
+  it('lists linked projects with their last status', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const app = makeApp();
+    await request(app).get('/api/projects/local-a/board');
+    const res = await request(app).get('/api/local/hub-gateway/projects');
+    expect(res.body.projects).toEqual([
+      {
+        projectId: 'local-a',
+        hub: 'a.example.com',
+        hubUrl: HUB_A,
+        remoteProjectId: 'acme',
+        status: 'offline',
+      },
+      {
+        projectId: 'local-b',
+        hub: 'b.example.com',
+        hubUrl: HUB_B,
+        remoteProjectId: 'beta',
+        status: 'unknown',
+      },
+    ]);
+  });
+
+  it('rewrites nested ids and leaves other projects alone', () => {
+    const target = { project: projects[0], link: projects[0].remoteLink! };
+    expect(
+      toLocalIds(
+        { items: [{ projectId: 'acme' }, { projectId: 'zeta' }], link: '/api/projects/acme?x=1' },
+        target,
+      ),
+    ).toEqual({
+      items: [{ projectId: 'local-a' }, { projectId: 'zeta' }],
+      link: '/api/projects/local-a?x=1',
+    });
+    expect(toRemoteIds({ project_id: 'local-a' }, target)).toEqual({ project_id: 'acme' });
+  });
+
+  it('collects session and message ids', () => {
+    const ids = collectGatewayIds([
+      { id: 's1', agent_id: 'a1' },
+      { id: 'c1', session_id: 's2' },
+      { id: 'm1', session_id: 's1', role: 'user' },
+    ]);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        { kind: 'session', id: 's1' },
+        { kind: 'session', id: 's2' },
+        { kind: 'message', id: 'm1' },
+      ]),
+    );
+    expect(ids.some((i) => i.id === 'a1')).toBe(false);
+  });
+
+  it('maps Hub redirect locations under a path prefix', () => {
+    const p = linked('pref', 'https://hub.example.com/hub', 'acme');
+    const scope = [{ project: p, link: p.remoteLink! }];
+    expect(localRedirectLocation('/hub/api/projects/acme/x', scope)).toBe('/api/projects/pref/x');
+    expect(localRedirectLocation('https://hub.example.com/other/y', scope)).toBeNull();
+    expect(localRedirectLocation('https://cdn.example.net/f', scope)).toBe(
+      'https://cdn.example.net/f',
+    );
+  });
+
+  it('leaves user content and other sites alone, rewriting only navigation paths', async () => {
+    const text = 'See /api/projects/local-a/board and https://x.example/api/projects/local-a/y';
+    const remoteText = 'See /api/projects/acme/board and https://x.example/api/projects/acme/y';
+    fakeHubs({
+      [HUB_A]: {
+        'PUT /api/projects/acme/wiki/page': (init) => json(JSON.parse(String(init.body))),
+        'GET /api/projects/acme/board/cards/c1': () =>
+          json({
+            id: 'c1',
+            description: remoteText,
+            url: '/api/projects/acme/board/cards/c1',
+            links: ['/api/projects/acme/wiki/x', 'https://x.example/api/projects/acme/z'],
+            sessionUrl: 'https://a.example.com/#/projects/acme',
+          }),
+      },
+    });
+    const app = makeApp();
+    await request(app).put('/api/projects/local-a/wiki/page').send({ content: text });
+    expect(calls().at(-1)?.body).toEqual({ content: text });
+
+    const card = await request(app).get('/api/projects/local-a/board/cards/c1');
+    expect(card.body).toEqual({
+      id: 'c1',
+      description: remoteText,
+      url: '/api/projects/local-a/board/cards/c1',
+      links: ['/api/projects/local-a/wiki/x', 'https://x.example/api/projects/acme/z'],
+      sessionUrl: 'https://a.example.com/#/projects/acme',
+    });
+  });
+
+  it('passes JSON files through byte for byte, both ways', async () => {
+    const file = '{ "agentId": "dev",\n  "projectId": "acme", "url": "/api/projects/acme/x" }\n';
+    let uploaded: string | null = null;
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-f': () => json({ id: 's-f', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme' }]),
+        'GET /api/sessions/s-f/artifacts/a1/content': () =>
+          new Response(file, { headers: { 'Content-Type': 'application/json' } }),
+        'GET /api/projects/acme/wiki-files/w1/download': () =>
+          new Response(file, { headers: { 'Content-Type': 'application/json' } }),
+        'GET /api/projects/acme/transfer/export': () =>
+          new Response(file, {
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Disposition': 'attachment; filename="x.json"',
+            },
+          }),
+        'POST /api/projects/acme/wiki-files': async (init) => {
+          uploaded = await new Response(init.body).text();
+          return json({ id: 'w2' }, 201);
+        },
+      },
+    });
+    const app = makeApp();
+    const raw = (r: request.Test) =>
+      r.buffer(true).parse((res, cb) => {
+        let data = '';
+        res.on('data', (c: Buffer) => (data += c.toString('utf8')));
+        res.on('end', () => cb(null, data));
+      });
+    const artifact = await raw(
+      request(app)
+        .get('/api/sessions/s-f/artifacts/a1/content')
+        .set(GATEWAY_PROJECT_HEADER, 'local-a'),
+    );
+    expect(artifact.body).toBe(file);
+    const wiki = await raw(request(app).get('/api/projects/local-a/wiki-files/w1/download'));
+    expect(wiki.body).toBe(file);
+    const exported = await raw(request(app).get('/api/projects/local-a/transfer/export'));
+    expect(exported.body).toBe(file);
+
+    await request(app)
+      .post('/api/projects/local-a/wiki-files')
+      .set('Content-Type', 'application/json')
+      .send(file)
+      .expect(201);
+    expect(uploaded).toBe(file);
+  });
+
+  it("passes the previewed app's own JSON through both ways", async () => {
+    const appBody = '{"agentId":"dev","projectId":"local-a","url":"/api/projects/local-a/x"}';
+    const appAnswer = '{"agentId":"dev","projectId":"acme","url":"/api/projects/acme/x"}';
+    let received: string | null = null;
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-p': () => json({ id: 's-p', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme' }]),
+        'POST /api/sessions/s-p/preview/proxy/api/save': async (init) => {
+          received = await new Response(init.body).text();
+          return new Response(appAnswer, { headers: { 'Content-Type': 'application/json' } });
+        },
+      },
+    });
+    const res = await request(makeApp())
+      .post('/api/sessions/s-p/preview/proxy/api/save')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .set('Content-Type', 'application/json')
+      .send(appBody)
+      .buffer(true)
+      .parse((r, cb) => {
+        let data = '';
+        r.on('data', (c: Buffer) => (data += c.toString('utf8')));
+        r.on('end', () => cb(null, data));
+      });
+    expect(received).toBe(appBody);
+    expect(res.body).toBe(appAnswer);
+  });
+
+  it('ends the response when the Hub stream fails part way', async () => {
+    const enc = new TextEncoder();
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme/events': () =>
+          new Response(
+            new ReadableStream({
+              start(c) {
+                c.enqueue(enc.encode('data: one\n\n'));
+                setTimeout(() => c.error(new Error('connection reset')), 20);
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+      },
+    });
+    const app = makeApp();
+    const server = app.listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      const outcome = await new Promise<string>((resolve) => {
+        const req = http.get(`http://127.0.0.1:${port}/api/projects/local-a/events`, (res) => {
+          let data = '';
+          res.on('data', (c: Buffer) => (data += c.toString()));
+          res.on('end', () => resolve(`end:${data}`));
+          res.on('error', () => resolve(`error:${data}`));
+          res.on('close', () => resolve(`close:${data}`));
+        });
+        req.on('error', () => resolve('request-error'));
+      });
+      expect(outcome).toMatch(/data: one/);
+      await vi.waitFor(() => expect(hubGatewayStatus(targetOf('local-a'))).toBe('offline'));
+    } finally {
+      server.close();
+    }
+  });
+
+  it('cancels the Hub stream when the client goes away', async () => {
+    const enc = new TextEncoder();
+    let cancelled!: () => void;
+    const wasCancelled = new Promise<void>((r) => (cancelled = r));
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme/events': () =>
+          new Response(
+            new ReadableStream({
+              start(c) {
+                c.enqueue(enc.encode('data: one\n\n'));
+              },
+              cancel() {
+                cancelled();
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+      },
+    });
+    const server = makeApp().listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      const req = http.get(`http://127.0.0.1:${port}/api/projects/local-a/events`, (res) => {
+        res.once('data', () => req.destroy());
+      });
+      req.on('error', () => {});
+      await wasCancelled;
+    } finally {
+      server.close();
+    }
+  });
+
+  it('never hands the Hub key to the previewed app, and keeps the preview signed in', async () => {
+    const appSaw: Array<Record<string, string | string[]>> = [];
+    const hubSaw: Headers[] = [];
+    const previewPath = '/api/sessions/s-pv/preview/proxy/';
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-pv': () => json({ id: 's-pv', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme' }]),
+        'POST /api/sessions/s-pv/preview/ticket': () => json({ ticket: 't-1' }),
+        [`GET ${previewPath}`]: (init, u) => {
+          const headers = new Headers(init.headers);
+          hubSaw.push(headers);
+          // The Hub's own proxy turns what it received into the app's request.
+          const msg = { headers: Object.fromEntries(headers) } as unknown as IncomingMessage;
+          appSaw.push(upstreamRequestHeaders(msg, '127.0.0.1', 5173));
+          const first = u.searchParams.get('ticket') === 't-1';
+          return new Response('<html>app</html>', {
+            headers: {
+              'Content-Type': 'text/html',
+              ...(first
+                ? {
+                    'Set-Cookie':
+                      'ahpv_s=tok; Path=/api/sessions/s-pv/preview/proxy/; Domain=a.example.com; HttpOnly',
+                  }
+                : {}),
+            },
+          });
+        },
+      },
+    });
+    const app = makeApp();
+    const ticket = await request(app)
+      .post('/api/sessions/s-pv/preview/ticket')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .send({});
+    expect(ticket.body).toEqual({ ticket: 't-1' });
+    const ticketCall = (fetchMock.mock.calls as Array<[string, RequestInit]>).at(-1)!;
+    expect(new Headers(ticketCall[1].headers).get('x-api-key')).toBe(KEYS[HUB_A]);
+
+    const first = await request(app)
+      .get(`${previewPath}?ticket=t-1`)
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .set('Authorization', 'Bearer app-token');
+    expect(first.status).toBe(200);
+    expect(first.text).toBe('<html>app</html>');
+    expect(first.headers['set-cookie']).toEqual([
+      'ahpv_s=tok; Path=/api/sessions/s-pv/preview/proxy/; HttpOnly',
+    ]);
+    await request(app)
+      .get(previewPath)
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .set('Cookie', 'ahpv_s=tok; app=1');
+
+    expect(hubSaw).toHaveLength(2);
+    for (const h of hubSaw) expect(h.get('x-api-key')).toBeNull();
+    expect(hubSaw[1].get('cookie')).toBe('ahpv_s=tok; app=1');
+    // The app's own token still reaches it; the Hub key never does.
+    expect(appSaw[0].authorization).toBe('Bearer app-token');
+    for (const h of appSaw) expect(JSON.stringify(h)).not.toContain('ahub_');
+  });
+
+  it("keeps the previewed app's paths and query parameters as they are", async () => {
+    let seen: URL | null = null;
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-q': () => json({ id: 's-q', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme' }]),
+        [`GET /api/sessions/s-q/preview/proxy/api/users/${NS_A}dev`]: (_init, u) => {
+          seen = u;
+          return json({ ok: true });
+        },
+      },
+    });
+    const query = `projectId=local-a&agentId=${encodeURIComponent(`${NS_A}dev`)}&project_id=local-a`;
+    const res = await request(makeApp())
+      .get(`/api/sessions/s-q/preview/proxy/api/users/${NS_A}dev?${query}`)
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.status).toBe(200);
+    expect(seen!.search).toBe(`?${query}`);
+    const forwarded = (fetchMock.mock.calls as Array<[string, RequestInit]>).at(-1)!;
+    expect(new Headers(forwarded[1].headers).get('x-api-key')).toBeNull();
+  });
+
+  it('keeps a preview redirect on the Hub pointed at this server', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-r': () => json({ id: 's-r', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme' }]),
+        'GET /api/sessions/s-r/preview/proxy/login': () =>
+          new Response(null, {
+            status: 302,
+            headers: { Location: `${HUB_A}/api/sessions/s-r/preview/proxy/home?x=1` },
+          }),
+        'GET /api/sessions/s-r/preview/proxy/out': () =>
+          new Response(null, {
+            status: 302,
+            headers: { Location: 'https://idp.example.org/auth' },
+          }),
+      },
+    });
+    const app = makeApp();
+    const inner = await request(app)
+      .get('/api/sessions/s-r/preview/proxy/login')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .redirects(0);
+    expect(inner.status).toBe(302);
+    expect(inner.headers.location).toBe('/api/sessions/s-r/preview/proxy/home?x=1');
+    const out = await request(app)
+      .get('/api/sessions/s-r/preview/proxy/out')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .redirects(0);
+    expect(out.headers.location).toBe('https://idp.example.org/auth');
+  });
+
+  it('resolves relative and query-only preview redirects against the request', async () => {
+    const p = '/api/sessions/s-rel/preview/proxy';
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/sessions/s-rel': () => json({ id: 's-rel', agent_id: 'acme-dev' }),
+        'GET /api/agents': () => json([{ id: 'acme-dev', projectId: 'acme' }]),
+        [`GET ${p}/auth/login`]: () =>
+          new Response(null, { status: 302, headers: { Location: 'home' } }),
+        [`GET ${p}/auth/form`]: () =>
+          new Response(null, { status: 303, headers: { Location: '?step=2' } }),
+        [`GET ${p}/auth/up`]: () =>
+          new Response(null, { status: 302, headers: { Location: '../start' } }),
+      },
+    });
+    const app = makeApp();
+    const go = (path: string) =>
+      request(app).get(path).set(GATEWAY_PROJECT_HEADER, 'local-a').redirects(0);
+    expect((await go(`${p}/auth/login`)).headers.location).toBe(`${p}/auth/home`);
+    expect((await go(`${p}/auth/form`)).headers.location).toBe(`${p}/auth/form?step=2`);
+    expect((await go(`${p}/auth/up`)).headers.location).toBe(`${p}/start`);
+    expect(localRedirectLocation('x', [targetOf('local-a')], '/api/projects/acme/a/b')).toBe(
+      '/api/projects/local-a/a/x',
+    );
+  });
+
+  it('gives up on a download whose Hub stops sending, but not on an event stream', async () => {
+    const enc = new TextEncoder();
+    const stalled = () =>
+      new ReadableStream({
+        start(c) {
+          c.enqueue(enc.encode('part'));
+        },
+      });
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme/files/big': () =>
+          new Response(stalled(), { headers: { 'Content-Type': 'application/octet-stream' } }),
+        'GET /api/projects/acme/events': () =>
+          new Response(stalled(), { headers: { 'Content-Type': 'text/event-stream' } }),
+      },
+    });
+    const server = makeApp({ timeoutMs: 150 }).listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      const fetchRaw = (path: string, waitMs: number) =>
+        new Promise<string>((resolve) => {
+          const req = http.get(`http://127.0.0.1:${port}${path}`, (res) => {
+            res.on('data', () => {});
+            res.on('end', () => resolve('ended'));
+            res.on('error', () => resolve('aborted'));
+            res.on('close', () => resolve('aborted'));
+          });
+          req.on('error', () => resolve('aborted'));
+          setTimeout(() => {
+            req.destroy();
+            resolve('still open');
+          }, waitMs);
+        });
+      expect(await fetchRaw('/api/projects/local-a/files/big', 1500)).toBe('aborted');
+      await vi.waitFor(() => expect(hubGatewayStatus(targetOf('local-a'))).toBe('offline'));
+      expect(await fetchRaw('/api/projects/local-a/events', 600)).toBe('still open');
+    } finally {
+      server.close();
+    }
+  });
+});

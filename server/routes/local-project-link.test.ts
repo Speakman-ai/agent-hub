@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import createLocalProjectLinkRoutes from './local-project-link.js';
+import { gatewayLinkFor } from '../hub-gateway.js';
 import { setRemoteHubBridge, type RemoteHub, type RemoteHubBridge } from '../remote-hubs.js';
 import type { Project } from '../types.js';
 
@@ -219,6 +220,23 @@ describe('local project link routes', () => {
     expect(res.status).toBe(200);
     expect(res.body.check.verdict).toBe('matched');
     expect(res.body.remoteLink.gitRemoteName).toBe('origin');
+  });
+
+  it('turns the Hub gateway on only when the link asks for it', async () => {
+    git('remote', 'add', 'origin', HOSTED);
+    const plain = await request(makeApp())
+      .put(linkUrl)
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(plain.status).toBe(200);
+    expect(plain.body.remoteLink.gateway).toBeUndefined();
+    expect(gatewayLinkFor(project)).toBeNull();
+
+    const served = await request(makeApp())
+      .put(linkUrl)
+      .send({ hubId: 'h1', remoteProjectId: 'acme', gateway: true });
+    expect(served.status).toBe(200);
+    expect(served.body.remoteLink.gateway).toBe(true);
+    expect(gatewayLinkFor(project)?.projectId).toBe('acme');
   });
 
   it('does not offer to add a remote when the remote project has no hosted repo', async () => {

@@ -237,7 +237,9 @@ export async function remoteHubFetch(
   const res = await fetchImpl(`${base}${path.startsWith('/') ? path : `/${path}`}`, {
     ...init,
     headers,
-    redirect: 'error',
+    // Never follow a redirect: it would carry the key to wherever the Hub
+    // points. Callers that pass redirects on ask for 'manual' and get the 3xx.
+    redirect: init.redirect === 'manual' ? 'manual' : 'error',
   });
   if (await remoteKeyRejected(res)) {
     await markRemoteHubSignedOut(
