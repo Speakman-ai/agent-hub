@@ -10,12 +10,20 @@ import {
   unlinkLocalProject,
   unlinkWithDownload,
 } from './remote-project-link.js';
+import Database from 'better-sqlite3';
+import { initDb } from './db.js';
 import {
   beginLocalProjectTurn,
+  createRunnerSessionRow,
   getLinkTransfer,
   runnerAdmissionClosed,
   setRunnerBusySessions,
 } from './project-link-transfer.js';
+import {
+  clearDesktopRunnerSystemPrompt,
+  desktopRunnerSystemPromptFor,
+  setDesktopRunnerSystemPrompt,
+} from './desktop-runner/turn-context.js';
 import {
   createLocalRunnerHost,
   DESKTOP_RUNNER_IPC_IN,
@@ -391,7 +399,29 @@ function runnerHost() {
   const sent: HostOutboundMessage[] = [];
   let releaseCheck: () => void = () => {};
   const checking = new Promise<void>((resolve) => (releaseCheck = resolve));
-  const handleChat = vi.fn(async () => {});
+  const refused: string[] = [];
+  // Stands in for chat.ts: the same admission gate, then the user message write.
+  const handleChat = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    const admission = beginLocalProjectTurn(project.id, {
+      sessionId,
+      hubRunnerTurn: desktopRunnerSystemPromptFor(sessionId) !== undefined,
+    });
+    if (!admission) {
+      refused.push(sessionId);
+      return;
+    }
+    try {
+      // A ReAct continuation keeps the interaction admitted.
+      const continuation = admission.retain();
+      if (!continuation) throw new Error('continuation refused');
+      continuation();
+      db.prepare(
+        "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'work')",
+      ).run(randomUUID(), sessionId);
+    } finally {
+      admission();
+    }
+  });
   const deps = {
     getProjects: () => [project as unknown as HostProject],
     runnerAdmissionClosed,
@@ -403,7 +433,10 @@ function runnerHost() {
       engine,
       model,
     }: Parameters<LocalRunnerHostDeps['createSession']>[0]) => {
-      getStmts().createSession.run(id, agentId, name, engine, model, 0, 0, 1);
+      // The same wiring as server/index.ts.
+      createRunnerSessionRow(project.id, id, () =>
+        getStmts().createSession.run(id, agentId, name, engine, model, 0, 0, 1),
+      );
     },
     setSessionEngine: () => {},
     setEngineSessionId: () => {},
@@ -413,8 +446,8 @@ function runnerHost() {
     handleCancel: vi.fn(),
     isSessionBusy: () => false,
     addBroadcastTap: () => () => {},
-    setSystemPrompt: () => {},
-    clearSystemPrompt: () => {},
+    setSystemPrompt: setDesktopRunnerSystemPrompt,
+    clearSystemPrompt: clearDesktopRunnerSystemPrompt,
     ptyHost: { attach: vi.fn(), get: vi.fn() },
     send: (msg: unknown) => sent.push(msg as HostOutboundMessage),
     enginePreflight: {
@@ -449,7 +482,7 @@ function runnerHost() {
         systemPrompt: 'HUB',
       },
     });
-  return { sent, handleChat, turn, releaseCheck };
+  return { sent, handleChat, refused, turn, releaseCheck };
 }
 
 const unlinkForReal = () =>
@@ -528,5 +561,159 @@ describe('unlink and the desktop runner', () => {
     expect(runnerAdmissionClosed(project.id)).toMatch(/being unlinked/);
     await unlink();
     expect(runnerAdmissionClosed(project.id)).toBeNull();
+  });
+});
+
+describe('the desktop runner in a project linked by upload', () => {
+  const messages = (id: string) =>
+    count('SELECT COUNT(*) n FROM messages WHERE session_id = ?', id);
+  async function runTurn(runner: ReturnType<typeof runnerHost>, turnId: string, id: string) {
+    await runner.turn(turnId, id);
+    await vi.waitFor(() =>
+      expect(
+        runner.sent.some(
+          (m) =>
+            ['turn-done', 'turn-error'].includes(m.frame.type) &&
+            'turnId' in m.frame &&
+            m.frame.turnId === turnId,
+        ),
+      ).toBe(true),
+    );
+  }
+
+  it('starts a Local session and runs its turns while the archive stays read-only', async () => {
+    await link();
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    const runner = runnerHost();
+    runner.releaseCheck();
+    const hubSession = randomUUID();
+
+    await runTurn(runner, 't1', hubSession);
+    await runTurn(runner, 't2', hubSession);
+
+    expect(runner.sent.filter((m) => m.frame.type === 'turn-error')).toEqual([]);
+    expect(runner.refused).toEqual([]);
+    expect(getStmts().getSession.get(hubSession)).toMatchObject({ agent_id: localAgent() });
+    expect(messages(hubSession)).toBe(2);
+    db.prepare("UPDATE sessions SET name = 'Renamed on the Hub' WHERE id = ?").run(hubSession);
+
+    // The pre-link history is untouched and still refuses every write.
+    expect(messages(sessionId)).toBe(1);
+    expect(() =>
+      db
+        .prepare(
+          "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'late')",
+        )
+        .run(randomUUID(), sessionId),
+    ).toThrow(/read-only/);
+    expect(() => db.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(sessionId)).toThrow(
+      /read-only/,
+    );
+    expect(() => db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId)).toThrow(
+      /read-only/,
+    );
+    // An archived row cannot be turned into a runner row.
+    expect(() => createRunnerSessionRow(project.id, sessionId, () => {})).toThrow(
+      /new session row/,
+    );
+    // Ordinary local sessions and turns stay refused.
+    expect(() =>
+      getStmts().createSession.run(
+        randomUUID(),
+        localAgent(),
+        'Local',
+        'claude-code',
+        'auto',
+        0,
+        0,
+        1,
+      ),
+    ).toThrow(/read-only/);
+    expect(beginLocalProjectTurn(project.id)).toBeNull();
+    expect(beginLocalProjectTurn(project.id, { sessionId, hubRunnerTurn: true })).toBeNull();
+    // A runner row is only run by the runner: a local chat without the Hub's prompt is refused.
+    expect(
+      beginLocalProjectTurn(project.id, { sessionId: hubSession, hubRunnerTurn: false }),
+    ).toBeNull();
+  });
+
+  it('refuses a turn on an archived session id sent by the Hub', async () => {
+    await link();
+    const runner = runnerHost();
+    runner.releaseCheck();
+    await runTurn(runner, 'old', sessionId);
+    expect(runner.refused).toEqual([sessionId]);
+    expect(messages(sessionId)).toBe(1);
+  });
+
+  it('unlink replaces runner rows with the downloaded copy', async () => {
+    await link();
+    const runner = runnerHost();
+    runner.releaseCheck();
+    const hubSession = randomUUID();
+    await runTurn(runner, 't1', hubSession);
+    expect(messages(hubSession)).toBe(1);
+
+    await unlink();
+
+    expect(project.remoteLink).toBeUndefined();
+    expect(getStmts().getSession.get(hubSession)).toBeUndefined();
+    expect(
+      count('SELECT COUNT(*) n FROM project_link_runner_sessions WHERE project_id = ?', project.id),
+    ).toBe(0);
+    // Only the downloaded copy of the Hub's sessions remains, and it is ordinary local history.
+    expect(count('SELECT COUNT(*) n FROM sessions WHERE agent_id = ?', localAgent())).toBe(1);
+    const restored = (
+      db.prepare('SELECT id FROM sessions WHERE agent_id = ?').get(localAgent()) as { id: string }
+    ).id;
+    db.prepare("UPDATE sessions SET name = 'local again' WHERE id = ?").run(restored);
+  });
+
+  it('runs Local sessions for a project archived by an older build after a restart', async () => {
+    await link();
+    const restartDir = mkdtempSync(`${tmpdir()}/link-runner-restart-`);
+    const originalDir = process.env.AGENT_HUB_DATA_DIR!;
+    try {
+      await db.backup(`${restartDir}/agent-hub.db`);
+      // As written by a build without runner markers.
+      const old = new Database(`${restartDir}/agent-hub.db`);
+      const triggers = old
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%project_link_runner_sessions%'",
+        )
+        .all() as { name: string }[];
+      for (const { name } of triggers) old.exec(`DROP TRIGGER "${name}"`);
+      old.exec('DROP TABLE project_link_runner_sessions');
+      old.close();
+      initDb(restartDir);
+      const restarted = getDb();
+      expect(getLinkTransfer(project.id, restarted)?.phase).toBe('archived');
+      const hubSession = randomUUID();
+      createRunnerSessionRow(
+        project.id,
+        hubSession,
+        () =>
+          getStmts().createSession.run(
+            hubSession,
+            localAgent(),
+            'Cloud session',
+            'claude-code',
+            'auto',
+            0,
+            0,
+            1,
+          ),
+        restarted,
+      );
+      restarted
+        .prepare("INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'x')")
+        .run(randomUUID(), hubSession);
+      expect(() =>
+        restarted.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(sessionId),
+      ).toThrow(/read-only/);
+    } finally {
+      initDb(originalDir);
+      rmSync(restartDir, { recursive: true, force: true });
+    }
   });
 });
