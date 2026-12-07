@@ -18,8 +18,9 @@ import { LOCAL_PROJECT_FIELDS, isLocalProjectPatch } from '../shared/utils/setti
  * Project ids are rewritten local to remote in the path, query and JSON body,
  * and remote to local in JSON responses (`projectId`, `project_id`, and URLs
  * under `/api/projects/`). Agent callers (spawn keys, the global key, the
- * session header) never use the gateway: their access to linked projects is
- * the allowlisted board proxy in `remote-board-link.ts`.
+ * session header) reach only the project's board, wiki and skills, and read
+ * its notes and memory (`isAgentGatewayPath`): that is what the kanban and
+ * wiki wrappers of a Local session call.
  */
 import { createHash } from 'node:crypto';
 import { Readable, pipeline } from 'node:stream';
@@ -29,7 +30,10 @@ import { isLocalBundledServer } from './local-mode.js';
 import { isAgentCaller } from './routes/approvals.js';
 import { RemoteHubBridgeError, remoteHubFetch, remoteKeyRejected } from './remote-hubs.js';
 import { stripPairingCredentials } from './local-network.js';
-import { REMOTE_PROXY_TIMEOUT_MS, remoteHost } from './remote-board-link.js';
+import { REMOTE_PROXY_TIMEOUT_MS, remoteHost } from './linked-remote.js';
+import { isCloudRunLocalSession } from './desktop-runner/turn-context.js';
+import { collapseSessionIdList, isSingleSessionId } from './session-id-list.js';
+import type { AuthenticatedRequest } from './auth.js';
 import type { Project, ProjectRemoteLink } from './types.js';
 
 /** Request header naming the local project a session, agent or message id belongs to. */
@@ -612,6 +616,98 @@ const SEGMENT_OK = (seg: string): boolean => {
   }
   return decoded !== '.' && decoded !== '..' && !decoded.includes('/') && !decoded.includes('\\');
 };
+
+// Project skills live on the Hub project too: Skill Builder on a Local
+// session saves them there.
+const AGENT_READ_WRITE_ROOTS = new Set(['board', 'wiki', 'skills']);
+// Project notes and memory are read from Local sessions, never written.
+const AGENT_READ_ONLY_ROOTS = new Set(['notes', 'memory']);
+
+/**
+ * Whether an agent caller's `method` request to `rest` (the path after
+ * `/api/projects/<id>/`) goes to the Hub: the board and its sub-resources, the
+ * wiki and project skills for any method; notes and memory for reads only.
+ * Everything else an agent calls stays on this server.
+ */
+export function isAgentGatewayPath(rest: string, method = 'GET'): boolean {
+  const segments = rest.split('/');
+  const root = segments[0];
+  const read = method.toUpperCase() === 'GET' || method.toUpperCase() === 'HEAD';
+  if (!AGENT_READ_WRITE_ROOTS.has(root) && !(read && AGENT_READ_ONLY_ROOTS.has(root))) return false;
+  if (root === 'memory' && segments.length > 1) return false;
+  return segments.every(SEGMENT_OK);
+}
+
+/**
+ * Route for an agent's allowlisted project call. Unlike the UI's, it also
+ * serves a link still waiting for its migration onto the gateway: that
+ * project's board and wiki already live on the Hub.
+ */
+export function agentProjectRoute(
+  deps: Pick<HubGatewayDeps, 'findProject'>,
+  pathname: string,
+  method: string,
+): GatewayRoute | null {
+  if (!isLocalBundledServer()) return null;
+  const match = PROJECT_ROUTE_RE.exec(pathname);
+  if (!match || !isAgentGatewayPath(match[2], method)) return null;
+  let localId: string;
+  try {
+    localId = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  const project = deps.findProject(localId);
+  const link = project?.remoteLink;
+  if (!project || !link?.hubUrl || !link.projectId) return null;
+  const target = { project, link };
+  return {
+    target,
+    path: `/api/projects/${encodeURIComponent(link.projectId)}/${remoteSegments(match[2], target)}`,
+  };
+}
+
+const CARD_CREATE_RE = /^board\/cards$/;
+const EPIC_CREATE_RE = /^board\/epics$/;
+
+/** The session an agent caller runs in, from the session header or its spawn key. */
+function agentCallerSessionId(req: Request): string | null {
+  const raw = req.get('x-agent-hub-session-id');
+  const header = typeof raw === 'string' ? collapseSessionIdList(raw) : null;
+  if (isSingleSessionId(header)) return header;
+  return (req as AuthenticatedRequest).authSpawnSessionId?.trim() || null;
+}
+
+/**
+ * The JSON body an agent's board call sends to the Hub. A Local session runs
+ * under its Hub session id, so a card or epic it creates is linked to it. Any
+ * other session id means nothing on the Hub and is dropped.
+ */
+export function agentGatewayBody(
+  body: unknown,
+  method: string,
+  rest: string,
+  callerSessionId: string | null,
+): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const out = { ...(body as Record<string, unknown>) };
+  const runner = !!callerSessionId && isCloudRunLocalSession(callerSessionId);
+  if (!runner) {
+    delete out.sessionId;
+    delete out.session_id;
+    return out;
+  }
+  if (
+    method === 'POST' &&
+    CARD_CREATE_RE.test(rest) &&
+    !('sessionId' in out) &&
+    !('session_id' in out)
+  )
+    out.session_id = callerSessionId;
+  if (method === 'POST' && EPIC_CREATE_RE.test(rest) && !('sessionId' in out))
+    out.sessionId = callerSessionId;
+  return out;
+}
 
 const ID_ROUTE_RE = /^\/api\/(sessions|messages)\/([^/]+)(\/.*)?$/;
 const AGENT_ROUTE_RE = /^\/api\/agents\/([^/]+)(\/.*)?$/;
@@ -1237,6 +1333,7 @@ function setRequestBody(
   req: Request,
   init: RequestInit & { duplex?: 'half' },
   scope: HubScope | null,
+  patchJson: (body: unknown) => unknown = (body) => body,
 ): void {
   const method = (init.method ?? 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD') return;
@@ -1250,7 +1347,7 @@ function setRequestBody(
         parsed = req.body;
       }
     }
-    init.body = JSON.stringify(toRemoteIds(parsed ?? {}, scope));
+    init.body = JSON.stringify(toRemoteIds(patchJson(parsed ?? {}), scope));
   } else if (rawBody) {
     init.body = new Uint8Array(rawBody);
   } else if (req.readableEnded && Buffer.isBuffer(req.body)) {
@@ -1392,10 +1489,13 @@ export function createHubGatewayMiddleware(
     if (!isLocalBundledServer()) return next();
     const url = req.originalUrl || req.url;
     if (!url.startsWith('/api/')) return next();
-    if (isAgentCaller(req)) return next();
     const q = url.indexOf('?');
     const pathname = q >= 0 ? url.slice(0, q) : url;
     const query = new URLSearchParams(q >= 0 ? url.slice(q + 1) : '');
+    // Agents reach a linked project's board and wiki here; every other path
+    // they call stays local.
+    const agentRest = isAgentCaller(req) ? (PROJECT_ROUTE_RE.exec(pathname)?.[2] ?? '') : null;
+    if (agentRest !== null && !isAgentGatewayPath(agentRest, req.method)) return next();
     if (
       req.method === 'GET' &&
       (pathname === '/api/projects' || (pathname === '/api/agents' && !query.get('projectId')))
@@ -1412,15 +1512,18 @@ export function createHubGatewayMiddleware(
     const deadlineAt = Date.now() + timeoutMs;
     let route: GatewayRoute | null;
     try {
-      route = await resolveRoute(
-        deps,
-        req.method,
-        pathname,
-        query,
-        hintHeader?.trim() || null,
-        deadlineAt,
-        req.body,
-      );
+      route =
+        agentRest !== null
+          ? agentProjectRoute(deps, pathname, req.method)
+          : await resolveRoute(
+              deps,
+              req.method,
+              pathname,
+              query,
+              hintHeader?.trim() || null,
+              deadlineAt,
+              req.body,
+            );
     } catch (err) {
       if (err instanceof HubGatewayError) return sendGatewayError(res, err);
       return next(err);
@@ -1455,7 +1558,15 @@ export function createHubGatewayMiddleware(
     const method = req.method.toUpperCase();
     const opaque = isFileRoute(method, route.path);
     const init: RequestInit & { duplex?: 'half' } = { method, headers };
-    setRequestBody(req, init, opaque ? null : scope);
+    const callerSessionId = agentRest !== null ? agentCallerSessionId(req) : null;
+    setRequestBody(
+      req,
+      init,
+      opaque ? null : scope,
+      agentRest !== null
+        ? (body) => agentGatewayBody(body, method, agentRest, callerSessionId)
+        : undefined,
+    );
 
     const clientGone = watchClient(res);
     let upstream: globalThis.Response;

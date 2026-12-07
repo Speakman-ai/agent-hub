@@ -395,13 +395,111 @@ describe('project routes', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('does nothing outside the desktop server or for agent callers', async () => {
-    const res1 = await request(makeApp({ agentCaller: true })).get('/api/projects/local-a/board');
-    expect(res1.body.local).toBe(true);
+  it('does nothing outside the desktop server', async () => {
     process.env.AGENT_HUB_MODE = 'server';
-    const res2 = await request(makeApp()).get('/api/projects/local-a/board');
-    expect(res2.body.local).toBe(true);
+    const res = await request(makeApp()).get('/api/projects/local-a/board');
+    expect(res.body.local).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('agent callers (wrappers in a Local session)', () => {
+    it('forwards board, wiki and skill calls and reads of notes and memory to the Hub', async () => {
+      fakeHubs({
+        [HUB_A]: {
+          'GET /api/projects/acme/board': () => json({ columns: [], projectId: 'acme' }),
+          'GET /api/projects/acme/wiki/search': () => json({ results: [] }),
+          'POST /api/projects/acme/skills': () => json({ id: 'sk' }, 201),
+          'GET /api/projects/acme/notes': () => json([]),
+          'GET /api/projects/acme/memory': () => json({ memory: '' }),
+        },
+      });
+      const app = makeApp({ agentCaller: true });
+      const board = await request(app).get('/api/projects/local-a/board');
+      expect(board.body).toEqual({ columns: [], projectId: 'local-a' });
+      expect((await request(app).get('/api/projects/local-a/wiki/search?q=x')).status).toBe(200);
+      expect((await request(app).post('/api/projects/local-a/skills').send({})).status).toBe(201);
+      expect((await request(app).get('/api/projects/local-a/notes')).status).toBe(200);
+      expect((await request(app).get('/api/projects/local-a/memory')).status).toBe(200);
+      expect(calls().map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+        'GET /api/projects/acme/board',
+        'GET /api/projects/acme/wiki/search',
+        'POST /api/projects/acme/skills',
+        'GET /api/projects/acme/notes',
+        'GET /api/projects/acme/memory',
+      ]);
+      expect(calls()[0].headers.get('x-api-key')).toBe(KEYS[HUB_A]);
+    });
+
+    it('keeps every other path local, and notes and memory read-only', async () => {
+      const app = makeApp({ agentCaller: true });
+      for (const [method, path] of [
+        ['get', '/api/projects/local-a/sessions'],
+        ['get', '/api/projects/local-a/settings'],
+        ['post', '/api/projects/local-a/notes'],
+        ['get', '/api/projects/local-a/memory/x'],
+        ['get', '/api/projects/local-a/board/%2e%2e'],
+        ['get', '/api/sessions/s1'],
+        ['get', '/api/projects'],
+      ] as const) {
+        const res = await request(app)[method](path);
+        expect(res.body.local).toBe(true);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("links a card a Local session creates to its Hub session id, and drops any other session's id", async () => {
+      const { setDesktopRunnerSystemPrompt, clearDesktopRunnerSystemPrompt } =
+        await import('./desktop-runner/turn-context.js');
+      setDesktopRunnerSystemPrompt('hub-sess-1', 'prompt');
+      clearDesktopRunnerSystemPrompt('hub-sess-1');
+      fakeHubs({
+        [HUB_A]: {
+          'POST /api/projects/acme/board/cards': () => json({ id: 'c1' }, 201),
+          'POST /api/projects/acme/board/epics': () => json({ id: 'e1' }, 201),
+          'PUT /api/projects/acme/board/cards/c1': () => json({ id: 'c1' }),
+        },
+      });
+      const app = makeApp({ agentCaller: true });
+      await request(app)
+        .post('/api/projects/local-a/board/cards')
+        .set('X-Agent-Hub-Session-Id', 'hub-sess-1')
+        .send({ title: 't' });
+      await request(app)
+        .post('/api/projects/local-a/board/epics')
+        .set('X-Agent-Hub-Session-Id', 'hub-sess-1')
+        .send({ title: 'e' });
+      await request(app)
+        .put('/api/projects/local-a/board/cards/c1')
+        .set('X-Agent-Hub-Session-Id', 'plain-local-session')
+        .send({ title: 'u', sessionId: 'plain-local-session' });
+      const sent = calls();
+      expect(sent[0].body).toEqual({ title: 't', session_id: 'hub-sess-1' });
+      expect(sent[1].body).toEqual({ title: 'e', sessionId: 'hub-sess-1' });
+      expect(sent[2].body).toEqual({ title: 'u' });
+      expect(sent.every((c) => !c.headers.has('x-agent-hub-session-id'))).toBe(true);
+    });
+
+    it('sends a legacy link still waiting for migration to its Hub, and keeps unlinked projects local', async () => {
+      projects.push(linked('legacy', HUB_A, 'old', false));
+      fakeHubs({
+        [HUB_A]: {
+          'GET /api/projects/old/board': () => json({ columns: [] }),
+          'POST /api/projects/old/wiki': () => json({ ok: true }),
+        },
+      });
+      const app = makeApp({ agentCaller: true });
+      expect((await request(app).get('/api/projects/plain/board')).body.local).toBe(true);
+      expect((await request(app).get('/api/projects/legacy/board')).body).toEqual({ columns: [] });
+      expect((await request(app).post('/api/projects/legacy/wiki').send({})).body).toEqual({
+        ok: true,
+      });
+      // The UI still reads a legacy project's own data until it migrates.
+      expect((await request(makeApp()).get('/api/projects/legacy/board')).body.local).toBe(true);
+      expect(calls().map((c) => c.url)).toEqual([
+        `${HUB_A}/api/projects/old/board`,
+        `${HUB_A}/api/projects/old/wiki`,
+      ]);
+    });
   });
 
   it('refuses dot segments', async () => {
@@ -450,6 +548,26 @@ describe('project routes', () => {
 });
 
 describe('session, agent and message routing', () => {
+  it("sends Finalize on a linked project's Local session to its Hub, target branch included", async () => {
+    let sent: unknown;
+    fakeHubs({
+      [HUB_A]: {
+        'POST /api/projects/acme/sessions/hub-local-1/finalize': (init) => {
+          sent = JSON.parse(String(init.body));
+          return json({ ok: true, runId: 'r1' });
+        },
+      },
+    });
+    const res = await request(makeApp())
+      .post('/api/projects/local-a/sessions/hub-local-1/finalize')
+      .send({ automation: 'merge', targetBranch: 'release/2' });
+    expect(res.body).toEqual({ ok: true, runId: 'r1' });
+    expect(sent).toEqual({ automation: 'merge', targetBranch: 'release/2' });
+    expect(calls().map((c) => c.url)).toEqual([
+      `${HUB_A}/api/projects/acme/sessions/hub-local-1/finalize`,
+    ]);
+  });
+
   it('routes a session id seen in an earlier Hub response', async () => {
     fakeHubs({
       [HUB_B]: {

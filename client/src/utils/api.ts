@@ -757,82 +757,6 @@ export interface ProjectRemoteLinkWire {
 
 export type GitTransportWire = 'https' | 'ssh';
 
-export type CloudFinalizeAutomation = 'manual' | 'review' | 'push' | 'merge';
-
-export interface CloudHandoffWire {
-  localSessionId: string;
-  hubUrl: string;
-  remoteProjectId: string;
-  remoteProjectName: string;
-  branch: string;
-  baseBranch: string;
-  pushedSha: string;
-  automation: CloudFinalizeAutomation;
-  status: 'pushed' | 'handed_off';
-  handoffId: string | null;
-  cloudSessionId: string | null;
-  sessionUrl: string | null;
-  finalizeRunId: string | null;
-  remoteStatus: string | null;
-  remoteError: string | null;
-  failedRelinks: Array<{ cardId: string; error: string }>;
-  relinkPending?: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface CloudFinalizeFailureWire {
-  code: string;
-  step: 'push' | 'handoff' | null;
-  reason: string | null;
-  message: string;
-  gitOutput: string | null;
-  branch: string | null;
-  automation: CloudFinalizeAutomation;
-  retry: 'retry' | 'repush';
-  createdAt: string;
-}
-
-export interface CloudFinalizeStateWire {
-  available: boolean;
-  target: {
-    hubUrl: string;
-    host: string;
-    projectId: string;
-    projectName: string;
-    gitRemoteName: string;
-    githubRepo?: string | null;
-  } | null;
-  hub: { state: 'ok' | 'signed_out' | 'unreachable' | 'unavailable'; message: string | null };
-  isRepo: boolean;
-  branch: string | null;
-  headSha: string | null;
-  defaultBranch: string | null;
-  needsBranch: boolean;
-  branchHandedOff?: boolean;
-  suggestedBranch: string;
-  dirty: boolean;
-  changedFiles: string[];
-  suggestedCommitMessage: string | null;
-  handoff: CloudHandoffWire | null;
-  lastFailure?: CloudFinalizeFailureWire | null;
-}
-
-export interface CloudRelinkResultWire {
-  relinked: string[];
-  skipped: Array<{ cardId: string; reason: 'deleted' | 'claimed' }>;
-  failed: Array<{ cardId: string; error: string }>;
-}
-
-export interface CloudFinalizeStatusWire {
-  handoff: CloudHandoffWire | null;
-  failure?: CloudFinalizeFailureWire | null;
-  runStatus: string | null;
-  terminal: boolean;
-  error: string | null;
-  pollError?: string | null;
-}
-
 export interface ProjectLinkCheckWire {
   verdict: 'matched' | 'missing' | 'not_git_repo' | 'not_hosted';
   hubId: string;
@@ -1714,7 +1638,7 @@ export const api = {
       gitRemote?: { action: 'add' | 'set-url'; name: string };
     },
   ) =>
-    fetchJSON<{ remoteLink: ProjectRemoteLinkWire; check: ProjectLinkCheckWire }>(
+    fetchJSON<{ remoteLink: ProjectRemoteLinkWire; check: ProjectLinkCheckWire | null }>(
       `/local/projects/${encodeURIComponent(projectId)}/remote-link`,
       { method: 'PUT', body: JSON.stringify(body), timeout: 180_000 },
     ),
@@ -1728,29 +1652,6 @@ export const api = {
     fetchJSON<{ ok: true }>(`/local/projects/${encodeURIComponent(projectId)}/remote-link`, {
       method: 'DELETE',
     }),
-  getCloudFinalize: (sessionId: string) =>
-    fetchJSON<CloudFinalizeStateWire>(
-      `/local/sessions/${encodeURIComponent(sessionId)}/cloud-finalize`,
-      { timeout: 45_000 },
-    ),
-  startCloudFinalize: (
-    sessionId: string,
-    body: { automation: CloudFinalizeAutomation; commitMessage?: string; branchName?: string },
-  ) =>
-    fetchJSON<{ handoff: CloudHandoffWire; relink: CloudRelinkResultWire; created: boolean }>(
-      `/local/sessions/${encodeURIComponent(sessionId)}/cloud-finalize`,
-      { method: 'POST', body: JSON.stringify(body), timeout: 300_000 },
-    ),
-  retryCloudRelink: (sessionId: string) =>
-    fetchJSON<{ handoff: CloudHandoffWire; relink: CloudRelinkResultWire }>(
-      `/local/sessions/${encodeURIComponent(sessionId)}/cloud-finalize/relink`,
-      { method: 'POST', timeout: 60_000 },
-    ),
-  getCloudFinalizeStatus: (sessionId: string) =>
-    fetchJSON<CloudFinalizeStatusWire>(
-      `/local/sessions/${encodeURIComponent(sessionId)}/cloud-finalize/status`,
-      { timeout: 30_000 },
-    ),
   listApprovalRules: () =>
     fetchJSON<{ rules: ApprovalRuleWire[]; commandRules?: CommandApprovalRuleWire[] }>(
       '/me/approval-rules',

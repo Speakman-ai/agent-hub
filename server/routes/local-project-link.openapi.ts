@@ -167,7 +167,8 @@ export const LinkTransferSchema = registerComponent(
     phase: z.enum(['waiting', 'uploading', 'failed', 'imported', 'archived', 'restoring']),
     remoteLink: ProjectRemoteLinkSchema,
     check: ProjectLinkCheckSchema.nullable().openapi({
-      description: 'Null while unlinking a project that was added from a Hub, never uploaded.',
+      description:
+        'Null while unlinking a project that was added from a Hub, never uploaded, and while migrating a link made before linking uploaded data (no folder check is redone).',
     }),
     error: z.string().nullable(),
     unlink: z
@@ -204,7 +205,12 @@ registerPath({
     200: {
       description: 'Linked.',
       content: json(
-        z.object({ remoteLink: ProjectRemoteLinkSchema, check: ProjectLinkCheckSchema }),
+        z.object({
+          remoteLink: ProjectRemoteLinkSchema,
+          check: ProjectLinkCheckSchema.nullable().openapi({
+            description: 'Null when this resumed the migration of an older link.',
+          }),
+        }),
       ),
     },
     ...common,

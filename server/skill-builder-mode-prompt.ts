@@ -15,7 +15,7 @@ export function buildSkillBuilderModePreamble(args: {
   /**
    * The turn runs on the owner's machine (a desktop-run session). The skill
    * belongs to the Hub project, so it is saved through the desktop app's
-   * remote proxy, which forwards it with the user's key.
+   * Hub gateway, which forwards it with the user's key.
    */
   runsOnMachine?: boolean;
 }): string {

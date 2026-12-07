@@ -241,6 +241,26 @@ describe('ProjectRemoteLinkSection', () => {
     );
   });
 
+  it('retries the migration of an older link, which has no folder check, to its saved target', async () => {
+    const transfer = {
+      bundleId: 'migration-bundle',
+      phase: 'failed' as const,
+      remoteLink: { ...link, gateway: true },
+      check: null,
+      error: 'Hub import was not confirmed',
+    };
+    vi.mocked(api.getProjectLinkTransfer).mockResolvedValue({ transfer } as any);
+    render(<ProjectRemoteLinkSection project={{ ...project, remoteLink: link } as any} />);
+    fireEvent.click(await screen.findByText('Retry upload'));
+    await waitFor(() =>
+      expect(api.linkProjectRemote).toHaveBeenCalledWith(project.id, {
+        hubId: 'h1',
+        remoteProjectId: 'acme',
+        gitRemote: undefined,
+      }),
+    );
+  });
+
   it('explains the idle wait and automatically resumes the saved link', async () => {
     const transfer = {
       bundleId: 'waiting',

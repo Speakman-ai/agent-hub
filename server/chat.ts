@@ -128,17 +128,8 @@ import {
   resolveWorkspaceSkillsDir,
 } from './project-paths.js';
 import { getWikiContext } from './wiki.js';
-import {
-  applyRemoteBoardSpawnEnv,
-  formatLinkedRemotePromptSection,
-  loadRemoteBoardContext,
-  mergeRemoteBoardContext,
-} from './remote-board-link.js';
-import {
-  linkedRemoteForProjectId,
-  refreshRemoteWikiContext,
-  remoteWikiContextFor,
-} from './remote-wiki-context.js';
+import { applyLinkedBoardSpawnEnv } from './linked-remote.js';
+import { refreshRemoteWikiContext, remoteWikiContextFor } from './remote-wiki-context.js';
 import { WRITING_STYLE_BLOCK, WRITING_STYLE_FOLLOW_UP_BLOCK } from './writing-style-prompt.js';
 import { getMemoryContext, appendDailyNote, reconcileMemoryAfterSession } from './memory.js';
 import { listEnabledSkills } from './agent-skills-list.js';
@@ -481,7 +472,6 @@ import {
   sessionWorksInPlace,
 } from './project-mode.js';
 import { isWorkflowProject } from './project-mode-guards.js';
-import { admitAgentTurn } from './local-cloud-finalize.js';
 import { isSetupWizardSession } from './setup-wizard-session.js';
 import { isVotingScaffolderSession } from './voting-integration/scaffolder-session.js';
 import { mergeAllowlistedExtraEnv } from './extra-env-allowlist.js';
@@ -1480,8 +1470,6 @@ Still available mid-answer: emit a naked \`<agenthub:react>{"actions":[${example
 
   {
     if (projectId) {
-      const remoteLink = linkedRemoteForProjectId(projectId);
-      if (remoteLink) prompt += '\n\n' + formatLinkedRemotePromptSection(remoteLink);
       const wikiContext = remoteWikiContextFor(projectId) ?? getWikiContext(projectId);
       if (wikiContext) {
         prompt += '\n\n' + wikiContext;
@@ -3176,8 +3164,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     // the row when the turn reads it. Until a CLI actually receives it, it is
     // held here; any exit before that puts it back (see `finally`).
     let undeliveredPendingContext: string | null = null;
-    // Cloud Finalize folder reservation for this turn (see admitAgentTurn).
-    let releaseCloudReservation: () => void = () => {};
     const { sessionId } = msg;
     const persistHook = msg._onUserMessagePersisted;
     let persistReported = false;
@@ -3526,37 +3512,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           }
           if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
           reportUserMessagePersisted(false);
-          return;
-        }
-      }
-
-      // A local session handed to the cloud must not edit the branch it pushed,
-      // and no in-place session may edit a folder another session is finalizing.
-      // An admitted turn reserves its folder until it is in activeProcesses.
-      if (session) {
-        const admission = await admitAgentTurn(
-          sessionId,
-          // A desktop-run worktree belongs to this session alone: nothing to reserve.
-          sessionWorksInPlace(project as Project, session) && !desktopRunnerWorktreeFor(sessionId)
-            ? (project as Project).cwd
-            : null,
-          { sessionName: session.name, remoteLink: (project as Project).remoteLink ?? null },
-        );
-        releaseCloudReservation = admission.release;
-        if (admission.branchSwitch) {
-          const { from, to } = admission.branchSwitch;
-          persistCloseCardGateSystemMessage(
-            sessionId,
-            `${from} was handed off to the cloud, so this work continues on a new branch, ${to}, created from the current HEAD.`,
-            { kind: 'cloud_handoff_branch_switch', from, to },
-          );
-        }
-        if (admission.reason) {
-          const error = admission.reason;
-          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
-          else broadcast({ type: 'error', sessionId, error });
-          reportUserMessagePersisted(false);
-          drainQueue(sessionId);
           return;
         }
       }
@@ -4135,12 +4090,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       } catch {
         /* no-op — warning block simply omitted */
       }
-      // Linked local project: the session's card and epic live on the remote
-      // project, so the local board has nothing for this session.
-      const remoteBoard = await loadRemoteBoardContext(project as Project, sessionId).catch(
-        () => null,
-      );
-      if (remoteBoard) linkedCardForPr = remoteBoard.card;
       // Resolve the branch's open PR the same way the session header does:
       // linked card `pr_url`, else inferred from the session title (Resolve /
       // Review PR flows or a pasted PR URL). This keeps the "Active Pull
@@ -4193,11 +4142,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         epicSpecContext = null;
       }
 
-      const boardContext = mergeRemoteBoardContext(
-        { card: linkedCardForPr, epicSpecContext },
-        remoteBoard,
-      );
-
       // Scoping is planning-only unless the session is a spike: the build
       // lifecycle and "just build" sections would otherwise outweigh the
       // scoping preamble and the agent starts coding.
@@ -4230,8 +4174,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           branchPrUrl: resolvedBranchPrUrl,
           branchPrBase: session!.pr_base_branch?.trim() || linkedCardForPr?.pr_base_branch || null,
           defaultBranch: resolvedDefaultBranch,
-          sessionHasLinkedCard: boardContext.hasLinkedCard,
-          epicSpecContext: boardContext.epicSpecContext,
+          sessionHasLinkedCard: !!linkedCardForPr,
+          epicSpecContext,
           epicWorker: Boolean(linkedCardForPr?.epic_id),
           finalizeConfigured: worktreeHasFinalizeCi(session!.worktree_path),
           noGuardrails: sessionRunsWithoutGuardrails(project as Project, session),
@@ -5949,9 +5893,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // AGENT_HUB_PUBLIC_URL (config `publicUrl`). See resolveAgentHubApiBaseForSpawn.
         base.AGENT_HUB_URL = resolveAgentHubApiBaseForSpawn(config);
         base.PROJECT_ID = project.id;
-        // Linked local project: board and wiki wrappers go through the local
-        // proxy to the remote project. Everything else stays on this server.
-        applyRemoteBoardSpawnEnv(base, project as Project, base.AGENT_HUB_URL);
+        applyLinkedBoardSpawnEnv(base, project as Project, base.AGENT_HUB_URL);
         {
           const setup = getSessionStartupStatus(sessionId);
           if (setup && setup.status !== 'skipped') {
@@ -5967,13 +5909,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // assembly happens in its own closure further down the function and
         // doesn't see the prompt-builder closure's locals.
         try {
-          // A linked local project's card lives on the remote (cached read).
-          const remoteForEnv = await loadRemoteBoardContext(project, sessionId).catch(() => null);
-          const cardForEnv = remoteForEnv
-            ? (remoteForEnv.card ?? undefined)
-            : ((stmts as Stmts).getKanbanCardBySession?.get(sessionId) as
-                | KanbanCardRow
-                | undefined);
+          const cardForEnv = (stmts as Stmts).getKanbanCardBySession?.get(sessionId) as
+            | KanbanCardRow
+            | undefined;
           if (cardForEnv?.pr_url) {
             base.AGENT_HUB_BRANCH_PR_URL = cardForEnv.pr_url;
             if (cardForEnv.pr_base_branch) {
@@ -6245,7 +6183,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       cliIo.onSpawned(() => clearEphemeralBackgroundBash(sessionId));
 
       activeProcesses.set(sessionId, activeHandle);
-      releaseCloudReservation();
       if (turnStartLockHeld) {
         releaseSessionWorktreeLock(sessionId, 'turn-start');
         turnStartLockHeld = false;
@@ -9161,7 +9098,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (undeliveredPendingContext) {
         restoreUndeliveredPendingContext(sessionId, undeliveredPendingContext);
       }
-      releaseCloudReservation();
       if (turnStartLockHeld) {
         releaseSessionWorktreeLock(sessionId, 'turn-start');
         turnStartLockHeld = false;

@@ -61,9 +61,8 @@ test('an opened folder works in place: terminal open, uncommitted changes listed
   // A work-in-place session opens the terminal without being asked.
   await expect(page.getByTestId('session-terminal-pane')).toBeVisible();
 
-  // An unlinked work-in-place project has nothing for Finalize to ship.
+  // A work-in-place session has nothing for Finalize to ship.
   await expect(page.getByTestId('finalize-button')).toHaveCount(0);
-  await expect(page.getByTestId('cloud-finalize-open')).toHaveCount(0);
 
   writeFileSync(path.join(folder, 'notes.txt'), 'written outside the agent\n');
   // Narrow toolbars fold the session actions into a menu.

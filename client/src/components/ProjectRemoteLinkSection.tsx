@@ -217,18 +217,24 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
   const doLink = async (gitRemote?: { action: 'add' | 'set-url'; name: string }) => {
     // Submit what the shown check was for, never a selection it does not describe.
     if (mutatingRef.current) return;
-    const selected = transfer?.phase !== 'archived' && transfer ? transfer.check : check;
-    if (!selected) return;
-    if (!transfer && (selected.hubId !== hubId || selected.remoteProject.id !== remoteProjectId))
-      return;
+    const resuming = transfer && transfer.phase !== 'archived' ? transfer : null;
+    const selected = resuming ? resuming.check : check;
+    // A link made before uploads existed is migrated without a folder check:
+    // its saved transfer names the Hub project.
+    const target = selected
+      ? { hubId: selected.hubId, remoteProjectId: selected.remoteProject.id }
+      : resuming
+        ? { hubId: resuming.remoteLink.hubId, remoteProjectId: resuming.remoteLink.projectId }
+        : null;
+    if (!target) return;
+    if (!transfer && (target.hubId !== hubId || target.remoteProjectId !== remoteProjectId)) return;
     mutatingRef.current = true;
     setMutating('link');
     setError(null);
     try {
       await api.linkProjectRemote(project.id, {
-        hubId: selected.hubId,
-        remoteProjectId: selected.remoteProject.id,
-        ...(selected.github ? { transport } : {}),
+        ...target,
+        ...(selected?.github ? { transport } : {}),
         gitRemote,
       });
       const result = await api.getProjectLinkTransfer(project.id);

@@ -27,6 +27,9 @@ import {
   stageHubDownload,
   startLinkTransfer,
   snapshotLinkTransfer,
+  adoptLegacyRunnerSessions,
+  runnerSessionIds,
+  type LinkTransferState,
   uploadLinkTransfer,
   projectHasPreparingTurn,
   markProjectUnlinking,
@@ -34,6 +37,7 @@ import {
 } from './project-link-transfer.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { forgetHubGatewayProject } from './hub-gateway.js';
+import { linkedRemoteFetch, RemoteBoardError, remoteHost } from './linked-remote.js';
 import { projectWorksInPlace } from './project-mode.js';
 import {
   getRemoteHubBridge,
@@ -695,7 +699,7 @@ async function ensureFolderRemote(
 export async function linkLocalProject(
   deps: LinkDeps,
   input: LinkInput,
-): Promise<{ remoteLink: ProjectRemoteLink; check: LinkCheck }> {
+): Promise<{ remoteLink: ProjectRemoteLink; check: LinkCheck | null }> {
   const project = localProjectOrThrow(input.project);
   const db = getDb();
   if (linking.has(project.id))
@@ -739,36 +743,186 @@ export async function linkLocalProject(
       };
       state = startLinkTransfer(project, remoteLink, check, db);
     }
-    if (state.phase === 'waiting') {
-      const busySessionIds = deps.busySessionIds?.(project) ?? localLinkBusySessions(project, db);
-      if (busySessionIds.length || projectHasPreparingTurn(project.id)) {
+    await advanceLinkTransfer(deps, project, state, db);
+    return { remoteLink: project.remoteLink!, check: state.check };
+  } finally {
+    linking.delete(project.id);
+  }
+}
+
+/**
+ * Moves a started transfer on as far as it can: snapshot once the project is
+ * idle, upload the stored bundle, then save the link with `gateway: true`.
+ * The gateway takes over the project only at that last step. Throws
+ * `sessions_running` while local work is still running, or the upload error.
+ */
+async function advanceLinkTransfer(
+  deps: LinkDeps,
+  project: Project,
+  state: LinkTransferState,
+  db: ReturnType<typeof getDb>,
+): Promise<void> {
+  if (state.phase === 'waiting') {
+    const busySessionIds = deps.busySessionIds?.(project) ?? localLinkBusySessions(project, db);
+    if (busySessionIds.length || projectHasPreparingTurn(project.id)) {
+      throw new ProjectLinkError(
+        'sessions_running',
+        409,
+        'Waiting for local sessions to finish before uploading. New local turns are paused.',
+        { busySessionIds },
+      );
+    }
+    snapshotLinkTransfer(project, state, db);
+  }
+  if (state.phase === 'uploading' || state.phase === 'failed') {
+    await uploadLinkTransfer(project.id, state, db);
+  }
+  if (state.phase === 'imported') {
+    const previous = project.remoteLink;
+    project.remoteLink = { ...state.remoteLink, archiveBundleId: state.bundleId };
+    try {
+      deps.saveProjects();
+    } catch (err) {
+      project.remoteLink = previous;
+      throw err;
+    }
+    state.phase = 'archived';
+    saveLinkTransfer(project.id, state, db);
+    forgetHubGatewayProject(project.id);
+    deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
+  }
+}
+
+// ── migrate links made before uploads existed ─────────────────────────────
+
+/**
+ * A link made before linking uploaded the project's data: no `gateway`, and
+ * its local board, wiki and sessions still live here. Also true while its
+ * migration runs, since `gateway` is set only when the migration finishes.
+ */
+export function isLegacyLink(project: Project): boolean {
+  return !!project.remoteLink && !project.remoteLink.gateway;
+}
+
+export type LegacyMigrationResult =
+  | { status: 'migrated' }
+  /** Retry later: Hub down or signed out, local work running, upload not confirmed. */
+  | { status: 'pending'; code: string; message: string }
+  /** Retrying will not help until something changes (the Hub project is gone). */
+  | { status: 'blocked'; code: string; message: string };
+
+const HUB_SESSION_CHECK_CONCURRENCY = 6;
+
+/** Which of `sessionIds` are sessions on the Hub, so rows the desktop runner made for them. */
+async function hubSessionIds(
+  link: ProjectRemoteLink,
+  sessionIds: readonly string[],
+): Promise<string[]> {
+  const found: string[] = [];
+  let next = 0;
+  async function worker() {
+    while (next < sessionIds.length) {
+      const id = sessionIds[next++];
+      const res = await linkedRemoteFetch(
+        link,
+        `/api/sessions/${encodeURIComponent(id)}`,
+        { headers: { Accept: 'application/json' } },
+        REMOTE_TIMEOUT_MS,
+      );
+      await res.arrayBuffer().catch(() => null);
+      if (res.ok || res.status === 403) found.push(id);
+      else if (res.status !== 404)
         throw new ProjectLinkError(
-          'sessions_running',
-          409,
-          'Waiting for local sessions to finish before uploading. New local turns are paused.',
-          { busySessionIds },
+          'unreachable',
+          502,
+          `The Hub answered HTTP ${res.status} for a session check.`,
         );
-      }
-      snapshotLinkTransfer(project, state, db);
     }
-    if (state.phase === 'uploading' || state.phase === 'failed') {
-      await uploadLinkTransfer(project.id, state, db);
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(HUB_SESSION_CHECK_CONCURRENCY, sessionIds.length) }, worker),
+  );
+  return found;
+}
+
+/**
+ * Moves a link made before uploads existed onto the current model with the
+ * same steps as linking from settings: the project's local board, epics, wiki
+ * and sessions are uploaded to the Hub project and kept here as a read-only
+ * archive, and the link gets `gateway: true` so the Hub serves the project.
+ * The project row, id, folder and group label stay.
+ *
+ * Rows the desktop runner made for Hub sessions are asked about on the Hub
+ * first, marked as runner rows and left out of the upload, so they are not
+ * copied and keep running.
+ *
+ * Safe to repeat: nothing changes until the Hub answers, and once the
+ * transfer starts each call resumes its saved state, replaying the same
+ * stored bundle, which the Hub imports once.
+ */
+export async function migrateLegacyLink(
+  deps: LinkDeps,
+  project: Project,
+): Promise<LegacyMigrationResult> {
+  const db = getDb();
+  const link = project.remoteLink;
+  let state = getLinkTransfer(project.id, db);
+  const finishing = state?.phase === 'imported' && !!link?.gateway;
+  if (!link || (!isLegacyLink(project) && !finishing)) return { status: 'migrated' };
+  if (state?.phase === 'restoring' || state?.phase === 'archived')
+    return { status: 'blocked', code: 'unexpected_state', message: `Transfer is ${state.phase}.` };
+  if (linking.has(project.id))
+    return { status: 'pending', code: 'link_in_progress', message: 'A link is running.' };
+  linking.add(project.id);
+  try {
+    if (!state) {
+      // Nothing is touched until the Hub project answers, so a Hub that is
+      // down or signed out leaves the project working as it was.
+      const probe = await linkedRemoteFetch(
+        link,
+        `/api/projects/${encodeURIComponent(link.projectId)}`,
+        { headers: { Accept: 'application/json' } },
+        REMOTE_TIMEOUT_MS,
+      );
+      await probe.arrayBuffer().catch(() => null);
+      if (probe.status === 404)
+        return {
+          status: 'blocked',
+          code: 'unknown_remote_project',
+          message: `${link.projectId} no longer exists on ${remoteHost(link.hubUrl)}.`,
+        };
+      if (!probe.ok)
+        return {
+          status: 'pending',
+          code: 'unreachable',
+          message: `The Hub answered HTTP ${probe.status}.`,
+        };
+      const marked = new Set(runnerSessionIds(project.id, db));
+      const agents = JSON.stringify((project.agents ?? []).map((a) => a.id));
+      const unmarked = (
+        db
+          .prepare('SELECT id FROM sessions WHERE agent_id IN (SELECT value FROM json_each(?))')
+          .all(agents) as { id: string }[]
+      )
+        .map((r) => r.id)
+        .filter((id) => !marked.has(id));
+      const runnerIds = await hubSessionIds(link, unmarked);
+      // The link may have been removed or changed while the Hub answered.
+      if (project.remoteLink !== link || getLinkTransfer(project.id, db))
+        return { status: 'pending', code: 'link_changed', message: 'The link changed.' };
+      adoptLegacyRunnerSessions(project, runnerIds, db);
+      state = startLinkTransfer(project, { ...link, gateway: true }, null, db);
     }
-    if (state.phase === 'imported') {
-      const previous = project.remoteLink;
-      project.remoteLink = { ...state.remoteLink, archiveBundleId: state.bundleId };
-      try {
-        deps.saveProjects();
-      } catch (err) {
-        project.remoteLink = previous;
-        throw err;
-      }
-      state.phase = 'archived';
-      saveLinkTransfer(project.id, state, db);
-      forgetHubGatewayProject(project.id);
-      deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
-    }
-    return { remoteLink: project.remoteLink!, check: state.check! };
+    await advanceLinkTransfer(deps, project, state, db);
+    return { status: 'migrated' };
+  } catch (err) {
+    if (err instanceof RemoteBoardError || err instanceof ProjectLinkError)
+      return { status: 'pending', code: err.code, message: err.message };
+    return {
+      status: 'pending',
+      code: 'failed',
+      message: (err as Error)?.message || 'Migration failed',
+    };
   } finally {
     linking.delete(project.id);
   }
@@ -779,6 +933,12 @@ export function unlinkLocalProject(deps: LinkDeps, project: Project | null): voi
   if (!isLocalBundledServer()) localProjectOrThrow(project);
   if (!project) throw new ProjectLinkError('unknown_project', 404, 'Project not found');
   const p = project;
+  if (linking.has(p.id))
+    throw new ProjectLinkError(
+      'link_in_progress',
+      409,
+      'This link is being moved onto the Hub right now. Try again in a moment.',
+    );
   if (getLinkTransfer(p.id))
     throw new ProjectLinkError(
       'download_required',

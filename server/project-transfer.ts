@@ -204,6 +204,8 @@ export interface ExportOptions {
   bundleId?: string;
   pageSize?: number;
   now?: () => Date;
+  /** Sessions of the project's agents to leave out. */
+  excludeSessionIds?: readonly string[];
 }
 
 /**
@@ -247,9 +249,13 @@ function* exportFrom(opts: ExportOptions): Generator<TransferLine> {
     | undefined;
   const boardId = board?.id ?? null;
 
+  const excluded = opts.excludeSessionIds ?? [];
   const sessionWhere = agentIds.length
-    ? `FROM sessions WHERE agent_id IN (${placeholders(agentIds.length)})`
+    ? `FROM sessions WHERE agent_id IN (${placeholders(agentIds.length)})${
+        excluded.length ? ` AND id NOT IN (${placeholders(excluded.length)})` : ''
+      }`
     : 'FROM sessions WHERE 0';
+  const sessionParams = [...agentIds, ...(agentIds.length ? excluded : [])];
   const empty = new Set<string>();
   const cardIds = boardId
     ? idSet(db, 'SELECT id FROM kanban_cards WHERE board_id = ?', [boardId])
@@ -263,7 +269,7 @@ function* exportFrom(opts: ExportOptions): Generator<TransferLine> {
   const specIds = boardId
     ? idSet(db, 'SELECT id FROM kanban_epic_spec_items WHERE board_id = ?', [boardId])
     : empty;
-  const sessionIds = idSet(db, `SELECT id ${sessionWhere}`, agentIds);
+  const sessionIds = idSet(db, `SELECT id ${sessionWhere}`, sessionParams);
 
   const count = (sql: string, params: unknown[]): number =>
     (db.prepare(sql).get(...params) as { n: number }).n;
@@ -277,7 +283,7 @@ function* exportFrom(opts: ExportOptions): Generator<TransferLine> {
     session: sessionIds.size,
     message: count(
       `SELECT COUNT(*) AS n FROM messages WHERE session_id IN (${sessionSub})`,
-      agentIds,
+      sessionParams,
     ),
   };
   if (boardId) {
@@ -383,7 +389,7 @@ function* exportFrom(opts: ExportOptions): Generator<TransferLine> {
   const eventsFor = db.prepare(
     `SELECT * FROM session_events WHERE parent_kind = 'message' AND parent_id IN (SELECT value FROM json_each(?)) ORDER BY parent_id, seq`,
   );
-  for (const session of pagedRows(db, sessionWhere, agentIds, pageSize)) {
+  for (const session of pagedRows(db, sessionWhere, sessionParams, pageSize)) {
     for (const key of ['sidebar_parent_id', 'spawned_from_session_id']) {
       keepRef(session, key, sessionIds);
     }
