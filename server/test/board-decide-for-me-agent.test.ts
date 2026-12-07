@@ -1,10 +1,27 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import supertest from 'supertest';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import createBoardRoutes from '../routes/board.js';
 import type { RouteDeps, Project, AgentLookup } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
+
+vi.mock('../session-ownership.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../session-ownership.js')>();
+  return {
+    ...actual,
+    getSessionOwner: (id: string) => (id === 'agent-session' ? 'session-owner' : null),
+    setSessionOwner: (sessionId: string, ownerId: string | null) => {
+      ownerWrites.push({ sessionId, ownerId });
+    },
+  };
+});
+
+vi.mock('../session-checkpoint-rewind.js', () => ({
+  enrichSessionForClient: (row: unknown) => row,
+}));
+
+const ownerWrites = vi.hoisted(() => [] as Array<{ sessionId: string; ownerId: string | null }>);
 
 // ═══════════════════════════════════════════════════════════════════
 // POST /board/spec-items/:id/decide-for-me — explicit agent must belong
@@ -104,5 +121,105 @@ describe('decide-for-me — agent project membership', () => {
     expect((res.body as { error?: string }).error ?? '').not.toMatch(
       /does not belong to this project/i,
     );
+  });
+});
+
+// The global API key sets no authUserId; an agent calling through it acts as
+// its session's owner. Passing the auth gate is shown by reaching the agent
+// membership check (400) instead of the 401.
+function buildGlobalKeyApp() {
+  const app = express();
+  app.use(express.json());
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    (req as AuthenticatedRequest).authRole = 'Owner';
+    (req as AuthenticatedRequest).authViaApiKey = true;
+    next();
+  });
+  app.use(createBoardRoutes(makeDeps(() => null)));
+  return supertest(app);
+}
+
+describe('decide-for-me — global API key', () => {
+  it('acts as the session owner named by X-Agent-Hub-Session-Id', async () => {
+    const res = await buildGlobalKeyApp()
+      .post(url)
+      .set('X-Agent-Hub-Session-Id', 'agent-session')
+      .send({ agentId: 'ghost-agent' });
+    expect(res.status).toBe(400);
+    expect((res.body as { error: string }).error).toMatch(/does not belong to this project/i);
+  });
+
+  it('acts as the owner of a body sessionId', async () => {
+    const res = await buildGlobalKeyApp()
+      .post(url)
+      .send({ agentId: 'ghost-agent', sessionId: 'agent-session' });
+    expect(res.status).toBe(400);
+  });
+
+  it('refuses the global key with no session', async () => {
+    const res = await buildGlobalKeyApp().post(url).send({ agentId: 'ghost-agent' });
+    expect(res.status).toBe(401);
+    expect((res.body as { error: string }).error).toMatch(/Authentication required/);
+  });
+
+  it('refuses a session id whose owner is unknown', async () => {
+    const res = await buildGlobalKeyApp()
+      .post(url)
+      .set('X-Agent-Hub-Session-Id', 'unowned-session')
+      .send({ agentId: 'ghost-agent' });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('decide-for-me — global API key starts the research session', () => {
+  it('creates the session for the calling session owner and dispatches research', async () => {
+    ownerWrites.length = 0;
+    const created: string[] = [];
+    const handleChat = vi.fn().mockResolvedValue(undefined);
+    const deps = makeDeps((id) =>
+      id === 'local-agent'
+        ? ({
+            project: PROJECT,
+            agent: { id: 'local-agent', name: 'Local', engine: 'claude-code' },
+          } as unknown as AgentLookup)
+        : null,
+    );
+    const noop = { run: () => {} };
+    Object.assign(deps.stmts, {
+      createSession: { run: (id: string) => created.push(id) },
+      getSession: { get: (id: string) => ({ id, agent_id: 'local-agent', state: 'idle' }) },
+      updateSessionMode: noop,
+      updateSessionLinkedEpic: noop,
+      updateSessionLinkedSpecItem: noop,
+      updateSessionFinalizeAutomation: noop,
+      updateKanbanSpecItem: noop,
+    });
+    deps.handleChat = handleChat as unknown as RouteDeps['handleChat'];
+
+    const app = express();
+    app.use(express.json());
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      (req as AuthenticatedRequest).authRole = 'Owner';
+      (req as AuthenticatedRequest).authViaApiKey = true;
+      next();
+    });
+    app.use(createBoardRoutes(deps));
+
+    const res = await supertest(app)
+      .post(url)
+      .set('X-Agent-Hub-Session-Id', 'agent-session')
+      .send({ agentId: 'local-agent' });
+
+    expect(res.status).toBe(200);
+    const body = res.body as { sessionId: string; agentId: string };
+    expect(body.agentId).toBe('local-agent');
+    expect(created).toEqual([body.sessionId]);
+    expect(ownerWrites).toEqual([{ sessionId: body.sessionId, ownerId: 'session-owner' }]);
+    expect(handleChat).toHaveBeenCalledTimes(1);
+    expect(handleChat.mock.calls[0][1]).toMatchObject({
+      type: 'chat',
+      agentId: 'local-agent',
+      sessionId: body.sessionId,
+    });
   });
 });

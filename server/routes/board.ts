@@ -56,6 +56,7 @@ import {
   maybeRenameSessionForLinkedCard,
   resolveCardSessionId,
 } from '../kanban-caller-session.js';
+import { resolveActingUserId } from '../acting-user.js';
 import { parsePrBaseBranchInput } from '../kanban-pr-base.js';
 import {
   epicWorkersFollowingEpicBase,
@@ -84,12 +85,7 @@ import {
 } from '../kanban-assign-model.js';
 import { sanitizeOrchestrationBudgetsPartial } from '../orchestration-budgets.js';
 import { maybeStartKanbanColumnWorkflowRuns } from '../workflow-triggers.js';
-import {
-  setSessionOwner,
-  resolveOwnerUserId,
-  getSessionOwner,
-  userOwnsSession,
-} from '../session-ownership.js';
+import { setSessionOwner, resolveOwnerUserId, userOwnsSession } from '../session-ownership.js';
 import { setEpicSessionPlanning } from '../epic-session-planning.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
 import { recomputeEpicManagerState, recomputeSessionState } from '../session-state.js';
@@ -571,28 +567,6 @@ function loadRequestAssignableUsers(req: Request): ReturnType<typeof loadAssigna
   return loadAssignableUsers((req as AuthenticatedRequest).authOrgId);
 }
 
-/**
- * Resolve the user acting under this request, so a newly created card / epic
- * can default its lead to "whoever created it":
- *
- *   1. A human (JWT or per-user `ahub_*` API key) → `resolveOwnerUserId(req)`.
- *   2. An agent spawned on a user's behalf. On JWT-only deployments the spawn
- *      key already resolves to the owner via (1); on deployments with a global
- *      break-glass `AGENT_HUB_API_KEY` there is no `authUserId`, so fall back
- *      to the owner of the linked / spawn session (the `X-Agent-Hub-Session-Id`
- *      header every wrapper sends, or an explicit body `sessionId`).
- */
-function resolveActingUserId(req: Request, sessionId: string | null | undefined): string | null {
-  const direct = resolveOwnerUserId(req as AuthenticatedRequest);
-  if (direct) return direct;
-  const resolvedSessionId = resolveCardSessionId(req, sessionId ?? undefined);
-  if (resolvedSessionId) {
-    const owner = getSessionOwner(resolvedSessionId);
-    if (owner) return owner;
-  }
-  return null;
-}
-
 function normalizeAssignedUserForCreate(
   req: Request,
   assignedUserId: string | null | undefined,
@@ -610,7 +584,7 @@ function normalizeAssignedUserForCreate(
   // the acting user so "anything created under my profile" gets me as lead —
   // for cards I create in the UI (the modal sends an explicit null when no
   // lead is picked) and for cards / epics an agent creates on my behalf.
-  const actingUserId = resolveActingUserId(req, sessionId);
+  const actingUserId = resolveActingUserId(req, sessionId ?? undefined);
   if (!actingUserId) return null;
   const normalizedActing = normalizeAssignedUserId(actingUserId, assignableUsers);
   return normalizedActing === 'invalid' ? null : normalizedActing;
@@ -669,7 +643,7 @@ function broadcastCardAssigned(
 ): void {
   if (!args.assignedUserId) return;
   // An agent acting for its session owner counts as that owner.
-  const actor = resolveActingUserId(req, args.sessionId);
+  const actor = resolveActingUserId(req, args.sessionId ?? undefined);
   if (actor && actor === args.assignedUserId) return;
   broadcast({
     type: 'card_assigned',
@@ -2435,7 +2409,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     async (req: Request, res: Response) => {
       const parsed = parseBody(EpicSessionPlanningRequestSchema, req, res);
       if (!parsed) return;
-      const ownerUserId = resolveOwnerUserId(req as AuthenticatedRequest);
+      const ownerUserId = resolveActingUserId(req, parsed.sessionId);
       if (!ownerUserId) {
         return res.status(401).json({ error: 'Authentication required' });
       }
@@ -2866,7 +2840,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       const project = findProject(req.params.projectId as string);
       if (!project) return res.status(404).json({ error: 'Project not found' });
 
-      const ownerUserId = resolveOwnerUserId(req as AuthenticatedRequest);
+      const ownerUserId = resolveActingUserId(req, parsed.sessionId);
       if (!ownerUserId) {
         return res.status(401).json({ error: 'Authentication required to run Decide for me' });
       }
