@@ -32,12 +32,21 @@ export interface GithubCardOnMergeArgs {
   headRef?: string | null;
   mergedBy: string;
   mergeMethod?: string | null;
+  /** Local merges: worktrees left on the base's old commit, named in the comment. */
+  staleWorktrees?: ReadonlyArray<{ path: string; command: string }>;
 }
 
 function mergeComment(args: GithubCardOnMergeArgs): string {
   const how = `(${args.mergeMethod ?? 'squash'}) by ${args.mergedBy}`;
   const local = parseLocalShipUrl(args.prUrl);
-  if (local) return `Merged ${local.headBranch} into ${local.baseBranch} locally ${how}`;
+  if (local) {
+    const merged = `Merged ${local.headBranch} into ${local.baseBranch} locally ${how}`;
+    const behind = (args.staleWorktrees ?? []).map(
+      (t) =>
+        `${t.path} still has the old ${local.baseBranch} files. Run \`${t.command}\` in that folder to bring it level.`,
+    );
+    return [merged, ...behind].join('\n\n');
+  }
   return `Merged PR #${args.prNumber ?? '?'} ${how}`;
 }
 
