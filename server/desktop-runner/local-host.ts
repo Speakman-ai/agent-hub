@@ -56,6 +56,7 @@ import {
   type DesktopTurnAccess,
   type HubTurnFrame,
   type HubReviewDiffFrame,
+  type HubCodeFilesFrame,
   type HubReviewBranchesFrame,
   type ReviewBranchRef,
   type HubFinalizeGitFrame,
@@ -114,6 +115,12 @@ import type {
 import type { FlowValuesResult, HubFlowSecretClient } from '../devtools/devtools-flows.js';
 import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
 import { LocalFinalizeGitError } from './local-finalize-git.js';
+import {
+  CODE_FILES_FAILURE,
+  folderHasActiveWriter,
+  runCodeFilesOp,
+} from '../session-code-files.js';
+import { HostWorktreeIo } from '../session-env/worktree-io.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -263,6 +270,12 @@ export interface LocalRunnerHostDeps {
   handleCancel(sessionId: string, reason?: 'mode_change'): void;
   /** A CLI is running or a message is queued for the session. */
   isSessionBusy(sessionId: string): boolean;
+  /**
+   * Whether any session of this computer's server (a local session, or a
+   * Hub session running here) is running in `folder`. Absent: only this
+   * host's own turns are known.
+   */
+  isFolderBusy?(folder: string): boolean;
   addBroadcastTap(tap: (data: Record<string, unknown>) => void): () => void;
   /**
    * Use the Hub's prompt and workspace access for this session's spawns,
@@ -1398,6 +1411,64 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         `[desktop-runner] branch list for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
       );
       fail('failed', `Could not list the branches: ${gitFailureReason(err)}.`);
+    }
+  }
+
+  /** The folder a running turn of this host writes in, when it is known. */
+  function runningFolder(sessionId: string): string | null {
+    const cached = worktrees.get(sessionId);
+    if (cached) return cached;
+    if (deps.prepareWorktree) return null;
+    const row = deps.getSession(sessionId);
+    const project = row
+      ? deps.getProjects().find((p) => p.agents.some((a) => a.id === row.agent_id))
+      : undefined;
+    return project?.cwd ?? null;
+  }
+
+  /**
+   * Answer `code-files`: run the browser Code view's op in the session's
+   * folder on this computer, with the same code the Hub runs on its own
+   * worktrees.
+   */
+  async function codeFiles(
+    hub: { hubUrl: string; hubId: string | null },
+    frame: HubCodeFilesFrame,
+  ) {
+    const { requestId, sessionId } = frame;
+    const reply = (status: number, body: Record<string, unknown>) =>
+      out(hub.hubUrl, { type: 'code-files-result', requestId, sessionId, status, body });
+    try {
+      const resolved = await reviewFolder(hub, sessionId, frame.remoteProjectId);
+      if (!resolved.ok) {
+        reply(resolved.code === 'failed' ? 409 : 404, {
+          error: resolved.code,
+          message: redact(resolved.message),
+        });
+        return;
+      }
+      const folder = resolved.folder;
+      const result = await runCodeFilesOp(
+        {
+          io: new HostWorktreeIo(folder),
+          mode: 'branch',
+          baseBranch: frame.baseBranch ?? null,
+          writerActive: () =>
+            deps.isSessionBusy(sessionId) ||
+            deps.isFolderBusy?.(folder) === true ||
+            folderHasActiveWriter(folder, [...busySessions].map(runningFolder)),
+        },
+        frame,
+      );
+      reply(result.status, result.body);
+    } catch (err) {
+      logger.warn(
+        `[desktop-runner] code view ${frame.op} for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
+      );
+      reply(500, {
+        error: CODE_FILES_FAILURE[frame.op],
+        message: redact(`The ${frame.op} step failed: ${gitFailureReason(err)}.`),
+      });
     }
   }
 
@@ -2841,6 +2912,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         break;
       case 'review-branches':
         void reviewBranches(hub, frame);
+        break;
+      case 'code-files':
+        void codeFiles(hub, frame);
         break;
       case 'worktree-cleanup':
         void cleanupWorktree(hub, frame);

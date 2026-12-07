@@ -1871,6 +1871,9 @@ registerPath({
     200: { description: 'Session change summary.', content: jsonContent(SessionChangesComponent) },
     404: errorResponse('Session not found.'),
     500: errorResponse('Failed to compute session changes.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
   },
 });
 
@@ -1897,6 +1900,9 @@ registerPath({
       'Session not found, has no worktree or git folder, or file is not a session change.',
     ),
     500: errorResponse('Failed to compute file diff.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
   },
 });
 
@@ -1940,6 +1946,9 @@ registerPath({
     },
     404: errorResponse('Session not found or has no worktree.'),
     500: errorResponse('Failed to list commits.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
   },
 });
 
@@ -1969,6 +1978,9 @@ registerPath({
       'Session not found, has no worktree, or the commit is not a session commit.',
     ),
     500: errorResponse('Failed to read the commit.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
   },
 });
 
@@ -1989,6 +2001,143 @@ registerPath({
       'Session not found, has no worktree, or the commit is not a session commit.',
     ),
     500: errorResponse('Failed to compute the diff.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
+  },
+});
+
+export const SessionFileWriteBody = z
+  .object({
+    path: z.string().min(1).openapi({ description: 'Path relative to the session folder.' }),
+    content: z
+      .string()
+      .openapi({ description: 'The new file text (UTF-8, at most 1,000,000 bytes).' }),
+    version: z.string().min(1).openapi({
+      description:
+        'The `version` the editor read. The save is refused when the file no longer has it.',
+    }),
+  })
+  .openapi('SessionFileWriteRequest');
+
+const SessionFileEntryComponent = registerComponent(
+  'SessionFileEntry',
+  z.object({ name: z.string(), path: z.string(), directory: z.boolean() }),
+);
+
+// GET /api/sessions/:sessionId/files
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/files',
+  tags: ['Sessions'],
+  summary: "List one folder of a session's worktree",
+  description:
+    "Entries of one folder in the session's worktree (or, for a desktop-run session, its folder on that computer), folders first. `.git` is never listed. Capped at 2000 entries.",
+  request: {
+    params: sessionIdParams,
+    query: z.object({
+      path: z.string().optional().openapi({ description: 'Folder path; the root when absent.' }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'Folder entries.',
+      content: jsonContent(
+        z.object({
+          path: z.string(),
+          entries: z.array(SessionFileEntryComponent),
+          truncated: z.boolean(),
+        }),
+      ),
+    },
+    400: errorResponse('Invalid folder path, or not a folder.'),
+    404: errorResponse('Session not found, has no worktree, or the folder does not exist.'),
+    500: errorResponse('Failed to list the folder.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
+  },
+});
+
+const SessionFileReadComponent = registerComponent(
+  'SessionFileContent',
+  z
+    .object({
+      path: z.string(),
+      size: z.number().int(),
+      tooLarge: z.boolean(),
+      binary: z.boolean(),
+      unsupportedEncoding: z.boolean().optional().openapi({
+        description: 'True for a text file that is not valid UTF-8; it is not offered for editing.',
+      }),
+      version: z.string().nullable().openapi({
+        description: 'Opaque version of the bytes read (sha256); send it back to save.',
+      }),
+      content: z
+        .string()
+        .optional()
+        .openapi({ description: 'UTF-8 text; absent for binary, too large or non-UTF-8 files.' }),
+    })
+    .openapi({ description: 'One file of the session folder, for the browser editor.' }),
+);
+
+// GET /api/sessions/:sessionId/file
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/file',
+  tags: ['Sessions'],
+  summary: "Read one file of a session's worktree",
+  description:
+    'Text and version of one file, for the browser Code view editor. Files over 1,000,000 bytes report `tooLarge` and binary files report `binary`, both without content. Paths in `.git` or outside the folder (symlinks followed) are refused.',
+  request: {
+    params: sessionIdParams,
+    query: z.object({ path: z.string().openapi({ description: 'File path.' }) }),
+  },
+  responses: {
+    200: { description: 'File content.', content: jsonContent(SessionFileReadComponent) },
+    400: errorResponse('Missing or invalid path, or not a file.'),
+    404: errorResponse('Session not found, has no worktree, or the file does not exist.'),
+    500: errorResponse('Failed to read the file.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
+  },
+});
+
+// PUT /api/sessions/:sessionId/file
+registerPath({
+  method: 'put',
+  path: '/api/sessions/{sessionId}/file',
+  tags: ['Sessions'],
+  summary: "Save one file of a session's worktree",
+  description:
+    "Writes the file only if it still has the `version` the editor read; otherwise answers 409 with the current version, and refuses any save while the session's agent turn is running, so an agent's write is never overwritten silently. A successful save broadcasts `code_changed` for the session, and the agent reads the file from disk on its next turn.",
+  request: { params: sessionIdParams, body: { content: jsonContent(SessionFileWriteBody) } },
+  responses: {
+    200: {
+      description: 'Saved.',
+      content: jsonContent(
+        z.object({ path: z.string(), version: z.string(), size: z.number().int() }),
+      ),
+    },
+    400: errorResponse('Invalid body or path, or not a file.'),
+    404: errorResponse('Session not found or has no worktree.'),
+    409: {
+      description:
+        "Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), or the session's agent turn is running and may be writing files (`agent_running`).",
+      content: jsonContent(
+        z.object({
+          error: z.enum(['stale_version', 'agent_running']),
+          message: z.string(),
+          currentVersion: z.string().nullable().optional(),
+        }),
+      ),
+    },
+    413: errorResponse('The content is larger than 1,000,000 bytes.'),
+    500: errorResponse('Failed to save the file.'),
+    503: errorResponse(
+      'A desktop-run session whose computer is offline, too old to answer, or did not answer in time.',
+    ),
   },
 });
 

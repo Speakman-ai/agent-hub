@@ -32,6 +32,7 @@ import {
   AddSessionAgentRequestSchema,
   PutSessionAgentModelRequestSchema,
   PutSessionAgentEngineRequestSchema,
+  SessionFileWriteBody,
 } from './sessions.openapi.js';
 import {
   normalizeSessionMode,
@@ -126,18 +127,16 @@ import { checkWorktreeChanges } from '../auto-git.js';
 import { hasPublishableChanges, makeNetDiffProbe } from '../finalize/net-diff.js';
 import { syncLinkedCardToSessionStatus } from '../session-card-status.js';
 import { createCliTitleCompleter } from '../title-completer.js';
+import { parseCommitSha, resolveWorktreeRelativePath } from '../session-changes.js';
 import {
-  computeSessionChanges,
-  computeFileDiff,
-  computeCommitFileDiff,
-  computeCommitFiles,
-  isInsideGitWorkTree,
-  listSessionChangedPaths,
-  listSessionCommits,
-  parseCommitSha,
-  resolveWorktreeRelativePath,
-  type ChangesDiffBase,
-} from '../session-changes.js';
+  CODE_FILES_FAILURE,
+  folderHasActiveWriter,
+  runCodeFilesOp,
+  sessionWorkFolder,
+  type CodeFilesOpRequest,
+  type CodeFilesReply,
+} from '../session-code-files.js';
+import { resolveSessionPrBaseBranch } from '../kanban-pr-base.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-io.js';
 import { closeBrowserSession } from '../browser.js';
 import { checkDesktopRunnerCreate } from '../desktop-runner/session-create.js';
@@ -1552,176 +1551,157 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     return { kind: 'none' };
   }
 
-  router.get('/api/sessions/:sessionId/changes', async (req: Request, res: Response) => {
-    const id = req.params.sessionId as string;
-    if (!userOwnsSession(req as AuthenticatedRequest, id)) {
-      return res.status(404).json({ error: 'Session not found' });
-    }
-    const session = stmts.getSession.get(id) as SessionRow | undefined;
-    if (!session) return res.status(404).json({ error: 'Session not found' });
-    const emptySummary = (diffBase: ChangesDiffBase, notGitRepo: boolean) => ({
-      diffBase,
-      notGitRepo,
-      baseBranch: null,
-      baseSha: null,
-      headSha: null,
-      branch: session.worktree_branch ?? null,
-      dirty: false,
-      files: [],
-      truncated: false,
-    });
-    try {
-      const target = await resolveChangesTarget(session);
-      if (target.kind === 'none') return res.json(emptySummary('branch', false));
-      if (target.kind === 'in-place') {
-        if (!(await isInsideGitWorkTree(target.io))) {
-          return res.json(emptySummary('working-tree', true));
-        }
-        return res.json(await computeSessionChanges({ io: target.io, diffBase: 'working-tree' }));
-      }
-      const summary = await computeSessionChanges({
-        io: target.io,
-        baseBranch: target.baseBranch,
-      });
-      res.json(summary);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: 'session_changes_failed', message: msg });
-    }
-  });
-
-  router.get('/api/sessions/:sessionId/changes/diff', async (req: Request, res: Response) => {
-    const id = req.params.sessionId as string;
-    if (!userOwnsSession(req as AuthenticatedRequest, id)) {
-      return res.status(404).json({ error: 'Session not found' });
-    }
-    const file = typeof req.query.file === 'string' ? req.query.file : '';
-    if (!file) return res.status(400).json({ error: 'file query parameter is required' });
-    const session = stmts.getSession.get(id) as SessionRow | undefined;
-    if (!session) return res.status(404).json({ error: 'Session not found' });
-    // Reject absolute / out-of-folder paths up front with a clear 400 — the
-    // `git diff --no-index` path would otherwise be a server file-read oracle.
-    const safeFile = resolveWorktreeRelativePath(file);
-    if (!safeFile) return res.status(400).json({ error: 'invalid file path' });
-    try {
-      const target = await resolveChangesTarget(session);
-      if (target.kind === 'none') {
-        return res.status(404).json({ error: 'Session has no worktree' });
-      }
-      if (target.kind === 'in-place' && !(await isInsideGitWorkTree(target.io))) {
-        return res.status(404).json({ error: 'Folder is not a git repository' });
-      }
-      const scope =
-        target.kind === 'worktree'
-          ? { io: target.io, baseBranch: target.baseBranch }
-          : { io: target.io, diffBase: 'working-tree' as const };
-      // Authorization is membership-based: only diff a path git itself reports
-      // as changed for this session. We gate against the UNTRUNCATED change set
-      // (not the capped UI list) so a file past MAX_CHANGED_FILES is still
-      // diffable. The `untracked` flag is derived server-side here — never
-      // trusted from the client query string.
-      const membership = await listSessionChangedPaths(scope);
-      const entry = membership.get(safeFile);
-      if (!entry) {
-        return res.status(404).json({ error: 'file is not part of this session’s changes' });
-      }
-      const result = await computeFileDiff({
-        ...scope,
-        file: safeFile,
-        untracked: entry.untracked,
-      });
-      res.json(result);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: 'session_file_diff_failed', message: msg });
-    }
-  });
-
   /**
-   * The session's own commits, or for `sha` the commit when it is one of them.
-   * A commit outside `<base>..HEAD` is not this session's and reads as 404,
-   * so these routes cannot read arbitrary objects of the repository.
+   * One browser Code view op for a session: on the machine that runs it when
+   * it is desktop-run (never against a Hub path), otherwise on the Hub's
+   * worktree or in-place folder.
    */
-  async function sessionCommitScope(
-    req: Request,
-    res: Response,
-  ): Promise<{ io: SessionWorktreeIo; baseBranch: string | null } | null> {
+  async function serveCodeFiles(req: Request, res: Response, request: CodeFilesOpRequest) {
     const id = req.params.sessionId as string;
     if (!userOwnsSession(req as AuthenticatedRequest, id)) {
-      res.status(404).json({ error: 'Session not found' });
-      return null;
+      return res.status(404).json({ error: 'Session not found' });
     }
     const session = stmts.getSession.get(id) as SessionRow | undefined;
-    if (!session) {
-      res.status(404).json({ error: 'Session not found' });
-      return null;
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+    try {
+      const reply = await codeFilesReply(session, request);
+      if (reply.status === 200 && request.op === 'write') noteBrowserSave(session.id);
+      return res.status(reply.status).json(reply.body);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ error: CODE_FILES_FAILURE[request.op], message: msg });
+    }
+  }
+
+  async function codeFilesReply(
+    session: SessionRow,
+    request: CodeFilesOpRequest,
+  ): Promise<CodeFilesReply> {
+    const runner = desktopRunnerTarget(session);
+    if (runner) {
+      const owner = getSessionOwner(session.id);
+      const projectId = findAgent(session.agent_id)?.project?.id ?? null;
+      if (!owner || !projectId) {
+        return { status: 404, body: { error: 'Session has no worktree' } };
+      }
+      return await desktopRunnerRegistry.requestCodeFiles(owner, runner.machineId, {
+        sessionId: session.id,
+        remoteProjectId: projectId,
+        baseBranch: resolveSessionPrBaseBranch(stmts, session),
+        ...request,
+      });
     }
     const target = await resolveChangesTarget(session);
-    if (target.kind !== 'worktree') {
-      res.status(404).json({ error: 'Session has no worktree' });
-      return null;
+    if (target.kind === 'none') {
+      if (request.op === 'changes') {
+        return {
+          status: 200,
+          body: {
+            diffBase: 'branch',
+            notGitRepo: false,
+            baseBranch: null,
+            baseSha: null,
+            headSha: null,
+            branch: session.worktree_branch ?? null,
+            dirty: false,
+            files: [],
+            truncated: false,
+          },
+        };
+      }
+      return { status: 404, body: { error: 'Session has no worktree' } };
     }
-    return { io: target.io, baseBranch: target.baseBranch };
+    // Any running session in the same folder, not only this one: in-place
+    // sessions share their project folder.
+    const folder = target.io.hostPath;
+    const writerActive = () =>
+      folderHasActiveWriter(
+        folder,
+        [...activeProcesses.keys()].map((id) => {
+          const running = stmts.getSession.get(id) as SessionRow | undefined;
+          return running && !desktopRunnerTarget(running)
+            ? sessionWorkFolder(running, findAgent(running.agent_id)?.project)
+            : null;
+        }),
+      );
+    return await runCodeFilesOp(
+      target.kind === 'worktree'
+        ? { io: target.io, mode: 'branch', baseBranch: target.baseBranch, writerActive }
+        : { io: target.io, mode: 'working-tree', baseBranch: null, writerActive },
+      request,
+    );
   }
 
-  async function sessionCommit(req: Request, res: Response) {
-    const sha = parseCommitSha(req.params.sha);
-    if (!sha) {
-      res.status(400).json({ error: 'sha must be a full commit SHA' });
-      return null;
-    }
-    const scope = await sessionCommitScope(req, res);
-    if (!scope) return null;
-    const { commits } = await listSessionCommits(scope);
-    if (!commits.some((c) => c.sha === sha)) {
-      res.status(404).json({ error: 'commit is not part of this session' });
-      return null;
-    }
-    return { ...scope, sha };
-  }
-
-  router.get('/api/sessions/:sessionId/changes/commits', async (req: Request, res: Response) => {
+  /** A browser save is a code change: stamp it and tell open pages to reload Changes. */
+  function noteBrowserSave(sessionId: string) {
+    const at = new Date().toISOString();
     try {
-      const scope = await sessionCommitScope(req, res);
-      if (!scope) return;
-      res.json(await listSessionCommits(scope));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: 'session_commits_failed', message: msg });
+      stmts.updateSessionCodeChangedAt?.run(at, sessionId);
+    } catch {
+      // The stamp only feeds badges; the save itself succeeded.
     }
+    deps.broadcast({ type: 'code_changed', sessionId, codeChangedAt: at });
+  }
+
+  const queryText = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+  router.get('/api/sessions/:sessionId/changes', (req: Request, res: Response) =>
+    serveCodeFiles(req, res, { op: 'changes' }),
+  );
+
+  router.get('/api/sessions/:sessionId/changes/diff', (req: Request, res: Response) => {
+    const file = queryText(req.query.file);
+    if (!file) return res.status(400).json({ error: 'file query parameter is required' });
+    // Reject absolute / out-of-folder paths up front: `git diff --no-index`
+    // would otherwise be a file-read oracle.
+    if (!resolveWorktreeRelativePath(file)) {
+      return res.status(400).json({ error: 'invalid file path' });
+    }
+    return serveCodeFiles(req, res, { op: 'diff', path: file });
   });
 
-  router.get(
-    '/api/sessions/:sessionId/changes/commits/:sha',
-    async (req: Request, res: Response) => {
-      try {
-        const commit = await sessionCommit(req, res);
-        if (!commit) return;
-        res.json(await computeCommitFiles(commit));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        res.status(500).json({ error: 'session_commit_failed', message: msg });
-      }
-    },
+  router.get('/api/sessions/:sessionId/changes/commits', (req: Request, res: Response) =>
+    serveCodeFiles(req, res, { op: 'commits' }),
   );
+
+  router.get('/api/sessions/:sessionId/changes/commits/:sha', (req: Request, res: Response) => {
+    const sha = parseCommitSha(req.params.sha);
+    if (!sha) return res.status(400).json({ error: 'sha must be a full commit SHA' });
+    return serveCodeFiles(req, res, { op: 'commit', sha });
+  });
 
   router.get(
     '/api/sessions/:sessionId/changes/commits/:sha/diff',
-    async (req: Request, res: Response) => {
-      const file = typeof req.query.file === 'string' ? req.query.file : '';
+    (req: Request, res: Response) => {
+      const file = queryText(req.query.file);
       if (!file) return res.status(400).json({ error: 'file query parameter is required' });
-      const safeFile = resolveWorktreeRelativePath(file);
-      if (!safeFile) return res.status(400).json({ error: 'invalid file path' });
-      try {
-        const commit = await sessionCommit(req, res);
-        if (!commit) return;
-        res.json(await computeCommitFileDiff({ ...commit, file: safeFile }));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        res.status(500).json({ error: 'session_commit_diff_failed', message: msg });
+      if (!resolveWorktreeRelativePath(file)) {
+        return res.status(400).json({ error: 'invalid file path' });
       }
+      const sha = parseCommitSha(req.params.sha);
+      if (!sha) return res.status(400).json({ error: 'sha must be a full commit SHA' });
+      return serveCodeFiles(req, res, { op: 'commit-diff', sha, path: file });
     },
   );
+
+  // The browser Code view's All files tree and single-file editor.
+  router.get('/api/sessions/:sessionId/files', (req: Request, res: Response) =>
+    serveCodeFiles(req, res, { op: 'list', path: queryText(req.query.path) }),
+  );
+
+  router.get('/api/sessions/:sessionId/file', (req: Request, res: Response) => {
+    const file = queryText(req.query.path);
+    if (!file) return res.status(400).json({ error: 'path query parameter is required' });
+    return serveCodeFiles(req, res, { op: 'read', path: file });
+  });
+
+  router.put('/api/sessions/:sessionId/file', (req: Request, res: Response) => {
+    const parsed = SessionFileWriteBody.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'invalid_body', message: parsed.error.message });
+    }
+    return serveCodeFiles(req, res, { op: 'write', ...parsed.data });
+  });
 
   router.get('/api/messages/:messageId/events', (req: Request, res: Response) => {
     // Resolve the parent session and gate by ownership — events leak the

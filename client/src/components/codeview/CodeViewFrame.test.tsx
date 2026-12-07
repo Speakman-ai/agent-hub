@@ -569,14 +569,14 @@ describe('session views in the main window', () => {
     expect(screen.queryByTestId('session-bar')).toBeNull();
   });
 
-  it('falls back to Chat if the selected session can no longer use Code here', async () => {
+  it('falls back to the changes view if this window can no longer host the editor', async () => {
     const { api } = fakeCodeView();
     const view = render(<RoutedHarness api={api} />);
     fireEvent.click(screen.getByRole('button', { name: 'Code' }));
     await flush();
     view.rerender(<RoutedHarness api={null} />);
     await flush();
-    expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Code' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('code-view')).toBeNull();
     await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
   });

@@ -575,6 +575,7 @@ describe('screencast and verify frames', () => {
       'review-working-tree',
       'review-branches',
       'turn-mode',
+      'code-files',
     ]);
   });
 });

@@ -278,15 +278,14 @@ describe('App — top bar views', () => {
     expect(screen.getByTestId('session-chat-column')).not.toHaveClass('hidden');
 
     await run(() => ctl.topBar.onViewChange('code'));
-    const changes = await screen.findByTestId('session-changes-pane');
-    expect(changes).toHaveAttribute('data-variant', 'view');
+    const changes = await screen.findByTestId('web-code-view');
     // Not the wide-screen side pane: no lg-only visibility.
     expect(changes.className).not.toContain('hidden');
     expect(screen.getByTestId('session-chat-column')).toHaveClass('hidden');
 
     await run(() => screen.getByRole('button', { name: 'Back to chat' }).click());
     expect(bar()).toHaveAttribute('data-view', 'chat');
-    expect(screen.queryByTestId('session-changes-pane')).toBeNull();
+    expect(screen.queryByTestId('web-code-view')).toBeNull();
     expect(screen.getByTestId('session-chat-column')).not.toHaveClass('hidden');
   });
 

@@ -65,6 +65,19 @@ describe('sessionCodeViewChoice', () => {
     expect(sessionCodeViewChoice({ id: 's', runner_kind: null }, false).codeKind).toBe('changes');
   });
 
+  it('shows the diff viewer for a session that runs on another machine', () => {
+    window.electronAPI = {
+      openCodeMode: async () => ({ ok: true }),
+      codeModeLocalUi: false,
+    } as unknown as typeof window.electronAPI;
+    expect(
+      sessionCodeViewChoice(
+        { id: 's', runner_kind: 'desktop', runner_machine_id: 'other-mac' },
+        false,
+      ),
+    ).toEqual({ codeOffered: true, codeDisabledReason: null, codeKind: 'changes' });
+  });
+
   it('offers nothing without a session', () => {
     expect(sessionCodeViewChoice(null, false).codeOffered).toBe(false);
   });

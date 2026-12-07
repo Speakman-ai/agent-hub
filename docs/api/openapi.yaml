@@ -4198,6 +4198,47 @@ components:
         - author
         - date
       description: One commit the session made on top of its base.
+    SessionFileEntry:
+      type: object
+      properties:
+        name:
+          type: string
+        path:
+          type: string
+        directory:
+          type: boolean
+      required:
+        - name
+        - path
+        - directory
+    SessionFileContent:
+      type: object
+      properties:
+        path:
+          type: string
+        size:
+          type: integer
+        tooLarge:
+          type: boolean
+        binary:
+          type: boolean
+        unsupportedEncoding:
+          type: boolean
+          description: True for a text file that is not valid UTF-8; it is not offered for editing.
+        version:
+          type: string
+          nullable: true
+          description: Opaque version of the bytes read (sha256); send it back to save.
+        content:
+          type: string
+          description: UTF-8 text; absent for binary, too large or non-UTF-8 files.
+      required:
+        - path
+        - size
+        - tooLarge
+        - binary
+        - version
+      description: One file of the session folder, for the browser editor.
     BugReportsErrorResponse:
       type: object
       properties:
@@ -23976,6 +24017,24 @@ components:
         - path
         - size
         - mtime
+    SessionFileWriteRequest:
+      type: object
+      properties:
+        path:
+          type: string
+          minLength: 1
+          description: Path relative to the session folder.
+        content:
+          type: string
+          description: The new file text (UTF-8, at most 1,000,000 bytes).
+        version:
+          type: string
+          minLength: 1
+          description: The `version` the editor read. The save is refused when the file no longer has it.
+      required:
+        - path
+        - content
+        - version
     OrganizationDispatchRequest:
       type: object
       properties:
@@ -33608,6 +33667,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
   /api/sessions/{sessionId}/changes/diff:
     get:
       tags:
@@ -33650,6 +33715,12 @@ paths:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "500":
           description: Failed to compute file diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
           content:
             application/json:
               schema:
@@ -33701,6 +33772,12 @@ paths:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "500":
           description: Failed to list commits.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
           content:
             application/json:
               schema:
@@ -33796,6 +33873,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
   /api/sessions/{sessionId}/changes/commits/{sha}/diff:
     get:
       tags:
@@ -33844,6 +33927,215 @@ paths:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "500":
           description: Failed to compute the diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/files:
+    get:
+      tags:
+        - Sessions
+      summary: List one folder of a session's worktree
+      description: Entries of one folder in the session's worktree (or, for a desktop-run session, its folder on that computer), folders first. `.git` is never listed. Capped at 2000 entries.
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+            description: Folder path; the root when absent.
+          required: false
+          description: Folder path; the root when absent.
+          name: path
+          in: query
+      responses:
+        "200":
+          description: Folder entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path:
+                    type: string
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SessionFileEntry"
+                  truncated:
+                    type: boolean
+                required:
+                  - path
+                  - entries
+                  - truncated
+        "400":
+          description: Invalid folder path, or not a folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "404":
+          description: Session not found, has no worktree, or the folder does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Failed to list the folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/file:
+    get:
+      tags:
+        - Sessions
+      summary: Read one file of a session's worktree
+      description: Text and version of one file, for the browser Code view editor. Files over 1,000,000 bytes report `tooLarge` and binary files report `binary`, both without content. Paths in `.git` or outside the folder (symlinks followed) are refused.
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+            description: File path.
+          required: true
+          description: File path.
+          name: path
+          in: query
+      responses:
+        "200":
+          description: File content.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionFileContent"
+        "400":
+          description: Missing or invalid path, or not a file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "404":
+          description: Session not found, has no worktree, or the file does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Failed to read the file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+    put:
+      tags:
+        - Sessions
+      summary: Save one file of a session's worktree
+      description: Writes the file only if it still has the `version` the editor read; otherwise answers 409 with the current version, and refuses any save while the session's agent turn is running, so an agent's write is never overwritten silently. A successful save broadcasts `code_changed` for the session, and the agent reads the file from disk on its next turn.
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionFileWriteRequest"
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path:
+                    type: string
+                  version:
+                    type: string
+                  size:
+                    type: integer
+                required:
+                  - path
+                  - version
+                  - size
+        "400":
+          description: Invalid body or path, or not a file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "404":
+          description: Session not found or has no worktree.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "409":
+          description: "Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), or the session's agent turn is running and may be writing files (`agent_running`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    enum:
+                      - stale_version
+                      - agent_running
+                  message:
+                    type: string
+                  currentVersion:
+                    type: string
+                    nullable: true
+                required:
+                  - error
+                  - message
+        "413":
+          description: The content is larger than 1,000,000 bytes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Failed to save the file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: A desktop-run session whose computer is offline, too old to answer, or did not answer in time.
           content:
             application/json:
               schema:

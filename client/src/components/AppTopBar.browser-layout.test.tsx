@@ -5,7 +5,7 @@ import postcss from 'postcss';
 import tailwindcss from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig';
 import AppTopBar from './AppTopBar';
-import SessionChangesPane from './SessionChangesPane';
+import WebDiffView from './codeview/WebDiffView';
 
 // A long name in a fixed stand-in, so the switcher's real width rules apply.
 vi.mock('./ProjectSwitcher', () => ({
@@ -88,18 +88,20 @@ describe('web top bar on narrow screens', () => {
 });
 
 describe('browser Code view below the lg breakpoint', () => {
-  it('shows the changes filling the session area at 768px', async () => {
+  it('shows the changes rail and diff filling the session area at 768px', async () => {
     const view = render(
       <div className="flex h-[600px]">
-        <SessionChangesPane variant="view" sessionId="s" onClose={vi.fn()} />
+        <WebDiffView sessionId="s" onClose={vi.fn()} />
       </div>,
     );
     const page = await browser.newPage();
     try {
       await page.setViewportSize({ width: 768, height: 700 });
       await page.setContent(`<style>${css}</style>${view.container.innerHTML}`);
-      const pane = await page.getByTestId('session-changes-pane').boundingBox();
+      const pane = await page.getByTestId('web-code-view').boundingBox();
       expect(pane?.width).toBe(768);
+      const rail = (await page.getByTestId('web-code-rail').boundingBox())!;
+      expect(rail.width).toBe(288);
       expect(await page.getByRole('button', { name: 'Back to chat' }).isVisible()).toBe(true);
     } finally {
       view.unmount();

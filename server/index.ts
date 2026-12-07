@@ -413,6 +413,7 @@ import {
   setDesktopRunnerWorktree,
 } from './desktop-runner/turn-context.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
+import { folderHasActiveWriter, sessionWorkFolder } from './session-code-files.js';
 import { provisionLinkedProjectFolder } from './linked-project-workspace.js';
 import {
   collectLocalReviewDiff,
@@ -3813,6 +3814,14 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     handleCancel,
     isSessionBusy: (sessionId) =>
       activeProcesses.has(sessionId) || Boolean(stmts!.getNextQueuedMessage.get(sessionId)),
+    isFolderBusy: (folder) =>
+      folderHasActiveWriter(
+        folder,
+        [...activeProcesses.keys()].map((id) => {
+          const running = stmts!.getSession.get(id) as SessionRow | undefined;
+          return running ? sessionWorkFolder(running, findAgent(running.agent_id)?.project) : null;
+        }),
+      ),
     addBroadcastTap,
     setSystemPrompt: setDesktopRunnerSystemPrompt,
     clearSystemPrompt: clearDesktopRunnerSystemPrompt,

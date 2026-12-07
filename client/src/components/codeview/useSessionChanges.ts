@@ -90,7 +90,9 @@ export function useSessionChanges({
     const id = encodeURIComponent(sessionId);
     setLoading(true);
     void getJson<ChangesSummary>(`/sessions/${id}/changes`)
-      .then((next) => {
+      .then((raw) => {
+        // Every reader indexes `files`; a body without it reads as no changes.
+        const next: ChangesSummary = { ...raw, files: Array.isArray(raw?.files) ? raw.files : [] };
         if (!load.isCurrent()) return;
         setSelection((old) => reconcileSelection(old, summaryRef.current, next));
         summaryRef.current = next;

@@ -110,6 +110,7 @@ import SessionDesignModePane from './components/SessionDesignModePane';
 import SessionScopingModePane from './components/SessionScopingModePane';
 // Lazy — pulls in @git-diff-view/react + its CSS only when the diff pane opens.
 const SessionChangesPane = lazy(() => import('./components/SessionChangesPane'));
+const WebDiffView = lazy(() => import('./components/codeview/WebDiffView'));
 const SessionArtifactsPane = lazy(() => import('./components/SessionArtifactsPane'));
 const SessionTerminalPane = lazy(() => import('./components/SessionTerminalPane'));
 const SessionBrowserPane = lazy(() => import('./components/SessionBrowserPane'));
@@ -5592,8 +5593,13 @@ function HubApp({
     openView: openMainView,
     openLog: setPanelLog,
   });
-  const codeViewSessionRef = useRef(codeView.session);
-  codeViewSessionRef.current = codeView.session;
+  const codeViewSessionRef = useRef<{ projectId: string } | null>(codeView.session);
+  // The editor's session, or the browser Code view's: either one's base follows the board.
+  codeViewSessionRef.current =
+    codeView.session ??
+    (codeView.changesOnScreen && activeChatProject?.id
+      ? { projectId: activeChatProject.id }
+      : null);
   /** Bumped when the board changes in the Code view's project: a card or epic target moves its base. */
   const [codeViewBoardTick, setCodeViewBoardTick] = useState(0);
   // The old preload is tied to one session. Never attach its editor to another chat.
@@ -9421,10 +9427,15 @@ function HubApp({
                           </div>
                         }
                       >
-                        <SessionChangesPane
-                          variant="view"
+                        <WebDiffView
                           sessionId={activeSessionId}
-                          reloadToken={codeChangedTickBySession[activeSessionId] || 0}
+                          reloadToken={
+                            (codeChangedTickBySession[activeSessionId] || 0) + codeViewBoardTick
+                          }
+                          baseHint={
+                            sessions.find((s: any) => s.id === activeSessionId)?.pr_base_branch ??
+                            null
+                          }
                           onClose={() => codeView.setView('chat')}
                           onSummary={(s: any) =>
                             setDiffFileCountBySession((prev: any) =>
