@@ -30241,6 +30241,7 @@ paths:
       tags:
         - Board
       summary: Turn Epic mode planning on or off in the current session
+      description: A caller with no user of its own (the global API key) acts as the owner of the body `sessionId`.
       parameters:
         - schema:
             type: string
@@ -30521,6 +30522,7 @@ paths:
       tags:
         - Board
       summary: Research and lock a spec decision via agent session
+      description: "Starts a research session owned by the caller. A caller with no user of its own (the global API key) acts as the owner of its session: body `sessionId`, then the `X-Agent-Hub-Session-Id` header, then the spawn key session, the same resolution as kanban card linking and native pull requests."
       parameters:
         - schema:
             type: string
@@ -30542,6 +30544,10 @@ paths:
                   type: string
                   minLength: 1
                   description: Agent to run the research session. Defaults to the project lead.
+                sessionId:
+                  type: string
+                  minLength: 1
+                  description: Session acting for the caller when the request carries no user (the global API key). Defaults to the X-Agent-Hub-Session-Id header, then the spawn key session.
       responses:
         "200":
           description: Scoping session started.
@@ -30562,6 +30568,12 @@ paths:
                   - specItem
         "400":
           description: Spec item already locked or validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "401":
+          description: No user and no session owner could be resolved.
           content:
             application/json:
               schema:

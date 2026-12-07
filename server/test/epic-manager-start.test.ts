@@ -14,7 +14,7 @@ import { OrchestrateLaunchStore } from '../orchestrate-launch-store.js';
 
 const OPERATOR = 'operator-user';
 
-const ownership = vi.hoisted(() => ({ callerOwnsSession: true }));
+const ownership = vi.hoisted(() => ({ callerOwnsSession: true, globalKey: false }));
 const startup = vi.hoisted(() => ({ fail: false }));
 
 // Lets a test make the phase start reject midway, after it has already
@@ -39,7 +39,8 @@ vi.mock('../session-ownership.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../session-ownership.js')>();
   return {
     ...real,
-    resolveOwnerUserId: () => OPERATOR,
+    // The global API key carries no user.
+    resolveOwnerUserId: () => (ownership.globalKey ? null : OPERATOR),
     // Another member of the project is calling when this is false.
     userOwnsSession: () => ownership.callerOwnsSession,
   };
@@ -59,6 +60,7 @@ beforeEach(() => {
   kickoff = vi.spyOn(manager, 'kickoff').mockReturnValue(null);
   kickoff.mockClear();
   ownership.callerOwnsSession = true;
+  ownership.globalKey = false;
   startup.fail = false;
 });
 
@@ -216,6 +218,31 @@ describe('starting the epic manager', () => {
     expect((getDb().prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n).toBe(
       sessionsBefore,
     );
+  });
+
+  it('lets an agent on the global API key start the epic as its session owner', async () => {
+    const { projectId } = await projectWithDev();
+    const { epicId, sessionId } = await scopedEpic(projectId, 'Global key epic');
+    ownership.globalKey = true;
+
+    await request
+      .post(`/api/projects/${projectId}/board/epics/${epicId}/session-planning`)
+      .send({ sessionId, planning: false })
+      .expect(200);
+    expect(epicRow(epicId).manager_session_id).toBe(sessionId);
+  });
+
+  it('refuses the global API key when the session has no owner', async () => {
+    const { projectId } = await projectWithDev();
+    const { epicId, sessionId } = await scopedEpic(projectId, 'Ownerless epic');
+    getDb().prepare('UPDATE sessions SET owner_user_id = NULL WHERE id = ?').run(sessionId);
+    ownership.globalKey = true;
+
+    await request
+      .post(`/api/projects/${projectId}/board/epics/${epicId}/session-planning`)
+      .send({ sessionId, planning: false })
+      .expect(401);
+    expect(epicRow(epicId).manager_session_id).toBeNull();
   });
 
   it("refuses to change another user's Epic mode session", async () => {

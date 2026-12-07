@@ -1410,6 +1410,10 @@ export const DecideForMeRequestSchema = z.object({
   agentId: z.string().min(1).optional().openapi({
     description: 'Agent to run the research session. Defaults to the project lead.',
   }),
+  sessionId: z.string().min(1).optional().openapi({
+    description:
+      'Session acting for the caller when the request carries no user (the global API key). Defaults to the X-Agent-Hub-Session-Id header, then the spawn key session.',
+  }),
 });
 
 export const EpicSessionPlanningRequestSchema = z.object({
@@ -1470,6 +1474,8 @@ registerPath({
   path: '/api/projects/{projectId}/board/epics/{epicId}/session-planning',
   tags: ['Board'],
   summary: 'Turn Epic mode planning on or off in the current session',
+  description:
+    'A caller with no user of its own (the global API key) acts as the owner of the body `sessionId`.',
   request: {
     params: z.object({
       projectId: z.string(),
@@ -1580,6 +1586,8 @@ registerPath({
   path: '/api/projects/{projectId}/board/spec-items/{specItemId}/decide-for-me',
   tags: ['Board'],
   summary: 'Research and lock a spec decision via agent session',
+  description:
+    'Starts a research session owned by the caller. A caller with no user of its own (the global API key) acts as the owner of its session: body `sessionId`, then the `X-Agent-Hub-Session-Id` header, then the spawn key session, the same resolution as kanban card linking and native pull requests.',
   request: {
     params: z.object({
       projectId: z.string(),
@@ -1599,6 +1607,7 @@ registerPath({
       ),
     },
     400: errorResponse('Spec item already locked or validation failed.'),
+    401: errorResponse('No user and no session owner could be resolved.'),
     404: errorResponse('Spec item not found.'),
   },
 });
