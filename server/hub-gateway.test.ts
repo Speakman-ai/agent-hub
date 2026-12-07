@@ -180,6 +180,19 @@ afterEach(() => {
 });
 
 describe('project routes', () => {
+  it('reads this project machines from its Hub rather than the bundled local registry', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme/desktop-runners': () =>
+          json({ runners: [{ machineId: 'mac', machineName: 'Mac', linked: true }] }),
+      },
+    });
+    const res = await request(makeApp()).get('/api/projects/local-a/desktop-runners');
+    expect(res.status).toBe(200);
+    expect(res.body.runners[0]).toEqual({ machineId: 'mac', machineName: 'Mac', linked: true });
+    expect(calls()[0].headers.get('x-api-key')).toBe(KEYS[HUB_A]);
+    expect(calls()[0].url).toBe(`${HUB_A}/api/projects/acme/desktop-runners`);
+  });
   it('forwards to the linked Hub with its key and rewrites ids both ways', async () => {
     fakeHubs({
       [HUB_A]: {

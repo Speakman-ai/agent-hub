@@ -1,4 +1,6 @@
 import FilesTree from './codeview/FilesTree';
+import ProjectSessionSections from './ProjectSessionSections';
+import type { SessionRunSection } from '@shared/utils/sessionRunSections';
 import { useFilesSplit } from './codeview/useFilesSplit';
 import ProjectIcon from './ProjectIcon';
 import AiSignInHint from './AiSignInHint';
@@ -1601,10 +1603,20 @@ export default function Sidebar({
                         (a: any) => !isSidebarHiddenAgent(a),
                       );
 
-                      const renderAgent = (agent: any) => {
+                      const renderAgent = (
+                        agent: any,
+                        section: SessionRunSection,
+                        first: boolean,
+                        create: (id: string) => void,
+                      ) => {
+                        const ids = new Set(section.sessions.map((s) => s.id));
+                        const agentArchived = archivedForAgent(agent.id).filter((s: any) =>
+                          ids.has(s.id),
+                        );
                         const isActive = activeAgentId === agent.id;
                         const isExpanded = !!expandedAgents[agent.id];
-                        const agentSessions = sessionsForAgent(agent.id);
+                        const allAgentSessions = sessionsForAgent(agent.id);
+                        const agentSessions = allAgentSessions.filter((s: any) => ids.has(s.id));
                         const isTopLevel = true;
                         const isLead = agent.role === 'lead';
 
@@ -2078,7 +2090,7 @@ export default function Sidebar({
                                           <Tooltip label="New session">
                                             <button
                                               type="button"
-                                              onClick={() => onNewSession(agent.id)}
+                                              onClick={() => create(agent.id)}
                                               aria-label="New session"
                                               className={`${SESSION_ACTION_BTN} hover:text-gray-300`}
                                               data-testid={`session-new-${agent.id}`}
@@ -2093,9 +2105,10 @@ export default function Sidebar({
                                             className="inline-flex w-6 h-6 items-center justify-center"
                                             data-testid={`session-action-slot-${agent.id}`}
                                           >
-                                            {renderLocalSessionAction?.(agent.id, project)}
+                                            {first && renderLocalSessionAction?.(agent.id, project)}
                                           </span>
-                                          {onCreateSessionFolder &&
+                                          {first &&
+                                            onCreateSessionFolder &&
                                             (creatingFolderAgentId === agent.id ? (
                                               <FolderNameInput
                                                 testId={`session-folder-new-input-${agent.id}`}
@@ -2118,7 +2131,7 @@ export default function Sidebar({
                                                 </button>
                                               </Tooltip>
                                             ))}
-                                          {agentSessions.length > 0 && (
+                                          {first && allAgentSessions.length > 0 && (
                                             <div className="ml-auto flex items-center gap-0.5 pr-1">
                                               {/* Clears sessions whose work has
                                                   merged; users call that state
@@ -2164,13 +2177,13 @@ export default function Sidebar({
                                             </div>
                                           )}
                                         </div>
-                                        {renderLocalSessionFeedback?.(agent.id)}
+                                        {first && renderLocalSessionFeedback?.(agent.id)}
                                         {/* Archived (soft-deleted) sessions —
                                             recovery window is 24 hours, server
                                             enforces the cut-off. Collapsed by
                                             default to keep the sidebar quiet
                                             when nothing is pending recovery. */}
-                                        {archivedForAgent(agent.id).length > 0 && (
+                                        {agentArchived.length > 0 && (
                                           <div
                                             className="mt-2 border-t border-gray-800/50 pt-1"
                                             data-testid="archived-sessions-section"
@@ -2181,7 +2194,7 @@ export default function Sidebar({
                                             >
                                               <Archive size={10} />
                                               <span className="flex-1">
-                                                Archived ({archivedForAgent(agent.id).length})
+                                                Archived ({agentArchived.length})
                                               </span>
                                               <span className="text-gray-600">
                                                 {archivedExpanded ? '▾' : '▸'}
@@ -2189,7 +2202,7 @@ export default function Sidebar({
                                             </button>
                                             {archivedExpanded && (
                                               <div data-testid="archived-sessions-list">
-                                                {archivedForAgent(agent.id).map((a: any) => {
+                                                {agentArchived.map((a: any) => {
                                                   const purge = daysUntilPurge(a.deleted_at);
                                                   // App.jsx always passes a Set; optional chaining
                                                   // tolerates a stale consumer that forgot the prop.
@@ -2244,12 +2257,12 @@ export default function Sidebar({
                                             guard the dialog would also render under any OTHER
                                             expanded agent and could clear the wrong agent's
                                             sessions. */}
-                                        {confirmAction && confirmAgentId === agent.id && (
+                                        {first && confirmAction && confirmAgentId === agent.id && (
                                           <div className="mx-1 mt-1 p-2 bg-gray-800 border border-gray-700 rounded-lg">
                                             <p className="text-xs text-gray-300 mb-2">
                                               {confirmAction === 'clear-all'
-                                                ? `Delete all ${agentSessions.length} session${agentSessions.length !== 1 ? 's' : ''}? This cannot be undone.`
-                                                : `Delete all sessions with pushed changes? Sessions in any other state will be kept.`}
+                                                ? `Delete all ${allAgentSessions.length} session${allAgentSessions.length !== 1 ? 's' : ''}? This applies to this agent across all run locations and cannot be undone.`
+                                                : `Delete all sessions with pushed changes? This applies to this agent across all run locations. Sessions in any other state will be kept.`}
                                             </p>
                                             <div className="flex gap-2 justify-end">
                                               <button
@@ -2294,7 +2307,33 @@ export default function Sidebar({
                         );
                       };
 
-                      return visibleAgents.map((agent: any) => renderAgent(agent));
+                      return (
+                        <ProjectSessionSections
+                          key={`${getServerBase()}:${collapseAccountKey}:${project.id}:${project.remoteLink?.hubUrl || ''}:${project.remoteLink?.projectId || ''}`}
+                          project={project}
+                          scopeKey={`${getServerBase()}:${collapseAccountKey}`}
+                          refreshKey={kanbanRefreshKey}
+                          sessions={visibleAgents.flatMap((agent: any) => [
+                            ...sessionsForAgent(agent.id),
+                            ...archivedForAgent(agent.id),
+                          ])}
+                          agentId={
+                            (
+                              visibleAgents.find((a: any) => a.id === activeAgentId) ||
+                              visibleAgents.find((a: any) => a.role === 'dev') ||
+                              visibleAgents[0]
+                            )?.id
+                          }
+                          onNewSession={onNewSession}
+                          onNavigate={onNavigate}
+                        >
+                          {(section, first, create) =>
+                            visibleAgents.map((agent: any) =>
+                              renderAgent(agent, section, first, create),
+                            )
+                          }
+                        </ProjectSessionSections>
+                      );
                     })()}
                   </div>
                 )}

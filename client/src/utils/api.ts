@@ -1,4 +1,5 @@
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
+import type { SectionRunner } from '@shared/utils/sessionRunSections';
 import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
@@ -4560,6 +4561,10 @@ export const api = {
     }),
 
   // Epics
+  getProjectDesktopRunners: (projectId: string) =>
+    fetchJSON<{ runners: SectionRunner[] }>(
+      `/projects/${encodeURIComponent(projectId)}/desktop-runners`,
+    ),
   getEpics: (projectId: any) => fetchJSON(`/projects/${projectId}/board/epics`),
   createEpic: (projectId: any, data: any) =>
     fetchJSON(`/projects/${projectId}/board/epics`, { method: 'POST', body: JSON.stringify(data) }),

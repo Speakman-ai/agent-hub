@@ -12,6 +12,24 @@ export default function createDesktopRunnersRoutes(
   const registry = deps.registry ?? desktopRunnerRegistry;
   const router = Router();
 
+  // Project-scoped so the desktop gateway selects the project's Hub. The
+  // registry is still scoped to the caller; no other person's machines leak.
+  router.get('/api/projects/:projectId/desktop-runners', (req: Request, res: Response) => {
+    const userId = (req as AuthenticatedRequest).authUserId;
+    if (!userId) {
+      res.status(401).json({ error: 'A signed-in user is required to list desktop runners.' });
+      return;
+    }
+    const projectId = String(req.params.projectId);
+    res.json({
+      runners: registry.listRunners(userId).map(({ machineId, machineName, folders }) => ({
+        machineId,
+        machineName,
+        linked: folders.some((f) => f.remoteProjectId === projectId),
+      })),
+    });
+  });
+
   router.get('/api/desktop-runners', (req: Request, res: Response) => {
     const userId = (req as AuthenticatedRequest).authUserId;
     if (!userId) {

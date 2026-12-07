@@ -2192,12 +2192,14 @@ ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
   }
 });
 
-// Same gate as LOCAL_SESSION_ALLOWED_CHANNEL: only configured Hub pages (and a
-// Code mode panel on its own Hub) learn the machine id, so the Hub accepts
-// their sends to a session this machine runs; anything else gets null.
+// Configured Hub pages and the trusted local UI can identify this machine's
+// sessions. The local UI also uses it for a linked project's Local section.
 ipcMain.on(LOCAL_MACHINE_ID_CHANNEL, (event) => {
   try {
-    event.returnValue = senderMayUseBridge(event) ? desktopRunnerSettings.machineId() : null;
+    event.returnValue =
+      senderMayUseBridge(event) || senderIsLocalUi(event)
+        ? desktopRunnerSettings.machineId()
+        : null;
   } catch {
     event.returnValue = null;
   }

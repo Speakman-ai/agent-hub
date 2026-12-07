@@ -4,6 +4,32 @@
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/desktop-runners',
+  tags: ['Desktop runners'],
+  summary: "List the caller's connected machines and whether this project has a linked folder",
+  request: { params: z.object({ projectId: z.string() }) },
+  responses: {
+    200: {
+      description: 'Connected machines belonging to the caller.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            runners: z.array(
+              z.object({ machineId: z.string(), machineName: z.string(), linked: z.boolean() }),
+            ),
+          }),
+        },
+      },
+    },
+    401: {
+      description: 'A signed-in user is required.',
+      content: { 'application/json': { schema: z.object({ error: z.string() }) } },
+    },
+  },
+});
+
 export const DesktopRunnerSchema = registerComponent(
   'DesktopRunner',
   z

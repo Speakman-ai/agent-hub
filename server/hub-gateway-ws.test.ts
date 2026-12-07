@@ -301,6 +301,25 @@ describe('hub gateway websocket relay', () => {
     ]);
   });
 
+  it('relays machine presence without a project id and tags it with its Hub', async () => {
+    makeGateway().sync();
+    await waitFor(() => hub.sockets.length === 1);
+    hub.send({
+      type: 'desktop_runner_status',
+      machineId: 'mac',
+      machineName: 'Mac',
+      online: false,
+      localSessionsOff: true,
+    });
+    await waitFor(() => relayed('desktop_runner_status').length === 1);
+    expect(delivered.find((e) => e.type === 'desktop_runner_status')).toMatchObject({
+      machineId: 'mac',
+      online: false,
+      localSessionsOff: true,
+      gatewayHub: hubKey(hub.url),
+    });
+  });
+
   it('relays events of a session it has not seen when its agent is in the linked project', async () => {
     setHubGatewayAgentsForTest(projects[0].remoteLink!, [{ id: 'dev', projectId: 'acme' }]);
     makeGateway().sync();

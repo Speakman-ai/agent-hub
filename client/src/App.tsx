@@ -5859,6 +5859,7 @@ function HubApp({
       !opts.runner &&
       session?.id &&
       isDesktopLocalUi() &&
+      !projects.find((p: any) => p.id === agent?.projectId)?.remoteLink?.gateway &&
       opensLocalSessionsInCodeMode(session, { workflowProject: agentIsInWorkflowProject(agentId) })
     ) {
       void openLocalSessionHere(agentId, session, { created: true });

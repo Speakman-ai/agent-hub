@@ -70,6 +70,16 @@ function loadPreload(answers: Record<string, unknown>) {
 }
 
 describe('preload hides Code mode where the editor cannot run', () => {
+  it('identifies this machine on the trusted local UI without exposing the folder preparation bridge', () => {
+    const answers = { 'local-session:machine-id': 'this-mac' };
+    const local = loadPreload({ ...answers, 'code-mode:local-ui': true });
+    expect(local.desktopRunnerMachineId).toBe('this-mac');
+    expect(local.prepareLocalSession).toBeUndefined();
+    expect(loadPreload(answers).desktopRunnerMachineId).toBeUndefined();
+    expect(loadPreload({ ...answers, 'local-session:allowed': true }).desktopRunnerMachineId).toBe(
+      'this-mac',
+    );
+  });
   it('offers openCodeMode to the local UI and Hub pages when supported', () => {
     expect(typeof loadPreload({ 'code-mode:local-ui': true }).openCodeMode).toBe('function');
     expect(typeof loadPreload({ 'local-session:allowed': true }).openCodeMode).toBe('function');

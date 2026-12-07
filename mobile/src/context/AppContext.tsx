@@ -2225,7 +2225,10 @@ export function AppProvider({ children }: any) {
   switchToOrgRef.current = switchToOrg;
   const handleSwitchOrg = useCallback((orgId: any) => switchToOrg(orgId), [switchToOrg]);
   const handleNewSession = useCallback(
-    async (agentIdOverride?: string) => {
+    async (
+      agentIdOverride?: string,
+      options: { runner?: { kind: 'desktop'; machineId: string } } = {},
+    ) => {
       const agentId = agentIdOverride || activeAgentId;
       if (!agentId) return;
       const agent = agents.find((a: any) => a.id === agentId);
@@ -2241,7 +2244,7 @@ export function AppProvider({ children }: any) {
       // global — inheriting the previous session's consult flag made tapping `+`
       // from a Consult session create another Consult session, overriding the
       // project's default Finalize automation. Matches the web client.
-      const session = await api.createSession(agentId, undefined);
+      const session = await api.createSession(agentId, undefined, options);
       if (agentId !== activeAgentId) {
         pendingSessionIdRef.current = session.id;
         setActiveAgentId(agentId);
