@@ -127,7 +127,7 @@ import { getMemoryContext, appendDailyNote, reconcileMemoryAfterSession } from '
 import { listEnabledSkills } from './agent-skills-list.js';
 import { summarizeTranscript, buildTranscript } from './routes/sessions.js';
 import { writeHooksConfig, removeStaleMcpConfigFile } from './hooks.js';
-import { getSessionOwner } from './session-ownership.js';
+import { getSessionOwner, localAutomationOwner } from './session-ownership.js';
 import { sessionOwnerHasOnePassword } from './onepassword-session.js';
 import { serverAgentPrefsForUser } from './hub-assistant.js';
 import {
@@ -3806,7 +3806,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             session: session!,
             projectId: (project as Project).id,
             content,
-            ownerUserId: getSessionOwner(sessionId),
+            ownerUserId: getSessionOwner(sessionId) ?? localAutomationOwner(),
           },
         );
         if (outcome && !outcome.started) {

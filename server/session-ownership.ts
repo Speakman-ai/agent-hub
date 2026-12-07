@@ -30,6 +30,7 @@ import { canReadOrganizationSession } from './organization-session-access.js';
 import { canAccessOrganizationHistory } from './business-organizations-access.js';
 import type { AuthenticatedRequest } from './auth.js';
 import { hasAtLeastRole, type Role } from './roles.js';
+import { isLocalBundledServer } from './local-mode.js';
 
 /**
  * True when `id` looks like a real user row in orgs.db. Used by the
@@ -408,6 +409,19 @@ function organizationSessionOwnerMatches(
  * **no org-owner fallback**: the autonomous dispatcher must hard-fail (skip
  * the spawn and log) rather than attribute the work to a borrowed identity.
  */
+/**
+ * Who epic automation acts for on a desktop install nobody signed in to. The
+ * app has one person and runs engine CLIs under their own home directory, so
+ * no per-user credentials hang off this id; it only lets an epic start and
+ * its sessions name an owner.
+ */
+export const LOCAL_OWNER_USER_ID = 'local';
+
+/** {@link LOCAL_OWNER_USER_ID} on a local bundled server, else null. */
+export function localAutomationOwner(): string | null {
+  return isLocalBundledServer() ? LOCAL_OWNER_USER_ID : null;
+}
+
 export function resolveAutonomousOwnerUserId(
   card: { created_by?: string | null; session_id?: string | null } | null | undefined,
   epic: { autonomous_enabled_by?: string | null } | null | undefined,
@@ -425,8 +439,9 @@ export function resolveAutonomousOwnerUserId(
   if (epic?.autonomous_enabled_by && isKnownUserId(epic.autonomous_enabled_by)) {
     return epic.autonomous_enabled_by;
   }
+  // 4. A desktop install with no account: the one local person.
   // No real user → no owner. Caller hard-fails (no org-owner fallback).
-  return null;
+  return localAutomationOwner();
 }
 
 /**

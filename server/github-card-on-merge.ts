@@ -17,6 +17,7 @@ import { maybeDispatchWikiDocOnMerge } from './wiki-doc-session.js';
 import { recordGithubPrMerge } from './github-pr-merges.js';
 import { closeResolvePrCardsOnMerge } from './resolve-card-on-merge.js';
 import { requestDefaultBranchPoll } from './git-host/default-branch-poll-request.js';
+import { parseLocalShipUrl } from './finalize/local-repo-ship.js';
 
 export interface GithubCardOnMergeDeps {
   stmts: Stmts;
@@ -31,6 +32,13 @@ export interface GithubCardOnMergeArgs {
   headRef?: string | null;
   mergedBy: string;
   mergeMethod?: string | null;
+}
+
+function mergeComment(args: GithubCardOnMergeArgs): string {
+  const how = `(${args.mergeMethod ?? 'squash'}) by ${args.mergedBy}`;
+  const local = parseLocalShipUrl(args.prUrl);
+  if (local) return `Merged ${local.headBranch} into ${local.baseBranch} locally ${how}`;
+  return `Merged PR #${args.prNumber ?? '?'} ${how}`;
 }
 
 export function handleGithubCardOnMerge(
@@ -96,12 +104,7 @@ export function handleGithubCardOnMerge(
           sessionId: fresh.session_id || undefined,
         });
       }
-      stmts.createKanbanCardComment.run(
-        randomUUID(),
-        card.id,
-        'agenthub',
-        `Merged PR #${args.prNumber ?? '?'} (${args.mergeMethod ?? 'squash'}) by ${args.mergedBy}`,
-      );
+      stmts.createKanbanCardComment.run(randomUUID(), card.id, 'agenthub', mergeComment(args));
       broadcast({ type: 'kanban_update', projectId });
     } catch (err: unknown) {
       console.warn(

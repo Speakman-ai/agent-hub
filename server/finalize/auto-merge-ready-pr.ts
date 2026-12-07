@@ -20,6 +20,7 @@
  */
 import type { Project } from '../types.js';
 import { parseNativePrUrl } from '../native-pr/url.js';
+import { mergeIntoLocalRepo, parseLocalShipUrl } from './local-repo-ship.js';
 import {
   mergeOrEnableGithubAutoMerge,
   type GhRunner,
@@ -47,7 +48,7 @@ export interface NativePrMerger {
 
 export interface AutoMergeReadyPrResult {
   /** Which host actually performed (or attempted) the merge. */
-  source: 'agenthub' | 'github';
+  source: 'agenthub' | 'github' | 'local';
   /** PR was merged immediately. */
   merged: boolean;
   /** GitHub-only: native auto-merge was enabled to finish once checks pass. */
@@ -75,9 +76,26 @@ export async function autoMergeReadyPr(args: {
   method?: MergeMethodFlag;
   /** Native PRs: re-checked right before the merge lands; a reason refuses it. */
   landGuard?: (land: { headSha: string }) => string | null;
+  /** Commit title for a local merge (no PR carries one). */
+  title?: string | null;
 }): Promise<AutoMergeReadyPrResult> {
   const { prUrl, project, nativePr, runGh } = args;
   const method = args.method ?? '--squash';
+
+  // A desktop-only project's branch merges into the target branch of the
+  // project folder's own repo (local-repo-ship.ts).
+  if (parseLocalShipUrl(prUrl)) {
+    const result = await mergeIntoLocalRepo({
+      project,
+      shipUrl: prUrl,
+      title: args.title,
+      method: method === '--merge' ? 'merge' : 'squash',
+      actor: AUTO_MERGE_ACTOR,
+      landGuard: args.landGuard,
+    });
+    if (!result.merged) throw new Error(result.note);
+    return { source: 'local', merged: true, note: result.note };
+  }
 
   const native = parseNativePrUrl(prUrl);
   if (native) {

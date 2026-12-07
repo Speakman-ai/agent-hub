@@ -15,6 +15,7 @@ import { sessionForwardDispatchKey } from '../../shared/utils/sessionForwardDisp
 import type { OrchestrateLaunchStore } from '../orchestrate-launch-store.js';
 import { epicWorkerLevelsForManager } from '../epic-worker-level.js';
 import { epicRunTarget } from '../desktop-runner/epic-run-target.js';
+import { isLocalOnlyProject } from '../project-mode.js';
 import type { KanbanEpicRow } from '../types.js';
 import {
   ORCHESTRATE_AUTO_START_CANCELLED_EVENT,
@@ -92,6 +93,7 @@ const OrchestrateLaunchResponse = z.object({
   epicRunTarget: z
     .union([
       z.object({ kind: z.literal('cloud') }),
+      z.object({ kind: z.literal('local') }),
       z.object({
         kind: z.literal('desktop'),
         machineId: z.string(),
@@ -193,6 +195,13 @@ export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRou
   const epicRunTargetField = (sessionId: string) => {
     const epic = stmts.getEpicByManagerSession?.get(sessionId) as KanbanEpicRow | undefined;
     if (!epic) return {};
+    const board = stmts.getKanbanBoardById?.get(epic.board_id) as
+      | { project_id?: string | null }
+      | undefined;
+    const project = board?.project_id ? findProject?.(board.project_id) : null;
+    if (isLocalOnlyProject(project)) {
+      return { epicRunTarget: { kind: 'local' as const } };
+    }
     const target = epicRunTarget(epic);
     return {
       epicRunTarget: target

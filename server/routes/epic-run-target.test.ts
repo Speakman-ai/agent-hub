@@ -66,6 +66,27 @@ const url = (p: { projectId: string; epicId: string }) =>
   `/api/projects/${p.projectId}/board/epics/${p.epicId}/run-target`;
 
 describe('epic run target routes', () => {
+  it('reads This computer and refuses a change on a project with no Hub', async () => {
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    try {
+      const p = setup('alice');
+      const got = await request(app('alice')).get(url(p)).expect(200);
+      expect(got.body).toEqual({
+        target: { kind: 'local' },
+        wait: null,
+        machines: [],
+        canSetMachine: false,
+      });
+      await request(app('alice'))
+        .put(url(p))
+        .send({ kind: 'desktop', machineId: 'mac-1' })
+        .expect(409);
+      expect((stmts.getKanbanEpic.get(p.epicId) as KanbanEpicRow).run_target_machine_id).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("lists the caller's machines and sets one when the caller started the epic", async () => {
     const p = setup('alice');
     const onChange = vi.fn();

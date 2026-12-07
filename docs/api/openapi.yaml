@@ -7016,6 +7016,15 @@ components:
             kind:
               type: string
               enum:
+                - local
+          required:
+            - kind
+          description: "A project that lives only in the desktop app: its workers run on this computer, and the target cannot be changed."
+        - type: object
+          properties:
+            kind:
+              type: string
+              enum:
                 - desktop
             machineId:
               type: string
@@ -7030,7 +7039,7 @@ components:
             - machineId
             - machineName
             - userId
-      description: "Where the epic's worker sessions run: the cloud, or a desktop machine."
+      description: "Where the epic's worker sessions run: the cloud, a desktop machine, or this computer for a project with no Hub."
     EscalationsErrorResponse:
       type: object
       properties:
@@ -38589,6 +38598,17 @@ paths:
                     type: string
                 required:
                   - error
+        "409":
+          description: The project lives only in the desktop app, so its workers always run on this computer.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/escalations:
     get:
       tags:
@@ -57024,6 +57044,14 @@ paths:
                             type: string
                             enum:
                               - cloud
+                        required:
+                          - kind
+                      - type: object
+                        properties:
+                          kind:
+                            type: string
+                            enum:
+                              - local
                         required:
                           - kind
                       - type: object

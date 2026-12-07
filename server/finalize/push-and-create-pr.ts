@@ -28,6 +28,7 @@ import {
 } from '../auto-git.js';
 import type { NativePrService } from '../native-pr/service.js';
 import { pushAndCreateNativePr } from './push-and-create-pr-agenthub.js';
+import { pushToLocalRepo, shipsToLocalRepo } from './local-repo-ship.js';
 import { assertWorktreeOriginMatchesProject } from './origin-guard.js';
 import { generateLlmPrSummary } from './pr-summary-llm.js';
 import { PrePushHookError, resolvePrePushHook, runPrePushHook } from './pre-push-hook.js';
@@ -443,6 +444,17 @@ export function createPushAndCreatePr(deps: {
         );
       }
       return pushAndCreateNativePr(deps.nativePr, args, deps.config, complete);
+    }
+    // A desktop-only project whose sessions clone the folder itself pushes
+    // the branch back into that folder's repo; there is no PR to open.
+    if (await shipsToLocalRepo(args.project, args.worktreePath)) {
+      return pushToLocalRepo({
+        repoPath: args.project.cwd as string,
+        worktreePath: args.worktreePath,
+        branch: args.branch,
+        baseBranch: args.baseBranch,
+        headSha: args.headSha,
+      });
     }
 
     // Prefer the session owner's personal GitHub token so the push and the

@@ -6,6 +6,10 @@ import { z, registerPath, registerComponent } from '../openapi/registry.js';
 export const EpicRunTargetSchema = z
   .discriminatedUnion('kind', [
     z.object({ kind: z.literal('cloud') }),
+    z.object({ kind: z.literal('local') }).openapi({
+      description:
+        'A project that lives only in the desktop app: its workers run on this computer, and the target cannot be changed.',
+    }),
     z.object({
       kind: z.literal('desktop'),
       machineId: z.string(),
@@ -14,7 +18,8 @@ export const EpicRunTargetSchema = z
     }),
   ])
   .openapi('EpicRunTarget', {
-    description: "Where the epic's worker sessions run: the cloud, or a desktop machine.",
+    description:
+      "Where the epic's worker sessions run: the cloud, a desktop machine, or this computer for a project with no Hub.",
   });
 
 export const KnownDesktopMachineSchema = registerComponent(
@@ -102,6 +107,11 @@ registerPath({
     403: {
       description:
         'No signed-in user for a desktop target, or someone other than the epic’s starter asked for one.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    409: {
+      description:
+        'The project lives only in the desktop app, so its workers always run on this computer.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
     404: {

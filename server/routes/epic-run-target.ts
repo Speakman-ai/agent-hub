@@ -17,6 +17,7 @@ import {
   type KnownDesktopMachine,
 } from '../desktop-runner/epic-run-target.js';
 import { SetEpicRunTargetRequestSchema } from './epic-run-target.openapi.js';
+import { isLocalOnlyProject } from '../project-mode.js';
 
 type Deps = Pick<RouteDeps, 'stmts' | 'findProject' | 'broadcast'> & {
   registry?: DesktopRunnerRegistry;
@@ -55,6 +56,11 @@ export default function createEpicRunTargetRoutes(deps: Deps): Router {
   };
 
   const view = (epic: KanbanEpicRow, userId: string | null, projectId: string) => {
+    // A project with no Hub runs its workers on this computer; there is
+    // nothing to pick and nothing to wait for.
+    if (isLocalOnlyProject(findProject(projectId))) {
+      return { target: { kind: 'local' as const }, wait: null, machines: [], canSetMachine: false };
+    }
     const target = epicRunTarget(epic);
     const starter = epicManagerActingFor(stmts, epic.id);
     return {
@@ -93,6 +99,11 @@ export default function createEpicRunTargetRoutes(deps: Deps): Router {
       }
       const userId = (req as AuthenticatedRequest).authUserId ?? null;
       const projectId = found.project.id;
+      if (isLocalOnlyProject(found.project)) {
+        return res.status(409).json({
+          error: "This project has no Hub, so its epic's workers always run on this computer.",
+        });
+      }
       const checked = validateEpicRunTargetChange({
         callerUserId: userId,
         starterUserId: epicManagerActingFor(stmts, found.epic.id),

@@ -68,5 +68,8 @@ describe('sessionForwardTargetText', () => {
         machineName: 'Ana Mac',
       }),
     ).toBe("Ana Mac (epic's target)");
+    expect(sessionForwardTargetText('cloud', 'card-7', { kind: 'local' })).toBe(
+      "This computer (epic's target)",
+    );
   });
 });

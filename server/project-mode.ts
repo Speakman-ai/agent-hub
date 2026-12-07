@@ -57,6 +57,25 @@ export function projectWorksInPlace(project: Project | null | undefined): boolea
 }
 
 /**
+ * A project that lives only in the desktop app: a local bundled server and no
+ * link to a Hub project. Its board, epics and sessions are all on this
+ * computer, so its epic workers run here and never wait on a machine.
+ */
+export function isLocalOnlyProject(project: Project | null | undefined): boolean {
+  return isLocalBundledServer() && !!project && !project.remoteLink;
+}
+
+/**
+ * `use_worktree` for an epic worker. Workers of one phase run in parallel, so
+ * each gets its own worktree even on a project that works in place; only
+ * organization workflows, which have no repo, run without one.
+ */
+export function epicWorkerUseWorktreeFlag(project: Project | null | undefined): 0 | 1 {
+  if (project?.workspaceKind === 'organization' || project?.organizationId) return 0;
+  return 1;
+}
+
+/**
  * `workInPlace` value to stamp on a project created through the API. On a
  * local bundled server a new project works in place unless the caller asks
  * for worktrees (`false`); a hosted Hub never stamps it.
