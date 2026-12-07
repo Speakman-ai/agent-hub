@@ -1,4 +1,6 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
+import { parseLocalShipUrl } from '@shared/utils/localShipRef';
+import { LocalBranchRefLabel } from './finalize/LocalBranchRef';
 import ProjectIcon from './ProjectIcon';
 import { cardMachineWait } from '@shared/utils/epicRunTarget';
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
@@ -355,7 +357,13 @@ const KanbanCard = memo(function KanbanCard({
               </span>
             )}
             {card.pr_url &&
-              (/^https?:\/\//i.test(card.pr_url) ? (
+              (parseLocalShipUrl(card.pr_url) ? (
+                <LocalBranchRefLabel
+                  url={card.pr_url}
+                  className="max-w-[12rem] text-gray-500"
+                  testId="card-local-branch"
+                />
+              ) : /^https?:\/\//i.test(card.pr_url) ? (
                 <a
                   href={card.pr_url}
                   target="_blank"

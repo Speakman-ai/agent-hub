@@ -12911,6 +12911,63 @@ components:
         - alarmSegments
         - alerts
       description: A bounded, bucketed metric range plus the alert timeline over the same window. Read by REST polling — there is no metric WebSocket (decision INFRA-UI).
+    LocalBranchMergeError:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+    LocalBranchMergeRequest:
+      type: object
+      properties:
+        cardId:
+          type: string
+          minLength: 1
+          description: Kanban card whose pr_url is a local-branch reference.
+        runId:
+          type: string
+          minLength: 1
+          description: Finalize run whose pr_url is a local-branch reference.
+      description: Exactly one of cardId or runId.
+    LocalBranchMergeResponse:
+      type: object
+      properties:
+        merged:
+          type: boolean
+          enum:
+            - true
+        baseBranch:
+          type: string
+        headBranch:
+          type: string
+        mergedSha:
+          type: string
+        note:
+          type: string
+        staleWorktrees:
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              oldSha:
+                type: string
+              command:
+                type: string
+            required:
+              - path
+              - oldSha
+              - command
+          description: Worktrees that checked out the base at its old commit while it moved.
+      required:
+        - merged
+        - baseBranch
+        - headBranch
+        - mergedSha
+        - note
+        - staleWorktrees
     CloudFinalizeErrorResponse:
       type: object
       properties:
@@ -51199,6 +51256,60 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/finalize/local-merge:
+    post:
+      tags:
+        - Finalize
+      summary: Merge a branch Finalize shipped into the project folder
+      description: "For a desktop project with no remote, Finalize records `local-branch:<base>...<head>` in place of a PR URL. This merges head into base in the project folder (squash, the same rules as Auto Merge: a base checked out anywhere is refused), then moves the card to Done."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocalBranchMergeRequest"
+      responses:
+        "200":
+          description: Merged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalBranchMergeResponse"
+        "400":
+          description: Bad body, not a local-branch reference, or not a local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalBranchMergeError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalBranchMergeError"
+        "403":
+          description: Role too low.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalBranchMergeError"
+        "404":
+          description: Project, card or run not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalBranchMergeError"
+        "409":
+          description: A branch is missing or the merge was refused; the reason is returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalBranchMergeError"
   /api/local/sessions/{sessionId}/cloud-finalize:
     get:
       tags:

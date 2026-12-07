@@ -243,4 +243,9 @@ describe('resolveOpenPrTarget', () => {
     });
     expect(openPrIsActionable({ projectId: 'proj-9' })).toBe(true);
   });
+  it('never opens a local-branch reference as an external URL', () => {
+    expect(
+      resolveOpenPrTarget({ projectId: 'proj-2', prUrl: 'local-branch:main...feature' }),
+    ).toEqual({ kind: 'pulls', projectId: 'proj-2' });
+  });
 });

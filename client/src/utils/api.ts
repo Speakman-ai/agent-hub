@@ -3215,6 +3215,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ force }),
     }),
+  mergeLocalBranch: (projectId: string, target: { cardId: string } | { runId: string }) =>
+    fetchJSON<{
+      merged: true;
+      baseBranch: string;
+      headBranch: string;
+      mergedSha: string;
+      note: string;
+    }>(`/projects/${encodeURIComponent(projectId)}/finalize/local-merge`, {
+      method: 'POST',
+      body: JSON.stringify(target),
+    }),
   pushSessionToGithub: (projectId: any, sessionId: any, { force = false }: any = {}) =>
     fetchJSON(`/projects/${projectId}/sessions/${sessionId}/push-to-github`, {
       method: 'POST',

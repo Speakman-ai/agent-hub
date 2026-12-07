@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { isOpenablePrUrl } from '../../utils/prLink';
+import { LocalBranchMergeButton, LocalBranchRefLabel } from './LocalBranchRef';
 import { useFinalizeRun, describeRunPhase, formatDuration } from '../../hooks/useFinalizeRun';
 import ReviewerThreadsPanel from './ReviewerThreadsPanel';
 import FinalizeStepLogModal from './FinalizeStepLogModal';
@@ -20,6 +21,7 @@ import FinalizeResourceUsage from './FinalizeResourceUsage';
 import { TestSelectionManifest } from './TestSelectionManifest';
 import { notSelectedStepReason } from '../../utils/finalizeStepDisplay';
 import { readTestSelection } from '@shared/utils/testSelectionDisplay';
+import { parseLocalShipUrl } from '@shared/utils/localShipRef';
 
 /**
  * GitHub-Actions-style checks panel for a Finalize Code Changes run.
@@ -177,6 +179,16 @@ function RunHeader({
           >
             <ExternalLink size={12} /> PR
           </a>
+        ) : null}
+        {parseLocalShipUrl(run.pr_url) ? (
+          <span className="ml-auto inline-flex items-center gap-2">
+            <LocalBranchRefLabel url={run.pr_url} testId="finalize-run-local-branch" />
+            <LocalBranchMergeButton
+              projectId={run.project_id}
+              url={run.pr_url}
+              target={run.id ? { runId: run.id } : null}
+            />
+          </span>
         ) : null}
       </div>
 

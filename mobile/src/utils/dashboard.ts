@@ -1,4 +1,5 @@
 /** Mobile DashboardScreen data shaping. */
+import { parseLocalShipUrl } from '@shared/utils/localShipRef';
 import { parseNativePrUrl } from './prFormatting';
 import { colors } from '../theme/colors';
 export const HEADLINE_TILES = [
@@ -134,7 +135,7 @@ export function resolveActivityTarget(item: any) {
     const prUrl = meta.prUrl != null ? String(meta.prUrl) : '';
     const native = parseNativePrUrl(prUrl);
     if (native) return { kind: 'pulls', projectId: native.projectId, prNumber: native.number };
-    if (prUrl) return { kind: 'external', url: prUrl };
+    if (prUrl && !parseLocalShipUrl(prUrl)) return { kind: 'external', url: prUrl };
     if (meta.projectId) return { kind: 'pulls', projectId: String(meta.projectId) };
   }
   if (item.type === 'escalation' && meta.projectId) {
@@ -152,7 +153,7 @@ export function resolveOpenPrTarget(pr: any) {
   // Carry the parsed PR number so the Pull Requests screen opens that PR's
   // detail directly instead of dropping the user on the list.
   if (native) return { kind: 'pulls', projectId: native.projectId, prNumber: native.number };
-  if (prUrl) return { kind: 'external', url: prUrl };
+  if (prUrl && !parseLocalShipUrl(prUrl)) return { kind: 'external', url: prUrl };
   if (pr?.projectId) return { kind: 'pulls', projectId: String(pr.projectId) };
   return null;
 }

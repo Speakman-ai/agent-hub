@@ -6,6 +6,7 @@
  * Metadata parsing is shared with web (`@shared/utils/finalizeTimeline`,
  * `@shared/utils/turnChangeSummary`); only the presentation lives here.
  */
+import { formatLocalShipRef } from '@shared/utils/localShipRef';
 import { parseOnDemandReviewMetadata } from '@shared/utils/onDemandReview';
 import { OnDemandReviewBlock } from './OnDemandReview';
 import { FinalizeReviewEngineBlock } from './FinalizeReviewEngine';
@@ -505,7 +506,16 @@ export function FinalizeTerminalBlock({ message, hosted = false, onOpenPrDetail 
   const isExternal = prUrl ? /^https?:\/\//i.test(prUrl) : false;
   const nativeTarget = prUrl && !isExternal ? parseNativePrUrl(prUrl) : null;
   const prNumber = prUrl ? prNumberFromUrl(prUrl) : null;
-  const hostLabel = prUrl ? (isExternal ? 'GitHub' : 'Agent Hub') : hosted ? 'Agent Hub' : 'GitHub';
+  const localRef = formatLocalShipRef(prUrl);
+  const hostLabel = localRef
+    ? 'the project folder'
+    : prUrl
+      ? isExternal
+        ? 'GitHub'
+        : 'Agent Hub'
+      : hosted
+        ? 'Agent Hub'
+        : 'GitHub';
   const failureExplanation =
     !isSuccess && !bypassedPush ? describeFinalizeFailureReason(meta.failureReason) : null;
   const openPr = () => {
@@ -553,7 +563,7 @@ export function FinalizeTerminalBlock({ message, hosted = false, onOpenPrDetail 
               !canOpen && { textDecorationLine: 'none' },
             ]}
           >
-            {prNumber ? `View PR #${prNumber}` : 'View pull request'}
+            {localRef ?? (prNumber ? `View PR #${prNumber}` : 'View pull request')}
           </Text>
         </TouchableOpacity>
       ) : null}

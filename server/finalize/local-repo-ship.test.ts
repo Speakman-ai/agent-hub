@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -151,6 +151,120 @@ describe('merge into the folder repo', () => {
     expect(git(folder, 'branch', '--list', WORKER)).not.toBe('');
   });
 
+  describe('when a person asks to fast-forward a checked-out target', () => {
+    it('lands in a clean checkout and updates its files', async () => {
+      git(folder, 'checkout', '-q', 'epic/target');
+      const { prUrl } = await ship();
+      const result = await mergeIntoLocalRepo({
+        project,
+        shipUrl: prUrl,
+        actor: 'test',
+        fastForwardCheckout: true,
+      });
+      expect(result.merged).toBe(true);
+      if (!result.merged) return;
+      expect(git(folder, 'rev-parse', 'HEAD')).toBe(result.mergedSha);
+      expect(git(folder, 'status', '--porcelain')).toBe('');
+      expect(existsSync(path.join(folder, 'feature.txt'))).toBe(true);
+    });
+
+    it('refuses over uncommitted changes, changing nothing', async () => {
+      git(folder, 'checkout', '-q', 'epic/target');
+      writeFileSync(path.join(folder, 'README.md'), 'hello, edited\n');
+      const before = git(folder, 'rev-parse', 'epic/target');
+      const { prUrl } = await ship();
+      const result = await mergeIntoLocalRepo({
+        project,
+        shipUrl: prUrl,
+        actor: 'test',
+        fastForwardCheckout: true,
+      });
+      expect(result.merged).toBe(false);
+      expect(result.note).toMatch(/uncommitted changes/);
+      expect(git(folder, 'rev-parse', 'epic/target')).toBe(before);
+      expect(git(folder, 'status', '--porcelain')).toBe('M README.md');
+      expect(existsSync(path.join(folder, 'feature.txt'))).toBe(false);
+    });
+
+    it('refuses a clean checkout with an unfinished merge, changing nothing', async () => {
+      git(folder, 'checkout', '-q', 'epic/target');
+      git(folder, 'branch', 'side', 'main');
+      git(folder, 'checkout', '-q', 'side');
+      commit(folder, 'side.txt', 'side\n');
+      git(folder, 'checkout', '-q', 'epic/target');
+      // Start a merge, then resolve it to HEAD's tree: clean, but unfinished.
+      git(folder, 'merge', '--no-commit', '--no-ff', '-q', 'side');
+      git(folder, 'reset', '-q', 'HEAD', '--', 'side.txt');
+      rmSync(path.join(folder, 'side.txt'));
+      expect(git(folder, 'status', '--porcelain', '--untracked-files=no')).toBe('');
+      const gitDir = git(folder, 'rev-parse', '--absolute-git-dir');
+      expect(existsSync(path.join(gitDir, 'MERGE_HEAD'))).toBe(true);
+      const before = git(folder, 'rev-parse', 'epic/target');
+      const indexBefore = readFileSync(path.join(gitDir, 'index'));
+      const { prUrl } = await ship();
+      const result = await mergeIntoLocalRepo({
+        project,
+        shipUrl: prUrl,
+        actor: 'test',
+        fastForwardCheckout: true,
+      });
+      expect(result.merged).toBe(false);
+      expect(result.note).toMatch(/unfinished git operation \(MERGE_HEAD\)/);
+      expect(git(folder, 'rev-parse', 'epic/target')).toBe(before);
+      expect(readFileSync(path.join(gitDir, 'index')).equals(indexBefore)).toBe(true);
+      expect(existsSync(path.join(folder, 'feature.txt'))).toBe(false);
+      expect(existsSync(path.join(gitDir, 'MERGE_HEAD'))).toBe(true);
+    });
+
+    it('keeps the checkout from switching branches between the checks and the landing', async () => {
+      git(folder, 'checkout', '-q', 'epic/target');
+      git(folder, 'branch', 'other');
+      const otherBefore = git(folder, 'rev-parse', 'other');
+      const { prUrl } = await ship();
+      let switchError: unknown = null;
+      const result = await mergeIntoLocalRepo({
+        project,
+        shipUrl: prUrl,
+        actor: 'test',
+        fastForwardCheckout: true,
+        beforeRefMove: () => {
+          try {
+            git(folder, 'switch', '-q', 'other');
+          } catch (err) {
+            switchError = err;
+          }
+        },
+      });
+      expect(switchError).not.toBeNull();
+      expect(result.merged).toBe(true);
+      if (!result.merged) return;
+      expect(git(folder, 'symbolic-ref', '--short', 'HEAD')).toBe('epic/target');
+      expect(git(folder, 'rev-parse', 'epic/target')).toBe(result.mergedSha);
+      expect(git(folder, 'rev-parse', 'other')).toBe(otherBefore);
+      expect(git(folder, 'status', '--porcelain')).toBe('');
+    });
+
+    it('puts the files back when the base moves before the ref lands', async () => {
+      git(folder, 'checkout', '-q', 'epic/target');
+      const { prUrl } = await ship();
+      const before = git(folder, 'rev-parse', 'epic/target');
+      const result = await mergeIntoLocalRepo({
+        project,
+        shipUrl: prUrl,
+        actor: 'test',
+        fastForwardCheckout: true,
+        beforeRefMove: () => {
+          const moved = git(folder, 'commit-tree', '-p', before, '-m', 'moved', `${before}^{tree}`);
+          git(folder, 'update-ref', 'refs/heads/epic/target', moved, before);
+        },
+      });
+      expect(result.merged).toBe(false);
+      expect(result.note).toMatch(/moved while merging/);
+      expect(existsSync(path.join(folder, 'feature.txt'))).toBe(false);
+      expect(git(folder, 'status', '--porcelain')).toBe('');
+    });
+  });
+
   it('refuses a target checked out in a linked worktree', async () => {
     const linked = path.join(root, 'linked');
     git(folder, 'worktree', 'add', '-q', linked, 'epic/target');
@@ -258,6 +372,29 @@ describe('merge into the folder repo', () => {
         writeFileSync(path.join(git(linked, 'rev-parse', '--absolute-git-dir'), 'index.lock'), '');
       });
     });
+  });
+
+  it('names a worktree that takes the old commit while a checked-out base fast-forwards', async () => {
+    const early = path.join(root, 'early');
+    git(folder, 'checkout', '-q', 'epic/target');
+    const { prUrl } = await ship();
+    const result = await mergeIntoLocalRepo({
+      project,
+      shipUrl: prUrl,
+      actor: 'test',
+      fastForwardCheckout: true,
+      // Index locks cover checkouts, not `worktree add`.
+      beforeRefMove: () => {
+        git(folder, 'worktree', 'add', '-q', '--force', early, 'epic/target');
+      },
+    });
+    if (!result.merged) throw new Error(`expected a merge: ${result.note}`);
+    const base = git(folder, 'rev-parse', `${result.mergedSha}^`);
+    expect(git(folder, 'status', '--porcelain')).toBe('');
+    expect(result.staleWorktrees).toEqual([
+      { path: early, oldSha: base, command: `git read-tree -m -u ${base} HEAD` },
+    ]);
+    expect(result.note).toContain(early);
   });
 
   it('keeps the merge when worktrees check out the old and the new commit as it lands', async () => {

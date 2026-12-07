@@ -289,6 +289,7 @@ import createSupportTicketsOverviewRoutes from './routes/support-tickets-overvie
 import createFinalizeRoutes from './routes/finalize.js';
 import createFinalizeParityRoutes from './routes/finalize-parity.js';
 import createFinalizeQuarantineRoutes from './routes/finalize-quarantine.js';
+import createLocalBranchMergeRoutes from './routes/local-branch-merge.js';
 import createFinalizeDisputeRulingRoutes from './routes/finalize-dispute-ruling.js';
 import createFinalizeFindingReplyRoutes from './routes/finalize-finding-replies.js';
 import createOnDemandReviewRoutes from './routes/on-demand-review.js';
@@ -2921,6 +2922,7 @@ app.use(
 app.use(createFinalizeRoutes(routeDeps));
 app.use(createFinalizeParityRoutes(routeDeps));
 app.use(createFinalizeQuarantineRoutes(routeDeps));
+app.use(createLocalBranchMergeRoutes(routeDeps));
 app.use(createFinalizeDisputeRulingRoutes(routeDeps));
 app.use(createFinalizeFindingReplyRoutes());
 // Desktop app only: checks that an engine CLI starts before a machine turn,

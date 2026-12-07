@@ -1,3 +1,4 @@
+import { parseLocalShipUrl } from '@shared/utils/localShipRef';
 import React, { memo, useCallback, useMemo, useState } from 'react';
 import { HubChatMessageBody, HubChatPlainTextWithRefs, hasHubChatRefTokens } from './HubChatRefs';
 import {
@@ -355,7 +356,7 @@ const shipStyles = StyleSheet.create({
 function SystemPrCreatedMessage({ message }: any) {
   const meta = parsePrCreatedMetadata(message.metadata);
   const handleOpenPr = useCallback(() => {
-    if (!meta?.prUrl) return;
+    if (!meta?.prUrl || parseLocalShipUrl(meta.prUrl)) return;
     Linking.openURL(meta.prUrl).catch(() => {
       Alert.alert('Unable to open PR', 'The pull request link could not be opened.');
     });

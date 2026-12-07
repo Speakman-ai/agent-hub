@@ -24,6 +24,9 @@ import type { KanbanCardDetailState } from '../../hooks/useKanbanCardDetail';
 import EpicLeadUserField from '../EpicLeadUserField';
 import type { AssignableUser } from '../../utils/kanbanUserFilter';
 import { isImeComposing } from '../../utils/keyboard';
+import { isOpenablePrUrl } from '../../utils/prLink';
+import { LocalBranchMergeButton, LocalBranchRefLabel } from '../finalize/LocalBranchRef';
+import { parseLocalShipUrl } from '@shared/utils/localShipRef';
 
 const PRIORITIES = ['urgent', 'high', 'medium', 'low'];
 
@@ -1055,7 +1058,7 @@ export default function KanbanCardDetailModal({
                         placeholder="https://github.com/.../pull/123"
                         className="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-gray-500"
                       />
-                      {detailForm.pr_url && (
+                      {isOpenablePrUrl(detailForm.pr_url) && (
                         <a
                           href={detailForm.pr_url}
                           target="_blank"
@@ -1066,6 +1069,20 @@ export default function KanbanCardDetailModal({
                         </a>
                       )}
                     </div>
+                    {parseLocalShipUrl(selectedCard?.pr_url) && (
+                      <div className="mt-2 flex items-start justify-between gap-2">
+                        <LocalBranchRefLabel
+                          url={selectedCard?.pr_url}
+                          testId="kanban-card-local-branch"
+                        />
+                        <LocalBranchMergeButton
+                          projectId={projectId}
+                          url={selectedCard?.pr_url}
+                          target={selectedCard?.id ? { cardId: selectedCard.id } : null}
+                          onMerged={() => onRefresh?.()}
+                        />
+                      </div>
+                    )}
                   </div>
                   {/* Timestamps */}
                   {(selectedCard?.created_at || selectedCard?.updated_at) && (
