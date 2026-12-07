@@ -74,7 +74,11 @@ export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 3_000;
 export const EPIC_MANAGER_KICKOFF_DELAY_MS = 3_000;
 /** Safety net, checked by the autonomous tick, after this long without activity. */
 export const EPIC_MANAGER_IDLE_MS = 30 * 60_000;
-/** Unanswered offers lapse only after the epic has also been quiet this long. */
+/**
+ * An offer the manager neither forwarded nor withdrew lapses this long after
+ * the wake carrying it was delivered. Offers still waiting to be delivered
+ * (manager mid-turn, its machine offline) never lapse.
+ */
 export const EPIC_MANAGER_OFFER_TTL_MS = EPIC_MANAGER_IDLE_MS;
 /** Workers the manager may start for one card before it needs a human. */
 export const EPIC_MANAGER_MAX_WORKER_ATTEMPTS = 3;
@@ -126,6 +130,10 @@ interface OfferRow {
   epic_id: string;
   agent_id: string | null;
   offered_at: number | null;
+  /** When the wake carrying the current offer was delivered; null while queued. */
+  delivered_at: number | null;
+  /** Bumped by every new offer; a delivery stamps only the generation it carried. */
+  offer_generation: number;
   offer_count: number;
   attempts: number;
   stalled_at: number | null;
@@ -213,6 +221,16 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
   machine_wait: 11,
 };
 
+/**
+ * The card stopped being startable (blocked, held, moved): its offer is
+ * withdrawn, which does not count as the manager leaving it unused.
+ */
+export function withdrawEpicManagerOffer(db: Database, cardId: string): void {
+  db.prepare(
+    'UPDATE epic_manager_offers SET offered_at = NULL, delivered_at = NULL WHERE card_id = ?',
+  ).run(cardId);
+}
+
 export class EpicManager implements EpicManagerPort {
   private readonly wakes = new Map<string, WakeTimer>();
   /** Epics whose manager waits for its offline machine, with the machine's name. */
@@ -249,13 +267,20 @@ export class EpicManager implements EpicManagerPort {
       .get(cardId) as OfferRow | undefined;
   }
 
-  private offerIsLive(row: OfferRow | undefined): boolean {
+  /**
+   * The clock runs from delivery, not from the epic's last activity: other
+   * workers' events must not keep an offer the manager declined alive forever.
+   */
+  private offerLapsed(row: OfferRow | undefined): boolean {
     return (
-      !!row &&
-      row.offered_at !== null &&
-      this.now() - Math.max(row.offered_at, this.lastActivity.get(row.epic_id) ?? 0) <
-        this.offerTtlMs
+      row?.offered_at != null &&
+      row.delivered_at != null &&
+      this.now() - row.delivered_at >= this.offerTtlMs
     );
+  }
+
+  private offerIsLive(row: OfferRow | undefined): boolean {
+    return row?.offered_at != null && !this.offerLapsed(row);
   }
 
   isOffered(cardId: string): boolean {
@@ -298,6 +323,7 @@ export class EpicManager implements EpicManagerPort {
          ON CONFLICT(card_id) DO UPDATE SET
            epic_id = excluded.epic_id,
            offered_at = NULL,
+           delivered_at = NULL,
            offer_count = 0,
            attempts = epic_manager_offers.attempts + 1`,
       )
@@ -305,9 +331,7 @@ export class EpicManager implements EpicManagerPort {
   }
 
   withdrawOffer(cardId: string): void {
-    this.deps.db
-      .prepare('UPDATE epic_manager_offers SET offered_at = NULL WHERE card_id = ?')
-      .run(cardId);
+    withdrawEpicManagerOffer(this.deps.db, cardId);
   }
 
   // Manager session
@@ -413,7 +437,6 @@ export class EpicManager implements EpicManagerPort {
     const manager = this.currentManager(epic.id);
     if (!manager) return;
     let queuedAny = false;
-    const lastActivity = this.lastActivity.get(epic.id) ?? 0;
     // offer_count counts offers that lapsed unanswered, the only sign the
     // manager is stuck on a card. An offer that was withdrawn (pause, hold,
     // the card moving) has offered_at cleared and does not count.
@@ -424,14 +447,13 @@ export class EpicManager implements EpicManagerPort {
          epic_id = excluded.epic_id,
          agent_id = excluded.agent_id,
          offered_at = excluded.offered_at,
+         delivered_at = NULL,
+         offer_generation = epic_manager_offers.offer_generation + 1,
          offer_count = excluded.offer_count`,
     );
     for (const offer of ready) {
       const prior = this.offer(offer.card.id);
-      const lapsed =
-        prior?.offered_at != null &&
-        this.now() - Math.max(prior.offered_at, lastActivity) >= this.offerTtlMs;
-      const unused = (prior?.offer_count ?? 0) + (lapsed ? 1 : 0);
+      const unused = (prior?.offer_count ?? 0) + (this.offerLapsed(prior) ? 1 : 0);
       if (unused >= EPIC_MANAGER_MAX_UNUSED_OFFERS) {
         this.reportStall(
           epic,
@@ -548,7 +570,9 @@ export class EpicManager implements EpicManagerPort {
     const manager = epic ? this.linkedSession(epic) : null;
     if (manager) this.deps.cancelAutoStarts(manager.id);
     this.deps.db
-      .prepare('UPDATE epic_manager_offers SET offered_at = NULL WHERE epic_id = ?')
+      .prepare(
+        'UPDATE epic_manager_offers SET offered_at = NULL, delivered_at = NULL WHERE epic_id = ?',
+      )
       .run(epicId);
     // Only a completion notice outlives a pause.
     this.deps.db
@@ -780,6 +804,12 @@ export class EpicManager implements EpicManagerPort {
     this.lastActivity.delete(epicId);
     this.machineWaits.delete(epicId);
     this.deps.db.prepare('DELETE FROM epic_manager_wake_queue WHERE epic_id = ?').run(epicId);
+    // Offers that will now never reach the manager would otherwise stay live.
+    this.deps.db
+      .prepare(
+        'UPDATE epic_manager_offers SET offered_at = NULL WHERE epic_id = ? AND delivered_at IS NULL',
+      )
+      .run(epicId);
     this.clearWakeTimer(epicId);
   }
 
@@ -843,6 +873,16 @@ export class EpicManager implements EpicManagerPort {
       if (!card || card.epic_id !== epicId) continue;
       ready.set(card.id, { card, agentId: row.agent_id ?? '', phaseId: row.phase_id });
     }
+    // Every live offer this wake consumes starts its clock on delivery,
+    // including ones left out because their forward is already posted.
+    const consumed: Array<{ cardId: string; generation: number }> = [];
+    for (const row of rows) {
+      if (row.kind !== 'ready' || !row.card_id) continue;
+      const offer = this.offer(row.card_id);
+      if (this.offerIsLive(offer)) {
+        consumed.push({ cardId: row.card_id, generation: offer!.offer_generation });
+      }
+    }
     // A forward already posted is still in its Auto start countdown. Listing
     // it again makes the manager emit a second card before the first starts.
     for (const cardId of this.cardsAwaitingAutoStart(manager)) ready.delete(cardId);
@@ -859,6 +899,7 @@ export class EpicManager implements EpicManagerPort {
         })),
     );
     if (!kickoff && !inactivity && ready.size === 0 && events.length === 0) {
+      this.markDelivered(consumed);
       this.deleteQueuedThrough(epicId, maxId);
       this.clearWakeTimer(epicId);
       return;
@@ -873,6 +914,7 @@ export class EpicManager implements EpicManagerPort {
     wake.inFlight = true;
     const delivered = () => {
       this.noteActivity(epicId);
+      this.markDelivered(consumed);
       wake.inFlight = false;
       wake.failures = 0;
       this.deleteQueuedThrough(epicId, maxId);
@@ -913,6 +955,19 @@ export class EpicManager implements EpicManagerPort {
     } catch (err) {
       failed(err);
     }
+  }
+
+  /**
+   * Stamp only the offers this wake carried: one withdrawn and made again
+   * while the wake was in flight has a new generation and waits for its own.
+   */
+  private markDelivered(consumed: Array<{ cardId: string; generation: number }>): void {
+    const stamp = this.deps.db.prepare(
+      `UPDATE epic_manager_offers SET delivered_at = ?
+        WHERE card_id = ? AND offer_generation = ?
+          AND offered_at IS NOT NULL AND delivered_at IS NULL`,
+    );
+    for (const { cardId, generation } of consumed) stamp.run(this.now(), cardId, generation);
   }
 
   /** The machine the epic's manager is waiting for, or null. */

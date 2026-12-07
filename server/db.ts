@@ -3511,6 +3511,32 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_epic_manager_wake_queue_epic
       ON epic_manager_wake_queue(epic_id, id);
   `);
+  // When the wake carrying the current offer reached the manager; an offer
+  // lapses on this clock. Offers already sent before the column existed
+  // (no queued ready row left) count as delivered when offered.
+  {
+    const offerCols = (db.pragma('table_info(epic_manager_offers)') as { name: string }[]).map(
+      (c) => c.name,
+    );
+    if (!offerCols.includes('delivered_at')) {
+      db.exec('ALTER TABLE epic_manager_offers ADD COLUMN delivered_at INTEGER');
+      db.exec(`
+        UPDATE epic_manager_offers SET delivered_at = offered_at
+         WHERE offered_at IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM epic_manager_wake_queue q
+              WHERE q.card_id = epic_manager_offers.card_id AND q.kind = 'ready'
+           )
+      `);
+    }
+    // Bumped by every new offer, so a delivery stamp lands only on the offer
+    // that delivery carried, never on one made while it was in flight.
+    if (!offerCols.includes('offer_generation')) {
+      db.exec(
+        'ALTER TABLE epic_manager_offers ADD COLUMN offer_generation INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+  }
   // Epic manager rulings on a worker's disputed Finalize review
   // (server/finalize/dispute-ruling.ts). One per run.
   db.exec(`
