@@ -1,3 +1,4 @@
+import { saveProjectSettings } from '../../../shared/utils/settingsScopes';
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
 import type { SectionRunner } from '@shared/utils/sessionRunSections';
 import type {
@@ -460,7 +461,7 @@ export const api = {
   },
   // Projects
   getProjects: () => fetchJSON('/projects'),
-  getProject: (projectId: any) => fetchJSON(`/projects/${projectId}`),
+  getProject: (projectId: any) => fetchJSON(`/projects/${projectId}/settings`),
   createProject: (data: any) =>
     fetchJSON('/projects', { method: 'POST', body: JSON.stringify(data) }),
   cloneProject: (data: { url: string; targetDir?: string }) =>
@@ -493,8 +494,10 @@ export const api = {
     fetchJSON('/projects/provision/suggest', { method: 'POST', body: JSON.stringify(data) }),
   provisionProject: (data: any) =>
     fetchJSON('/projects/provision', { method: 'POST', body: JSON.stringify(data) }),
-  updateProject: (projectId: any, data: any) =>
-    fetchJSON(`/projects/${projectId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  updateProject: (projectId: string, data: Record<string, unknown>) =>
+    saveProjectSettings(projectId, data, (path, body) =>
+      fetchJSON(path, { method: 'PATCH', body: JSON.stringify(body) }),
+    ),
   reorderProjects: (projectIds: string[]) =>
     fetchJSON('/projects/order', {
       method: 'PUT',

@@ -1,3 +1,4 @@
+import { isLocalProjectPatch } from '../../shared/utils/settingsScopes.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 import { MAX_REFLECTOR_DAILY_CAP } from '../reflector.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
@@ -1587,11 +1588,13 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     res.json({ ok: true, onboardingComplete: true });
   });
 
-  router.get('/api/projects/:projectId', (req: Request, res: Response) => {
+  const getProjectSettings = (req: Request, res: Response) => {
     const project = findProject(req.params.projectId as string);
     if (!project) return res.status(404).json({ error: 'Project not found' });
     res.json(project);
-  });
+  };
+  router.get('/api/projects/:projectId', getProjectSettings);
+  router.get('/api/projects/:projectId/settings', getProjectSettings);
 
   // Per-user, project-scoped settings
   //
@@ -2122,7 +2125,12 @@ This workspace has no git repo and no PR automation — your job is planning, or
     res.status(201).json(project);
   });
 
-  router.patch('/api/projects/:projectId', (req: Request, res: Response) => {
+  const patchProjectSettings = (req: Request, res: Response) => {
+    if (req.path.endsWith('/settings') && isLocalProjectPatch(req.body ?? {})) {
+      return res.status(400).json({
+        error: 'Local folder and connection fields must be saved on the local project row.',
+      });
+    }
     const icon = ProjectIconSchema.safeParse(req.body.icon);
     if (!icon.success)
       return res.status(400).json({
@@ -3288,7 +3296,9 @@ This workspace has no git repo and no PR automation — your job is planning, or
     // needless stop/restart churn on unrelated project edits.
     if (backgroundAgentsTouched) rescheduleProjectBackgroundAgents(project);
     res.json(project);
-  });
+  };
+  router.patch('/api/projects/:projectId', patchProjectSettings);
+  router.patch('/api/projects/:projectId/settings', patchProjectSettings);
 
   router.delete('/api/projects/:projectId', (req: Request, res: Response) => {
     const projects = getProjects();

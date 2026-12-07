@@ -1,3 +1,4 @@
+import { SETTINGS_SCOPES, settingsTabScope } from '../../../shared/utils/settingsScopes';
 import ProjectIcon from '../components/ProjectIcon';
 import { useIsFocused } from '@react-navigation/native';
 import AiSignInHint from '../components/AiSignInHint';
@@ -23,7 +24,11 @@ import { useApp } from '../context/AppContext';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
-import { normalizeSettingsTab, SETTINGS_TABS } from '../utils/settingsTabs';
+import {
+  normalizeSettingsTab,
+  SETTINGS_TABS,
+  visibleSettingsTabs as filterSettingsTabs,
+} from '../utils/settingsTabs';
 import {
   getOrgs,
   getActiveOrg,
@@ -38,7 +43,6 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import PushNotificationsSection from '../components/settings/PushNotificationsSection';
-import GeneralSettingsSection from '../components/settings/GeneralSettingsSection';
 import ConnectionsSection from '../components/settings/ConnectionsSection';
 import AccountSection from '../components/settings/AccountSection';
 import JobQueueSection from '../components/settings/JobQueueSection';
@@ -1407,7 +1411,7 @@ function AgentConfigSection() {
   );
 }
 // Projects Tab
-function ProjectsSection() {
+function ProjectsSection({ navigation }: any) {
   const { projects, refreshProjects } = useApp();
   const [saving, setSaving] = useState<any>({});
   const handleModeChange = async (projectId: any, mode: any) => {
@@ -1443,6 +1447,34 @@ function ProjectsSection() {
             <ProjectIcon project={project} />
             <Text style={[styles.fieldLabel, { marginBottom: 0, flex: 1 }]}>{project.name}</Text>
             {saving[project.id] && <ActivityIndicator size="small" color={colors.gray400} />}
+          </View>
+          <TouchableOpacity
+            style={styles.smallButton}
+            onPress={() =>
+              navigation.navigate('ProjectSettings', { projectId: project.id, project })
+            }
+          >
+            <Text style={styles.smallButtonText}>Open project settings</Text>
+          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {(
+              [
+                ['Agents', 'ProjectAgents'],
+                ['Skills', 'Skills'],
+                ['CI / Finalize', 'Runners'],
+                ['Preview', 'DevServer'],
+                ['Deploy', 'Deployments'],
+                ['AWS', 'AwsProfiles'],
+              ] as const
+            ).map(([label, screen]) => (
+              <TouchableOpacity
+                key={screen}
+                style={styles.smallButton}
+                onPress={() => navigation.navigate(screen, { projectId: project.id, project })}
+              >
+                <Text style={styles.smallButtonText}>{label}</Text>
+              </TouchableOpacity>
+            ))}
           </View>
           <Text style={[styles.fieldLabel, { marginBottom: 6 }]}>Mode</Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -1489,7 +1521,7 @@ const LEGACY_TAB_IDS = new Set([
   'slack',
 ]);
 const SETTINGS_TAB_IDS = SETTINGS_TABS.map((t: any) => t.id);
-export default function SettingsScreen({ route }: any) {
+export default function SettingsScreen({ route, navigation }: any) {
   const { showAiSignInGuide, dismissAiSignInGuide } = useApp();
   const isFocused = useIsFocused();
   const { openSidebar } = useContext(SidebarContext);
@@ -1519,14 +1551,11 @@ export default function SettingsScreen({ route }: any) {
   const isAdminPlus = hasRole('Admin') || getUserRole() == null;
   // Admin/Owner-only tabs, hidden from the picker for non-admins (parity with
   // web `visibleSettingsTabs`). The server still enforces access.
-  const visibleSettingsTabs = useMemo<any[]>(
-    () => SETTINGS_TABS.filter((t: any) => t.id !== 'jobs' || isAdminPlus),
-    [isAdminPlus],
-  );
+  const visibleSettingsTabs = useMemo<any[]>(() => filterSettingsTabs(isAdminPlus), [isAdminPlus]);
   // A non-admin deep-linking to the gated jobs tab falls back to General.
   useEffect(() => {
-    if (tab === 'jobs' && !isAdminPlus) setTab('general');
-  }, [tab, isAdminPlus]);
+    if (!visibleSettingsTabs.some((t) => t.id === tab)) setTab('general');
+  }, [tab, visibleSettingsTabs]);
   const activeTab = useMemo<any>(
     () => SETTINGS_TABS.find((t: any) => t.id === tab) ?? SETTINGS_TABS[1],
     [tab],
@@ -1569,28 +1598,40 @@ export default function SettingsScreen({ route }: any) {
         <Pressable style={styles.tabMenuBackdrop} onPress={() => setTabMenuOpen(false)}>
           <View style={styles.tabMenu}>
             <ScrollView keyboardShouldPersistTaps="handled">
-              {visibleSettingsTabs.map((t: any) => {
-                const active = tab === t.id;
-                return (
-                  <View key={t.id}>
-                    {t.id === 'account' && showAiSignInGuide && (
-                      <AiSignInHint target="Account" onDismiss={dismissAiSignInGuide} />
-                    )}
-                    <TouchableOpacity
-                      style={[styles.tabMenuItem, active && styles.tabMenuItemActive]}
-                      onPress={() => selectTab(t.id)}
-                      testID={`settings-tab-${t.id}`}
-                    >
-                      <Text
-                        style={[styles.tabMenuItemText, active && styles.tabMenuItemTextActive]}
-                      >
-                        {t.label}
-                      </Text>
-                      {active ? <Text style={styles.tabMenuCheck}>{'\u2713'}</Text> : null}
-                    </TouchableOpacity>
-                  </View>
-                );
-              })}
+              {SETTINGS_SCOPES.filter((scope) =>
+                visibleSettingsTabs.some((t) => settingsTabScope(t.id) === scope.id),
+              ).map((scope) => (
+                <View key={scope.id}>
+                  <Text style={styles.sectionTitle}>{scope.label}</Text>
+                  {visibleSettingsTabs
+                    .filter((t) => settingsTabScope(t.id) === scope.id)
+                    .map((t: any) => {
+                      const active = tab === t.id;
+                      return (
+                        <View key={t.id}>
+                          {t.id === 'account' && showAiSignInGuide && (
+                            <AiSignInHint target="Account" onDismiss={dismissAiSignInGuide} />
+                          )}
+                          <TouchableOpacity
+                            style={[styles.tabMenuItem, active && styles.tabMenuItemActive]}
+                            onPress={() => selectTab(t.id)}
+                            testID={`settings-tab-${t.id}`}
+                          >
+                            <Text
+                              style={[
+                                styles.tabMenuItemText,
+                                active && styles.tabMenuItemTextActive,
+                              ]}
+                            >
+                              {t.label}
+                            </Text>
+                            {active ? <Text style={styles.tabMenuCheck}>{'\u2713'}</Text> : null}
+                          </TouchableOpacity>
+                        </View>
+                      );
+                    })}
+                </View>
+              ))}
             </ScrollView>
           </View>
         </Pressable>
@@ -1607,17 +1648,23 @@ export default function SettingsScreen({ route }: any) {
           keyboardShouldPersistTaps="handled"
         >
           {tab === 'notifications' && <PushNotificationsSection />}
-          {tab === 'general' && <GeneralSettingsSection />}
+          {tab === 'general' && (
+            <Text style={styles.sectionDesc}>
+              Manage project preferences here. CLI paths, local engine logins and editor settings
+              are available in the desktop app under This computer.
+            </Text>
+          )}
+          {tab === 'projects' && <ProjectsSection navigation={navigation} />}
           {tab === 'servers' && <OrganizationsSection />}
           {tab === 'account' && <AccountSection />}
           {tab === 'connections' && <ConnectionsSection />}
           {tab === 'browser-profiles' && <BrowserProfilesSection />}
           {tab === 'approvals' && <ApprovalRulesSection />}
-          {tab === 'global-api-keys' && <GlobalApiKeysSection />}
-          {tab === 'usage' && <UsageSection />}
+          {tab === 'global-api-keys' && isAdminPlus && <GlobalApiKeysSection />}
+          {tab === 'usage' && isAdminPlus && <UsageSection />}
           {tab === 'jobs' && isAdminPlus && <JobQueueSection />}
-          {tab === 'backup' && <ConfigBackupSection />}
-          {tab === 'logs' && <ServerLogsSection />}
+          {tab === 'backup' && isAdminPlus && <ConfigBackupSection />}
+          {tab === 'logs' && isAdminPlus && <ServerLogsSection />}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

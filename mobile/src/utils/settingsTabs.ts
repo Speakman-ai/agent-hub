@@ -1,3 +1,4 @@
+import { settingsTabScope, SETTINGS_TAB_SCOPES } from '../../../shared/utils/settingsScopes';
 /**
  * Settings tab list. Mirrors the web Settings page (`SettingsPage.tsx`
  * SETTINGS_TABS). Per-project items (agents, runners, secrets) live under each
@@ -9,6 +10,7 @@
 export const SETTINGS_TABS = [
   { id: 'notifications', label: 'Notifications' },
   { id: 'general', label: 'General' },
+  { id: 'projects', label: 'Project settings' },
   { id: 'servers', label: 'Servers' },
   { id: 'account', label: 'Account' },
   { id: 'connections', label: 'Connections' },
@@ -19,7 +21,7 @@ export const SETTINGS_TABS = [
   { id: 'jobs', label: 'Background Jobs' },
   { id: 'backup', label: 'Backup' },
   { id: 'logs', label: 'Logs' },
-];
+] satisfies Array<{ id: keyof typeof SETTINGS_TAB_SCOPES; label: string }>;
 
 /** Route params that open Settings on the Connections tab (connect Google / GitHub). */
 export const CONNECTIONS_SETTINGS_PARAMS = { tab: 'connections' } as const;
@@ -58,4 +60,11 @@ export function normalizeSettingsTab(rawTab: any, validIds: any, legacyIds: any)
   if (alias) return alias;
   if (legacyIds instanceof Set && legacyIds.has(rawTab)) return 'general';
   return 'general';
+}
+
+export function visibleSettingsTabs(admin: boolean) {
+  return SETTINGS_TABS.filter(
+    (tab) =>
+      settingsTabScope(tab.id) !== 'computer' && (admin || settingsTabScope(tab.id) !== 'hub'),
+  );
 }

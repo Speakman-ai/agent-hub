@@ -69145,6 +69145,198 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectDetailErrorResponse"
+  /api/projects/{projectId}/settings:
+    get:
+      tags:
+        - Projects
+      summary: Read project settings from its owning Hub
+      description: For linked desktop projects, reads from the Hub while preserving the desktop identity, folder and connection.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Project settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetail"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
+    patch:
+      tags:
+        - Projects
+      summary: Update project settings on its owning Hub
+      description: For linked desktop projects, writes to the Hub. Local identity, folder and connection fields are rejected; edit those through the local project row.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                color:
+                  type: string
+                icon:
+                  type: string
+                  nullable: true
+                  maxLength: 32
+                  description: Stored project icon name (up to 32 characters). Create uses Folder when this is omitted or empty. The app always shows a folder icon beside the project name.
+                  example: Folder
+                testSelection:
+                  type: object
+                  nullable: true
+                  properties:
+                    mode:
+                      type: string
+                      enum:
+                        - full
+                        - dynamic
+                      description: "`full` (default) runs every ci.yaml job instance. `dynamic` runs only the instances a change needs and requires `ciOnPush.enabled`. Unknown values read as `full`."
+                    alwaysRun:
+                      type: array
+                      items:
+                        type: string
+                        maxLength: 200
+                      maxItems: 100
+                      description: Job ids that run on every selected run.
+                    fullRunPaths:
+                      type: array
+                      items:
+                        type: string
+                        maxLength: 200
+                      maxItems: 100
+                      description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
+                  description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
+                baseDrift:
+                  type: object
+                  nullable: true
+                  properties:
+                    mode:
+                      type: string
+                      enum:
+                        - full
+                        - fast
+                        - off
+                      description: What Finalize does when the base moves onto files the branch touches while checks run, and whether native PR merges re-check it. `full` (default) re-runs review and every job, `fast` keeps `reuseJobs` results unless the overlap is a same-file or `hazardPaths` collision, `off` skips both the push-time and merge-time checks. Unknown values read as `full`.
+                    reuseJobs:
+                      type: array
+                      items:
+                        type: string
+                        maxLength: 200
+                      maxItems: 50
+                      description: "`fast` mode: job ids that keep their earlier passing result."
+                    hazardPaths:
+                      type: array
+                      items:
+                        type: string
+                        maxLength: 200
+                      maxItems: 50
+                      description: Globs whose overlap always forces a full re-run. Defaults to migrations directories.
+                    mergeCheckJobs:
+                      type: array
+                      items:
+                        type: string
+                        maxLength: 200
+                      maxItems: 50
+                      description: ci.yaml job ids run on the would-be merge commit (current base plus PR head) when a native PR's base moved onto its files since its checks ran. Passing lets the merge proceed, and a merge attempted while they run arms auto-merge. Empty means the PR must be updated first.
+                    autoUpdatePrs:
+                      type: boolean
+                      description: When the default branch moves onto files an open native PR changes, run Update branch on the PR so its checks re-run against the new base.
+                  description: Merged over the stored value; `null` clears it.
+                finalizeReview:
+                  type: object
+                  nullable: true
+                  properties:
+                    allowDiffOnly:
+                      type: boolean
+                  description: "Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure."
+                noGuardrails:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                  description: "Allows the No Guardrails session mode, where the agent may `git push` / `gh pr create` directly. Default off; `null` clears it. Requires an Admin or Owner signed in as a person: every API key (global, personal, or session spawn key) gets `403`."
+                commitAsOwner:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                  description: When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
+                reflector:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                    dailyCap:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
+                prePushHook:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                    command:
+                      type: string
+                      maxLength: 20000
+                    timeoutSec:
+                      type: integer
+                      minimum: 1
+                      maximum: 1800
+                  description: "Shell command Finalize runs with `bash -c` in the checkout right before it pushes to GitHub (ignored for Agent Hub-hosted repos). It gets the push's GitHub token plus `AGENT_HUB_BRANCH`, `AGENT_HUB_BASE_BRANCH`, `AGENT_HUB_HEAD_SHA`, `AGENT_HUB_SESSION_ID`, `AGENT_HUB_CARD_ID`, `AGENT_HUB_CARD_TITLE`, `AGENT_HUB_GITHUB_REPO`, `AGENT_HUB_EXISTING_PR_URL`, and `AGENT_HUB_PR_BODY_APPEND` (a file whose contents are added to the PR body). It may rename the branch; Finalize pushes the new name. A non-zero exit, a timeout (default 300s), or a moved HEAD fails the push. Merged over the stored value; `null` clears it. Requires an Admin or Owner signed in as a person: the global API key and session spawn keys get `403`."
+              additionalProperties:
+                nullable: true
+      responses:
+        "200":
+          description: Project settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetail"
+        "400":
+          description: Invalid settings or local-only fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
+        "403":
+          description: Project cannot be modified by this caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
+        "409":
+          description: Project configuration conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
   /api/projects/provision/suggest:
     post:
       tags:

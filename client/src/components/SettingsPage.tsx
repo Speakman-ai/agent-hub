@@ -1,4 +1,9 @@
 import OrganizationsPage from './OrganizationsPage';
+import {
+  SETTINGS_SCOPES,
+  SETTINGS_TAB_SCOPES,
+  settingsTabScope,
+} from '../../../shared/utils/settingsScopes';
 import ProjectIcon from './ProjectIcon';
 import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
@@ -18,7 +23,7 @@ import {
 import { relativeTime, formatDateTime, formatTime } from '../utils/time';
 import { hasRole, isLocalBundledDeployment } from '../utils/auth';
 import AgentAvatar from './AgentAvatar';
-import AccountSection, { OrganizationSection } from './AccountSection';
+import AccountSection, { OrganizationSection, PluginApiKeysSection } from './AccountSection';
 import JobQueueSection from './JobQueueSection';
 import NotificationPreferencesSection from './NotificationPreferencesSection';
 import BrowserProfilesSection from './BrowserProfilesSection';
@@ -826,7 +831,8 @@ function GeminiAuthSection() {
  */
 export function GeneralSection({
   desktopUpdate = null,
-}: { desktopUpdate?: DesktopUpdateInfo | null } = {}) {
+  machine = isElectron(),
+}: { desktopUpdate?: DesktopUpdateInfo | null; machine?: boolean } = {}) {
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [edits, setEdits] = useState<Record<string, any>>({});
@@ -845,6 +851,7 @@ export function GeneralSection({
           codexBin: data.codexBin,
           grokBin: data.grokBin,
           museBin: data.museBin,
+          defaultCwd: data.defaultCwd,
         });
         setLoading(false);
       })
@@ -858,7 +865,8 @@ export function GeneralSection({
       (edits.geminiBin ?? '') !== (config.geminiBin ?? '') ||
       (edits.codexBin ?? '') !== (config.codexBin ?? '') ||
       (edits.grokBin ?? '') !== (config.grokBin ?? '') ||
-      (edits.museBin ?? '') !== (config.museBin ?? ''));
+      (edits.museBin ?? '') !== (config.museBin ?? '') ||
+      edits.defaultCwd !== config.defaultCwd);
 
   const handleSave = async () => {
     setSaving(true);
@@ -870,6 +878,7 @@ export function GeneralSection({
         codexBin: edits.codexBin,
         grokBin: edits.grokBin,
         museBin: edits.museBin,
+        defaultCwd: edits.defaultCwd,
       };
       await api.updateConfig(payload);
       setConfig((prev: any) => ({ ...prev, ...payload }));
@@ -898,10 +907,12 @@ export function GeneralSection({
     <div className="space-y-6">
       <div>
         <h3 className="text-lg font-semibold mb-4">General Settings</h3>
-        <p className="text-xs text-gray-500 mb-4">
-          CLI binary paths are saved to <code className="text-gray-400">server/config.json</code>.
-          Changes take effect for new agent spawns immediately (no restart needed).
-        </p>
+        {machine && (
+          <p className="text-xs text-gray-500 mb-4">
+            CLI paths and the default folder are saved on this computer. New sessions use them
+            immediately.
+          </p>
+        )}
         {typeof window !== 'undefined' && window.electronAPI?.isElectron && (
           <div className="flex gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-100/90 mb-4">
             <Info className="shrink-0 mt-0.5" size={16} aria-hidden />
@@ -957,120 +968,141 @@ export function GeneralSection({
         </div>
       )}
 
-      <div className="bg-gray-800 rounded-xl p-4 space-y-4">
-        <h4 className="text-sm font-medium text-gray-300">CLI Binary Paths</h4>
+      {machine && (
+        <div className="bg-gray-800 rounded-xl p-4 space-y-4">
+          <h4 className="text-sm font-medium text-gray-300">CLI Binary Paths</h4>
 
-        <div>
-          <label className={labelClass}>Claude Code CLI</label>
-          <input
-            value={edits.claudeBin || ''}
-            onChange={(e: any) => setEdits((prev: any) => ({ ...prev, claudeBin: e.target.value }))}
-            className={inputClass}
-            placeholder="/usr/local/bin/claude"
-          />
-          <p className="text-xs text-gray-600 mt-1">
-            Path to the <code>claude</code> binary. Used for all claude-code engine sessions.
-          </p>
-        </div>
-
-        <div>
-          <label className={labelClass}>Cursor Agent CLI</label>
-          <input
-            value={edits.cursorBin || ''}
-            onChange={(e: any) => setEdits((prev: any) => ({ ...prev, cursorBin: e.target.value }))}
-            className={inputClass}
-            placeholder="/usr/local/bin/agent"
-          />
-          <p className="text-xs text-gray-600 mt-1">
-            Path to the <code>cursor-agent</code> binary (or its <code>agent</code> symlink, install
-            via <code>curl -fsSL https://cursor.com/install | bash</code>). Used for all
-            cursor-agent engine sessions.
-          </p>
-        </div>
-
-        <div>
-          <label className={labelClass}>Gemini CLI</label>
-          <input
-            value={edits.geminiBin || ''}
-            onChange={(e: any) => setEdits((prev: any) => ({ ...prev, geminiBin: e.target.value }))}
-            className={inputClass}
-            placeholder="/usr/local/bin/gemini"
-          />
-          <p className="text-xs text-gray-600 mt-1">
-            Path to the <code>gemini</code> binary (install via{' '}
-            <code>npm install -g @google/gemini-cli</code>). Used for all gemini-cli engine
-            sessions.
-          </p>
-        </div>
-
-        <div>
-          <label className={labelClass}>Codex CLI</label>
-          <input
-            value={edits.codexBin || ''}
-            onChange={(e: any) => setEdits((prev: any) => ({ ...prev, codexBin: e.target.value }))}
-            className={inputClass}
-            placeholder="/usr/local/bin/codex"
-          />
-          <p className="text-xs text-gray-600 mt-1">
-            Path to the <code>codex</code> binary (install via{' '}
-            <code>npm install -g @openai/codex</code>). Used for all codex-cli engine sessions.
-          </p>
-        </div>
-
-        <div>
-          <label className={labelClass}>Grok Build CLI</label>
-          <input
-            value={edits.grokBin || ''}
-            onChange={(e: any) => setEdits((prev: any) => ({ ...prev, grokBin: e.target.value }))}
-            className={inputClass}
-            placeholder="/usr/local/bin/grok"
-          />
-          <p className="text-xs text-gray-600 mt-1">
-            Path to the <code>grok</code> binary (xAI Grok Build CLI). Used for all grok-cli engine
-            sessions. Auth uses <code>XAI_API_KEY</code> or <code>grok login</code>.
-          </p>
-        </div>
-
-        <div>
-          <label className={labelClass}>Muse Code CLI</label>
-          <input
-            value={edits.museBin || ''}
-            onChange={(e: any) => setEdits((prev: any) => ({ ...prev, museBin: e.target.value }))}
-            className={inputClass}
-            placeholder="/usr/local/bin/muse"
-          />
-          <p className="text-xs text-gray-600 mt-1">
-            Path to the <code>muse</code> binary (Meta Muse Code). Used for all muse-code engine
-            sessions. Each user signs in with their Meta account under Account settings.
-          </p>
-        </div>
-
-        <div className="flex items-center justify-between pt-2">
-          <div className="flex items-center gap-2">
-            {saveStatus === 'saved' && <span className="text-xs text-emerald-400">✓ Saved</span>}
-            {saveStatus === 'error' && (
-              <span className="text-xs text-red-400">✕ Failed to save</span>
-            )}
+          <div>
+            <label className={labelClass}>Claude Code CLI</label>
+            <input
+              value={edits.claudeBin || ''}
+              onChange={(e: any) =>
+                setEdits((prev: any) => ({ ...prev, claudeBin: e.target.value }))
+              }
+              className={inputClass}
+              placeholder="/usr/local/bin/claude"
+            />
+            <p className="text-xs text-gray-600 mt-1">
+              Path to the <code>claude</code> binary. Used for all claude-code engine sessions.
+            </p>
           </div>
-          <button
-            onClick={handleSave}
-            disabled={!isDirty || saving}
-            className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm px-4 py-2 rounded-lg transition-colors"
-          >
-            {saving ? 'Saving...' : 'Save'}
-          </button>
-        </div>
-      </div>
 
-      <div className="bg-gray-800 rounded-xl p-4 space-y-2">
-        <h4 className="text-sm font-medium text-gray-300">Current Config</h4>
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          <span className="text-gray-500">Port</span>
-          <span className="text-gray-300 font-mono">{config.port}</span>
-          <span className="text-gray-500">Default CWD</span>
-          <span className="text-gray-300 font-mono truncate">{config.defaultCwd}</span>
+          <div>
+            <label className={labelClass}>Cursor Agent CLI</label>
+            <input
+              value={edits.cursorBin || ''}
+              onChange={(e: any) =>
+                setEdits((prev: any) => ({ ...prev, cursorBin: e.target.value }))
+              }
+              className={inputClass}
+              placeholder="/usr/local/bin/agent"
+            />
+            <p className="text-xs text-gray-600 mt-1">
+              Path to the <code>cursor-agent</code> binary (or its <code>agent</code> symlink,
+              install via <code>curl -fsSL https://cursor.com/install | bash</code>). Used for all
+              cursor-agent engine sessions.
+            </p>
+          </div>
+
+          <div>
+            <label className={labelClass}>Gemini CLI</label>
+            <input
+              value={edits.geminiBin || ''}
+              onChange={(e: any) =>
+                setEdits((prev: any) => ({ ...prev, geminiBin: e.target.value }))
+              }
+              className={inputClass}
+              placeholder="/usr/local/bin/gemini"
+            />
+            <p className="text-xs text-gray-600 mt-1">
+              Path to the <code>gemini</code> binary (install via{' '}
+              <code>npm install -g @google/gemini-cli</code>). Used for all gemini-cli engine
+              sessions.
+            </p>
+          </div>
+
+          <div>
+            <label className={labelClass}>Codex CLI</label>
+            <input
+              value={edits.codexBin || ''}
+              onChange={(e: any) =>
+                setEdits((prev: any) => ({ ...prev, codexBin: e.target.value }))
+              }
+              className={inputClass}
+              placeholder="/usr/local/bin/codex"
+            />
+            <p className="text-xs text-gray-600 mt-1">
+              Path to the <code>codex</code> binary (install via{' '}
+              <code>npm install -g @openai/codex</code>). Used for all codex-cli engine sessions.
+            </p>
+          </div>
+
+          <div>
+            <label className={labelClass}>Grok Build CLI</label>
+            <input
+              value={edits.grokBin || ''}
+              onChange={(e: any) => setEdits((prev: any) => ({ ...prev, grokBin: e.target.value }))}
+              className={inputClass}
+              placeholder="/usr/local/bin/grok"
+            />
+            <p className="text-xs text-gray-600 mt-1">
+              Path to the <code>grok</code> binary (xAI Grok Build CLI). Used for all grok-cli
+              engine sessions. Auth uses <code>XAI_API_KEY</code> or <code>grok login</code>.
+            </p>
+          </div>
+
+          <div>
+            <label className={labelClass}>Muse Code CLI</label>
+            <input
+              value={edits.museBin || ''}
+              onChange={(e: any) => setEdits((prev: any) => ({ ...prev, museBin: e.target.value }))}
+              className={inputClass}
+              placeholder="/usr/local/bin/muse"
+            />
+            <p className="text-xs text-gray-600 mt-1">
+              Path to the <code>muse</code> binary (Meta Muse Code). Used for all muse-code engine
+              sessions. Each user signs in with their Meta account under Account settings.
+            </p>
+          </div>
+
+          <label className={labelClass}>
+            Default folder
+            <input
+              aria-label="Default folder"
+              className={inputClass}
+              value={edits.defaultCwd || ''}
+              onChange={(e) => setEdits((prev) => ({ ...prev, defaultCwd: e.target.value }))}
+            />
+          </label>
+          <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center gap-2">
+              {saveStatus === 'saved' && <span className="text-xs text-emerald-400">✓ Saved</span>}
+              {saveStatus === 'error' && (
+                <span className="text-xs text-red-400">✕ Failed to save</span>
+              )}
+            </div>
+            <button
+              onClick={handleSave}
+              disabled={!isDirty || saving}
+              className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm px-4 py-2 rounded-lg transition-colors"
+            >
+              {saving ? 'Saving...' : 'Save'}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
+
+      {machine && (
+        <div className="bg-gray-800 rounded-xl p-4 space-y-2">
+          <h4 className="text-sm font-medium text-gray-300">Current Config</h4>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <span className="text-gray-500">Port</span>
+            <span className="text-gray-300 font-mono">{config.port}</span>
+            <span className="text-gray-500">Default CWD</span>
+            <span className="text-gray-300 font-mono truncate">{config.defaultCwd}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -4715,6 +4747,8 @@ function ServerLogsSection({ wsRef }: any) {
  */
 const SETTINGS_TABS = [
   { id: 'general', iconName: 'Settings', text: 'General' },
+  { id: 'projects', iconName: 'FolderGit2', text: 'Project settings' },
+  { id: 'machine', iconName: 'Monitor', text: 'CLI paths and default folder' },
   { id: 'account', iconName: 'UserCircle', text: 'Account' },
   { id: 'connections', iconName: 'Plug', text: 'Connections' },
   { id: 'notifications', iconName: 'Bell', text: 'Notifications' },
@@ -4749,7 +4783,12 @@ const SETTINGS_TABS = [
   { id: 'jobs', iconName: 'Activity', text: 'Background Jobs' },
   { id: 'backup', iconName: 'HardDrive', text: 'Backup' },
   { id: 'logs', iconName: 'FileText', text: 'Logs' },
-];
+] satisfies Array<{
+  id: keyof typeof SETTINGS_TAB_SCOPES;
+  iconName: string;
+  text: string;
+  navigateTo?: string;
+}>;
 
 const SETTINGS_ICONS = {
   Settings: SettingsIcon,
@@ -4807,6 +4846,8 @@ export default function SettingsPage({
   initialTab,
   /** When opening Settings → GitHub from Workflows, expand this project's card. */
   initialGithubExpandedProjectId = null,
+  projectId = null,
+  onProjectsChange,
   onNavigate,
   onOpenSession,
   showToast,
@@ -4842,76 +4883,34 @@ export default function SettingsPage({
     }
   }, [initialTab]);
 
-  // Browser deep-links can still target `?tab=orgs` even though we no
-  // longer render the tab there. Redirect to the first visible tab so
-  // the user doesn't land on a blank settings pane.
-  useEffect(() => {
-    if (tab === 'orgs' && !isElectron()) setTab('general');
-  }, [tab]);
-
-  // The "Servers" tab manages remote Hub-server bookmarks. That UX only makes sense in Electron (which can
-  // hop between Hub servers via its file-backed remote-orgs store +
-  // cross-origin API-key injector). The web app is locked to a single
-  // Hub server, so hide the tab there.
-  //
-  // Role-gated tab visibility. The host-wide "Gemini API Key" panel writes
-  // to `~/.agent-hub/data/config.json` and only Admin/Owner users have a
-  // reason to touch it — regular users manage their own per-user creds on
-  // Settings → Account. The server still enforces the underlying permissions;
-  // this is a UX hint only.
+  // Hub administration belongs to the selected project's server. Machine
+  // settings always use the desktop app's local origin.
   const electronShell = isElectron();
   // In local-bundled mode (Electron / single-user self-host) the server
   // short-circuits auth so no JWT is written and hasRole() returns false.
   // Treat local-mode sessions as Admin-equivalent so the host-wide Gemini
   // API key tab stays visible on every fresh install.
   const isAdminPlus = hasRole('Admin') || isLocalBundledDeployment();
-  const visibleSettingsTabs = useMemo(() => {
-    return SETTINGS_TABS.filter((t: any) => {
-      if (t.id === 'orgs' && !electronShell) return false;
-      if (t.id === 'remote-hubs' && !(electronShell && isLocalBundledDeployment())) return false;
-      if (t.id === 'network-access' && !(electronShell && isLocalBundledDeployment())) return false;
-      if (t.id === 'ai-providers' && !aiProvidersBridge()) return false;
-      if (t.id === 'claude-auth' && !isAdminPlus) return false;
-      // Org administration (members, invites, SMTP) is Admin/Owner-only.
-      if (t.id === 'organization' && !isAdminPlus) return false;
-      // Background job queue admin surface is Admin/Owner-only.
-      if (t.id === 'jobs' && !isAdminPlus) return false;
-      return true;
-    });
-  }, [electronShell, isAdminPlus]);
-
-  // If a non-Admin user lands on the hidden `claude-auth` tab via a deep
-  // link, send them to Account (which hosts their per-user CLI creds).
+  const selectedProject = projects.find((p: any) => p.id === projectId) || projects[0];
+  const linkedHub =
+    electronShell && selectedProject?.remoteLink?.gateway
+      ? selectedProject.remoteLink.hubUrl
+      : null;
+  const visibleSettingsTabs = useMemo(
+    () =>
+      SETTINGS_TABS.filter((t) => {
+        const scope = settingsTabScope(t.id, electronShell);
+        if (scope === 'computer' && !electronShell) return false;
+        if (scope === 'hub' && (!isAdminPlus || linkedHub)) return false;
+        if (t.id === 'ai-providers' && !aiProvidersBridge()) return false;
+        if (t.id === 'orgs') return false;
+        return true;
+      }),
+    [electronShell, isAdminPlus, linkedHub],
+  );
   useEffect(() => {
-    if (tab === 'claude-auth' && !isAdminPlus) {
-      setTab('account');
-    }
-    // Non-Admin users deep-linking to the org-admin tab get sent to Account.
-    if (tab === 'organization' && !isAdminPlus) {
-      setTab('account');
-    }
-    // Same for the Admin-only background jobs tab.
-    if (tab === 'jobs' && !isAdminPlus) {
-      setTab('account');
-    }
-  }, [tab, isAdminPlus]);
-
-  // Preview & Finalize moved to the per-project sidebar (Previews / Finalize CI).
-  // Agents and Project settings moved to the
-  // per-project sidebar menu — fall back when old deep links land here.
-  useEffect(() => {
-    if (
-      tab === 'preview' ||
-      tab === 'finalize' ||
-      tab === 'agents' ||
-      tab === 'projects' ||
-      tab === 'heartbeats' ||
-      tab === 'tool-errors' ||
-      tab === 'slack'
-    ) {
-      setTab('general');
-    }
-  }, [tab]);
+    if (!visibleSettingsTabs.some((t) => t.id === tab)) setTab('general');
+  }, [tab, visibleSettingsTabs]);
 
   // Find the currently active tab metadata (for mobile header).
   const activeTab = useMemo(() => {
@@ -4942,21 +4941,45 @@ export default function SettingsPage({
 
   const sidebar = (
     <nav aria-label="Settings sections" className="space-y-0.5">
-      {visibleSettingsTabs.map((t: any) => (
-        <div key={t.id}>
-          {t.id === 'account' && showAiSignInGuide && tab !== 'account' && (
-            <AiSignInHint target="Account" onDismiss={onDismissAiSignInGuide} />
-          )}
-          {t.id === 'general' && showDesktopUpdateHint && desktopUpdate && tab !== 'general' && (
-            <DesktopUpdateHint
-              target="General"
-              version={desktopUpdate.serverVersion}
-              onDismiss={onDismissDesktopUpdateHint}
-            />
-          )}
-          <SettingsNavItem tab={t} active={tab === t.id} onSelect={handleSelectTab} />
-        </div>
-      ))}
+      {SETTINGS_SCOPES.map((scope) => {
+        const tabs = visibleSettingsTabs.filter(
+          (t) => settingsTabScope(t.id, electronShell) === scope.id,
+        );
+        if (!tabs.length && !(scope.id === 'hub' && linkedHub)) return null;
+        return (
+          <section key={scope.id} aria-label={scope.label}>
+            <h3 className="px-3 pt-4 pb-2 text-xs font-semibold text-gray-500">{scope.label}</h3>
+            {scope.id === 'hub' && linkedHub && (
+              <a
+                href={`${linkedHub.replace(/\/+$/, '')}/#/settings:organization`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block px-3 py-2 text-sm text-blue-400"
+              >
+                Open Hub admin
+              </a>
+            )}
+            {tabs.map((t) => (
+              <div key={t.id}>
+                {t.id === 'account' && showAiSignInGuide && tab !== 'account' && (
+                  <AiSignInHint target="Account" onDismiss={onDismissAiSignInGuide} />
+                )}
+                {t.id === 'general' &&
+                  showDesktopUpdateHint &&
+                  desktopUpdate &&
+                  tab !== 'general' && (
+                    <DesktopUpdateHint
+                      target="General"
+                      version={desktopUpdate.serverVersion}
+                      onDismiss={onDismissDesktopUpdateHint}
+                    />
+                  )}
+                <SettingsNavItem tab={t} active={tab === t.id} onSelect={handleSelectTab} />
+              </div>
+            ))}
+          </section>
+        );
+      })}
     </nav>
   );
 
@@ -5019,36 +5042,81 @@ export default function SettingsPage({
             <AuthUpgradeBanner />
 
             <SettingsErrorBoundary key={tab}>
-              {tab === 'general' && <GeneralSection desktopUpdate={desktopUpdate} />}
-              {tab === 'account' && <AccountSection />}
-              {tab === 'connections' && <ConnectionsSection />}
-              {tab === 'notifications' && <NotificationPreferencesSection />}
-              {tab === 'browser-profiles' && <BrowserProfilesSection />}
-              {tab === 'approvals' && <ApprovalRulesSection />}
-              {tab === 'remote-hubs' && electronShell && isLocalBundledDeployment() && (
-                <RemoteHubsSection wsRef={wsRef} />
-              )}
-              {tab === 'network-access' && electronShell && isLocalBundledDeployment() && (
-                <NetworkAccessSection />
-              )}
-              {tab === 'ai-providers' && aiProvidersBridge() && <AiProvidersSection />}
-              {tab === 'organization' && isAdminPlus && <OrganizationSection />}
-              {tab === 'claude-auth' && isAdminPlus && <GeminiAuthSection />}
-              {tab === 'global-skills' && (
-                <GlobalSkillsSection agents={agents} projects={projects} />
-              )}
-              {tab === 'github' && <GitHubSection />}
-              {tab === 'orgs' && electronShell && <OrganizationsSection />}
-
-              {tab === 'usage' && <UsageSection />}
-              {tab === 'jobs' && isAdminPlus && <JobQueueSection />}
-              {tab === 'backup' && (
+              {visibleSettingsTabs.some((t) => t.id === tab) && (
                 <>
-                  <InstanceBackupSection showToast={showToast} />
-                  <ConfigBackupSection projects={projects} onAgentsChange={onAgentsChange} />
+                  {tab === 'general' && (
+                    <GeneralSection desktopUpdate={desktopUpdate} machine={false} />
+                  )}
+                  {tab === 'machine' && <GeneralSection machine />}
+                  {tab === 'projects' && (
+                    <ProjectsSection
+                      projects={projects}
+                      projectId={selectedProject?.id}
+                      onProjectsChange={onProjectsChange}
+                      showToast={showToast}
+                      initialExpandedProjectId={initialGithubExpandedProjectId}
+                    />
+                  )}
+                  {tab === 'projects' && selectedProject && (
+                    <div className="flex flex-wrap gap-3 mt-4">
+                      {[
+                        ['Agents', 'project-agents'],
+                        ['Skills', 'skills'],
+                        ['CI / Finalize', 'runners'],
+                        ['Preview', 'devserver'],
+                        ['Deploy', 'deployments'],
+                        ['AWS', 'aws'],
+                      ].map(([label, view]) => (
+                        <button
+                          key={view}
+                          className="text-blue-400"
+                          onClick={() =>
+                            view === 'deployments'
+                              ? onNavigate?.(view, selectedProject.id)
+                              : onNavigate?.(`${view}:${selectedProject.id}`)
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {tab === 'account' && <AccountSection />}
+                  {tab === 'connections' && <ConnectionsSection />}
+                  {tab === 'notifications' && <NotificationPreferencesSection />}
+                  {tab === 'browser-profiles' && <BrowserProfilesSection />}
+                  {tab === 'approvals' && <ApprovalRulesSection />}
+                  {tab === 'remote-hubs' && electronShell && isLocalBundledDeployment() && (
+                    <RemoteHubsSection wsRef={wsRef} />
+                  )}
+                  {tab === 'network-access' && electronShell && isLocalBundledDeployment() && (
+                    <NetworkAccessSection />
+                  )}
+                  {tab === 'ai-providers' && aiProvidersBridge() && <AiProvidersSection />}
+                  {tab === 'organization' && isAdminPlus && <OrganizationSection />}
+                  {tab === 'claude-auth' && isAdminPlus && (
+                    <>
+                      <GeminiAuthSection />
+                      <PluginApiKeysSection />
+                    </>
+                  )}
+                  {tab === 'global-skills' && (
+                    <GlobalSkillsSection agents={agents} projects={projects} />
+                  )}
+                  {tab === 'github' && <GitHubSection />}
+                  {tab === 'orgs' && electronShell && <OrganizationsSection />}
+
+                  {tab === 'usage' && <UsageSection />}
+                  {tab === 'jobs' && isAdminPlus && <JobQueueSection />}
+                  {tab === 'backup' && (
+                    <>
+                      <InstanceBackupSection showToast={showToast} />
+                      <ConfigBackupSection projects={projects} onAgentsChange={onAgentsChange} />
+                    </>
+                  )}
+                  {tab === 'logs' && <ServerLogsSection wsRef={wsRef} />}
                 </>
               )}
-              {tab === 'logs' && <ServerLogsSection wsRef={wsRef} />}
             </SettingsErrorBoundary>
           </div>
         </div>
