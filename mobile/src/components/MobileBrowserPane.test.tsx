@@ -25,6 +25,7 @@ vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' })
 vi.mock('../utils/config', () => ({
   getBrowserWsUrl: (id: string) => `wss://hub.test/api/sessions/${id}/browser/ws`,
   serverAssetSource: (uri: string) => ({ uri }),
+  getServerBaseUrl: () => 'https://hub.test',
 }));
 
 class FakeSocket {
@@ -216,6 +217,32 @@ describe('MobileBrowserPane', () => {
     expect(renderer.root.findAllByProps({ testID: 'mobile-browser-frame' })).toHaveLength(0);
     const images = renderer.root.findAllByType('Image' as any);
     expect(images.some((i) => String(i.props.source?.uri).includes('SlBFRw=='))).toBe(false);
+  });
+
+  it('offers Use my Chrome instead on the sign-in card by connection state', async () => {
+    const { renderer, socket } = await mount();
+    const open = (chromeConnected: boolean) =>
+      act(() =>
+        socket.receive({
+          type: 'login_request',
+          request: { requestId: 'req-1', domain: 'github.com', reason: '', chromeConnected },
+        }),
+      );
+    open(false);
+    const off = renderer.root.findByProps({ testID: 'mobile-browser-login-use-chrome' });
+    expect(off.props.disabled).toBe(true);
+    expect(
+      renderer.root.findAllByProps({ testID: 'mobile-browser-login-use-chrome-hint' }),
+    ).toHaveLength(1);
+
+    open(true);
+    const on = renderer.root.findByProps({ testID: 'mobile-browser-login-use-chrome' });
+    expect(on.props.disabled).toBe(false);
+    expect(
+      renderer.root.findAllByProps({ testID: 'mobile-browser-login-use-chrome-hint' }),
+    ).toHaveLength(0);
+    act(() => on.props.onPress());
+    expect(socket.sent.at(-1)).toEqual({ type: 'login_use_chrome', requestId: 'req-1' });
   });
 
   it('records a demo from the header and reports the saved artifact', async () => {

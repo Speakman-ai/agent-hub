@@ -1535,6 +1535,23 @@ function loginLandingUrl(rawUrl: string | undefined, domain: string): string {
   return `https://${domain}/`;
 }
 
+/**
+ * Where the chrome tool should pick up after Use my Chrome instead: the
+ * current page's origin and full path, without query or fragment (they can
+ * carry sign-in tokens). Falls back to the site root.
+ */
+export function chromeHandoffUrl(pageUrl: string | null, domain: string): string {
+  if (pageUrl) {
+    try {
+      const u = new URL(pageUrl);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return `${u.origin}${u.pathname}`;
+    } catch {
+      /* not a URL */
+    }
+  }
+  return `https://${domain}/`;
+}
+
 function loginSaveLine(
   host: BrowserSession,
   saved: boolean | null,
@@ -1669,6 +1686,22 @@ async function runRequestLoginStep(
         hostDetail: 'cancelled',
         ui: { summary: `Sign-in to ${domain} cancelled` },
       };
+    case 'use_chrome': {
+      const target = chromeHandoffUrl(url, domain);
+      const newTab = JSON.stringify({ tool: 'chrome', op: 'new_tab', url: target });
+      return {
+        markdown: body(
+          [
+            `The human chose to continue in their own Chrome instead of signing in to ${domain} here; their Chrome is usually already signed in.`,
+            `Continue the task with the chrome tool, starting at the same page: ${newTab}, then read it (read_page) and check it is signed in before relying on that.`,
+            'The first chrome op of this session waits for their approval. Do not use the browser tool for this site again, and do not request sign-in here again unless they ask.',
+          ].join(' '),
+        ),
+        hostExit: 0,
+        hostDetail: 'use_chrome',
+        ui: { summary: `Continuing ${domain} in your Chrome`, targetSummary: target },
+      };
+    }
     case 'timeout':
       return {
         markdown: body(

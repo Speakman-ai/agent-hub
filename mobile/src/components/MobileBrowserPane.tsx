@@ -13,9 +13,13 @@ import {
 import { Circle, Globe, KeyRound, RotateCw, Square, Wand2, X } from 'lucide-react-native';
 import MobileRoutineDialog from './MobileRoutineDialog';
 import { colors } from '../theme/colors';
-import { getBrowserWsUrl, serverAssetSource } from '../utils/config';
+import { getBrowserWsUrl, getServerBaseUrl, serverAssetSource } from '../utils/config';
+import { chromeConnectHubUrl, chromeConnectSteps } from '@shared/utils/chromeConnect';
 import {
   BROWSER_LOGIN_BANNER_HINT,
+  BROWSER_LOGIN_USE_CHROME_HINT,
+  BROWSER_LOGIN_USE_CHROME_LABEL,
+  browserLoginUseChromeEnabled,
   BROWSER_PANE_WAITING_HINT,
   browserLoginBannerTitle,
   browserPaneStatusLabel,
@@ -29,6 +33,7 @@ import {
   parseBrowserPaneLoginRequest,
   parseBrowserPaneFrameMime,
   parseBrowserPaneSurface,
+  type BrowserLoginAnswerFrame,
   type BrowserPaneFrame,
   type BrowserPaneLoginRequest,
   type BrowserPaneStatus,
@@ -263,7 +268,7 @@ export default function MobileBrowserPane({
     if (!urlDirty) setUrlInput(pageUrl ?? '');
   }, [pageUrl, urlDirty]);
 
-  const answerLogin = (kind: 'login_done' | 'login_cancel') => {
+  const answerLogin = (kind: BrowserLoginAnswerFrame) => {
     if (!loginRequest) return;
     if (!sendFrame({ type: kind, requestId: loginRequest.requestId })) {
       showNotice('Not connected');
@@ -456,7 +461,31 @@ export default function MobileBrowserPane({
             >
               <Text style={styles.keyText}>Cancel</Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => answerLogin('login_use_chrome')}
+              disabled={!browserLoginUseChromeEnabled(loginRequest, loginAnswering)}
+              style={[
+                styles.key,
+                !browserLoginUseChromeEnabled(loginRequest, loginAnswering) && styles.disabled,
+              ]}
+              accessibilityLabel={BROWSER_LOGIN_USE_CHROME_LABEL}
+              testID="mobile-browser-login-use-chrome"
+            >
+              <Text style={styles.keyText}>{BROWSER_LOGIN_USE_CHROME_LABEL}</Text>
+            </TouchableOpacity>
           </View>
+          {loginRequest.chromeConnected ? null : (
+            <View testID="mobile-browser-login-use-chrome-hint">
+              <Text style={styles.loginHint}>{BROWSER_LOGIN_USE_CHROME_HINT}</Text>
+              {chromeConnectSteps(chromeConnectHubUrl(null, getServerBaseUrl() || 'this Hub')).map(
+                (step, i) => (
+                  <Text key={step} style={styles.loginHint}>
+                    {`${i + 1}. ${step}`}
+                  </Text>
+                ),
+              )}
+            </View>
+          )}
         </View>
       ) : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -688,7 +717,7 @@ const styles = StyleSheet.create({
   loginTitle: { flex: 1, color: colors.amber400, fontSize: 12, fontWeight: '600' },
   loginText: { color: colors.gray200, fontSize: 11 },
   loginHint: { color: colors.gray400, fontSize: 11 },
-  loginButtons: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  loginButtons: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
   loginDone: {
     borderWidth: 1,
     borderColor: colors.emerald600,

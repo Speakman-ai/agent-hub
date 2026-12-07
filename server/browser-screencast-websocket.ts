@@ -15,7 +15,9 @@
  *   - `{type:'detach'}`
  *   - `{type:'input', input: BrowserViewerInput}`
  *   - `{type:'navigate', url}`
- *   - `{type:'login_done'|'login_cancel', requestId}` — answer a sign-in handoff
+ *   - `{type:'login_done'|'login_cancel'|'login_use_chrome', requestId}` — answer a
+ *     sign-in handoff; `login_use_chrome` is refused (the wait stays open) while
+ *     the session owner has no Chrome extension connected
  *   - `{type:'record_start'|'record_stop'}` — record a demo of the human's
  *     actions (browser-demo-recorder.ts); saved as a session artifact on stop
  *
@@ -29,8 +31,10 @@
  *   - `{type:'navigated', ok, url?, code?, message?}`
  *   - `{type:'detached'}`
  *   - `{type:'error', code, message}`
- *   - `{type:'login_request', request}` — open sign-in handoff, or null when none
- *   - `{type:'login_result', ok, requestId, outcome?}`
+ *   - `{type:'login_request', request}` — open sign-in handoff, or null when none;
+ *     `request.chromeConnected` drives Use my Chrome instead and is re-sent when
+ *     the owner's extension connects or drops
+ *   - `{type:'login_result', ok, requestId, outcome?, message?}`
  *   - `{type:'recording', state}` — demo recording state (on change, and on attach while recording)
  *   - `{type:'recording_saved', artifact, steps, stopReason}`
  *   - `{type:'recording_error', message}`
@@ -54,6 +58,7 @@ import {
   getPendingBrowserLogin,
   settleBrowserLogin,
   subscribeBrowserLoginHandoffs,
+  type BrowserLoginAnswer,
   type BrowserLoginRequest,
 } from './browser-login-handoff.js';
 import { authenticateWsDetailed, type WsAuthResult } from './auth.js';
@@ -156,6 +161,7 @@ const BrowserClientFrameSchema = z.discriminatedUnion('type', [
     .strict(),
   z.object({ type: z.literal('login_done'), requestId: z.string().min(1).max(64) }).strict(),
   z.object({ type: z.literal('login_cancel'), requestId: z.string().min(1).max(64) }).strict(),
+  z.object({ type: z.literal('login_use_chrome'), requestId: z.string().min(1).max(64) }).strict(),
   z.object({ type: z.literal('record_start') }).strict(),
   z.object({ type: z.literal('record_stop') }).strict(),
 ]);
@@ -174,7 +180,7 @@ export type BrowserServerFrame =
       type: 'login_result';
       ok: boolean;
       requestId: string;
-      outcome?: 'done' | 'cancelled';
+      outcome?: BrowserLoginAnswer;
       message?: string;
     }
   | { type: 'recording'; state: DemoRecordingState }
@@ -193,9 +199,17 @@ export interface BrowserLoginRequestView {
   reason: string;
   requestedAt: number;
   expiresAt: number;
+  /** The session owner's Chrome extension is connected, so Use my Chrome instead can be offered. */
+  chromeConnected: boolean;
 }
 
-function loginRequestView(r: BrowserLoginRequest | null): BrowserLoginRequestView | null {
+export const BROWSER_LOGIN_CHROME_NOT_CONNECTED_MESSAGE =
+  'Your Chrome is not connected to this Hub. Connect Agent Hub for Chrome, then try again, or sign in here.';
+
+function loginRequestView(
+  r: BrowserLoginRequest | null,
+  chromeConnected: boolean,
+): BrowserLoginRequestView | null {
   if (!r) return null;
   return {
     requestId: r.requestId,
@@ -203,6 +217,7 @@ function loginRequestView(r: BrowserLoginRequest | null): BrowserLoginRequestVie
     reason: r.reason,
     requestedAt: r.requestedAt,
     expiresAt: r.expiresAt,
+    chromeConnected,
   };
 }
 
@@ -231,6 +246,10 @@ export interface BrowserScreencastWebSocketDeps {
    * only their owner (not the global key or other org members).
    */
   mayAttach?: (sessionId: string, caller: { userId: string | null; viaApiKey: boolean }) => boolean;
+  /** Whether the session owner has a Chrome extension connected (Use my Chrome instead). */
+  chromeConnected?: (sessionId: string) => boolean;
+  /** Fires on any Chrome extension connect or disconnect; returns the unsubscribe. */
+  subscribeChromeConnections?: (listener: () => void) => () => void;
   /** Per-session gate: is the generic browser tool enabled for this session's agent? */
   browserToolsEnabled?: (sessionId: string) => boolean;
   feedHost?: BrowserScreencastFeedHost;
@@ -295,6 +314,13 @@ export function attachBrowserScreencastWebSocket(
   const maxPayloadBytes = deps.maxPayloadBytes ?? DEFAULT_BROWSER_WS_MAX_PAYLOAD_BYTES;
   const maxBufferedBytes = deps.maxBufferedBytes ?? DEFAULT_BROWSER_WS_MAX_BUFFERED_BYTES;
   const attachTimeoutMs = deps.attachTimeoutMs ?? DEFAULT_BROWSER_WS_ATTACH_TIMEOUT_MS;
+  const chromeConnected = (sessionId: string): boolean => {
+    try {
+      return deps.chromeConnected?.(sessionId) ?? false;
+    } catch {
+      return false;
+    }
+  };
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxPayloadBytes });
 
@@ -359,6 +385,13 @@ export function attachBrowserScreencastWebSocket(
       return true;
     };
 
+    const sendLoginRequest = (request: BrowserLoginRequest | null): void => {
+      sendFrame({
+        type: 'login_request',
+        request: loginRequestView(request, request ? chromeConnected(sessionId) : false),
+      });
+    };
+
     const sendError = (code: string, message: string): void => {
       sendFrame({ type: 'error', code, message });
     };
@@ -417,8 +450,7 @@ export function attachBrowserScreencastWebSocket(
           sendFrame({ type: 'recording', state: recorder.state(sessionId) });
         }
         const pendingLogin = getPendingBrowserLogin(sessionId);
-        if (pendingLogin)
-          sendFrame({ type: 'login_request', request: loginRequestView(pendingLogin) });
+        if (pendingLogin) sendLoginRequest(pendingLogin);
         return;
       }
       if (frame.type === 'detach') {
@@ -447,8 +479,31 @@ export function attachBrowserScreencastWebSocket(
         void recorder.stop(sessionId, 'stopped');
         return;
       }
-      if (frame.type === 'login_done' || frame.type === 'login_cancel') {
-        const outcome = frame.type === 'login_done' ? 'done' : 'cancelled';
+      if (frame.type === 'login_use_chrome') {
+        const pending = getPendingBrowserLogin(sessionId);
+        if (pending?.requestId === frame.requestId && !chromeConnected(sessionId)) {
+          // The extension dropped after the button rendered: keep the wait open.
+          sendFrame({
+            type: 'login_result',
+            ok: false,
+            requestId: frame.requestId,
+            message: BROWSER_LOGIN_CHROME_NOT_CONNECTED_MESSAGE,
+          });
+          sendLoginRequest(pending);
+          return;
+        }
+      }
+      if (
+        frame.type === 'login_done' ||
+        frame.type === 'login_cancel' ||
+        frame.type === 'login_use_chrome'
+      ) {
+        const outcome: BrowserLoginAnswer =
+          frame.type === 'login_done'
+            ? 'done'
+            : frame.type === 'login_cancel'
+              ? 'cancelled'
+              : 'use_chrome';
         const ok = settleBrowserLogin(sessionId, { outcome }, frame.requestId);
         sendFrame(
           ok
@@ -491,11 +546,15 @@ export function attachBrowserScreencastWebSocket(
 
     const unsubscribeLogin = subscribeBrowserLoginHandoffs((ev) => {
       if (ev.request.sessionId !== sessionId || !detach) return;
-      sendFrame({
-        type: 'login_request',
-        request: ev.type === 'requested' ? loginRequestView(ev.request) : null,
-      });
+      sendLoginRequest(ev.type === 'requested' ? ev.request : null);
     });
+
+    const unsubscribeChrome =
+      deps.subscribeChromeConnections?.(() => {
+        if (!detach) return;
+        const pending = getPendingBrowserLogin(sessionId);
+        if (pending) sendLoginRequest(pending);
+      }) ?? (() => {});
 
     const unsubscribeRecorder = recorder.subscribe((ev) => {
       if (ev.sessionId !== sessionId || !detach) return;
@@ -513,6 +572,7 @@ export function attachBrowserScreencastWebSocket(
     ws.on('close', () => {
       clearTimeout(attachTimer);
       unsubscribeLogin();
+      unsubscribeChrome();
       unsubscribeRecorder();
       detachCurrent();
     });

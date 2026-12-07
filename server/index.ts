@@ -3640,6 +3640,13 @@ browserDemoRecorder.configure({
 });
 // Agent and preview browsers record console, errors and network for the inspection ops.
 installCloudCapture();
+// One registry listener per event, fanned out to every pane socket.
+const chromeConnectionListeners = new Set<() => void>();
+const notifyChromeConnectionListeners = (): void => {
+  for (const l of Array.from(chromeConnectionListeners)) l();
+};
+chromeExtensionRegistry.on('connect', notifyChromeConnectionListeners);
+chromeExtensionRegistry.on('disconnect', notifyChromeConnectionListeners);
 const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
   feedHost: agentPaneFeedHost,
   // The preview window is on the owner's machine: only the owner may watch or drive it.
@@ -3655,6 +3662,14 @@ const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
     } catch {
       return false;
     }
+  },
+  // Use my Chrome instead on the sign-in card follows the session owner's extension.
+  chromeConnected: (sessionId) => chromeExtensionRegistry.isConnected(getSessionOwner(sessionId)),
+  subscribeChromeConnections: (listener) => {
+    chromeConnectionListeners.add(listener);
+    return () => {
+      chromeConnectionListeners.delete(listener);
+    };
   },
   browserToolsEnabled: (sessionId) => {
     try {
