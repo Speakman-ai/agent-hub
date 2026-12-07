@@ -130,6 +130,7 @@ vi.mock('./BrandLogo', () => ({ default: nativeHost('BrandLogo') }));
 vi.mock('./HubIcon', () => ({ default: nativeHost('HubIcon') }));
 vi.mock('./ProjectIcon', () => ({ default: nativeHost('ProjectIcon') }));
 vi.mock('./SessionStateIcon', () => ({ default: nativeHost('SessionStateIcon') }));
+vi.mock('./ProjectSwitcher', () => ({ default: nativeHost('ProjectSwitcher') }));
 const shell = vi.hoisted(() => ({ remember: vi.fn(async () => {}), write: vi.fn(async () => {}) }));
 vi.mock('../utils/simpleShell', async (importOriginal) => ({
   hubSidebarSessions: (await importOriginal<typeof import('../utils/simpleShell')>())
@@ -200,6 +201,28 @@ describe('mobile DrawerContent collapsed-project hydration', () => {
     );
     expect(nav.navigate).toHaveBeenCalledWith('Notifications');
     expect(nav.closeDrawer).toHaveBeenCalled();
+  });
+
+  it('switches to the chosen project from the drawer project switcher', async () => {
+    const nav = navigation();
+    const renderer = await renderDrawer(nav);
+    const switcher = renderer.root.find((n: any) => n.type === 'ProjectSwitcher');
+    expect(switcher.props.activeProjectId).toBe('project-1');
+    TestRenderer.act(() => switcher.props.onSelect('project-1'));
+    expect(testState.app.setActiveAgentId).toHaveBeenCalledWith('agent-1');
+    expect(nav.navigate).toHaveBeenCalledWith('Chat');
+    const { Alert } = (await import('react-native')) as any;
+    TestRenderer.act(() => switcher.props.onAddProject());
+    const buttons = Alert.alert.mock.calls.at(-1)[2];
+    expect(Alert.alert.mock.calls.at(-1)[0]).toBe('Add project');
+    TestRenderer.act(() => buttons.find((b: any) => b.text === 'New project').onPress());
+    expect(nav.navigate).toHaveBeenCalledWith('NewProject');
+    TestRenderer.act(() =>
+      buttons.find((b: any) => b.text === 'Import existing project').onPress(),
+    );
+    expect(nav.navigate).toHaveBeenCalledWith('ImportProject');
+    expect(renderer.root.findAllByProps({ testID: 'server-picker' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ testID: 'server-picker-toggle' })).toHaveLength(0);
   });
 
   it('does not paint project rows before the AsyncStorage cache resolves', async () => {

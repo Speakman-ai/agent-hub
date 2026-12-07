@@ -34,6 +34,27 @@ features:
       - server/websocket.ts
       - server/stream-parser.ts
 
+  - id: project-switcher
+    name: Project switcher
+    aliases: [switch project, project picker, project groups, group labels]
+    description: One switcher at the top of the sidebar (web and desktop) and the mobile drawer. Lists the projects you added or can see, grouped by your own labels with Ungrouped last, and says where each lives (This computer or the Hub host). Switching happens in place.
+    route: /#/chat
+    steps:
+      - Click the project name at the top of the sidebar
+      - Type in Search projects, then click a project
+      - Open a row's options menu and choose Add to group, Rename group or Remove from group
+      - Click Add project at the bottom of the list
+    proof:
+      - The chosen project opens without a page reload and the sidebar row scrolls into view
+      - Groups appear in your order with Ungrouped last; a new label shows as its own group
+      - In the desktop app, a Hub project whose Hub is offline or rejected the sign-in is greyed with the reason; signed out rows show Sign in again
+      - The organization switcher no longer appears in the sidebar
+    paths:
+      - client/src/components/ProjectSwitcher.tsx
+      - mobile/src/components/ProjectSwitcher.tsx
+      - shared/utils/projectSwitcher.ts
+      - server/routes/project-groups.ts
+
   - id: turn-into-check
     name: Turn into a check
     aliases: [correction to check, correction check, turn correction into lint rule]

@@ -157,7 +157,7 @@ import ReactLoopObservabilityPanel from './components/ReactLoopObservabilityPane
 import OrchestrationTimelinePanel from './components/OrchestrationTimelinePanel';
 import OpenProjectWizard from './components/OpenProjectWizard';
 import OpenFolderStartAction from './components/OpenFolderStartAction';
-import AddProjectDialog from './components/AddProjectDialog';
+import AddProjectDialog, { addProjectDialogChoices } from './components/AddProjectDialog';
 import { useOpenFolder } from './hooks/useOpenFolder';
 import { localSessionBridge, useLocalSessionLauncher } from './components/LocalSessionAction';
 import { isOpenFolderAvailable, lastOpenFolderSession } from './utils/openFolderProject';
@@ -8338,6 +8338,7 @@ function HubApp({
                 onOpenProject={openAdaptiveProjectWizard}
                 onImportProject={openImportProjectWizard}
                 onOpenFolder={openFolderAvailable ? openAddProject : undefined}
+                onAddProject={openAddProject}
                 onReorderProjects={handleReorderProjects}
                 wikiProjectId={wikiProjectId}
                 notesProjectId={notesProjectId}
@@ -10576,8 +10577,12 @@ function HubApp({
         {addProjectOpen && (
           <AddProjectDialog
             projects={projects}
-            fromHubAvailable={openFolderAvailable}
-            onOpenFolder={openFolderAvailable ? handleOpenFolder : undefined}
+            {...addProjectDialogChoices({
+              desktop: openFolderAvailable,
+              openFolder: handleOpenFolder,
+              newProject: openAdaptiveProjectWizard,
+              importProject: openImportProjectWizard,
+            })}
             onClose={() => setAddProjectOpen(false)}
             onAdded={(projectId) => {
               refreshAgents();

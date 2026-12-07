@@ -11,7 +11,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 }));
 
 import { api } from '../utils/api';
-import AddProjectDialog from './AddProjectDialog';
+import AddProjectDialog, { addProjectDialogChoices } from './AddProjectDialog';
 
 const mocked = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
@@ -308,5 +308,59 @@ describe('AddProjectDialog', () => {
     expect(await screen.findByTestId('add-project-api-key')).toBeInTheDocument();
     expect(screen.getByTestId('add-project-hub-url')).toHaveValue('https://hub.example.com');
     expect(onAdded).not.toHaveBeenCalled();
+  });
+});
+
+describe('Add project choices per app', () => {
+  const handlers = () => ({
+    openFolder: vi.fn(),
+    newProject: vi.fn(),
+    importProject: vi.fn(),
+  });
+
+  it('offers New project and Import on the web and runs them', () => {
+    const h = handlers();
+    const onClose = vi.fn();
+    render(
+      <AddProjectDialog
+        projects={[]}
+        onAdded={vi.fn()}
+        onClose={onClose}
+        {...addProjectDialogChoices({ desktop: false, ...h })}
+      />,
+    );
+    expect(screen.queryByTestId('add-project-open-folder')).toBeNull();
+    expect(screen.queryByTestId('add-project-from-hub')).toBeNull();
+    fireEvent.click(screen.getByTestId('add-project-new'));
+    expect(h.newProject).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    cleanup();
+    render(
+      <AddProjectDialog
+        projects={[]}
+        onAdded={vi.fn()}
+        onClose={vi.fn()}
+        {...addProjectDialogChoices({ desktop: false, ...h })}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('add-project-import'));
+    expect(h.importProject).toHaveBeenCalledOnce();
+  });
+
+  it('offers Open a folder and From a Hub in the desktop app', () => {
+    mocked.listRemoteHubs.mockResolvedValue({ hubs: [], reuseCandidates: [] });
+    const h = handlers();
+    render(
+      <AddProjectDialog
+        projects={[]}
+        onAdded={vi.fn()}
+        onClose={vi.fn()}
+        {...addProjectDialogChoices({ desktop: true, ...h })}
+      />,
+    );
+    expect(screen.getByTestId('add-project-from-hub')).toBeInTheDocument();
+    expect(screen.queryByTestId('add-project-new')).toBeNull();
+    fireEvent.click(screen.getByTestId('add-project-open-folder'));
+    expect(h.openFolder).toHaveBeenCalledOnce();
   });
 });

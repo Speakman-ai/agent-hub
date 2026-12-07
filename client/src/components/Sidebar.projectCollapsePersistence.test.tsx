@@ -34,8 +34,8 @@ const sharedSaverState = vi.hoisted(() => ({ savers: [] as any[] }));
   };
 });
 
-(vi as any).mock('./OrgSwitcher.jsx', () => ({
-  default: () => <div data-testid="org-switcher-stub" />,
+(vi as any).mock('./ProjectSwitcher.jsx', () => ({
+  default: () => <div data-testid="project-switcher-stub" />,
 }));
 (vi as any).mock('./KanbanSidebarEpicsPanel.jsx', () => ({
   default: () => <div data-testid="kanban-sidebar-epics-panel" />,

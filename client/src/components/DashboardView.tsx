@@ -40,7 +40,7 @@ import {
  *   - open PRs (cards with an unmerged PR link)
  *   - recent activity feed
  *
- * Refetches when `orgId` changes (so the OrgSwitcher just works), and
+ * Refetches when `orgId` changes (a server switch from Settings), and
  * auto-refreshes every {@link DASHBOARD_REFRESH_MS} while the tab is visible
  * (paused in the background, catch-up on refocus) via `useVisibleIntervalRefresh`.
  */
