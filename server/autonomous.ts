@@ -70,7 +70,7 @@ import type {
   SessionRow,
   ActiveTaskRow,
 } from './types.js';
-import { defaultSessionUseWorktreeFlag } from './project-mode.js';
+import { epicWorkerUseWorktreeFlag, isLocalOnlyProject } from './project-mode.js';
 import { setSessionOwner, resolveAutonomousOwnerUserId } from './session-ownership.js';
 import { enrichSessionForClient } from './session-checkpoint-rewind.js';
 import { cardNeedsDevHubKey, getDevHubApiKey } from './secrets.js';
@@ -667,6 +667,9 @@ function epicMachineGate(args: {
   project: Project;
   spike?: boolean;
 }): MachineDispatchCheck | null {
+  // A local-only project's workers run on this computer. A machine target
+  // left on the epic (from before the project was unlinked) never holds them.
+  if (isLocalOnlyProject(args.project)) return null;
   const d = getDeps();
   const workflowProject = isWorkflowProject(args.project);
   const needsTurnAccess = isRestrictedTurnAccess(
@@ -1929,8 +1932,10 @@ function startWorkerForCard(
     const projRow = d.findProject(projectId);
     spikeAssign = isSpikeCard(card);
     // Spikes get a worktree so they can try code; ship routes refuse them.
-    // A worker on a machine gets its own worktree there, not on the Hub.
-    const wt = workerMachine ? 0 : defaultSessionUseWorktreeFlag(projRow);
+    // A worker on a machine gets its own worktree there, not on the Hub. Here
+    // every worker gets one, even on a local project that works in place:
+    // a phase's workers run at once and must not share the folder.
+    const wt = workerMachine ? 0 : epicWorkerUseWorktreeFlag(projRow);
     linkedSpecItem = spikeAssign ? getSpecItemForSpikeCard(d.stmts, card.id) : null;
     if (spikeAssign && card.epic_id) {
       linkedSpecItem = ensureSpecItemForSpikeCard(d.stmts, card) ?? linkedSpecItem;

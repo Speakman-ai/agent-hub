@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ExternalLink, Kanban } from 'lucide-react';
 import { api } from '../../utils/api';
 import { MarkdownContent } from '../MarkdownRenderer';
+import { isOpenablePrUrl } from '../../utils/prLink';
 
 interface CardRow {
   id: string;
@@ -130,7 +131,7 @@ export default function CodeViewCardTab({
             <Kanban size={12} aria-hidden />
             Open on the board
           </button>
-          {card.pr_url ? (
+          {isOpenablePrUrl(card.pr_url) ? (
             <a
               href={card.pr_url}
               target="_blank"

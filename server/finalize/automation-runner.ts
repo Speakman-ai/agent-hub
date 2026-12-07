@@ -96,6 +96,7 @@ async function autoMergeFinalizedPr(
   project: Project,
   override: boolean | undefined,
   cwd: string,
+  title?: string | null,
 ): Promise<AutoMergeAttempt> {
   if (!routeDeps) return { kind: 'skipped' };
   const deps = routeDeps;
@@ -114,6 +115,7 @@ async function autoMergeFinalizedPr(
       // Judge the session that published the exact commit landing, at the
       // last moment.
       landGuard: (land) => headPushRefusal(deps.stmts, project.id, land?.headSha),
+      title,
       runGh: async (args) => {
         const token = await resolveOrgOwnerGithubToken(deps.config, project.githubRepo ?? null);
         const env = autoGitChildEnv(token);
@@ -121,7 +123,8 @@ async function autoMergeFinalizedPr(
       },
     });
     console.log(`[finalize-automation] ${outcome.note}`);
-    if (outcome.source === 'github' && outcome.merged) {
+    // A local merge has no PR on any host; the same card side effects apply.
+    if ((outcome.source === 'github' || outcome.source === 'local') && outcome.merged) {
       handleGithubCardOnMerge(
         { stmts: deps.stmts, broadcast: deps.broadcast },
         {
@@ -1017,7 +1020,13 @@ async function attemptAutoPush(args: {
     }
     // Awaited, not fire-and-forget: the merge must complete inside the lock
     // hold. `autoMergeFinalizedPr` swallows its own failures.
-    const merge = await autoMergeFinalizedPr(prUrl, ctx.project, true, ctx.session.worktree_path!);
+    const merge = await autoMergeFinalizedPr(
+      prUrl,
+      ctx.project,
+      true,
+      ctx.session.worktree_path!,
+      ctx.session.name,
+    );
     if (merge.kind === 'checks_pending') notify({ kind: 'checks_pending' });
     else if (merge.kind === 'blocked') {
       notify({ kind: 'blocked', detail: merge.detail });

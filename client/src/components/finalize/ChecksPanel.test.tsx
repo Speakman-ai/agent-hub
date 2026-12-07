@@ -391,6 +391,28 @@ describe('<ChecksPanel />', () => {
     expect(link!).toHaveAttribute('href', 'https://github.com/x/y/pull/42');
   });
 
+  it('links a native PR and shows no link for a local branch reference', () => {
+    const pushed = (pr_url: string) =>
+      setHook({
+        run: fakeRun({ status: 'pushed', pr_url }),
+        status: 'pushed',
+        phase: 'push',
+        isTerminal: true,
+        activeSeconds: 800,
+        wallSeconds: 900,
+      });
+    pushed('/projects/agent-hub/pulls/12');
+    const { unmount } = render(<ChecksPanel sessionId="s1" />);
+    expect(screen.getByTestId('finalize-run-pr-link')).toHaveAttribute(
+      'href',
+      '/projects/agent-hub/pulls/12',
+    );
+    unmount();
+    pushed('local-branch:main...agent-hub/dev/session-1');
+    render(<ChecksPanel sessionId="s1" />);
+    expect(screen.queryByTestId('finalize-run-pr-link')).toBeNull();
+  });
+
   it('renders nothing in embedded mode when there is no finalize run', () => {
     setHook({ run: null });
     const { container } = render(<ChecksPanel sessionId="s1" variant="embedded" />);

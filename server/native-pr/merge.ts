@@ -30,7 +30,8 @@ export interface MergeArgs {
   repoPath: string;
   baseBranch: string;
   headBranch: string;
-  prNumber: number;
+  /** Null for a branch merged without a pull request: no `#N` in the message. */
+  prNumber: number | null;
   prTitle: string;
   prBody: string;
   method: MergeMethod;
@@ -52,6 +53,12 @@ export interface MergeArgs {
    * intent could not be recorded must not land.
    */
   onLanding?: (land: { baseSha: string; headSha: string; mergedSha: string }) => void;
+  /**
+   * Moves the base to the merged commit instead of `update-ref`, for a base
+   * checked out in a working tree that must follow it. Returns a reason to
+   * refuse; a throw is treated like a ref race.
+   */
+  landBase?: (land: { baseSha: string; mergedSha: string }) => Promise<string | null>;
 }
 
 export type MergeResult =
@@ -125,10 +132,15 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
   let mergedSha: string;
   if (method === 'squash') {
     const body = prBodyForCommit(args.prBody ?? '').trim();
-    const message = `${args.prTitle} (#${args.prNumber})${body ? `\n\n${body}` : ''}${trailer}`;
+    const ref = args.prNumber != null ? ` (#${args.prNumber})` : '';
+    const message = `${args.prTitle}${ref}${body ? `\n\n${body}` : ''}${trailer}`;
     mergedSha = await commitTree(repoPath, tree.treeOid, [baseSha], redactCommitMessage(message));
   } else {
-    const message = `Merge pull request #${args.prNumber} from ${headBranch}\n\n${args.prTitle}${trailer}`;
+    const subject =
+      args.prNumber != null
+        ? `Merge pull request #${args.prNumber} from ${headBranch}`
+        : `Merge branch '${headBranch}'`;
+    const message = `${subject}\n\n${args.prTitle}${trailer}`;
     mergedSha = await commitTree(
       repoPath,
       tree.treeOid,
@@ -151,7 +163,12 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
 
   // CAS: refuse to clobber a base that moved since we computed the merge.
   try {
-    await git(repoPath, ['update-ref', `refs/heads/${baseBranch}`, mergedSha, baseSha]);
+    if (args.landBase) {
+      const landRefused = await args.landBase({ baseSha, mergedSha });
+      if (landRefused) return { ok: false, reason: 'refused', detail: landRefused };
+    } else {
+      await git(repoPath, ['update-ref', `refs/heads/${baseBranch}`, mergedSha, baseSha]);
+    }
   } catch (err: unknown) {
     return {
       ok: false,

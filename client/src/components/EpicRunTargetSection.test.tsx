@@ -32,6 +32,18 @@ describe('EpicRunTargetSection', () => {
     expect(container.querySelector('[data-testid="epic-run-target"]')).toBeNull();
   });
 
+  it('reads This computer with no picker on a project with no Hub', async () => {
+    getEpicRunTarget.mockResolvedValue({
+      target: { kind: 'local' },
+      wait: null,
+      machines: [],
+      canSetMachine: false,
+    });
+    render(<EpicRunTargetSection projectId="p" epicId="e1" epic={{}} />);
+    expect(await screen.findByTestId('epic-run-target-local')).toHaveTextContent('This computer');
+    expect(screen.queryByTestId('epic-run-target-select')).toBeNull();
+  });
+
   it('shows the machine once the desktop app connects after an empty load', async () => {
     const empty = { target: { kind: 'cloud' }, wait: null, machines: [], canSetMachine: true };
     getEpicRunTarget.mockResolvedValueOnce(empty).mockResolvedValue({ ...empty, machines: [mac] });

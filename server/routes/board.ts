@@ -85,7 +85,12 @@ import {
 } from '../kanban-assign-model.js';
 import { sanitizeOrchestrationBudgetsPartial } from '../orchestration-budgets.js';
 import { maybeStartKanbanColumnWorkflowRuns } from '../workflow-triggers.js';
-import { setSessionOwner, resolveOwnerUserId, userOwnsSession } from '../session-ownership.js';
+import {
+  localAutomationOwner,
+  setSessionOwner,
+  resolveOwnerUserId,
+  userOwnsSession,
+} from '../session-ownership.js';
 import { setEpicSessionPlanning } from '../epic-session-planning.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
 import { recomputeEpicManagerState, recomputeSessionState } from '../session-state.js';
@@ -2195,7 +2200,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       // every time the UI saves the epic for an unrelated field change.
       const turningAutonomousOn = !!(autonomous && !epic.autonomous);
       if (turningAutonomousOn) {
-        const enablerId = resolveOwnerUserId(req as AuthenticatedRequest);
+        const enablerId = resolveOwnerUserId(req as AuthenticatedRequest) ?? localAutomationOwner();
         if (enablerId) {
           stmts.setEpicAutonomousEnabledBy.run(enablerId, req.params.epicId);
           ensureOrchestratedEpicManager(
@@ -2409,7 +2414,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     async (req: Request, res: Response) => {
       const parsed = parseBody(EpicSessionPlanningRequestSchema, req, res);
       if (!parsed) return;
-      const ownerUserId = resolveActingUserId(req, parsed.sessionId);
+      const ownerUserId = resolveActingUserId(req, parsed.sessionId) ?? localAutomationOwner();
       if (!ownerUserId) {
         return res.status(401).json({ error: 'Authentication required' });
       }
@@ -2528,7 +2533,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
 
     const turningAutonomousOn = !!(autonomous && !phase.autonomous);
     if (turningAutonomousOn) {
-      const enablerId = resolveOwnerUserId(req as AuthenticatedRequest);
+      const enablerId = resolveOwnerUserId(req as AuthenticatedRequest) ?? localAutomationOwner();
       if (enablerId) {
         stmts.setPhaseAutonomousEnabledBy.run(enablerId, req.params.phaseId);
       }
@@ -2564,7 +2569,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     '/api/projects/:projectId/board/phases/:phaseId/run',
     async (req: Request, res: Response) => {
       try {
-        const enablerId = resolveOwnerUserId(req as AuthenticatedRequest);
+        const enablerId = resolveOwnerUserId(req as AuthenticatedRequest) ?? localAutomationOwner();
         await startAutonomousPhase(
           req.params.projectId as string,
           req.params.phaseId as string,

@@ -12,6 +12,7 @@ import {
   MinusCircle,
 } from 'lucide-react';
 import { useState } from 'react';
+import { isOpenablePrUrl } from '../../utils/prLink';
 import { useFinalizeRun, describeRunPhase, formatDuration } from '../../hooks/useFinalizeRun';
 import ReviewerThreadsPanel from './ReviewerThreadsPanel';
 import FinalizeStepLogModal from './FinalizeStepLogModal';
@@ -166,7 +167,7 @@ function RunHeader({
           </span>
         ) : null}
 
-        {run.pr_url ? (
+        {isOpenablePrUrl(run.pr_url) ? (
           <a
             href={run.pr_url}
             target="_blank"

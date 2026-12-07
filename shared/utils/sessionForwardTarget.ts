@@ -23,6 +23,7 @@ export const EPIC_CARD_TARGET_LABEL = "The epic's run target";
 /** Where an epic runs its workers, as the forward card names it. */
 export type EpicForwardRunTarget =
   | { kind: 'cloud' }
+  | { kind: 'local' }
   | { kind: 'desktop'; machineId: string; machineName: string | null };
 
 /**
@@ -39,7 +40,9 @@ export function sessionForwardTargetText(
   const place =
     epicTarget.kind === 'desktop'
       ? epicTarget.machineName?.trim() || epicTarget.machineId
-      : SESSION_FORWARD_TARGET_LABELS.cloud;
+      : epicTarget.kind === 'local'
+        ? SESSION_FORWARD_TARGET_LABELS['this-computer']
+        : SESSION_FORWARD_TARGET_LABELS.cloud;
   return `${place} (epic's target)`;
 }
 
