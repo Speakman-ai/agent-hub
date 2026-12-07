@@ -203,7 +203,9 @@ export async function getRemoteHubKey(url: string): Promise<string> {
 }
 
 /** The key plus the id of the record it came from (for `markRemoteHubSignedOut`). */
-async function getRemoteHubCredential(url: string): Promise<{ hubId?: string; key: string }> {
+export async function getRemoteHubCredential(
+  url: string,
+): Promise<{ hubId?: string; key: string }> {
   return bridge.request<{ url: string; hubId?: string; key: string }>('getKey', { url });
 }
 
