@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { layout } from '@shared/designTokens';
 import TopBar from './TopBar';
-import { CodeViewToggle } from './codeview/CodeViewFrame';
+import CodeViewToggle from './codeview/SessionViewSwitch';
 import { desktopTitleBarInsets } from './codeview/DesktopSessionTitleBar';
 import { useCodeViewHeld } from './codeview/useWorkbenchRect';
 

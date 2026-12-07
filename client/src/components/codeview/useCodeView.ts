@@ -30,7 +30,13 @@ import {
   writeSessionPageOwner,
   type SessionPageOwner,
 } from './sessionViewStorage';
-import { sessionViewTarget, sessionViewForTarget, type SessionView } from './sessionViews';
+import {
+  sessionCodeViewChoice,
+  sessionViewTarget,
+  sessionViewForTarget,
+  type CodeViewKind,
+  type SessionView,
+} from './sessionViews';
 export type { SessionView } from './sessionViews';
 
 interface CodeViewSession {
@@ -81,11 +87,15 @@ export function useCodeView(params: UseCodeViewParams) {
 
   const sessionId = session?.id ?? null;
   const offered = enabled && !!projectId && codeViewOffered(session, api);
+  // The diff-first viewer serves every session the editor cannot host here.
+  const codeChoice = sessionCodeViewChoice(session, offered);
+  const codeKind: CodeViewKind | null =
+    enabled && !!projectId && !!sessionId ? codeChoice.codeKind : null;
   const hubUrl = params.hubUrl ?? currentHubUrl();
   const key = sessionId && projectId ? sessionViewKey(hubUrl, projectId, sessionId) : null;
   const [viewBySession, setViewBySession] = useState<Record<string, SessionView>>({});
   const savedView: SessionView =
-    enabled && api && key ? (viewBySession[key] ?? readSessionView(key)) : 'chat';
+    enabled && key ? (viewBySession[key] ?? readSessionView(key)) : 'chat';
   const rememberView = useCallback(
     (id: string, project: string, next: SessionView) => {
       const targetKey = sessionViewKey(hubUrl, project, id);
@@ -97,12 +107,11 @@ export function useCodeView(params: UseCodeViewParams) {
     [hubUrl],
   );
   const [owners, setOwners] = useState<Record<string, SessionPageOwner | null>>({});
-  const pageOwner =
-    enabled && api
-      ? Object.hasOwn(owners, hubUrl)
-        ? owners[hubUrl]
-        : readSessionPageOwner(hubUrl)
-      : null;
+  const pageOwner = enabled
+    ? Object.hasOwn(owners, hubUrl)
+      ? owners[hubUrl]
+      : readSessionPageOwner(hubUrl)
+    : null;
   const setPageOwner = useCallback(
     (owner: SessionPageOwner | null) => {
       writeSessionPageOwner(hubUrl, owner);
@@ -118,20 +127,22 @@ export function useCodeView(params: UseCodeViewParams) {
     (ownedTarget.view !== 'wiki' || params.wikiProjectId === projectId);
   const sessionViewActive = enabled && !!sessionId && !!projectId && (onSessionPage || ownsPage);
   const view =
-    (savedView === 'code' && !offered) ||
+    (savedView === 'code' && !codeKind) ||
     (onSessionPage && (savedView === 'board' || savedView === 'wiki'))
       ? 'chat'
       : savedView;
   const onScreen = offered && onSessionPage && view === 'code';
+  /** The diff-first Code view is what the session page shows now. */
+  const changesOnScreen = codeKind === 'changes' && onSessionPage && view === 'code';
 
   const setView = useCallback(
     (next: SessionView) => {
-      if (!sessionId || !projectId || (next === 'code' && !offered)) return;
+      if (!sessionId || !projectId || (next === 'code' && !codeKind)) return;
       setPageOwner(next === 'board' || next === 'wiki' ? { key: key!, view: next } : null);
       latest.current.openView(sessionViewTarget(next, projectId));
       rememberView(sessionId, projectId, next);
     },
-    [sessionId, projectId, offered, key, rememberView, setPageOwner],
+    [sessionId, projectId, codeKind, key, rememberView, setPageOwner],
   );
 
   // Independently opened project routes do not acquire a session title bar.
@@ -140,14 +151,14 @@ export function useCodeView(params: UseCodeViewParams) {
   }, [params.currentView, params.wikiProjectId, key, ownsPage, pageOwner, setPageOwner]);
   const previousSelection = useRef<string | null>(null);
   useEffect(() => {
-    if (!enabled || !api || !key || !onSessionPage) {
+    if (!enabled || !key || !onSessionPage) {
       if (!onSessionPage) previousSelection.current = null;
       return;
     }
     if (previousSelection.current === key) return;
     previousSelection.current = key;
     if (savedView === 'board' || savedView === 'wiki') setView(savedView);
-  }, [enabled, api, key, onSessionPage, savedView, setView]);
+  }, [enabled, key, onSessionPage, savedView, setView]);
 
   const [layout, setLayoutState] = useState<CodeViewLayout>(() => readCodeViewLayout());
   const updateLayout = useCallback((patch: Partial<CodeViewLayout>) => {
@@ -302,8 +313,12 @@ export function useCodeView(params: UseCodeViewParams) {
 
   return {
     api,
-    /** The Code view can be picked for the active session. */
+    /** The desktop editor can host the active session's Code view. */
     offered,
+    /** How Code shows the active session; null when it cannot be picked here. */
+    codeKind,
+    codeDisabledReason: enabled ? codeChoice.codeDisabledReason : null,
+    changesOnScreen,
     view,
     setView,
     rememberView,

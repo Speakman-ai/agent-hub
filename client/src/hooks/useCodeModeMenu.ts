@@ -23,7 +23,16 @@ export function useCodeModeMenu(
   session: Parameters<typeof codeModeAvailable>[0],
   projectId: string | null | undefined,
   onError: (message: string) => void,
-  hosted?: { active: boolean; setView(view: 'chat' | 'code' | 'board' | 'wiki'): void },
+  hosted?: {
+    active: boolean;
+    setView(view: 'chat' | 'code' | 'board' | 'wiki'): void;
+    /**
+     * Project-level navigation for the native view keys (Cmd/Ctrl+1/2/3):
+     * main prevents those keys reaching the page, so they must work with no
+     * session selected and on project pages too, the way the top bar does.
+     */
+    navigate?(view: 'chat' | 'code' | 'board' | 'wiki'): void;
+  },
 ): void {
   const latest = useRef({ session, projectId, onError, hosted });
   latest.current = { session, projectId, onError, hosted };
@@ -62,7 +71,9 @@ export function useCodeModeMenu(
     () =>
       window.electronAPI?.onSessionViewRequest?.((view) => {
         if (popupOpen()) return;
-        if (latest.current.hosted?.active) latest.current.hosted.setView(view);
+        const hosted = latest.current.hosted;
+        if (hosted?.navigate) hosted.navigate(view);
+        else if (hosted?.active) hosted.setView(view);
       }),
     [],
   );
@@ -75,6 +86,12 @@ export function useCodeModeMenu(
       const { session: s, projectId: p, onError: report, hosted: view } = latest.current;
       if (view?.active) {
         view.setView('code');
+        return;
+      }
+      // An app that hosts the Code view: same as the Code key (pick a session
+      // when none is selected) rather than a separate Code mode window.
+      if (view?.navigate && window.electronAPI?.codeView) {
+        view.navigate('code');
         return;
       }
       if (s && codeModeAvailable(s)) {

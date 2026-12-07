@@ -371,3 +371,41 @@ describe('hasPrimaryModifier', () => {
     expect(hasPrimaryModifier(undefined)).toBe(false);
   });
 });
+
+describe('view switch shortcuts', () => {
+  const binding = (id: string) => WEB_DEFAULT_SHORTCUTS.find((s: any) => s.id === id)?.binding;
+
+  it('binds Mod+1/2/3 to Chat, Code and Board on web and desktop', () => {
+    expect([binding('view-chat'), binding('view-code'), binding('view-board')]).toEqual([
+      'Mod+1',
+      'Mod+2',
+      'Mod+3',
+    ]);
+    expect(ELECTRON_DEFAULT_SHORTCUTS.some((s: any) => s.id === 'view-board')).toBe(true);
+  });
+
+  it('matches Cmd+2 on mac and Ctrl+2 elsewhere, not with Alt', () => {
+    expect(matchShortcut(makeEvent({ key: '2', code: 'Digit2', meta: true }), 'Mod+2', 'mac')).toBe(
+      true,
+    );
+    expect(
+      matchShortcut(makeEvent({ key: '2', code: 'Digit2', ctrl: true }), 'Mod+2', 'other'),
+    ).toBe(true);
+    expect(
+      matchShortcut(
+        makeEvent({ key: '2', code: 'Digit2', ctrl: true, alt: true }),
+        'Mod+2',
+        'other',
+      ),
+    ).toBe(false);
+  });
+
+  it('fires while typing in the composer', () => {
+    expect(hasPrimaryModifier('Mod+1')).toBe(true);
+  });
+
+  it('collides with no other binding', () => {
+    const all = WEB_DEFAULT_SHORTCUTS.map((s: any) => s.binding);
+    expect(new Set(all).size).toBe(all.length);
+  });
+});

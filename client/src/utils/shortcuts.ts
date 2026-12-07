@@ -27,6 +27,34 @@ const GO_TO_BOARD = {
   group: 'Navigate',
 } as Record<string, any>;
 
+/**
+ * Chat | Code | Board in the top bar. Mod+digit without Alt: browsers may keep
+ * these for tab switching, the desktop app and most pages receive them.
+ */
+export const VIEW_SWITCH_SHORTCUTS = [
+  {
+    id: 'view-chat',
+    label: 'Chat view',
+    description: 'Show the chat of the selected session',
+    binding: 'Mod+1',
+    group: 'Views',
+  },
+  {
+    id: 'view-code',
+    label: 'Code view',
+    description: 'Show the code of the selected session, or pick one',
+    binding: 'Mod+2',
+    group: 'Views',
+  },
+  {
+    id: 'view-board',
+    label: 'Board view',
+    description: 'Show the board and epics of the project',
+    binding: 'Mod+3',
+    group: 'Views',
+  },
+];
+
 /** Settings, next project, help — follows board + wiki + notes + skills. */
 const SHORTCUT_ENTRIES_TAIL = [
   {
@@ -82,6 +110,7 @@ export const WEB_DEFAULT_SHORTCUTS = [
     binding: 'Mod+Alt+M',
     group: 'Compose',
   },
+  ...VIEW_SWITCH_SHORTCUTS,
   GO_TO_BOARD,
   {
     id: 'go-to-wiki',

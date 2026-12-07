@@ -70,7 +70,14 @@ export default function SessionChangesPane({
   reloadToken = 0,
   onClose,
   onSummary,
+  /**
+   * `pane`: the resizable right-hand pane beside the chat (wide screens only).
+   * `view`: the Code view in the browser, filling the session's main area at
+   * every width; close goes back to Chat.
+   */
+  variant = 'pane',
 }: any) {
+  const asView = variant === 'view';
   // Hold the latest onSummary in a ref so loadSummary (and thus the fetch
   // effect) does NOT depend on the parent's callback identity. The parent
   // passes an inline arrow that's a new function every render; without this
@@ -320,31 +327,38 @@ export default function SessionChangesPane({
   return (
     <aside
       data-testid="session-changes-pane"
-      className={`hidden lg:flex flex-col shrink-0 border-l border-gray-800 bg-gray-950 relative ${
-        isResizing ? 'select-none' : ''
-      }`}
-      style={{ width: `${width}px` }}
+      data-variant={variant}
+      className={
+        asView
+          ? 'flex flex-1 flex-col min-w-0 min-h-0 bg-gray-950 relative'
+          : `hidden lg:flex flex-col shrink-0 border-l border-gray-800 bg-gray-950 relative ${
+              isResizing ? 'select-none' : ''
+            }`
+      }
+      style={asView ? undefined : { width: `${width}px` }}
       aria-label="Session changes"
     >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize changes pane"
-        aria-valuenow={width}
-        aria-valuemin={MIN_WIDTH}
-        aria-valuemax={MAX_WIDTH}
-        title="Drag to resize changes"
-        onPointerDown={onResizeDown}
-        onPointerMove={onResizeMove}
-        onPointerUp={endResize}
-        onPointerCancel={endResize}
-        className={`absolute top-0 left-0 z-20 flex h-full w-3 -translate-x-1/2 cursor-col-resize touch-none items-center justify-center transition-colors ${
-          isResizing ? 'bg-sky-500/50' : 'bg-gray-800/80 hover:bg-sky-500/35'
-        }`}
-        data-testid="session-changes-pane-resize-handle"
-      >
-        <GripVertical size={14} className="text-gray-500" aria-hidden />
-      </div>
+      {!asView && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize changes pane"
+          aria-valuenow={width}
+          aria-valuemin={MIN_WIDTH}
+          aria-valuemax={MAX_WIDTH}
+          title="Drag to resize changes"
+          onPointerDown={onResizeDown}
+          onPointerMove={onResizeMove}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          className={`absolute top-0 left-0 z-20 flex h-full w-3 -translate-x-1/2 cursor-col-resize touch-none items-center justify-center transition-colors ${
+            isResizing ? 'bg-sky-500/50' : 'bg-gray-800/80 hover:bg-sky-500/35'
+          }`}
+          data-testid="session-changes-pane-resize-handle"
+        >
+          <GripVertical size={14} className="text-gray-500" aria-hidden />
+        </div>
+      )}
 
       {/* Header */}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-gray-800 bg-gray-900/60">
@@ -397,8 +411,8 @@ export default function SessionChangesPane({
         <button
           type="button"
           onClick={onClose}
-          title="Close pane"
-          aria-label="Close changes pane"
+          title={asView ? 'Back to chat' : 'Close pane'}
+          aria-label={asView ? 'Back to chat' : 'Close changes pane'}
           data-testid="session-changes-pane-close"
           className="text-gray-400 hover:text-gray-100 ml-0.5"
         >

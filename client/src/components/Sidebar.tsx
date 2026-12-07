@@ -7,20 +7,11 @@ import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  BookOpen,
   Settings,
-  LayoutGrid,
   Trash2,
   GitFork,
   Radio,
   ExternalLink,
-  ListOrdered,
-  Terminal,
-  Play,
-  Cloud,
-  Server,
-  Activity,
-  ScrollText,
   AlertTriangle,
   BarChart3,
   BellRing,
@@ -33,24 +24,13 @@ import {
   Loader2,
   Lock,
   GripVertical,
-  ScanEye,
-  Target,
-  ChevronRight,
-  ChevronDown,
   Bot,
-  GitBranch,
-  StickyNote,
-  Puzzle,
-  LifeBuoy,
   MonitorPlay,
-  ShieldAlert,
   PanelLeftClose,
-  Sparkles,
   MessagesSquare,
   MessageCircle,
   FolderInput,
   FolderOpen,
-  ClipboardCheck,
   Pin,
   PinOff,
   MessageSquarePlus,
@@ -68,7 +48,6 @@ import { FolderNameInput, MoveToFolderMenu, SessionFolderGroup } from './Session
 import { formatUnreadCount } from '../utils/googleChatPush';
 import { getServerBase } from '../utils/connection';
 import { useClientBuildVersion } from '../hooks/useClientBuildVersion';
-import ProjectSwitcher from './ProjectSwitcher';
 import { organizationForProject } from '@shared/utils/projectSwitcher';
 import { isElectron } from '../utils/isElectron';
 import { isSidebarHiddenAgent } from '@shared/utils/sidebarAgents';
@@ -91,7 +70,6 @@ import NotificationBell from './NotificationBell';
 import BrandLogo from './BrandLogo';
 import KanbanSidebarEpicsPanel from './KanbanSidebarEpicsPanel';
 import { isWorkflowProject } from '../utils/projectMode';
-import { readNavGroupCollapsed, writeNavGroupCollapsed } from '../utils/sidebarNavGroupCollapse';
 import {
   readCollapsedSessionFolders,
   writeCollapsedSessionFolders,
@@ -205,8 +183,6 @@ export default function Sidebar({
   onOpenProject,
   onImportProject,
   onOpenFolder,
-  /** Opens the Add project dialog from the project switcher. */
-  onAddProject,
   /**
    * Persist a new sidebar project order. Called with the full `projects`
    * id list in the desired order (the parent is responsible for the
@@ -214,28 +190,13 @@ export default function Sidebar({
    * is disabled and project headers render without the grip handle.
    */
   onReorderProjects,
-  reviewerProjectId,
-  supportProjectId,
-  deploymentsProjectId,
-  replaysProjectId,
-  securityProjectId,
-  wikiProjectId,
-  pullsProjectId,
   /**
    * Open the in-app PR detail view: `(projectId, prNumber) => void`. Used for
    * Agent Hub-native PR links, which are client routes rather than external
    * pages.
    */
   onOpenPrDetail,
-  notesProjectId,
   workflowBadgeByProject = {},
-  unreadTicketCounts = {},
-  openPullCounts = {},
-  /** Per-project open-severity counts: { [projectId]: { critical, high, … } }. */
-  securityOpenCounts = {},
-  /** Per-project pending learned-lesson counts: { [projectId]: number }. Drives
-   * the Skills nav badge so a captured skill-improvement is discoverable. */
-  skillImprovementCounts = {},
   activeReviews = {},
   subagentsBySession = {},
   /**
@@ -387,14 +348,6 @@ export default function Sidebar({
       if (open) onLoadSessionFolders(agentId);
     }
   }, [expandedAgents, onLoadSessionFolders]);
-  /**
-   * Collapse state for the labeled project-nav groups (Git / Planning / Support
-   * / AI / Settings). Keyed by `${projectId}:${groupKey}`; default collapsed
-   * (`undefined` → collapsed). Seeded from localStorage and persisted on change
-   * so the user's expand/collapse choices survive reloads.
-   */
-  const [collapsedNavGroups, setCollapsedNavGroups] =
-    useState<Record<string, boolean>>(readNavGroupCollapsed);
   /**
    * Organization → project grouping. Null until a non-empty organization list
    * loads; the sidebar stays a flat project list in that case.
@@ -566,11 +519,6 @@ export default function Sidebar({
     );
   }, [activeAgentId]);
 
-  // Persist nav-group collapse choices so they survive reloads.
-  useEffect(() => {
-    writeNavGroupCollapsed(collapsedNavGroups);
-  }, [collapsedNavGroups]);
-
   // Hydrate the collapsed-project list from the caller's account. A failure
   // (offline, or a caller with no per-user row) leaves the cached view in
   // place rather than expanding everything. Re-runs when the signed-in account
@@ -690,21 +638,6 @@ export default function Sidebar({
     archivedSessionsByAgentId[agentId] ??
     (agentId === loadedArchivedAgentId ? archivedSessions : []);
 
-  // A project-nav group is collapsed unless the user has explicitly expanded it.
-  const isNavGroupCollapsed = (projectId: any, groupKey: string) =>
-    collapsedNavGroups[`${projectId}:${groupKey}`] ?? true;
-
-  const toggleNavGroup = (projectId: any, groupKey: string, e: any) => {
-    if (e) e.stopPropagation();
-    setCollapsedNavGroups((prev) => {
-      const k = `${projectId}:${groupKey}`;
-      return { ...prev, [k]: !(prev[k] ?? true) };
-    });
-  };
-
-  const navGroupHeaderClass =
-    'w-full text-left px-3 py-1.5 rounded-lg mb-0.5 mt-1 flex items-center gap-2 transition-colors text-[10px] font-semibold uppercase tracking-wide text-gray-500 hover:bg-gray-800/50 hover:text-gray-300';
-
   const projectMenuLinkClass = (active: any) =>
     `w-full text-left px-3 py-1.5 rounded-lg mb-0.5 flex items-center gap-2 transition-colors text-xs ${
       active ? 'bg-gray-800 text-white' : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
@@ -793,33 +726,15 @@ export default function Sidebar({
   const isKanbanView = Boolean(kanbanProjectId);
   const kanbanProject = isKanbanView ? projects.find((p: any) => p.id === kanbanProjectId) : null;
 
-  const switcherActiveProjectId: string | null = isKanbanView
-    ? kanbanProjectId
-    : (activeProject?.id ?? null);
-  // Stay on the board when switching from it; otherwise open the project's
-  // first agent in chat. Its organization becomes the app's organization.
-  const switchToProject = (projectId: string) => {
-    const project = projects.find((p: any) => p.id === projectId);
-    if (!project) return;
-    if (orgLinks) {
-      const orgId = organizationForProject(projectId, orgLinks.organizations, orgLinks.links);
-      if (orgId && orgId !== selectedOrgId) selectOrganization(orgId);
-    }
-    if (collapsedProjects[projectId]) toggleProjectCollapse(projectId, { stopPropagation() {} });
-    if (isKanbanView) {
-      onNavigate(`kanban:${projectId}`);
-    } else {
-      const agent = (project.agents || []).find((a: any) => a.active !== false);
-      if (agent && agent.id !== activeAgentId) onSelectAgent?.(agent.id);
-      if (currentView !== 'chat') onNavigate('chat');
-    }
-    requestAnimationFrame(() => {
-      const rowId = `sidebar-project-row-${projectId}`;
-      Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-row-"]'))
-        .find((el) => el.dataset.testid === rowId)
-        ?.scrollIntoView?.({ block: 'nearest' });
-    });
-  };
+  // The top bar switches projects; bring the active project's row into view.
+  const activeProjectId = activeProject?.id ?? null;
+  useEffect(() => {
+    if (!activeProjectId) return;
+    const rowId = `sidebar-project-row-${activeProjectId}`;
+    Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-row-"]'))
+      .find((el) => el.dataset.testid === rowId)
+      ?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeProjectId]);
 
   useEffect(() => {
     if (!isKanbanView || !kanbanProjectId) {
@@ -833,19 +748,6 @@ export default function Sidebar({
 
   return (
     <div className="sidebar-container bg-gray-900 border-r border-gray-800 flex flex-col h-full electron-no-drag">
-      {/* Project switcher: every project the person added (desktop) or can
-          see (web), grouped by their own labels. Choosing one switches in
-          place, never reloading the window or changing origin. */}
-      <div className="p-3 border-b border-gray-800" data-testid="sidebar-project-switcher">
-        <ProjectSwitcher
-          projects={projects}
-          activeProjectId={switcherActiveProjectId}
-          onSelect={switchToProject}
-          onAddProject={onAddProject}
-          onSignInAgain={() => onNavigate('settings:remote-hubs')}
-        />
-      </div>
-
       {/* Personal chrome. */}
       <div className="shrink-0 border-b border-gray-800 px-3 pt-3 pb-2">
         <div className="flex items-center gap-2">
@@ -1186,410 +1088,6 @@ export default function Sidebar({
                     )}
                   </button>
                 </div>
-
-                {/* Project links (Board, Wiki, Skills, …) */}
-                {(!isCollapsed || !canCollapse) && (
-                  <div
-                    className={`order-2 ${activeAgents.length > 1 ? 'ml-3' : ''}`}
-                    data-testid={`sidebar-project-menu-wrap-${project.id}`}
-                  >
-                    {(() => {
-                      const workflowProject = isWorkflowProject(project);
-                      // Per-item visibility (mirrors the old inline gates).
-                      const showRepo = project.gitHost === 'agenthub';
-                      // Pulls only makes sense for a repo-backed or Agent Hub-hosted
-                      // project (matches mobile `hasPulls`). A non-workflow project
-                      // without a repo would otherwise link to an empty PR surface.
-                      const showPulls =
-                        (!!project.githubRepo || project.gitHost === 'agenthub') &&
-                        project.mode !== 'workflow';
-                      const showDeployments = !workflowProject;
-                      // Epics are available on every project mode: the epic/phase
-                      // REST endpoints are not mode-gated, and workflow projects
-                      // use epics to group kanban cards just like dev projects.
-                      const showEpics = true;
-                      const showStats = !workflowProject;
-                      const showSupport = !workflowProject;
-                      const showLogs = !workflowProject;
-                      const showRum = !workflowProject;
-                      const showReplays = !workflowProject;
-                      const showSecurity = !workflowProject;
-                      const showAws = !!project.awsEnabled;
-                      const showInfra = !!project.infraEnabled;
-                      const showReviewer = project.agents?.some((a: any) => a.role === 'reviewer');
-                      const showRunners = !workflowProject;
-                      const showDevserver = !workflowProject;
-                      // A group renders only when it has at least one visible item.
-                      const hasGit = showRepo || showPulls || showDeployments;
-                      const NavGroupHeader = ({ groupKey, label }: any) => (
-                        <button
-                          type="button"
-                          onClick={(e: any) => toggleNavGroup(project.id, groupKey, e)}
-                          data-testid={`sidebar-nav-group-${groupKey}-${project.id}`}
-                          className={navGroupHeaderClass}
-                        >
-                          {isNavGroupCollapsed(project.id, groupKey) ? (
-                            <ChevronRight size={14} className="flex-shrink-0" />
-                          ) : (
-                            <ChevronDown size={14} className="flex-shrink-0" />
-                          )}
-                          <span className="truncate">{label}</span>
-                        </button>
-                      );
-                      return (
-                        <div
-                          className="mt-1 mb-1"
-                          data-testid={`sidebar-project-menu-${project.id}`}
-                        >
-                          {/* Git */}
-                          {hasGit && (
-                            <>
-                              <NavGroupHeader groupKey="git" label="Git" />
-                              {!isNavGroupCollapsed(project.id, 'git') && (
-                                <div className="ml-3 pl-2 border-l border-gray-800/60">
-                                  {showRepo && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onNavigate(`repo:${project.id}`)}
-                                      className={projectMenuLinkClass(
-                                        currentView === `repo:${project.id}`,
-                                      )}
-                                    >
-                                      <GitBranch size={14} className="flex-shrink-0" />
-                                      <span className="truncate">Repository</span>
-                                    </button>
-                                  )}
-                                  {showPulls && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onNavigate('pulls', project.id)}
-                                      className={projectMenuLinkClass(
-                                        currentView === 'pulls' && pullsProjectId === project.id,
-                                      )}
-                                    >
-                                      <ListOrdered size={14} className="flex-shrink-0" />
-                                      <span className="truncate">Pulls</span>
-                                      {openPullCounts[project.id] > 0 && (
-                                        <span className="ml-auto flex-shrink-0 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-blue-500 text-[10px] font-bold text-white px-1">
-                                          {openPullCounts[project.id] > 99
-                                            ? '99+'
-                                            : openPullCounts[project.id]}
-                                        </span>
-                                      )}
-                                    </button>
-                                  )}
-                                  {showDeployments && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onNavigate('deployments', project.id)}
-                                      className={projectMenuLinkClass(
-                                        currentView === 'deployments' &&
-                                          deploymentsProjectId === project.id,
-                                      )}
-                                    >
-                                      <Cloud size={14} className="flex-shrink-0" />
-                                      <span className="truncate">Deployments</span>
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </>
-                          )}
-
-                          {/* Planning */}
-                          <NavGroupHeader groupKey="planning" label="Planning" />
-                          {!isNavGroupCollapsed(project.id, 'planning') && (
-                            <div className="ml-3 pl-2 border-l border-gray-800/60">
-                              <button
-                                type="button"
-                                onClick={() => onNavigate(`kanban:${project.id}`)}
-                                className={projectMenuLinkClass(
-                                  currentView === `kanban:${project.id}`,
-                                )}
-                              >
-                                <LayoutGrid size={14} className="flex-shrink-0" />
-                                <span className="truncate">Board</span>
-                              </button>
-                              {showEpics && (
-                                <button
-                                  type="button"
-                                  data-testid={`sidebar-epics-link-${project.id}`}
-                                  onClick={() => onNavigate(`epics:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `epics:${project.id}` ||
-                                      currentView.startsWith(`epic:${project.id}:`),
-                                  )}
-                                >
-                                  <Target size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Epics</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                data-testid={`sidebar-qa-link-${project.id}`}
-                                onClick={() => onNavigate(`qa:${project.id}`)}
-                                className={projectMenuLinkClass(currentView === `qa:${project.id}`)}
-                              >
-                                <ClipboardCheck size={14} className="flex-shrink-0" />
-                                <span className="truncate">QA</span>
-                              </button>
-                              {showStats && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate(`stats:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `stats:${project.id}`,
-                                  )}
-                                >
-                                  <BarChart3 size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Stats</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onNavigate('notes', project.id)}
-                                className={projectMenuLinkClass(
-                                  currentView === 'notes' && notesProjectId === project.id,
-                                )}
-                              >
-                                <StickyNote size={14} className="flex-shrink-0" />
-                                <span className="truncate">Notes</span>
-                              </button>
-                            </div>
-                          )}
-
-                          {/* Support */}
-                          <NavGroupHeader groupKey="support" label="Support" />
-                          {!isNavGroupCollapsed(project.id, 'support') && (
-                            <div className="ml-3 pl-2 border-l border-gray-800/60">
-                              {showSupport && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate('support', project.id)}
-                                  className={projectMenuLinkClass(
-                                    currentView === 'support' && supportProjectId === project.id,
-                                  )}
-                                >
-                                  <LifeBuoy size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Customer Issues</span>
-                                  {unreadTicketCounts[project.id] > 0 && (
-                                    <span className="ml-auto flex-shrink-0 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-blue-500 text-[10px] font-bold text-white px-1">
-                                      {unreadTicketCounts[project.id] > 99
-                                        ? '99+'
-                                        : unreadTicketCounts[project.id]}
-                                    </span>
-                                  )}
-                                </button>
-                              )}
-                              {showLogs && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate(`logs:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `logs:${project.id}`,
-                                  )}
-                                >
-                                  <ScrollText size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Logs</span>
-                                </button>
-                              )}
-                              {showRum && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate(`rum:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `rum:${project.id}`,
-                                  )}
-                                >
-                                  <Activity size={14} className="flex-shrink-0" />
-                                  <span className="truncate">RUM</span>
-                                </button>
-                              )}
-                              {showReplays && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate('replays', project.id)}
-                                  className={projectMenuLinkClass(
-                                    currentView === 'replays' && replaysProjectId === project.id,
-                                  )}
-                                >
-                                  <MonitorPlay size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Replays</span>
-                                </button>
-                              )}
-                              {showAws && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate(`aws:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `aws:${project.id}`,
-                                  )}
-                                >
-                                  <Cloud size={14} className="flex-shrink-0" />
-                                  <span className="truncate">AWS</span>
-                                </button>
-                              )}
-                              {showInfra && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate(`infra:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `infra:${project.id}`,
-                                  )}
-                                >
-                                  <Server size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Infrastructure</span>
-                                </button>
-                              )}
-                              {showSecurity &&
-                                (() => {
-                                  const counts = securityOpenCounts[project.id];
-                                  const criticalHigh = counts
-                                    ? (counts.critical || 0) + (counts.high || 0)
-                                    : 0;
-                                  return (
-                                    <button
-                                      type="button"
-                                      onClick={() => onNavigate('security', project.id)}
-                                      className={projectMenuLinkClass(
-                                        currentView === 'security' &&
-                                          securityProjectId === project.id,
-                                      )}
-                                    >
-                                      <ShieldAlert size={14} className="flex-shrink-0" />
-                                      <span className="truncate">Security</span>
-                                      {criticalHigh > 0 && (
-                                        <span className="ml-auto flex-shrink-0 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white px-1">
-                                          {criticalHigh > 99 ? '99+' : criticalHigh}
-                                        </span>
-                                      )}
-                                    </button>
-                                  );
-                                })()}
-                            </div>
-                          )}
-
-                          {/* AI */}
-                          <NavGroupHeader groupKey="ai" label="AI" />
-                          {!isNavGroupCollapsed(project.id, 'ai') && (
-                            <div className="ml-3 pl-2 border-l border-gray-800/60">
-                              {showReviewer && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate('reviewer', project.id)}
-                                  className={projectMenuLinkClass(
-                                    currentView === 'reviewer' && reviewerProjectId === project.id,
-                                  )}
-                                >
-                                  <ScanEye size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Reviewer</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onNavigate(`project-agents:${project.id}`)}
-                                className={projectMenuLinkClass(
-                                  currentView === `project-agents:${project.id}`,
-                                )}
-                              >
-                                <Bot size={14} className="flex-shrink-0" />
-                                <span className="truncate">Agents</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onNavigate(`project-background-agents:${project.id}`)
-                                }
-                                className={projectMenuLinkClass(
-                                  currentView === `project-background-agents:${project.id}`,
-                                )}
-                              >
-                                <Sparkles size={14} className="flex-shrink-0" />
-                                <span className="truncate">Background Agents</span>
-                              </button>
-                              {(() => {
-                                const pendingLessons = skillImprovementCounts[project.id] || 0;
-                                return (
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigate(`skills:${project.id}`)}
-                                    className={projectMenuLinkClass(
-                                      currentView === `skills:${project.id}`,
-                                    )}
-                                  >
-                                    <Puzzle size={14} className="flex-shrink-0" />
-                                    <span className="truncate">Skills</span>
-                                    {pendingLessons > 0 && (
-                                      <span
-                                        title={`${pendingLessons} skill ${
-                                          pendingLessons === 1 ? 'lesson' : 'lessons'
-                                        } pending review`}
-                                        className="ml-auto flex-shrink-0 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-amber-500 text-[10px] font-bold text-white px-1"
-                                      >
-                                        {pendingLessons > 99 ? '99+' : pendingLessons}
-                                      </span>
-                                    )}
-                                  </button>
-                                );
-                              })()}
-                              <button
-                                type="button"
-                                onClick={() => onNavigate('wiki', project.id)}
-                                className={projectMenuLinkClass(
-                                  currentView === 'wiki' && wikiProjectId === project.id,
-                                )}
-                              >
-                                <BookOpen size={14} className="flex-shrink-0" />
-                                <span className="truncate">Wiki</span>
-                              </button>
-                            </div>
-                          )}
-
-                          {/* Settings */}
-                          <NavGroupHeader groupKey="settings" label="Settings" />
-                          {!isNavGroupCollapsed(project.id, 'settings') && (
-                            <div className="ml-3 pl-2 border-l border-gray-800/60">
-                              <button
-                                type="button"
-                                onClick={() => onNavigate(`project-settings:${project.id}`)}
-                                className={projectMenuLinkClass(
-                                  currentView === `project-settings:${project.id}`,
-                                )}
-                              >
-                                <Settings size={14} className="flex-shrink-0" />
-                                <span className="truncate">Project Configuration</span>
-                              </button>
-                              {showRunners && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate(`runners:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `runners:${project.id}`,
-                                  )}
-                                >
-                                  <Play size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Finalize CI</span>
-                                </button>
-                              )}
-                              {showDevserver && (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigate(`devserver:${project.id}`)}
-                                  className={projectMenuLinkClass(
-                                    currentView === `devserver:${project.id}`,
-                                  )}
-                                >
-                                  <Terminal size={14} className="flex-shrink-0" />
-                                  <span className="truncate">Previews</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                )}
 
                 {/* Agents within project (auto-expand if single agent) */}
                 {(!isCollapsed || !canCollapse) && (

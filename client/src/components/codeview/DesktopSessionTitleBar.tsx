@@ -28,6 +28,7 @@ export default function DesktopSessionTitleBar({
   finalizeStatus,
   reviewAction,
   showToast,
+  embedded = false,
   children,
 }: {
   session: any;
@@ -39,6 +40,12 @@ export default function DesktopSessionTitleBar({
   finalizeStatus?: string | null;
   reviewAction?: ReactNode;
   showToast?: (text: string, kind: string) => void;
+  /**
+   * A session row under the app top bar instead of the window's title bar:
+   * no window drag, no traffic-light insets, and the project is left to the
+   * top bar's switcher.
+   */
+  embedded?: boolean;
   children: ReactNode;
 }) {
   const [editing, setEditing] = useState(false);
@@ -50,12 +57,12 @@ export default function DesktopSessionTitleBar({
     () => false,
   );
   const reviewInMenu = !!finalizeStatus || narrow;
-  const insets = desktopTitleBarInsets();
+  const insets = embedded ? { paddingLeft: 12, paddingRight: 12 } : desktopTitleBarInsets();
   const branch = runnerBranchLabel(session) || session?.worktree_branch;
   return (
     <header
       data-testid="desktop-session-titlebar"
-      className="desktop-session-titlebar electron-drag relative z-30 grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-3 border-b border-gh-borderMuted bg-gh-subtle text-[13px] text-gh-fg"
+      className={`desktop-session-titlebar ${embedded ? 'electron-no-drag' : 'electron-drag'} relative z-30 grid shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-3 border-b border-gh-borderMuted bg-gh-subtle text-[13px] text-gh-fg`}
       style={{ height: layout.titleBar }}
     >
       <div
@@ -63,12 +70,16 @@ export default function DesktopSessionTitleBar({
         className="flex min-w-0 items-center gap-2"
         style={{ paddingLeft: insets.paddingLeft - 12 }}
       >
-        <BrandLogo variant="mark" size="xs" className="shrink-0" />
-        <span className="hidden shrink-0 2xl:inline">Agent Hub</span>
-        <span className="max-w-[25%] truncate text-gh-muted" title={projectName || projectId}>
-          {projectName || projectId}
-        </span>
-        <span className="text-gh-muted">/</span>
+        {!embedded && (
+          <>
+            <BrandLogo variant="mark" size="xs" className="shrink-0" />
+            <span className="hidden shrink-0 2xl:inline">Agent Hub</span>
+            <span className="max-w-[25%] truncate text-gh-muted" title={projectName || projectId}>
+              {projectName || projectId}
+            </span>
+            <span className="text-gh-muted">/</span>
+          </>
+        )}
         {editing ? (
           <form
             className="electron-no-drag min-w-0 flex-1"

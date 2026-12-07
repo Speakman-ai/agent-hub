@@ -61,7 +61,20 @@ import type { NotificationTarget } from './utils/notificationTarget';
 import BrandLogo from './components/BrandLogo';
 import { layout as layoutTokens } from '@shared/designTokens';
 import { desktopTitleBarInsets } from './components/codeview/DesktopSessionTitleBar';
-import { sessionCodeViewChoice } from './components/codeview/sessionViews';
+import {
+  isCodePickRoute,
+  codePickView,
+  projectViewForRoute,
+} from './components/codeview/sessionViews';
+import AppTopBar, { type DestinationBadge } from './components/AppTopBar';
+import type { PickerSession } from './components/SessionPicker';
+import {
+  projectDestinationGroups,
+  webDestinationActive,
+  webDestinationView,
+  type ProjectDestination,
+  type ProjectView,
+} from '@shared/utils/projectDestinations';
 import TopBar from './components/TopBar';
 import ChatMessage from './components/ChatMessage';
 import ThinkingIndicator from './components/ThinkingIndicator';
@@ -401,6 +414,7 @@ import {
   shouldNotifyForAwaitingInput,
 } from './utils/awaitingInputState';
 import { getDefaultShortcuts } from './utils/shortcuts';
+import { projectIdFromRoute, scopedProjectId, type ScopedProjectIds } from './utils/routeProject';
 import {
   buildNavigationHash,
   consumeChatFocusRoute,
@@ -409,7 +423,8 @@ import {
   seedSessionDeepLink,
   parseNavigationPath,
 } from './utils/navigation';
-import CodeViewFrame, { CodeViewToggle } from './components/codeview/CodeViewFrame';
+import CodeViewFrame from './components/codeview/CodeViewFrame';
+import CodePickSession from './components/codeview/CodePickSession';
 import { useCodeView } from './components/codeview/useCodeView';
 import {
   LegacyCodeModePage,
@@ -1295,38 +1310,19 @@ function HubApp({
   const newProjectWizardReturnRef = useRef('chat');
   const routeUrlInitializedRef = useRef(false);
 
-  const routeProjectId = useMemo(() => {
-    switch (currentView) {
-      case 'wiki':
-        return wikiProjectId;
-      case 'notes':
-        return notesProjectId;
-      case 'reviewer':
-        return reviewerProjectId;
-      case 'pulls':
-        return pullsProjectId;
-      case 'support':
-        return supportProjectId;
-      case 'deployments':
-        return deploymentsProjectId;
-      case 'replays':
-        return replaysProjectId;
-      case 'security':
-        return securityProjectId;
-      default:
-        return null;
-    }
-  }, [
-    currentView,
-    deploymentsProjectId,
-    notesProjectId,
-    pullsProjectId,
-    replaysProjectId,
-    reviewerProjectId,
-    securityProjectId,
-    supportProjectId,
-    wikiProjectId,
-  ]);
+  // Views that keep their project in separate state; the top bar's More and
+  // the route's project read this one map.
+  const scopedProjectIds: ScopedProjectIds = {
+    wiki: wikiProjectId,
+    notes: notesProjectId,
+    reviewer: reviewerProjectId,
+    pulls: pullsProjectId,
+    support: supportProjectId,
+    deployments: deploymentsProjectId,
+    replays: replaysProjectId,
+    security: securityProjectId,
+  };
+  const routeProjectId = scopedProjectId(currentView, scopedProjectIds);
 
   const applyNavigationState = useCallback((route: any) => {
     const view = route?.view || 'hub';
@@ -5615,6 +5611,8 @@ function HubApp({
   useCodeModeMenu(activeSession, activeChatProject?.id, (message) => showToast(message, 'error'), {
     active: !!codeView.api && codeView.sessionViewActive,
     setView: codeView.setView,
+    // Read at request time; declared later in render.
+    navigate: (view) => navigateNativeView(view),
   });
   // Explicit opens can arrive before session_created or a list refresh. Keep
   // both caches ready before selecting the id, including same-agent opens
@@ -5678,11 +5676,13 @@ function HubApp({
       artifactsRequested: !!activeSessionId && artifactsPaneOpenBySession[activeSessionId] === true,
       browserRequested,
     }),
-    codeView.onScreen,
+    // Every Code view owns the session's main area: no side panes beside it.
+    codeView.onScreen || codeView.changesOnScreen,
   );
   const showSessionTimeline =
     !!activeSessionId &&
     !codeView.onScreen &&
+    !codeView.changesOnScreen &&
     (timelinePaneOpenBySession[activeSessionId] ?? readTimelinePaneOpen(activeSessionId)) === true;
   const timelineMarkerCount = useMemo(
     () => deriveSessionTimelineMarkers({ messages }).length,
@@ -7332,30 +7332,12 @@ function HubApp({
     ) {
       return settingsProjectId;
     }
-    if (currentView.startsWith('kanban:')) return currentView.split(':')[1];
-    if (currentView.startsWith('epics:')) return currentView.slice('epics:'.length);
-    if (currentView.startsWith('epic:')) return currentView.split(':')[1] || null;
-    if (currentView.startsWith('workflows:')) return currentView.slice('workflows:'.length);
-    if (projectMenuRoute) return projectMenuRoute.projectId;
-    if (currentView.startsWith('runners:')) return currentView.slice('runners:'.length);
-    if (currentView.startsWith('stats:')) return currentView.slice('stats:'.length);
-    if (currentView.startsWith('devserver:')) return currentView.slice('devserver:'.length);
-    if (currentView.startsWith('aws:')) return currentView.slice('aws:'.length);
-    if (currentView.startsWith('infra:')) return currentView.slice('infra:'.length);
-    if (currentView.startsWith('skills:')) return currentView.slice('skills:'.length);
-    if (currentView.startsWith('qa:')) return currentView.slice('qa:'.length);
+    const routed = projectIdFromRoute(currentView);
+    if (routed) return routed;
     if (workflowEditRoute) return workflowEditRoute.projectId;
     if (routeProjectId) return routeProjectId;
     return projectIdForAgent(projects, activeAgentId) || projects[0]?.id || null;
-  }, [
-    currentView,
-    workflowEditRoute,
-    projectMenuRoute,
-    routeProjectId,
-    projects,
-    activeAgentId,
-    settingsProjectId,
-  ]);
+  }, [currentView, workflowEditRoute, routeProjectId, projects, activeAgentId, settingsProjectId]);
 
   useEffect(() => {
     // Settings routes carry a tab, not a project. Retain the displayed project
@@ -7484,6 +7466,10 @@ function HubApp({
         handleNewSession();
         goToWiki();
       },
+      // Declared later in render; read at keydown time, after it ran.
+      'view-chat': () => shellMode === 'hub' && switchProjectView('chat'),
+      'view-code': () => shellMode === 'hub' && switchProjectView('code'),
+      'view-board': () => shellMode === 'hub' && switchProjectView('board'),
       'go-to-board': goToBoard,
       'go-to-wiki': goToWiki,
       'go-to-notes': goToNotes,
@@ -7901,6 +7887,184 @@ function HubApp({
     </HubChatRefOpenContext.Provider>
   );
 
+  // Every page link (sidebar, top bar More) opens through here.
+  const navigateTo = (view: any, extra?: any) => {
+    setCurrentView(view);
+    if (view === 'hub' && isHubWorkspacePane(extra)) {
+      setHubPane(extra);
+      setHubMobileTab(extra);
+    }
+    if (view === 'organizations') {
+      const routed = typeof extra === 'string' && extra && extra !== 'independent' ? extra : null;
+      const sidebarOrg =
+        sidebarOrganizationId && sidebarOrganizationId !== 'independent'
+          ? sidebarOrganizationId
+          : null;
+      setOrganizationRouteId(routed ?? sidebarOrg ?? organizationRouteId);
+    }
+    if (view === 'wiki' && extra) setWikiProjectId(extra);
+    if (view === 'notes' && extra) setNotesProjectId(extra);
+    if (view === 'reviewer' && extra) setReviewerProjectId(extra);
+    if (view === 'pulls' && extra) setPullsProjectId(extra);
+    if (view === 'design' && extra) setActiveDesignId(extra);
+    if (view === 'designs') {
+      // Opening the list view shouldn't clobber the last-opened design
+      // context, but we do clear any in-progress transient state.
+      setDesignStreaming(null);
+      setDesignThinking(false);
+    }
+    if (view === 'support') {
+      if (extra) setSupportProjectId(extra);
+      // Opening support from the sidebar is not a ticket deep-link.
+      setSupportTicketId(null);
+    }
+    if (view === 'deployments' && extra) setDeploymentsProjectId(extra);
+    if (view === 'replays' && extra) setReplaysProjectId(extra);
+    if (view === 'security' && extra) setSecurityProjectId(extra);
+    setSidebarOpen(false);
+  };
+
+  // Top bar: the project in view, its sessions, and Chat | Code | Board.
+  const topBarProjectId: string | null = currentProjectId;
+  const topBarProject = projects.find((p: any) => p.id === topBarProjectId) ?? null;
+  const topBarAgents = (topBarProject?.agents || []).filter((a: any) => a.active !== false);
+  const sessionInTopBarProject =
+    !!activeSessionId && !!topBarProjectId && activeChatProject?.id === topBarProjectId;
+  const topBarSessions: PickerSession[] = topBarAgents.flatMap((agent: any) => {
+    const live = loadedSessionsAgentId === agent.id ? sessions : [];
+    return [...live, ...(sessionsByAgentId[agent.id] || [])]
+      .filter((row: any) => row?.agent_id === agent.id || !row?.agent_id)
+      .map((row: any) => ({ ...row, agent_id: agent.id, agentName: agent.name }));
+  });
+  if (
+    sessionInTopBarProject &&
+    activeSession &&
+    !topBarSessions.some((s) => s.id === activeSessionId)
+  ) {
+    const agent = topBarAgents.find((a: any) => a.id === activeSession.agent_id);
+    topBarSessions.push({ ...activeSession, agentName: agent?.name ?? null });
+  }
+  const topBarView = projectViewForRoute({
+    currentView,
+    projectId: topBarProjectId,
+    hasSession: sessionInTopBarProject,
+    sessionView: codeView.view,
+  });
+  // The bar's project comes from the route, else from the active agent. Every
+  // project choice must therefore land on an agent of that project or on a
+  // route that names it, or the bar would fall back to the previous project.
+  const openProjectChat = (projectId: string) => {
+    const project = projects.find((p: any) => p.id === projectId);
+    const agent = (project?.agents || []).find((a: any) => a.active !== false);
+    setSidebarOpen(false);
+    if (!agent) {
+      // No agent to chat with: the project's Agents page, where one is added.
+      setCurrentView(`project-agents:${projectId}`);
+      return;
+    }
+    if (agent.id !== activeAgentId) {
+      pendingSessionIdRef.current = null;
+      setActiveSessionId(null);
+      setActiveAgentId(agent.id);
+    }
+    setCurrentView('chat');
+  };
+  const switchProjectView = (view: ProjectView) => {
+    if (!topBarProjectId) return;
+    if (sessionInTopBarProject) {
+      if (view === 'code' && !codeView.codeKind) return;
+      codeView.setView(view);
+      setSidebarOpen(false);
+      return;
+    }
+    if (view === 'chat') openProjectChat(topBarProjectId);
+    else if (view === 'code') setCurrentView(codePickView(topBarProjectId));
+    else setCurrentView(`kanban:${topBarProjectId}`);
+    setSidebarOpen(false);
+  };
+  // The desktop app's view keys and View menu: the same routing as the bar.
+  // Wiki (not in the bar) stays with the session that has it, else opens the
+  // project's wiki.
+  const navigateNativeView = (view: ProjectView | 'wiki') => {
+    if (shellMode !== 'hub') return;
+    if (view !== 'wiki') {
+      switchProjectView(view);
+      return;
+    }
+    if (sessionInTopBarProject && codeView.sessionViewActive) codeView.setView('wiki');
+    else if (topBarProjectId) navigateTo('wiki', topBarProjectId);
+  };
+  // A project switch keeps the view: Board stays on the board, Code on the
+  // pick page, anything else opens the project's chat.
+  const switchTopBarProject = (projectId: string) => {
+    if (projectId === topBarProjectId) return;
+    // The selected session belongs to the project being left, so Code (from a
+    // session or from the picker) lands on the new project's picker.
+    if (topBarView === 'board') setCurrentView(`kanban:${projectId}`);
+    else if (topBarView === 'code') setCurrentView(codePickView(projectId));
+    else openProjectChat(projectId);
+  };
+  const loadTopBarSessions = () => {
+    for (const agent of topBarAgents) void loadSidebarAgentSessions(agent.id);
+  };
+  const newTopBarSession = () => {
+    const agentId =
+      topBarAgents.find((a: any) => a.id === activeAgentId)?.id ?? topBarAgents[0]?.id;
+    if (agentId) void handleNewSession(agentId);
+  };
+  const destinationBadge = (entry: ProjectDestination): DestinationBadge | null => {
+    if (!topBarProjectId) return null;
+    if (entry.key === 'pulls') return { count: openPullCounts[topBarProjectId] || 0, tone: 'blue' };
+    if (entry.key === 'support')
+      return { count: unreadTicketCounts[topBarProjectId] || 0, tone: 'blue' };
+    if (entry.key === 'skills') {
+      const count = skillImprovementCounts[topBarProjectId] || 0;
+      return { count, tone: 'amber', title: `${count} skill lessons pending review` };
+    }
+    if (entry.key === 'security') {
+      const counts = securityOpenCounts[topBarProjectId];
+      return { count: counts ? (counts.critical || 0) + (counts.high || 0) : 0, tone: 'red' };
+    }
+    return null;
+  };
+  const appTopBar = (
+    <AppTopBar
+      desktop={isElectron}
+      projects={projects}
+      activeProjectId={topBarProjectId}
+      onSelectProject={switchTopBarProject}
+      onAddProject={openAddProject}
+      onSignInAgain={() => navigateTo('settings:remote-hubs')}
+      sessions={topBarSessions}
+      activeSessionId={sessionInTopBarProject ? activeSessionId : null}
+      onSelectSession={(session) => focusAgentSession(session.agent_id, session.id)}
+      onNewSession={topBarAgents.length ? newTopBarSession : undefined}
+      onLoadSessions={loadTopBarSessions}
+      view={topBarView}
+      onViewChange={switchProjectView}
+      codeOffered={!sessionInTopBarProject || !!codeView.codeKind}
+      codeDisabledReason={sessionInTopBarProject ? codeView.codeDisabledReason : null}
+      moreGroups={projectDestinationGroups(topBarProject, topBarProject?.agents, {
+        omit: ['board'],
+      })}
+      isDestinationActive={(entry) =>
+        !!topBarProjectId &&
+        webDestinationActive(entry, topBarProjectId, currentView, scopedProjectIds)
+      }
+      destinationBadge={destinationBadge}
+      onOpenDestination={(entry) => {
+        if (!topBarProjectId) return;
+        navigateTo(
+          webDestinationView(entry, topBarProjectId),
+          entry.web.scoped ? topBarProjectId : undefined,
+        );
+      }}
+      onOpenSettings={() => navigateTo('settings')}
+      settingsActive={currentView.startsWith('settings')}
+      onToggleSidebar={() => setSidebarOpen((prev: any) => !prev)}
+    />
+  );
+
   const desktopSessionBar =
     isElectron && !!codeView.api && shellMode !== 'simple' && codeView.sessionViewActive;
   const sessionFinalizeAction =
@@ -7948,6 +8112,7 @@ function HubApp({
         desktopSessionBar
           ? {
               projectName: activeChatProject?.name,
+              embedded: true,
               onRename: (name: string) => handleRenameSession(activeSessionId, name),
               finalizeAction: sessionFinalizeAction,
               finalizeStatus:
@@ -7958,10 +8123,14 @@ function HubApp({
       agent={chatAgent}
       accentColor={chatAccentColor}
       onNewSession={handleNewSession}
-      onToggleSidebar={() => {
-        if (isElectron) setSidebarCollapsed(false);
-        else setSidebarOpen((prev: any) => !prev);
-      }}
+      onToggleSidebar={
+        shellMode === 'hub'
+          ? undefined
+          : () => {
+              if (isElectron) setSidebarCollapsed(false);
+              else setSidebarOpen((prev: any) => !prev);
+            }
+      }
       sessionEngine={sessionEngine}
       onEngineChange={handleEngineChange}
       sessionModel={sessionModel}
@@ -7995,15 +8164,6 @@ function HubApp({
       }
       desktopRunSession={activeSession ?? null}
       showOnDemandReview
-      viewToggle={
-        isElectron && codeView.api ? (
-          <CodeViewToggle
-            view={codeView.view}
-            onChange={codeView.setView}
-            {...sessionCodeViewChoice(activeSession, codeView.offered)}
-          />
-        ) : null
-      }
       showToast={showToast}
       onOpenForward={() => setShowForward(true)}
       canForward={!!activeSessionId && filterForwardTargets(agents, activeAgent).length > 0}
@@ -8043,9 +8203,9 @@ function HubApp({
           : undefined
       }
     >
-      {/* Electron title bar — draggable region for window movement */}
-      {desktopSessionBar
-        ? sessionTopBar
+      {/* The app top bar; in Electron it is also the draggable title bar. */}
+      {shellMode === 'hub' && !isWizardView(currentView)
+        ? appTopBar
         : isElectron && (
             <div
               className="electron-drag flex-shrink-0 bg-gray-900 border-b border-gray-800 flex items-center justify-center relative"
@@ -8260,42 +8420,7 @@ function HubApp({
                 renderLocalSessionFeedback={localSessionLauncher?.renderFeedback}
                 onOpenOrganizationChat={handleOpenOrganizationChat}
                 hubPane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
-                onNavigate={(view: any, extra: any) => {
-                  setCurrentView(view);
-                  if (view === 'hub' && isHubWorkspacePane(extra)) {
-                    setHubPane(extra);
-                    setHubMobileTab(extra);
-                  }
-                  if (view === 'organizations') {
-                    const routed =
-                      typeof extra === 'string' && extra && extra !== 'independent' ? extra : null;
-                    const sidebarOrg =
-                      sidebarOrganizationId && sidebarOrganizationId !== 'independent'
-                        ? sidebarOrganizationId
-                        : null;
-                    setOrganizationRouteId(routed ?? sidebarOrg ?? organizationRouteId);
-                  }
-                  if (view === 'wiki' && extra) setWikiProjectId(extra);
-                  if (view === 'notes' && extra) setNotesProjectId(extra);
-                  if (view === 'reviewer' && extra) setReviewerProjectId(extra);
-                  if (view === 'pulls' && extra) setPullsProjectId(extra);
-                  if (view === 'design' && extra) setActiveDesignId(extra);
-                  if (view === 'designs') {
-                    // Opening the list view shouldn't clobber the last-opened design
-                    // context, but we do clear any in-progress transient state.
-                    setDesignStreaming(null);
-                    setDesignThinking(false);
-                  }
-                  if (view === 'support') {
-                    if (extra) setSupportProjectId(extra);
-                    // Opening support from the sidebar is not a ticket deep-link.
-                    setSupportTicketId(null);
-                  }
-                  if (view === 'deployments' && extra) setDeploymentsProjectId(extra);
-                  if (view === 'replays' && extra) setReplaysProjectId(extra);
-                  if (view === 'security' && extra) setSecurityProjectId(extra);
-                  setSidebarOpen(false);
-                }}
+                onNavigate={navigateTo}
                 currentView={currentView}
                 selectedOrganizationId={sidebarOrganizationId}
                 onSelectOrganization={(id: string) => {
@@ -8315,24 +8440,11 @@ function HubApp({
                 onOpenProject={openAdaptiveProjectWizard}
                 onImportProject={openImportProjectWizard}
                 onOpenFolder={openFolderAvailable ? openAddProject : undefined}
-                onAddProject={openAddProject}
                 onReorderProjects={handleReorderProjects}
-                wikiProjectId={wikiProjectId}
-                notesProjectId={notesProjectId}
-                reviewerProjectId={reviewerProjectId}
-                supportProjectId={supportProjectId}
                 googleCalendarNavVisible={googleCalendarNavVisible}
                 googleGmailNavVisible={googleGmailNavVisible}
-                deploymentsProjectId={deploymentsProjectId}
-                replaysProjectId={replaysProjectId}
-                securityProjectId={securityProjectId}
-                pullsProjectId={pullsProjectId}
                 onOpenPrDetail={handleOpenPrDetail}
                 workflowBadgeByProject={workflowSidebarBadgeByProject}
-                unreadTicketCounts={unreadTicketCounts}
-                openPullCounts={openPullCounts}
-                securityOpenCounts={securityOpenCounts}
-                skillImprovementCounts={skillImprovementCounts}
                 activeReviews={activeReviews}
                 electronSuppressHealthFetch={isElectron}
                 electronHealthSnapshot={electronDesktopHealth}
@@ -8415,7 +8527,7 @@ function HubApp({
                       </button>
                     </div>
                   )}
-                  {shellMode !== 'simple' && !desktopSessionBar && sessionTopBar}
+                  {shellMode !== 'simple' && sessionTopBar}
                   <HubGatewayOfflineBanner projectId={activeChatProject?.id} />
 
                   {shellMode !== 'simple' && organizationComputerChat && (
@@ -8453,7 +8565,7 @@ function HubApp({
                     />
                   )}
                 </>
-              ) : (
+              ) : shellMode === 'simple' ? (
                 <div className="sticky top-0 z-20 md:hidden flex w-full items-center px-3 py-2 border-b border-gray-800 bg-gray-950 electron-no-drag">
                   <button
                     type="button"
@@ -8477,7 +8589,7 @@ function HubApp({
                     </svg>
                   </button>
                 </div>
-              )}
+              ) : null}
 
               {currentView === 'organizations' ? (
                 <OrganizationsPage
@@ -8831,6 +8943,20 @@ function HubApp({
                   }
                   showToast={showToast}
                   wsRef={wsRef}
+                />
+              ) : isCodePickRoute(currentView) && topBarProjectId ? (
+                <CodePickSession
+                  key={topBarProjectId}
+                  projectId={topBarProjectId}
+                  agentIds={topBarAgents.map((a: any) => a.id)}
+                  projectName={topBarProject?.name}
+                  sessions={topBarSessions}
+                  onLoadSessions={loadTopBarSessions}
+                  onNewSession={topBarAgents.length ? newTopBarSession : undefined}
+                  onSelect={(session) => {
+                    codeView.rememberView(session.id, topBarProjectId, 'code');
+                    focusAgentSession(session.agent_id, session.id);
+                  }}
                 />
               ) : currentView === 'wiki' && wikiProjectId ? (
                 <WikiBrowser
@@ -9269,7 +9395,38 @@ function HubApp({
                         }}
                       />
                     )}
-                    <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+                    {codeView.changesOnScreen && activeSessionId && (
+                      <Suspense
+                        fallback={
+                          <div className="flex flex-1 items-center justify-center">
+                            <Loader2 size={18} className="animate-spin text-sky-300" />
+                          </div>
+                        }
+                      >
+                        <SessionChangesPane
+                          variant="view"
+                          sessionId={activeSessionId}
+                          reloadToken={codeChangedTickBySession[activeSessionId] || 0}
+                          onClose={() => codeView.setView('chat')}
+                          onSummary={(s: any) =>
+                            setDiffFileCountBySession((prev: any) =>
+                              setSessionFileCount(
+                                prev,
+                                activeSessionId,
+                                fileCountFromChangesSummary(s),
+                              ),
+                            )
+                          }
+                        />
+                      </Suspense>
+                    )}
+                    {/* Hidden, not unmounted, so the draft and scroll survive Code. */}
+                    <div
+                      className={`flex-1 flex-col min-w-0 min-h-0 overflow-hidden ${
+                        codeView.changesOnScreen ? 'hidden' : 'flex'
+                      }`}
+                      data-testid="session-chat-column"
+                    >
                       {activeSessionId && railParentId ? (
                         <SpawnedSessionsRail
                           key={railParentId}

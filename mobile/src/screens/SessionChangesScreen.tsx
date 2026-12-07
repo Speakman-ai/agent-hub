@@ -13,6 +13,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
+import ProjectViewTabs from '../components/ProjectViewTabs';
+import CodePickSession from '../components/CodePickSession';
 import { SessionVerificationEvidenceCard } from '../components/VerificationEvidenceCard';
 import {
   normalizeChangesSummary,
@@ -278,6 +280,15 @@ export default function SessionChangesScreen({ navigation, route }: any) {
       </Text>
     </View>
   );
+  // Code with no session selected: pick one of the project's sessions.
+  if (!sessionId) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <ProjectViewTabs navigation={navigation} active="code" projectId={projectId} />
+        <CodePickSession navigation={navigation} projectId={projectId} />
+      </SafeAreaView>
+    );
+  }
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
       <View style={styles.topBar}>
@@ -306,6 +317,7 @@ export default function SessionChangesScreen({ navigation, route }: any) {
           </Text>
         )}
       </View>
+      <ProjectViewTabs navigation={navigation} active="code" projectId={projectId} />
 
       {loading ? (
         <View style={styles.centerState}>

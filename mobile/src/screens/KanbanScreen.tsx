@@ -21,6 +21,7 @@ import { useApp } from '../context/AppContext';
 import { SidebarContext } from '../context/SidebarContext';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
+import ProjectViewTabs from '../components/ProjectViewTabs';
 import {
   EPIC_COLORS,
   DEFAULT_EPIC_COLOR,
@@ -1885,6 +1886,7 @@ export default function KanbanScreen({ route, navigation }: any) {
           <Text style={styles.templatesButtonText}>Templates</Text>
         </TouchableOpacity>
       </View>
+      <ProjectViewTabs navigation={navigation} active="board" projectId={projectId} />
 
       {/* Epic Filter Bar */}
       <View style={styles.epicBar}>
