@@ -4,7 +4,15 @@ import {
   desktopRunMachineBoundReason,
 } from '@shared/utils/desktopRunSession';
 import { runnerWorkspaceLabel } from '@shared/utils/desktopRunWorkspace';
-import { View, Text, FlatList, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  FlatList,
+  ScrollView,
+  StyleSheet,
+  TouchableOpacity,
+  Alert,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useApp } from '../context/AppContext';
@@ -71,6 +79,7 @@ import { HUB_ASSISTANT_AGENT_ID } from '@shared/utils/hub';
 import WindowKeyboardAvoidingView from '../components/WindowKeyboardAvoidingView';
 import { orchestrateComposerCopy } from '@shared/utils/orchestrateComposer';
 import { orchestrateRailParentId } from '@shared/utils/orchestrateRail';
+import { sessionPanelsBarChips, type SessionPanelKey } from '../utils/sessionPanelsBar';
 
 const FORWARD_SCAN_RETRY_BASE_MS = 2_000;
 const FORWARD_SCAN_RETRY_MAX_MS = 30_000;
@@ -229,6 +238,38 @@ export default function ChatScreen({
       ? activeSession
       : sessions?.find((s: any) => s.id === orchestrateParentId)
     )?.session_mode === 'scoping';
+  const panelChips =
+    activeSessionId && (simple || !hubSession)
+      ? sessionPanelsBarChips({
+          simple: !!simple,
+          consult: activeSession?.session_mode === 'consult',
+          hubSession: !!hubSession,
+          terminalElsewhere,
+          open: {
+            timeline: showTimeline,
+            artifacts: showArtifacts,
+            terminal: showTerminal,
+            browser: showBrowser,
+            preview: showPreview,
+            context: showContextUsage,
+            sidebar: showSideBar,
+          },
+        })
+      : [];
+  const togglePanel = (key: SessionPanelKey) => {
+    if (key === 'timeline') setShowTimeline((open) => !open);
+    else if (key === 'artifacts') setShowArtifacts((open) => !open);
+    else if (key === 'terminal') setShowTerminal((open) => !open);
+    else if (key === 'browser') setShowBrowser((open) => !open);
+    else if (key === 'context') setShowContextUsage((open) => !open);
+    else if (key === 'sidebar') setShowSideBar(true);
+    else if (key === 'preview') {
+      setShowPreview((open) => {
+        if (open) setPreviewFullscreen(false);
+        return !open;
+      });
+    }
+  };
   // In the embedded Hub assistant tab, only send once the live Hub session is
   // the active one. Before HubScreen's GET resolves (or if it failed) the
   // active session may still be a restored project row — never post there.
@@ -829,16 +870,45 @@ export default function ChatScreen({
             </SessionForwardDockContext.Provider>
 
             <SessionApprovalCard sessionId={activeSessionId ?? null} />
-            {orchestrateParentId ? (
-              <TouchableOpacity
-                testID="open-spawned-sessions"
-                accessibilityRole="button"
-                accessibilityLabel="Sessions"
-                onPress={() => setSpawnedOpen(true)}
-                style={styles.sessionsBar}
+            {orchestrateParentId || panelChips.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                style={styles.composerBar}
+                contentContainerStyle={styles.composerBarContent}
+                testID="composer-panels-bar"
               >
-                <Text style={styles.sessionsBarText}>Sessions</Text>
-              </TouchableOpacity>
+                {orchestrateParentId ? (
+                  <TouchableOpacity
+                    testID="open-spawned-sessions"
+                    accessibilityRole="button"
+                    accessibilityLabel="Sessions"
+                    onPress={() => setSpawnedOpen(true)}
+                    style={styles.sessionsBar}
+                  >
+                    <Text style={styles.sessionsBarText}>Sessions</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {panelChips.map((chip) => (
+                  <TouchableOpacity
+                    key={chip.key}
+                    testID={`panel-chip-${chip.key}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={chip.label}
+                    accessibilityState={{ expanded: chip.open, disabled: chip.disabled }}
+                    disabled={chip.disabled}
+                    onPress={() => togglePanel(chip.key)}
+                    style={[
+                      styles.sessionsBar,
+                      chip.open && styles.panelChipOpen,
+                      chip.disabled && styles.panelChipDisabled,
+                    ]}
+                  >
+                    <Text style={styles.sessionsBarText}>{chip.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             ) : null}
             {desktopComposer.note ? (
               <Text style={styles.runsOnLabel} testID="chat-runs-on" numberOfLines={2}>
@@ -1086,10 +1156,12 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(14, 116, 144, 0.45)',
     borderColor: '#0284c7',
   },
+  composerBar: { flexGrow: 0, marginBottom: 6 },
+  composerBarContent: { paddingHorizontal: 12, gap: 6 },
+  panelChipOpen: { backgroundColor: colors.gray800, borderColor: colors.sky300 },
+  panelChipDisabled: { opacity: 0.5 },
   sessionsBar: {
     alignSelf: 'flex-start',
-    marginHorizontal: 12,
-    marginBottom: 6,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
