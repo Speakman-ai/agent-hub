@@ -6,7 +6,8 @@
  *                      card nobody has launched yet
  *   - credential:      an unsubmitted `agenthub:credential-request` card
  *   - approval:        a turn parked on an approval request
- *   - sign_in:         a turn parked on a browser `request_login` hand-off
+ *   - sign_in:         a turn parked on a browser `request_login` hand-off, or
+ *                      on the Connect your Chrome card (chrome `connect`)
  *   - review_disputed: Finalize stopped because the reviewer upheld a finding
  *                      the agent disputed (unless a running epic's manager
  *                      handles it)
@@ -32,6 +33,7 @@ import {
 import { extractForwardBlocks } from '../shared/utils/extractForwardBlocks.js';
 import { hasPendingApprovalForSession, pendingApprovalIdForSession } from './approval-requests.js';
 import { getPendingBrowserLogin } from './browser-login-handoff.js';
+import { getPendingChromeConnect } from './chrome-extension/chrome-connect-handoff.js';
 import { runningEpicManagerForWorker } from './epic-worker-manager.js';
 import type { NeedsInputKind } from '../shared/utils/sessionState.js';
 
@@ -122,7 +124,7 @@ function onlyLaunchedForwardsPending(
 /** What the session is waiting on the human for, or null. Best-effort: errors read as null. */
 export function computeSessionNeedsInput(stmts: Stmts, sessionId: string): NeedsInputKind | null {
   try {
-    if (getPendingBrowserLogin(sessionId)) return 'sign_in';
+    if (getPendingBrowserLogin(sessionId) || getPendingChromeConnect(sessionId)) return 'sign_in';
     if (hasPendingApprovalForSession(sessionId)) return 'approval';
     if (stmts.getActiveTask.get(sessionId)) return null;
 
@@ -161,7 +163,11 @@ export function needsInputGeneration(
   try {
     switch (kind) {
       case 'sign_in':
-        return getPendingBrowserLogin(sessionId)?.requestId ?? null;
+        return (
+          getPendingBrowserLogin(sessionId)?.requestId ??
+          getPendingChromeConnect(sessionId)?.requestId ??
+          null
+        );
       case 'approval':
         return pendingApprovalIdForSession(sessionId);
       case 'question':
@@ -192,6 +198,8 @@ const TRIGGER_EVENTS = new Set([
   'approval_resolved',
   'browser_login_requested',
   'browser_login_resolved',
+  'chrome_connect_requested',
+  'chrome_connect_resolved',
   'finalize_run_created',
   'finalize_run_completed',
 ]);

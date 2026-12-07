@@ -532,8 +532,16 @@ describe('Stop during a relayed approval (desktop-run)', () => {
   });
 });
 
+function expectConnectOnly(section: string): void {
+  expect(section).toContain('{"tool":"chrome","op":"connect"');
+  expect(section).toMatch(/not connected/i);
+  for (const op of ['new_tab', 'screenshot', 'network', 'tabs']) {
+    expect(section).not.toContain(`"op":"${op}"`);
+  }
+}
+
 describe('chrome prompt section', () => {
-  it("is present only while the owner's extension is connected", async () => {
+  it("describes the tool only while the owner's extension is connected, else only connect", async () => {
     const registry = new ChromeExtensionRegistry();
     const transport = chromeTransportFor({
       sessionId: 'sess-1',
@@ -545,7 +553,7 @@ describe('chrome prompt section', () => {
       },
     });
     const connected = new Set<string>();
-    expect(await react.chromePromptSectionFor(transport, 'sess-1', true)).toBe('');
+    expectConnectOnly(await react.chromePromptSectionFor(transport, 'sess-1', true));
 
     connected.add(alice);
     const full = await react.chromePromptSectionFor(transport, 'sess-1', true);
@@ -558,7 +566,7 @@ describe('chrome prompt section', () => {
     expect(short.length).toBeLessThan(full.length);
 
     connected.delete(alice);
-    expect(await react.chromePromptSectionFor(transport, 'sess-1', false)).toBe('');
+    expectConnectOnly(await react.chromePromptSectionFor(transport, 'sess-1', false));
   });
 
   it("does not describe the tool for a session whose owner is someone else's connected user", async () => {
@@ -568,6 +576,6 @@ describe('chrome prompt section', () => {
       cloudRun: false,
       registry: { isConnected: (u) => u === alice, drive: vi.fn() as never },
     });
-    expect(await react.chromePromptSectionFor(transport, 'sess-1', true)).toBe('');
+    expectConnectOnly(await react.chromePromptSectionFor(transport, 'sess-1', true));
   });
 });

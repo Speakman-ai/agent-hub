@@ -267,6 +267,26 @@ describe('shouldDeliverBroadcast', () => {
     expect(shouldDeliverBroadcast(data, stamp, deps)).toBe(false);
   });
 
+  it('delivers Connect your Chrome events only to the session owner', () => {
+    const deps = makeDeps({
+      resolveProjectId: () => 'proj-1',
+      findProject: () => makeProject({ id: 'proj-1', visibility: 'shared' }),
+      getSessionOwner: () => 'u1',
+    });
+    for (const type of ['chrome_connect_requested', 'chrome_connect_resolved']) {
+      const data = {
+        type,
+        sessionId: 's1',
+        projectId: 'proj-1',
+        sessionName: 'Private session',
+        request: { requestId: 'r1', reason: 'Read my inbox' },
+      };
+      expect(shouldDeliverBroadcast(data, { userId: 'u2', role: 'User' }, deps)).toBe(false);
+      expect(shouldDeliverBroadcast(data, { userId: 'u-admin', role: 'Owner' }, deps)).toBe(false);
+      expect(shouldDeliverBroadcast(data, { userId: 'u1', role: 'User' }, deps)).toBe(true);
+    }
+  });
+
   it('SKIPS background-shell events for an org Owner who does not own the session', () => {
     // No admin override: `userOwnsSession` does not grant one either.
     const stamp: WsVisibilityStamp = { userId: 'u-admin', role: 'Owner' };

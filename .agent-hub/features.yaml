@@ -1081,6 +1081,38 @@ features:
       - shared/utils/chromeExtensionProtocol.ts
       - shared/utils/approvals.ts
 
+  - id: chrome-connect-card
+    name: Connect your Chrome card (agent waits for the extension)
+    aliases: [connect your chrome, chrome connect, chrome not connected, connect chrome extension]
+    description: >-
+      While the session owner's Chrome extension is not connected, the prompt describes only the chrome
+      op `connect`. When the user asks the agent to use their own browser, the agent emits
+      {"tool":"chrome","op":"connect","reason":"…"} and the turn pauses on a "Connect your Chrome" card
+      above the composer (web, Electron and mobile) with install steps (load unpacked; a Web Store link
+      slot for later), the Hub address to sign in to from the extension's options, the live connection
+      state and Cancel. The Hub never dials the extension; it waits for the owner's extension to connect,
+      then the card closes and the agent gets "Their Chrome is connected". Another user's extension
+      connecting does not resume it. Cancel, Stop or a 15 minute timeout resume the turn with a refusal.
+      If Chrome is already connected, connect answers at once. Desktop-run sessions wait on their Hub.
+    route: /#/chat
+    steps:
+      - Sign the Chrome extension out (or close Chrome)
+      - "In a session, ask the agent: use my own browser to open my GitHub notifications"
+      - The Connect your Chrome card appears above the composer
+      - Open the extension's options and sign in to the Hub address the card shows
+    proof:
+      - "The card lists the Load unpacked steps and the Hub address, and says it is waiting for your Chrome"
+      - "After signing in from the extension the card closes and the agent's observation says 'Their Chrome is connected'"
+      - "Pressing Cancel instead closes the card and the agent's observation says the human cancelled connecting their Chrome"
+      - "GET /api/sessions/<id>/chrome-connect returns the open request while the card shows"
+    paths:
+      - server/chrome-extension/chrome-connect-handoff.ts
+      - server/routes/chrome-extension.ts
+      - shared/utils/chromeConnect.ts
+      - client/src/components/ChromeConnectCard.tsx
+      - mobile/src/components/ChromeConnectCard.tsx
+      - mobile/src/utils/chromeConnectEvents.ts
+
   - id: devtools-agent-perf
     name: Agent devtools tool measures performance and memory (trace, heap, coverage)
     aliases: [performance trace, agent trace, heap snapshot, memory leak, detached dom, js coverage, css coverage, lcp, cls, long tasks]

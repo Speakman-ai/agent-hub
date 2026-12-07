@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const pending = vi.hoisted(() => ({ approval: false, login: false }));
+const pending = vi.hoisted(() => ({ approval: false, login: false, chrome: false }));
 vi.mock('./approval-requests.js', () => ({
   hasPendingApprovalForSession: () => pending.approval,
 }));
 vi.mock('./browser-login-handoff.js', () => ({
   getPendingBrowserLogin: () => (pending.login ? { requestId: 'l1', domain: 'x.com' } : null),
+}));
+vi.mock('./chrome-extension/chrome-connect-handoff.js', () => ({
+  getPendingChromeConnect: () => (pending.chrome ? { requestId: 'c1' } : null),
 }));
 
 const {
@@ -170,6 +173,10 @@ describe('computeSessionNeedsInput', () => {
     pending.approval = false;
     pending.login = true;
     expect(computeSessionNeedsInput(makeStmts({ active: true }), 's')).toBe('sign_in');
+    pending.login = false;
+    pending.chrome = true;
+    expect(computeSessionNeedsInput(makeStmts({ active: true }), 's')).toBe('sign_in');
+    pending.chrome = false;
   });
 
   it('ignores a pending question while a turn is running', () => {

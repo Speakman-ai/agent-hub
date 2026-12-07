@@ -49,9 +49,10 @@ const ADVANCED_CONTROL_OPS: ReadonlySet<string> = new Set([
   'intercept_remove',
 ]);
 
-export type ChromeOpClass = 'read' | 'open' | 'drive' | 'desktop_only' | 'unknown';
+export type ChromeOpClass = 'connect' | 'read' | 'open' | 'drive' | 'desktop_only' | 'unknown';
 
 export function chromeOpClass(op: string): ChromeOpClass {
+  if (op === 'connect') return 'connect';
   if (READ_OP_SET.has(op)) return 'read';
   if (op === 'new_tab') return 'open';
   if (
@@ -67,7 +68,7 @@ export function chromeOpClass(op: string): ChromeOpClass {
   return 'unknown';
 }
 
-export type ChromeAction = DevtoolsAction | { op: string };
+export type ChromeAction = DevtoolsAction | { op: 'connect'; reason: string } | { op: string };
 
 /** Validate a `chrome` action from the agent's ReAct block. */
 export function parseChromeAction(
@@ -78,8 +79,12 @@ export function parseChromeAction(
   if (cls === 'unknown') {
     return {
       ok: false,
-      detail: `chrome action requires op, one of: new_tab, ${DEVTOOLS_READ_OPS.join(', ')}`,
+      detail: `chrome action requires op, one of: connect, new_tab, ${DEVTOOLS_READ_OPS.join(', ')}`,
     };
+  }
+  if (cls === 'connect') {
+    const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
+    return { ok: true, action: { op: 'connect', reason } };
   }
   if (cls !== 'read' && cls !== 'open') return { ok: true, action: { op } };
   const parsed = parseDevtoolsAction({ ...raw, op });
@@ -168,8 +173,15 @@ export type ChromeSessionGate = (
   | { allow: false; markdown: string; hostDetail: string }
 >;
 
+/**
+ * `connect`: wait for the owner's extension to dial in, behind the Connect
+ * your Chrome card. Returns at once when it is already connected.
+ */
+export type ChromeConnectFn = (sessionId: string, reason: string) => Promise<DevtoolsStepOutcome>;
+
 export interface ChromeStepDeps {
   transport: ChromeTransport;
+  connect?: ChromeConnectFn;
   sitePolicy?: DevtoolsSitePolicy;
   sessionGate?: ChromeSessionGate;
   saveScreenshot?: (imageBase64: string, mime: string) => string[];
@@ -194,7 +206,32 @@ export async function runChromeReActStep(
     return { markdown, hostExit, hostDetail };
   };
   const cls = chromeOpClass(op);
-  // Every op answers "not connected" first, whatever it is.
+  // `connect` is how a disconnected session gets its Chrome, so it is the one
+  // op not answered "not connected". It raises no access approval: the card
+  // is consent to connect, and the first real op still asks.
+  if (cls === 'connect') {
+    const reason = (action as { reason?: string }).reason ?? '';
+    if (deps.connect) {
+      const r = await deps.connect(sessionId, reason);
+      audit({
+        chatSessionId: sessionId,
+        op: 'chrome:connect',
+        ok: r.hostExit === 0,
+        hostExit: r.hostExit,
+        detail: r.hostDetail,
+      });
+      return r;
+    }
+    if (await chromeConnected(deps.transport, sessionId)) {
+      return {
+        markdown: `## Chrome: connect\n\nTheir Chrome is already connected. Use the chrome tool now.`,
+        hostExit: 0,
+        hostDetail: 'already_connected',
+      };
+    }
+    return plain(chromeNotConnectedMarkdown(op), 2, 'chrome_not_connected');
+  }
+  // Every other op answers "not connected" first, whatever it is.
   if (!(await chromeConnected(deps.transport, sessionId))) {
     return plain(chromeNotConnectedMarkdown(op), 2, 'chrome_not_connected');
   }
@@ -302,11 +339,19 @@ function hostOf(url: string): string {
 }
 
 /**
- * The prompt section for the `chrome` tool. Described only while the owner's
- * extension is connected; when it is not, the tool is absent from the prompt.
+ * The prompt section for the `chrome` tool. While the owner's extension is
+ * connected it describes the tool; while it is not, only `connect`, so the
+ * agent can ask the human to connect when the task needs their browser.
  */
 export function chromePromptSection(connected: boolean, firstMessage: boolean): string {
-  if (!connected) return '';
+  if (!connected) {
+    if (!firstMessage) {
+      return `\n\n## The human's Chrome (chrome tool)
+Not connected. Only when they ask for their own browser or the task needs their logged-in state, emit \`{"tool":"chrome","op":"connect","reason":"…"}\` and wait for the observation.`;
+    }
+    return `\n\n## The human's Chrome (chrome tool)
+The human's own Chrome is not connected to Agent Hub right now. Keep using the Hub \`browser\` tool for public pages. When the human asks you to use their own browser, or the task needs their logged-in state (their inbox, notifications, accounts, an internal site they are signed in to), emit \`{"tool":"chrome","op":"connect","reason":"Read your GitHub notifications"}\` in a naked \`<agenthub:react>\` block. The turn pauses on a "Connect your Chrome" card that shows them how to install the Agent Hub extension and sign in to this Hub. The observation says when their Chrome connected (then use the chrome tool) or that they cancelled (then do not ask again this turn). \`connect\` is the only chrome op until then.`;
+  }
   const reads = DEVTOOLS_READ_OPS.map((op) => `\`${op}\``).join(', ');
   if (!firstMessage) {
     return `\n\n## The human's Chrome (chrome tool)

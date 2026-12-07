@@ -4,6 +4,7 @@ import type { ProcessTerminationReason } from './process-termination.js';
 import { sessionModeChanged } from './session-mode.js';
 import { requestReactChainCancel } from './react-chain-cancel.js';
 import { abortBrowserLogin } from './browser-login-handoff.js';
+import { abortChromeConnect } from './chrome-extension/chrome-connect-handoff.js';
 import { abortApprovalsForSession } from './approval-requests.js';
 
 /** How long a SIGTERMed CLI gets to exit before Stop escalates to SIGKILL. */
@@ -45,6 +46,7 @@ export function cancelSessionChatRun(deps: SessionChatCancelDeps): void {
   // A turn parked on a sign-in handoff or an approval has no CLI to kill;
   // release it.
   abortBrowserLogin(sessionId, 'stopped');
+  abortChromeConnect(sessionId, 'the user stopped this turn');
   abortApprovalsForSession(sessionId, 'stopped');
   if (!proc) return;
   const reason = deps.reason ?? 'user_cancel';
