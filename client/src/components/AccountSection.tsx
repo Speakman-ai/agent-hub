@@ -117,7 +117,6 @@ export default function AccountSection() {
   }
 
   const currentRole = me?.role || getUserRole();
-  const isAdminPlus = currentRole === 'Owner' || currentRole === 'Admin';
 
   const handleMfaChanged = (enabled: boolean) => {
     setMe((prev: any) => (prev ? { ...prev, mfaEnabled: enabled } : prev));
@@ -219,8 +218,6 @@ export default function AccountSection() {
           />
         </div>
       )}
-
-      {me && isAdminPlus && <PluginApiKeysSection />}
 
       {error && (
         <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded p-2">

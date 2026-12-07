@@ -182,13 +182,32 @@ describe('api session helpers — URL + method + body parity with web client', (
     expect(body).not.toHaveProperty('use_worktree');
   });
 });
-describe('api updateProject — PATCH parity with web client', () => {
-  it('updateProject(projectId, body) → PATCH /projects/:id', async () => {
+describe('api updateProject settings routing parity with web client', () => {
+  it('sends project settings to the gateway settings endpoint', async () => {
     await api.updateProject('p1', { mode: 'workflow' });
+    const [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/projects/p1/settings');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body)).toEqual({ mode: 'workflow' });
+  });
+
+  it('keeps a local folder change on the local project row', async () => {
+    await api.updateProject('p1', { cwd: '/local/project' });
     const [url, init] = lastCall();
     expect(url).toBe('https://example.test/api/projects/p1');
     expect(init.method).toBe('PATCH');
-    expect(JSON.parse(init.body)).toEqual({ mode: 'workflow' });
+    expect(JSON.parse(init.body)).toEqual({ cwd: '/local/project' });
+  });
+
+  it('splits mixed settings and local folder edits into separate requests', async () => {
+    await api.updateProject('p1', { mode: 'workflow', cwd: '/local/project' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(
+      mockFetch.mock.calls.map(([url, init]) => [url, init.method, JSON.parse(init.body)]),
+    ).toEqual([
+      ['https://example.test/api/projects/p1/settings', 'PATCH', { mode: 'workflow' }],
+      ['https://example.test/api/projects/p1', 'PATCH', { cwd: '/local/project' }],
+    ]);
   });
 });
 

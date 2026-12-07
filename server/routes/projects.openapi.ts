@@ -996,3 +996,49 @@ registerPath({
     },
   },
 });
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/settings',
+  tags: ['Projects'],
+  summary: 'Read project settings from its owning Hub',
+  description:
+    'For linked desktop projects, reads from the Hub while preserving the desktop identity, folder and connection.',
+  request: { params: z.object({ projectId: z.string() }) },
+  responses: {
+    200: { description: 'Project settings', content: jsonContent(ProjectDetailComponent) },
+    404: { description: 'Project not found', content: jsonContent(ProjectDetailErrorComponent) },
+  },
+});
+registerPath({
+  method: 'patch',
+  path: '/api/projects/{projectId}/settings',
+  tags: ['Projects'],
+  summary: 'Update project settings on its owning Hub',
+  description:
+    'For linked desktop projects, writes to the Hub. Local identity, folder and connection fields are rejected; edit those through the local project row.',
+  request: {
+    params: z.object({ projectId: z.string() }),
+    body: {
+      content: jsonContent(
+        ProjectUpdateRequestSchema.omit({ cwd: true, workInPlace: true, askBeforeCommands: true }),
+      ),
+    },
+  },
+  responses: {
+    200: { description: 'Project settings', content: jsonContent(ProjectDetailComponent) },
+    400: {
+      description: 'Invalid settings or local-only fields',
+      content: jsonContent(ProjectDetailErrorComponent),
+    },
+    403: {
+      description: 'Project cannot be modified by this caller',
+      content: jsonContent(ProjectDetailErrorComponent),
+    },
+    404: { description: 'Project not found', content: jsonContent(ProjectDetailErrorComponent) },
+    409: {
+      description: 'Project configuration conflict',
+      content: jsonContent(ProjectDetailErrorComponent),
+    },
+  },
+});

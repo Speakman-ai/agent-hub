@@ -1,3 +1,4 @@
+import { LOCAL_PROJECT_FIELDS, isLocalProjectPatch } from '../shared/utils/settingsScopes.js';
 /**
  * Desktop Hub gateway: the bundled local server forwards a linked project's
  * REST calls to the Hub project it is linked to, so the desktop window only
@@ -645,6 +646,7 @@ export interface GatewayRoute {
   path: string;
   /** Filter a `GET /api/agents` answer down to the remote project. */
   filterAgents?: boolean;
+  projectSettings?: boolean;
   /** The response is one agent (`/api/agents/:id`) or a list of agents. */
   agentRoot?: 'agent' | 'agents';
   /** The session's dev preview: a plain proxy to the previewed app. */
@@ -862,11 +864,13 @@ export async function resolveRoute(
     const link = gatewayLinkFor(project);
     if (!project || !link) return null;
     const rest = projectMatch[2];
+    if (rest === 'settings' && method !== 'GET' && method !== 'PATCH') return null;
     if (!rest.split('/').every(SEGMENT_OK)) return null;
     const target = { project, link };
     return {
       target,
-      path: `/api/projects/${encodeURIComponent(link.projectId)}/${remoteSegments(rest, target)}`,
+      path: `/api/projects/${encodeURIComponent(link.projectId)}${rest === 'settings' ? '' : `/${remoteSegments(rest, target)}`}`,
+      projectSettings: rest === 'settings',
     };
   }
 
@@ -952,7 +956,10 @@ const HUB_AGENTS_TTL_MS = 30_000;
 const HUB_AGENTS_TIMEOUT_MS = 5_000;
 // Raw agents of each Hub project, keyed by link; rewritten for the local
 // project that links it when read.
-const hubAgents = new Map<string, { agents: Record<string, unknown>[]; at: number }>();
+const hubAgents = new Map<
+  string,
+  { agents: Record<string, unknown>[]; project?: Record<string, unknown>; at: number }
+>();
 
 export function clearHubGatewayAgents(): void {
   hubAgents.clear();
@@ -1016,12 +1023,12 @@ async function loadHubAgents(
       if (!Array.isArray(projects)) throw hubOffline(group[0]);
       for (const t of group) {
         const remote = projects.find((p) => (p as { id?: unknown })?.id === t.link.projectId) as
-          | { agents?: unknown }
+          | (Record<string, unknown> & { agents?: unknown })
           | undefined;
         const agents = (Array.isArray(remote?.agents) ? remote.agents : []).filter(
           (a): a is Record<string, unknown> => !!a && typeof a === 'object',
         );
-        hubAgents.set(gatewayLinkKey(t.link), { agents, at: Date.now() });
+        hubAgents.set(gatewayLinkKey(t.link), { agents, project: remote, at: Date.now() });
       }
     }),
   );
@@ -1049,7 +1056,22 @@ function localAgents(t: GatewayTarget, scope: HubScope): Record<string, unknown>
   }));
 }
 
-/** A linked project's agents are its Hub's, in the project list and the agent list. */
+/** Hub settings with the desktop row's identity, link and checkout preserved. */
+function mergeHubProject(
+  local: Record<string, unknown>,
+  remote: unknown,
+  scope: HubScope,
+): Record<string, unknown> {
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote)) return local;
+  const merged = toLocalIds(remote, scope) as Record<string, unknown>;
+  for (const key of LOCAL_PROJECT_FIELDS) {
+    if (Object.hasOwn(local, key)) merged[key] = local[key];
+    else delete merged[key];
+  }
+  return merged;
+}
+
+/** A linked project's settings and agents come from its Hub in project lists. */
 function withHubAgents(pathname: string, body: unknown, targets: GatewayTarget[]): unknown {
   if (!Array.isArray(body)) return body;
   const byId = new Map(targets.map((t) => [t.project.id, t]));
@@ -1060,7 +1082,12 @@ function withHubAgents(pathname: string, body: unknown, targets: GatewayTarget[]
   if (pathname === '/api/projects') {
     return body.map((p) => {
       const t = byId.get((p as { id?: unknown })?.id as string);
-      return t ? { ...p, agents: localAgents(t, scopeOf(t)) } : p;
+      return t
+        ? {
+            ...mergeHubProject(p, hubAgents.get(gatewayLinkKey(t.link))?.project, scopeOf(t)),
+            agents: localAgents(t, scopeOf(t)),
+          }
+        : p;
     });
   }
   const kept = body.filter((a) => !byId.has((a as { projectId?: unknown })?.projectId as string));
@@ -1399,6 +1426,11 @@ export function createHubGatewayMiddleware(
       return next(err);
     }
     if (!route) return next();
+    if (route.projectSettings && req.method !== 'GET' && isLocalProjectPatch(req.body ?? {})) {
+      return res.status(400).json({
+        error: 'Local folder and connection fields must be saved on the local project row.',
+      });
+    }
     if (route.preview) return forwardPreview(req, res, next, route, url, deadlineAt, timeoutMs);
     const { target } = route;
     const scope = hubScope(deps.getProjects, target);
@@ -1483,7 +1515,17 @@ export function createHubGatewayMiddleware(
       if (upstream.ok) {
         await rememberGatewayIds(target, collectGatewayIds(body)).catch(() => {});
       }
-      res.send(Buffer.from(JSON.stringify(toLocalIds(body, scope, route.agentRoot))));
+      if (upstream.ok && route.projectSettings) {
+        if (method !== 'GET') hubAgents.delete(gatewayLinkKey(target.link));
+        body = mergeHubProject(target.project as unknown as Record<string, unknown>, body, scope);
+      }
+      res.send(
+        Buffer.from(
+          JSON.stringify(
+            route.projectSettings && upstream.ok ? body : toLocalIds(body, scope, route.agentRoot),
+          ),
+        ),
+      );
     } catch {
       done();
       setHubGatewayStatus(target, 'offline');

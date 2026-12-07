@@ -7340,7 +7340,15 @@ function HubApp({
   // Resolve the "current project" for navigation shortcuts: prefer the
   // project currently displayed (kanban/wiki/etc.) and fall back to the
   // project owning the active agent, then the first project.
+  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
   const currentProjectId = useMemo(() => {
+    if (
+      currentView.startsWith('settings') &&
+      settingsProjectId &&
+      projects.some((project) => project.id === settingsProjectId)
+    ) {
+      return settingsProjectId;
+    }
     if (currentView.startsWith('kanban:')) return currentView.split(':')[1];
     if (currentView.startsWith('epics:')) return currentView.slice('epics:'.length);
     if (currentView.startsWith('epic:')) return currentView.split(':')[1] || null;
@@ -7351,28 +7359,26 @@ function HubApp({
     if (currentView.startsWith('devserver:')) return currentView.slice('devserver:'.length);
     if (currentView.startsWith('aws:')) return currentView.slice('aws:'.length);
     if (currentView.startsWith('infra:')) return currentView.slice('infra:'.length);
+    if (currentView.startsWith('skills:')) return currentView.slice('skills:'.length);
     if (currentView.startsWith('qa:')) return currentView.slice('qa:'.length);
     if (workflowEditRoute) return workflowEditRoute.projectId;
-    if (currentView === 'wiki' && wikiProjectId) return wikiProjectId;
-    if (currentView === 'notes' && notesProjectId) return notesProjectId;
-    if (currentView === 'pulls' && pullsProjectId) return pullsProjectId;
-    if (currentView === 'support' && supportProjectId) return supportProjectId;
-    if (currentView === 'replays' && replaysProjectId) return replaysProjectId;
-    if (currentView === 'security' && securityProjectId) return securityProjectId;
+    if (routeProjectId) return routeProjectId;
     return projectIdForAgent(projects, activeAgentId) || projects[0]?.id || null;
   }, [
     currentView,
     workflowEditRoute,
     projectMenuRoute,
-    wikiProjectId,
-    notesProjectId,
-    pullsProjectId,
-    supportProjectId,
-    replaysProjectId,
-    securityProjectId,
+    routeProjectId,
     projects,
     activeAgentId,
+    settingsProjectId,
   ]);
+
+  useEffect(() => {
+    // Settings routes carry a tab, not a project. Retain the displayed project
+    // across every entry point and tab change, even if chat belongs elsewhere.
+    if (!currentView.startsWith('settings')) setSettingsProjectId(currentProjectId);
+  }, [currentView, currentProjectId]);
 
   useEffect(() => {
     setGatewayProjectHint(currentProjectId);
@@ -8819,6 +8825,8 @@ function HubApp({
                 </div>
               ) : currentView.startsWith('settings') ? (
                 <SettingsPage
+                  projectId={currentProjectId}
+                  onProjectsChange={refreshAgents}
                   showAiSignInGuide={showAiSignInGuide}
                   onDismissAiSignInGuide={dismissAiSignInGuide}
                   desktopUpdate={
@@ -8839,6 +8847,7 @@ function HubApp({
                   initialGithubExpandedProjectId={settingsGithubExpandProjectId}
                   onNavigate={(view: any, extra: any) => {
                     setCurrentView(view);
+                    if (view === 'deployments' && extra) setDeploymentsProjectId(extra);
                     // Direct-jump into a chat session (e.g. from the
                     // Settings → Preview "AI Setup" wizard, which spawns
                     // a wizard session and needs the user to land on it

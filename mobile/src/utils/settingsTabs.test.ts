@@ -1,3 +1,5 @@
+import { visibleSettingsTabs } from './settingsTabs';
+import { settingsTabScope } from '../../../shared/utils/settingsScopes';
 // @ts-nocheck
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -67,4 +69,15 @@ describe('connect-Google deep links', () => {
       expect(src).not.toMatch(/navigate\('Settings', \{ tab: 'account' \}\)/);
     },
   );
+});
+
+it('groups mobile settings as Project and admin-only Hub admin, without computer settings', () => {
+  expect(visibleSettingsTabs(true).every((tab) => settingsTabScope(tab.id) !== 'computer')).toBe(
+    true,
+  );
+  expect(visibleSettingsTabs(false).every((tab) => settingsTabScope(tab.id) === 'project')).toBe(
+    true,
+  );
+  expect(visibleSettingsTabs(true).some((tab) => tab.id === 'global-api-keys')).toBe(true);
+  expect(visibleSettingsTabs(false).some((tab) => tab.id === 'projects')).toBe(true);
 });

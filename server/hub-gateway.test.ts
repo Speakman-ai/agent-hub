@@ -310,6 +310,76 @@ describe('project routes', () => {
     expect(inner.headers.location).toBe('/api/projects/local-a/board?x=1');
   });
 
+  it('loads and saves linked project settings on the Hub while preserving the local link and folder', async () => {
+    let preview = { enabled: true };
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects/acme': () => json({ id: 'acme', cwd: '/hub/repo', prEnv: preview }),
+        'PATCH /api/projects/acme': (init) => {
+          const body = JSON.parse(init.body as string);
+          expect(body).toEqual({ prEnv: { enabled: false } });
+          preview = body.prEnv;
+          return json({ id: 'acme', cwd: '/hub/repo', prEnv: preview });
+        },
+        'GET /api/projects': () =>
+          json([{ id: 'acme', cwd: '/hub/repo', prEnv: preview, agents: [] }]),
+      },
+      [HUB_B]: { 'GET /api/projects': () => json([]) },
+    });
+    const app = makeApp();
+    const original = structuredClone(projects[0]);
+    const before = await request(app).get('/api/projects/local-a/settings');
+    expect(before.status).toBe(200);
+    expect(before.body).toMatchObject({
+      id: 'local-a',
+      cwd: '/tmp/local-a',
+      remoteLink: original.remoteLink,
+      prEnv: { enabled: true },
+    });
+    const saved = await request(app)
+      .patch('/api/projects/local-a/settings')
+      .send({ prEnv: { enabled: false } });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({
+      id: 'local-a',
+      cwd: '/tmp/local-a',
+      prEnv: { enabled: false },
+    });
+    expect(projects[0]).toEqual(original);
+    localLists = { projects, agents: [] };
+    const list = await request(app).get('/api/projects');
+    expect(list.body[0]).toMatchObject({
+      id: 'local-a',
+      cwd: '/tmp/local-a',
+      remoteLink: original.remoteLink,
+      prEnv: { enabled: false },
+    });
+  });
+
+  it('rejects link or local-folder writes through the settings gateway without contacting the Hub', async () => {
+    const app = makeApp();
+    for (const body of [{ cwd: '/other' }, { remoteLink: null }, { prEnv: {}, cwd: '/other' }]) {
+      const res = await request(app).patch('/api/projects/local-a/settings').send(body);
+      expect(res.status).toBe(400);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not turn a DELETE of the settings resource into a Hub project deletion', async () => {
+    const res = await request(makeApp()).delete('/api/projects/local-a/settings');
+    expect(res.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reports an offline Hub instead of saving linked settings locally', async () => {
+    fetchMock.mockRejectedValue(new Error('offline'));
+    const res = await request(makeApp())
+      .patch('/api/projects/local-a/settings')
+      .send({ awsEnabled: true });
+    expect(res.status).toBe(502);
+    expect(projects[0].awsEnabled).toBeUndefined();
+  });
+
   it('keeps the bare project row, unlinked projects and non-gateway links local', async () => {
     projects.push(linked('old-link', HUB_A, 'acme', false));
     const app = makeApp();

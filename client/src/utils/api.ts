@@ -1,3 +1,4 @@
+import { saveProjectSettings } from '../../../shared/utils/settingsScopes';
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
 import type { SectionRunner } from '@shared/utils/sessionRunSections';
 import type {
@@ -1127,7 +1128,7 @@ export const api = {
   organizationPortfolio: createOrganizationPortfolioApi(fetchJSON),
   // Projects
   getProjects: () => fetchJSON<ProjectWire[]>('/projects'),
-  getProject: (projectId: string) => fetchJSON<ProjectWire>(`/projects/${projectId}`),
+  getProject: (projectId: string) => fetchJSON<ProjectWire>(`/projects/${projectId}/settings`),
   createProject: (data: Record<string, unknown>) =>
     fetchJSON<ProjectWire>('/projects', { method: 'POST', body: JSON.stringify(data) }),
   runBackgroundAgent: (projectId: string, agentId: string) =>
@@ -1140,10 +1141,9 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/background-agents/${encodeURIComponent(agentId)}/last-run`,
     ),
   updateProject: (projectId: string, data: Record<string, unknown>) =>
-    fetchJSON<ProjectWire>(`/projects/${projectId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
+    saveProjectSettings(projectId, data, (path, body) =>
+      fetchJSON<ProjectWire>(path, { method: 'PATCH', body: JSON.stringify(body) }),
+    ),
   listSessionPollers: (sessionId: string) =>
     fetchJSON<{ pollers: SessionPoller[] }>(`/sessions/${sessionId}/pollers`),
   startSessionPoller: (sessionId: string, body: Record<string, unknown>) =>

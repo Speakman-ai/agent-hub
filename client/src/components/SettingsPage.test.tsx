@@ -476,7 +476,7 @@ describe('GeneralSection — CLI binary paths', () => {
 
   it('shows desktop PATH hint when running inside Electron', async () => {
     window.electronAPI = { isElectron: true };
-    const { getByText } = render(<GeneralSection />);
+    const { getByText } = render(<GeneralSection machine />);
     await waitFor(() => {
       expect(getByText(/Desktop app:/)).toBeTruthy();
     });
@@ -486,7 +486,7 @@ describe('GeneralSection — CLI binary paths', () => {
     vi.stubEnv('VITE_RELEASE_BUCKET_BASE', 'https://releases.example.test');
     vi.stubEnv('VITE_APP_VERSION', '2.31.41');
 
-    const { findByRole } = render(<GeneralSection />);
+    const { findByRole } = render(<GeneralSection machine />);
     const primary = await findByRole('link', { name: /Download for Apple Silicon/ });
     expect(primary).toHaveAttribute(
       'href',
@@ -501,7 +501,7 @@ describe('GeneralSection — CLI binary paths', () => {
   });
 
   it('renders a cursorBin input pre-populated from config', async () => {
-    const { findByDisplayValue, getByText } = render(<GeneralSection />);
+    const { findByDisplayValue, getByText } = render(<GeneralSection machine />);
     // Section label visible alongside the claude/gemini ones
     await waitFor(() => expect(getByText('Cursor Agent CLI')).toBeTruthy());
     // Input is wired to the loaded config value
@@ -509,7 +509,7 @@ describe('GeneralSection — CLI binary paths', () => {
   });
 
   it('sends cursorBin in the updateConfig payload when saved', async () => {
-    const { findByDisplayValue, getByText } = render(<GeneralSection />);
+    const { findByDisplayValue, getByText } = render(<GeneralSection machine />);
 
     const cursorInput = await findByDisplayValue('/home/agenthub/.local/bin/agent');
     fireEvent.change(cursorInput, { target: { value: '/usr/local/bin/agent' } } as any);
@@ -524,13 +524,13 @@ describe('GeneralSection — CLI binary paths', () => {
   });
 
   it('renders a codexBin input pre-populated from config', async () => {
-    const { findByDisplayValue, getByText } = render(<GeneralSection />);
+    const { findByDisplayValue, getByText } = render(<GeneralSection machine />);
     await waitFor(() => expect(getByText('Codex CLI')).toBeTruthy());
     expect(await findByDisplayValue('/usr/local/bin/codex')).toBeTruthy();
   });
 
   it('sends codexBin in the updateConfig payload when saved', async () => {
-    const { findByDisplayValue, getByText } = render(<GeneralSection />);
+    const { findByDisplayValue, getByText } = render(<GeneralSection machine />);
 
     const codexInput = await findByDisplayValue('/usr/local/bin/codex');
     fireEvent.change(codexInput, { target: { value: '/opt/codex/bin/codex' } } as any);
@@ -648,22 +648,15 @@ describe('SettingsPage — sidebar navigation', () => {
       expect(queryByText('Servers')).toBeNull();
     });
 
-    it('renders the "Servers" sidebar entry when window.electronAPI.isElectron is true', () => {
-      const origElectronAPI = globalThis.window.electronAPI;
-      globalThis.window.electronAPI = { isElectron: true };
+    it('replaces the old Servers tab with saved Hub sign-ins under This computer', () => {
+      (window as any).electronAPI = { isElectron: true };
       try {
-        const { getAllByText, getByRole } = render(
-          <SettingsPage projects={[]} agents={[]} initialTab="orgs" />,
-        );
-        expect(getAllByText('Servers').length).toBeGreaterThan(0);
-        expect(getByRole('heading', { name: 'Servers' })).toBeInTheDocument();
-        expect(getByRole('button', { name: 'Add Server' })).toBeInTheDocument();
+        const view = render(<SettingsPage projects={[]} agents={[]} initialTab="orgs" />);
+        expect(view.queryByRole('button', { name: 'Servers' })).toBeNull();
+        expect(view.getByRole('button', { name: 'Remote Hubs' })).toBeTruthy();
+        expect(view.getByRole('region', { name: 'This computer' })).toBeTruthy();
       } finally {
-        if (origElectronAPI === undefined) {
-          delete (globalThis as any).window.electronAPI;
-        } else {
-          globalThis.window.electronAPI = origElectronAPI;
-        }
+        delete (window as any).electronAPI;
       }
     });
   });
@@ -1433,3 +1426,72 @@ describe('AgentConfigSection — context files', () => {
 vi.mock('./OrganizationsPage', () => ({
   default: ({ projectId }: any) => <div data-testid={`project-organizations-${projectId}`} />,
 }));
+
+describe('settings ownership scopes', () => {
+  beforeEach(async () => {
+    const { hasRole, isLocalBundledDeployment } = await import('../utils/auth.js');
+    vi.mocked(hasRole).mockReturnValue(true);
+    vi.mocked(isLocalBundledDeployment).mockReturnValue(false);
+    vi.mocked(api.getConfig).mockResolvedValue({
+      claudeBin: '/local/claude',
+      defaultCwd: '/local',
+    } as any);
+    vi.mocked(api.get).mockResolvedValue({});
+  });
+  afterEach(() => {
+    delete (window as any).electronAPI;
+    vi.clearAllMocks();
+  });
+
+  it('hides machine configuration on the web', async () => {
+    const view = render(<SettingsPage projects={[]} agents={[]} />);
+    await view.findByText('General Settings');
+    expect(view.getByRole('region', { name: 'Hub admin' })).toBeTruthy();
+    expect(view.getByRole('region', { name: 'Project' })).toBeTruthy();
+    expect(view.queryByRole('region', { name: 'This computer' })).toBeNull();
+    expect(view.queryByText('CLI Binary Paths')).toBeNull();
+  });
+
+  it('shows all three editable scopes on an unlinked desktop', async () => {
+    (window as any).electronAPI = { isElectron: true };
+    const { hasRole } = await import('../utils/auth.js');
+    vi.mocked(hasRole).mockReturnValue(true);
+    const view = render(<SettingsPage projects={[{ id: 'local' }]} agents={[]} />);
+    for (const name of ['Hub admin', 'Project', 'This computer'])
+      expect(view.getByRole('region', { name })).toBeTruthy();
+    expect(view.queryByRole('link', { name: 'Open Hub admin' })).toBeNull();
+    expect(view.getByRole('button', { name: 'Global API Keys' })).toBeTruthy();
+  });
+
+  it('hides the entire Hub admin section from a regular web user, including deep links', async () => {
+    const { hasRole } = await import('../utils/auth.js');
+    vi.mocked(hasRole).mockReturnValue(false);
+    const view = render(<SettingsPage initialTab="github" projects={[]} agents={[]} />);
+    expect(view.queryByRole('region', { name: 'Hub admin' })).toBeNull();
+    expect(view.queryByRole('heading', { name: 'GitHub Settings' })).toBeNull();
+    expect(view.getByRole('region', { name: 'Project' })).toBeTruthy();
+    vi.mocked(hasRole).mockReturnValue(true);
+  });
+
+  it('replaces linked Hub admin fields with an external link even for a deep link', async () => {
+    (window as any).electronAPI = { isElectron: true };
+    const view = render(
+      <SettingsPage
+        initialTab="github"
+        projects={[
+          { id: 'local', remoteLink: { gateway: true, hubUrl: 'https://hub.example.com/' } },
+        ]}
+        agents={[]}
+      />,
+    );
+    expect(view.getByRole('link', { name: 'Open Hub admin' }).getAttribute('href')).toBe(
+      'https://hub.example.com/#/settings:organization',
+    );
+    expect(view.getByRole('region', { name: 'This computer' })).toBeTruthy();
+    expect(view.queryByRole('button', { name: 'Global API Keys' })).toBeNull();
+    expect(view.queryByRole('button', { name: 'GitHub' })).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: 'CLI paths and default folder' }));
+    await view.findByDisplayValue('/local/claude');
+    expect(view.getByLabelText('Default folder')).toBeTruthy();
+  });
+});
