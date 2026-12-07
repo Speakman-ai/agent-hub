@@ -324,6 +324,25 @@ describe('local project link routes', () => {
     expect(git('remote', 'get-url', 'origin').trim()).toBe(HOSTED);
   });
 
+  it('keeps the project linked when the unlink download fails', async () => {
+    git('remote', 'add', 'origin', HOSTED);
+    await request(makeApp()).put(linkUrl).send({ hubId: 'h1', remoteProjectId: 'acme' });
+    const linked = project.remoteLink;
+    expect(linked).toBeDefined();
+    saveProjects.mockReset();
+    const res = await request(makeApp()).post(`${linkUrl}/unlink`);
+    expect(res.status).toBe(502);
+    expect(res.body.code).toBe('download_failed');
+    expect(project.remoteLink).toEqual(linked);
+    expect(saveProjects).not.toHaveBeenCalled();
+  });
+
+  it('refuses unlink with download for a project that is not linked', async () => {
+    const res = await request(makeApp()).post(`${linkUrl}/unlink`);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('not_linked');
+  });
+
   describe('GitHub-hosted remote project', () => {
     beforeEach(() => {
       gitHostBody = { enabled: false, repoExists: false, cloneUrl: null };

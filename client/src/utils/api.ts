@@ -732,9 +732,11 @@ export interface RemoteHubsListWire {
 
 export interface ProjectLinkTransferWire {
   bundleId: string;
-  phase: 'waiting' | 'uploading' | 'failed' | 'imported' | 'archived';
+  /** `restoring`: unlink replaced local rows and is applying the Hub's copy. */
+  phase: 'waiting' | 'uploading' | 'failed' | 'imported' | 'archived' | 'restoring';
   remoteLink: ProjectRemoteLinkWire;
-  check: ProjectLinkCheckWire;
+  /** Null while unlinking a project that was added from a Hub. */
+  check: ProjectLinkCheckWire | null;
   error: string | null;
 }
 
@@ -1716,6 +1718,12 @@ export const api = {
       `/local/projects/${encodeURIComponent(projectId)}/remote-link`,
       { method: 'PUT', body: JSON.stringify(body), timeout: 180_000 },
     ),
+  /** Downloads the Hub project into this computer, then unlinks. */
+  unlinkProjectRemoteWithDownload: (projectId: string) =>
+    fetchJSON<{ ok: true }>(`/local/projects/${encodeURIComponent(projectId)}/remote-link/unlink`, {
+      method: 'POST',
+      timeout: 600_000,
+    }),
   unlinkProjectRemote: (projectId: string) =>
     fetchJSON<{ ok: true }>(`/local/projects/${encodeURIComponent(projectId)}/remote-link`, {
       method: 'DELETE',

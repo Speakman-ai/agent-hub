@@ -18,7 +18,10 @@ import {
   ProjectLinkError,
   remoteProjectRepoSource,
   unlinkLocalProject,
+  unlinkWithDownload,
 } from '../remote-project-link.js';
+import { resolveActingUserId } from '../acting-user.js';
+import { defaultUserExists } from './project-transfer.js';
 import type { AgentLookup, Project } from '../types.js';
 import { CheckQuery, CreateLinkedBody, LinkBody } from './local-project-link.openapi.js';
 
@@ -37,6 +40,8 @@ export interface LocalProjectLinkDeps extends LinkDeps {
   /** Needed by POST /api/local/linked-projects. */
   getProjects?: () => Project[];
   findAgent?: (agentId: string) => AgentLookup | null;
+  /** Test seam: whether a user id from a downloaded bundle exists here. */
+  userExists?: (userId: string) => boolean;
   /** Test seam: build the row for a new linked project. */
   buildProject?: (row: NewLinkedProjectRow) => Project;
 }
@@ -169,6 +174,24 @@ export default function createLocalProjectLinkRoutes(deps: LocalProjectLinkDeps)
       sendError(res, e);
     }
   });
+
+  router.post(
+    '/api/local/projects/:projectId/remote-link/unlink',
+    async (req: Request, res: Response) => {
+      if (!localOnly(res) || !person(req, res)) return;
+      try {
+        res.json(
+          await unlinkWithDownload(deps, {
+            project: project(req),
+            importingUserId: resolveActingUserId(req, null),
+            userExists: deps.userExists ?? defaultUserExists,
+          }),
+        );
+      } catch (e) {
+        sendError(res, e);
+      }
+    },
+  );
 
   router.delete('/api/local/projects/:projectId/remote-link', (req: Request, res: Response) => {
     if (!localOnly(res) || !person(req, res)) return;

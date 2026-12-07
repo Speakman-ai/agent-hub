@@ -16,13 +16,21 @@ import { promisify } from 'node:util';
 import { gatherSessionStateSignals } from './session-state.js';
 import { getDb, getStmts } from './db.js';
 import { agentActivity } from './devtools/agent-activity.js';
+import { randomUUID } from 'node:crypto';
 import {
+  beginRestore,
+  clearLinkTransfer,
+  discardHubDownload,
   getLinkTransfer,
+  restoreDownloadedBundle,
   saveLinkTransfer,
+  stageHubDownload,
   startLinkTransfer,
   snapshotLinkTransfer,
   uploadLinkTransfer,
   projectHasPreparingTurn,
+  markProjectUnlinking,
+  runnerBusySessionIds,
 } from './project-link-transfer.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { forgetHubGatewayProject } from './hub-gateway.js';
@@ -591,17 +599,27 @@ export function localLinkBusySessions(project: Project, db = getDb()): string[] 
     .prepare("SELECT session_id FROM active_tasks WHERE status = 'running'")
     .all() as { session_id: string }[];
   for (const row of running) active.add(row.session_id);
-  return rows
-    .filter((s) => {
-      if (active.has(s.id)) return true;
-      const signals = gatherSessionStateSignals(getStmts(), s.id);
-      return (
-        signals.hasRunningBackgroundShell ||
-        signals.hasRunningWorkers ||
-        ['queued', 'running'].includes(signals.finalizeStatus ?? '')
-      );
-    })
-    .map((s) => s.id);
+  // A runner turn is busy from the moment it is accepted, before handleChat
+  // registers any activity. One whose row does not exist yet may be about to
+  // create it under this project, so it counts too.
+  const own = new Set(rows.map((r) => r.id));
+  const exists = db.prepare('SELECT 1 FROM sessions WHERE id = ?');
+  const runner = runnerBusySessionIds().filter((id) => own.has(id) || !exists.get(id));
+  return [
+    ...runner.filter((id) => !own.has(id)),
+    ...rows
+      .filter((s) => {
+        if (active.has(s.id)) return true;
+        const signals = gatherSessionStateSignals(getStmts(), s.id);
+        return (
+          signals.hasRunningBackgroundShell ||
+          signals.hasRunningWorkers ||
+          runner.includes(s.id) ||
+          ['queued', 'running'].includes(signals.finalizeStatus ?? '')
+        );
+      })
+      .map((s) => s.id),
+  ];
 }
 
 const linking = new Set<string>();
@@ -685,6 +703,12 @@ export async function linkLocalProject(
   linking.add(project.id);
   try {
     let state = getLinkTransfer(project.id, db);
+    if (state?.phase === 'restoring')
+      throw new ProjectLinkError(
+        'unlink_in_progress',
+        409,
+        'This project is being unlinked. Finish the unlink first.',
+      );
     if (
       state &&
       (state.remoteLink.hubId !== input.hubId ||
@@ -744,7 +768,7 @@ export async function linkLocalProject(
       forgetHubGatewayProject(project.id);
       deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
     }
-    return { remoteLink: project.remoteLink!, check: state.check };
+    return { remoteLink: project.remoteLink!, check: state.check! };
   } finally {
     linking.delete(project.id);
   }
@@ -762,10 +786,144 @@ export function unlinkLocalProject(deps: LinkDeps, project: Project | null): voi
       'This project has a transfer archive. Unlink must download current Hub data before restoring local ownership.',
     );
   if (!p.remoteLink) return;
+  if (p.remoteLink.gateway)
+    throw new ProjectLinkError(
+      'download_required',
+      409,
+      'This project keeps its data on the Hub. Unlink downloads a copy first.',
+    );
   delete p.remoteLink;
   forgetHubGatewayProject(p.id);
   deps.saveProjects();
   deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
+}
+
+export interface UnlinkInput {
+  project: Project | null;
+  /** Stands in for authors on the Hub that are unknown on this computer. */
+  importingUserId: string | null;
+  userExists: (userId: string) => boolean;
+}
+
+/**
+ * Unlink a project whose data lives on its Hub: download a copy of the Hub
+ * project's board, epics, wiki and sessions, replace this computer's rows of
+ * the project with it, then clear the link. The Hub keeps everything.
+ *
+ * Until the copy is completely in the local database the project stays linked
+ * and its data keeps coming from the Hub, so a failure at any step leaves it
+ * linked. A retry resumes: before the local rows are replaced it downloads
+ * again; after, it finishes applying the saved download.
+ *
+ * Hub sessions are neither moved nor stopped. One that is mid-turn on this
+ * computer through the desktop runner holds the unlink back until the turn
+ * ends; afterwards this computer takes no new turns for the Hub project.
+ */
+export async function unlinkWithDownload(
+  deps: LinkDeps,
+  input: UnlinkInput,
+): Promise<{ ok: true }> {
+  const project = localProjectOrThrow(input.project);
+  const db = getDb();
+  if (linking.has(project.id))
+    throw new ProjectLinkError('link_in_progress', 409, 'A link or unlink is already running.');
+  linking.add(project.id);
+  // Closes runner admission before the idle check, so a runner turn either was
+  // accepted already (and counts as busy) or is refused.
+  const reopenRunner = markProjectUnlinking(project.id);
+  try {
+    let state = getLinkTransfer(project.id, db);
+    const remoteLink = project.remoteLink ?? state?.remoteLink;
+    if (!remoteLink) throw new ProjectLinkError('not_linked', 409, 'This project is not linked.');
+    if (state && state.phase !== 'archived' && state.phase !== 'restoring')
+      throw new ProjectLinkError(
+        'link_in_progress',
+        409,
+        'Linking has not finished. Finish linking before unlinking.',
+      );
+    if (!state && !remoteLink.gateway)
+      throw new ProjectLinkError(
+        'not_gateway',
+        409,
+        'This project does not keep its data on the Hub, so there is nothing to download.',
+      );
+    const ctx = {
+      db,
+      project,
+      importingUserId: input.importingUserId,
+      userExists: input.userExists,
+    };
+    const busy = () => {
+      const ids = deps.busySessionIds?.(project) ?? localLinkBusySessions(project, db);
+      return ids.length || projectHasPreparingTurn(project.id) ? ids : null;
+    };
+    const refuseBusy = (busySessionIds: string[]) =>
+      new ProjectLinkError(
+        'sessions_running',
+        409,
+        'A session of this project is mid-turn on this computer. Unlink when it finishes; it stays on the Hub.',
+        { busySessionIds },
+      );
+
+    if (state?.phase !== 'restoring') {
+      const running = busy();
+      if (running) throw refuseBusy(running);
+      const bundleId = `unlink-${randomUUID()}`;
+      let header;
+      try {
+        header = await stageHubDownload(ctx, remoteLink, bundleId);
+      } catch (err) {
+        discardHubDownload(project.id, bundleId, db);
+        if (err instanceof RemoteHubBridgeError || err instanceof ProjectLinkError) throw err;
+        throw new ProjectLinkError(
+          'download_failed',
+          502,
+          `Could not download the Hub project: ${(err as Error)?.message || 'unknown error'}. The project is still linked.`,
+        );
+      }
+      let stillBusy: string[] | null = null;
+      state = beginRestore(ctx, remoteLink, { bundleId, header }, () => {
+        stillBusy = busy();
+        return !stillBusy;
+      });
+      if (!state) {
+        discardHubDownload(project.id, bundleId, db);
+        throw refuseBusy(stillBusy ?? []);
+      }
+    }
+
+    const restoring = state!;
+    if (project.remoteLink) {
+      try {
+        await restoreDownloadedBundle(ctx, restoring);
+      } catch (err) {
+        restoring.error = (err as Error)?.message || 'Restore failed';
+        saveLinkTransfer(project.id, restoring, db);
+        throw new ProjectLinkError(
+          'restore_failed',
+          500,
+          `The download could not be applied: ${restoring.error}. The project is still linked; retry to finish.`,
+        );
+      }
+      const previous = project.remoteLink;
+      delete project.remoteLink;
+      try {
+        deps.saveProjects();
+      } catch (err) {
+        project.remoteLink = previous;
+        restoring.error = (err as Error)?.message || 'Saving the project failed';
+        saveLinkTransfer(project.id, restoring, db);
+        throw err;
+      }
+    }
+    clearLinkTransfer(project.id, db);
+    forgetHubGatewayProject(project.id);
+    deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
+    return { ok: true };
+  } finally {
+    reopenRunner();
+    linking.delete(project.id);
+  }
 }
 
 // ── create a linked project (Add project, From a Hub) ─────────────────────

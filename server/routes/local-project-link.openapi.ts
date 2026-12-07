@@ -164,10 +164,16 @@ export const LinkTransferSchema = registerComponent(
   'ProjectLinkTransfer',
   z.object({
     bundleId: z.string(),
-    phase: z.enum(['waiting', 'uploading', 'failed', 'imported', 'archived']),
+    phase: z.enum(['waiting', 'uploading', 'failed', 'imported', 'archived', 'restoring']),
     remoteLink: ProjectRemoteLinkSchema,
-    check: ProjectLinkCheckSchema,
+    check: ProjectLinkCheckSchema.nullable().openapi({
+      description: 'Null while unlinking a project that was added from a Hub, never uploaded.',
+    }),
     error: z.string().nullable(),
+    unlink: z
+      .object({ bundleId: z.string(), header: z.record(z.string(), z.unknown()) })
+      .optional()
+      .openapi({ description: 'During `restoring`: the downloaded Hub bundle being applied.' }),
   }),
 );
 registerPath({
@@ -215,7 +221,7 @@ registerPath({
   tags: ['Local'],
   summary: 'Unlink a local project from its remote Hub project',
   description:
-    'Legacy links only. Transfer-backed links require the unlink/download flow and return download_required; their archive must not be exposed as current data.',
+    'Legacy links only. Links whose data lives on the Hub (transfer-backed or gateway) return download_required: use POST .../remote-link/unlink, which downloads a copy first.',
   request: { params: Params },
   responses: {
     200: { description: 'Unlinked.', content: json(z.object({ ok: z.literal(true) })) },
@@ -223,6 +229,26 @@ registerPath({
     409: err('Current Hub data must be downloaded before unlinking (download_required).'),
     403: err('Called with agent credentials.'),
     404: err('Unknown local project.'),
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/local/projects/{projectId}/remote-link/unlink',
+  tags: ['Local'],
+  summary: 'Download the Hub project and unlink',
+  description:
+    "Downloads a copy of the Hub project's board, epics, wiki and sessions, replaces this computer's rows of the project (its archive from linking and the desktop runner's rows for Hub sessions) with it, then clears the link. The Hub keeps everything; Hub sessions are neither moved nor stopped. Until the copy is applied the project stays linked; a retry resumes the saved download once local rows were replaced.",
+  request: { params: Params },
+  responses: {
+    200: { description: 'Unlinked.', content: json(z.object({ ok: z.literal(true) })) },
+    ...common,
+    403: err('Called with agent credentials.'),
+    409: err(
+      'Not linked (not_linked), no Hub data to download (not_gateway), linking unfinished or another request running (link_in_progress), or a session is mid-turn on this computer (sessions_running).',
+    ),
+    500: err('The download could not be applied (restore_failed); the project is still linked.'),
+    502: err('The Hub export failed (download_failed); the project is still linked.'),
   },
 });
 

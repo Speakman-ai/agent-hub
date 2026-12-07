@@ -460,7 +460,11 @@ import { onApiKeysRevoked, verifyApiKey as verifyPersonalApiKey } from './api-ke
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
 import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createHubGatewayRoutes from './routes/hub-gateway.js';
-import { createLinkTransferBarrier } from './project-link-transfer.js';
+import {
+  createLinkTransferBarrier,
+  runnerAdmissionClosed,
+  setRunnerBusySessions,
+} from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { createHubGatewayWs } from './hub-gateway-ws.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
@@ -3789,6 +3793,7 @@ chatHandler.initMultiAgent();
 const localRunnerHost = attachLocalRunnerHostIpc(
   {
     getProjects: () => getProjects() as unknown as HostProject[],
+    runnerAdmissionClosed,
     getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
     createSession: ({ id, agentId, name, engine, model }) => {
       stmts!.createSession.run(id, agentId, name, engine, model, 0, 0, 1);
@@ -3908,6 +3913,7 @@ const localRunnerHost = attachLocalRunnerHostIpc(
   { enabled: isLocalBundledServer() && process.env.ELECTRON === '1' },
 );
 // Local chat turns ask main for the same snapshots desktop-run turns do.
+if (localRunnerHost) setRunnerBusySessions(localRunnerHost.busySessionIds);
 localTurnSnapshots = localRunnerHost
   ? createLocalTurnSnapshots(localRunnerHost.snapshotTurn)
   : null;
