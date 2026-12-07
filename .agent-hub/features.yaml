@@ -1124,6 +1124,35 @@ features:
       - mobile/src/components/ChromeConnectCard.tsx
       - mobile/src/utils/chromeConnectEvents.ts
 
+  - id: browser-login-use-chrome
+    name: Use my Chrome instead on the sign-in card
+    aliases: [use my chrome instead, request_login chrome, sign in with my chrome, login handoff chrome]
+    description: >-
+      The Agent browser pane's sign-in card (the browser op request_login) has Done, Cancel and "Use my
+      Chrome instead". The button is enabled while the session owner's Chrome extension is connected and
+      updates live when it connects or drops; otherwise it is disabled with a hint and the extension's
+      connect steps. Pressing it ends the pause and the agent's observation tells it to continue in the
+      chrome tool at the same page (origin and path, no query), with the first chrome op still waiting on
+      the session's Chrome approval. If the extension dropped after the button rendered, the server
+      refuses the answer and keeps the card open. Web, Electron and mobile.
+    route: /#/chat
+    steps:
+      - Connect the Chrome extension and sign it in to this Hub
+      - "In a session, ask the agent to open https://github.com/login in its browser and request a sign-in"
+      - Open "Session actions", then "Agent browser"; the sign-in card shows
+      - Click "Use my Chrome instead", then answer the Chrome approval card with Allow for this session
+    proof:
+      - "The card shows Done, Cancel and an enabled 'Use my Chrome instead'"
+      - "After pressing it the card closes and the agent's observation says the human chose to continue in their own Chrome, naming a chrome new_tab at https://github.com/login"
+      - "The agent's next chrome op raises the Chrome approval card before it runs"
+      - "With the extension signed out, the button is disabled and the card lists the connect steps"
+    paths:
+      - server/browser-login-handoff.ts
+      - server/browser-screencast-websocket.ts
+      - shared/utils/browserPaneInput.ts
+      - client/src/components/SessionBrowserPane.tsx
+      - mobile/src/components/MobileBrowserPane.tsx
+
   - id: devtools-agent-perf
     name: Agent devtools tool measures performance and memory (trace, heap, coverage)
     aliases: [performance trace, agent trace, heap snapshot, memory leak, detached dom, js coverage, css coverage, lcp, cls, long tasks]

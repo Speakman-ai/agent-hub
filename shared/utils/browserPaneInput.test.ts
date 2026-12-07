@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   browserLoginBannerTitle,
+  browserLoginUseChromeEnabled,
   parseBrowserPaneLoginRequest,
   browserPaneStatusLabel,
   browserPaneFrameSrc,
@@ -129,7 +130,13 @@ describe('browserPaneSurfaceBadge', () => {
 describe('parseBrowserPaneLoginRequest', () => {
   it('accepts a request and fills defaults', () => {
     const req = parseBrowserPaneLoginRequest({ requestId: 'r1', domain: 'github.com' });
-    expect(req).toEqual({ requestId: 'r1', domain: 'github.com', reason: '', expiresAt: null });
+    expect(req).toEqual({
+      requestId: 'r1',
+      domain: 'github.com',
+      reason: '',
+      expiresAt: null,
+      chromeConnected: false,
+    });
     expect(browserLoginBannerTitle(req!)).toBe('The agent needs you to sign in to github.com');
   });
 
@@ -137,6 +144,25 @@ describe('parseBrowserPaneLoginRequest', () => {
     expect(parseBrowserPaneLoginRequest(null)).toBeNull();
     expect(parseBrowserPaneLoginRequest({ requestId: 'r1' })).toBeNull();
     expect(parseBrowserPaneLoginRequest({ domain: 'x.com' })).toBeNull();
+  });
+
+  it('enables Use my Chrome instead only while the owner has Chrome connected', () => {
+    const on = parseBrowserPaneLoginRequest({
+      requestId: 'r',
+      domain: 'a.com',
+      chromeConnected: true,
+    });
+    const off = parseBrowserPaneLoginRequest({
+      requestId: 'r',
+      domain: 'a.com',
+      chromeConnected: 'yes',
+    });
+    expect(on?.chromeConnected).toBe(true);
+    expect(off?.chromeConnected).toBe(false);
+    expect(browserLoginUseChromeEnabled(on, false)).toBe(true);
+    expect(browserLoginUseChromeEnabled(on, true)).toBe(false);
+    expect(browserLoginUseChromeEnabled(off, false)).toBe(false);
+    expect(browserLoginUseChromeEnabled(null, false)).toBe(false);
   });
 });
 

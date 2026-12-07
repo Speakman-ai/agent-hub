@@ -11,6 +11,7 @@ import {
   type BrowserScreencastFeedHost,
   type BrowserScreencastWebSocketHandle,
   type BrowserServerFrame,
+  BROWSER_LOGIN_CHROME_NOT_CONNECTED_MESSAGE,
 } from './browser-screencast-websocket.js';
 import type { ScreencastViewer } from './browser-screencast.js';
 import { BrowserDemoRecorder } from './browser-demo-recorder.js';
@@ -23,6 +24,7 @@ import {
 import { createFakeDesktopRuntime } from './test/fake-desktop-runtime.js';
 import {
   __resetBrowserLoginHandoffsForTests,
+  getPendingBrowserLogin,
   requestBrowserLogin,
 } from './browser-login-handoff.js';
 
@@ -347,6 +349,63 @@ describe('browser screencast WebSocket — sign-in handoff', () => {
     );
     ws.send(JSON.stringify({ type: 'login_cancel', requestId: request.requestId }));
     await expect(settled).resolves.toEqual({ outcome: 'cancelled' });
+    ws.close();
+  });
+
+  it('Use my Chrome instead settles the wait only while the owner has Chrome connected', async () => {
+    let connected = false;
+    let notify: () => void = () => {};
+    const { url } = await makeHarness({
+      chromeConnected: (sessionId) => sessionId === 'owned' && connected,
+      subscribeChromeConnections: (l) => {
+        notify = l;
+        return () => {
+          notify = () => {};
+        };
+      },
+    });
+    const { request, settled } = requestBrowserLogin('owned', { domain: 'github.com' });
+    const ws = await connect(url);
+    const frames = collectFrames(ws);
+    ws.send(JSON.stringify({ type: 'attach' }));
+    await vi.waitFor(() =>
+      expect(frames.find((f) => f.type === 'login_request')).toMatchObject({
+        request: { requestId: request.requestId, chromeConnected: false },
+      }),
+    );
+
+    // Not connected: refused, and the wait stays open.
+    ws.send(JSON.stringify({ type: 'login_use_chrome', requestId: request.requestId }));
+    await vi.waitFor(() =>
+      expect(frames.filter((f) => f.type === 'login_result')).toEqual([
+        {
+          type: 'login_result',
+          ok: false,
+          requestId: request.requestId,
+          message: BROWSER_LOGIN_CHROME_NOT_CONNECTED_MESSAGE,
+        },
+      ]),
+    );
+    expect(getPendingBrowserLogin('owned')?.requestId).toBe(request.requestId);
+
+    // The extension connects: the card is told, and the answer is taken.
+    connected = true;
+    notify();
+    await vi.waitFor(() =>
+      expect(frames.filter((f) => f.type === 'login_request').at(-1)).toMatchObject({
+        request: { requestId: request.requestId, chromeConnected: true },
+      }),
+    );
+    ws.send(JSON.stringify({ type: 'login_use_chrome', requestId: request.requestId }));
+    await expect(settled).resolves.toEqual({ outcome: 'use_chrome' });
+    await vi.waitFor(() =>
+      expect(frames.filter((f) => f.type === 'login_result').at(-1)).toEqual({
+        type: 'login_result',
+        ok: true,
+        requestId: request.requestId,
+        outcome: 'use_chrome',
+      }),
+    );
     ws.close();
   });
 

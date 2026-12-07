@@ -1,7 +1,8 @@
 /**
  * Sign-in handoff: the agent's `browser` op `request_login` parks the turn
  * until the human signs in through the Agent browser pane and clicks Done
- * (or Cancel), the wait times out, or the user stops the turn.
+ * (or Cancel, or Use my Chrome instead when their Chrome extension is
+ * connected), the wait times out, or the user stops the turn.
  *
  * This is the path for users who prefer to sign in themselves (or for a
  * CAPTCHA); agents may also sign in with credentials the user supplies.
@@ -17,7 +18,10 @@ export const BROWSER_LOGIN_HANDOFF_TIMEOUT_MS = 15 * 60 * 1000;
 export const BROWSER_LOGIN_DOMAIN_MAX_CHARS = 253;
 export const BROWSER_LOGIN_REASON_MAX_CHARS = 500;
 
-export type BrowserLoginOutcome = 'done' | 'cancelled' | 'timeout' | 'aborted';
+export type BrowserLoginOutcome = 'done' | 'cancelled' | 'use_chrome' | 'timeout' | 'aborted';
+
+/** The answers a human can give from the sign-in card. */
+export type BrowserLoginAnswer = 'done' | 'cancelled' | 'use_chrome';
 
 /** What the pane and notifications see. */
 export interface BrowserLoginRequest {

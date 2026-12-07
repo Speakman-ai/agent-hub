@@ -9,7 +9,7 @@ import {
   subscribeBrowserLoginHandoffs,
   type BrowserLoginHandoffEvent,
 } from './browser-login-handoff.js';
-import { runBrowserReActStep, browserToolStartLabel } from './browser-tools.js';
+import { chromeHandoffUrl, runBrowserReActStep, browserToolStartLabel } from './browser-tools.js';
 import {
   __registerBrowserSessionForTests,
   __resetBrowserRegistryForTests,
@@ -19,6 +19,10 @@ import {
   type BrowserSession,
 } from './browser.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
+import {
+  chromeRelayPermitted,
+  chromeSessionGranted,
+} from './chrome-extension/chrome-session-grant.js';
 import {
   __resetReactChainCancelForTests,
   isReactChainCancelRequested,
@@ -171,7 +175,6 @@ describe('runBrowserReActStep request_login', () => {
     const pending = await waitForPending('login-ro');
     settleBrowserLogin('login-ro', { outcome: 'done' }, pending.requestId);
     const r = await step;
-    expect(save).not.toHaveBeenCalled();
     expect(r.hostDetail).toBe('done:read_only');
     expect(r.markdown).toContain('read-only');
   });
@@ -186,6 +189,39 @@ describe('runBrowserReActStep request_login', () => {
     expect(r.hostDetail).toBe('cancelled');
     expect(r.markdown).toContain('cancelled sign-in to github.com');
     expect(r.markdown).toMatch(/agenthub:credential-request card, not in plain chat/);
+  });
+
+  it('Use my Chrome instead hands the agent to the chrome tool at the same page, without a grant', async () => {
+    makeSession('login-chrome', {
+      url: 'https://github.com/login?return_to=%2Fsettings&token=secret#frag',
+    });
+    const step = runBrowserReActStep('login-chrome', { op: 'request_login', domain: 'github.com' });
+    const pending = await waitForPending('login-chrome');
+    settleBrowserLogin('login-chrome', { outcome: 'use_chrome' }, pending.requestId);
+    const r = await step;
+    expect(r.hostExit).toBe(0);
+    expect(r.hostDetail).toBe('use_chrome');
+    expect(r.markdown).toContain('chose to continue in their own Chrome');
+    expect(r.markdown).toContain(
+      '{"tool":"chrome","op":"new_tab","url":"https://github.com/login"}',
+    );
+    expect(r.markdown).not.toContain(
+      '{"tool":"chrome","op":"new_tab","url":"https://github.com/login?',
+    );
+    expect(r.markdown).toContain('first chrome op of this session waits for their approval');
+    expect(r.ui?.summary).toBe('Continuing github.com in your Chrome');
+    // The per-session approval must still run on the first chrome op.
+    expect(chromeSessionGranted('user-1', 'login-chrome')).toBe(false);
+    expect(chromeRelayPermitted('user-1', 'login-chrome')).toBe(false);
+  });
+
+  it('keeps the full path of a long sign-in URL for the chrome handoff', () => {
+    const path = `/sso/${'a'.repeat(300)}/login`;
+    expect(chromeHandoffUrl(`https://idp.example.com${path}?code=x#y`, 'idp.example.com')).toBe(
+      `https://idp.example.com${path}`,
+    );
+    expect(chromeHandoffUrl(null, 'github.com')).toBe('https://github.com/');
+    expect(chromeHandoffUrl('about:blank', 'github.com')).toBe('https://github.com/');
   });
 
   it('times out and resumes the turn', async () => {

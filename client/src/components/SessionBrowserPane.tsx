@@ -1,9 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, PointerEvent, WheelEvent } from 'react';
 import { Circle, Globe, KeyRound, Loader2, RotateCw, Square, Wand2, X } from 'lucide-react';
-import { getBrowserWsUrl } from '../utils/connection';
+import { getBrowserWsUrl, getServerBase } from '../utils/connection';
+import { chromeConnectHubUrl, chromeConnectSteps } from '@shared/utils/chromeConnect';
 import {
   BROWSER_LOGIN_BANNER_HINT,
+  BROWSER_LOGIN_USE_CHROME_HINT,
+  BROWSER_LOGIN_USE_CHROME_LABEL,
+  browserLoginUseChromeEnabled,
   BROWSER_PANE_WAITING_HINT,
   browserLoginBannerTitle,
   browserPaneFrameSrc,
@@ -19,6 +23,7 @@ import {
   parseBrowserPaneFrameMime,
   parseBrowserPaneLoginRequest,
   parseBrowserPaneSurface,
+  type BrowserLoginAnswerFrame,
   type BrowserPaneFrame,
   type BrowserPaneLoginRequest,
   type BrowserPaneStatus,
@@ -390,7 +395,7 @@ export default function SessionBrowserPane({
     setNavigating(true);
   };
 
-  const answerLogin = (kind: 'login_done' | 'login_cancel') => {
+  const answerLogin = (kind: BrowserLoginAnswerFrame) => {
     if (!loginRequest) return;
     if (!sendFrame({ type: kind, requestId: loginRequest.requestId })) {
       showNotice('Not connected');
@@ -590,7 +595,32 @@ export default function SessionBrowserPane({
             >
               Cancel
             </button>
+            <button
+              type="button"
+              onClick={() => answerLogin('login_use_chrome')}
+              disabled={!browserLoginUseChromeEnabled(loginRequest, loginAnswering)}
+              title={loginRequest.chromeConnected ? undefined : BROWSER_LOGIN_USE_CHROME_HINT}
+              className="text-xs px-2.5 py-1 rounded bg-sky-800/80 hover:bg-sky-700/80 text-sky-50 border border-sky-700/60 disabled:opacity-50 disabled:hover:bg-sky-800/80"
+              data-testid="session-browser-login-use-chrome"
+            >
+              {BROWSER_LOGIN_USE_CHROME_LABEL}
+            </button>
           </div>
+          {loginRequest.chromeConnected ? null : (
+            <details
+              className="text-[11px] text-amber-200/70"
+              data-testid="session-browser-login-use-chrome-hint"
+            >
+              <summary className="cursor-pointer">{BROWSER_LOGIN_USE_CHROME_HINT}</summary>
+              <ol className="list-decimal pl-4 mt-1 space-y-0.5">
+                {chromeConnectSteps(
+                  chromeConnectHubUrl(null, getServerBase() || window.location.origin),
+                ).map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+            </details>
+          )}
         </div>
       ) : null}
       {error ? (

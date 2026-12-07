@@ -4,6 +4,7 @@ import SessionBrowserPane from './SessionBrowserPane';
 
 vi.mock('../utils/connection', () => ({
   getBrowserWsUrl: (sessionId: string) => `wss://hub.test/api/sessions/${sessionId}/browser/ws`,
+  getServerBase: () => 'https://hub.test',
 }));
 
 class FakeSocket {
@@ -278,6 +279,75 @@ describe('SessionBrowserPane', () => {
       }),
     );
     expect(screen.getByTestId('session-browser-notice').textContent).toMatch(/agent is driving/);
+  });
+
+  describe('sign-in card', () => {
+    const openLogin = (socket: FakeSocket, chromeConnected: boolean) =>
+      act(() =>
+        socket.receive({
+          type: 'login_request',
+          request: { requestId: 'req-1', domain: 'github.com', reason: '', chromeConnected },
+        }),
+      );
+
+    it('enables Use my Chrome instead while the owner has Chrome connected and sends the answer', () => {
+      const { socket } = mountAndOpen();
+      openLogin(socket, true);
+      const button = screen.getByTestId('session-browser-login-use-chrome') as HTMLButtonElement;
+      expect(button.textContent).toBe('Use my Chrome instead');
+      expect(button.disabled).toBe(false);
+      expect(screen.queryByTestId('session-browser-login-use-chrome-hint')).toBeNull();
+      fireEvent.click(button);
+      expect(socket.sent.at(-1)).toEqual({ type: 'login_use_chrome', requestId: 'req-1' });
+      expect(button.disabled).toBe(true);
+      act(() =>
+        socket.receive({
+          type: 'login_result',
+          ok: true,
+          requestId: 'req-1',
+          outcome: 'use_chrome',
+        }),
+      );
+      expect(screen.queryByTestId('session-browser-login-banner')).toBeNull();
+    });
+
+    it('disables it with connect steps when no Chrome is connected, and updates on connect', () => {
+      const { socket } = mountAndOpen();
+      openLogin(socket, false);
+      const button = screen.getByTestId('session-browser-login-use-chrome') as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      const hint = screen.getByTestId('session-browser-login-use-chrome-hint');
+      expect(hint.textContent).toMatch(/Connect Agent Hub for Chrome/);
+      expect(hint.textContent).toMatch(/https:\/\/hub\.test/);
+      fireEvent.click(button);
+      expect(socket.sent.some((f) => f.type === 'login_use_chrome')).toBe(false);
+
+      openLogin(socket, true);
+      expect(
+        (screen.getByTestId('session-browser-login-use-chrome') as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+
+    it('keeps Done and Cancel, and keeps the card when Use my Chrome instead is refused', () => {
+      const { socket } = mountAndOpen();
+      openLogin(socket, true);
+      fireEvent.click(screen.getByTestId('session-browser-login-done'));
+      expect(socket.sent.at(-1)).toEqual({ type: 'login_done', requestId: 'req-1' });
+      act(() =>
+        socket.receive({ type: 'login_result', ok: false, requestId: 'req-1', message: 'gone' }),
+      );
+      fireEvent.click(screen.getByTestId('session-browser-login-cancel'));
+      expect(socket.sent.at(-1)).toEqual({ type: 'login_cancel', requestId: 'req-1' });
+      act(() =>
+        socket.receive({
+          type: 'login_result',
+          ok: false,
+          requestId: 'req-1',
+          message: 'Your Chrome is not connected to this Hub.',
+        }),
+      );
+      expect(screen.getByTestId('session-browser-login-banner')).toBeInTheDocument();
+    });
   });
 
   it('closes the socket on unmount and calls onClose from the header', () => {

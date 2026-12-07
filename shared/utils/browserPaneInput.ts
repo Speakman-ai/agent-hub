@@ -221,6 +221,8 @@ export interface BrowserPaneLoginRequest {
   domain: string;
   reason: string;
   expiresAt: number | null;
+  /** The session owner's Chrome extension is connected (Use my Chrome instead is enabled). */
+  chromeConnected: boolean;
 }
 
 /** Validate a `login_request` frame's `request`; null clears the banner. */
@@ -234,6 +236,7 @@ export function parseBrowserPaneLoginRequest(raw: unknown): BrowserPaneLoginRequ
     domain: r.domain,
     reason: typeof r.reason === 'string' ? r.reason : '',
     expiresAt: typeof r.expiresAt === 'number' ? r.expiresAt : null,
+    chromeConnected: r.chromeConnected === true,
   };
 }
 
@@ -243,3 +246,20 @@ export function browserLoginBannerTitle(req: BrowserPaneLoginRequest): string {
 
 export const BROWSER_LOGIN_BANNER_HINT =
   'Sign in here, finish any 2FA, CAPTCHA or payment step, then click Done. The agent never sees what you type.';
+
+export const BROWSER_LOGIN_USE_CHROME_LABEL = 'Use my Chrome instead';
+
+/** Under the button while it is disabled. */
+export const BROWSER_LOGIN_USE_CHROME_HINT =
+  'Connect Agent Hub for Chrome to let the agent continue in your own Chrome, where you are usually already signed in.';
+
+/** Pane socket frame type for each sign-in card answer. */
+export type BrowserLoginAnswerFrame = 'login_done' | 'login_cancel' | 'login_use_chrome';
+
+/** Whether the Use my Chrome instead button can be pressed right now. */
+export function browserLoginUseChromeEnabled(
+  req: BrowserPaneLoginRequest | null,
+  answering: boolean,
+): boolean {
+  return !!req && req.chromeConnected && !answering;
+}
