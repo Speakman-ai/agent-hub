@@ -10,9 +10,14 @@
  * Inbound: the Hub sends its user every broadcast they may see. An event is
  * relayed when it belongs to a linked project on that Hub (its `projectId`,
  * else its session's owner as learned by the REST gateway, else its agent,
- * else a lookup on the Hub), with ids made local (`toLocalIds`). Snapshot
- * events are dropped: the UI replaces its state with them, and the Hub's
- * would wipe out the local server's own.
+ * else a lookup on the Hub), with ids made local (`toLocalIds`). The Hub's
+ * list snapshots (`LINKED_SNAPSHOT_LISTS`), its connect ones and its periodic
+ * active-tasks broadcast alike, are relayed with only the linked entries and
+ * tagged with the Hub, so the UI replaces only that Hub's sessions with them.
+ * Other snapshot types are dropped. When a UI socket connects, every open Hub
+ * is asked (`snapshots_resync`) for everything its own connect sends: list
+ * snapshots, queues, preview and Finalize state. A Hub older than that frame
+ * ignores it, and its sessions show from their next event or broadcast.
  *
  * Outbound: `chat`, `cancel`, `dequeue` and `edit_queue_item` frames for a
  * session of a linked project go to its Hub with ids made the Hub's. Other
@@ -337,6 +342,7 @@ export function createHubGatewayWs(
       return;
     }
     let authRejected = false;
+    let opened = false;
     const ws = new WebSocket(upstreamWsUrl(up.baseUrl), {
       headers: { 'X-API-Key': key },
       handshakeTimeout: connectTimeoutMs,
@@ -356,6 +362,7 @@ export function createHubGatewayWs(
         return;
       }
       up.state = 'open';
+      opened = true;
       up.attempt = 0;
       up.alive = true;
       setStatus(up, 'ok');
@@ -390,14 +397,21 @@ export function createHubGatewayWs(
       up.ws = null;
       stopTimers(up);
       if (!isCurrent(up)) return;
+      if (opened) {
+        // Nothing is known about its sessions while it is away: a turn shown
+        // running could have ended. The project shows offline, and the Hub's
+        // connect snapshot fills them in again when the socket is back.
+        // Chained after the events already received, so none lands after it.
+        up.chain = up.chain.then(() => {
+          if (isCurrent(up)) clearHubSnapshots(up);
+        });
+      }
       // The Hub accepts the upgrade and then closes 4401 for a dead key.
       if (authRejected || code === 4401) {
         signedOut(up, hash, hubId);
         return;
       }
       up.state = 'retrying';
-      // Its sessions' state stays as last known; the Hub's connect snapshot
-      // replaces it when the socket is back.
       setStatus(up, 'offline');
       failQueue(up);
       scheduleRetry(up);

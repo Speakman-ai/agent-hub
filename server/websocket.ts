@@ -595,6 +595,88 @@ export default function createWebSocket(
     return { ...snapshot, sessions: withProject(snapshot.sessions) };
   }
 
+  /**
+   * Every event a connecting socket is sent to bring it up to date, in order.
+   * Also the answer to `snapshots_resync`: a desktop gateway whose UI reloaded
+   * relays it, so a Hub-linked project's running turns, questions, queue,
+   * preview and Finalize state show at once instead of at their next event.
+   */
+  function connectReplayEvents(stamp: WsVisibilityStamp): Array<Record<string, unknown>> {
+    const out: Array<Record<string, unknown>> = [];
+    const visible = (event: Record<string, unknown>) =>
+      shouldDeliverBroadcast(event, stamp, broadcastFilterDeps);
+    const lenient = (label: string, fn: () => void) => {
+      try {
+        fn();
+      } catch (err) {
+        // Best-effort: a DB hiccup or a misbehaving runtime never breaks the handshake.
+        console.error(
+          `[ws] ${label} snapshot failed (lenient skip):`,
+          err instanceof Error ? err.message : err,
+        );
+      }
+    };
+
+    // Active tasks, sessions blocked on an `agenthub:ask` picker, and the
+    // authoritative needs-input state.
+    for (const type of [
+      'active-tasks-snapshot',
+      'awaiting-input-snapshot',
+      SESSION_NEEDS_INPUT_SNAPSHOT_EVENT,
+    ] as const) {
+      lenient(type, () => {
+        const event = listSnapshot(type, stamp);
+        if (event) out.push(event);
+      });
+    }
+
+    lenient('queue', () => {
+      const queuedSessions = stmts!.getAllQueuedSessions.all() as Array<{ session_id: string }>;
+      for (const { session_id } of queuedSessions) {
+        if (!visible({ sessionId: session_id })) continue;
+        out.push({
+          type: 'queue_updated',
+          sessionId: session_id,
+          queue: stmts!.getQueuedMessages.all(session_id) as MessageQueueRow[],
+        });
+      }
+    });
+
+    // Preview: the current `agenthub_preview` state for every active compose
+    // group. Without it a client that reconnected after a tab sleep or laptop
+    // suspend sits on the last `preview_starting` it saw: the chat handler's
+    // broadcast loop has long since exited.
+    lenient('preview', () => {
+      const runtime = getPreviewSnapshotRuntime?.();
+      if (!runtime) return;
+      for (const event of buildPreviewSnapshotEvents(runtime)) {
+        const e = event as unknown as Record<string, unknown>;
+        if (visible(e)) out.push(e);
+      }
+    });
+
+    // Background shells, grouped by session, as one replace-the-world payload
+    // so a client also clears sessions whose shells finished while it was
+    // away. Filtering (project visibility and session ownership) lives in
+    // `buildBackgroundShellSnapshot`.
+    lenient('background-shell', () => {
+      const snapshot = listSnapshot('background-shells-snapshot', stamp);
+      if (snapshot) out.push(snapshot);
+    });
+
+    // Finalize: one `finalize_run_phase_changed` per non-terminal run.
+    // `useFinalizeRun` mirrors run state purely from streamed `finalize_run_*`
+    // events and turns each into a REST refetch, so without this every event
+    // that fired while the socket was down is lost.
+    lenient('finalize', () => {
+      for (const event of buildFinalizeSnapshotEvents(stmts)) {
+        const e = event as unknown as Record<string, unknown>;
+        if (visible(e)) out.push(e);
+      }
+    });
+    return out;
+  }
+
   wss.on('connection', (ws: WsClient, request: IncomingMessage) => {
     const wsAuth = authenticateWsDetailed(request);
     if (!wsAuth.ok) {
@@ -624,8 +706,6 @@ export default function createWebSocket(
       localBypass: Boolean(wsAuth.localBypass || wsAuth.viaApiKey) || !wsAuth.userId,
     };
     setWsAuthVisibility(ws as AuthStampedWs, stamp);
-    const sessionSnapshotVisible = (sessionId: string) =>
-      shouldDeliverBroadcast({ sessionId }, stamp, broadcastFilterDeps);
 
     // Provisioning subscription — a dedicated URL hands this connection
     // off to the orchestrator's event stream rather than the normal
@@ -641,126 +721,15 @@ export default function createWebSocket(
 
     console.log('Client connected');
 
-    // Active tasks, sessions blocked on an `agenthub:ask` picker, and the
-    // authoritative needs-input state: replace-the-world seeds, so a reconnect
-    // reconciles anything missed while the socket was down. Per-session events
-    // flow over the normal broadcast path after these.
-    for (const type of [
-      'active-tasks-snapshot',
-      'awaiting-input-snapshot',
-      SESSION_NEEDS_INPUT_SNAPSHOT_EVENT,
-    ] as const) {
+    // Replace-the-world seeds, so a reconnect reconciles anything missed while
+    // the socket was down. Per-session events flow over the normal broadcast
+    // path after these.
+    for (const event of connectReplayEvents(stamp)) {
       try {
-        const event = listSnapshot(type, stamp);
-        if (event) ws.send(JSON.stringify(event));
-      } catch {
-        /* send failure — client may have disconnected */
-      }
-    }
-
-    try {
-      const queuedSessions = stmts!.getAllQueuedSessions.all() as Array<{ session_id: string }>;
-      for (const { session_id } of queuedSessions) {
-        if (!sessionSnapshotVisible(session_id)) continue;
-        ws.send(
-          JSON.stringify({
-            type: 'queue_updated',
-            sessionId: session_id,
-            queue: stmts!.getQueuedMessages.all(session_id) as MessageQueueRow[],
-          }),
-        );
-      }
-    } catch {}
-
-    // Preview snapshot: replay the current `agenthub_preview` state for every
-    // active compose group the caller is allowed to see. Without this, a
-    // client that reconnected after a tab-sleep / laptop-suspend would sit
-    // frozen on whatever `preview_starting` event it last received before
-    // disconnect — the chat handler's broadcast loop has long since exited,
-    // and the per-row terminal flip on the runtime is invisible by default.
-    // Each event is filtered through `shouldDeliverBroadcast` so a user
-    // doesn't receive snapshots for sessions on projects they can't see.
-    try {
-      const runtime = getPreviewSnapshotRuntime?.();
-      if (runtime) {
-        const snapshots = buildPreviewSnapshotEvents(runtime);
-        for (const event of snapshots) {
-          // Treat the snapshot exactly like a fan-out broadcast: skip
-          // recipients whose visibility stamp says they can't see the
-          // project this event belongs to.
-          if (
-            !shouldDeliverBroadcast(
-              event as unknown as Record<string, unknown>,
-              stamp,
-              broadcastFilterDeps,
-            )
-          ) {
-            continue;
-          }
-          ws.send(JSON.stringify(event));
-        }
-      }
-    } catch (err) {
-      // Snapshot is best-effort — a DB hiccup or a misbehaving runtime
-      // method must never break the rest of the connect handshake.
-      console.error(
-        '[ws] preview snapshot failed (lenient skip):',
-        err instanceof Error ? err.message : err,
-      );
-    }
-
-    // Background-shell snapshot: the current running shells, grouped by
-    // session, so a reconnecting client rebuilds its watch-loop indicator from
-    // the server's truth. The live `background_shell_update` events that would
-    // have told it fired while the socket was down, and a shell can run for
-    // hours — long enough for a laptop suspend to lose every one of them.
-    // Sent as a single replace-the-world payload rather than per-shell events
-    // so a client also *clears* sessions whose shells finished while it was
-    // away. Filtering (project visibility AND session ownership) lives in
-    // `buildBackgroundShellSnapshot`.
-    try {
-      const snapshot = listSnapshot('background-shells-snapshot', stamp);
-      if (snapshot) ws.send(JSON.stringify(snapshot));
-    } catch (err) {
-      // Best-effort — never break the connect handshake over an indicator.
-      console.error(
-        '[ws] background-shell snapshot failed (lenient skip):',
-        err instanceof Error ? err.message : err,
-      );
-    }
-
-    // Finalize snapshot: replay one `finalize_run_phase_changed` per
-    // non-terminal finalize run so a reconnecting client converges its
-    // checks block / button to the server's truth. `useFinalizeRun` mirrors
-    // run state purely from streamed `finalize_run_*` events; every event that
-    // fired while the socket was down (tab sleep, Wi-Fi switch, NAT rebind,
-    // or the mount→first-connect gap) was otherwise lost with no server-side
-    // recovery — the recurring "tests are running but the UI doesn't say they
-    // are" report. Prior fixes were client-side reconnect heuristics; this is
-    // the unconditional server counterpart. The client's `onPhaseChanged`
-    // turns each event into a full REST refetch (run + steps + phases). Each
-    // event is filtered through `shouldDeliverBroadcast` so a user never
-    // receives a snapshot for a session on a project they can't see.
-    try {
-      const finalizeEvents = buildFinalizeSnapshotEvents(stmts);
-      for (const event of finalizeEvents) {
-        if (
-          !shouldDeliverBroadcast(
-            event as unknown as Record<string, unknown>,
-            stamp,
-            broadcastFilterDeps,
-          )
-        ) {
-          continue;
-        }
         ws.send(JSON.stringify(event));
+      } catch {
+        /* send failure: client may have disconnected */
       }
-    } catch (err) {
-      // Best-effort — a DB hiccup must never break the connect handshake.
-      console.error(
-        '[ws] finalize snapshot failed (lenient skip):',
-        err instanceof Error ? err.message : err,
-      );
     }
 
     // Per-session ownership gate. Returns true if the caller may act on
@@ -944,16 +913,10 @@ export default function createWebSocket(
       } else if (type === 'ping') {
         ws.send(JSON.stringify({ type: 'pong' }));
       } else if (type === SNAPSHOTS_RESYNC_FRAME) {
-        // A desktop gateway whose UI reconnected: the list snapshots again.
-        for (const listType of [
-          'active-tasks-snapshot',
-          'awaiting-input-snapshot',
-          SESSION_NEEDS_INPUT_SNAPSHOT_EVENT,
-          'background-shells-snapshot',
-        ] as const) {
+        // A desktop gateway whose UI reconnected: everything a connect sends.
+        for (const event of connectReplayEvents(stamp)) {
           try {
-            const event = listSnapshot(listType, stamp);
-            if (event) ws.send(JSON.stringify(event));
+            ws.send(JSON.stringify(event));
           } catch {
             /* best-effort, like the connect snapshots */
           }
