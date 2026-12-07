@@ -15,7 +15,7 @@ import {
   TransferHeaderSchema,
   type TransferHeader,
 } from './project-transfer.js';
-import { remoteHubFetch } from './remote-hubs.js';
+import { getRunnerMachine, remoteHubFetch } from './remote-hubs.js';
 import type { Project, ProjectRemoteLink } from './types.js';
 import type { LinkCheck } from './remote-project-link.js';
 
@@ -365,6 +365,19 @@ export function snapshotLinkTransfer(
   })();
 }
 
+/**
+ * Names this computer's runner so the Hub lists the uploaded sessions under
+ * Local for it. A Hub that predates the parameter ignores it.
+ */
+export function transferImportQuery(
+  machine: { machineId: string; machineName: string } | null,
+): string {
+  if (!machine) return '';
+  const params = new URLSearchParams({ runnerMachineId: machine.machineId });
+  if (machine.machineName) params.set('runnerMachineName', machine.machineName);
+  return `?${params.toString()}`;
+}
+
 export async function uploadLinkTransfer(
   projectId: string,
   state: LinkTransferState,
@@ -387,8 +400,10 @@ export async function uploadLinkTransfer(
       }
     }
   }
-  const stream = Readable.from(body());
+  let stream: Readable | null = null;
   try {
+    const query = transferImportQuery(await getRunnerMachine(state.remoteLink.hubUrl));
+    stream = Readable.from(body());
     const init: RequestInit & { duplex: 'half' } = {
       method: 'POST',
       headers: { 'Content-Type': TRANSFER_CONTENT_TYPE },
@@ -398,17 +413,22 @@ export async function uploadLinkTransfer(
     };
     const response = await remoteHubFetch(
       state.remoteLink.hubUrl,
-      `/api/projects/${encodeURIComponent(state.remoteLink.projectId)}/transfer/import`,
+      `/api/projects/${encodeURIComponent(state.remoteLink.projectId)}/transfer/import${query}`,
       init,
     );
-    const result = (await response.json()) as { bundleId?: string; status?: string };
+    const result = (await response.json().catch(() => ({}))) as {
+      bundleId?: string;
+      status?: string;
+      error?: unknown;
+    };
     if (
       !response.ok ||
       result.bundleId !== state.bundleId ||
       !['completed', 'already_imported'].includes(result.status ?? '')
     ) {
+      const reason = typeof result.error === 'string' ? ` ${result.error}` : '';
       throw new Error(
-        `Hub import was not confirmed (HTTP ${response.status}). Retry to resume the saved upload.`,
+        `Hub import was not confirmed (HTTP ${response.status}).${reason} Retry to resume the saved upload.`,
       );
     }
     state.phase = 'imported';
@@ -419,7 +439,7 @@ export async function uploadLinkTransfer(
     saveLinkTransfer(projectId, state, db);
     throw err;
   } finally {
-    stream.destroy();
+    stream?.destroy();
   }
 }
 

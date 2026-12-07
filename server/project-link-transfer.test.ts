@@ -11,7 +11,9 @@ import { linkLocalProject } from './remote-project-link.js';
 import {
   beginLocalProjectTurn,
   createLinkTransferBarrier,
+  createRunnerSessionRow,
   getLinkTransfer,
+  transferImportQuery,
 } from './project-link-transfer.js';
 import { importProjectBundle } from './project-transfer.js';
 import { setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
@@ -27,18 +29,30 @@ let cardId: string;
 let wikiId: string;
 const saveProjects = vi.fn();
 const uploads: string[] = [];
-let upload: (body: string) => Promise<Response>;
+let upload: (body: string, url: string) => Promise<Response>;
+let runnerMachine: { machineId: string; machineName: string } | null;
 const db = getDb();
 const hub = { id: 'hub', url: 'https://hub.test', status: 'ok' };
 const input = () => ({ project, hubId: hub.id, remoteProjectId: target.id });
 const link = () => linkLocalProject({ saveProjects }, input());
 
-async function importOnHub(body: string) {
+/** The Hub side, with the machine the route would have checked as the caller's. */
+async function importOnHub(body: string, url: string) {
   async function* lines() {
     yield* body.trim().split('\n');
   }
+  const query = new URL(url).searchParams;
+  const machineId = query.get('runnerMachineId');
   const result = await importProjectBundle(
-    { db, project: target, importingUserId: null, userExists: () => false },
+    {
+      db,
+      project: target,
+      importingUserId: machineId ? 'hub-user' : null,
+      userExists: () => false,
+      runnerMachine: machineId
+        ? { machineId, machineName: query.get('runnerMachineName') ?? '' }
+        : null,
+    },
     lines(),
   );
   return Response.json(result);
@@ -67,8 +81,13 @@ beforeEach(() => {
   bridge = setRemoteHubBridge({
     available: () => true,
     request: (async (op: string) =>
-      op === 'list' ? [hub] : { key: 'test-key', hubId: hub.id }) as RemoteHubBridge['request'],
+      op === 'list'
+        ? [hub]
+        : op === 'runnerMachine'
+          ? runnerMachine
+          : { key: 'test-key', hubId: hub.id }) as RemoteHubBridge['request'],
   });
+  runnerMachine = null;
   uploads.length = 0;
   upload = importOnHub;
   saveProjects.mockReset();
@@ -78,12 +97,12 @@ beforeEach(() => {
       if (url.endsWith('/api/projects'))
         return Response.json([{ id: target.id, name: target.name }]);
       if (url.endsWith('/git-host')) return Response.json({ enabled: true, repoExists: true });
-      if (url.endsWith('/transfer/import')) {
+      if (new URL(url).pathname.endsWith('/transfer/import')) {
         expect(project.remoteLink).toBeUndefined();
         let body = '';
         for await (const chunk of init.body as unknown as AsyncIterable<string>) body += chunk;
         uploads.push(body);
-        return upload(body);
+        return upload(body, url);
       }
       return new Response('', { status: 404 });
     }),
@@ -197,6 +216,93 @@ describe('durable local project upload', () => {
     ).toEqual({ n: 1 });
   });
 
+  it("uploads sessions as this computer's Local sessions and runs the next turn in a new runner row", async () => {
+    runnerMachine = { machineId: 'mac-1', machineName: 'Studio Mac' };
+    await link();
+    const hubSession = db
+      .prepare(
+        'SELECT id, owner_user_id, runner_kind, runner_machine_id, runner_machine_name FROM sessions WHERE agent_id = ?',
+      )
+      .get(target.agents[0].id) as Record<string, string>;
+    expect(hubSession).toMatchObject({
+      owner_user_id: 'hub-user',
+      runner_kind: 'desktop',
+      runner_machine_id: 'mac-1',
+      runner_machine_name: 'Studio Mac',
+    });
+    expect(
+      db.prepare('SELECT content FROM messages WHERE session_id = ?').all(hubSession.id),
+    ).toEqual([{ content: 'original' }]);
+
+    // The Hub turn for that session arrives under its Hub id: a fresh runner
+    // row takes it, and the archived pre-link row stays as it was.
+    expect(hubSession.id).not.toBe(sessionId);
+    // Hub and desktop share this test's database; the desktop has no Hub row.
+    db.prepare('DELETE FROM messages WHERE session_id = ?').run(hubSession.id);
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(hubSession.id);
+    createRunnerSessionRow(project.id, hubSession.id, () =>
+      getStmts().createSession.run(
+        hubSession.id,
+        project.agents[0].id,
+        'Session',
+        'claude-code',
+        'auto',
+        0,
+        0,
+        1,
+      ),
+    );
+    const turn = beginLocalProjectTurn(project.id, {
+      sessionId: hubSession.id,
+      hubRunnerTurn: true,
+    });
+    expect(turn).not.toBeNull();
+    turn!();
+    expect(beginLocalProjectTurn(project.id, { sessionId, hubRunnerTurn: true })).toBeNull();
+    expect(() => db.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(sessionId)).toThrow(
+      /read-only/,
+    );
+  });
+
+  it('keeps the upload retryable while the Hub cannot attribute the machine yet', async () => {
+    runnerMachine = { machineId: 'mac-1', machineName: 'Studio Mac' };
+    // The Hub route's answer while this machine's runner has never connected.
+    upload = async () =>
+      Response.json(
+        {
+          error:
+            'This Hub does not know that machine as one of your desktop machines. Allow local sessions from this Hub in the desktop app, then retry.',
+        },
+        { status: 409 },
+      );
+    await expect(link()).rejects.toThrow(/Allow local sessions from this Hub/);
+    expect(getLinkTransfer(project.id)?.phase).toBe('failed');
+    expect(project.remoteLink).toBeUndefined();
+    expect(
+      db.prepare('SELECT COUNT(*) n FROM sessions WHERE agent_id = ?').get(target.agents[0].id),
+    ).toEqual({ n: 0 });
+
+    // Once the runner is known, the retry imports the same snapshot as Local.
+    upload = importOnHub;
+    await link();
+    expect(uploads[1]).toBe(uploads[0]);
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    expect(
+      db
+        .prepare('SELECT runner_kind, runner_machine_id FROM sessions WHERE agent_id = ?')
+        .get(target.agents[0].id),
+    ).toEqual({ runner_kind: 'desktop', runner_machine_id: 'mac-1' });
+  });
+
+  it('uploads sessions without a machine when the desktop app cannot name one', async () => {
+    await link();
+    expect(
+      db
+        .prepare('SELECT runner_kind, runner_machine_id FROM sessions WHERE agent_id = ?')
+        .get(target.agents[0].id),
+    ).toEqual({ runner_kind: null, runner_machine_id: null });
+  });
+
   it('waits for a running local task before snapshotting its final data', async () => {
     const message = db.prepare('SELECT id FROM messages WHERE session_id = ?').get(sessionId) as {
       id: string;
@@ -245,8 +351,8 @@ describe('durable local project upload', () => {
   });
 
   it('replays the same snapshot after remote commit loses its response without duplicating data', async () => {
-    upload = async (body) => {
-      await importOnHub(body);
+    upload = async (body, url) => {
+      await importOnHub(body, url);
       throw new Error('Response lost');
     };
     await expect(link()).rejects.toThrow('Response lost');
@@ -272,8 +378,8 @@ describe('durable local project upload', () => {
   });
 
   it('accepts an idempotent response before the Hub consumes the retried request body', async () => {
-    upload = async (body) => {
-      await importOnHub(body);
+    upload = async (body, url) => {
+      await importOnHub(body, url);
       throw new Error('Response lost');
     };
     await expect(link()).rejects.toThrow('Response lost');
@@ -370,5 +476,17 @@ describe('durable local project upload', () => {
     await link();
     expect((await request(app).post(`${shells}/shell-1/stop`)).status).toBe(409);
     expect((await request(app).post(`${shells}/watch/cancel`)).status).toBe(409);
+  });
+});
+
+describe('transfer import query', () => {
+  it('names the machine only when there is one', () => {
+    expect(transferImportQuery(null)).toBe('');
+    expect(transferImportQuery({ machineId: 'mac-1', machineName: 'Studio Mac' })).toBe(
+      '?runnerMachineId=mac-1&runnerMachineName=Studio+Mac',
+    );
+    expect(transferImportQuery({ machineId: 'mac-1', machineName: '' })).toBe(
+      '?runnerMachineId=mac-1',
+    );
   });
 });

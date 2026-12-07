@@ -1305,6 +1305,7 @@ export function withRunnerOps(
     | 'setWorkerSessionCap'
     | 'setReviewerEngine'
   >,
+  machine?: { id(): string; name(): string },
 ): RemoteHubBridgeService {
   const withStatus = <T extends { url: string }>(hub: T) => ({
     ...hub,
@@ -1336,6 +1337,16 @@ export function withRunnerOps(
     verify: thenSync(service.verify, withStatus),
     // The removed Hub has no runner any more; its row disappears.
     remove: thenSync(service.remove),
+    // Which machine uploaded sessions ran on. Named even while local sessions
+    // from that Hub are off: the Hub refuses an upload it cannot attribute
+    // yet, so it is retried instead of completing as Cloud for good.
+    runnerMachine: ({ url }) => {
+      if (typeof url !== 'string' || !url) {
+        throw new RemoteHubError('invalid_request', 'url is required.');
+      }
+      if (!machine) return null;
+      return { machineId: machine.id(), machineName: machine.name().slice(0, 255) };
+    },
     setRunnerAllowed: ({ id, allowed, automatedTurns, workerSessionCap, reviewerEngine }) => {
       const valid = (v: unknown) => v === undefined || typeof v === 'boolean';
       if (

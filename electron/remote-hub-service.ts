@@ -575,6 +575,7 @@ export interface RemoteHubBridgeExtras {
     workerSessionCap?: unknown;
     reviewerEngine?: unknown;
   }): unknown;
+  runnerMachine(args: { url?: unknown }): { machineId: string; machineName: string } | null;
 }
 
 export type RemoteHubBridgeService = RemoteHubService & Partial<RemoteHubBridgeExtras>;
@@ -590,6 +591,7 @@ const OPS = new Set<Op>([
   'getKey',
   'markSignedOut',
   'setRunnerAllowed',
+  'runnerMachine',
 ]);
 
 export interface BridgeResponse {

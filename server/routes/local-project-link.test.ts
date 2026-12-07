@@ -113,6 +113,7 @@ beforeEach(() => {
       if (op === 'list') return [hub];
       if (op === 'getKey') return { url: hub.url, hubId: hub.id, key: SECRET };
       if (op === 'markSignedOut') return {};
+      if (op === 'runnerMachine') return null;
       throw new Error(`unexpected op ${op}`);
     }) as RemoteHubBridge['request'],
   });

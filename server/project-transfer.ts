@@ -471,6 +471,12 @@ export interface ImportContext {
   importingUserId: string | null;
   userExists: (userId: string) => boolean;
   chunkLines?: number;
+  /**
+   * The importing user's desktop machine the bundle's sessions ran on,
+   * already checked to be theirs. Sessions then list under Local for it and
+   * belong to that user, so its runner can take their next turn.
+   */
+  runnerMachine?: { machineId: string; machineName: string } | null;
 }
 
 interface ImportState {
@@ -1236,10 +1242,24 @@ export class ProjectBundleImporter {
         row.project_id = this.ctx.project.id;
         row.slug = this.freeSlug(String(row.slug ?? newId));
         break;
-      case 'session':
+      case 'session': {
         for (const k of SESSION_LOCAL_FIELDS) if (k in row) row[k] = null;
         if ('resume_attempts' in row) row.resume_attempts = 0;
+        // QA and reviewer agents never run on a desktop machine: theirs stay Cloud.
+        const role = this.targetAgent(row.agent_id as string | null)?.role;
+        if (
+          this.ctx.runnerMachine &&
+          this.ctx.importingUserId &&
+          role !== 'qa' &&
+          role !== 'reviewer'
+        ) {
+          row.runner_kind = 'desktop';
+          row.runner_machine_id = this.ctx.runnerMachine.machineId;
+          row.runner_machine_name = this.ctx.runnerMachine.machineName;
+          row.owner_user_id = this.ctx.importingUserId;
+        }
         break;
+      }
       case 'session_agent':
         if (
           this.db

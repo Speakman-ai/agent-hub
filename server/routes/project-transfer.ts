@@ -19,6 +19,7 @@ import {
   importProjectBundle,
   ndjsonLines,
 } from '../project-transfer.js';
+import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
 import type { BroadcastFn, Project } from '../types.js';
 
 /** A single bundle line above this is refused rather than buffered. */
@@ -33,6 +34,34 @@ export interface ProjectTransferRouteDeps {
   userExists?: (userId: string) => boolean;
   /** Longest bundle line accepted, in UTF-8 bytes. */
   maxLineBytes?: number;
+  /**
+   * The user's desktop machine with this id, or null when it is not theirs.
+   * Defaults to: connected to this Hub now, or the user ran sessions on it here.
+   */
+  findUserMachine?: (
+    db: Database.Database,
+    userId: string,
+    machineId: string,
+  ) => { machineId: string; machineName: string | null } | null;
+}
+
+const MACHINE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function defaultFindUserMachine(
+  db: Database.Database,
+  userId: string,
+  machineId: string,
+): { machineId: string; machineName: string | null } | null {
+  const runner = desktopRunnerRegistry.getRunner(userId, machineId);
+  if (runner) return { machineId: runner.machineId, machineName: runner.machineName };
+  const seen = db
+    .prepare(
+      `SELECT MAX(runner_machine_name) AS name FROM sessions
+        WHERE runner_kind = 'desktop' AND runner_machine_id = ? AND owner_user_id = ?
+        HAVING COUNT(*) > 0`,
+    )
+    .get(machineId, userId) as { name: string | null } | undefined;
+  return seen ? { machineId, machineName: seen.name } : null;
 }
 
 export function defaultUserExists(userId: string): boolean {
@@ -130,13 +159,43 @@ export default function createProjectTransferRoutes(deps: ProjectTransferRouteDe
         });
       }
       const db = dbFor();
+      const importingUserId = resolveActingUserId(req, null);
+      // Sessions uploaded from a desktop app list under Local for the machine
+      // they ran on, which must be one of the caller's own runners.
+      let runnerMachine: { machineId: string; machineName: string } | null = null;
+      const rawMachineId = req.query.runnerMachineId;
+      if (rawMachineId !== undefined) {
+        if (typeof rawMachineId !== 'string' || !MACHINE_ID_RE.test(rawMachineId)) {
+          req.resume();
+          return res
+            .status(400)
+            .json({ error: 'runnerMachineId must be 1-128 characters of [A-Za-z0-9._:-].' });
+        }
+        const machine = importingUserId
+          ? (deps.findUserMachine ?? defaultFindUserMachine)(db, importingUserId, rawMachineId)
+          : null;
+        if (!machine) {
+          req.resume();
+          return res.status(409).json({
+            error:
+              'This Hub does not know that machine as one of your desktop machines. Allow local sessions from this Hub in the desktop app, then retry.',
+          });
+        }
+        const sentName =
+          typeof req.query.runnerMachineName === 'string' ? req.query.runnerMachineName : '';
+        runnerMachine = {
+          machineId: machine.machineId,
+          machineName: (machine.machineName || sentName || machine.machineId).slice(0, 255),
+        };
+      }
       try {
         const result = await importProjectBundle(
           {
             db,
             project,
-            importingUserId: resolveActingUserId(req, null),
+            importingUserId,
             userExists,
+            runnerMachine,
           },
           ndjsonLines(req, deps.maxLineBytes ?? MAX_LINE_BYTES),
         );

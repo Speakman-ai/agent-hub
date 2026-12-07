@@ -36,6 +36,7 @@ let hubDown: boolean;
 let projectGone: boolean;
 let importFails: boolean;
 let onSessionCheck: (() => void) | null;
+let runnerMachine: { machineId: string; machineName: string } | null;
 const uploads: string[] = [];
 const saveProjects = vi.fn();
 const broadcast = vi.fn();
@@ -104,8 +105,11 @@ beforeEach(() => {
     request: (async (op: string) =>
       op === 'list'
         ? [{ id: 'hub', url: HUB, status: 'ok' }]
-        : { key: 'test-key', hubId: 'hub' }) as RemoteHubBridge['request'],
+        : op === 'runnerMachine'
+          ? runnerMachine
+          : { key: 'test-key', hubId: 'hub' }) as RemoteHubBridge['request'],
   });
+  runnerMachine = null;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -126,9 +130,21 @@ beforeEach(() => {
         async function* lines() {
           yield* body.trim().split('\n');
         }
+        const machineId = new URL(url).searchParams.get('runnerMachineId');
         return Response.json(
           await importProjectBundle(
-            { db, project: target, importingUserId: null, userExists: () => false },
+            {
+              db,
+              project: target,
+              importingUserId: machineId ? 'hub-user' : null,
+              userExists: () => false,
+              runnerMachine: machineId
+                ? {
+                    machineId,
+                    machineName: new URL(url).searchParams.get('runnerMachineName') ?? '',
+                  }
+                : null,
+            },
             lines(),
           ),
         );
@@ -190,6 +206,30 @@ describe('legacy link migration', () => {
     expect(
       beginLocalProjectTurn(project.id, { sessionId: localSession, hubRunnerTurn: true }),
     ).toBeNull();
+  });
+
+  it("uploads the migrated history as this computer's Local sessions", async () => {
+    runnerMachine = { machineId: 'mac-1', machineName: 'Studio Mac' };
+    expect(await migrateLegacyLink({ saveProjects, broadcast }, project)).toEqual({
+      status: 'migrated',
+    });
+    expect(uploads[0]).not.toContain(runnerSession);
+    const agents = JSON.stringify(target.agents.map((a) => a.id));
+    expect(
+      db
+        .prepare(
+          `SELECT owner_user_id, runner_kind, runner_machine_id, runner_machine_name FROM sessions
+            WHERE name = 'Local work' AND agent_id IN (SELECT value FROM json_each(?))`,
+        )
+        .all(agents),
+    ).toEqual([
+      {
+        owner_user_id: 'hub-user',
+        runner_kind: 'desktop',
+        runner_machine_id: 'mac-1',
+        runner_machine_name: 'Studio Mac',
+      },
+    ]);
   });
 
   it('changes nothing while the Hub is unreachable or the Hub project is gone', async () => {
