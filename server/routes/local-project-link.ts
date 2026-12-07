@@ -7,15 +7,18 @@ import { Router, type Request, type Response } from 'express';
 import { isLocalBundledServer } from '../local-mode.js';
 import { isAgentCaller } from './approvals.js';
 import { RemoteHubBridgeError } from '../remote-hubs.js';
+import { buildLinkedProjectRow } from '../linked-project-row.js';
 import {
   checkLocalProjectLink,
+  createLinkedProject,
+  type NewLinkedProjectRow,
   linkLocalProject,
   ProjectLinkError,
   remoteProjectRepoSource,
   unlinkLocalProject,
 } from '../remote-project-link.js';
-import type { Project } from '../types.js';
-import { CheckQuery, LinkBody } from './local-project-link.openapi.js';
+import type { AgentLookup, Project } from '../types.js';
+import { CheckQuery, CreateLinkedBody, LinkBody } from './local-project-link.openapi.js';
 
 const BRIDGE_STATUS: Record<string, number> = {
   unknown_hub: 404,
@@ -29,6 +32,11 @@ export interface LocalProjectLinkDeps {
   findProject: (projectId: string) => Project | null;
   saveProjects: () => void;
   broadcast?: (data: Record<string, unknown>) => void;
+  /** Needed by POST /api/local/linked-projects. */
+  getProjects?: () => Project[];
+  findAgent?: (agentId: string) => AgentLookup | null;
+  /** Test seam: build the row for a new linked project. */
+  buildProject?: (row: NewLinkedProjectRow) => Project;
 }
 
 function sendError(res: Response, e: unknown) {
@@ -115,6 +123,39 @@ export default function createLocalProjectLinkRoutes(deps: LocalProjectLinkDeps)
     }
     try {
       res.json(await linkLocalProject(deps, { project: project(req), ...parsed.data }));
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
+
+  router.post('/api/local/linked-projects', async (req: Request, res: Response) => {
+    if (!localOnly(res) || !person(req, res)) return;
+    const parsed = CreateLinkedBody.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid body',
+        code: 'invalid_request',
+      });
+      return;
+    }
+    const getProjects = deps.getProjects;
+    if (!getProjects) {
+      res.status(500).json({ error: 'Projects are not available', code: 'internal' });
+      return;
+    }
+    try {
+      const { project, created } = await createLinkedProject(
+        {
+          saveProjects: deps.saveProjects,
+          broadcast: deps.broadcast,
+          getProjects,
+          idTaken: (id) =>
+            !!deps.findProject(id) || !!deps.findAgent?.(`${id}-dev`) || !!deps.findAgent?.(id),
+          buildProject: deps.buildProject ?? buildLinkedProjectRow,
+        },
+        parsed.data,
+      );
+      res.status(created ? 201 : 200).json({ project, created });
     } catch (e) {
       sendError(res, e);
     }

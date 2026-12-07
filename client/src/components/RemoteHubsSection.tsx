@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type MutableRefObject,
 } from 'react';
-import { Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Loader2, LogOut, Plus, RefreshCw } from 'lucide-react';
 import {
   api,
   type RemoteHubReuseCandidateWire,
@@ -156,14 +156,17 @@ function WorkerCapField({
 
 function AddRemoteHubForm({
   candidates,
+  initialUrl = '',
   onAdded,
   onCancel,
 }: {
   candidates: RemoteHubReuseCandidateWire[];
+  /** Sign in again: the saved sign-in's Hub. */
+  initialUrl?: string;
   onAdded: (hub: RemoteHubWire, replacedKeyRevoke: RemoteRevokeWire) => void;
   onCancel: () => void;
 }) {
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(initialUrl);
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -176,7 +179,7 @@ function AddRemoteHubForm({
       setApiKey('');
       onAdded(res.hub, res.replacedKeyRevoke);
     } catch (err) {
-      setError(errorMessage(err, 'Could not add the Hub'));
+      setError(errorMessage(err, 'Could not sign in to the Hub'));
     } finally {
       setBusy(null);
     }
@@ -222,7 +225,7 @@ function AddRemoteHubForm({
 
       <form className="space-y-3" onSubmit={submit}>
         <h4 className="text-sm font-semibold text-gray-200">
-          {candidates.length > 0 ? 'Or add a Hub with a personal API key' : 'Add a Hub'}
+          {candidates.length > 0 ? 'Or sign in with a personal API key' : 'Sign in to a Hub'}
         </h4>
         <label className="block text-xs text-gray-400">
           Hub URL
@@ -261,7 +264,7 @@ function AddRemoteHubForm({
             className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-500 disabled:opacity-50"
           >
             {busy === 'manual' && <Loader2 size={14} className="animate-spin" />}
-            Add Hub
+            Sign in
           </button>
           <button
             type="button"
@@ -276,7 +279,11 @@ function AddRemoteHubForm({
   );
 }
 
-/** Settings → Remote Hubs: the Hubs this desktop app calls as you, with their keys kept in the OS keychain. */
+/**
+ * Settings, Remote Hubs: the saved Hub sign-ins of this computer, one per Hub
+ * server and shared by every project added from it. Projects are added from
+ * the Add project dialog, not here.
+ */
 export default function RemoteHubsSection({
   wsRef,
 }: {
@@ -285,7 +292,8 @@ export default function RemoteHubsSection({
   const [data, setData] = useState<RemoteHubsListWire | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  // false: closed; '' : a new sign-in; a URL: sign in again to that Hub.
+  const [adding, setAdding] = useState<string | false>(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -396,7 +404,13 @@ export default function RemoteHubsSection({
 
   async function remove(hub: RemoteHubWire) {
     const revokeNote = hub.mintedByUs ? ' The key this app created is revoked on the Hub too.' : '';
-    if (!window.confirm(`Remove ${hub.url} from this computer?${revokeNote}`)) return;
+    if (
+      !window.confirm(
+        `Sign out of ${hub.url} on this computer? Projects added from it show as signed out until you sign in again.${revokeNote}`,
+      )
+    ) {
+      return;
+    }
     setBusy(hub.id);
     setError(null);
     setNotice(null);
@@ -404,12 +418,12 @@ export default function RemoteHubsSection({
       const res = await api.removeRemoteHub(hub.id);
       if (res.remoteRevoke.status === 'failed') {
         setNotice(
-          `Removed from this computer, but the Hub did not revoke the key (${res.remoteRevoke.message}). Revoke it on the Hub under Settings, Account, API keys.`,
+          `Signed out on this computer, but the Hub did not revoke the key (${res.remoteRevoke.message}). Revoke it on the Hub under Settings, Account, API keys.`,
         );
       }
       await load();
     } catch (err) {
-      setError(errorMessage(err, 'Remove failed'));
+      setError(errorMessage(err, 'Sign out failed'));
     } finally {
       setBusy(null);
     }
@@ -421,17 +435,18 @@ export default function RemoteHubsSection({
         <div>
           <h3 className="text-lg font-semibold">Remote Hubs</h3>
           <p className="text-sm text-gray-400">
-            Hubs this app calls as you, with a personal API key kept in this computer&apos;s
-            keychain. Revoke the key on the Hub and this app shows the Hub as signed out.
+            Saved Hub sign-ins on this computer, one per Hub and shared by every project you add
+            from it. The personal API key is kept in this computer&apos;s keychain. Revoke it on the
+            Hub and this app shows the Hub as signed out. Add projects with Add Project.
           </p>
         </div>
-        {data?.available && !adding && (
+        {data?.available && adding === false && (
           <button
             type="button"
-            onClick={() => setAdding(true)}
+            onClick={() => setAdding('')}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-gray-700 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-800"
           >
-            <Plus size={14} /> Add Hub
+            <Plus size={14} /> Sign in to a Hub
           </button>
         )}
       </div>
@@ -465,8 +480,10 @@ export default function RemoteHubsSection({
         </p>
       )}
 
-      {data?.available && adding && (
+      {data?.available && adding !== false && (
         <AddRemoteHubForm
+          key={adding}
+          initialUrl={adding}
           candidates={data.reuseCandidates}
           onCancel={() => setAdding(false)}
           onAdded={(_hub, replacedKeyRevoke) => {
@@ -481,9 +498,9 @@ export default function RemoteHubsSection({
         />
       )}
 
-      {data?.available && data.hubs.length === 0 && !adding && (
+      {data?.available && data.hubs.length === 0 && adding === false && (
         <p className="text-sm text-gray-500" data-testid="remote-hubs-empty">
-          No remote Hubs yet. Add one to link local projects to it.
+          No saved sign-ins yet. Adding a project from a Hub signs in to it.
         </p>
       )}
 
@@ -580,6 +597,22 @@ export default function RemoteHubsSection({
                 )}
               </div>
               <div className="flex shrink-0 gap-2">
+                {hub.status === 'signed_out' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotice(null);
+                      setError(null);
+                      setAdding(hub.url);
+                    }}
+                    disabled={busy !== null}
+                    aria-label={`Sign in again to ${hub.url}`}
+                    data-testid={`remote-hub-sign-in-again-${hub.id}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-blue-800 px-2 py-1 text-xs text-blue-300 hover:bg-blue-950/50 disabled:opacity-50"
+                  >
+                    Sign in again
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void verify(hub)}
@@ -598,11 +631,11 @@ export default function RemoteHubsSection({
                   type="button"
                   onClick={() => void remove(hub)}
                   disabled={busy !== null}
-                  aria-label={`Remove ${hub.url}`}
+                  aria-label={`Sign out of ${hub.url}`}
                   className="inline-flex items-center gap-1 rounded-md border border-red-900 px-2 py-1 text-xs text-red-300 hover:bg-red-950/50 disabled:opacity-50"
                 >
-                  <Trash2 size={12} />
-                  Remove
+                  <LogOut size={12} />
+                  Sign out
                 </button>
               </div>
             </li>

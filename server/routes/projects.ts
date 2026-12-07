@@ -3899,6 +3899,8 @@ This workspace has no git repo and no PR automation — your job is planning, or
         !isInternalSystemProject(p) &&
         getProjectMode(p) !== 'workflow' &&
         typeof p.cwd === 'string' &&
+        // A project added from a Hub without a folder has an empty cwd.
+        p.cwd !== '' &&
         normalizeFolderPath(p.cwd) === folder,
     );
     if (existing) {

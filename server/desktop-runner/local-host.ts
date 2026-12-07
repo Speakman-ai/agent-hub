@@ -169,6 +169,7 @@ export type HostCodeModeFolderResult = {
 
 export interface HostProject {
   id: string;
+  name?: string;
   /** The linked local folder. */
   cwd?: string;
   /** `workflow` for internal organization projects, which never open in Code mode. */
@@ -313,6 +314,12 @@ export interface LocalRunnerHostDeps {
    * Create or reuse the session's worktree. Absent: turns, terminal and
    * preview run in the linked folder, and no workspace is reported.
    */
+  /**
+   * Give a linked project with no folder the runner's own checkout of its
+   * repo and return the folder. Errors carry a `code`; their messages may
+   * name local paths.
+   */
+  provisionFolder?: (projectId: string) => Promise<string>;
   prepareWorktree?: (
     args: Pick<
       LocalWorktreeArgs,
@@ -843,10 +850,39 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   /** The session's folder when no git work is needed, so callers can stay synchronous. */
   function knownFolder(project: HostProject, sessionId: string): ResolvedFolder | null {
     const repoDir = project.cwd || null;
-    if (!repoDir || !deps.prepareWorktree) return { folder: repoDir, note: null };
+    // A folderless linked project gets its checkout in resolveFolder.
+    if (!repoDir)
+      return deps.provisionFolder && project.remoteLink ? null : { folder: null, note: null };
+    if (!deps.prepareWorktree) return { folder: repoDir, note: null };
     if (cleaning.has(sessionId)) return null;
     const cached = worktrees.get(sessionId);
     return cached && existsSync(cached) ? { folder: cached, note: null } : null;
+  }
+
+  // One clone per project, however many sessions ask at once.
+  const provisioning = new Map<string, Promise<string>>();
+  function provisionFolder(project: HostProject): Promise<string> {
+    let pending = provisioning.get(project.id);
+    if (!pending) {
+      pending = deps.provisionFolder!(project.id)
+        .catch((err: unknown) => {
+          const code = (err as { code?: unknown })?.code;
+          logger.warn(
+            `[desktop-runner] checkout for ${project.id} failed: ${(err as Error)?.message ?? err}`,
+          );
+          // Only messages without local paths go to the Hub.
+          const safe = code === 'not_hosted' || code === 'unknown_hub' || code === 'signed_out';
+          throw new HostError(
+            'failed',
+            safe
+              ? (err as Error).message
+              : `Could not prepare a checkout of ${project.name ?? project.id} on this computer. Details are in the desktop app's log.`,
+          );
+        })
+        .finally(() => provisioning.delete(project.id));
+      provisioning.set(project.id, pending);
+    }
+    return pending;
   }
 
   async function resolveFolder(
@@ -858,6 +894,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   ): Promise<ResolvedFolder> {
     for (let removal = cleaning.get(sessionId); removal; removal = cleaning.get(sessionId)) {
       await removal;
+    }
+    if (!project.cwd && deps.provisionFolder && project.remoteLink) {
+      project.cwd = await provisionFolder(project);
     }
     const known = knownFolder(project, sessionId);
     if (known) return known;

@@ -14,6 +14,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
 
   /**
+   * Add project, From a Hub: ask where to clone a saved Hub's project and
+   * clone it. Resolves { ok: true, path } or { ok: false, cancelled?, error }.
+   */
+  cloneHubProject: (request) => ipcRenderer.invoke('add-project:clone-hub-project', request),
+
+  /**
    * Subscribe to File > Open Folder… (CmdOrCtrl+O). Returns an unsubscribe
    * function.
    */

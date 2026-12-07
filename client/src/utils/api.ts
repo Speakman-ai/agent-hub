@@ -1668,6 +1668,21 @@ export const api = {
       `/local/remote-hubs/${encodeURIComponent(hubId)}/projects`,
       { timeout: 30_000 },
     ),
+  /**
+   * Add a Hub project to the desktop app. Errors carry `code` (`already_added`,
+   * `folder_in_use`, `git_remote_missing` with `body.check`, ...).
+   */
+  createLinkedProject: (body: {
+    hubId: string;
+    remoteProjectId: string;
+    folder?: string | null;
+    gitRemote?: { action: 'add' | 'set-url'; name: string };
+    engine?: string;
+  }) =>
+    fetchJSON<{ project: { id: string; name: string }; created: boolean }>(
+      '/local/linked-projects',
+      { method: 'POST', body: JSON.stringify(body), timeout: 60_000 },
+    ),
   checkProjectRemoteLink: (projectId: string, hubId: string, remoteProjectId: string) =>
     fetchJSON<ProjectLinkCheckWire>(
       `/local/projects/${encodeURIComponent(projectId)}/remote-link/check?hubId=${encodeURIComponent(hubId)}&remoteProjectId=${encodeURIComponent(remoteProjectId)}`,

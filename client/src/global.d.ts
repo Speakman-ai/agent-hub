@@ -13,6 +13,11 @@ interface ElectronAPI {
   saveAuthToken?: (...args: any[]) => any;
   navigateToOrg?: (...args: any[]) => any;
   selectDirectory?: (...args: any[]) => any;
+  cloneHubProject?: (request: {
+    hubId: string;
+    remoteProjectId: string;
+    projectName: string;
+  }) => Promise<{ ok: true; path: string } | { ok: false; cancelled?: boolean; error: string }>;
   onDesktopUpdateAvailable?: (...args: any[]) => any;
   checkForDesktopUpdate?: (...args: any[]) => any;
   getDesktopUpdateHealth?: (...args: any[]) => any;

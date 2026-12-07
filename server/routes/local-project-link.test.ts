@@ -34,6 +34,7 @@ let prevMode: string | undefined;
 let gitHostBody: Record<string, unknown>;
 let projectsStatus: number;
 let remoteEntry: Record<string, unknown>;
+let remoteEntries: Record<string, unknown>[] | null;
 const saveProjects = vi.fn();
 const broadcast = vi.fn();
 const fetchMock = vi.fn();
@@ -77,15 +78,16 @@ beforeEach(() => {
   };
   projectsStatus = 200;
   remoteEntry = { id: 'acme', name: 'Acme' };
+  remoteEntries = null;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
     expect(new Headers(init.headers).get('X-API-Key')).toBe(SECRET);
     if (url === 'https://hub.example.com/api/projects') {
-      return new Response(JSON.stringify([remoteEntry]), {
+      return new Response(JSON.stringify(remoteEntries ?? [remoteEntry]), {
         status: projectsStatus,
       });
     }
-    if (url === 'https://hub.example.com/api/projects/acme/git-host') {
+    if (/^https:\/\/hub\.example\.com\/api\/projects\/[^/]+\/git-host$/.test(url)) {
       return new Response(JSON.stringify(gitHostBody), { status: 200 });
     }
     return new Response('{}', { status: 404 });
@@ -450,5 +452,212 @@ describe('remote project repo source', () => {
     expect(unknown.body.code).toBe('unknown_hub');
     delete process.env.AGENT_HUB_MODE;
     expect((await request(makeApp()).get(url)).status).toBe(400);
+  });
+});
+
+describe('POST /api/local/linked-projects', () => {
+  let projects: Project[];
+
+  function makeCreateApp() {
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createLocalProjectLinkRoutes({
+        findProject: (id) => projects.find((p) => p.id === id) ?? null,
+        getProjects: () => projects,
+        findAgent: () => null,
+        saveProjects,
+        broadcast,
+        buildProject: (row) =>
+          ({
+            id: row.id,
+            name: row.name,
+            cwd: row.cwd,
+            ahw: `/data/${row.id}`,
+            agents: [{ id: `${row.id}-dev`, role: 'dev', engine: row.engine }],
+          }) as unknown as Project,
+      }),
+    );
+    return app;
+  }
+
+  beforeEach(() => {
+    projects = [];
+  });
+
+  it('adds a folderless project linked through the gateway', async () => {
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(res.status).toBe(201);
+    expect(res.body.created).toBe(true);
+    expect(projects).toHaveLength(1);
+    const added = projects[0];
+    expect(added.id).toBe('acme');
+    expect(added.name).toBe('Acme');
+    expect(added.cwd).toBe('');
+    expect(added.remoteLink).toMatchObject({
+      hubId: 'h1',
+      hubUrl: 'https://hub.example.com',
+      projectId: 'acme',
+      gateway: true,
+      gitRemoteName: '',
+      source: 'hub',
+    });
+    expect(gatewayLinkFor(added)?.projectId).toBe('acme');
+    expect(saveProjects).toHaveBeenCalled();
+    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ type: 'projects_updated' }));
+  });
+
+  it('refuses a second add of the same Hub project', async () => {
+    const app = makeCreateApp();
+    await request(app)
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    const again = await request(app)
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(again.status).toBe(409);
+    expect(again.body.code).toBe('already_added');
+    expect(again.body.projectId).toBe('acme');
+    expect(projects).toHaveLength(1);
+  });
+
+  it('picks a free id when the remote id is taken locally', async () => {
+    projects.push({ id: 'acme', name: 'other', cwd: '/x', agents: [] } as unknown as Project);
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(res.status).toBe(201);
+    expect(res.body.project.id).toBe('acme-2');
+  });
+
+  it('refuses a project the user cannot see on the Hub', async () => {
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'secret' });
+    expect(res.status).toBe(404);
+    expect(res.body.code).toBe('unknown_remote_project');
+    expect(projects).toHaveLength(0);
+  });
+
+  it('refuses a signed-out Hub', async () => {
+    setRemoteHubBridge({
+      available: () => true,
+      request: (async (op: string) => {
+        if (op === 'list') return [{ ...hub, status: 'signed_out' }];
+        throw new Error(`unexpected op ${op}`);
+      }) as RemoteHubBridge['request'],
+    });
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('signed_out');
+  });
+
+  it('adds with a folder whose remote matches the Hub repo', async () => {
+    git('remote', 'add', 'origin', HOSTED);
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir });
+    expect(res.status).toBe(201);
+    expect(projects[0].cwd).toBe(path.resolve(dir));
+    expect(projects[0].workInPlace).toBe(true);
+    expect(projects[0].remoteLink?.gitRemoteName).toBe('origin');
+  });
+
+  it('refuses a folder whose remote does not match, and adds nothing', async () => {
+    git('remote', 'add', 'origin', 'https://github.com/someone/else.git');
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('git_remote_missing');
+    expect(res.body.check.verdict).toBe('missing');
+    expect(projects).toHaveLength(0);
+  });
+
+  it('refuses a folder that is not a git repo', async () => {
+    rmSync(path.join(dir, '.git'), { recursive: true, force: true });
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('not_git_repo');
+    expect(projects).toHaveLength(0);
+  });
+
+  it('refuses a folder another project already uses', async () => {
+    git('remote', 'add', 'origin', HOSTED);
+    projects.push({ id: 'mine', name: 'Mine', cwd: dir, agents: [] } as unknown as Project);
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('folder_in_use');
+    expect(res.body.projectId).toBe('mine');
+  });
+
+  it('attaches a folder to the project added without one', async () => {
+    const app = makeCreateApp();
+    await request(app)
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    git('remote', 'add', 'origin', HOSTED);
+    const res = await request(app)
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir });
+    expect(res.status).toBe(200);
+    expect(res.body.created).toBe(false);
+    expect(projects).toHaveLength(1);
+    expect(projects[0].cwd).toBe(path.resolve(dir));
+    expect(projects[0].remoteLink?.gateway).toBe(true);
+  });
+
+  it('adds one row when the same project is added twice at once', async () => {
+    git('remote', 'add', 'origin', HOSTED);
+    const app = makeCreateApp();
+    const [a, b] = await Promise.all([
+      request(app)
+        .post('/api/local/linked-projects')
+        .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir }),
+      request(app)
+        .post('/api/local/linked-projects')
+        .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+    expect([a.body.code, b.body.code]).toContain('already_added');
+    expect(projects).toHaveLength(1);
+  });
+
+  it('gives a folder to one project when two Hub projects claim it at once', async () => {
+    // Two Hub projects naming the same GitHub repo: the folder matches both.
+    git('remote', 'add', 'origin', 'https://github.com/octo/acme.git');
+    gitHostBody = { enabled: false };
+    remoteEntries = [
+      { id: 'acme', name: 'Acme', githubRepo: 'octo/acme' },
+      { id: 'beta', name: 'Beta', githubRepo: 'octo/acme' },
+    ];
+    const app = makeCreateApp();
+    const [a, b] = await Promise.all([
+      request(app)
+        .post('/api/local/linked-projects')
+        .send({ hubId: 'h1', remoteProjectId: 'acme', folder: dir }),
+      request(app)
+        .post('/api/local/linked-projects')
+        .send({ hubId: 'h1', remoteProjectId: 'beta', folder: dir }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+    expect([a.body.code, b.body.code]).toContain('folder_in_use');
+    expect(projects).toHaveLength(1);
+  });
+
+  it('refuses agent callers', async () => {
+    const res = await request(makeCreateApp())
+      .post('/api/local/linked-projects')
+      .set('X-Agent-Hub-Session-Id', 's1')
+      .send({ hubId: 'h1', remoteProjectId: 'acme' });
+    expect(res.status).toBe(403);
   });
 });

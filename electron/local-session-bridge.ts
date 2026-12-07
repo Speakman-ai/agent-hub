@@ -268,6 +268,15 @@ function folderBasename(folder: string): string {
 }
 
 /**
+ * The folder a linked project works in. A project added from a Hub without a
+ * folder has none yet: the desktop runner clones its own checkout, named for
+ * the project, on the first turn.
+ */
+function linkedFolderName(project: LocalProject): string {
+  return project.cwd ? folderBasename(project.cwd) : project.id;
+}
+
+/**
  * Whether the remote project has a linked folder here. A local server that
  * does not answer reads as not linked: the button still works, it just asks
  * for a folder.
@@ -278,7 +287,7 @@ export async function localSessionStatus(
 ): Promise<LocalSessionStatus> {
   try {
     const linked = await findLinkedProject(deps, req);
-    return linked ? { linked: true, folderName: folderBasename(linked.cwd) } : { linked: false };
+    return linked ? { linked: true, folderName: linkedFolderName(linked) } : { linked: false };
   } catch {
     return { linked: false };
   }
@@ -424,7 +433,7 @@ export async function prepareLocalSession(
       ok: true,
       machineId: deps.runner.machineId(),
       machineName: deps.runner.machineName(),
-      folderName: folderBasename(resolved.cwd),
+      folderName: linkedFolderName(resolved),
     };
   } catch (err) {
     return { ok: false, error: errorMessage(err, 'Could not prepare the local session.') };

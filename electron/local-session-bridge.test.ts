@@ -206,6 +206,21 @@ function makeDeps(
 }
 
 describe('link resolution', () => {
+  it('starts a project added from a Hub without a folder without asking for one', async () => {
+    const folderless = project({
+      id: 'remote-app',
+      cwd: '',
+      remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'remote-app' },
+    });
+    const deps = makeDeps({ projects: [folderless] });
+    expect(await localSessionStatus(deps, REQ)).toEqual({ linked: true, folderName: 'remote-app' });
+    const result = await prepareLocalSession(deps, REQ);
+    expect(result).toMatchObject({ ok: true, folderName: 'remote-app' });
+    expect(deps.dialogs.chooseFolderSource).not.toHaveBeenCalled();
+    expect(deps.dialogs.pickFolder).not.toHaveBeenCalled();
+    expect(deps.api.openFolder).not.toHaveBeenCalled();
+  });
+
   it('uses an existing link without asking for a folder', async () => {
     const linked = project({
       remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'remote-app' },

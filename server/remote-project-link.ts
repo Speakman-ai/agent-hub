@@ -10,6 +10,8 @@
  * per command.
  */
 import { execFile } from 'node:child_process';
+import { statSync } from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { isLocalBundledServer } from './local-mode.js';
 import { forgetHubGatewayProject } from './hub-gateway.js';
@@ -458,9 +460,19 @@ export interface CheckInput {
 export async function checkLocalProjectLink(input: CheckInput): Promise<LinkCheck> {
   const project = localProjectOrThrow(input.project);
   const hub = await findHub(input.hubId);
-  const remotesRaw = await readGitRemotes(project.cwd);
+  return checkFolderLink(hub, project.cwd, input.remoteProjectId, input.transport);
+}
+
+/** The git-remote verdict for `folder` against a remote Hub project. */
+export async function checkFolderLink(
+  hub: RemoteHub,
+  folder: string,
+  remoteProjectId: string,
+  transportPref?: GitTransport,
+): Promise<LinkCheck> {
+  const remotesRaw = await readGitRemotes(folder);
   const remotes = remotesRaw?.map((r) => ({ name: r.name, url: stripUserinfo(r.url) })) ?? [];
-  const hubUrl = hubProjectGitUrl(hub.url, input.remoteProjectId);
+  const hubUrl = hubProjectGitUrl(hub.url, remoteProjectId);
   const base = {
     hubId: hub.id,
     hubUrl: hub.url,
@@ -475,12 +487,12 @@ export async function checkLocalProjectLink(input: CheckInput): Promise<LinkChec
     return {
       ...base,
       verdict: 'not_git_repo',
-      remoteProject: { id: input.remoteProjectId, name: input.remoteProjectId },
+      remoteProject: { id: remoteProjectId, name: remoteProjectId },
       matchedRemote: null,
-      message: `${project.cwd} is not a git repository. Run git init or clone the project there first.`,
+      message: `${folder} is not a git repository. Run git init or clone the project there first.`,
     };
   }
-  const info = await fetchRemoteProjectInfo(hub, input.remoteProjectId);
+  const info = await fetchRemoteProjectInfo(hub, remoteProjectId);
   const remoteProject = { id: info.id, name: info.name };
   // A remote that already names the URL is no use when there is no repo there.
   if (info.source === null) {
@@ -495,7 +507,7 @@ export async function checkLocalProjectLink(input: CheckInput): Promise<LinkChec
   if (info.source === 'github') {
     const ref = parseGithubRepo(info.githubRepo)!;
     const urls = { https: githubRemoteUrl(ref, 'https'), ssh: githubRemoteUrl(ref, 'ssh') };
-    const transport = input.transport ?? preferredGithubTransport(remotesRaw);
+    const transport = transportPref ?? preferredGithubTransport(remotesRaw);
     const ghBase = {
       ...base,
       source: 'github' as const,
@@ -558,6 +570,69 @@ export interface LinkDeps {
 }
 
 /**
+ * Check `folder` and, when no remote points at the project's repo, add or
+ * repoint one as `action` says. Resolves with a `matched` check or throws.
+ */
+async function ensureFolderRemote(
+  folder: string,
+  action: GitRemoteAction | undefined,
+  recheck: () => Promise<LinkCheck>,
+): Promise<LinkCheck> {
+  let check = await recheck();
+  if (check.verdict === 'not_git_repo') {
+    throw new ProjectLinkError('not_git_repo', 400, check.message, { check });
+  }
+  if (check.verdict === 'not_hosted') {
+    throw new ProjectLinkError('not_hosted', 409, check.message, { check });
+  }
+  if (check.verdict === 'matched') return check;
+  if (!action) {
+    throw new ProjectLinkError('git_remote_missing', 409, check.message, { check });
+  }
+  if (!REMOTE_NAME_RE.test(action.name)) {
+    throw new ProjectLinkError('invalid_remote_name', 400, `Invalid remote name "${action.name}".`);
+  }
+  const exists = check.remotes.some((r) => r.name === action.name);
+  if (action.action === 'add' && exists) {
+    throw new ProjectLinkError(
+      'remote_name_taken',
+      409,
+      `A remote named "${action.name}" already exists. Pick another name or repoint it.`,
+      { check },
+    );
+  }
+  if (action.action === 'set-url' && !exists) {
+    throw new ProjectLinkError(
+      'unknown_remote',
+      400,
+      `There is no remote named "${action.name}".`,
+      {
+        check,
+      },
+    );
+  }
+  try {
+    await git(
+      folder,
+      action.action === 'add'
+        ? ['remote', 'add', action.name, check.expectedUrl]
+        : ['remote', 'set-url', action.name, check.expectedUrl],
+    );
+  } catch (err) {
+    throw new ProjectLinkError(
+      'git_failed',
+      500,
+      `git remote ${action.action} failed: ${(err as Error)?.message || 'unknown error'}`,
+    );
+  }
+  check = await recheck();
+  if (check.verdict !== 'matched') {
+    throw new ProjectLinkError('git_remote_missing', 409, check.message, { check });
+  }
+  return check;
+}
+
+/**
  * Link a local project to a remote Hub project. Fails with
  * `git_remote_missing` (and the check in `details`) unless the folder already
  * has the hosted remote or `gitRemote` says how to add it.
@@ -567,61 +642,9 @@ export async function linkLocalProject(
   input: LinkInput,
 ): Promise<{ remoteLink: ProjectRemoteLink; check: LinkCheck }> {
   const project = localProjectOrThrow(input.project);
-  let check = await checkLocalProjectLink(input);
-  if (check.verdict === 'not_git_repo') {
-    throw new ProjectLinkError('not_git_repo', 400, check.message, { check });
-  }
-  if (check.verdict === 'not_hosted') {
-    throw new ProjectLinkError('not_hosted', 409, check.message, { check });
-  }
-  if (check.verdict === 'missing') {
-    const action = input.gitRemote;
-    if (!action) {
-      throw new ProjectLinkError('git_remote_missing', 409, check.message, { check });
-    }
-    if (!REMOTE_NAME_RE.test(action.name)) {
-      throw new ProjectLinkError(
-        'invalid_remote_name',
-        400,
-        `Invalid remote name "${action.name}".`,
-      );
-    }
-    const exists = check.remotes.some((r) => r.name === action.name);
-    if (action.action === 'add' && exists) {
-      throw new ProjectLinkError(
-        'remote_name_taken',
-        409,
-        `A remote named "${action.name}" already exists. Pick another name or repoint it.`,
-        { check },
-      );
-    }
-    if (action.action === 'set-url' && !exists) {
-      throw new ProjectLinkError(
-        'unknown_remote',
-        400,
-        `There is no remote named "${action.name}".`,
-        { check },
-      );
-    }
-    try {
-      await git(
-        project.cwd,
-        action.action === 'add'
-          ? ['remote', 'add', action.name, check.expectedUrl]
-          : ['remote', 'set-url', action.name, check.expectedUrl],
-      );
-    } catch (err) {
-      throw new ProjectLinkError(
-        'git_failed',
-        500,
-        `git remote ${action.action} failed: ${(err as Error)?.message || 'unknown error'}`,
-      );
-    }
-    check = await checkLocalProjectLink(input);
-    if (check.verdict !== 'matched') {
-      throw new ProjectLinkError('git_remote_missing', 409, check.message, { check });
-    }
-  }
+  const check = await ensureFolderRemote(project.cwd, input.gitRemote, () =>
+    checkLocalProjectLink(input),
+  );
   const remoteLink: ProjectRemoteLink = {
     hubId: check.hubId,
     hubUrl: check.hubUrl,
@@ -650,4 +673,199 @@ export function unlinkLocalProject(deps: LinkDeps, project: Project | null): voi
   forgetHubGatewayProject(p.id);
   deps.saveProjects();
   deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
+}
+
+// ── create a linked project (Add project, From a Hub) ─────────────────────
+
+export interface CreateLinkedInput {
+  hubId: string;
+  remoteProjectId: string;
+  /**
+   * An existing checkout of the project's repo. Omitted or empty: the project
+   * has no folder yet, and its first Local session asks for one.
+   */
+  folder?: string | null;
+  transport?: GitTransport;
+  gitRemote?: GitRemoteAction;
+  /** Engine for the local dev agent that runs this computer's Local sessions. */
+  engine?: string;
+}
+
+export interface NewLinkedProjectRow {
+  id: string;
+  name: string;
+  /** Empty when the project has no folder on this computer. */
+  cwd: string;
+  engine: string;
+}
+
+export interface CreateLinkedDeps extends LinkDeps {
+  getProjects: () => Project[];
+  /** True when a project or agent id is taken. */
+  idTaken: (id: string) => boolean;
+  /** Build the row (data dir, dev agent) without adding it to the list. */
+  buildProject: (row: NewLinkedProjectRow) => Project;
+}
+
+function sameHub(link: ProjectRemoteLink, hub: RemoteHub): boolean {
+  if (link.hubId && link.hubId === hub.id) return true;
+  return gitRemoteKey(link.hubUrl) !== null && gitRemoteKey(link.hubUrl) === gitRemoteKey(hub.url);
+}
+
+/** The local project already linked to `remoteProjectId` on `hub`, if any. */
+export function findLinkedProjectRow(
+  projects: Project[],
+  hub: RemoteHub,
+  remoteProjectId: string,
+): Project | null {
+  return (
+    projects.find(
+      (p) =>
+        !!p.remoteLink && p.remoteLink.projectId === remoteProjectId && sameHub(p.remoteLink, hub),
+    ) ?? null
+  );
+}
+
+function normalizeFolder(raw: string): string {
+  const expanded = raw.trim().replace(/^~(?=$|[\\/])/, process.env.HOME || '~');
+  if (!path.isAbsolute(expanded)) {
+    throw new ProjectLinkError('invalid_folder', 400, 'The folder must be an absolute path.');
+  }
+  const resolved = path.resolve(expanded);
+  const folder = resolved.length > 1 ? resolved.replace(/[\\/]+$/, '') : resolved;
+  let isDir = false;
+  try {
+    isDir = statSync(folder).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!isDir) throw new ProjectLinkError('invalid_folder', 400, `Not a folder: ${folder}`);
+  return folder;
+}
+
+function projectIdFor(base: string, taken: (id: string) => boolean): string {
+  const slug =
+    base
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60)
+      .replace(/-+$/g, '') || 'project';
+  if (!taken(slug)) return slug;
+  for (let n = 2; ; n++) {
+    if (!taken(`${slug}-${n}`)) return `${slug}-${n}`;
+  }
+}
+
+/**
+ * Add a remote Hub project as a project of this desktop app: one row whose
+ * `remoteLink` has `gateway` set, so its data is served from the Hub. With a
+ * folder, the folder must be a checkout of the project's repo (the same rule
+ * as linking). A project already added without a folder gets the folder
+ * attached instead of a second row.
+ */
+export function createLinkedProject(
+  deps: CreateLinkedDeps,
+  input: CreateLinkedInput,
+): Promise<{ project: Project; created: boolean }> {
+  // One at a time: the duplicate and folder checks hold across the awaited
+  // Hub and git calls only if no other add mutates the list meanwhile.
+  const run = createQueue.then(() => createLinkedProjectNow(deps, input));
+  createQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+let createQueue: Promise<void> = Promise.resolve();
+
+async function createLinkedProjectNow(
+  deps: CreateLinkedDeps,
+  input: CreateLinkedInput,
+): Promise<{ project: Project; created: boolean }> {
+  if (!isLocalBundledServer()) {
+    throw new ProjectLinkError(
+      'project_link_requires_local_mode',
+      400,
+      'Adding a project from a Hub is only available on the local desktop app.',
+    );
+  }
+  const folder = input.folder?.trim() ? normalizeFolder(input.folder) : null;
+  const hub = await findHub(input.hubId);
+  if (hub.status === 'signed_out') {
+    throw new ProjectLinkError(
+      'signed_out',
+      422,
+      `This app is signed out of ${hub.url}. Sign in again first.`,
+    );
+  }
+  // Confirms the project exists and the signed-in user can see it.
+  const info = await fetchRemoteProjectInfo(hub, input.remoteProjectId);
+  const projects = deps.getProjects();
+  const existing = findLinkedProjectRow(projects, hub, info.id);
+  if (existing && (existing.cwd || !folder)) {
+    throw new ProjectLinkError(
+      'already_added',
+      409,
+      `${info.name} is already in this app as ${existing.name}.`,
+      { projectId: existing.id },
+    );
+  }
+  if (folder) {
+    const user = projects.find(
+      (p) => p !== existing && typeof p.cwd === 'string' && p.cwd && path.resolve(p.cwd) === folder,
+    );
+    if (user) {
+      throw new ProjectLinkError(
+        'folder_in_use',
+        409,
+        `${folder} is already open in this app as ${user.name}. Pick another folder, or link that project from its settings.`,
+        { projectId: user.id },
+      );
+    }
+  }
+  const check = folder
+    ? await ensureFolderRemote(folder, input.gitRemote, () =>
+        checkFolderLink(hub, folder, info.id, input.transport),
+      )
+    : null;
+  const source: RemoteRepoSource = check?.source ?? info.source ?? 'hub';
+  const githubRepo = check ? check.githubRepo : info.githubRepo;
+  const remoteLink: ProjectRemoteLink = {
+    hubId: hub.id,
+    hubUrl: hub.url,
+    projectId: info.id,
+    projectName: info.name,
+    gitRemoteName: check?.matchedRemote ?? '',
+    source,
+    ...(source === 'github' && githubRepo ? { githubRepo } : {}),
+    linkedAt: (deps.now?.() ?? new Date()).toISOString(),
+    gateway: true,
+  };
+
+  let project: Project;
+  let created: boolean;
+  if (existing) {
+    existing.cwd = folder!;
+    existing.workInPlace = true;
+    existing.remoteLink = remoteLink;
+    project = existing;
+    created = false;
+  } else {
+    project = deps.buildProject({
+      id: projectIdFor(info.id, deps.idTaken),
+      name: info.name,
+      cwd: folder ?? '',
+      engine: input.engine?.trim() || 'claude-code',
+    });
+    project.workInPlace = true;
+    project.remoteLink = remoteLink;
+    projects.push(project);
+    created = true;
+  }
+  forgetHubGatewayProject(project.id);
+  deps.saveProjects();
+  deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
+  return { project, created };
 }

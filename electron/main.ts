@@ -176,7 +176,12 @@ import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-br
 import { createDevtoolsRouter } from './debug-browser-control.js';
 import { createDebugBrowserPerf, nodePerfFiles } from './debug-browser-perf.js';
 import { agentActiveOf, agentIdleOf } from './debug-browser-debugger.js';
-import { cloneProjectRepo, parseGhGitProtocol } from './hub-repo-clone.js';
+import { cloneProjectRepo, parseGhGitProtocol, type RepoSource } from './hub-repo-clone.js';
+import {
+  CLONE_HUB_PROJECT_CHANNEL,
+  cloneHubProject,
+  type CloneHubProjectResult,
+} from './add-project-clone.js';
 import {
   createCodeServerQuitGuard,
   createCodeServerRuntime,
@@ -2198,6 +2203,90 @@ ipcMain.on(LOCAL_MACHINE_ID_CHANNEL, (event) => {
   }
 });
 
+/** Clone a remote Hub project's repo into `<parent>/<project id>`, with the dock progress bar. */
+async function cloneRemoteProjectRepo(
+  win: BrowserWindow | null | undefined,
+  args: {
+    hubUrl: string;
+    projectId: string;
+    projectName: string;
+    repo: RepoSource;
+    parent: string;
+    onProgress?: (line: string) => void;
+  },
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  const gitEnv = { ...process.env, PATH: mergeElectronServerPath(process.env.PATH) };
+  win?.setProgressBar(2);
+  try {
+    return await cloneProjectRepo(
+      {
+        env: gitEnv,
+        getKey: (url) => remoteHubService.getKey({ url }).key,
+        preferredTransport: () =>
+          new Promise((resolve) => {
+            execFile(
+              'gh',
+              ['config', 'get', 'git_protocol', '-h', 'github.com'],
+              { env: gitEnv, timeout: 5_000, windowsHide: true },
+              (err, stdout) => resolve(err ? null : parseGhGitProtocol(String(stdout))),
+            );
+          }),
+        spawnGit: (gitArgs, opts) =>
+          spawn('git', gitArgs, {
+            cwd: opts.cwd,
+            env: opts.env,
+            stdio: ['ignore', 'ignore', 'pipe'],
+            windowsHide: true,
+          }),
+      },
+      args,
+    );
+  } finally {
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+  }
+}
+
+let addProjectCloneInFlight = false;
+
+// Add project, From a Hub, "Clone into a folder": only the app's own local UI.
+ipcMain.handle(
+  CLONE_HUB_PROJECT_CHANNEL,
+  async (event, payload): Promise<CloneHubProjectResult> => {
+    if (!senderIsLocalUi(event)) return { ok: false, error: 'Not allowed from this page.' };
+    const unavailable = localServerUnavailable();
+    if (unavailable) return { ok: false, error: unavailable };
+    if (addProjectCloneInFlight) return { ok: false, error: 'A clone is already running.' };
+    addProjectCloneInFlight = true;
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    try {
+      return await cloneHubProject(
+        {
+          hubs: () => remoteHubService.list(),
+          repoSource: (hubId, remoteProjectId) =>
+            createLocalServerApi(localServerApiBase()).repoSource(hubId, remoteProjectId),
+          pickFolder: async (title) => {
+            const opts = {
+              properties: ['openDirectory' as const, 'createDirectory' as const],
+              title,
+              message: title,
+            };
+            const result = win
+              ? await dialog.showOpenDialog(win, opts)
+              : await dialog.showOpenDialog(opts);
+            return result.canceled ? null : (result.filePaths[0] ?? null);
+          },
+          cloneRepo: (args) => cloneRemoteProjectRepo(win, args),
+        },
+        payload,
+      );
+    } catch (err) {
+      return { ok: false, error: (err as Error)?.message || 'Clone failed.' };
+    } finally {
+      addProjectCloneInFlight = false;
+    }
+  },
+);
+
 ipcMain.handle(
   PREPARE_LOCAL_SESSION_CHANNEL,
   async (event, payload): Promise<StartLocalSessionResult> => {
@@ -2233,51 +2322,7 @@ ipcMain.handle(
               allow: (hubUrl) => desktopRunner.setAllowed(hubUrl, true),
               refreshFolders: () => desktopRunner.refreshFolders(),
             },
-            cloneRepo: async ({
-              hubUrl,
-              projectId: remoteProjectId,
-              projectName,
-              repo,
-              parent: into,
-              onProgress,
-            }) => {
-              const gitEnv = { ...process.env, PATH: mergeElectronServerPath(process.env.PATH) };
-              parent?.setProgressBar(2);
-              try {
-                return await cloneProjectRepo(
-                  {
-                    env: gitEnv,
-                    getKey: (url) => remoteHubService.getKey({ url }).key,
-                    preferredTransport: () =>
-                      new Promise((resolve) => {
-                        execFile(
-                          'gh',
-                          ['config', 'get', 'git_protocol', '-h', 'github.com'],
-                          { env: gitEnv, timeout: 5_000, windowsHide: true },
-                          (err, stdout) => resolve(err ? null : parseGhGitProtocol(String(stdout))),
-                        );
-                      }),
-                    spawnGit: (args, opts) =>
-                      spawn('git', args, {
-                        cwd: opts.cwd,
-                        env: opts.env,
-                        stdio: ['ignore', 'ignore', 'pipe'],
-                        windowsHide: true,
-                      }),
-                  },
-                  {
-                    hubUrl,
-                    projectId: remoteProjectId,
-                    projectName,
-                    repo,
-                    parent: into,
-                    onProgress,
-                  },
-                );
-              } finally {
-                if (parent && !parent.isDestroyed()) parent.setProgressBar(-1);
-              }
-            },
+            cloneRepo: (args) => cloneRemoteProjectRepo(parent, args),
             dialogs: {
               chooseFolderSource: async ({ projectName }) => {
                 const opts = {
