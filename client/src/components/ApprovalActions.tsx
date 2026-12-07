@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import {
+  alwaysAllowLabel,
   answerErrorMessage,
   type ApprovalDecision,
   type ApprovalWire,
@@ -11,14 +12,14 @@ import { api } from '../utils/api';
 export const APPROVAL_WS_EVENT = 'agenthub:approval';
 
 interface ApprovalActionsProps {
-  approval: Pick<ApprovalWire, 'id' | 'canRemember'>;
+  approval: Pick<ApprovalWire, 'id' | 'canRemember' | 'rememberScope'>;
   /** Called after the server accepted the answer, or said it is no longer waiting. */
   onSettled: (approvalId: string, decision: ApprovalDecision | null) => void;
   size?: 'sm' | 'md';
   testIdPrefix?: string;
 }
 
-/** Allow once / Always allow / Deny buttons for one pending approval. */
+/** Allow once / Always allow (or Allow for this session) / Deny buttons for one pending approval. */
 export default function ApprovalActions({
   approval,
   onSettled,
@@ -66,7 +67,7 @@ export default function ApprovalActions({
         {approval.canRemember &&
           button(
             'always_allow',
-            'Always allow',
+            alwaysAllowLabel(approval),
             'bg-gray-700 hover:bg-gray-600 text-gray-100 border border-gray-600',
           )}
         {button('deny', 'Deny', 'bg-red-700/80 hover:bg-red-600 text-white')}

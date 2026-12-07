@@ -25,6 +25,10 @@ import {
   type ApprovalRule,
 } from './approvals-store.js';
 import { activeServerProfileKey } from './desktop/server-profile-scope.js';
+import {
+  CHROME_SESSION_APPROVAL_ACTION,
+  type ApprovalRememberScope,
+} from '../shared/utils/approvals.js';
 
 export const APPROVAL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 export const APPROVAL_TARGET_MAX_CHARS = 500;
@@ -147,14 +151,27 @@ export function serializeApproval(a: ApprovalRequest) {
     status: a.status,
     resolution: a.resolution,
     ruleId: a.ruleId,
-    canRemember: canRemember(a),
+    canRemember: rememberScope(a) !== null,
+    rememberScope: rememberScope(a),
     requestedAt: a.requestedAt,
     expiresAt: a.expiresAt,
     resolvedAt: a.resolvedAt,
   };
 }
 
+/** The Chrome access approval: its remembering answer grants this session only. */
+function isChromeSessionApproval(a: Pick<ApprovalRequest, 'action' | 'commandTool'>): boolean {
+  return a.action === CHROME_SESSION_APPROVAL_ACTION && !a.commandTool;
+}
+
+function rememberScope(a: ApprovalRequest): ApprovalRememberScope | null {
+  if (isChromeSessionApproval(a)) return 'session';
+  return canRemember(a) ? 'rule' : null;
+}
+
+/** Whether Always allow saves a rule for this request. */
 function canRemember(a: ApprovalRequest): boolean {
+  if (isChromeSessionApproval(a)) return false;
   if (!a.userId || !a.projectId) return false;
   if (a.commandTool) return !!a.commandKey;
   return !!a.domain;
@@ -367,6 +384,12 @@ export async function runApprovalReActStep(
     return errorOutcome(
       'approval request needs `action`: a short verb such as "send", "submit", "delete", "purchase" or "publish".',
       'bad_action',
+    );
+  }
+  if (action === CHROME_SESSION_APPROVAL_ACTION) {
+    return errorOutcome(
+      `\`${action}\` is reserved: the chrome tool asks the human itself the first time a session uses their Chrome.`,
+      'reserved_action',
     );
   }
   const target = (input.target ?? '').trim().slice(0, APPROVAL_TARGET_MAX_CHARS);

@@ -870,6 +870,9 @@ export function formatDevtoolsData(
     case 'coverage':
       return [head, '', ...formatPerfData(data)];
     case 'flow_internal':
+    case 'chrome_access':
+    case 'chrome_access_done':
+    case 'probe':
       return [head];
     default:
       return [head, '', data.summary];

@@ -5,6 +5,16 @@
  */
 
 export type ApprovalDecision = 'allow_once' | 'always_allow' | 'deny';
+
+/**
+ * Action of the approval the first `chrome` op of a session raises. Its
+ * remembering answer is "Allow for this session": it grants that session only
+ * and saves no rule. Agents cannot raise a request with this action.
+ */
+export const CHROME_SESSION_APPROVAL_ACTION = 'use_chrome';
+
+/** What the remembering answer keeps: a saved rule, or a grant for this session only. */
+export type ApprovalRememberScope = 'rule' | 'session';
 export type ApprovalStatusWire = 'pending' | 'allowed' | 'denied' | 'cancelled';
 
 /** Shape of `serializeApproval` from `GET /api/me/approvals`. */
@@ -23,6 +33,8 @@ export interface ApprovalWire {
   resolution: string | null;
   ruleId: string | null;
   canRemember: boolean;
+  /** Absent from older servers, which only remember rules. */
+  rememberScope?: ApprovalRememberScope | null;
   requestedAt: number;
   expiresAt: number;
   resolvedAt: number | null;
@@ -145,6 +157,8 @@ export function formatApprovalExpiry(expiresAt: number, now: number = Date.now()
   return `expires in ${Math.floor(minutes / 60)}h`;
 }
 
+const CHROME_ACTION_LABEL = 'use';
+
 /** Verbs for the actions an "Ask before commands" hook raises. */
 const COMMAND_ACTION_LABELS: Record<string, string> = {
   run_command: 'run',
@@ -160,17 +174,27 @@ export function describeApproval(
   a: Pick<ApprovalWire, 'action' | 'target'> & { commandTool?: string | null },
 ): string {
   const target = a.target.length > 140 ? `${a.target.slice(0, 137)}...` : a.target;
-  const action = (a.commandTool && COMMAND_ACTION_LABELS[a.action]) || a.action;
+  const action =
+    (a.commandTool && COMMAND_ACTION_LABELS[a.action]) ||
+    (a.action === CHROME_SESSION_APPROVAL_ACTION ? CHROME_ACTION_LABEL : a.action);
   return target ? `${action} ${target}` : action;
 }
 
+/** Label of the remembering button: "Always allow", or "Allow for this session". */
+export function alwaysAllowLabel(a: { rememberScope?: ApprovalRememberScope | null }): string {
+  return a.rememberScope === 'session' ? 'Allow for this session' : 'Always allow';
+}
+
 /** Confirmation copy after a decision lands. */
-export function decisionResultLabel(decision: ApprovalDecision): string {
+export function decisionResultLabel(
+  decision: ApprovalDecision,
+  a: { rememberScope?: ApprovalRememberScope | null } = {},
+): string {
   switch (decision) {
     case 'allow_once':
       return 'Allowed once';
     case 'always_allow':
-      return 'Always allowed';
+      return a.rememberScope === 'session' ? 'Allowed for this session' : 'Always allowed';
     case 'deny':
       return 'Denied';
   }

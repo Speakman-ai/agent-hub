@@ -23,11 +23,17 @@ import {
 } from '../shared/utils/devtoolsTool.js';
 import { isCloudInspectOp, runCloudInspectStep } from './browser-devtools.js';
 import {
+  chromePromptSectionFor,
   parseChromeAction,
   runChromeReActStep,
   type ChromeAction,
 } from './chrome-extension/chrome-react.js';
 import { chromeTransportFor } from './chrome-extension/session-transport.js';
+import {
+  chromeSessionLive,
+  createChromeSessionGate,
+  createRelayedChromeSessionGate,
+} from './chrome-extension/chrome-session-grant.js';
 import {
   resolveScreenshotDataDir,
   saveBrowserScreenshot,
@@ -5286,6 +5292,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           isFirstMessage || !engineResumesAcrossTurns(engine),
         );
       }
+      // The owner's Chrome is described only while their extension is connected.
+      enrichedPrompt += await chromePromptSectionFor(
+        chromeTransportFor({
+          sessionId,
+          ownerUserId: session!.owner_user_id ?? null,
+          sessionName: session!.name ?? null,
+          cloudRun: isCloudRunLocalSession(sessionId),
+        }),
+        sessionId,
+        isFirstMessage || !engineResumesAcrossTurns(engine),
+      );
 
       const finalPrompt = promptWithHistory + imagePromptSuffix;
 
@@ -7560,13 +7577,37 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
               if (action.tool === 'chrome' && action.chrome) {
                 const cloudRun = isCloudRunLocalSession(sessionId);
+                const chromeTransport = chromeTransportFor({
+                  sessionId,
+                  ownerUserId: session!.owner_user_id ?? null,
+                  sessionName: session!.name ?? null,
+                  cloudRun,
+                });
                 const c = await runChromeReActStep(sessionId, action.chrome, {
-                  transport: chromeTransportFor({
-                    sessionId,
-                    ownerUserId: session!.owner_user_id ?? null,
-                    sessionName: session!.name ?? null,
-                    cloudRun,
-                  }),
+                  transport: chromeTransport,
+                  // Only the owner's answer opens their Chrome to this session;
+                  // a desktop-run session's Hub raises and holds that answer.
+                  sessionGate: cloudRun
+                    ? createRelayedChromeSessionGate(chromeTransport, {
+                        isCancelled: () => isReactChainCancelRequested(sessionId),
+                      })
+                    : createChromeSessionGate(
+                        {
+                          sessionId,
+                          ownerUserId: session!.owner_user_id ?? null,
+                          agentId: agent.id,
+                          agentName: agent.name,
+                          projectId: project?.id ?? null,
+                          sessionName: session!.name ?? null,
+                        },
+                        { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                        {
+                          sessionLive: () =>
+                            chromeSessionLive(
+                              stmts.getSession.get(sessionId) as SessionRow | undefined,
+                            ),
+                        },
+                      ),
                   sitePolicy: devtoolsSitePolicyFor({
                     sessionId,
                     cloudRun,

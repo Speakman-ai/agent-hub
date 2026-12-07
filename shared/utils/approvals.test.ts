@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alwaysAllowLabel,
   answerErrorMessage,
+  CHROME_SESSION_APPROVAL_ACTION,
+  decisionResultLabel,
   approvalIdFromNotification,
   describeApproval,
   formatApprovalExpiry,
@@ -158,5 +161,23 @@ describe('groupCommandApprovalRules', () => {
     ]);
     expect(groups.map((g) => g.label)).toEqual(['Alpha', 'Zeta']);
     expect(groups[0].rules.map((r) => r.id)).toEqual(['c4', 'c3', 'c2']);
+  });
+});
+
+describe('session-scoped remembering (Chrome access)', () => {
+  it('labels the remembering answer by its scope', () => {
+    expect(alwaysAllowLabel({ rememberScope: 'session' })).toBe('Allow for this session');
+    expect(alwaysAllowLabel({ rememberScope: 'rule' })).toBe('Always allow');
+    expect(alwaysAllowLabel({})).toBe('Always allow');
+    expect(decisionResultLabel('always_allow', { rememberScope: 'session' })).toBe(
+      'Allowed for this session',
+    );
+    expect(decisionResultLabel('always_allow')).toBe('Always allowed');
+  });
+
+  it('describes the Chrome access request in plain words', () => {
+    expect(
+      describeApproval({ action: CHROME_SESSION_APPROVAL_ACTION, target: 'your Chrome' }),
+    ).toBe('use your Chrome');
   });
 });

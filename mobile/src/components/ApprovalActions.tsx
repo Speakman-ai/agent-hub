@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
+  alwaysAllowLabel,
   answerErrorMessage,
   type ApprovalDecision,
   type ApprovalWire,
@@ -9,13 +10,13 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 
 interface Props {
-  approval: Pick<ApprovalWire, 'id' | 'canRemember'>;
+  approval: Pick<ApprovalWire, 'id' | 'canRemember' | 'rememberScope'>;
   /** Called after the server accepted the answer, or said it is no longer waiting. */
   onSettled: (approvalId: string, decision: ApprovalDecision | null) => void;
   testIDPrefix?: string;
 }
 
-/** Allow once / Always allow / Deny for one pending approval (web parity). */
+/** Allow once / Always allow (or Allow for this session) / Deny for one pending approval (web parity). */
 export default function ApprovalActions({ approval, onSettled, testIDPrefix = 'approval' }: Props) {
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +60,7 @@ export default function ApprovalActions({ approval, onSettled, testIDPrefix = 'a
       <View style={styles.row}>
         {button('allow_once', 'Allow once', styles.allow, styles.lightText)}
         {approval.canRemember
-          ? button('always_allow', 'Always allow', styles.always, styles.alwaysText)
+          ? button('always_allow', alwaysAllowLabel(approval), styles.always, styles.alwaysText)
           : null}
         {button('deny', 'Deny', styles.deny, styles.lightText)}
       </View>

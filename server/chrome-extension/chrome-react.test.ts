@@ -1,5 +1,7 @@
 import {
+  chromeConnected,
   chromeOpClass,
+  chromePromptSectionFor,
   parseChromeAction,
   runChromeReActStep,
   type ChromeTransport,
@@ -134,9 +136,41 @@ describe('runChromeReActStep', () => {
     const out = await runChromeReActStep('s1', { op: 'trace' }, { transport: offline, audit });
     expect(out.hostDetail).toBe('chrome_not_connected');
     expect(offline.drive.mock.calls[0][1]).toEqual({ op: 'probe' });
-    const online = transport((a) => ({ ok: false, op: a.op, code: 'no_tab', error: 'none' }), null);
+    const online = transport(
+      () => ({ ok: true, tab: null, data: { op: 'probe', connected: true } }),
+      null,
+    );
     const adv = await runChromeReActStep('s1', { op: 'trace' }, { transport: online, audit });
     expect(adv.hostDetail).toBe('desktop_only');
+  });
+
+  it('reads a relay as connected only on a successful probe', async () => {
+    for (const r of [
+      { ok: false, op: 'probe', code: 'timeout', error: 'The Hub did not answer in time.' },
+      { ok: false, op: 'probe', code: 'failed', error: 'boom' },
+      { ok: false, op: 'probe', code: 'no_tab', error: 'none' },
+      { ok: true, tab: null, data: { op: 'tabs', tabs: [] } },
+    ] as DevtoolsResult[]) {
+      expect(
+        await chromeConnected(
+          transport(() => r, null),
+          's1',
+        ),
+      ).toBe(false);
+      expect(
+        await chromePromptSectionFor(
+          transport(() => r, null),
+          's1',
+          true,
+        ),
+      ).toBe('');
+    }
+    const yes = transport(
+      () => ({ ok: true, tab: null, data: { op: 'probe', connected: true } }),
+      null,
+    );
+    expect(await chromeConnected(yes, 's1')).toBe(true);
+    expect(await chromePromptSectionFor(yes, 's1', true)).toContain('chrome tool');
   });
 
   it("opens a tab in the session's group unless the site is blocked", async () => {
