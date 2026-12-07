@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useApp } from '../context/AppContext';
 import { colors } from '../theme/colors';
+import ProjectViewTabs from '../components/ProjectViewTabs';
 import TopBar from '../components/TopBar';
 import ChatMessage from '../components/ChatMessage';
 import StreamingMessage from '../components/StreamingMessage';
@@ -559,6 +560,9 @@ export default function ChatScreen({
         <TopBar
           onOpenChatChannel={(channelId) => navigation.navigate('Hub', { tab: 'chat', channelId })}
         />
+      )}
+      {embedded || simple || hubSession ? null : (
+        <ProjectViewTabs navigation={navigation} active="chat" />
       )}
       {hubSession && onClearChat ? (
         <TouchableOpacity

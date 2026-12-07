@@ -2,7 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../utils/codeMode', () => ({ codeModeAvailable: () => true }));
+vi.mock('../../utils/codeMode', () => ({
+  codeModeAvailable: () => true,
+  codeModeElsewhereReason: () => null,
+}));
 vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.example.com' }));
 vi.mock('../EpicView', () => ({
   default: ({ epicId }: { epicId: string }) => <div data-testid="epic-view">{epicId}</div>,
@@ -22,7 +25,8 @@ import { workbenchOverlay, WORKBENCH_OVERLAY_SELECTOR } from './workbenchOverlay
 import OnDemandReviewButton from '../OnDemandReviewButton';
 import MessageInput from '../MessageInput';
 import DesktopSessionTitleBar from './DesktopSessionTitleBar';
-import CodeViewFrame, { CodeViewToggle } from './CodeViewFrame';
+import CodeViewFrame from './CodeViewFrame';
+import CodeViewToggle from './SessionViewSwitch';
 import { useCodeModeMenu } from '../../hooks/useCodeModeMenu';
 import { useCodeView, type UseCodeViewParams } from './useCodeView';
 import { CODE_VIEW_LAYOUT_KEY, type CodeViewApi, type MainViewTarget } from './codeViewModel';
@@ -520,7 +524,7 @@ function RoutedHarness({ api }: { api: CodeViewApi | null }) {
   );
 }
 
-describe('four session views in the main window', () => {
+describe('session views in the main window', () => {
   it('routes Board/Wiki through existing pages, hides the workbench and returns to the same session', async () => {
     const { api } = fakeCodeView();
     render(<RoutedHarness api={api} />);
@@ -534,10 +538,6 @@ describe('four session views in the main window', () => {
     expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('session-chat')).toBeNull();
     await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
-    fireEvent.click(screen.getByRole('button', { name: 'Wiki' }));
-    await flush();
-    expect(screen.getByTestId('route')).toHaveTextContent('wiki');
-    expect(screen.getByRole('button', { name: 'Wiki' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Code' }));
     await flush();
     expect(screen.getByTestId('session-chat')).toBeTruthy();
@@ -591,7 +591,10 @@ describe('four session views in the main window', () => {
     expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
     act(() => emit('focusPanelTab', { ...REF, tab: 'wiki' }));
     await flush();
-    expect(screen.getByRole('button', { name: 'Wiki' })).toHaveAttribute('aria-pressed', 'true');
+    // Wiki is a More page: the session keeps its bar, none of the three is marked.
+    expect(screen.getByTestId('route')).toHaveTextContent('wiki');
+    for (const name of ['Chat', 'Code', 'Board'])
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'false');
     await waitFor(() => expect(api.setRect).toHaveBeenLastCalledWith(null));
   });
 });
@@ -651,9 +654,10 @@ it('native view requests share title-bar navigation and keep the session on Boar
       await flush();
       expect(screen.getByTestId('selected')).toHaveTextContent('s1');
       expect(screen.getByTestId('route')).toHaveTextContent(route);
-      expect(
-        screen.getByRole('button', { name: view[0].toUpperCase() + view.slice(1) }),
-      ).toHaveAttribute('aria-pressed', 'true');
+      if (view !== 'wiki')
+        expect(
+          screen.getByRole('button', { name: view[0].toUpperCase() + view.slice(1) }),
+        ).toHaveAttribute('aria-pressed', 'true');
     }
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     act(() => request('code'));

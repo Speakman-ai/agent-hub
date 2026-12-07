@@ -1,19 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import Sidebar from './Sidebar';
 import { api } from '../utils/api';
 import { saveConnectionConfig } from '../utils/connection';
 import { HUB_WORKSPACE_PANES, type HubWorkspacePane } from '@shared/utils/hub';
-
-// ProjectSwitcher loads group labels on mount and repeats the active project's
-// name; stub it and keep its props so tests can drive a switch.
-const switcherProps = vi.hoisted(() => ({ current: null as any }));
-(vi as any).mock('./ProjectSwitcher.jsx', () => ({
-  default: (props: any) => {
-    switcherProps.current = props;
-    return <div data-testid="project-switcher-stub" />;
-  },
-}));
 
 (vi as any).mock('./KanbanSidebarEpicsPanel.jsx', () => ({
   default: () => <div data-testid="kanban-sidebar-epics-panel" />,
@@ -21,8 +11,6 @@ const switcherProps = vi.hoisted(() => ({ current: null as any }));
 
 // getServerBase is invoked from a useEffect that fetches /api/health. Stub fetch.
 beforeEach(() => {
-  // Sidebar now persists nav-group collapse state to localStorage; clear it
-  // between tests so persisted state never leaks across cases.
   localStorage.clear();
   (globalThis as any).fetch = vi.fn().mockResolvedValue({
     ok: true,
@@ -94,16 +82,6 @@ const buildProps = (overrides: any = {}) => {
     changesReadyBySession: { 's-pr': { branch: 'feat/foo' } },
     ...overrides,
   };
-};
-
-// Nav groups default to COLLAPSED. Tests that assert on items *inside* a group
-// (visibility, navigation, active highlight) seed localStorage with every group
-// expanded before render. Collapse-by-default / persistence has dedicated tests.
-const NAV_GROUP_KEYS = ['git', 'planning', 'support', 'ai', 'settings'];
-const seedNavGroupsExpanded = (projectId = PROJECT_ID) => {
-  const state: Record<string, boolean> = {};
-  for (const key of NAV_GROUP_KEYS) state[`${projectId}:${key}`] = false;
-  localStorage.setItem('sidebarNavGroupsCollapsed', JSON.stringify(state));
 };
 
 describe('Sidebar — loading overlay', () => {
@@ -225,49 +203,6 @@ describe('Sidebar — Hub nav (global home)', () => {
     expect(link).toHaveTextContent('Jarvis');
     expect(screen.getByTestId('sidebar-home-server-agent-badge')).toHaveTextContent('3');
     expect(link.className).toContain('bg-gray-800');
-  });
-});
-
-describe('Sidebar — per-project Epics nav', () => {
-  // Epics lives in the (collapsed-by-default) Planning group; expand it first.
-  beforeEach(() => {
-    seedNavGroupsExpanded();
-  });
-
-  it('renders an Epics link in the project menu and navigates to the epics view', () => {
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate })} />);
-    const epicsLink = screen.getByTestId(`sidebar-epics-link-${PROJECT_ID}`);
-    expect(epicsLink).toHaveTextContent('Epics');
-    fireEvent.click(epicsLink);
-    expect(onNavigate).toHaveBeenCalledWith(`epics:${PROJECT_ID}`);
-  });
-
-  it('marks the Epics link active on both the list and the epic-detail views', () => {
-    const { rerender } = render(
-      <Sidebar {...buildProps({ currentView: `epics:${PROJECT_ID}` })} />,
-    );
-    expect(screen.getByTestId(`sidebar-epics-link-${PROJECT_ID}`).className).toContain(
-      'bg-gray-800',
-    );
-    rerender(<Sidebar {...buildProps({ currentView: `epic:${PROJECT_ID}:ep-9` })} />);
-    expect(screen.getByTestId(`sidebar-epics-link-${PROJECT_ID}`).className).toContain(
-      'bg-gray-800',
-    );
-  });
-
-  it('renders the Epics link for workflow-mode projects', () => {
-    const projects = [
-      {
-        id: PROJECT_ID,
-        name: 'Workflow Project',
-        color: '#22d3ee',
-        mode: 'workflow',
-        agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-      },
-    ];
-    render(<Sidebar {...buildProps({ projects })} />);
-    expect(screen.getByTestId(`sidebar-epics-link-${PROJECT_ID}`)).toBeInTheDocument();
   });
 });
 
@@ -1029,78 +964,8 @@ describe('Sidebar — version footer (server-only in browser)', () => {
   });
 });
 
-describe('Sidebar — project switcher', () => {
-  it('renders the project switcher in the browser and in Electron', () => {
-    const view = render(<Sidebar {...buildProps()} />);
-    expect(screen.getByTestId('project-switcher-stub')).toBeInTheDocument();
-    view.unmount();
-    const origElectronAPI = globalThis.window.electronAPI;
-    globalThis.window.electronAPI = { isElectron: true } as any;
-    try {
-      render(<Sidebar {...buildProps()} />);
-      expect(screen.getByTestId('project-switcher-stub')).toBeInTheDocument();
-      expect(screen.queryByTestId('org-switcher-stub')).not.toBeInTheDocument();
-    } finally {
-      if (origElectronAPI === undefined) {
-        delete (globalThis as any).window.electronAPI;
-      } else {
-        globalThis.window.electronAPI = origElectronAPI;
-      }
-    }
-  });
-
-  it('opens the chosen project in chat without reloading', () => {
-    const onSelectAgent = vi.fn();
-    const onNavigate = vi.fn();
-    const projects = [
-      ...buildProps().projects,
-      {
-        id: 'proj-2',
-        name: 'Other Project',
-        agents: [{ id: 'agent-3', name: 'Other Agent', active: true }],
-      },
-    ];
-    render(
-      <Sidebar {...buildProps({ projects, onSelectAgent, onNavigate, currentView: 'todos' })} />,
-    );
-    expect(switcherProps.current.activeProjectId).toBe(PROJECT_ID);
-    switcherProps.current.onSelect('proj-2');
-    expect(onSelectAgent).toHaveBeenCalledWith('agent-3');
-    expect(onNavigate).toHaveBeenCalledWith('chat');
-  });
-
-  it('stays on the board when switching from it', () => {
-    const onNavigate = vi.fn();
-    const onSelectAgent = vi.fn();
-    render(
-      <Sidebar
-        {...buildProps({ onNavigate, onSelectAgent, kanbanProjectId: PROJECT_ID })}
-        currentView={`kanban:${PROJECT_ID}`}
-      />,
-    );
-    expect(switcherProps.current.activeProjectId).toBe(PROJECT_ID);
-    switcherProps.current.onSelect(PROJECT_ID);
-    expect(onNavigate).toHaveBeenCalledWith(`kanban:${PROJECT_ID}`);
-    expect(onSelectAgent).not.toHaveBeenCalled();
-  });
-
-  it('passes Add project and sends Sign in again to the saved sign-ins', () => {
-    const onAddProject = vi.fn();
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onAddProject, onNavigate })} />);
-    expect(switcherProps.current.onAddProject).toBe(onAddProject);
-    switcherProps.current.onSignInAgain({ id: PROJECT_ID });
-    expect(onNavigate).toHaveBeenCalledWith('settings:remote-hubs');
-  });
-});
-
 describe('Sidebar — reviewer agents are hidden from the agent list', () => {
-  // The Reviewer page link lives in the (collapsed-by-default) AI group.
-  beforeEach(() => {
-    seedNavGroupsExpanded();
-  });
-
-  it('does not render the reviewer agent row, but exposes the per-project Reviewer page link', () => {
+  it('does not render the reviewer agent row', () => {
     const reviewerId = 'reviewer-agent';
     const props = buildProps({
       projects: [
@@ -1126,26 +991,6 @@ describe('Sidebar — reviewer agents are hidden from the agent list', () => {
     expect(screen.getByText('Primary Agent')).toBeInTheDocument();
     // The reviewer agent row is suppressed entirely (it runs as an in-session advisor).
     expect(screen.queryByText('PR Reviewer Bot')).not.toBeInTheDocument();
-    // The dedicated per-project Reviewer page link lives in the AI group
-    // (seeded expanded above).
-    expect(screen.getByText('Reviewer')).toBeInTheDocument();
-  });
-
-  it('does not show the Reviewer page link for a project without a reviewer agent', () => {
-    const props = buildProps({
-      projects: [
-        {
-          id: PROJECT_ID,
-          name: 'Test Project',
-          color: '#22d3ee',
-          agents: [
-            { id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', role: 'lead', active: true },
-          ],
-        },
-      ],
-    });
-    render(<Sidebar {...props} />);
-    expect(screen.queryByText('Reviewer')).not.toBeInTheDocument();
   });
 
   it('still shows "New session" for a non-reviewer agent in the same project', () => {
@@ -1332,365 +1177,34 @@ describe('Sidebar — project reordering (drag & drop)', () => {
   });
 });
 
-describe('Sidebar — per-project nav groups', () => {
-  const GROUP_KEYS = NAV_GROUP_KEYS;
-
-  // Most tests in this block assert on items *inside* a group, so seed every
-  // group as expanded before render. Collapse-by-default and persistence have
-  // their own dedicated tests below (which clear this seed first).
-  beforeEach(() => {
-    seedNavGroupsExpanded();
-  });
-
-  const collapseGroup = (key: string) =>
-    fireEvent.click(screen.getByTestId(`sidebar-nav-group-${key}-${PROJECT_ID}` as any) as any);
-
-  // A repo-backed project so the repo-only Pulls surface is expected to render.
-  const repoProjects = () => [
-    {
-      id: PROJECT_ID,
-      name: 'Test Project',
-      color: '#22d3ee',
-      githubRepo: 'acme/test-project',
-      agents: [
-        { id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true },
-        { id: OTHER_AGENT_ID, name: 'Secondary Agent', color: '#a78bfa', active: true },
-      ],
-    },
-  ];
-
-  it('keeps project agents above the project menu in the sidebar', () => {
-    render(<Sidebar {...buildProps()} />);
-
-    expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toHaveClass('flex-col');
-    expect(screen.getByTestId(`sidebar-project-agents-${PROJECT_ID}`)).toHaveClass('order-1');
-    expect(screen.getByTestId(`sidebar-project-menu-wrap-${PROJECT_ID}`)).toHaveClass('order-2');
-  });
-
-  it('renders the five labeled nav-group headers', () => {
-    render(<Sidebar {...buildProps()} />);
-    for (const key of ['git', 'planning', 'support', 'ai', 'settings']) {
-      expect(screen.getByTestId(`sidebar-nav-group-${key}-${PROJECT_ID}`)).toBeInTheDocument();
-    }
-  });
-
-  it('shows every group item when the groups are expanded', () => {
-    render(<Sidebar {...buildProps({ projects: repoProjects() })} />);
-    // Git
-    expect(screen.getByRole('button', { name: 'Pulls' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Deployments' })).toBeInTheDocument();
-    // Planning
-    expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Epics' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Stats' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Notes' })).toBeInTheDocument();
-    // Support (the ticket page is now labeled "Customer Issues")
-    expect(screen.getByRole('button', { name: 'Customer Issues' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Threads' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Logs' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'RUM' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Replays' })).toBeInTheDocument();
-    // AI
-    expect(screen.getByRole('button', { name: 'Agents' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Skills' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Wiki' })).toBeInTheDocument();
-    // Settings
-    expect(screen.getByRole('button', { name: 'Project Configuration' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Finalize CI' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Previews' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Runners' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Dev server' })).toBeNull();
-  });
-
-  // Project crons are gone: the expanded project nav has no Cron Jobs entry.
-  it('does not render a Cron Jobs entry in the expanded project nav', () => {
-    render(<Sidebar {...buildProps({ projects: repoProjects() })} />);
-    expect(screen.getByRole('button', { name: 'Previews' })).toBeInTheDocument();
-    expect(screen.queryByText('Cron Jobs')).toBeNull();
-  });
-
-  it('collapses every nav group by default when there is no persisted state', () => {
-    // Drop the seeded-expanded state so we exercise the true default.
-    localStorage.clear();
-    render(<Sidebar {...buildProps({ projects: repoProjects() })} />);
-
-    // Group headers still render...
-    for (const key of GROUP_KEYS) {
-      expect(screen.getByTestId(`sidebar-nav-group-${key}-${PROJECT_ID}`)).toBeInTheDocument();
-    }
-    // ...but every group's items are hidden until the user expands it.
-    expect(screen.queryByRole('button', { name: 'Board' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Wiki' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Pulls' })).toBeNull();
-  });
-
-  it('persists a group expand across remounts and reflects it on reload', () => {
-    // Start from the true default (all collapsed).
-    localStorage.clear();
-    const { unmount } = render(<Sidebar {...buildProps()} />);
-    expect(screen.queryByRole('button', { name: 'Board' })).toBeNull();
-
-    // Expand the Planning group; its items appear.
-    fireEvent.click(screen.getByTestId(`sidebar-nav-group-planning-${PROJECT_ID}`) as any);
-    expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
-
-    // Remount (simulates a reload) — the expanded choice is restored from storage.
-    unmount();
-    render(<Sidebar {...buildProps()} />);
-    expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
-    // Groups the user never touched stay collapsed.
-    expect(screen.queryByRole('button', { name: 'Wiki' })).toBeNull();
-  });
-
-  // Regression: Pulls is a repo-only surface. A standard (non-workflow) project
-  // that is neither GitHub-backed nor Agent Hub-hosted must NOT show a Pulls link
-  // (it would navigate to an empty/invalid PR view). The Git group still renders
-  // for its Deployments item. Web must match mobile's `hasPulls` gate.
-  it('hides Pulls (but keeps the Git group) for a non-workflow project without a repo', () => {
-    const bareProject = {
-      id: PROJECT_ID,
-      name: 'No-Repo Project',
-      color: '#22d3ee',
-      // No githubRepo, no gitHost === 'agenthub', not a workflow.
-      agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-    };
-    render(<Sidebar {...buildProps({ projects: [bareProject] })} />);
-
-    expect(screen.queryByRole('button', { name: 'Pulls' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
-    // Git group is still present because Deployments is visible for non-workflow.
-    expect(screen.getByTestId(`sidebar-nav-group-git-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Deployments' })).toBeInTheDocument();
-  });
-
-  it('shows Pulls for an Agent Hub-hosted project without a GitHub repo', () => {
-    const hostedProject = {
-      id: PROJECT_ID,
-      name: 'Hosted Project',
-      color: '#22d3ee',
-      gitHost: 'agenthub',
-      agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-    };
-    render(<Sidebar {...buildProps({ projects: [hostedProject] })} />);
-
-    expect(screen.getByRole('button', { name: 'Pulls' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Repository' })).toBeInTheDocument();
-  });
-
-  it('collapses and re-expands a group when its header is clicked', () => {
-    render(<Sidebar {...buildProps()} />);
-    expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
-
-    collapseGroup('planning');
-    expect(screen.queryByRole('button', { name: 'Board' })).toBeNull();
-    // Collapsing one group leaves the others untouched.
-    expect(screen.getByRole('button', { name: 'Wiki' })).toBeInTheDocument();
-
-    collapseGroup('planning');
-    expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
-  });
-
-  it('shows the open pull request count beside Pulls', () => {
+describe('Sidebar — project pages live in the top bar', () => {
+  it('lists no project page links or project switcher', () => {
     render(
       <Sidebar
-        {...buildProps({ projects: repoProjects(), openPullCounts: { [PROJECT_ID]: 3 } })}
+        {...buildProps({
+          projects: buildProps().projects.map((p: any) => ({
+            ...p,
+            githubRepo: 'acme/test-project',
+            awsEnabled: true,
+          })),
+        })}
       />,
     );
-
-    const pulls = screen.getByText('Pulls').closest('button');
-    expect(pulls).not.toBeNull();
-    expect(within(pulls as HTMLElement).getByText('3')).toBeInTheDocument();
-  });
-
-  it('navigates from group items to the right view', () => {
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ projects: repoProjects(), onNavigate })} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Board' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`kanban:${PROJECT_ID}`);
-
-    fireEvent.click(screen.getByRole('button', { name: 'QA' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`qa:${PROJECT_ID}`);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Skills' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`skills:${PROJECT_ID}`);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Wiki' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith('wiki', PROJECT_ID);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Pulls' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith('pulls', PROJECT_ID);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Customer Issues' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith('support', PROJECT_ID);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Project Configuration' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`project-settings:${PROJECT_ID}`);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Finalize CI' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`runners:${PROJECT_ID}`);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Previews' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`devserver:${PROJECT_ID}`);
-  });
-
-  // Regression: Notes had no sidebar entry (keyboard-only) before this.
-  it('renders a Notes link that navigates to the notes view', () => {
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate })} />);
-
-    const notes = screen.getByRole('button', { name: 'Notes' });
-    expect(notes!).toBeInTheDocument();
-    fireEvent.click(notes as any);
-    expect(onNavigate!).toHaveBeenCalledWith('notes', PROJECT_ID);
-  });
-
-  it('renders a Wiki link (AI group) that navigates to the wiki view', () => {
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate })} />);
-
-    const wiki = screen.getByRole('button', { name: 'Wiki' });
-    expect(wiki!).toBeInTheDocument();
-    fireEvent.click(wiki as any);
-    expect(onNavigate!).toHaveBeenCalledWith('wiki', PROJECT_ID);
-  });
-
-  it('renders a Skills link (AI group) that navigates to the project skills view', () => {
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate })} />);
-
-    const skills = screen.getByRole('button', { name: 'Skills' });
-    expect(skills!).toBeInTheDocument();
-    fireEvent.click(skills as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`skills:${PROJECT_ID}`);
-  });
-
-  it('highlights the Skills link only on the matching project skills view', () => {
-    const { rerender } = render(
-      <Sidebar {...buildProps({ currentView: `skills:${PROJECT_ID}` })} />,
-    );
-    expect(screen.getByRole('button', { name: 'Skills' }).className).toContain('text-white');
-
-    rerender(<Sidebar {...buildProps({ currentView: 'skills:other-project' })} />);
-    expect(screen.getByRole('button', { name: 'Skills' }).className).not.toContain('text-white');
-  });
-
-  it('highlights the Wiki link only on the matching project wiki view', () => {
-    const { rerender } = render(
-      <Sidebar {...buildProps({ currentView: 'wiki', wikiProjectId: PROJECT_ID })} />,
-    );
-    expect(screen.getByRole('button', { name: 'Wiki' }).className).toContain('text-white');
-
-    rerender(<Sidebar {...buildProps({ currentView: 'wiki', wikiProjectId: 'other-project' })} />);
-    expect(screen.getByRole('button', { name: 'Wiki' }).className).not.toContain('text-white');
-  });
-
-  // Regression: the Notes active highlight depends on the `notesProjectId` prop
-  // being threaded from the parent (App.jsx). Lock in that the row highlights on
-  // the notes view for this project, and does NOT highlight for other views or
-  // a different project's notes.
-  it('highlights the Notes link only on the matching project notes view', () => {
-    // `text-white` is applied only by the active branch of projectMenuLinkClass
-    // (the inactive branch uses text-gray-500 + hover:bg-gray-800/50).
-    const { rerender } = render(
-      <Sidebar {...buildProps({ currentView: 'notes', notesProjectId: PROJECT_ID })} />,
-    );
-    expect(screen.getByRole('button', { name: 'Notes' }).className).toContain('text-white');
-
-    // Notes view, but for a different project → not highlighted here.
-    rerender(
-      <Sidebar {...buildProps({ currentView: 'notes', notesProjectId: 'other-project' })} />,
-    );
-    expect(screen.getByRole('button', { name: 'Notes' }).className).not.toContain('text-white');
-
-    // Different view entirely → not highlighted.
-    rerender(<Sidebar {...buildProps({ currentView: 'chat', notesProjectId: PROJECT_ID })} />);
-    expect(screen.getByRole('button', { name: 'Notes' }).className).not.toContain('text-white');
-  });
-
-  it('hides dev-only items and the whole Git group for workflow projects', () => {
-    const workflowProject = {
-      id: PROJECT_ID,
-      name: 'Workflow Project',
-      color: '#22d3ee',
-      mode: 'workflow',
-      agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-    };
-    render(<Sidebar {...buildProps({ projects: [workflowProject] })} />);
-
-    // The Git group has no visible items (no repo/pulls/deployments) → header hidden.
-    expect(screen.queryByTestId(`sidebar-nav-group-git-${PROJECT_ID}`)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Deployments' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Pulls' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Customer Issues' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Replays' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Security' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Runners' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Finalize CI' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Previews' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'RUM' })).toBeNull();
-
-    // Non-dev items are still present.
-    expect(screen.getByRole('button', { name: 'Board' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Wiki' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Agents' })).toBeInTheDocument();
-  });
-
-  it('does not render the Workflows entry (temporarily hidden)', () => {
-    render(<Sidebar {...buildProps()} />);
-    expect(screen.queryByRole('button', { name: 'Workflows' })).toBeNull();
-  });
-
-  it('does not render a project Autopilot settings entry', () => {
-    const props = buildProps();
-    const { rerender } = render(<Sidebar {...props} />);
-    expect(screen.queryByRole('button', { name: 'Autopilot' })).toBeNull();
-    rerender(
-      <Sidebar
-        {...props}
-        projects={props.projects.map((p: any) => ({ ...p, autopilotEnabled: true }))}
-      />,
-    );
-    expect(screen.queryByRole('button', { name: 'Autopilot' })).toBeNull();
-  });
-
-  it('hides AWS when the project has not enabled AWS', () => {
-    render(<Sidebar {...buildProps()} />);
-    expect(screen.queryByRole('button', { name: 'AWS' })).toBeNull();
-  });
-
-  it('renders AWS in the Support group when awsEnabled', () => {
-    const onNavigate = vi.fn();
-    const projects = [
-      {
-        id: PROJECT_ID,
-        name: 'Test Project',
-        color: '#22d3ee',
-        awsEnabled: true,
-        agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-      },
-    ];
-    render(<Sidebar {...buildProps({ projects, onNavigate })} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'AWS' } as any) as any);
-    expect(onNavigate!).toHaveBeenCalledWith(`aws:${PROJECT_ID}`);
-  });
-
-  it('renders Infrastructure and navigates to the project infra view when infraEnabled', () => {
-    const onNavigate = vi.fn();
-    const projects = [
-      {
-        id: PROJECT_ID,
-        name: 'Test Project',
-        color: '#22d3ee',
-        infraEnabled: true,
-        agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-      },
-    ];
-    render(<Sidebar {...buildProps({ projects, onNavigate })} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Infrastructure' } as any) as any);
-    expect(onNavigate).toHaveBeenCalledWith(`infra:${PROJECT_ID}`);
+    for (const name of [
+      'Board',
+      'Epics',
+      'QA',
+      'Wiki',
+      'Pulls',
+      'Skills',
+      'AWS',
+      'Project Configuration',
+      'Workflows',
+      'Autopilot',
+    ])
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByTestId(`sidebar-project-menu-${PROJECT_ID}`)).toBeNull();
+    expect(screen.queryByTestId('sidebar-project-switcher')).toBeNull();
   });
 });
 
@@ -1744,8 +1258,9 @@ describe('Sidebar kanban board mode', () => {
         />,
       );
 
-      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', inline: 'nearest' });
+      await waitFor(() =>
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', inline: 'nearest' }),
+      );
       expect(screen.getByTestId('kanban-sidebar-filters-anchor')).toBeInTheDocument();
     } finally {
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
@@ -1782,49 +1297,6 @@ describe('Sidebar — retired Designs and outer-orchestration chrome', () => {
   });
 });
 
-describe('Sidebar — Skills pending-lesson badge', () => {
-  const skillsButton = () => {
-    const label = screen.getByText('Skills');
-    // The label lives inside the Skills nav <button>; walk up to it.
-    const button = label.closest('button');
-    if (!button) throw new Error('Skills nav button not found');
-    return button;
-  };
-
-  it('badges the Skills nav entry with the pending learned-lesson count', () => {
-    seedNavGroupsExpanded();
-    render(<Sidebar {...buildProps({ skillImprovementCounts: { [PROJECT_ID]: 3 } })} />);
-    const button = skillsButton();
-    expect(within(button).getByText('3')).toBeInTheDocument();
-    expect(within(button).getByTitle('3 skill lessons pending review')).toBeInTheDocument();
-  });
-
-  it('uses the singular label for a single pending lesson', () => {
-    seedNavGroupsExpanded();
-    render(<Sidebar {...buildProps({ skillImprovementCounts: { [PROJECT_ID]: 1 } })} />);
-    expect(within(skillsButton()).getByTitle('1 skill lesson pending review')).toBeInTheDocument();
-  });
-
-  it('caps the badge at 99+', () => {
-    seedNavGroupsExpanded();
-    render(<Sidebar {...buildProps({ skillImprovementCounts: { [PROJECT_ID]: 150 } })} />);
-    expect(within(skillsButton()).getByText('99+')).toBeInTheDocument();
-  });
-
-  it('renders no badge when there are zero pending lessons', () => {
-    seedNavGroupsExpanded();
-    render(<Sidebar {...buildProps({ skillImprovementCounts: { [PROJECT_ID]: 0 } })} />);
-    expect(within(skillsButton()).queryByText('0')).not.toBeInTheDocument();
-  });
-
-  it('renders no badge when the count is absent for the project', () => {
-    seedNavGroupsExpanded();
-    render(<Sidebar {...buildProps({})} />);
-    // No numeric badge inside the Skills button.
-    expect(within(skillsButton()).queryByTitle(/pending review/)).not.toBeInTheDocument();
-  });
-});
-
 describe('Sidebar — workflow projects collapse like multi-agent ones', () => {
   // Regression: workflow projects are always seeded with exactly ONE agent, so
   // they fell into the single-agent "auto-expand" path — no collapse chevron,
@@ -1847,9 +1319,8 @@ describe('Sidebar — workflow projects collapse like multi-agent ones', () => {
   it('fully collapses a single-agent workflow project on header click', () => {
     render(<Sidebar {...workflowProps()} />);
 
-    // Expanded by default: project menu + agents block (with the auto-expanded
-    // active agent's sessions) are visible.
-    expect(screen.getByTestId(`sidebar-project-menu-wrap-${PROJECT_ID}`)).toBeInTheDocument();
+    // Expanded by default: the agents block (with the auto-expanded active
+    // agent's sessions) is visible.
     expect(screen.getByTestId(`sidebar-project-agents-${PROJECT_ID}`)).toBeInTheDocument();
     expect(screen.getByTestId('agent-sessions-list')).toBeInTheDocument();
 
@@ -1861,7 +1332,6 @@ describe('Sidebar — workflow projects collapse like multi-agent ones', () => {
     // Clicking the header collapses the WHOLE project, not just the agent.
     fireEvent.click(screen.getByText('Workflow Project') as any);
 
-    expect(screen.queryByTestId(`sidebar-project-menu-wrap-${PROJECT_ID}`)).not.toBeInTheDocument();
     expect(screen.queryByTestId(`sidebar-project-agents-${PROJECT_ID}`)).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-sessions-list')).not.toBeInTheDocument();
     // Chevron flips to the collapsed glyph.
@@ -1902,11 +1372,9 @@ describe('Sidebar — workflow projects collapse like multi-agent ones', () => {
     expect(header!.textContent).not.toContain('▾');
     expect(header!.textContent).not.toContain('▸');
 
-    // The project menu stays mounted regardless of header clicks.
-    expect(screen.getByTestId(`sidebar-project-menu-wrap-${PROJECT_ID}`)).toBeInTheDocument();
     fireEvent.click(screen.getByText('Solo Project') as any);
-    // Header click collapses the AGENT's sessions, not the project menu.
-    expect(screen.getByTestId(`sidebar-project-menu-wrap-${PROJECT_ID}`)).toBeInTheDocument();
+    // Header click collapses the AGENT's sessions, not the project.
+    expect(screen.getByTestId(`sidebar-project-agents-${PROJECT_ID}`)).toBeInTheDocument();
     expect(screen.queryByTestId('agent-sessions-list')).not.toBeInTheDocument();
   });
 });
@@ -2028,7 +1496,7 @@ describe('Sidebar organization sections', () => {
       },
     ];
     const onSelectOrganization = vi.fn();
-    render(<Sidebar {...buildProps({ projects, onSelectOrganization })} />);
+    const view = render(<Sidebar {...buildProps({ projects, onSelectOrganization })} />);
 
     await waitFor(() => expect(onSelectOrganization).toHaveBeenCalledWith('org-1'));
     expect(localStorage.getItem('sidebarSelectedOrganization')).toBe('org-1');
@@ -2037,8 +1505,11 @@ describe('Sidebar organization sections', () => {
     expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-project-row-proj-2')).toBeInTheDocument();
 
-    act(() => switcherProps.current.onSelect('proj-2'));
-    expect(onSelectOrganization).toHaveBeenLastCalledWith('independent');
+    // Switching projects in the top bar makes another agent active.
+    view.rerender(
+      <Sidebar {...buildProps({ projects, onSelectOrganization, activeAgentId: 'agent-3' })} />,
+    );
+    await waitFor(() => expect(onSelectOrganization).toHaveBeenLastCalledWith('independent'));
   });
 
   it('has no standalone Organization Settings footer button', async () => {

@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCodeView, type UseCodeViewParams } from './useCodeView';
 import type { CodeViewApi, CodeViewState } from './codeViewModel';
 
-vi.mock('../../utils/codeMode', () => ({ codeModeAvailable: () => true }));
+vi.mock('../../utils/codeMode', () => ({
+  codeModeAvailable: () => true,
+  codeModeElsewhereReason: () => null,
+}));
 vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.test' }));
 afterEach(() => {
   cleanup();

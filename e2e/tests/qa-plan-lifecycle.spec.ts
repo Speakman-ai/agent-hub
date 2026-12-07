@@ -10,6 +10,7 @@
 
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures.js';
+import { openTopBarPage } from '../topBar.js';
 
 const API_BASE = `http://localhost:${process.env.E2E_SERVER_PORT || 4051}`;
 
@@ -60,14 +61,10 @@ async function postResult(
   return (await res.json()) as { run: QaRun };
 }
 
-async function openQaPage(page: Page, projectId: string, projectName: string) {
+async function openQaPage(page: Page, projectId: string) {
   await page.goto('/');
   await page.waitForLoadState('networkidle');
-  const qaLink = page.getByTestId(`sidebar-qa-link-${projectId}`);
-  const planning = page.getByTestId(`sidebar-nav-group-planning-${projectId}`);
-  if (!(await planning.isVisible())) await page.getByText(projectName).first().click();
-  if (!(await qaLink.isVisible())) await planning.click();
-  await qaLink.click();
+  await openTopBarPage(page, projectId, 'qa');
   await expect(page.getByTestId('qa-page')).toBeVisible({ timeout: 10_000 });
 }
 
@@ -103,7 +100,7 @@ test.describe('QA plan lifecycle', () => {
     }
     const [cartCase, payCase] = (await planDetail(request, project.id, planId)).cases;
 
-    await openQaPage(page, project.id, project.name);
+    await openQaPage(page, project.id);
     await expect(page.getByTestId(`qa-plan-row-${planId}`)).toBeVisible();
     await page.getByTestId(`qa-plan-open-${planId}`).first().click();
 

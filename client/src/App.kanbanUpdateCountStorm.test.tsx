@@ -44,8 +44,15 @@ const ctl = vi.hoisted(() => ({
 }));
 
 (vi as any).mock('./components/Sidebar.jsx', () => ({
-  default: function MockSidebar({ openPullCounts }: any) {
-    return <div data-testid="sidebar">{openPullCounts['proj-1']}</div>;
+  default: function MockSidebar() {
+    return <div data-testid="sidebar" />;
+  },
+}));
+
+// The open pull count badges Pulls in the top bar's More menu.
+(vi as any).mock('./components/AppTopBar.jsx', () => ({
+  default: function MockAppTopBar({ destinationBadge }: any) {
+    return <div data-testid="open-pull-count">{destinationBadge({ key: 'pulls' })?.count}</div>;
   },
 }));
 
@@ -201,7 +208,7 @@ describe('App — kanban_update count-refresh storm', () => {
     await act(async () => {
       ctl.pullResolvers.shift()!({ pulls: [{ number: 1 }] });
     });
-    expect(screen.getByTestId('sidebar')).toHaveTextContent('1');
+    expect(screen.getByTestId('open-pull-count')).toHaveTextContent('1');
 
     await act(async () => {
       ctl.wsHandler({ type: 'kanban_update', projectId: 'proj-1' });
@@ -215,6 +222,6 @@ describe('App — kanban_update count-refresh storm', () => {
     await act(async () => {
       ctl.pullResolvers.shift()!({ pulls: [] });
     });
-    expect(screen.getByTestId('sidebar')).toHaveTextContent('0');
+    expect(screen.getByTestId('open-pull-count')).toHaveTextContent('0');
   });
 });

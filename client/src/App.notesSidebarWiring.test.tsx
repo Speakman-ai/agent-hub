@@ -1,13 +1,9 @@
 /**
- * App integration: the Notes sidebar link highlights for the active notes
- * project only because App threads its `notesProjectId` state down to
- * <Sidebar notesProjectId={...}> (mirrors pullsProjectId).
- *
- * Regression guard: a reviewer worried the prop might never be wired at the
- * caller, leaving the Notes row un-highlighted in the real app. This test
- * renders the real App (Sidebar mocked only to capture props), navigates to the
- * notes view via the same onNavigate the link uses, and asserts App passes the
- * project id through. It would fail if App stopped wiring notesProjectId.
+ * App integration: the top bar's More menu marks Notes open for the active
+ * notes project only because App passes its `notesProjectId` state to the
+ * destination check (mirrors pullsProjectId). Renders the real App with the
+ * top bar mocked to read that check, navigates the way a page link does, and
+ * would fail if App stopped wiring notesProjectId.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, act, waitFor, cleanup } from '@testing-library/react';
@@ -39,10 +35,19 @@ const ctl = vi.hoisted(() => ({
 (vi as any).mock('./components/Sidebar.jsx', () => ({
   default: function MockSidebar(p: any) {
     ctl.sidebarProps = p;
+    return <div data-testid="sidebar" />;
+  },
+}));
+
+// The top bar's More menu marks Notes open only for the project App threads
+// through its notesProjectId state.
+(vi as any).mock('./components/AppTopBar.jsx', () => ({
+  default: function MockAppTopBar(p: any) {
+    const notes = p.moreGroups.flatMap((g: any) => g.entries).find((e: any) => e.key === 'notes');
     return (
       <div
         data-testid="sidebar-notes-wiring"
-        data-notes-project={p.notesProjectId == null ? '' : String(p.notesProjectId)}
+        data-notes-project={notes && p.isDestinationActive(notes) ? p.activeProjectId : ''}
       />
     );
   },
@@ -150,7 +155,7 @@ describe('App — Notes sidebar prop wiring', () => {
     globalThis.window.electronAPI = origElectron;
   });
 
-  it('threads notesProjectId to Sidebar after navigating to the notes view', async () => {
+  it('marks Notes open in More after navigating to the notes view', async () => {
     const { getByTestId } = render(<App />);
 
     await waitFor(() => expect(typeof ctl.resolveProjects).toBe('function'), { timeout: 3000 });
@@ -179,6 +184,5 @@ describe('App — Notes sidebar prop wiring', () => {
     await waitFor(() => {
       expect(getByTestId('sidebar-notes-wiring')).toHaveAttribute('data-notes-project', 'proj-1');
     });
-    expect(ctl.sidebarProps!.notesProjectId).toBe('proj-1');
   });
 });

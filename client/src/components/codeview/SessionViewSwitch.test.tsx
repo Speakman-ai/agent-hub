@@ -1,6 +1,6 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CodeViewToggle } from './CodeViewFrame';
+import CodeViewToggle from './SessionViewSwitch';
 import { useCodeView } from './useCodeView';
 import { sessionViewKey, writeSessionView } from './sessionViewStorage';
 import { sessionCodeViewChoice } from './sessionViews';
@@ -33,7 +33,7 @@ describe('session view choices', () => {
       true,
       false,
     ],
-    ['cloud', { id: 's', runner_kind: null }, false, false, false],
+    ['cloud, shown as its changes', { id: 's', runner_kind: null }, false, true, true],
   ])('%s has the expected Code entry', (_name, session, localUi, visible, enabled) => {
     window.electronAPI = {
       isElectron: true,
@@ -50,7 +50,8 @@ describe('session view choices', () => {
         {...sessionCodeViewChoice(session, offered)}
       />,
     );
-    for (const label of ['Chat', 'Board', 'Wiki'])
+    expect(screen.queryByRole('button', { name: 'Wiki' })).toBeNull();
+    for (const label of ['Chat', 'Board'])
       expect(screen.getByRole('button', { name: label })).toBeEnabled();
     const code = screen.queryByRole('button', { name: 'Code' });
     if (!visible) {
@@ -91,25 +92,42 @@ describe('session view choices', () => {
   });
 });
 
-it.each(['elsewhere', 'cloud', 'web'] as const)(
-  'restores Code as Chat when the session is %s',
+it('restores Code as Chat when the session runs on another machine', async () => {
+  window.electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'this-machine' };
+  writeSessionView(sessionViewKey(window.location.origin, 'p', 's'), 'code');
+  const { result } = renderHook(() =>
+    useCodeView({
+      api,
+      enabled: true,
+      session: { ...desktop, runner_machine_id: 'elsewhere' },
+      projectId: 'p',
+      onSessionPage: true,
+      insertIntoComposer: () => false,
+      sendToAgent: vi.fn(),
+      notify: vi.fn(),
+      openView: vi.fn(),
+      openLog: vi.fn(),
+    }),
+  );
+  await act(async () => {});
+  expect(result.current.view).toBe('chat');
+  expect(result.current.codeKind).toBeNull();
+  expect(result.current.codeDisabledReason).toBe('Opens on Office laptop');
+});
+
+it.each(['cloud', 'web'] as const)(
+  'restores Code for a %s session as its changes, not the editor',
   async (place) => {
     window.electronAPI =
       place === 'web'
         ? undefined
-        : {
-            openCodeMode: vi.fn(),
-            desktopRunnerMachineId: 'this-machine',
-          };
+        : { openCodeMode: vi.fn(), desktopRunnerMachineId: 'this-machine' };
     writeSessionView(sessionViewKey(window.location.origin, 'p', 's'), 'code');
     const { result } = renderHook(() =>
       useCodeView({
         api: place === 'web' ? null : api,
         enabled: true,
-        session:
-          place === 'cloud'
-            ? { id: 's', runner_kind: null }
-            : { ...desktop, runner_machine_id: 'elsewhere' },
+        session: { id: 's', runner_kind: null },
         projectId: 'p',
         onSessionPage: true,
         insertIntoComposer: () => false,
@@ -120,7 +138,9 @@ it.each(['elsewhere', 'cloud', 'web'] as const)(
       }),
     );
     await act(async () => {});
-    expect(result.current.view).toBe('chat');
+    expect(result.current.view).toBe('code');
+    expect(result.current.codeKind).toBe('changes');
+    expect(result.current.changesOnScreen).toBe(true);
     expect(result.current.onScreen).toBe(false);
   },
 );

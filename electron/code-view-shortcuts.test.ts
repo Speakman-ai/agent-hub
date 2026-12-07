@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   routeCodeViewKey,
+  matchSessionView,
   sessionViewMenuItems,
   mainWindowViewMenuItems,
   SESSION_VIEW_ACCELERATORS,
@@ -191,4 +192,52 @@ it('routes the macOS native menu to the upstream menu including commands absent 
   const items = view.submenu as Array<{ id: string; click: (...args: unknown[]) => void }>;
   items.find((i) => i.id === 'code-mode:editorMenu')!.click(null, null, {});
   expect(runCommand).toHaveBeenCalledWith('workbench.action.toggleMenuBar');
+});
+
+describe('top bar view keys from the editor and debug browser', () => {
+  const press = (
+    key: string,
+    mods: Partial<Record<'meta' | 'control' | 'alt' | 'shift', boolean>>,
+  ) => ({
+    type: 'keyDown',
+    key,
+    code: `Digit${key}`,
+    meta: false,
+    control: false,
+    alt: false,
+    shift: false,
+    ...mods,
+  });
+  it.each([
+    ['darwin', { meta: true }],
+    ['win32', { control: true }],
+    ['linux', { control: true }],
+  ] as const)('Cmd/Ctrl+1/2/3 switch to Chat, Code and Board on %s', (platform, mods) => {
+    for (const pane of ['editor', 'browser', 'panel'] as const) {
+      for (const [key, view] of [
+        ['1', 'chat'],
+        ['2', 'code'],
+        ['3', 'board'],
+      ] as const) {
+        expect(
+          routeCodeViewKey(press(key, mods), {
+            platform,
+            pane,
+            editorConnected: true,
+            active: true,
+            blocked: false,
+          }),
+        ).toEqual({ action: 'view', view });
+      }
+    }
+    expect(matchSessionView(press('1', { ...mods, alt: true }), platform)).toBeNull();
+  });
+
+  it('matches the keys the page binds', () => {
+    expect(SESSION_VIEW_ACCELERATORS.slice(0, 3).map((s) => s.accelerator)).toEqual([
+      'CmdOrCtrl+1',
+      'CmdOrCtrl+2',
+      'CmdOrCtrl+3',
+    ]);
+  });
 });

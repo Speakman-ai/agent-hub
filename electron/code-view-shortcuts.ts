@@ -18,10 +18,17 @@ import {
 export const SESSION_VIEW_CHANNEL = 'menu:session-view';
 export const SESSION_VIEWS = ['chat', 'code', 'board', 'wiki'] as const;
 export type SessionView = (typeof SESSION_VIEWS)[number];
-export const SESSION_VIEW_ACCELERATORS = SESSION_VIEWS.map((view, i) => ({
-  view,
-  accelerator: `CmdOrCtrl+Alt+Shift+${i + 1}`,
-}));
+/**
+ * Chat | Code | Board are the top bar's Cmd/Ctrl+1/2/3, the same keys the page
+ * binds (client/src/utils/shortcuts.ts), so they also work while the editor or
+ * the debug browser has focus. Wiki is a More page and keeps its chord.
+ */
+export const SESSION_VIEW_ACCELERATORS: Array<{ view: SessionView; accelerator: string }> = [
+  { view: 'chat', accelerator: 'CmdOrCtrl+1' },
+  { view: 'code', accelerator: 'CmdOrCtrl+2' },
+  { view: 'board', accelerator: 'CmdOrCtrl+3' },
+  { view: 'wiki', accelerator: 'CmdOrCtrl+Alt+Shift+4' },
+];
 
 export function sessionViewMenuItems(
   show: (view: SessionView) => void,
@@ -76,7 +83,7 @@ export function routeCodeViewKey(
     return { action: 'shell', shell: 'switchFocus' };
   const shortcut = matchShortcut(input, opts.platform);
   // The former window-switch keys collide with editor defaults. In the main
-  // window only the four session-view bindings above switch views.
+  // window only the session-view bindings above switch views.
   if (
     shortcut?.shell === 'cloudMode' ||
     shortcut?.shell === 'codeMode' ||
