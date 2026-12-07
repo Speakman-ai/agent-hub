@@ -45,6 +45,7 @@ import type {
   RunnerPtyExitFrame,
   RunnerToHubFrame,
   TurnErrorCode,
+  CodeFilesOp,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { EngineStartFailure } from '../../shared/utils/engineStartFailure.js';
 import { MemoryTurnedOffStore, type DesktopRunnerTurnedOffStore } from './turned-off-store.js';
@@ -210,6 +211,32 @@ export type DesktopRunnerFinalizeGitOutcome =
       state?: FinalizeGitState;
     };
 
+/** A machine's answer to a Code view op: the HTTP status and body the Hub returns. */
+export interface DesktopRunnerCodeFilesOutcome {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+export interface DesktopRunnerCodeFilesRequest {
+  sessionId: string;
+  remoteProjectId: string;
+  op: CodeFilesOp;
+  path?: string | null;
+  sha?: string | null;
+  baseBranch?: string | null;
+  content?: string | null;
+  version?: string | null;
+}
+
+interface PendingCodeFiles {
+  sessionId: string;
+  resolve(outcome: DesktopRunnerCodeFilesOutcome): void;
+}
+
+function machineUnavailable(error: string, message: string): DesktopRunnerCodeFilesOutcome {
+  return { status: 503, body: { error, message } };
+}
+
 interface PendingFinalizeGit {
   sessionId: string;
   resolve(outcome: DesktopRunnerFinalizeGitOutcome): void;
@@ -223,6 +250,7 @@ interface Entry {
   reviewDiffs: Map<string, PendingReviewDiff>;
   reviewBranches: Map<string, PendingReviewBranches>;
   finalizeGits: Map<string, PendingFinalizeGit>;
+  codeFiles: Map<string, PendingCodeFiles>;
 }
 
 /** Minimal unbounded async queue backing a turn's event stream. */
@@ -336,6 +364,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       reviewDiffs: new Map(),
       reviewBranches: new Map(),
       finalizeGits: new Map(),
+      codeFiles: new Map(),
     };
     machines.set(info.machineId, entry);
     this.emit('connect', { ...entry.info });
@@ -403,6 +432,15 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       });
     }
     entry.finalizeGits.clear();
+    for (const pending of entry.codeFiles.values()) {
+      pending.resolve(
+        machineUnavailable(
+          'machine_disconnected',
+          `${entry.info.machineName} disconnected before it answered.`,
+        ),
+      );
+    }
+    entry.codeFiles.clear();
     this.emit('disconnect', { ...entry.info });
   }
 
@@ -559,6 +597,13 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
                 message: frame.message || 'The review diff failed.',
               },
         );
+        return;
+      }
+      case 'code-files-result': {
+        const pending = entry.codeFiles.get(frame.requestId);
+        if (!pending || pending.sessionId !== frame.sessionId) return;
+        entry.codeFiles.delete(frame.requestId);
+        pending.resolve({ status: frame.status, body: frame.body });
         return;
       }
       case 'review-branches-result': {
@@ -878,6 +923,83 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
           message: 'Could not reach the machine.',
         });
         entry.reviewDiffs.delete(requestId);
+      }
+    });
+  }
+
+  /**
+   * Run one browser Code view op in a desktop-run session's folder on
+   * `machineId`. Never throws: an offline, too old or silent machine answers
+   * 503 with a reason the page shows.
+   */
+  requestCodeFiles(
+    userId: string,
+    machineId: string,
+    req: DesktopRunnerCodeFilesRequest,
+    timeoutMs = 30_000,
+  ): Promise<DesktopRunnerCodeFilesOutcome> {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) {
+      return Promise.resolve(
+        machineUnavailable(
+          'machine_offline',
+          'The computer this session runs on is offline. Open the desktop app there to see its files.',
+        ),
+      );
+    }
+    if (!entry.info.capabilities?.includes('code-files')) {
+      return Promise.resolve(
+        machineUnavailable(
+          'machine_unsupported',
+          `The desktop app on ${entry.info.machineName} is too old to show this session's files here. Update it and try again.`,
+        ),
+      );
+    }
+    if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
+      return Promise.resolve({
+        status: 404,
+        body: {
+          error: 'not_linked',
+          message: `${entry.info.machineName} has no folder linked to ${req.remoteProjectId}.`,
+        },
+      });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!entry.codeFiles.delete(requestId)) return;
+        resolve(
+          machineUnavailable(
+            'machine_timeout',
+            `${entry.info.machineName} did not answer in time.`,
+          ),
+        );
+      }, timeoutMs);
+      timer.unref?.();
+      entry.codeFiles.set(requestId, {
+        sessionId: req.sessionId,
+        resolve: (outcome) => {
+          clearTimeout(timer);
+          resolve(outcome);
+        },
+      });
+      const sent = entry.transport.send({
+        type: 'code-files',
+        requestId,
+        sessionId: req.sessionId,
+        remoteProjectId: req.remoteProjectId,
+        op: req.op,
+        ...(req.path ? { path: req.path } : {}),
+        ...(req.sha ? { sha: req.sha } : {}),
+        ...(req.baseBranch ? { baseBranch: req.baseBranch } : {}),
+        ...(typeof req.content === 'string' ? { content: req.content } : {}),
+        ...(req.version ? { version: req.version } : {}),
+      });
+      if (!sent) {
+        entry.codeFiles
+          .get(requestId)
+          ?.resolve(machineUnavailable('machine_disconnected', 'Could not reach the machine.'));
+        entry.codeFiles.delete(requestId);
       }
     });
   }

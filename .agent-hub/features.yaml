@@ -1391,6 +1391,35 @@ features:
       - electron/vscode-extension/src/ref-diff.ts
       - server/session-changes.ts
 
+  - id: code-view-web
+    name: Code view in the browser (diff viewer and editor)
+    aliases: [web code view, web diff viewer, browser editor, light editor, edit a file in the browser]
+    description: >-
+      Web app, and the desktop app for sessions it cannot host in its editor. Code shows the
+      session's Changes, Commits and a collapsed All files rail beside a side-by-side or inline diff
+      of the selected file. Edit opens the file in a text editor; Save writes it to the session
+      folder only if it still has the version that was read, so a file the agent wrote meanwhile is
+      refused with a Reload prompt and the edits stay in the editor. Binary and large files show a
+      placeholder. A desktop-run session is read and saved on the computer that runs it (Code says
+      when that computer is offline). Mobile shows the same diffs read-only.
+    route: /#/chat
+    steps:
+      - In the web app, open a cloud session with changes and switch to Code
+      - Toggle the diff between side by side and inline
+      - Click Edit on a changed file, change a line and press Save
+      - Edit the same file again, let the agent change it, then press Save
+    proof:
+      - The diff of the first changed file shows, and the toggle switches its layout
+      - After Save the change list and diff show the edit, and the agent reads it next turn
+      - The second save is refused with a Reload prompt and the unsaved text is still in the editor
+    paths:
+      - client/src/components/codeview/WebDiffView.tsx
+      - client/src/components/codeview/webDiffModel.ts
+      - client/src/components/codeview/sessionViews.ts
+      - server/session-code-files.ts
+      - server/routes/sessions.ts
+      - server/desktop-runner/local-host.ts
+
   - id: project-settings
     name: Project settings
     aliases: [project configuration, project config]

@@ -267,6 +267,7 @@ describe('desktop runner (Electron main)', () => {
         'review-working-tree',
         'review-branches',
         'turn-mode',
+        'code-files',
       ],
       automatedTurns: true,
     });
@@ -678,6 +679,7 @@ describe('desktop runner (Electron main)', () => {
         'review-working-tree',
         'review-branches',
         'turn-mode',
+        'code-files',
       ],
     });
   });
@@ -1599,6 +1601,40 @@ describe('Finalize review diffs', () => {
     socket.receive(diffFrame('elsewhere'));
     expect(socket.sent.filter((f) => f.type === 'review-diff-result')).toEqual([
       expect.objectContaining({ ok: false, code: 'not_linked', requestId: 'rd-1' }),
+    ]);
+    expect(t.forwarded).toEqual([]);
+  });
+});
+
+describe('browser Code view file ops', () => {
+  const filesFrame = (remoteProjectId = 'proj'): HubToRunnerFrame => ({
+    type: 'code-files',
+    requestId: 'cf-1',
+    sessionId: 'sess-1',
+    remoteProjectId,
+    op: 'read',
+    path: 'src/a.ts',
+  });
+
+  it('offers code-files and forwards the op to the local server', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    const hello = socket.sent.find((f) => f.type === 'hello');
+    expect(hello && 'capabilities' in hello ? hello.capabilities : []).toContain('code-files');
+    socket.receive(filesFrame());
+    expect(t.forwarded).toEqual([
+      expect.objectContaining({ type: DESKTOP_RUNNER_IPC_IN, frame: filesFrame() }),
+    ]);
+  });
+
+  it('answers 404 for a project with no linked folder before the local server sees it', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive(filesFrame('elsewhere'));
+    expect(socket.sent.filter((f) => f.type === 'code-files-result')).toEqual([
+      expect.objectContaining({ status: 404, requestId: 'cf-1' }),
     ]);
     expect(t.forwarded).toEqual([]);
   });

@@ -70,6 +70,11 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
    * conversation when the turn says the mode changed (`newConversation`).
    */
   'turn-mode',
+  /**
+   * Answers `code-files`: the browser Code view's change list, diffs, folder
+   * listing, and reading and saving one file in a session's folder.
+   */
+  'code-files',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -1105,6 +1110,51 @@ export interface RunnerReviewDiffResultFrame {
   message?: string;
 }
 
+/** What the browser Code view can ask a machine to do in a session's folder. */
+export const CODE_FILES_OPS = [
+  'changes',
+  'diff',
+  'commits',
+  'commit',
+  'commit-diff',
+  'list',
+  'read',
+  'write',
+] as const;
+export type CodeFilesOp = (typeof CODE_FILES_OPS)[number];
+
+/** Largest file the browser editor opens or saves, in UTF-8 bytes. */
+export const CODE_FILES_CONTENT_MAX = 1_000_000;
+
+/**
+ * The Hub asks the machine for one Code view op on a desktop-run session's
+ * folder. The machine answers with the HTTP status and JSON body the Hub
+ * route returns, so both ends share one implementation.
+ */
+export interface HubCodeFilesFrame {
+  type: 'code-files';
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  op: CodeFilesOp;
+  path?: string;
+  sha?: string;
+  /** The session's target branch; absent: the repository default. */
+  baseBranch?: string;
+  /** `write` only. */
+  content?: string;
+  /** `write` only: the version the editor read. */
+  version?: string;
+}
+
+export interface RunnerCodeFilesResultFrame {
+  type: 'code-files-result';
+  requestId: string;
+  sessionId: string;
+  status: number;
+  body: Record<string, unknown>;
+}
+
 /**
  * The Hub asks the machine about, or rebases, a desktop-run session's
  * worktree for Finalize. `status` only reads. `rebase` fetches `baseBranch`
@@ -1328,6 +1378,7 @@ export type RunnerToHubFrame =
   | RunnerReviewDiffResultFrame
   | RunnerReviewBranchesResultFrame
   | RunnerFinalizeGitResultFrame
+  | RunnerCodeFilesResultFrame
   | RunnerSitePolicyFrame
   | RunnerSiteApprovalFrame
   | RunnerSiteApprovalCancelFrame
@@ -1358,6 +1409,7 @@ export type HubToRunnerFrame =
   | HubReviewDiffFrame
   | HubReviewBranchesFrame
   | HubFinalizeGitFrame
+  | HubCodeFilesFrame
   | HubSitePolicyReplyFrame
   | HubSiteApprovalReplyFrame
   | HubFlowSecretReplyFrame
@@ -2305,6 +2357,20 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         message: text(o, 'message', 4096),
       };
     }
+    case 'code-files-result': {
+      const status = int(o, 'status', 100, 599);
+      const body = o.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new FrameError('body must be an object');
+      }
+      return {
+        type: 'code-files-result',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        status,
+        body: body as Record<string, unknown>,
+      };
+    }
     case 'review-branches-result': {
       const ok = bool(o, 'ok');
       const requestId = id(o, 'requestId');
@@ -2426,6 +2492,26 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.scope === 'working_tree' ? { scope: 'working_tree' as const } : {}),
         ...(o.strictBase === true ? { strictBase: true } : {}),
       };
+    case 'code-files': {
+      const path = optText(o, 'path', 4096);
+      const sha = optText(o, 'sha', 64);
+      const content = o.content === undefined ? null : text(o, 'content', CODE_FILES_CONTENT_MAX);
+      const version = optText(o, 'version', 128);
+      return {
+        type: 'code-files',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+        op: oneOf(o, 'op', CODE_FILES_OPS),
+        ...(path !== null ? { path } : {}),
+        ...(sha !== null ? { sha } : {}),
+        ...(typeof o.baseBranch === 'string' && o.baseBranch.trim()
+          ? { baseBranch: branchName(o, 'baseBranch') }
+          : {}),
+        ...(content !== null ? { content } : {}),
+        ...(version !== null ? { version } : {}),
+      };
+    }
     case 'review-branches': {
       const query = optText(o, 'query', 200);
       return {

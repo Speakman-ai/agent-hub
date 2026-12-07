@@ -1,4 +1,4 @@
-import { codeModeAvailable, codeModeElsewhereReason } from '../../utils/codeMode';
+import type { codeModeAvailable } from '../../utils/codeMode';
 import type { ProjectView } from '@shared/utils/projectDestinations';
 import type { MainViewTarget } from './codeViewModel';
 
@@ -64,26 +64,23 @@ export function projectViewForRoute({
 
 /**
  * How Code shows the session: `editor` is the desktop app's code-server over
- * the workbench; `changes` is the diff-first viewer built on the session
- * changes API, which works for any session the Hub can read (web, cloud
- * sessions in the desktop app).
+ * the workbench; `changes` is the diff viewer and light editor built on the
+ * session file API, which serves every session the Hub can reach: its own
+ * worktrees and, through the desktop runner, a session's folder on the
+ * machine that runs it.
  */
 export type CodeViewKind = 'editor' | 'changes';
 
-/** An old preload may open separate Code windows but cannot host a Code view. */
+/**
+ * The editor when this window hosts the session, otherwise the diff viewer:
+ * a desktop-run session on another machine, or a desktop app too old to host
+ * the editor, still reads and edits its files through the Hub. Code is only
+ * unavailable without a session.
+ */
 export function sessionCodeViewChoice(
   session: Parameters<typeof codeModeAvailable>[0],
   offered: boolean,
 ): { codeOffered: boolean; codeDisabledReason: string | null; codeKind: CodeViewKind | null } {
-  const codeDisabledReason =
-    codeModeElsewhereReason(session) ||
-    (!offered && codeModeAvailable(session)
-      ? 'Update the desktop app to use the Code view in this window.'
-      : null);
-  const codeKind: CodeViewKind | null = offered
-    ? 'editor'
-    : codeDisabledReason || !session?.id
-      ? null
-      : 'changes';
-  return { codeOffered: codeKind !== null, codeDisabledReason, codeKind };
+  const codeKind: CodeViewKind | null = offered ? 'editor' : session?.id ? 'changes' : null;
+  return { codeOffered: codeKind !== null, codeDisabledReason: null, codeKind };
 }

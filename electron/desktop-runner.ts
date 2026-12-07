@@ -691,6 +691,32 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         if (!forward(unavailable)) unavailable();
         return;
       }
+      case 'code-files': {
+        const refuse = (status: number, error: string, message: string) =>
+          send(conn, {
+            type: 'code-files-result',
+            requestId: frame.requestId,
+            sessionId: frame.sessionId,
+            status,
+            body: { error, message },
+          });
+        if (!linked(conn, frame.remoteProjectId)) {
+          refuse(
+            404,
+            'not_linked',
+            `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
+          );
+          return;
+        }
+        const unavailable = () =>
+          refuse(
+            503,
+            'local_server_unavailable',
+            'The Agent Hub desktop app is not running its local server.',
+          );
+        if (!forward(unavailable)) unavailable();
+        return;
+      }
       case 'review-branches': {
         const refuse = (code: 'not_linked' | 'local_server_unavailable', message: string) =>
           send(conn, {

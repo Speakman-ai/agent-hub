@@ -27,11 +27,11 @@ describe('session view choices', () => {
     ['local in-place folder', { id: 's', use_worktree: 0 }, true, true, true],
     ['desktop on this machine', desktop, false, true, true],
     [
-      'desktop on another machine',
+      'desktop on another machine, shown as its changes',
       { ...desktop, runner_machine_id: 'elsewhere' },
       false,
       true,
-      false,
+      true,
     ],
     ['cloud, shown as its changes', { id: 's', runner_kind: null }, false, true, true],
   ])('%s has the expected Code entry', (_name, session, localUi, visible, enabled) => {
@@ -70,29 +70,21 @@ describe('session view choices', () => {
     }
   });
 
-  it('keeps an older desktop usable and explains why Code cannot be hosted', () => {
+  it('shows an older desktop the changes when it cannot host the editor', () => {
     window.electronAPI = {
       isElectron: true,
       desktopRunnerMachineId: 'this-machine',
       openCodeMode: vi.fn(),
     };
-    render(
-      <CodeViewToggle
-        view="board"
-        onChange={vi.fn()}
-        {...sessionCodeViewChoice(desktop, codeViewOffered(desktop, null))}
-      />,
-    );
-    expect(screen.getByRole('button', { name: 'Code' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Code' })).toHaveAttribute(
-      'title',
-      expect.stringContaining('Update the desktop app'),
-    );
+    const choice = sessionCodeViewChoice(desktop, codeViewOffered(desktop, null));
+    expect(choice.codeKind).toBe('changes');
+    render(<CodeViewToggle view="board" onChange={vi.fn()} {...choice} />);
+    expect(screen.getByRole('button', { name: 'Code' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true');
   });
 });
 
-it('restores Code as Chat when the session runs on another machine', async () => {
+it('restores Code as its changes when the session runs on another machine', async () => {
   window.electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'this-machine' };
   writeSessionView(sessionViewKey(window.location.origin, 'p', 's'), 'code');
   const { result } = renderHook(() =>
@@ -110,9 +102,10 @@ it('restores Code as Chat when the session runs on another machine', async () =>
     }),
   );
   await act(async () => {});
-  expect(result.current.view).toBe('chat');
-  expect(result.current.codeKind).toBeNull();
-  expect(result.current.codeDisabledReason).toBe('Opens on Office laptop');
+  expect(result.current.view).toBe('code');
+  expect(result.current.codeKind).toBe('changes');
+  expect(result.current.changesOnScreen).toBe(true);
+  expect(result.current.onScreen).toBe(false);
 });
 
 it.each(['cloud', 'web'] as const)(
