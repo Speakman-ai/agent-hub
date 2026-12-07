@@ -972,6 +972,9 @@ export type DevtoolsHeapCompareResult =
   | { state: 'none'; reason: string };
 
 export type DevtoolsOkData =
+  | { op: 'chrome_access'; scope: 'once' | 'session' }
+  | { op: 'chrome_access_done' }
+  | { op: 'probe'; connected: true }
   | { op: 'tabs'; tabs: DevtoolsTabInfo[] }
   | ({ op: 'console' } & DevtoolsListData<
       ConsoleRecord | Extract<CaptureRecord, { kind: 'marker' }>
@@ -1020,8 +1023,19 @@ export interface DevtoolsRequest {
   /**
    * `probe` answers whether the session has a Code mode window; `end_turn`
    * stops and discards the session's running trace and coverage.
+   * `chrome_access` (chrome relay only) asks the session's Hub for the
+   * owner's permission before the chrome op `forOp`; `chrome_access_done`
+   * reports that op finished, ending an Allow once answer;
+   * `chrome_access_cancel` reports the turn waiting on it stopped.
    */
-  action: DevtoolsAction | { op: 'probe' } | { op: 'end_turn' } | DevtoolsFlowInternalAction;
+  action:
+    | DevtoolsAction
+    | { op: 'probe' }
+    | { op: 'end_turn' }
+    | { op: 'chrome_access'; forOp: string }
+    | { op: 'chrome_access_done' }
+    | { op: 'chrome_access_cancel' }
+    | DevtoolsFlowInternalAction;
   /**
    * The origin the server checked policy for. Electron refuses the op when
    * the tab is on another origin by the time it runs.

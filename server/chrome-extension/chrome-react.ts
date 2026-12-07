@@ -143,24 +143,30 @@ export function isNotConnected(r: DevtoolsResult): boolean {
 
 /**
  * Resolve the transport's connection state. A relay can only tell by asking,
- * so it sends a `probe`, which the Hub answers with the not-connected result
- * when the owner has no browser there.
+ * so it sends a `probe`, which the Hub answers itself: connected only when it
+ * says so. A timeout, an error or a Hub too old to answer reads as not
+ * connected, so nothing is offered or run on a browser nobody confirmed.
  */
 export async function chromeConnected(t: ChromeTransport, sessionId: string): Promise<boolean> {
   const known = t.connected();
   if (known !== null) return known;
-  return !isNotConnected(await t.drive(sessionId, { op: 'probe' }, { timeoutMs: 10_000 }));
+  const r = await t.drive(sessionId, { op: 'probe' }, { timeoutMs: 10_000 });
+  return r.ok && r.data.op === 'probe' && r.data.connected === true;
 }
 
 /**
  * Whether this session may use the owner's Chrome at all, asked before every
  * op. The per-session approval (Allow once / Allow for this session / Deny)
  * plugs in here; without a gate every op proceeds to the site policy.
+ * `release` runs once the allowed op has finished, however it ended.
  */
 export type ChromeSessionGate = (
   sessionId: string,
   op: string,
-) => Promise<{ allow: true } | { allow: false; markdown: string; hostDetail: string }>;
+) => Promise<
+  | { allow: true; release?: () => Promise<void> }
+  | { allow: false; markdown: string; hostDetail: string }
+>;
 
 export interface ChromeStepDeps {
   transport: ChromeTransport;
@@ -196,22 +202,37 @@ export async function runChromeReActStep(
   if (cls !== 'read' && cls !== 'open') {
     return plain(chromeDriveUnavailableMarkdown(op), 1, 'not_supported');
   }
+  let release: (() => Promise<void>) | undefined;
   if (deps.sessionGate) {
     const gate = await deps.sessionGate(sessionId, op);
     if (!gate.allow) {
       return { ...plain(gate.markdown, 1, gate.hostDetail), haltRemaining: gate.hostDetail };
     }
+    release = gate.release;
   }
-  if (cls === 'open') {
-    return runChromeOpenStep(sessionId, action as { op: 'new_tab'; url: string }, deps, plain);
+  try {
+    if (cls === 'open') {
+      return await runChromeOpenStep(
+        sessionId,
+        action as { op: 'new_tab'; url: string },
+        deps,
+        plain,
+      );
+    }
+    return await runDevtoolsReActStep(sessionId, action as DevtoolsAction, {
+      context: { drive: deps.transport.drive },
+      ...(deps.sitePolicy ? { sitePolicy: deps.sitePolicy } : {}),
+      ...(deps.saveScreenshot ? { saveScreenshot: deps.saveScreenshot } : {}),
+      surface: CHROME_SURFACE,
+      audit,
+    });
+  } finally {
+    if (release) {
+      await release().catch((err: unknown) =>
+        console.warn(`[chrome-extension] releasing access failed: ${String(err)}`),
+      );
+    }
   }
-  return runDevtoolsReActStep(sessionId, action as DevtoolsAction, {
-    context: { drive: deps.transport.drive },
-    ...(deps.sitePolicy ? { sitePolicy: deps.sitePolicy } : {}),
-    ...(deps.saveScreenshot ? { saveScreenshot: deps.saveScreenshot } : {}),
-    surface: CHROME_SURFACE,
-    audit,
-  });
 }
 
 /**
@@ -278,4 +299,31 @@ function hostOf(url: string): string {
   } catch {
     return url.slice(0, 60);
   }
+}
+
+/**
+ * The prompt section for the `chrome` tool. Described only while the owner's
+ * extension is connected; when it is not, the tool is absent from the prompt.
+ */
+export function chromePromptSection(connected: boolean, firstMessage: boolean): string {
+  if (!connected) return '';
+  const reads = DEVTOOLS_READ_OPS.map((op) => `\`${op}\``).join(', ');
+  if (!firstMessage) {
+    return `\n\n## The human's Chrome (chrome tool)
+Their own Chrome is connected. Keep the Hub \`browser\` as the default; use \`chrome\` only when they ask for their browser or the task needs their logged-in state. \`{"tool":"chrome","op":"new_tab","url":"https://…"}\`, reads: ${reads}. The first chrome op of the session waits for their approval.`;
+  }
+  return `\n\n## The human's Chrome (chrome tool)
+The human's own Chrome is connected to Agent Hub through its extension, signed in as them. The \`chrome\` ReAct tool (naked \`<agenthub:react>\` block, never a code fence) works on the tabs of this session's tab group in that browser, and nothing else.
+- Keep using the Hub \`browser\` tool by default, including for public pages. Use \`chrome\` only when the human asks you to use their browser, or the task needs their logged-in state (their inbox, notifications, accounts, an internal site they are signed in to).
+- \`{"tool":"chrome","op":"new_tab","url":"https://github.com/notifications"}\` opens a page in a new tab of the group. Read with ${reads} (same arguments as the browser tool's inspection ops; \`tab\` picks a tab id from \`tabs\`).
+- The first chrome op of this session waits for the human to allow it (once, or for the rest of the session). If they deny it, do not retry or look for another way into their browser; tell them what you could not do. Their site policy still applies on every site: a blocked site is refused and an "ask" site waits for approval.`;
+}
+
+/** The section for this session, judged by whether the owner's extension is connected now. */
+export async function chromePromptSectionFor(
+  transport: ChromeTransport,
+  sessionId: string,
+  firstMessage: boolean,
+): Promise<string> {
+  return chromePromptSection(await chromeConnected(transport, sessionId), firstMessage);
 }

@@ -367,6 +367,7 @@ import {
   observeBroadcastForChrome,
 } from './chrome-extension/hub-wiring.js';
 import { setChromeMachineRelay } from './chrome-extension/session-transport.js';
+import { chromeSessionLive, requestChromeAccess } from './chrome-extension/chrome-session-grant.js';
 import createEpicRunTargetRoutes from './routes/epic-run-target.js';
 import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
@@ -3274,6 +3275,27 @@ const chromeExtensionHub = installChromeExtensionHub(server, {
     runners: desktopRunnerRegistry,
     getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
     ownerOf: getSessionOwner,
+    // A desktop-run session's Chrome approval is raised and held here.
+    requestAccess: (userId, sessionId, forOp) => {
+      const row = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+      const found = row ? findAgent(row.agent_id) : null;
+      return requestChromeAccess(
+        {
+          sessionId,
+          ownerUserId: userId,
+          agentId: row?.agent_id ?? '',
+          agentName: found?.agent.name ?? null,
+          projectId: found?.project?.id ?? null,
+          sessionName: row?.name ?? null,
+        },
+        forOp,
+        { broadcast },
+        {
+          sessionLive: () =>
+            chromeSessionLive(stmts!.getSession.get(sessionId) as SessionRow | undefined),
+        },
+      );
+    },
   },
 });
 // A revoked key drops its browser at once rather than at the next periodic check.

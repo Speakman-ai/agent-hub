@@ -50,7 +50,11 @@ export const ApprovalSchema = registerComponent(
         .openapi({ description: 'Rule saved by, or that auto-allowed, this request.' }),
       canRemember: z.boolean().openapi({
         description:
-          'Always allow will save a rule: the request has an owner, a project, and a domain or a rememberable command key.',
+          'The remembering answer (`always_allow`) is offered: it saves a rule (the request has an owner, a project, and a domain or a rememberable command key), or grants this session (`rememberScope: session`).',
+      }),
+      rememberScope: z.enum(['rule', 'session']).nullable().openapi({
+        description:
+          '`rule`: `always_allow` saves a rule. `session`: `always_allow` is "Allow for this session" (the `use_chrome` request raised by the first chrome op of a session) and saves no rule. Null when it cannot be remembered.',
       }),
       requestedAt: z.number().int().openapi({ description: 'Epoch ms.' }),
       expiresAt: z
@@ -162,7 +166,7 @@ registerPath({
   tags: ['Approvals'],
   summary: 'Answer a pending approval',
   description:
-    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered.',
+    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered. On a `use_chrome` request (`rememberScope: session`) it means Allow for this session: later chrome ops of that session run without asking, and no rule is saved.',
   request: {
     params: ApprovalIdParams,
     body: {

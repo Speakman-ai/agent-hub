@@ -8,6 +8,7 @@ import type Database from 'better-sqlite3';
 import { attachChromeExtensionWebSocket } from './websocket.js';
 import type { ChromeExtensionRegistry } from './registry.js';
 import { createChromeHubRelay, type ChromeHubRelayDeps } from './hub-relay.js';
+import { clearChromeSessionGrant } from './chrome-session-grant.js';
 import {
   CHROME_MAX_LISTED_SESSIONS,
   type ChromeExtensionSessionInfo,
@@ -59,7 +60,10 @@ export function endedChromeSessions(db: Db, userId: string, ids: string[]): stri
   });
 }
 
-/** Archive and delete broadcast `session_deleted`; the owner's browsers close its group. */
+/**
+ * Archive and delete broadcast `session_deleted`: the owner's browsers close
+ * its group, and its Chrome grant ends with it.
+ */
 export function observeBroadcastForChrome(
   data: Record<string, unknown>,
   deps: {
@@ -68,6 +72,7 @@ export function observeBroadcastForChrome(
   },
 ): void {
   if (data.type !== 'session_deleted' || typeof data.sessionId !== 'string') return;
+  clearChromeSessionGrant(data.sessionId);
   deps.registry.closeSession(deps.ownerOf(data.sessionId), data.sessionId);
 }
 

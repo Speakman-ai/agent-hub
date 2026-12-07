@@ -1057,14 +1057,19 @@ features:
       Only the session owner's browser is reached, and only that session's tabs. Without a connected
       extension every chrome op answers "Your Chrome is not connected". Archiving or deleting the session
       closes its group. Interception, debugger, performance and flow ops answer that they work in the
-      desktop Code mode browser.
+      desktop Code mode browser. The tool is described in the prompt only while the owner's extension
+      is connected, and the first chrome op of a session waits on an approval card (Allow once, Allow
+      for this session, Deny); only the owner's answer grants it, and site policy still applies.
     route: /#/chat
     steps:
       - "Run `npm run build:chrome-extension` and load chrome-extension/dist with Load unpacked on chrome://extensions"
       - Open the extension's options, enter the Hub address, email and password, and sign in
       - Open a page, click the Agent Hub toolbar button and share the tab with a session
       - In that session, ask the agent to read the page with the chrome tool
+      - Answer the approval card with Allow for this session
     proof:
+      - "Before the first chrome op runs, the session shows an approval card with Allow once, Allow for this session and Deny"
+      - "After Allow for this session, later chrome ops in that session run without another card"
       - The options page says "Connected to <hub>"
       - "The shared tab sits in an 'Agent Hub: <session>' tab group and Chrome shows its debugging bar"
       - "The agent's reply quotes what the page shows, and its observation ends with 'Surface: chrome'"
@@ -1074,6 +1079,7 @@ features:
       - server/chrome-extension/**
       - server/routes/chrome-extension.ts
       - shared/utils/chromeExtensionProtocol.ts
+      - shared/utils/approvals.ts
 
   - id: devtools-agent-perf
     name: Agent devtools tool measures performance and memory (trace, heap, coverage)

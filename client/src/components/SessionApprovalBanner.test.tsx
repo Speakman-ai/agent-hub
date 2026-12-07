@@ -77,6 +77,28 @@ describe('SessionApprovalBanner', () => {
     expect(screen.queryByTestId('session-approval-always_allow')).toBeNull();
   });
 
+  it('offers Allow for this session on the Chrome access request', async () => {
+    mocked.listMyApprovals.mockResolvedValue({
+      approvals: [
+        approval('ap1', {
+          action: 'use_chrome',
+          target: 'your Chrome',
+          domain: null,
+          canRemember: true,
+          rememberScope: 'session',
+        }),
+      ],
+    });
+    render(<SessionApprovalBanner sessionId="s1" />);
+    const card = await screen.findByTestId('session-approval');
+    expect(card).toHaveTextContent('use your Chrome');
+    expect(screen.getByTestId('session-approval-always_allow')).toHaveTextContent(
+      'Allow for this session',
+    );
+    fireEvent.click(screen.getByTestId('session-approval-always_allow'));
+    await waitFor(() => expect(mocked.answerApproval).toHaveBeenCalledWith('ap1', 'always_allow'));
+  });
+
   it('sends the decision and removes the card', async () => {
     render(<SessionApprovalBanner sessionId="s1" />);
     fireEvent.click(await screen.findByTestId('session-approval-always_allow'));
