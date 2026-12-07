@@ -464,6 +464,7 @@ import {
   createLinkTransferBarrier,
   runnerAdmissionClosed,
   setRunnerBusySessions,
+  createRunnerSessionRow,
 } from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { createHubGatewayWs } from './hub-gateway-ws.js';
@@ -3796,7 +3797,11 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     runnerAdmissionClosed,
     getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
     createSession: ({ id, agentId, name, engine, model }) => {
-      stmts!.createSession.run(id, agentId, name, engine, model, 0, 0, 1);
+      const insert = () => stmts!.createSession.run(id, agentId, name, engine, model, 0, 0, 1);
+      const projectId = findAgent(agentId)?.project.id;
+      // Marked as runner execution state, so an uploaded project's archive lets it run.
+      if (projectId) createRunnerSessionRow(projectId, id, insert);
+      else insert();
     },
     setSessionEngine: (sessionId, engine, model) => {
       stmts!.updateSessionEngine.run(engine, sessionId);

@@ -3245,7 +3245,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       }
       const { project, agent } = found;
       if (isLocalBundledServer()) {
-        releaseProjectTurn ??= beginLocalProjectTurn(project.id);
+        releaseProjectTurn ??= beginLocalProjectTurn(project.id, {
+          sessionId,
+          hubRunnerTurn: desktopRunnerSystemPromptFor(sessionId) !== undefined,
+        });
         if (!releaseProjectTurn || releaseProjectTurn.projectId !== project.id) {
           const error =
             'Local work is paused while this project transfers to its Hub, or belongs to its read-only archive.';
