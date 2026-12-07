@@ -23,6 +23,12 @@ import {
 } from '../shared/utils/devtoolsTool.js';
 import { isCloudInspectOp, runCloudInspectStep } from './browser-devtools.js';
 import {
+  parseChromeAction,
+  runChromeReActStep,
+  type ChromeAction,
+} from './chrome-extension/chrome-react.js';
+import { chromeTransportFor } from './chrome-extension/session-transport.js';
+import {
   resolveScreenshotDataDir,
   saveBrowserScreenshot,
   screenshotObservationLines,
@@ -989,12 +995,15 @@ type ReActTool =
   | 'approval'
   | 'computer'
   | 'devtools'
+  | 'chrome'
   | 'features';
 
 interface ReActAction {
   tool: ReActTool;
   /** devtools — validated debug browser op; see server/devtools/devtools-react.ts */
   devtools?: DevtoolsAction;
+  /** chrome — an op on the owner's own Chrome; see server/chrome-extension/chrome-react.ts */
+  chrome?: ChromeAction;
   /**
    * browser / preview — an inspection op (console, network, storage, …) on
    * that surface's page, or a desktop-only debug browser op it refuses; see
@@ -2437,6 +2446,12 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       });
       continue;
     }
+    if (a.tool === 'chrome') {
+      const parsedChrome = parseChromeAction(a);
+      if (!parsedChrome.ok) return { error: 'malformed', detail: parsedChrome.detail };
+      actions.push({ tool: 'chrome', op: parsedChrome.action.op, chrome: parsedChrome.action });
+      continue;
+    }
     if (a.tool === 'computer') {
       const parsedComputer = parseComputerReactAction(a);
       if (!parsedComputer.ok) return { error: 'malformed', detail: parsedComputer.detail };
@@ -2473,7 +2488,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
     return {
       error: 'malformed',
       detail:
-        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", or "features"',
+        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", "chrome", or "features"',
     };
   }
   return { actions };
@@ -7540,6 +7555,57 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 if (d.haltRemaining) haltRemainingActions = d.haltRemaining;
                 hostExit = d.hostExit;
                 hostDetail = d.hostDetail;
+                continue;
+              }
+
+              if (action.tool === 'chrome' && action.chrome) {
+                const cloudRun = isCloudRunLocalSession(sessionId);
+                const c = await runChromeReActStep(sessionId, action.chrome, {
+                  transport: chromeTransportFor({
+                    sessionId,
+                    ownerUserId: session!.owner_user_id ?? null,
+                    sessionName: session!.name ?? null,
+                    cloudRun,
+                  }),
+                  sitePolicy: devtoolsSitePolicyFor({
+                    sessionId,
+                    cloudRun,
+                    hub: getDevtoolsContext()?.hubSitePolicy ?? null,
+                    isCancelled: () => isReactChainCancelRequested(sessionId),
+                    localGate: () =>
+                      createBrowserDomainGate(
+                        {
+                          sessionId,
+                          ownerUserId: session!.owner_user_id ?? null,
+                          agentId: agent.id,
+                          agentName: agent.name,
+                          projectId: project?.id ?? null,
+                          sessionName: session!.name ?? null,
+                        },
+                        { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                      ),
+                  }),
+                  saveScreenshot: (imageBase64, mime) =>
+                    screenshotObservationLines(
+                      saveBrowserScreenshot({
+                        sessionId,
+                        dataDir: resolveScreenshotDataDir(),
+                        imageBase64,
+                        mime,
+                        label: 'chrome',
+                      }),
+                      mime,
+                    ),
+                });
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${c.markdown}`
+                  : c.markdown;
+                reactObservations.push(
+                  `- chrome(${action.op}) host step finished (exit ${c.hostExit}).`,
+                );
+                if (c.haltRemaining) haltRemainingActions = c.haltRemaining;
+                hostExit = c.hostExit;
+                hostDetail = c.hostDetail;
                 continue;
               }
 

@@ -239,7 +239,30 @@ export function revokeApiKey(userId: string, keyId: string): boolean {
        WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
     )
     .run(keyId, userId);
+  if (result.changes > 0) notifyRevoked();
   return result.changes > 0;
+}
+
+const revokedListeners = new Set<() => void>();
+
+/**
+ * Run `fn` after any key is revoked, so holders of long-lived connections
+ * authenticated by a key (the Chrome extension socket) recheck theirs at
+ * once. Returns the unsubscribe.
+ */
+export function onApiKeysRevoked(fn: () => void): () => void {
+  revokedListeners.add(fn);
+  return () => revokedListeners.delete(fn);
+}
+
+function notifyRevoked(): void {
+  for (const fn of [...revokedListeners]) {
+    try {
+      fn();
+    } catch (err) {
+      console.warn(`[api-keys] revocation listener failed: ${(err as Error).message}`);
+    }
+  }
 }
 
 /**
@@ -256,6 +279,7 @@ export function revokeApiKeysByName(userId: string, name: string): number {
        WHERE user_id = ? AND name = ? AND revoked_at IS NULL`,
     )
     .run(userId, trimmedName);
+  if (result.changes > 0) notifyRevoked();
   return result.changes;
 }
 
@@ -270,6 +294,7 @@ export function revokeApiKeysBySpawnSession(sessionId: string): number {
        WHERE name = ? AND revoked_at IS NULL`,
     )
     .run(`spawn:${trimmedId}`);
+  if (result.changes > 0) notifyRevoked();
   return result.changes;
 }
 

@@ -102,6 +102,7 @@ jobs:
             # skipped (no scripts run for the pure-prebuilt binding package).
             npm install --include=optional --ignore-scripts --no-audit --no-fund --no-save
             npm run test:electron -- $(junit electron-1 electron)
+            npm run test:chrome-extension -- $(junit chrome-extension-1 chrome-extension)
           elif [ "$FINALIZE_MATRIX_SUITE" = "mobile" ]; then
             (cd shared && npm ci --include=dev)
             (cd mobile && npm ci --include=dev)

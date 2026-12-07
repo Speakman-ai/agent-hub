@@ -805,6 +805,54 @@ describe('local desktop runner host skill paths', () => {
   });
 });
 
+describe('chrome ops relayed to the Hub', () => {
+  function running(chrome: boolean) {
+    let finish!: () => void;
+    const t = makeDeps({
+      handleChat: vi.fn(() => new Promise<void>((r) => (finish = r))),
+      chromeRelayGraceMs: 0,
+    });
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn(chrome ? { chrome: true } : {})));
+    return { t, host, finish: () => finish?.() };
+  }
+  const asked = (sent: HostOutboundMessage[]) =>
+    sent.map((m) => m.frame).filter((f: any) => f?.type === 'chrome-op') as any[];
+
+  it("sends the op to the session's Hub and takes only its reply", async () => {
+    const { t, host, finish } = running(true);
+    await vi.waitFor(() => expect(t.deps.handleChat).toHaveBeenCalled());
+    const pending = host.driveChrome('cloud-s1', { op: 'tabs' });
+    const [frame] = asked(t.sent);
+    expect(frame).toMatchObject({ sessionId: 'cloud-s1', action: { op: 'tabs' } });
+    const reply = {
+      type: 'chrome-op-reply',
+      requestId: frame.requestId,
+      sessionId: 'cloud-s1',
+      result: { ok: true, tab: null, data: { op: 'tabs', tabs: [] } },
+    };
+    host.handleMessage(inbound(reply, OTHER_HUB, 'hub-2'));
+    host.handleMessage(inbound(reply));
+    await expect(pending).resolves.toMatchObject({ ok: true, data: { op: 'tabs' } });
+    // The Hub went quiet: the op times out instead of hanging the turn.
+    await expect(
+      host.driveChrome('cloud-s1', { op: 'tabs' }, { timeoutMs: 20 }),
+    ).resolves.toMatchObject({ ok: false, code: 'timeout' });
+    finish();
+  });
+
+  it('reads as not connected when the Hub does not relay chrome ops', async () => {
+    const { t, host, finish } = running(false);
+    await vi.waitFor(() => expect(t.deps.handleChat).toHaveBeenCalled());
+    await expect(host.driveChrome('cloud-s1', { op: 'tabs' })).resolves.toMatchObject({
+      ok: false,
+      code: 'no_window',
+    });
+    expect(asked(t.sent)).toHaveLength(0);
+    finish();
+  });
+});
+
 describe('flow secrets from the Hub', () => {
   /** A turn kept running, so the session is linked to its Hub. */
   function running(flowSecrets: boolean) {

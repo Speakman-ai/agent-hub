@@ -18,7 +18,13 @@ import {
   type EngineStartFailure,
 } from './engineStartFailure.js';
 import { isReviewBranchName } from './reviewBranchName.js';
-import { DEVTOOLS_ACTION_KINDS, type DevtoolsActionKind } from './devtoolsTool.js';
+import {
+  DEVTOOLS_ACTION_KINDS,
+  type DevtoolsActionKind,
+  type DevtoolsRequest,
+  type DevtoolsResult,
+} from './devtoolsTool.js';
+import { checkDevtoolsResult } from './chromeExtensionProtocol.js';
 
 /**
  * Bump when a frame changes incompatibly. Both ends refuse other versions.
@@ -831,6 +837,26 @@ export const FLOW_SECRET_ERROR_CODES = [
 ] as const;
 export type FlowSecretErrorCode = (typeof FLOW_SECRET_ERROR_CODES)[number];
 
+// Chrome: a desktop-run session's `chrome` op goes to its Hub, which runs it
+// on the session owner's Chrome extension connected there.
+
+export interface RunnerChromeOpFrame {
+  type: 'chrome-op';
+  requestId: string;
+  sessionId: string;
+  action: DevtoolsRequest['action'];
+  expectOrigin?: string | null;
+  expectRequestUrl?: string;
+  timeoutMs?: number;
+}
+
+export interface HubChromeOpReplyFrame {
+  type: 'chrome-op-reply';
+  requestId: string;
+  sessionId: string;
+  result: DevtoolsResult;
+}
+
 export interface HubFlowSecretReplyFrame {
   type: 'flow-secret-reply';
   requestId: string;
@@ -927,6 +953,11 @@ export interface HubTurnFrame {
    * asks the person for a flow's values and says the Hub needs updating.
    */
   flowSecrets?: boolean;
+  /**
+   * The Hub answers `chrome-op` for this session. Without it the machine
+   * answers the chrome tool with "your Chrome is not connected".
+   */
+  chrome?: boolean;
   /**
    * The branch a new session worktree is cut from (the session's PR target,
    * else its card's, else its epic's). Absent: the repo's default branch. An
@@ -1301,6 +1332,7 @@ export type RunnerToHubFrame =
   | RunnerSiteApprovalFrame
   | RunnerSiteApprovalCancelFrame
   | RunnerFlowSecretFrame
+  | RunnerChromeOpFrame
   | PingFrame
   | PongFrame;
 
@@ -1329,6 +1361,7 @@ export type HubToRunnerFrame =
   | HubSitePolicyReplyFrame
   | HubSiteApprovalReplyFrame
   | HubFlowSecretReplyFrame
+  | HubChromeOpReplyFrame
   | PingFrame
   | PongFrame;
 
@@ -2183,6 +2216,31 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         requestId: id(o, 'requestId'),
         sessionId: id(o, 'sessionId'),
       };
+    case 'chrome-op': {
+      const action = o.action;
+      if (!action || typeof action !== 'object' || Array.isArray(action)) {
+        throw new FrameError('action must be an object');
+      }
+      if (typeof (action as { op?: unknown }).op !== 'string') {
+        throw new FrameError('action.op must be text');
+      }
+      const timeoutMs = o.timeoutMs;
+      return {
+        type: 'chrome-op',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        action: action as DevtoolsRequest['action'],
+        ...(typeof o.expectOrigin === 'string' || o.expectOrigin === null
+          ? { expectOrigin: (o.expectOrigin as string | null)?.slice(0, 4096) ?? null }
+          : {}),
+        ...(typeof o.expectRequestUrl === 'string'
+          ? { expectRequestUrl: o.expectRequestUrl.slice(0, 16_384) }
+          : {}),
+        ...(typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? { timeoutMs: Math.min(Math.floor(timeoutMs), 600_000) }
+          : {}),
+      };
+    }
     case 'flow-secret':
       return {
         type: 'flow-secret',
@@ -2353,6 +2411,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
           : {}),
         ...(o.sitePolicy === true ? { sitePolicy: true } : {}),
         ...(o.flowSecrets === true ? { flowSecrets: true } : {}),
+        ...(o.chrome === true ? { chrome: true } : {}),
         ...(typeof o.baseBranch === 'string' && o.baseBranch.trim()
           ? { baseBranch: branchName(o, 'baseBranch') }
           : {}),
@@ -2485,6 +2544,20 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(markdown !== null ? { markdown } : {}),
         ...(hostDetail !== null ? { hostDetail } : {}),
         ...(halt !== null ? { halt } : {}),
+      };
+    }
+    case 'chrome-op-reply': {
+      let result: DevtoolsResult;
+      try {
+        result = checkDevtoolsResult(o.result);
+      } catch (err) {
+        throw new FrameError(`result: ${(err as Error).message}`);
+      }
+      return {
+        type: 'chrome-op-reply',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        result,
       };
     }
     case 'flow-secret-reply': {

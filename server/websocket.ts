@@ -50,6 +50,7 @@ import { parsePreviewProxySessionId } from './preview/preview-proxy.js';
 import { parseTerminalWebSocketSessionId } from './terminal/terminal-websocket.js';
 import { parseBrowserScreencastWebSocketSessionId } from './browser-screencast-websocket.js';
 import { isDesktopRunnerWebSocketPath } from './desktop-runner/hub-websocket.js';
+import { isChromeExtensionWebSocketPath } from './chrome-extension/websocket.js';
 import { canViewProject } from './project-visibility.js';
 import { getMembershipRole } from './memberships-store.js';
 import {
@@ -155,7 +156,8 @@ export default function createWebSocket(
       parsePreviewProxySessionId(request.url) ||
       parseTerminalWebSocketSessionId(request.url) ||
       parseBrowserScreencastWebSocketSessionId(request.url) ||
-      isDesktopRunnerWebSocketPath(request.url)
+      isDesktopRunnerWebSocketPath(request.url) ||
+      isChromeExtensionWebSocketPath(request.url)
     ) {
       return;
     }

@@ -43,6 +43,7 @@ describe('repo-root typecheck scripts are hermetic', () => {
         .filter((n) => n.startsWith('typecheck:'))
         .sort(),
     ).toEqual([
+      'typecheck:chrome-extension',
       'typecheck:client',
       'typecheck:e2e',
       'typecheck:electron',
@@ -71,6 +72,7 @@ describe('repo-root typecheck scripts are hermetic', () => {
     ['typecheck:electron', 'electron'],
     ['typecheck:e2e', 'e2e'],
     ['typecheck:vscode-extension', 'electron/vscode-extension'],
+    ['typecheck:chrome-extension', 'chrome-extension'],
   ] as const) {
     it(`${name} typechecks ${dir}/ via a root-resolved \`tsc -p\``, () => {
       expect(scripts[name]).toBe(`tsc -p ${dir}/tsconfig.json`);

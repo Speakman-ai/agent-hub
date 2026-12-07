@@ -359,6 +359,13 @@ import createDesktopSetupRoutes from './routes/desktop-setup.js';
 import { runOneShotPrompt } from './one-shot-spawn.js';
 import { tmpdir as osTmpdir } from 'node:os';
 import createDesktopRunnersRoutes from './routes/desktop-runners.js';
+import createChromeExtensionRoutes from './routes/chrome-extension.js';
+import { chromeExtensionRegistry } from './chrome-extension/registry.js';
+import {
+  installChromeExtensionHub,
+  observeBroadcastForChrome,
+} from './chrome-extension/hub-wiring.js';
+import { setChromeMachineRelay } from './chrome-extension/session-transport.js';
 import createEpicRunTargetRoutes from './routes/epic-run-target.js';
 import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
@@ -444,7 +451,7 @@ import {
 import { setDevtoolsContext } from './devtools/devtools-react.js';
 import { SELECTABLE_ENGINES, type SupportedEngine } from './engine-availability.js';
 import { isLocalBundledServer } from './local-mode.js';
-import { verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
+import { onApiKeysRevoked, verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
 import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
@@ -1079,6 +1086,15 @@ function broadcast(data: Record<string, unknown>): void {
   _broadcast(data);
   // Desktop-run turns relay their session's events to the cloud Hub.
   emitBroadcastTap(data);
+  // An archived or deleted session's Chrome tab group closes.
+  try {
+    observeBroadcastForChrome(data, {
+      registry: chromeExtensionRegistry,
+      ownerOf: getSessionOwner,
+    });
+  } catch (err) {
+    console.error('[chrome-extension] session close relay failed:', (err as Error).message);
+  }
   // Agent chat channels post the agent's reply when its turn settles.
   try {
     observeBroadcastForAgentChannels(data);
@@ -3098,6 +3114,7 @@ app.use(createMeBrowserProfilesRoutes(routeDeps));
 app.use(createApprovalsRoutes(routeDeps));
 app.use(createLocalRemoteHubsRoutes({ broadcast }));
 app.use(createDesktopRunnersRoutes());
+app.use(createChromeExtensionRoutes());
 app.use(createLocalProjectLinkRoutes(routeDeps));
 app.use(createLocalRemoteProxyRoutes(routeDeps));
 app.use(createLocalCloudFinalizeRoutes(routeDeps));
@@ -3237,6 +3254,28 @@ const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
 });
 
 setDesktopRunnerOwnerLookup(getSessionOwner);
+
+// The Agent Hub Chrome extension: agents read tabs of their owner's Chrome.
+const chromeExtensionHub = installChromeExtensionHub(server, {
+  registry: chromeExtensionRegistry,
+  db: () => getDb(),
+  verifyKey: (key) => {
+    const verified = verifyPersonalApiKey(key);
+    if (!verified || !getUserById(verified.userId)) return null;
+    return { userId: verified.userId };
+  },
+  agentOf: (agentId) => {
+    const found = findAgent(agentId);
+    return found ? { name: found.agent.name ?? null, projectId: found.project?.id ?? null } : null;
+  },
+  relay: {
+    runners: desktopRunnerRegistry,
+    getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+    ownerOf: getSessionOwner,
+  },
+});
+// A revoked key drops its browser at once rather than at the next periodic check.
+onApiKeysRevoked(() => chromeExtensionHub.revalidate());
 // "Local sessions turned off" survives a restart, so those machines keep refusing turns.
 desktopRunnerRegistry.setTurnedOffStore(new SqliteTurnedOffStore(getDb()));
 // Turn frames carry the session's name for the desktop app's automation indicator.
@@ -3759,6 +3798,7 @@ localTurnSnapshots = localRunnerHost
   : null;
 // The devtools tool reads the debug browser of a session's Code mode window.
 if (localRunnerHost) {
+  setChromeMachineRelay(localRunnerHost.driveChrome);
   setDevtoolsContext({
     drive: localRunnerHost.driveDevtools,
     hubSitePolicy: localRunnerHost.sitePolicy,

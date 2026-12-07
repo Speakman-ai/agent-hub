@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body { width: 320px; }
+    </style>
+  </head>
+  <body>
+    <h1>Agent Hub</h1>
+    <div id="status" class="status">Loading…</div>
+    <div id="attached" class="hidden">
+      <div>This tab is shared with an Agent Hub session.</div>
+      <button id="detach" class="secondary" type="button">Stop sharing this tab</button>
+    </div>
+    <div id="attach" class="hidden">
+      <label for="session">Share this tab with a session</label>
+      <select id="session"></select>
+      <button id="attachBtn" type="button">Share tab</button>
+      <div class="hint">
+        The agent in that session can read this tab. Chrome shows a debugging bar while it is shared,
+        and the tab moves into the session's tab group.
+      </div>
+    </div>
+    <button id="options" class="secondary" type="button">Settings</button>
+    <div id="error" class="error"></div>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>
