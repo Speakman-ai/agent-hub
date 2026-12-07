@@ -1,7 +1,7 @@
 /**
  * The board, kanban, epic and wiki wrappers switch to `AGENT_HUB_BOARD_URL`
- * (the local remote-proxy) when a linked local session sets it, and behave as
- * before when it is unset. Other wrappers keep using `AGENT_HUB_URL`.
+ * when a linked local session sets it, and behave as before when it is unset.
+ * Other wrappers keep using `AGENT_HUB_URL`.
  * Runs the real scripts against a loopback HTTP server.
  */
 import { spawn } from 'child_process';
@@ -69,7 +69,7 @@ describe('board target selection in the agent-hub wrappers', () => {
     });
   });
 
-  it('sends board, kanban and wiki calls to the proxy when AGENT_HUB_BOARD_URL is set', async () => {
+  it('sends board, kanban and wiki calls to the board target when AGENT_HUB_BOARD_URL is set', async () => {
     await withServer(ok, async (local, localSeen) => {
       await withServer(
         (url) =>
@@ -80,7 +80,7 @@ describe('board target selection in the agent-hub wrappers', () => {
           const env = {
             AGENT_HUB_URL: local,
             PROJECT_ID: 'local-acme',
-            AGENT_HUB_BOARD_URL: `${proxyBase}/api/local/remote-proxy`,
+            AGENT_HUB_BOARD_URL: proxyBase,
             AGENT_HUB_BOARD_PROJECT_ID: 'local-acme',
           };
           expect((await run('board.sh', ['get'], env)).status).toBe(0);
@@ -88,10 +88,10 @@ describe('board target selection in the agent-hub wrappers', () => {
           expect((await run('epics.sh', ['list'], env)).status).toBe(0);
           expect((await run('wiki-search.sh', ['deploy'], env)).status).toBe(0);
           expect(proxySeen).toEqual([
-            'GET /api/local/remote-proxy/api/projects/local-acme/board',
-            'GET /api/local/remote-proxy/api/projects/local-acme/board',
-            'GET /api/local/remote-proxy/api/projects/local-acme/board/epics',
-            'GET /api/local/remote-proxy/api/projects/local-acme/wiki/search?q=deploy&mode=hybrid',
+            'GET /api/projects/local-acme/board',
+            'GET /api/projects/local-acme/board',
+            'GET /api/projects/local-acme/board/epics',
+            'GET /api/projects/local-acme/wiki/search?q=deploy&mode=hybrid',
           ]);
           expect(localSeen).toEqual([]);
 
@@ -103,23 +103,23 @@ describe('board target selection in the agent-hub wrappers', () => {
     });
   });
 
-  it('sends notes.sh reads to the proxy in a linked session and stays local otherwise', async () => {
+  it('sends notes.sh reads to the board target in a linked session and stays local otherwise', async () => {
     await withServer(
       () => ({ status: 200, body: [] }),
       async (proxyBase, proxySeen) => {
         const env = {
           AGENT_HUB_URL: 'http://127.0.0.1:9',
           PROJECT_ID: 'local-acme',
-          AGENT_HUB_BOARD_URL: `${proxyBase}/api/local/remote-proxy`,
+          AGENT_HUB_BOARD_URL: proxyBase,
           AGENT_HUB_BOARD_PROJECT_ID: 'local-acme',
         };
         expect((await run('notes.sh', ['list', 'paycom hires'], env)).status).toBe(0);
         expect((await run('notes.sh', ['read', 'n1'], env)).status).toBe(0);
         expect((await run('notes.sh', ['memory'], env)).status).toBe(0);
         expect(proxySeen).toEqual([
-          'GET /api/local/remote-proxy/api/projects/local-acme/notes?q=paycom%20hires',
-          'GET /api/local/remote-proxy/api/projects/local-acme/notes/n1',
-          'GET /api/local/remote-proxy/api/projects/local-acme/memory',
+          'GET /api/projects/local-acme/notes?q=paycom%20hires',
+          'GET /api/projects/local-acme/notes/n1',
+          'GET /api/projects/local-acme/memory',
         ]);
       },
     );
@@ -133,19 +133,19 @@ describe('board target selection in the agent-hub wrappers', () => {
     );
   });
 
-  it('prints the proxy reason when the remote Hub is unreachable', async () => {
+  it('prints the gateway reason when the Hub is offline', async () => {
     await withServer(
       () => ({
         status: 502,
-        body: { error: 'remote Hub unreachable: hub.example.com', code: 'remote_unreachable' },
+        body: { error: 'Hub offline: hub.example.com', code: 'hub_offline' },
       }),
       async (proxyBase) => {
         const r = await run('board.sh', ['list'], {
           PROJECT_ID: 'local-acme',
-          AGENT_HUB_BOARD_URL: `${proxyBase}/api/local/remote-proxy`,
+          AGENT_HUB_BOARD_URL: proxyBase,
         });
         expect(r.status).not.toBe(0);
-        expect(r.stderr.split('\n')[0]).toBe('ah_api: remote Hub unreachable: hub.example.com');
+        expect(r.stderr.split('\n')[0]).toBe('ah_api: Hub offline: hub.example.com');
       },
     );
   });
@@ -154,7 +154,7 @@ describe('board target selection in the agent-hub wrappers', () => {
     await withServer(
       () => ({
         status: 502,
-        body: { error: 'remote Hub unreachable: x', code: 'remote_unreachable' },
+        body: { error: 'Hub offline: x', code: 'hub_offline' },
       }),
       async (base) => {
         const r = await run('board.sh', ['list'], { AGENT_HUB_URL: base, PROJECT_ID: 'p1' });
@@ -169,7 +169,7 @@ describe('board target selection in the agent-hub wrappers', () => {
   it('refuses wiki file uploads in a linked session', async () => {
     const r = await run('wiki.sh', ['files'], {
       PROJECT_ID: 'local-acme',
-      AGENT_HUB_BOARD_URL: 'http://127.0.0.1:9/api/local/remote-proxy',
+      AGENT_HUB_BOARD_URL: 'http://127.0.0.1:9',
     });
     expect(r.status).toBe(2);
     expect(r.stderr).toContain('not reachable from a session linked to a remote Hub');

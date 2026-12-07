@@ -24,7 +24,7 @@ const hubModes = new Map<string, string>();
 // keep it, and cleared with it so a mode change applies from the next turn.
 const hubAccess = new Map<string, DesktopTurnAccess>();
 // Local sessions a cloud Hub has run turns in. Their id is the cloud session
-// id, so the board/wiki proxy may forward it (see remote-board-link.ts).
+// id, so the Hub gateway may forward it on agent board calls (see hub-gateway.ts).
 const cloudRunSessions = new Set<string>();
 
 export function setDesktopRunnerSystemPrompt(

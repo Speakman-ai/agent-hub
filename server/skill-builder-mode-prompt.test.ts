@@ -10,7 +10,7 @@ describe('Skill Builder preamble', () => {
     expect(text).not.toContain('AGENT_HUB_BOARD_URL');
   });
 
-  it("saves to the Hub project through the desktop app's proxy on a session on a machine", () => {
+  it("saves to the Hub project through the desktop app's Hub gateway on a session on a machine", () => {
     const text = buildSkillBuilderModePreamble({ project, runsOnMachine: true });
     expect(text).toContain(
       'AGENT_HUB_URL="$AGENT_HUB_BOARD_URL" ah-api.sh POST "/api/projects/$AGENT_HUB_BOARD_PROJECT_ID/skills"',

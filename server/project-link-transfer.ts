@@ -108,13 +108,7 @@ function initialize(db: Database.Database) {
         BEGIN SELECT RAISE(ABORT, 'Local project data is read-only during Hub transfer or in its archive'); END;`);
     }
   }
-  // A marker may only be created with its session row: marking an existing
-  // row would turn archived history writable.
-  db.exec(`DROP TRIGGER IF EXISTS link_runner_sessions_INSERT`);
-  db.exec(`CREATE TRIGGER link_runner_sessions_INSERT
-    BEFORE INSERT ON project_link_runner_sessions
-    WHEN EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id)
-    BEGIN SELECT RAISE(ABORT, 'Only a new session row can be a desktop runner row'); END;`);
+  createRunnerMarkerGuard(db);
   db.exec(`DROP TRIGGER IF EXISTS link_runner_sessions_UPDATE`);
   db.exec(`CREATE TRIGGER link_runner_sessions_UPDATE
     BEFORE UPDATE ON project_link_runner_sessions
@@ -124,6 +118,62 @@ function initialize(db: Database.Database) {
   db.exec(`CREATE TRIGGER link_runner_sessions_cleanup AFTER DELETE ON sessions
     BEGIN DELETE FROM project_link_runner_sessions WHERE session_id = OLD.id; END;`);
   initialized.add(db);
+}
+
+/**
+ * A marker may only be created with its session row: marking an existing row
+ * would turn archived history writable. `adoptLegacyRunnerSessions` is the one
+ * exception.
+ */
+function createRunnerMarkerGuard(db: Database.Database): void {
+  db.exec(`DROP TRIGGER IF EXISTS link_runner_sessions_INSERT`);
+  db.exec(`CREATE TRIGGER link_runner_sessions_INSERT
+    BEFORE INSERT ON project_link_runner_sessions
+    WHEN EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id)
+    BEGIN SELECT RAISE(ABORT, 'Only a new session row can be a desktop runner row'); END;`);
+}
+
+/**
+ * Marks existing rows the desktop runner created for Hub sessions before
+ * runner rows carried a marker, so migrating a link made before uploads
+ * existed does not upload them and they keep running. Allowed only while the
+ * project has no transfer state: once one exists, its unmarked rows are
+ * archive and stay read-only. Ids without a row of the project are skipped.
+ */
+export function adoptLegacyRunnerSessions(
+  project: Pick<Project, 'id' | 'agents'>,
+  sessionIds: readonly string[],
+  db = getDb(),
+): number {
+  initialize(db);
+  const agents = JSON.stringify((project.agents ?? []).map((a) => a.id));
+  let adopted = 0;
+  db.transaction(() => {
+    if (getLinkTransfer(project.id, db))
+      throw new Error('Runner rows can only be adopted before the project transfers.');
+    const owned = db.prepare(
+      'SELECT 1 FROM sessions WHERE id = ? AND agent_id IN (SELECT value FROM json_each(?))',
+    );
+    const insert = db.prepare(
+      'INSERT OR IGNORE INTO project_link_runner_sessions(session_id, project_id) VALUES (?, ?)',
+    );
+    db.exec('DROP TRIGGER IF EXISTS link_runner_sessions_INSERT');
+    for (const id of sessionIds) {
+      if (owned.get(id, agents)) adopted += insert.run(id, project.id).changes;
+    }
+    createRunnerMarkerGuard(db);
+  })();
+  return adopted;
+}
+
+/** Session ids of the project's desktop runner rows. */
+export function runnerSessionIds(projectId: string, db = getDb()): string[] {
+  initialize(db);
+  return (
+    db
+      .prepare('SELECT session_id FROM project_link_runner_sessions WHERE project_id = ?')
+      .all(projectId) as { session_id: string }[]
+  ).map((r) => r.session_id);
 }
 
 export function getLinkTransfer(projectId: string, db = getDb()): LinkTransferState | null {
@@ -270,7 +320,7 @@ export function projectHasPreparingTurn(projectId: string): boolean {
 export function startLinkTransfer(
   project: Project,
   remoteLink: ProjectRemoteLink,
-  check: LinkCheck,
+  check: LinkCheck | null,
   db = getDb(),
 ): LinkTransferState {
   const state: LinkTransferState = {
@@ -300,7 +350,14 @@ export function snapshotLinkTransfer(
       'INSERT INTO project_link_transfer_lines(project_id, n, line) VALUES (?, ?, ?)',
     );
     let n = 0;
-    for (const line of exportProjectBundle({ db, project, bundleId: state.bundleId })) {
+    // Runner rows are Hub sessions already: uploading them would copy them.
+    const excludeSessionIds = runnerSessionIds(project.id, db);
+    for (const line of exportProjectBundle({
+      db,
+      project,
+      bundleId: state.bundleId,
+      excludeSessionIds,
+    })) {
       insert.run(project.id, n++, `${JSON.stringify(line)}\n`);
     }
     state.phase = 'uploading';

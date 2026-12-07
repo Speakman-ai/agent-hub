@@ -12,7 +12,7 @@ import {
   linkedRemoteFor,
   RemoteBoardError,
   remoteHost,
-} from './remote-board-link.js';
+} from './linked-remote.js';
 import type { SearchResultRow } from './wiki-embeddings.js';
 import type { Project, ProjectRemoteLink } from './types.js';
 

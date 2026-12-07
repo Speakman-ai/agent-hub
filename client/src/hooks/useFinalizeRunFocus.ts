@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { findFinalizeRunMessageId } from '../utils/cloudFinalize';
+import { findFinalizeRunMessageId } from '../utils/finalizeRunMessage';
 
 export interface FinalizeRunFocusTarget {
   sessionId: string;

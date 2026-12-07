@@ -32,6 +32,23 @@ The link request captures its database handle before asynchronous operations. Pr
 
 The project row, id, folder and per-user group label are kept. Imported sessions carry no runner, worktree or engine resume fields, and imported epics never dispatch on their own, so downloaded history is not running work. Hub sessions are neither moved nor stopped; after unlink this computer's runner no longer lists the folder for the Hub project, so it takes no new turns for it.
 
-Migration card `27efd1b7` must distinguish legacy links (no `gateway`, no transfer state; served by the board proxy) from gateway and transfer-backed links. Legacy links have no local archive and can keep the plain `DELETE` unlink, or be converted to `gateway: true` so this flow applies.
+## Migrating links made before uploads
+
+A link saved before linking uploaded data has `remoteLink` without `gateway`; its board, wiki and sessions stayed local and agents reached the Hub board through an allowlisted proxy. That proxy and the local push-and-handoff Finalize are gone. `startLegacyLinkMigration` (`server/legacy-link-migration.ts`) runs a pass at startup in the desktop app and every two minutes after, calling `migrateLegacyLink` (`server/remote-project-link.ts`) for each such project:
+
+1. Ask the Hub for the linked project. Unreachable or signed out: nothing changes and the next pass retries. Gone (404): logged and skipped until it exists again.
+2. Ask the Hub about each unmarked local session of the project's agents. A session the Hub has is a row the desktop runner made for a Hub session before runner rows were marked: `adoptLegacyRunnerSessions` marks it (allowed only while the project has no transfer state), so it is left out of the upload and keeps running.
+3. Start a transfer whose `remoteLink` is the saved link plus `gateway: true`, with `check: null` (no folder check is redone), then the same waiting, upload and archive steps as linking from settings. `snapshotLinkTransfer` leaves every marked runner row out of the export.
+4. `gateway: true` and `archiveBundleId` reach `projects.json` only after the Hub confirms the import, so the gateway takes the project at that step and never earlier.
+
+A plain `DELETE .../remote-link` answers `409 link_in_progress` while a pass is working on the project, and a pass that finds the link removed or changed after its Hub calls stops without starting a transfer, so a migration never restores a link the person removed.
+
+Each pass resumes the saved state, so a restart, a busy session (`sessions_running`) or a failed upload only delays it, and a retry replays the stored bundle, which the Hub imports once. A state left at `imported` after a crash is finished by the next pass. The settings panel shows the waiting and failed phases like any link, and Retry resumes the migration with the saved Hub project.
+
+Agent wrappers in Local sessions keep `AGENT_HUB_BOARD_URL` and `AGENT_HUB_BOARD_PROJECT_ID`, now set to this server and the local project id for every linked project. The Hub gateway forwards agent calls for the project's board, wiki and skills, and reads of notes and memory, to the Hub; every other agent call stays local. Agent calls go to the Hub for a link still waiting for migration too (`agentProjectRoute`), since that project's board and wiki already live there; only the UI keeps reading its local data until the migration finishes. A card or epic a Local session creates is linked to its Hub session id; any other session id is dropped.
+
+Finalize on a Local session goes through the gateway to the Hub, which runs the desktop-runner Finalize with the session's target branch. The Hub keeps `POST /api/projects/:projectId/handoffs` for desktop apps that have not upgraded.
+
+Uploaded history is ordinary Hub history: the importer drops runner fields, so migrated pre-link sessions list as Cloud sessions on the Hub.
 
 Manual desktop checks: link populated data while a session runs, observe automatic continuation after it stops, verify the selected project and group remain stable, restart during upload and retry, then confirm web/phone see the imported history and desktop settings serve Hub data.

@@ -458,8 +458,8 @@ import { SELECTABLE_ENGINES, type SupportedEngine } from './engine-availability.
 import { isLocalBundledServer } from './local-mode.js';
 import { onApiKeysRevoked, verifyApiKey as verifyPersonalApiKey } from './api-keys-store.js';
 import createLocalProjectLinkRoutes from './routes/local-project-link.js';
-import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createHubGatewayRoutes from './routes/hub-gateway.js';
+import { startLegacyLinkMigration } from './legacy-link-migration.js';
 import {
   createLinkTransferBarrier,
   runnerAdmissionClosed,
@@ -468,7 +468,6 @@ import {
 } from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { createHubGatewayWs } from './hub-gateway-ws.js';
-import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
 import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
 import createProjectTransferRoutes from './routes/project-transfer.js';
@@ -3150,9 +3149,7 @@ app.use(
   }),
 );
 app.use(createLocalProjectLinkRoutes(routeDeps));
-app.use(createLocalRemoteProxyRoutes(routeDeps));
 app.use(createHubGatewayRoutes(routeDeps));
-app.use(createLocalCloudFinalizeRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
 app.use(createProjectTransferRoutes(routeDeps));
@@ -4270,6 +4267,10 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       );
     }
     console.log(`Loaded ${getProjects().length} projects, ${allAgents().length} agents`);
+
+    // Desktop app: links made before linking uploaded data move onto the
+    // Hub gateway (retried until the Hub answers and the project is idle).
+    if (LOCAL_MODE) startLegacyLinkMigration({ getProjects, saveProjects, broadcast });
 
     // Container desktops: registers the backend when selected (or when
     // container desktops already exist) and re-attaches ones left running.

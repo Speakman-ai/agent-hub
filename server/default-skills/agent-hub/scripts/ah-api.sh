@@ -101,10 +101,10 @@ ah_resolve_key() {
 }
 
 # ah_use_board_target — called by the board, kanban, epic and wiki wrappers
-# only. A session of a local project linked to a remote Hub is spawned with
-# AGENT_HUB_BOARD_URL (the local server's remote proxy) and
-# AGENT_HUB_BOARD_PROJECT_ID; those wrappers then reach the remote project.
-# When AGENT_HUB_BOARD_URL is unset nothing changes.
+# only. A session of a desktop-app project linked to a Hub is spawned with
+# AGENT_HUB_BOARD_URL and AGENT_HUB_BOARD_PROJECT_ID, which name the desktop
+# app's own server and project; its Hub gateway forwards these calls to the
+# Hub project. When AGENT_HUB_BOARD_URL is unset nothing changes.
 ah_use_board_target() {
   if [[ -n "${AGENT_HUB_BOARD_URL:-}" ]]; then
     AGENT_HUB_URL="$AGENT_HUB_BOARD_URL"
@@ -121,10 +121,10 @@ _ah_api_emit_failure() {
   local body_file="$4"
   local had_key="$5"
 
-  # Remote proxy refusals (remote Hub unreachable, signed out) lead with the
-  # proxy's own message so the reason is the first thing the agent reads.
+  # Hub gateway refusals (Hub offline, signed out) lead with the gateway's own
+  # message so the reason is the first thing the agent reads.
   if [[ "${AH_BOARD_PROXY:-}" == "1" && -s "$body_file" ]] &&
-    grep -Eq '"code"[[:space:]]*:[[:space:]]*"(remote_unreachable|signed_out|unavailable|not_linked|not_proxied)"' "$body_file"; then
+    grep -Eq '"code"[[:space:]]*:[[:space:]]*"(hub_offline|hub_auth|project_ambiguous)"' "$body_file"; then
     local proxy_msg
     proxy_msg="$(sed -n 's/.*"error"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body_file" | head -n1)"
     [[ -n "$proxy_msg" ]] && echo "ah_api: ${proxy_msg}" >&2
@@ -230,7 +230,7 @@ Resolves the API key from (in order):
 
 Environment:
   AGENT_HUB_URL         (default http://localhost:3051)
-  AGENT_HUB_BOARD_URL   set in sessions of a project linked to a remote Hub;
+  AGENT_HUB_BOARD_URL   set in sessions of a desktop project linked to a Hub;
                         board/kanban/epic/wiki wrappers use it instead of
                         AGENT_HUB_URL (ah-api.sh itself does not)
   AGENT_HUB_API_KEY     optional; overrides file fallbacks
