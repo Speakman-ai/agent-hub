@@ -769,9 +769,18 @@ export function authenticateWsDetailed(request: IncomingMessage): WsAuthResult {
       }
     }
   }
-  // Per-user API key (`ahub_*`) over WS — accepted via ?apiKey= or ?token=.
+  // Per-user API key (`ahub_*`) over WS: ?apiKey= / ?token= for browsers, or
+  // the X-API-Key / Bearer header for servers (the desktop Hub gateway), which
+  // keeps the key out of URLs that proxies log.
   {
-    const candidate = url.searchParams.get('token') || url.searchParams.get('apiKey') || '';
+    const headerKey = request.headers['x-api-key'];
+    const candidate =
+      [
+        url.searchParams.get('token'),
+        url.searchParams.get('apiKey'),
+        typeof headerKey === 'string' ? headerKey : null,
+        request.headers.authorization?.replace(/^Bearer /i, ''),
+      ].find((v): v is string => typeof v === 'string' && v.startsWith('ahub_')) ?? '';
     if (candidate.startsWith('ahub_')) {
       try {
         const verified = verifyUserApiKey(candidate);

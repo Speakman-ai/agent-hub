@@ -42,6 +42,7 @@ import { buildAwaitingInputSnapshotLenient } from './awaiting-input.js';
 import { buildPreviewSnapshotEvents } from './preview/preview-snapshot.js';
 import { buildFinalizeSnapshotEvents } from './finalize/finalize-snapshot.js';
 import { subscribeToJob, isJobFinished } from './provisioning/orchestrator.js';
+import { SNAPSHOTS_RESYNC_FRAME, type LinkedSnapshotType } from './hub-gateway-ws.js';
 
 function isSharedReadableSession(sessionId: string): boolean {
   return isReviewerSession(sessionId);
@@ -139,7 +140,11 @@ export function parseProvisioningSince(rawUrl: string | undefined): number | nul
 export default function createWebSocket(
   server: Server,
   deps: WebSocketDeps,
-): { wss: WebSocketServer; broadcast: BroadcastFn } {
+): {
+  wss: WebSocketServer;
+  broadcast: BroadcastFn;
+  deliverRelayed: (data: Record<string, unknown>) => void;
+} {
   // Route upgrades explicitly instead of letting `ws` claim every path on the
   // HTTP server. The terminal channel and preview HMR proxy have their own
   // upgrade handlers; a `{server}` WebSocketServer would also call
@@ -179,6 +184,7 @@ export default function createWebSocket(
     getPreviewSnapshotRuntime,
     getBackgroundShellSnapshotRuntime,
     subscribeLogTail: subscribeCommittedLogs = subscribeLogTail,
+    hubGateway,
   } = deps;
 
   // The writer invokes this only after its SQLite transaction commits. One
@@ -525,6 +531,70 @@ export default function createWebSocket(
     });
   }
 
+  /**
+   * Send a relayed event (a Hub-linked project's, see hub-gateway-ws.ts) to
+   * the UI sockets. Unlike `broadcast` it runs none of the server-side
+   * fan-out: notifications, triggers and the epic manager ran on the Hub.
+   */
+  function deliverRelayed(data: Record<string, unknown>): void {
+    const msg = JSON.stringify(data);
+    wss.clients.forEach((client: WsClient) => {
+      if (client.readyState !== WsClient.OPEN) return;
+      const stamp = getWsAuthVisibility(client as AuthStampedWs);
+      if (!shouldDeliverBroadcast(data, stamp, broadcastFilterDeps)) return;
+      client.send(msg);
+    });
+  }
+
+  /**
+   * A replace-the-world list snapshot of this server's own sessions for one
+   * recipient. In the desktop app a Hub-linked project's are relayed
+   * separately, tagged with their Hub, and the UI replaces each source's
+   * sessions only with that source's snapshot (`hub-gateway-ws.ts`).
+   */
+  function listSnapshot(
+    type: LinkedSnapshotType,
+    stamp: WsVisibilityStamp | undefined,
+  ): Record<string, unknown> | null {
+    const visible = (sessionId: string) =>
+      shouldDeliverBroadcast({ sessionId }, stamp, broadcastFilterDeps);
+    // Each entry names its project, so a desktop gateway relaying this
+    // snapshot knows which linked project a session is in without asking.
+    const withProject = <T extends { sessionId: string }>(entries: T[]) =>
+      entries.map((e) => {
+        const projectId =
+          (e as { projectId?: unknown }).projectId ??
+          broadcastFilterDeps.resolveProjectId({ sessionId: e.sessionId });
+        return projectId ? { ...e, projectId } : e;
+      });
+    if (type === 'active-tasks-snapshot') {
+      return {
+        type,
+        tasks: withProject(
+          buildActiveTasksSnapshotLenient(stmts!).filter((t) => visible(t.sessionId)),
+        ),
+      };
+    }
+    if (type === 'awaiting-input-snapshot') {
+      return {
+        type,
+        items: withProject(
+          buildAwaitingInputSnapshotLenient(stmts!).filter((i) => visible(i.sessionId)),
+        ),
+      };
+    }
+    if (type === SESSION_NEEDS_INPUT_SNAPSHOT_EVENT) {
+      return {
+        type,
+        items: withProject(buildNeedsInputSnapshot(stmts!).filter((i) => visible(i.sessionId))),
+      };
+    }
+    const shellRuntime = getBackgroundShellSnapshotRuntime?.();
+    if (!shellRuntime) return null;
+    const snapshot = buildBackgroundShellSnapshot(shellRuntime, stamp, broadcastFilterDeps);
+    return { ...snapshot, sessions: withProject(snapshot.sessions) };
+  }
+
   wss.on('connection', (ws: WsClient, request: IncomingMessage) => {
     const wsAuth = authenticateWsDetailed(request);
     if (!wsAuth.ok) {
@@ -571,49 +641,21 @@ export default function createWebSocket(
 
     console.log('Client connected');
 
-    try {
-      ws.send(
-        JSON.stringify({
-          type: 'active-tasks-snapshot',
-          tasks: buildActiveTasksSnapshotLenient(stmts!).filter((task) =>
-            sessionSnapshotVisible(task.sessionId),
-          ),
-        }),
-      );
-    } catch {
-      /* send failure — client may have disconnected */
-    }
-
-    // Sessions currently blocked on an unanswered `agenthub:ask` picker. The
-    // sidebar uses this to flag "needs user input" before the first live
-    // `awaiting_input` event arrives. Per-session events flow over the normal
-    // broadcast path after this initial snapshot.
-    try {
-      ws.send(
-        JSON.stringify({
-          type: 'awaiting-input-snapshot',
-          items: buildAwaitingInputSnapshotLenient(stmts!).filter((item) =>
-            sessionSnapshotVisible(item.sessionId),
-          ),
-        }),
-      );
-    } catch {
-      /* send failure — client may have disconnected */
-    }
-
-    // Authoritative needs-input state for recent sessions, so a reconnect
-    // reconciles anything missed while the socket was down.
-    try {
-      ws.send(
-        JSON.stringify({
-          type: SESSION_NEEDS_INPUT_SNAPSHOT_EVENT,
-          items: buildNeedsInputSnapshot(stmts!).filter((item) =>
-            sessionSnapshotVisible(item.sessionId),
-          ),
-        }),
-      );
-    } catch {
-      /* send failure — client may have disconnected */
+    // Active tasks, sessions blocked on an `agenthub:ask` picker, and the
+    // authoritative needs-input state: replace-the-world seeds, so a reconnect
+    // reconciles anything missed while the socket was down. Per-session events
+    // flow over the normal broadcast path after these.
+    for (const type of [
+      'active-tasks-snapshot',
+      'awaiting-input-snapshot',
+      SESSION_NEEDS_INPUT_SNAPSHOT_EVENT,
+    ] as const) {
+      try {
+        const event = listSnapshot(type, stamp);
+        if (event) ws.send(JSON.stringify(event));
+      } catch {
+        /* send failure — client may have disconnected */
+      }
     }
 
     try {
@@ -677,11 +719,8 @@ export default function createWebSocket(
     // away. Filtering (project visibility AND session ownership) lives in
     // `buildBackgroundShellSnapshot`.
     try {
-      const shellRuntime = getBackgroundShellSnapshotRuntime?.();
-      if (shellRuntime) {
-        const snapshot = buildBackgroundShellSnapshot(shellRuntime, stamp, broadcastFilterDeps);
-        ws.send(JSON.stringify(snapshot));
-      }
+      const snapshot = listSnapshot('background-shells-snapshot', stamp);
+      if (snapshot) ws.send(JSON.stringify(snapshot));
     } catch (err) {
       // Best-effort — never break the connect handshake over an indicator.
       console.error(
@@ -747,6 +786,9 @@ export default function createWebSocket(
       return userOwnsSession(ownerReq, sessionId);
     };
 
+    // With Hub-linked projects a frame may first be looked up on a Hub; frames
+    // from one socket still run in the order they were sent.
+    let frameChain: Promise<void> = Promise.resolve();
     ws.on('message', (raw: Buffer | string) => {
       let msg: Record<string, unknown>;
       try {
@@ -755,11 +797,26 @@ export default function createWebSocket(
         ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON' }));
         return;
       }
+      if (!hubGateway?.active()) {
+        dispatchFrame(msg);
+        return;
+      }
+      frameChain = frameChain
+        .then(async () => {
+          if (!(await hubGateway.forward(ws, msg))) dispatchFrame(msg);
+        })
+        .catch((err: unknown) => {
+          console.error(`[hub-gateway] frame failed: ${(err as Error)?.message ?? err}`);
+        });
+    });
 
+    function dispatchFrame(msg: Record<string, unknown>): void {
       const { type } = msg;
       if (type === 'chat' && typeof msg.agentId === 'string' && typeof msg.sessionId === 'string') {
         if (!mayActOnSession(msg.sessionId)) {
-          ws.send(JSON.stringify({ type: 'error', error: 'Session not found' }));
+          ws.send(
+            JSON.stringify({ type: 'error', sessionId: msg.sessionId, error: 'Session not found' }),
+          );
           return;
         }
         // Strip `extraEnv` so clients cannot inject arbitrary env vars into
@@ -886,13 +943,42 @@ export default function createWebSocket(
         void streamLogTailBackfill(ws, sub, cursor, seedRequested);
       } else if (type === 'ping') {
         ws.send(JSON.stringify({ type: 'pong' }));
+      } else if (type === SNAPSHOTS_RESYNC_FRAME) {
+        // A desktop gateway whose UI reconnected: the list snapshots again.
+        for (const listType of [
+          'active-tasks-snapshot',
+          'awaiting-input-snapshot',
+          SESSION_NEEDS_INPUT_SNAPSHOT_EVENT,
+          'background-shells-snapshot',
+        ] as const) {
+          try {
+            const event = listSnapshot(listType, stamp);
+            if (event) ws.send(JSON.stringify(event));
+          } catch {
+            /* best-effort, like the connect snapshots */
+          }
+        }
       }
-    });
+    }
 
     ws.on('close', () => {
       tailSubscriptions.delete(ws);
       console.log('Client disconnected');
+      hubGateway?.sync();
     });
+    hubGateway?.sync();
+    // The connect snapshots above are this server's; each linked Hub sends
+    // its own again, relayed tagged with the Hub.
+    if (hubGateway?.active()) {
+      // Linked projects' current reachability: a socket that was away missed
+      // the transitions, and an unchanged status sends no new event.
+      for (const event of hubGateway.statusEvents()) {
+        try {
+          ws.send(JSON.stringify(event));
+        } catch {}
+      }
+      hubGateway.resync();
+    }
   });
 
   // `wss` is normally process-lifetime. Standalone test servers close it,
@@ -900,7 +986,7 @@ export default function createWebSocket(
   // server instances.
   wss.on('close', unsubscribeLogTail);
 
-  return { wss, broadcast };
+  return { wss, broadcast, deliverRelayed };
 }
 
 /**

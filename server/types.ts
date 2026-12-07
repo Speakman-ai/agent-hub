@@ -5235,6 +5235,8 @@ export interface WebSocketDeps {
   subscribeLogTail?: (
     listener: (records: readonly import('./logs/logs-db.js').LogRecordRow[]) => void,
   ) => () => void;
+  /** Desktop app: relays session frames and events of Hub-linked projects. */
+  hubGateway?: import('./hub-gateway-ws.js').HubGatewayWs;
 }
 
 // Route Dependencies

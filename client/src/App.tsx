@@ -1,4 +1,13 @@
 import type { PanelLogTarget } from '@shared/utils/editorNavigation';
+import {
+  eventHubScope,
+  mergeScopedSnapshot,
+  noteHubScope,
+  snapshotCoversSession,
+  type SessionHubScopes,
+} from './utils/hubScopedSnapshot';
+import HubGatewayOfflineBanner from './components/HubGatewayOfflineBanner';
+import { applyHubGatewayStatus } from './utils/hubGatewayStatus';
 import { currentHubUrl } from './components/LocalSessionAction';
 import StatusBar from './components/codeview/StatusBar';
 import { workbenchOverlay } from './components/codeview/workbenchOverlay';
@@ -630,6 +639,8 @@ function HubApp({
   // Used to (a) restore streaming state when switching sessions and (b) power the
   // "running" indicator in the sidebar.
   const [activeTasks, setActiveTasks] = useState<Record<string, any>>({});
+  // Which linked Hub each relayed session belongs to (snapshots replace per source).
+  const sessionHubScopesRef = useRef<SessionHubScopes>(new Map());
   // Map of sessionId -> { askIds, agentId, sessionName } for sessions that
   // have stopped on an unanswered `agenthub:ask` picker. Populated by the
   // server's `awaiting-input-snapshot` (connect) and `awaiting_input` (live
@@ -2364,6 +2375,9 @@ function HubApp({
         openBrowserPaneForSession(data.sessionId);
       }
 
+      noteHubScope(sessionHubScopesRef.current, data);
+      const snapshotScope = eventHubScope(data);
+
       switch (data.type) {
         case 'active-tasks-snapshot': {
           // Rebuild active-task map from server snapshot.
@@ -2377,11 +2391,20 @@ function HubApp({
               model: t.model || null,
             };
           }
-          setActiveTasks(next);
+          // Each source (this server, or one linked Hub) replaces only its own sessions.
+          setActiveTasks((prev: Record<string, any>) =>
+            mergeScopedSnapshot(prev, next, snapshotScope, sessionHubScopesRef.current),
+          );
           // Authoritative in BOTH directions — a session absent from the
           // snapshot has no live run, so clear rather than leave the previous
           // streaming state standing.
-          const streaming = resolveStreamingFromSnapshot(next, activeSessionIdRef.current);
+          const streaming = snapshotCoversSession(
+            activeSessionIdRef.current,
+            snapshotScope,
+            sessionHubScopesRef.current,
+          )
+            ? resolveStreamingFromSnapshot(next, activeSessionIdRef.current)
+            : null;
           if (streaming) {
             if (!streaming.streamingMsgId) pinChatTail(streamingMsgIdRef.current);
             setStreamingMsgId(streaming.streamingMsgId);
@@ -2410,7 +2433,14 @@ function HubApp({
           // (or on a network reconnect mid-session) would be noise. The
           // `wasWaiting` check in `awaiting_input` below guarantees a fresh
           // session entering the waiting state notifies exactly once.
-          setAwaitingInputBySession(applyAwaitingInputSnapshot(data.items));
+          setAwaitingInputBySession((prev: Record<string, any>) =>
+            mergeScopedSnapshot(
+              prev,
+              applyAwaitingInputSnapshot(data.items),
+              snapshotScope,
+              sessionHubScopesRef.current,
+            ),
+          );
           break;
         }
         case 'awaiting_input': {
@@ -2927,9 +2957,21 @@ function HubApp({
           // for hours, so every live update during a tab sleep is gone; only a
           // full replacement can also clear sessions whose shells finished
           // while this client was away.
-          setBackgroundShellsBySession(applyBackgroundShellSnapshot(data.sessions));
+          setBackgroundShellsBySession((prev: BackgroundShellsBySession) =>
+            mergeScopedSnapshot(
+              prev,
+              applyBackgroundShellSnapshot(data.sessions),
+              snapshotScope,
+              sessionHubScopesRef.current,
+            ),
+          );
           setTerminalJobsBySession((prev: BackgroundShellsBySession) =>
-            applyTerminalJobSnapshot(prev, data.sessions),
+            mergeScopedSnapshot(
+              prev,
+              applyTerminalJobSnapshot(prev, data.sessions),
+              snapshotScope,
+              sessionHubScopesRef.current,
+            ),
           );
           break;
         }
@@ -2968,7 +3010,14 @@ function HubApp({
           break;
         }
         case 'session-needs-input-snapshot': {
-          setNeedsInputBySession(applyNeedsInputSnapshot(data.items));
+          setNeedsInputBySession((prev: NeedsInputMap) =>
+            mergeScopedSnapshot(
+              prev,
+              applyNeedsInputSnapshot(data.items),
+              snapshotScope,
+              sessionHubScopesRef.current,
+            ),
+          );
           // Sent on every (re)connect: reload launch state the socket may have missed.
           void orchestrateLaunch.refreshAll();
           break;
@@ -3586,6 +3635,10 @@ function HubApp({
               detail: { projectId: data.projectId ?? null, action: 'pr_merged' },
             }),
           );
+          break;
+
+        case 'hub_gateway_status':
+          applyHubGatewayStatus(data.projectId, data.status);
           break;
 
         case 'projects_updated':
@@ -8380,6 +8433,7 @@ function HubApp({
                     </div>
                   )}
                   {shellMode !== 'simple' && !desktopSessionBar && sessionTopBar}
+                  <HubGatewayOfflineBanner projectId={activeChatProject?.id} />
 
                   {shellMode !== 'simple' && organizationComputerChat && (
                     <OrganizationComputerBar

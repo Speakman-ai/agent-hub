@@ -460,6 +460,7 @@ import createLocalProjectLinkRoutes from './routes/local-project-link.js';
 import createLocalRemoteProxyRoutes from './routes/local-remote-proxy.js';
 import createHubGatewayRoutes from './routes/hub-gateway.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
+import { createHubGatewayWs } from './hub-gateway-ws.js';
 import createLocalCloudFinalizeRoutes from './routes/local-cloud-finalize.js';
 import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
@@ -3208,7 +3209,27 @@ if (LOCAL_MODE) {
 const drainingLock = new Set<string>();
 const MAX_QUEUE_SIZE = 10;
 
-const { broadcast: _wsBroadcast } = createWebSocket(server, {
+// Desktop app: live events and session frames of Hub-linked projects go
+// through one upstream socket per Hub. Inert without linked projects.
+let relayToUi: ((event: Record<string, unknown>) => void) | null = null;
+let localUiSockets: (() => boolean) | null = null;
+const hubGatewayWs = LOCAL_MODE
+  ? createHubGatewayWs({
+      findProject,
+      getProjects,
+      hasLocalSession: (id) => !!stmts!.getSession.get(id),
+      hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
+      deliver: (event) => relayToUi?.(event),
+      hasLocalClients: () => localUiSockets?.() ?? false,
+    })
+  : undefined;
+
+const {
+  broadcast: _wsBroadcast,
+  deliverRelayed,
+  wss: chatWss,
+} = createWebSocket(server, {
+  hubGateway: hubGatewayWs,
   getProjects,
   handleChat: (ws: unknown, msg: ChatMessage) => handleChat!(ws as WebSocketLike | null, msg),
   handleCancel,
@@ -3227,6 +3248,8 @@ const { broadcast: _wsBroadcast } = createWebSocket(server, {
   getBackgroundShellSnapshotRuntime: () => backgroundShellRuntime,
 });
 _broadcast = _wsBroadcast;
+relayToUi = deliverRelayed;
+localUiSockets = () => chatWss.clients.size > 0;
 setLogBroadcast(_wsBroadcast);
 
 // Ship the Hub's own console output to Agent Hub's log-ingest endpoint when an

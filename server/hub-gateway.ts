@@ -70,7 +70,7 @@ export function gatewayTargets(getProjects: () => Project[]): GatewayTarget[] {
   return out;
 }
 
-function normHub(url: string): string {
+export function normHub(url: string): string {
   return url.replace(/\/+$/, '').toLowerCase();
 }
 
@@ -105,9 +105,16 @@ export function localTargetForRemote(
 
 // ── per-project status ─────────────────────────────────────────────────────
 
+export type HubGatewayTransport = 'rest' | 'live';
+
 // Keyed by local project id, but each entry remembers the link it was seen
-// on; after a relink it no longer counts.
-const statuses = new Map<string, { status: HubGatewayStatus; link: string; at: string }>();
+// on; after a relink it no longer counts. REST calls and the live WebSocket
+// each keep their own status, so a REST call that succeeds while the live
+// connection is down does not report the project as fine.
+const statuses = new Map<
+  string,
+  { transport: HubGatewayTransport; status: HubGatewayStatus; link: string; at: string }
+>();
 let statusListener: ((projectId: string, status: HubGatewayStatus) => void) | null = null;
 
 /** Called when a linked project's reachability changes (for the WebSocket relay and UI). */
@@ -117,22 +124,68 @@ export function setHubGatewayStatusListener(
   statusListener = fn;
 }
 
-export function hubGatewayStatus(target: GatewayTarget): HubGatewayStatus {
-  const entry = statuses.get(target.project.id);
+const statusKey = (projectId: string, transport: HubGatewayTransport) =>
+  `${transport}\0${projectId}`;
+
+/** One transport's last known status for the project. */
+export function hubGatewayTransportStatus(
+  target: GatewayTarget,
+  transport: HubGatewayTransport,
+): HubGatewayStatus {
+  const entry = statuses.get(statusKey(target.project.id, transport));
   return entry && entry.link === gatewayLinkKey(target.link) ? entry.status : 'unknown';
 }
 
-export function setHubGatewayStatus(target: GatewayTarget, status: HubGatewayStatus): void {
+const SEVERITY: Record<HubGatewayStatus, number> = {
+  unknown: 0,
+  ok: 1,
+  offline: 2,
+  signed_out: 3,
+};
+
+/**
+ * The status shown for a project: the worse of its REST and live statuses,
+ * so the project reads ok only when nothing known is failing.
+ */
+export function combineHubGatewayStatus(
+  rest: HubGatewayStatus,
+  live: HubGatewayStatus,
+): HubGatewayStatus {
+  return SEVERITY[live] > SEVERITY[rest] ? live : rest;
+}
+
+export function hubGatewayStatus(target: GatewayTarget): HubGatewayStatus {
+  return combineHubGatewayStatus(
+    hubGatewayTransportStatus(target, 'rest'),
+    hubGatewayTransportStatus(target, 'live'),
+  );
+}
+
+/**
+ * Record what one transport saw. `null` forgets it (the live connection was
+ * closed on purpose, so it no longer says anything).
+ */
+export function setHubGatewayStatus(
+  target: GatewayTarget,
+  status: HubGatewayStatus | null,
+  transport: HubGatewayTransport = 'rest',
+): void {
   const projectId = target.project.id;
   const prev = hubGatewayStatus(target);
-  statuses.set(projectId, {
-    status,
-    link: gatewayLinkKey(target.link),
-    at: new Date().toISOString(),
-  });
-  if (prev !== status) {
+  const key = statusKey(projectId, transport);
+  if (status === null) statuses.delete(key);
+  else {
+    statuses.set(key, {
+      transport,
+      status,
+      link: gatewayLinkKey(target.link),
+      at: new Date().toISOString(),
+    });
+  }
+  const next = hubGatewayStatus(target);
+  if (prev !== next) {
     try {
-      statusListener?.(projectId, status);
+      statusListener?.(projectId, next);
     } catch {}
   }
 }
@@ -141,9 +194,26 @@ export function clearHubGatewayStatuses(): void {
   statuses.clear();
 }
 
+let linksListener: (() => void) | null = null;
+
+/** Called after a project's link changed or was removed (the WebSocket relay re-syncs). */
+export function setHubGatewayLinksListener(fn: (() => void) | null): void {
+  linksListener = fn;
+}
+
 /** Drop what is held for a local project whose link changed or was removed. */
 export function forgetHubGatewayProject(projectId: string): void {
-  statuses.delete(projectId);
+  const held =
+    statuses.has(statusKey(projectId, 'rest')) || statuses.has(statusKey(projectId, 'live'));
+  statuses.delete(statusKey(projectId, 'rest'));
+  statuses.delete(statusKey(projectId, 'live'));
+  // The UI drops a warning it showed for the old link.
+  if (held) {
+    try {
+      statusListener?.(projectId, 'unknown');
+    } catch {}
+  }
+  if (linksListener) queueMicrotask(() => linksListener?.());
 }
 
 // ── errors ─────────────────────────────────────────────────────────────────
@@ -182,7 +252,7 @@ function ambiguous(targets: GatewayTarget[]): HubGatewayError {
   );
 }
 
-function hubAuth(target: GatewayTarget): HubGatewayError {
+export function hubAuth(target: GatewayTarget): HubGatewayError {
   const host = remoteHost(target.link.hubUrl);
   return new HubGatewayError(
     'hub_auth',
@@ -193,7 +263,7 @@ function hubAuth(target: GatewayTarget): HubGatewayError {
   );
 }
 
-function hubOffline(target: GatewayTarget): HubGatewayError {
+export function hubOffline(target: GatewayTarget): HubGatewayError {
   const host = remoteHost(target.link.hubUrl);
   return new HubGatewayError(
     'hub_offline',
@@ -886,6 +956,30 @@ const hubAgents = new Map<string, { agents: Record<string, unknown>[]; at: numbe
 
 export function clearHubGatewayAgents(): void {
   hubAgents.clear();
+}
+
+/** The linked project on this Hub whose cached agent list holds the Hub agent. */
+export function linkedTargetForHubAgent(
+  getProjects: () => Project[],
+  hubUrl: string,
+  remoteAgentId: string,
+): GatewayTarget | null {
+  const hub = normHub(hubUrl);
+  return (
+    gatewayTargets(getProjects).find(
+      (t) =>
+        normHub(t.link.hubUrl) === hub &&
+        (hubAgents.get(gatewayLinkKey(t.link))?.agents ?? []).some((a) => a.id === remoteAgentId),
+    ) ?? null
+  );
+}
+
+/** Test seam: set the cached agents of a linked Hub project. */
+export function setHubGatewayAgentsForTest(
+  link: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'>,
+  agents: Record<string, unknown>[],
+): void {
+  hubAgents.set(gatewayLinkKey(link), { agents, at: Date.now() });
 }
 
 /**

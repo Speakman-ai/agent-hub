@@ -61,6 +61,11 @@ vi.mock('./memberships-store.js', () => ({
     mockMemberships.get(`${userId}|${orgId}`) ?? null,
 }));
 
+const VALID_USER_KEY = 'ahub_validuserkey000000000';
+vi.mock('./api-keys-store.js', () => ({
+  verifyApiKey: (key: string) => (key === VALID_USER_KEY ? { userId: 'key-user' } : null),
+}));
+
 function seedUser(row: UserRow): void {
   mockUsersById.set(row.id, row);
   mockUsersByName.set(row.username, row);
@@ -625,6 +630,39 @@ describe('authenticateWs', () => {
       authenticateWs({
         url: '/ws?apiKey=bad',
         headers: { host: 'localhost:3051' },
+      } as unknown as import('http').IncomingMessage),
+    ).toBe(false);
+  });
+
+  it('accepts a personal key in the X-API-Key header, keeping it out of the URL', () => {
+    config.apiKey = 'ws-key';
+    seedUser({ id: 'key-user', username: 'keyed', password_hash: 'x', created_at: '2026-12-07' });
+    seedMembership('key-user', 'default', 'User');
+    const result = authenticateWsDetailed({
+      url: '/ws',
+      headers: { host: 'localhost:3051', 'x-api-key': VALID_USER_KEY },
+    } as unknown as import('http').IncomingMessage);
+    expect(result).toMatchObject({ ok: true, userId: 'key-user', role: 'User' });
+    expect(
+      authenticateWsDetailed({
+        url: '/ws',
+        headers: { host: 'localhost:3051', authorization: `Bearer ${VALID_USER_KEY}` },
+      } as unknown as import('http').IncomingMessage).ok,
+    ).toBe(true);
+    expect(
+      authenticateWsDetailed({
+        url: '/ws',
+        headers: { host: 'localhost:3051', 'x-api-key': 'ahub_revokedkey0000000000' },
+      } as unknown as import('http').IncomingMessage).ok,
+    ).toBe(false);
+  });
+
+  it('does not take the global key from a header (query only, as before)', () => {
+    config.apiKey = 'ws-key';
+    expect(
+      authenticateWs({
+        url: '/ws',
+        headers: { host: 'localhost:3051', 'x-api-key': 'ws-key' },
       } as unknown as import('http').IncomingMessage),
     ).toBe(false);
   });

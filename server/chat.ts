@@ -3212,7 +3212,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       const found = findAgent(agentId);
       if (!found) {
-        if (ws) ws.send(JSON.stringify({ type: 'error', error: `Unknown agent: ${agentId}` }));
+        if (ws) {
+          ws.send(JSON.stringify({ type: 'error', sessionId, error: `Unknown agent: ${agentId}` }));
+        }
         return;
       }
       const { project, agent } = found;
