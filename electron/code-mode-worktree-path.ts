@@ -54,6 +54,42 @@ export function parseFileOpenRequest(
   };
 }
 
+/** A diff the page asks the editor to show; paths are worktree-relative, refs full SHAs. */
+export interface FileDiffRequest {
+  path: string;
+  oldPath?: string;
+  base: string;
+  head?: string;
+}
+
+const DIFF_SHA_RE = /^[0-9a-f]{40}$/;
+
+/** Validates the page's diff payload for shape; containment is resolveWorktreeTarget's job. */
+export function parseFileDiffRequest(
+  raw: unknown,
+): { ok: true; value: FileDiffRequest } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') return { ok: false, error: 'Missing diff.' };
+  const r = raw as Record<string, unknown>;
+  const isPath = (v: unknown): v is string =>
+    typeof v === 'string' && !!v && v.length <= MAX_PATH_LENGTH && !v.includes('\0');
+  if (!isPath(r.path)) return { ok: false, error: 'That is not a file path.' };
+  if (r.oldPath !== undefined && !isPath(r.oldPath))
+    return { ok: false, error: 'That is not a file path.' };
+  if (typeof r.base !== 'string' || !DIFF_SHA_RE.test(r.base))
+    return { ok: false, error: 'The diff base is not a commit.' };
+  if (r.head !== undefined && (typeof r.head !== 'string' || !DIFF_SHA_RE.test(r.head)))
+    return { ok: false, error: 'The diff head is not a commit.' };
+  return {
+    ok: true,
+    value: {
+      path: r.path,
+      ...(typeof r.oldPath === 'string' ? { oldPath: r.oldPath } : {}),
+      base: r.base,
+      ...(typeof r.head === 'string' ? { head: r.head } : {}),
+    },
+  };
+}
+
 /**
  * Whether `target` is `root` or inside it. `p` is the platform's path module
  * (tests pass path.win32): on Windows the comparison ignores case, and a

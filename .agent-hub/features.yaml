@@ -1362,6 +1362,35 @@ features:
       - e2e/local/open-folder.spec.ts
       - server/routes/sessions.ts
 
+  - id: code-view-changes-sidebar
+    name: Code view Changes sidebar
+    aliases: [changes sidebar, changes rail, diff-first navigation, commits section, all files]
+    description: >-
+      Desktop app. In the Code view the left rail under the sessions list shows the session's
+      changes vs its base branch (the session, card or epic target, shown as "vs <branch>" at the
+      top), grouped by folder with A/M/D markers and per-folder counts, then the session's Commits,
+      then a collapsed All files tree (the full file tree with its file actions). Clicking a changed
+      file opens a diff in the editor from the base to the file on disk; expanding a commit lists its
+      files, and clicking one opens that commit's diff. The lists reload as files change on disk and
+      after each turn, and when the session's target branch changes. Section open state is saved.
+    route: /#/chat
+    steps:
+      - In the desktop app, open a worktree session in the Code view
+      - Ask the agent to edit, add and delete files and commit one of them
+      - Click a file under Changes, then expand a commit under Commits and click one of its files
+      - Expand All files
+    proof:
+      - Changes lists the files under their folders with A, M or D and counts, and "vs <base>" at the top
+      - New edits appear without clicking Refresh
+      - Each click opens a diff tab in the editor; a commit file's diff shows only that commit
+      - All files shows the full tree and opens files as before
+    paths:
+      - client/src/components/codeview/ChangesTree.tsx
+      - client/src/components/codeview/changesTreeModel.ts
+      - client/src/components/codeview/useSessionChanges.ts
+      - electron/vscode-extension/src/ref-diff.ts
+      - server/session-changes.ts
+
   - id: project-settings
     name: Project settings
     aliases: [project configuration, project config]

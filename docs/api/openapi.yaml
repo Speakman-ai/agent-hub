@@ -4177,6 +4177,27 @@ components:
         - unifiedDiff
         - tooLarge
       description: Unified diff for a single changed file.
+    SessionCommit:
+      type: object
+      properties:
+        sha:
+          type: string
+        shortSha:
+          type: string
+        subject:
+          type: string
+        author:
+          type: string
+        date:
+          type: string
+          description: ISO 8601 author date.
+      required:
+        - sha
+        - shortSha
+        - subject
+        - author
+        - date
+      description: One commit the session made on top of its base.
     BugReportsErrorResponse:
       type: object
       properties:
@@ -33629,6 +33650,200 @@ paths:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "500":
           description: Failed to compute file diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/changes/commits:
+    get:
+      tags:
+        - Sessions
+      summary: List a session's commits since its base
+      description: Commits on the session worktree's HEAD since the merge-base with its base branch (the same base as `/changes`), newest first, capped at 200. Owner-filtered.
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Session commits.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  baseBranch:
+                    type: string
+                    nullable: true
+                  baseSha:
+                    type: string
+                    nullable: true
+                  commits:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SessionCommit"
+                  truncated:
+                    type: boolean
+                required:
+                  - baseBranch
+                  - baseSha
+                  - commits
+                  - truncated
+        "404":
+          description: Session not found or has no worktree.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Failed to list commits.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/changes/commits/{sha}:
+    get:
+      tags:
+        - Sessions
+      summary: List the files one session commit changed
+      description: Files the commit changed against its first parent (the empty tree for a root commit). The commit must be one of the session commits; any other returns 404.
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+            description: Full 40-character commit SHA.
+          required: true
+          description: Full 40-character commit SHA.
+          name: sha
+          in: path
+      responses:
+        "200":
+          description: Commit files.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sha:
+                    type: string
+                  parentSha:
+                    type: string
+                    nullable: true
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path:
+                          type: string
+                          description: Repo-relative path (new path for renames).
+                        oldPath:
+                          type: string
+                          description: Previous path for renames/copies.
+                        status:
+                          type: string
+                          enum:
+                            - added
+                            - modified
+                            - deleted
+                            - renamed
+                            - copied
+                            - type-changed
+                        additions:
+                          type: integer
+                        deletions:
+                          type: integer
+                        binary:
+                          type: boolean
+                      required:
+                        - path
+                        - status
+                        - additions
+                        - deletions
+                        - binary
+                  truncated:
+                    type: boolean
+                required:
+                  - sha
+                  - parentSha
+                  - files
+                  - truncated
+        "400":
+          description: sha is not a full commit SHA.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "404":
+          description: Session not found, has no worktree, or the commit is not a session commit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Failed to read the commit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/changes/commits/{sha}/diff:
+    get:
+      tags:
+        - Sessions
+      summary: Unified diff for one file in one session commit
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+            description: Full 40-character commit SHA.
+          required: true
+          description: Full 40-character commit SHA.
+          name: sha
+          in: path
+        - schema:
+            type: string
+            description: Repo-relative path.
+          required: true
+          description: Repo-relative path.
+          name: file
+          in: query
+      responses:
+        "200":
+          description: File diff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionFileDiff"
+        "400":
+          description: Missing or invalid file path or sha.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "404":
+          description: Session not found, has no worktree, or the commit is not a session commit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Failed to compute the diff.
           content:
             application/json:
               schema:

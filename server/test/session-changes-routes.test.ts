@@ -129,3 +129,69 @@ describe('Changes pane reads through the worktree seam', () => {
     expect(io.gitCalls).toHaveLength(0);
   });
 });
+
+describe('Session commit routes', () => {
+  const sha = (c: string) => c.repeat(40);
+  const logLine = (s: string, subject: string) =>
+    `${s}\x1f${s.slice(0, 7)}\x1f${subject}\x1fAna\x1f2026-01-02T00:00:00Z\0`;
+
+  async function sessionWithCommits() {
+    const session = await createSession();
+    getDb()
+      .prepare('UPDATE sessions SET worktree_path = ?, worktree_branch = ? WHERE id = ?')
+      .run('/nonexistent/host/worktree', 'agent-hub/dev/session-c', session.id);
+    const io = fakeHostSharedIo({
+      git: (args) => {
+        if (args[0] === 'rev-parse') return { stdout: `${sha('0')}\n` };
+        if (args[0] === 'merge-base') return { stdout: `${sha('0')}\n` };
+        if (args[0] === 'log') return { stdout: logLine(sha('a'), 'session work') };
+        if (args.includes('--name-status')) return { stdout: 'A\0new.ts\0' };
+        if (args.includes('--numstat')) return { stdout: '3\t0\tnew.ts\0' };
+        if (args[0] === 'diff') return { stdout: '+x\n' };
+        return { stdout: '' };
+      },
+    });
+    vi.spyOn(routeDeps, 'getSessionWorktreeIo').mockResolvedValue(io);
+    return { session, io };
+  }
+
+  it('lists the session commits', async () => {
+    const { session } = await sessionWithCommits();
+    const res = await request.get(`/api/sessions/${session.id}/changes/commits`).expect(200);
+    expect(res.body.commits).toEqual([expect.objectContaining({ sha: sha('a') })]);
+  });
+
+  it('returns a session commit and its file diff', async () => {
+    const { session } = await sessionWithCommits();
+    const files = await request
+      .get(`/api/sessions/${session.id}/changes/commits/${sha('a')}`)
+      .expect(200);
+    expect(files.body.files).toEqual([
+      expect.objectContaining({ path: 'new.ts', status: 'added', additions: 3 }),
+    ]);
+    const diff = await request
+      .get(`/api/sessions/${session.id}/changes/commits/${sha('a')}/diff?file=new.ts`)
+      .expect(200);
+    expect(diff.body.unifiedDiff).toBe('+x\n');
+  });
+
+  it('refuses a commit that is not one of the session commits', async () => {
+    const { session, io } = await sessionWithCommits();
+    await request.get(`/api/sessions/${session.id}/changes/commits/${sha('b')}`).expect(404);
+    await request
+      .get(`/api/sessions/${session.id}/changes/commits/${sha('b')}/diff?file=new.ts`)
+      .expect(404);
+    expect(io.gitCalls.some((call) => call.args.includes(sha('b')))).toBe(false);
+  });
+
+  it('refuses a short or symbolic ref before running git', async () => {
+    const { session, io } = await sessionWithCommits();
+    await request.get(`/api/sessions/${session.id}/changes/commits/HEAD`).expect(400);
+    expect(io.gitCalls).toHaveLength(0);
+  });
+
+  it('returns 404 for a session without a worktree', async () => {
+    const session = await createSession();
+    await request.get(`/api/sessions/${session.id}/changes/commits`).expect(404);
+  });
+});

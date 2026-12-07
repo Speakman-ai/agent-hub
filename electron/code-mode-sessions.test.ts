@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { DESKTOP_RUNNER_IPC_TURN_SNAPSHOT } from '../shared/utils/desktopRunnerProtocol.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
 import {
@@ -716,6 +719,89 @@ describe('panel and editor routing', () => {
       column: 4,
     });
     expect(windows[0].panelCalls).toContain('editor');
+  });
+
+  it('pushes openDiff with worktree-relative paths, a deleted file included', async () => {
+    const { manager, push, windows } = routed();
+    const resolveTarget = vi.fn(async (worktree: string, relative: string) =>
+      relative.includes('..')
+        ? { ok: false as const, error: `${relative} is outside this session's worktree.` }
+        : { ok: true as const, path: `${worktree}/${relative}`, relative },
+    );
+    const ctx = setup({
+      editorBridge: { register: () => ({ settings: Promise.resolve({}), revoke: vi.fn() }), push },
+      resolveTarget,
+    });
+    await ctx.manager.open({ ...TARGET, waitForEditor: true });
+    const base = 'a'.repeat(40);
+    const head = 'b'.repeat(40);
+    expect(
+      await ctx.manager.openDiff('s-1', { path: 'src/new.ts', oldPath: 'src/old.ts', base, head }),
+    ).toEqual({ ok: true });
+    expect(push).toHaveBeenCalledWith('s-1', {
+      type: 'openDiff',
+      root: FOLDER,
+      path: 'src/new.ts',
+      oldPath: 'src/old.ts',
+      base,
+      head,
+    });
+    expect(ctx.windows[0].panelCalls).toContain('editor');
+    push.mockClear();
+    expect(await ctx.manager.openDiff('s-1', { path: '../x', base })).toMatchObject({ ok: false });
+    expect(push).not.toHaveBeenCalled();
+    expect(await manager.openDiff('nope', { path: 'a.ts', base })).toMatchObject({ ok: false });
+    expect(windows).toHaveLength(0);
+  });
+
+  it('refuses a disk side that links out of the worktree, and sends the realpath otherwise', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'ah-diff-'));
+    try {
+      const folder = path.join(tmp, 'wt');
+      mkdirSync(path.join(folder, 'src'), { recursive: true });
+      writeFileSync(path.join(folder, 'src', 'a.ts'), 'in');
+      writeFileSync(path.join(tmp, 'secret.txt'), 'out');
+      symlinkSync(path.join(tmp, 'secret.txt'), path.join(folder, 'escape.txt'));
+      const push = vi.fn(async () => ({ ok: true as const }));
+      const h = setup({
+        resolveFolder: vi.fn(async () => ({ ok: true as const, folder })),
+        editorBridge: {
+          register: () => ({ settings: Promise.resolve({}), revoke: vi.fn() }),
+          push,
+        },
+      });
+      await h.manager.open({ ...TARGET, waitForEditor: true });
+      const base = 'a'.repeat(40);
+      const escaped = await h.manager.openDiff('s-1', { path: 'escape.txt', base });
+      expect(escaped).toEqual({ ok: false, error: expect.stringMatching(/outside/) });
+      expect(push).not.toHaveBeenCalled();
+
+      const real = realpathSync(folder);
+      expect(await h.manager.openDiff('s-1', { path: 'src/a.ts', base })).toEqual({ ok: true });
+      expect(push).toHaveBeenLastCalledWith('s-1', {
+        type: 'openDiff',
+        root: real,
+        path: 'src/a.ts',
+        base,
+        disk: path.join(real, 'src', 'a.ts'),
+      });
+      // A deleted file has no disk side; a commit diff never reads the disk.
+      expect(await h.manager.openDiff('s-1', { path: 'gone.ts', base })).toEqual({ ok: true });
+      expect(push).toHaveBeenLastCalledWith(
+        's-1',
+        expect.not.objectContaining({ disk: expect.anything() }),
+      );
+      const head = 'b'.repeat(40);
+      expect(await h.manager.openDiff('s-1', { path: 'escape.txt', base, head })).toEqual({
+        ok: true,
+      });
+      expect(push).toHaveBeenLastCalledWith(
+        's-1',
+        expect.not.objectContaining({ disk: expect.anything() }),
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('defaults to line 1, column 1', async () => {

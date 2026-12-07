@@ -1900,6 +1900,98 @@ registerPath({
   },
 });
 
+export const SessionCommitComponent = registerComponent(
+  'SessionCommit',
+  z
+    .object({
+      sha: z.string(),
+      shortSha: z.string(),
+      subject: z.string(),
+      author: z.string(),
+      date: z.string().openapi({ description: 'ISO 8601 author date.' }),
+    })
+    .openapi({ description: 'One commit the session made on top of its base.' }),
+);
+
+const commitShaParams = sessionIdParams.extend({
+  sha: z.string().openapi({ description: 'Full 40-character commit SHA.' }),
+});
+
+// GET /api/sessions/:sessionId/changes/commits
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/changes/commits',
+  tags: ['Sessions'],
+  summary: "List a session's commits since its base",
+  description:
+    "Commits on the session worktree's HEAD since the merge-base with its base branch (the same base as `/changes`), newest first, capped at 200. Owner-filtered.",
+  request: { params: sessionIdParams },
+  responses: {
+    200: {
+      description: 'Session commits.',
+      content: jsonContent(
+        z.object({
+          baseBranch: z.string().nullable(),
+          baseSha: z.string().nullable(),
+          commits: z.array(SessionCommitComponent),
+          truncated: z.boolean(),
+        }),
+      ),
+    },
+    404: errorResponse('Session not found or has no worktree.'),
+    500: errorResponse('Failed to list commits.'),
+  },
+});
+
+// GET /api/sessions/:sessionId/changes/commits/:sha
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/changes/commits/{sha}',
+  tags: ['Sessions'],
+  summary: 'List the files one session commit changed',
+  description:
+    'Files the commit changed against its first parent (the empty tree for a root commit). The commit must be one of the session commits; any other returns 404.',
+  request: { params: commitShaParams },
+  responses: {
+    200: {
+      description: 'Commit files.',
+      content: jsonContent(
+        z.object({
+          sha: z.string(),
+          parentSha: z.string().nullable(),
+          files: z.array(SessionChangeFileComponent.omit({ untracked: true })),
+          truncated: z.boolean(),
+        }),
+      ),
+    },
+    400: errorResponse('sha is not a full commit SHA.'),
+    404: errorResponse(
+      'Session not found, has no worktree, or the commit is not a session commit.',
+    ),
+    500: errorResponse('Failed to read the commit.'),
+  },
+});
+
+// GET /api/sessions/:sessionId/changes/commits/:sha/diff
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/changes/commits/{sha}/diff',
+  tags: ['Sessions'],
+  summary: 'Unified diff for one file in one session commit',
+  request: {
+    params: commitShaParams,
+    query: z.object({ file: z.string().openapi({ description: 'Repo-relative path.' }) }),
+  },
+  responses: {
+    200: { description: 'File diff.', content: jsonContent(SessionFileDiffComponent) },
+    400: errorResponse('Missing or invalid file path or sha.'),
+    404: errorResponse(
+      'Session not found, has no worktree, or the commit is not a session commit.',
+    ),
+    500: errorResponse('Failed to compute the diff.'),
+  },
+});
+
 registerPath({
   method: 'get',
   path: '/api/active-tasks',

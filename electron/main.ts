@@ -733,6 +733,7 @@ const codeFiles = createFilesController({
   },
   send: (channel, value) => liveMainWindow()?.webContents.send(channel, value),
   runCommand: (id, command) => codeModeSessions.runCommand(id, command),
+  openDiff: (id, request) => codeModeSessions.openDiff(id, request),
 });
 const editorLayouts = createEditorLayouts(
   path.join(app.getPath('userData'), 'editor-layout.json'),

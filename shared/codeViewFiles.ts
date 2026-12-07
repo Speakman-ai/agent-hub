@@ -31,7 +31,13 @@ export type CodeFilesRequest =
   | { op: 'newFile' | 'newFolder' | 'reveal' | 'copyPath' | 'copyRelativePath'; path: string }
   | { op: 'rename'; path: string; destination: string }
   | { op: 'trash'; path: string; confirmed: boolean }
-  | { op: 'sidebar'; view: 'search' | 'scm' | 'extensions'; visible: boolean };
+  | { op: 'sidebar'; view: 'search' | 'scm' | 'extensions'; visible: boolean }
+  /**
+   * Show a worktree-relative file's diff in the editor: the file at commit
+   * `base` against commit `head`, or against the disk when `head` is absent.
+   * Refs are full 40-character SHAs. Older desktop apps answer with an error.
+   */
+  | { op: 'diff'; path: string; oldPath?: string; base: string; head?: string };
 export type CodeFilesResult =
   | { ok: true; entries?: CodeFileEntry[]; changes?: number; state?: CodeEditorState | null }
   | { ok: false; error: string };

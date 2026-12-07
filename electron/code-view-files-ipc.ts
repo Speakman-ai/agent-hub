@@ -6,6 +6,7 @@ import type {
   CodeFilesResult,
 } from '../shared/codeViewFiles.js';
 import type { EditorCommandId } from './code-mode-editor-protocol.js';
+import { parseFileDiffRequest, type FileDiffRequest } from './code-mode-worktree-path.js';
 
 export const filesSessionKey = (ref: CodeViewSessionRef) =>
   JSON.stringify([new URL(ref.hubUrl).origin, ref.projectId, ref.sessionId]);
@@ -17,6 +18,11 @@ export function createFilesController(deps: {
   runCommand(
     sessionId: string,
     command: EditorCommandId,
+  ): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Shows a diff in the session's editor; absent where the editor cannot. */
+  openDiff?(
+    sessionId: string,
+    request: FileDiffRequest,
   ): Promise<{ ok: true } | { ok: false; error: string }>;
 }) {
   const trees = new Map<string, ReturnType<typeof createCodeViewFiles>>();
@@ -98,6 +104,12 @@ export function createFilesController(deps: {
           ref.sessionId,
           req.visible ? `workbench.view.${req.view}` : 'workbench.action.closeSidebar',
         );
+      }
+      if (req.op === 'diff') {
+        const diff = parseFileDiffRequest(req);
+        if (!diff.ok) return diff;
+        if (!deps.openDiff) return { ok: false, error: 'This editor cannot show diffs.' };
+        return deps.openDiff(ref.sessionId, diff.value);
       }
       let tree = trees.get(key);
       if (!tree) {

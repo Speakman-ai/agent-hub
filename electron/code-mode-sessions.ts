@@ -5,6 +5,7 @@
  * only code-view-host creates them in the main window.
  */
 import type { FlowRunSecrets } from './debug-browser-flows.js';
+import { promises as fsp } from 'fs';
 import path from 'path';
 import {
   CodeServerError,
@@ -28,6 +29,8 @@ import type {
 import { codeModeWorkspaceUrl, type CodeModeWorkspaces } from './code-mode-workspace.js';
 import {
   resolveWorktreePath,
+  resolveWorktreeTarget,
+  type FileDiffRequest,
   type FileOpenRequest,
   type WorktreePathResult,
 } from './code-mode-worktree-path.js';
@@ -119,6 +122,15 @@ export interface CodeModeOpenTarget {
 type OpenResult = { ok: true } | { ok: false; error: string };
 
 /** Folder lookups for a desktop-run session created a moment ago, before its worktree exists. */
+async function pathPresent(absolute: string): Promise<boolean> {
+  try {
+    await fsp.lstat(absolute);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const CODE_MODE_FOLDER_ATTEMPTS = 5;
 export const CODE_MODE_FOLDER_RETRY_MS = 1_000;
 
@@ -158,6 +170,10 @@ export interface CodeModeSessionsDeps {
   workspaces?: Pick<CodeModeWorkspaces, 'write' | 'remove'>;
   /** Defaults to the realpath check in code-mode-worktree-path.ts. */
   resolvePath?: (worktree: string, requested: string) => Promise<WorktreePathResult>;
+  /** Whether anything (a file, folder or link, even a dangling one) is at an absolute path. */
+  pathPresent?: (absolute: string) => Promise<boolean>;
+  /** Defaults to resolveWorktreeTarget: a diff side may no longer exist on disk. */
+  resolveTarget?: (worktree: string, relative: string) => Promise<WorktreePathResult>;
   /**
    * Asks about unsaved files before windows close or the app quits; resolves
    * true when they may. Without it windows close without asking.
@@ -651,6 +667,42 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     return { ok: true };
   }
 
+  /** Page to editor: show a file's diff between commits, or a commit and the disk. */
+  async function openDiff(sessionId: string, request: FileDiffRequest): Promise<OpenResult> {
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
+    const push = deps.editorBridge?.push;
+    if (!push) return { ok: false, error: 'The editor is not connected to Agent Hub.' };
+    const resolve = deps.resolveTarget ?? resolveWorktreeTarget;
+    const target = await resolve(entry.folder, request.path);
+    if (!target.ok) return { ok: false, error: target.error };
+    const old = request.oldPath ? await resolve(entry.folder, request.oldPath) : null;
+    if (old && !old.ok) return { ok: false, error: old.error };
+    // `relative` is `path` below the worktree's realpath, so cutting it off leaves that root.
+    const root = target.path.slice(0, target.path.length - target.relative.length - 1);
+    if (!root) return { ok: false, error: `${request.path} is not a file in this worktree.` };
+    // The disk side is opened as a file, which follows links, so it gets the same realpath
+    // containment as openFile. A missing path (a deleted file) has no disk side at all.
+    let disk: string | null = null;
+    if (!request.head && (await (deps.pathPresent ?? pathPresent)(target.path))) {
+      const real = await (deps.resolvePath ?? resolveWorktreePath)(entry.folder, target.relative);
+      if (!real.ok) return { ok: false, error: real.error };
+      disk = real.path;
+    }
+    const result = await push(sessionId, {
+      type: 'openDiff',
+      root,
+      path: target.relative,
+      ...(old?.ok ? { oldPath: old.relative } : {}),
+      base: request.base,
+      ...(request.head ? { head: request.head } : {}),
+      ...(disk ? { disk } : {}),
+    });
+    if (!result.ok) return result;
+    if (!entry.win.isDestroyed()) entry.win.focusEditor();
+    return { ok: true };
+  }
+
   /** Editor to panel: put a selection, or a prompt for the agent, into the session's composer. */
   function sendSelection(
     sessionId: string,
@@ -757,6 +809,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     focusPanelTab,
     isFocused,
     openFile,
+    openDiff,
     sendSelection,
     askAgent: (sessionId: string, prompt: AgentPrompt) => sendSelection(sessionId, prompt),
     confirmQuit,

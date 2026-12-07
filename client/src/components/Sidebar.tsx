@@ -1,4 +1,4 @@
-import FilesTree from './codeview/FilesTree';
+import ChangesSidebar from './codeview/ChangesTree';
 import ProjectSessionSections from './ProjectSessionSections';
 import type { SessionRunSection } from '@shared/utils/sessionRunSections';
 import { useFilesSplit } from './codeview/useFilesSplit';
@@ -1965,7 +1965,12 @@ export default function Sidebar({
             className="flex min-h-0 flex-col"
             style={{ flex: `${100 - filesSplit.split} 1 0` }}
           >
-            <FilesTree api={codeFiles.api} session={codeFiles.session} />
+            <ChangesSidebar
+              api={codeFiles.api}
+              session={codeFiles.session}
+              reloadToken={codeFiles.reloadToken}
+              baseHint={codeFiles.baseHint}
+            />
           </div>
         </>
       )}

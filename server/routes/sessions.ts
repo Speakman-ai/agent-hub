@@ -129,8 +129,12 @@ import { createCliTitleCompleter } from '../title-completer.js';
 import {
   computeSessionChanges,
   computeFileDiff,
+  computeCommitFileDiff,
+  computeCommitFiles,
   isInsideGitWorkTree,
   listSessionChangedPaths,
+  listSessionCommits,
+  parseCommitSha,
   resolveWorktreeRelativePath,
   type ChangesDiffBase,
 } from '../session-changes.js';
@@ -1632,6 +1636,92 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       res.status(500).json({ error: 'session_file_diff_failed', message: msg });
     }
   });
+
+  /**
+   * The session's own commits, or for `sha` the commit when it is one of them.
+   * A commit outside `<base>..HEAD` is not this session's and reads as 404,
+   * so these routes cannot read arbitrary objects of the repository.
+   */
+  async function sessionCommitScope(
+    req: Request,
+    res: Response,
+  ): Promise<{ io: SessionWorktreeIo; baseBranch: string | null } | null> {
+    const id = req.params.sessionId as string;
+    if (!userOwnsSession(req as AuthenticatedRequest, id)) {
+      res.status(404).json({ error: 'Session not found' });
+      return null;
+    }
+    const session = stmts.getSession.get(id) as SessionRow | undefined;
+    if (!session) {
+      res.status(404).json({ error: 'Session not found' });
+      return null;
+    }
+    const target = await resolveChangesTarget(session);
+    if (target.kind !== 'worktree') {
+      res.status(404).json({ error: 'Session has no worktree' });
+      return null;
+    }
+    return { io: target.io, baseBranch: target.baseBranch };
+  }
+
+  async function sessionCommit(req: Request, res: Response) {
+    const sha = parseCommitSha(req.params.sha);
+    if (!sha) {
+      res.status(400).json({ error: 'sha must be a full commit SHA' });
+      return null;
+    }
+    const scope = await sessionCommitScope(req, res);
+    if (!scope) return null;
+    const { commits } = await listSessionCommits(scope);
+    if (!commits.some((c) => c.sha === sha)) {
+      res.status(404).json({ error: 'commit is not part of this session' });
+      return null;
+    }
+    return { ...scope, sha };
+  }
+
+  router.get('/api/sessions/:sessionId/changes/commits', async (req: Request, res: Response) => {
+    try {
+      const scope = await sessionCommitScope(req, res);
+      if (!scope) return;
+      res.json(await listSessionCommits(scope));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: 'session_commits_failed', message: msg });
+    }
+  });
+
+  router.get(
+    '/api/sessions/:sessionId/changes/commits/:sha',
+    async (req: Request, res: Response) => {
+      try {
+        const commit = await sessionCommit(req, res);
+        if (!commit) return;
+        res.json(await computeCommitFiles(commit));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(500).json({ error: 'session_commit_failed', message: msg });
+      }
+    },
+  );
+
+  router.get(
+    '/api/sessions/:sessionId/changes/commits/:sha/diff',
+    async (req: Request, res: Response) => {
+      const file = typeof req.query.file === 'string' ? req.query.file : '';
+      if (!file) return res.status(400).json({ error: 'file query parameter is required' });
+      const safeFile = resolveWorktreeRelativePath(file);
+      if (!safeFile) return res.status(400).json({ error: 'invalid file path' });
+      try {
+        const commit = await sessionCommit(req, res);
+        if (!commit) return;
+        res.json(await computeCommitFileDiff({ ...commit, file: safeFile }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(500).json({ error: 'session_commit_diff_failed', message: msg });
+      }
+    },
+  );
 
   router.get('/api/messages/:messageId/events', (req: Request, res: Response) => {
     // Resolve the parent session and gate by ownership — events leak the

@@ -36,6 +36,7 @@ import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
 import { HUNK_COMMANDS, registerHunkReview } from './hunk-review.js';
 import { INLINE_EDIT_COMMANDS, registerInlineEdit } from './inline-edit.js';
+import { openRefDiff, registerRefDiff } from './ref-diff.js';
 import { registerReviewChanges, REVIEW_CHANGES_COMMANDS } from './review-changes.js';
 import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './review-threads.js';
 import { registerRefSearch } from './ref-search.js';
@@ -251,6 +252,7 @@ export function activate(
   // Branch/card are displayed by the app status bar.
 
   const changes = registerAgentChanges(context, send, folder);
+  registerRefDiff(context);
   registerHunkReview(context, { send, folder, changes });
   // Editor AI (completions and inline edit) goes through main's model gateway.
   const aiStream: StreamFn | null =
@@ -304,6 +306,7 @@ export function activate(
     // Ack on receipt so main stops resending; an open that then fails says so here.
     void send?.({ type: 'ack', id: event.id });
     if (event.type === 'openFile') void openFileAt(event);
+    else if (event.type === 'openDiff') void openRefDiff(event);
     else if (event.type === 'turnChanges') changes.onTurnChanges(event.turn);
     else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
     else if (event.type === 'shipState') shipState.set(event.state);

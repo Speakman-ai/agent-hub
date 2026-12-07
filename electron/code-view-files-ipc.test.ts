@@ -114,3 +114,41 @@ it('separates text focus from the retained tab, including heartbeats and snapsho
     state: { focused: true },
   });
 });
+
+it('validates diff requests and hands them to the editor for the shown session only', async () => {
+  const openDiff = vi.fn(async () => ({ ok: true as const }));
+  const host: CodeViewState = {
+    shown: { ...ref, status: { state: 'ready' } },
+    visible: true,
+    loaded: [{ ...ref, status: { state: 'ready' } }],
+  };
+  const controller = createFilesController({
+    state: () => host,
+    folder: () => null,
+    send: vi.fn(),
+    runCommand: vi.fn(async () => ({ ok: true as const })),
+    openDiff,
+    shell: { trashItem: vi.fn(), showItemInFolder: vi.fn(), copy: vi.fn() },
+  });
+  const base = 'c'.repeat(40);
+  expect(await controller.request(ref, { op: 'diff', path: 'a.ts', base })).toEqual({ ok: true });
+  expect(openDiff).toHaveBeenCalledWith('s', { path: 'a.ts', base });
+  expect(await controller.request(ref, { op: 'diff', path: 'a.ts', base: 'HEAD' })).toMatchObject({
+    ok: false,
+  });
+  expect(
+    await controller.request(ref, { op: 'diff', path: 'a.ts', base, head: 'main' }),
+  ).toMatchObject({ ok: false });
+  host.shown = { ...ref, sessionId: 'other', status: { state: 'ready' } };
+  expect(await controller.request(ref, { op: 'diff', path: 'a.ts', base })).toMatchObject({
+    ok: false,
+  });
+  expect(openDiff).toHaveBeenCalledTimes(1);
+});
+
+it('answers a diff request without an editor that can show diffs', async () => {
+  const { controller } = setup();
+  expect(await controller.request(ref, { op: 'diff', path: 'a.ts', base: 'c'.repeat(40) })).toEqual(
+    { ok: false, error: 'This editor cannot show diffs.' },
+  );
+});

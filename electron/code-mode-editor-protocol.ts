@@ -318,6 +318,22 @@ export type ComposerInsert = EditorSelection | AgentPrompt;
 export type EditorBridgeEventBody =
   /** Open `path` (absolute, already checked to be inside the worktree) at a 1-based line and column. */
   | { type: 'openFile'; path: string; line: number; column: number; preview?: boolean }
+  /**
+   * Show a diff: `path` (and `oldPath` for a rename) relative to `root`, the
+   * worktree; checked by main to stay inside it. The left side is the file at
+   * commit `base`, the right side the file at commit `head`, or without `head`
+   * the file on disk at `disk` (its realpath, checked by main to be inside the
+   * worktree), or an empty side when `disk` is absent because the file is gone.
+   */
+  | {
+      type: 'openDiff';
+      root: string;
+      path: string;
+      oldPath?: string;
+      base: string;
+      head?: string;
+      disk?: string;
+    }
   /** A turn finished; `turn` lists what changed in the worktree during it. */
   | { type: 'turnChanges'; turn: TurnChangesSummary }
   /** A turn pushed earlier is no longer kept (its snapshot was dropped); forget it. */
@@ -816,6 +832,41 @@ export function parseTurnChangesSummary(raw: unknown): TurnChangesSummary | null
   };
 }
 
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+
+/** A worktree-relative `/` path with no empty, `.` or `..` segment. */
+function isRelativeDiffPath(value: unknown): value is string {
+  if (typeof value !== 'string' || !value || value.length > MAX_PATH_LENGTH) return false;
+  if (value.includes('\0') || value.includes('\\') || value.startsWith('/')) return false;
+  return value.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+}
+
+function parseOpenDiff(r: Record<string, unknown>): EditorBridgeEvent | null {
+  if (typeof r.id !== 'string') return null;
+  if (typeof r.root !== 'string' || !r.root || r.root.length > MAX_PATH_LENGTH) return null;
+  if (!isRelativeDiffPath(r.path)) return null;
+  if (r.oldPath !== undefined && !isRelativeDiffPath(r.oldPath)) return null;
+  if (typeof r.base !== 'string' || !COMMIT_SHA_RE.test(r.base)) return null;
+  if (r.head !== undefined && (typeof r.head !== 'string' || !COMMIT_SHA_RE.test(r.head)))
+    return null;
+  if (
+    r.disk !== undefined &&
+    (typeof r.disk !== 'string' || !r.disk || r.disk.length > MAX_PATH_LENGTH)
+  )
+    return null;
+  if (r.head !== undefined && r.disk !== undefined) return null;
+  return {
+    type: 'openDiff',
+    id: r.id,
+    root: r.root,
+    path: r.path,
+    ...(typeof r.oldPath === 'string' ? { oldPath: r.oldPath } : {}),
+    base: r.base,
+    ...(typeof r.head === 'string' ? { head: r.head } : {}),
+    ...(typeof r.disk === 'string' ? { disk: r.disk } : {}),
+  };
+}
+
 export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -856,6 +907,7 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
   if (r.type === 'runCommand') {
     return isEditorCommand(r.command) ? { type: 'runCommand', id: r.id, command: r.command } : null;
   }
+  if (r.type === 'openDiff') return parseOpenDiff(r);
   if (r.type !== 'openFile') return null;
   if (typeof r.path !== 'string' || !r.path || r.path.length > MAX_PATH_LENGTH) return null;
   if (!isLine(r.line) || !isLine(r.column)) return null;
