@@ -4161,6 +4161,42 @@ function initDb(dataDir: string): void {
     );
   }
 
+  // Project transfer imports. A bundle's rows are staged per position until
+  // the whole bundle has arrived, then applied in position order; the record
+  // makes a completed bundle a no-op on re-import. See server/project-transfer.ts.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_transfer_imports (
+      project_id TEXT NOT NULL,
+      bundle_id TEXT NOT NULL,
+      source_project_id TEXT,
+      format_version INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('receiving', 'applying', 'completed')),
+      -- The export run being staged or applied (hash of its header), and when
+      -- that run was exported; only this run's rows count.
+      export_run TEXT NOT NULL,
+      exported_at TEXT NOT NULL,
+      imported_by TEXT,
+      state_json TEXT NOT NULL DEFAULT '{}',
+      counts_json TEXT NOT NULL DEFAULT '{}',
+      -- Row count from the bundle's end line, once it has arrived.
+      expected_rows INTEGER,
+      -- Highest staged position applied so far.
+      applied_through INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      completed_at TEXT,
+      PRIMARY KEY (project_id, bundle_id)
+    );
+    CREATE TABLE IF NOT EXISTS project_transfer_import_lines (
+      project_id TEXT NOT NULL,
+      bundle_id TEXT NOT NULL,
+      export_run TEXT NOT NULL,
+      n INTEGER NOT NULL,
+      line TEXT NOT NULL,
+      PRIMARY KEY (project_id, bundle_id, export_run, n)
+    ) WITHOUT ROWID;
+  `);
+
   // Per-device push notification preferences. JSON array of enabled event
   // type strings; NULL = all events enabled (legacy default).
   try {

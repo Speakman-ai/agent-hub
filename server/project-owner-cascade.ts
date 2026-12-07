@@ -29,6 +29,8 @@ import { removeBusinessOrganizationProjectLinks } from './business-organizations
 import { getActiveOrgId } from './orgs.js';
 import { purgeProjectWikiFiles } from './wiki-files.js';
 import { queueDesktopWorktreeCleanupsForAgent } from './desktop-runner/worktree-cleanup.js';
+import { getDb } from './db.js';
+import { deleteProjectTransferImports } from './project-transfer.js';
 
 export interface CascadeDeps {
   stmts: Stmts;
@@ -82,6 +84,8 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   stmts.deleteQaProjectSettingsByProject.run(project.id);
   stmts.deleteQaSessionRequestsByProject.run(project.id);
   stmts.deleteBoardsByProject.run(project.id);
+  // A reused project id must not treat a bundle as already imported.
+  deleteProjectTransferImports(getDb(), project.id);
   stmts.deleteWorkflowsByProject.run(project.id);
   for (const agent of project.agents ?? []) {
     queueDesktopWorktreeCleanupsForAgent(agent.id);
