@@ -11,12 +11,16 @@ const ErrorResponse = registerComponent(
       error: z.string(),
       code: z.string().openapi({
         description:
-          'Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`.',
+          'Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `already_added`, `folder_in_use`, `invalid_folder`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`.',
       }),
       check: z
         .unknown()
         .optional()
         .openapi({ description: 'The git-remote check, when the refusal came from it.' }),
+      projectId: z.string().optional().openapi({
+        description:
+          'For `already_added` and `folder_in_use`: the local project that already holds it.',
+      }),
     })
     .openapi({ description: 'Error envelope.' }),
 );
@@ -219,5 +223,53 @@ registerPath({
     422: err('The remote Hub rejected the saved key (`code: signed_out`).'),
     502: err('The remote Hub could not be reached.'),
     503: err('Not running inside the desktop app.'),
+  },
+});
+
+export const CreateLinkedBody = z
+  .object({
+    hubId: z.string().min(1, 'hubId is required'),
+    remoteProjectId: z.string().min(1, 'remoteProjectId is required'),
+    folder: z.string().nullable().optional().openapi({
+      description:
+        "Absolute path of an existing checkout of the project's repo. Omit for no folder: the project's first Local session asks for one.",
+    }),
+    transport: Transport.optional(),
+    gitRemote: z
+      .object({ action: z.enum(['add', 'set-url']), name: z.string().min(1).max(64) })
+      .optional()
+      .openapi({
+        description:
+          "With `folder`, when no remote there points at the project's repo: add or repoint one.",
+      }),
+    engine: z
+      .string()
+      .optional()
+      .openapi({ description: 'Engine of the local dev agent. Defaults to claude-code.' }),
+  })
+  .openapi({ description: 'Body for POST /api/local/linked-projects.' });
+
+registerPath({
+  method: 'post',
+  path: '/api/local/linked-projects',
+  tags: ['Local'],
+  summary: 'Add a project from a remote Hub to the desktop app',
+  description:
+    'Creates one local project row linked to the Hub project with the gateway on, so its data is served from the Hub. A folder, when given, must be a checkout of the project repo. A project already added without a folder gets the folder attached (200) instead.',
+  request: { body: { content: json(CreateLinkedBody) } },
+  responses: {
+    201: {
+      description: 'Added.',
+      content: json(z.object({ project: z.record(z.string(), z.unknown()), created: z.boolean() })),
+    },
+    200: {
+      description: 'Folder attached to the project added earlier.',
+      content: json(z.object({ project: z.record(z.string(), z.unknown()), created: z.boolean() })),
+    },
+    ...common,
+    403: err('Called with agent credentials.'),
+    409: err(
+      'Already added (`already_added`), the folder is another project (`folder_in_use`), or the folder has no remote for the repo and `gitRemote` was not given.',
+    ),
   },
 });

@@ -157,6 +157,7 @@ import ReactLoopObservabilityPanel from './components/ReactLoopObservabilityPane
 import OrchestrationTimelinePanel from './components/OrchestrationTimelinePanel';
 import OpenProjectWizard from './components/OpenProjectWizard';
 import OpenFolderStartAction from './components/OpenFolderStartAction';
+import AddProjectDialog from './components/AddProjectDialog';
 import { useOpenFolder } from './hooks/useOpenFolder';
 import { localSessionBridge, useLocalSessionLauncher } from './components/LocalSessionAction';
 import { isOpenFolderAvailable, lastOpenFolderSession } from './utils/openFolderProject';
@@ -5980,6 +5981,10 @@ function HubApp({
     void openFolder();
   };
   const openFolderAvailable = isOpenFolderAvailable();
+  // Add project (desktop): Open a folder, or From a Hub. One opener, so every
+  // place that adds a project shows the same dialog.
+  const [addProjectOpen, setAddProjectOpen] = useState(false);
+  const openAddProject = useCallback(() => setAddProjectOpen(true), []);
   const localSessionLauncher = useLocalSessionLauncher(localSessionBridge(), {
     openRunnerSession: openNewLocalRunnerSession,
   });
@@ -8332,7 +8337,7 @@ function HubApp({
                 needsInputBySession={needsInputBySession}
                 onOpenProject={openAdaptiveProjectWizard}
                 onImportProject={openImportProjectWizard}
-                onOpenFolder={openFolderAvailable ? handleOpenFolder : undefined}
+                onOpenFolder={openFolderAvailable ? openAddProject : undefined}
                 onReorderProjects={handleReorderProjects}
                 wikiProjectId={wikiProjectId}
                 notesProjectId={notesProjectId}
@@ -10568,6 +10573,19 @@ function HubApp({
             surfaced by the new "Import existing project" CTA;
             `new-project-wizard` is retained as a legacy alias for any
             older links, deep-state, or tests that still reference it. */}
+        {addProjectOpen && (
+          <AddProjectDialog
+            projects={projects}
+            fromHubAvailable={openFolderAvailable}
+            onOpenFolder={openFolderAvailable ? handleOpenFolder : undefined}
+            onClose={() => setAddProjectOpen(false)}
+            onAdded={(projectId) => {
+              refreshAgents();
+              setCurrentView(`kanban:${projectId}`);
+              setSidebarOpen(false);
+            }}
+          />
+        )}
         {(currentView === 'import-project-wizard' || currentView === 'new-project-wizard') && (
           <OpenProjectWizard
             layout="fullscreen"

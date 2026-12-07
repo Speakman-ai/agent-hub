@@ -413,6 +413,7 @@ import {
   setDesktopRunnerWorktree,
 } from './desktop-runner/turn-context.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
+import { provisionLinkedProjectFolder } from './linked-project-workspace.js';
 import {
   collectLocalReviewDiff,
   createLocalReviewTurnRunner,
@@ -3812,6 +3813,15 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     },
     // Electron main snapshots each turn's folder for Code mode's Agent changes view.
     snapshotTurns: true,
+    // A project added from a Hub without a folder gets the runner's own checkout.
+    provisionFolder: (projectId) => {
+      const project = findProject(projectId);
+      if (!project) return Promise.reject(new Error(`Unknown project ${projectId}`));
+      return provisionLinkedProjectFolder(
+        { rootDir: path.join(config.dataDir, 'runner-checkouts'), saveProjects, broadcast },
+        project,
+      );
+    },
     // Each session gets its own worktree of the linked repo, like a Hub session.
     prepareWorktree: (args) =>
       ensureLocalSessionWorktree({

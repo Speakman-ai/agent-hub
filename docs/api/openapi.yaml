@@ -13341,10 +13341,13 @@ components:
           type: string
         code:
           type: string
-          description: "Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`."
+          description: "Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `already_added`, `folder_in_use`, `invalid_folder`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`."
         check:
           nullable: true
           description: The git-remote check, when the refusal came from it.
+        projectId:
+          type: string
+          description: "For `already_added` and `folder_in_use`: the local project that already holds it."
       required:
         - error
         - code
@@ -52459,6 +52462,131 @@ paths:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
         "404":
           description: Unknown remote Hub or remote project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "502":
+          description: The remote Hub could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "503":
+          description: Not running inside the desktop app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+  /api/local/linked-projects:
+    post:
+      tags:
+        - Local
+      summary: Add a project from a remote Hub to the desktop app
+      description: Creates one local project row linked to the Hub project with the gateway on, so its data is served from the Hub. A folder, when given, must be a checkout of the project repo. A project already added without a folder gets the folder attached (200) instead.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hubId:
+                  type: string
+                  minLength: 1
+                remoteProjectId:
+                  type: string
+                  minLength: 1
+                folder:
+                  type: string
+                  nullable: true
+                  description: "Absolute path of an existing checkout of the project's repo. Omit for no folder: the project's first Local session asks for one."
+                transport:
+                  type: string
+                  enum:
+                    - https
+                    - ssh
+                gitRemote:
+                  type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - add
+                        - set-url
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                  required:
+                    - action
+                    - name
+                  description: "With `folder`, when no remote there points at the project's repo: add or repoint one."
+                engine:
+                  type: string
+                  description: Engine of the local dev agent. Defaults to claude-code.
+              required:
+                - hubId
+                - remoteProjectId
+              description: Body for POST /api/local/linked-projects.
+      responses:
+        "200":
+          description: Folder attached to the project added earlier.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project:
+                    type: object
+                    additionalProperties:
+                      nullable: true
+                  created:
+                    type: boolean
+                required:
+                  - project
+                  - created
+        "201":
+          description: Added.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project:
+                    type: object
+                    additionalProperties:
+                      nullable: true
+                  created:
+                    type: boolean
+                required:
+                  - project
+                  - created
+        "400":
+          description: Not a local desktop server, not a work-in-place project, not a git repo, or a bad request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown local project, remote Hub, or remote project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "409":
+          description: Already added (`already_added`), the folder is another project (`folder_in_use`), or the folder has no remote for the repo and `gitRemote` was not given.
           content:
             application/json:
               schema:

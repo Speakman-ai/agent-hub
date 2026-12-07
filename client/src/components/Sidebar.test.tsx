@@ -854,7 +854,7 @@ describe('Sidebar — New Project + Import existing project CTAs', () => {
     unmount();
     render(<Sidebar {...buildProps({ onOpenProject: vi.fn(), onOpenFolder })} />);
     const cta = screen.getByTestId('sidebar-open-folder-cta');
-    expect(cta).toHaveTextContent('Open Folder');
+    expect(cta).toHaveTextContent('Add Project');
     fireEvent.click(cta as any);
     expect(onOpenFolder).toHaveBeenCalledTimes(1);
   });

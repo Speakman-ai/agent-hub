@@ -190,6 +190,45 @@ const worktreeDir = () => path.join(root, 'local-proj', 'session-abcd1234');
 const sessionBranch = 'agent-hub/local-proj-dev/session-abcd1234';
 
 describe('desktop-run sessions in a local worktree', () => {
+  it('gives a project added without a folder its runner checkout on the first turn', async () => {
+    const project = {
+      id: 'local-proj',
+      cwd: '',
+      agents: [{ id: 'local-proj-dev', role: 'dev', engine: 'claude-code' }],
+      remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'cloud-proj' },
+    };
+    const provisionFolder = vi.fn(async () => linked);
+    const h = makeHost({ getProjects: () => [project], provisionFolder });
+    h.host.handleMessage(turn());
+    h.host.handleMessage(turn({ turnId: 't2', sessionId: 'ffff0000-0000-4000-8000-000000000000' }));
+    await h.done();
+    await h.done('t2');
+    expect(h.sent.find((m) => m.frame.type === 'turn-error')).toBeUndefined();
+    expect(provisionFolder).toHaveBeenCalledTimes(1);
+    expect(provisionFolder).toHaveBeenCalledWith('local-proj');
+    expect(h.chatCwds).toContain(worktreeDir());
+  });
+
+  it('fails the turn without a local path when the checkout cannot be made', async () => {
+    const project = {
+      id: 'local-proj',
+      name: 'Proj',
+      cwd: '',
+      agents: [{ id: 'local-proj-dev', role: 'dev', engine: 'claude-code' }],
+      remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'cloud-proj' },
+    };
+    const provisionFolder = vi.fn(async () => {
+      throw Object.assign(new Error(`${tmp}/x already exists`), { code: 'folder_in_use' });
+    });
+    const h = makeHost({ getProjects: () => [project], provisionFolder });
+    h.host.handleMessage(turn());
+    await h.done();
+    const error = h.sent.find((m) => m.frame.type === 'turn-error');
+    expect(JSON.stringify(error)).toContain('Could not prepare a checkout of Proj');
+    expect(JSON.stringify(h.sent)).not.toContain(tmp);
+    expect(h.chatCwds).toEqual([]);
+  });
+
   it('runs a new session turn in its own worktree and reports the branch and folder name', async () => {
     const h = makeHost();
     h.host.handleMessage(turn());

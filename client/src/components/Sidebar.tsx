@@ -2450,7 +2450,7 @@ export default function Sidebar({
             className={FOOTER_LINK_CLASS}
           >
             <FolderOpen size={16} className="shrink-0" aria-hidden />
-            <span>Open Folder</span>
+            <span>Add Project</span>
           </button>
         )}
         {onOpenProject && (

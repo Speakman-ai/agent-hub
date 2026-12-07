@@ -263,15 +263,42 @@ describe('RemoteHubsSection', () => {
     );
   });
 
-  it('removes after confirming and reports a failed remote revoke', async () => {
+  it('signs out after confirming and reports a failed remote revoke', async () => {
     mocked.removeRemoteHub.mockResolvedValue({
       ok: true,
       remoteRevoke: { status: 'failed', message: 'network error' },
     });
     render(<RemoteHubsSection />);
-    fireEvent.click(await screen.findByLabelText('Remove https://hub.example.com'));
+    fireEvent.click(await screen.findByLabelText('Sign out of https://hub.example.com'));
     await waitFor(() => expect(mocked.removeRemoteHub).toHaveBeenCalledWith('h1'));
     expect(await screen.findByRole('status')).toHaveTextContent('did not revoke the key');
+  });
+
+  it('lists saved sign-ins only, and signs in again to a signed-out Hub', async () => {
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [hub({ status: 'signed_out', statusMessage: 'Key revoked' })],
+      reuseCandidates: [],
+    });
+    mocked.addRemoteHub.mockResolvedValue({ hub: hub(), replacedKeyRevoke: { status: 'skipped' } });
+    render(<RemoteHubsSection />);
+    fireEvent.click(await screen.findByTestId('remote-hub-sign-in-again-h1'));
+    expect(screen.getByLabelText('Hub URL')).toHaveValue('https://hub.example.com');
+    fireEvent.change(screen.getByLabelText(/Personal API key/), { target: { value: 'ahub_new' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() =>
+      expect(mocked.addRemoteHub).toHaveBeenCalledWith({
+        source: 'manual',
+        url: 'https://hub.example.com',
+        apiKey: 'ahub_new',
+      }),
+    );
+  });
+
+  it('has no Sign in again for a Hub that is signed in', async () => {
+    render(<RemoteHubsSection />);
+    await screen.findByTestId('remote-hub-h1');
+    expect(screen.queryByTestId('remote-hub-sign-in-again-h1')).toBeNull();
   });
 
   it('offers the existing sign-in when the app has one', async () => {
@@ -282,7 +309,7 @@ describe('RemoteHubsSection', () => {
     });
     mocked.addRemoteHub.mockResolvedValue({ hub: hub() });
     render(<RemoteHubsSection />);
-    fireEvent.click(await screen.findByText('Add Hub'));
+    fireEvent.click(await screen.findByText('Sign in to a Hub'));
     fireEvent.click(screen.getByLabelText('Use my existing sign-in for https://team.example.com'));
     await waitFor(() =>
       expect(mocked.addRemoteHub).toHaveBeenCalledWith({
@@ -296,14 +323,14 @@ describe('RemoteHubsSection', () => {
     mocked.listRemoteHubs.mockResolvedValue({ available: true, hubs: [], reuseCandidates: [] });
     mocked.addRemoteHub.mockRejectedValue(new Error('The Hub rejected this key.'));
     render(<RemoteHubsSection />);
-    fireEvent.click(await screen.findByText('Add Hub'));
+    fireEvent.click(await screen.findByText('Sign in to a Hub'));
     fireEvent.change(screen.getByLabelText('Hub URL'), {
       target: { value: 'https://hub.example.com' },
     });
     fireEvent.change(screen.getByLabelText(/Personal API key/), {
       target: { value: 'ahub_secret' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Add Hub' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() =>
       expect(mocked.addRemoteHub).toHaveBeenCalledWith({
         source: 'manual',
@@ -325,7 +352,7 @@ describe('RemoteHubsSection', () => {
       replacedKeyRevoke: { status: 'failed', message: 'fetch failed' },
     });
     render(<RemoteHubsSection />);
-    fireEvent.click(await screen.findByText('Add Hub'));
+    fireEvent.click(await screen.findByText('Sign in to a Hub'));
     fireEvent.click(screen.getByLabelText('Use my existing sign-in for https://team.example.com'));
     expect(await screen.findByRole('status')).toHaveTextContent(
       'could not be revoked (fetch failed)',
@@ -336,7 +363,7 @@ describe('RemoteHubsSection', () => {
     mocked.listRemoteHubs.mockResolvedValue({ available: false, hubs: [], reuseCandidates: [] });
     render(<RemoteHubsSection />);
     expect(await screen.findByTestId('remote-hubs-unavailable')).toBeTruthy();
-    expect(screen.queryByText('Add Hub')).toBeNull();
+    expect(screen.queryByText('Sign in to a Hub')).toBeNull();
   });
 
   it("shows this computer's saved review engine and changes it", async () => {
