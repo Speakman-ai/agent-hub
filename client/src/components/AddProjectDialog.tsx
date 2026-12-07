@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, Check, Cloud, FolderOpen, Loader2, X } from 'lucide-react';
+import { ArrowLeft, Check, Cloud, FolderOpen, GitBranch, Loader2, Plus, X } from 'lucide-react';
 import { api, type RemoteHubReuseCandidateWire, type RemoteHubWire } from '../utils/api';
 import {
   findSavedSignIn,
@@ -33,6 +33,10 @@ export interface AddProjectDialogProps {
   onAdded: (projectId: string) => void;
   /** The local Open Folder flow. Absent hides that choice. */
   onOpenFolder?: () => void;
+  /** Create a new project on this Hub (the web app). Absent hides that choice. */
+  onNewProject?: () => void;
+  /** Import an existing repository on this Hub (the web app). Absent hides that choice. */
+  onImportProject?: () => void;
   /** Projects already in this app, to mark Hub projects that were added before. */
   projects: LocalProjectLike[];
   /** From a Hub needs the desktop app (saved sign-ins, folder picker, clone). */
@@ -60,6 +64,8 @@ export default function AddProjectDialog({
   onClose,
   onAdded,
   onOpenFolder,
+  onNewProject,
+  onImportProject,
   projects,
   fromHubAvailable,
   electronAPI,
@@ -353,6 +359,44 @@ export default function AddProjectDialog({
 
         {step === 'choose' && (
           <div className="grid gap-3">
+            {onNewProject && (
+              <button
+                type="button"
+                data-testid="add-project-new"
+                onClick={() => {
+                  onClose();
+                  onNewProject();
+                }}
+                className="flex items-start gap-3 rounded-lg border border-gray-800 p-3 text-left hover:bg-gray-800/60"
+              >
+                <Plus size={18} className="mt-0.5 shrink-0 text-gray-400" />
+                <span>
+                  <span className="block text-sm font-medium">New project</span>
+                  <span className="block text-xs text-gray-500">
+                    Start a project on this Hub with a guided setup.
+                  </span>
+                </span>
+              </button>
+            )}
+            {onImportProject && (
+              <button
+                type="button"
+                data-testid="add-project-import"
+                onClick={() => {
+                  onClose();
+                  onImportProject();
+                }}
+                className="flex items-start gap-3 rounded-lg border border-gray-800 p-3 text-left hover:bg-gray-800/60"
+              >
+                <GitBranch size={18} className="mt-0.5 shrink-0 text-gray-400" />
+                <span>
+                  <span className="block text-sm font-medium">Import existing project</span>
+                  <span className="block text-xs text-gray-500">
+                    Bring in a repository you already have.
+                  </span>
+                </span>
+              </button>
+            )}
             {onOpenFolder && (
               <button
                 type="button"
@@ -628,4 +672,28 @@ export default function AddProjectDialog({
       </div>
     </div>
   );
+}
+
+/**
+ * Which choices the Add project dialog offers. The desktop app opens a folder
+ * or adds a project from a Hub; the web app creates or imports a project on
+ * its own Hub.
+ */
+export function addProjectDialogChoices(opts: {
+  desktop: boolean;
+  openFolder: () => void;
+  newProject: () => void;
+  importProject: () => void;
+}): Pick<
+  AddProjectDialogProps,
+  'fromHubAvailable' | 'onOpenFolder' | 'onNewProject' | 'onImportProject'
+> {
+  if (opts.desktop) {
+    return { fromHubAvailable: true, onOpenFolder: opts.openFolder };
+  }
+  return {
+    fromHubAvailable: false,
+    onNewProject: opts.newProject,
+    onImportProject: opts.importProject,
+  };
 }

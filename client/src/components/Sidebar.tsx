@@ -66,7 +66,8 @@ import { FolderNameInput, MoveToFolderMenu, SessionFolderGroup } from './Session
 import { formatUnreadCount } from '../utils/googleChatPush';
 import { getServerBase } from '../utils/connection';
 import { useClientBuildVersion } from '../hooks/useClientBuildVersion';
-import OrgSwitcher from './OrgSwitcher';
+import ProjectSwitcher from './ProjectSwitcher';
+import { organizationForProject } from '@shared/utils/projectSwitcher';
 import { isElectron } from '../utils/isElectron';
 import { isSidebarHiddenAgent } from '@shared/utils/sidebarAgents';
 import { inferPrUrlFromSessionTitle, isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
@@ -87,7 +88,6 @@ import Tooltip from './Tooltip';
 import NotificationBell from './NotificationBell';
 import BrandLogo from './BrandLogo';
 import KanbanSidebarEpicsPanel from './KanbanSidebarEpicsPanel';
-import OrganizationMenu from './OrganizationMenu';
 import { isWorkflowProject } from '../utils/projectMode';
 import { readNavGroupCollapsed, writeNavGroupCollapsed } from '../utils/sidebarNavGroupCollapse';
 import {
@@ -203,6 +203,8 @@ export default function Sidebar({
   onOpenProject,
   onImportProject,
   onOpenFolder,
+  /** Opens the Add project dialog from the project switcher. */
+  onAddProject,
   /**
    * Persist a new sidebar project order. Called with the full `projects`
    * id list in the desired order (the parent is responsible for the
@@ -458,32 +460,16 @@ export default function Sidebar({
     );
   }, [projects, orgLinks]);
   const activeOrgSection = activeOrganizationSection(orgSections, selectedOrgId);
-  type SidebarEntry =
-    | { kind: 'project'; project: any; index: number; sectionId: string | null }
-    | { kind: 'org-settings'; id: string };
-  const sidebarEntries = useMemo((): SidebarEntry[] => {
-    if (!activeOrgSection) {
-      return projects.map((project: any, index: number) => ({
-        kind: 'project' as const,
+  // Organizations no longer filter or group the list; the project switcher
+  // groups by the person's own labels.
+  const sidebarEntries = useMemo(
+    (): { project: any; index: number }[] =>
+      projects.map((project: any, index: number) => ({
         project,
         index,
-        sectionId: null,
-      }));
-    }
-    const byId = new Map<string, any>(projects.map((project: any) => [project.id, project]));
-    const entries: SidebarEntry[] = [];
-    let index = 0;
-    for (const id of activeOrgSection.projectIds) {
-      const project = byId.get(id);
-      if (!project) continue;
-      entries.push({ kind: 'project', project, index, sectionId: activeOrgSection.id });
-      index += 1;
-    }
-    if (activeOrgSection.id !== 'independent') {
-      entries.push({ kind: 'org-settings', id: activeOrgSection.id });
-    }
-    return entries;
-  }, [projects, activeOrgSection]);
+      })),
+    [projects],
+  );
   const selectOrganization = (id: string) => {
     setStoredOrgId(id);
     writeSelectedOrganization(id);
@@ -496,6 +482,19 @@ export default function Sidebar({
     if (orgSections.some((section) => section.id === selectedOrgId)) return;
     selectOrganization(orgSections[0].id);
   }, [orgSections, selectedOrgId]);
+  // The organization context follows the project the person is in, so the
+  // organization agents and pages scope to that project's organization.
+  const activeProjectIdForOrg =
+    projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.id ?? null;
+  useEffect(() => {
+    if (!orgLinks || !activeProjectIdForOrg) return;
+    const orgId = organizationForProject(
+      activeProjectIdForOrg,
+      orgLinks.organizations,
+      orgLinks.links,
+    );
+    if (orgId && orgId !== selectedOrgId) selectOrganization(orgId);
+  }, [orgLinks, activeProjectIdForOrg]);
   const activeOrgAgents =
     activeOrgSection && activeOrgSection.id !== 'independent'
       ? orgAgentsById[activeOrgSection.id] || []
@@ -792,6 +791,34 @@ export default function Sidebar({
   const isKanbanView = Boolean(kanbanProjectId);
   const kanbanProject = isKanbanView ? projects.find((p: any) => p.id === kanbanProjectId) : null;
 
+  const switcherActiveProjectId: string | null = isKanbanView
+    ? kanbanProjectId
+    : (activeProject?.id ?? null);
+  // Stay on the board when switching from it; otherwise open the project's
+  // first agent in chat. Its organization becomes the app's organization.
+  const switchToProject = (projectId: string) => {
+    const project = projects.find((p: any) => p.id === projectId);
+    if (!project) return;
+    if (orgLinks) {
+      const orgId = organizationForProject(projectId, orgLinks.organizations, orgLinks.links);
+      if (orgId && orgId !== selectedOrgId) selectOrganization(orgId);
+    }
+    if (collapsedProjects[projectId]) toggleProjectCollapse(projectId, { stopPropagation() {} });
+    if (isKanbanView) {
+      onNavigate(`kanban:${projectId}`);
+    } else {
+      const agent = (project.agents || []).find((a: any) => a.active !== false);
+      if (agent && agent.id !== activeAgentId) onSelectAgent?.(agent.id);
+      if (currentView !== 'chat') onNavigate('chat');
+    }
+    requestAnimationFrame(() => {
+      const rowId = `sidebar-project-row-${projectId}`;
+      Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-row-"]'))
+        .find((el) => el.dataset.testid === rowId)
+        ?.scrollIntoView?.({ block: 'nearest' });
+    });
+  };
+
   useEffect(() => {
     if (!isKanbanView || !kanbanProjectId) {
       scrolledKanbanFiltersProjectRef.current = null;
@@ -804,19 +831,20 @@ export default function Sidebar({
 
   return (
     <div className="sidebar-container bg-gray-900 border-r border-gray-800 flex flex-col h-full electron-no-drag">
-      {/* Header — Org Switcher (Electron-only).
-          The web app is locked to a single Hub server, so the
-          multi-org / server-switcher concept is meaningless in a
-          browser context. Only Electron — which can hop between
-          Hub servers via its file-backed remote-orgs store — needs
-          the switcher. */}
-      {isElectron() && (
-        <div className="p-4 border-b border-gray-800">
-          <OrgSwitcher onNavigateSettings={() => onNavigate('settings:orgs')} />
-        </div>
-      )}
+      {/* Project switcher: every project the person added (desktop) or can
+          see (web), grouped by their own labels. Choosing one switches in
+          place, never reloading the window or changing origin. */}
+      <div className="p-3 border-b border-gray-800" data-testid="sidebar-project-switcher">
+        <ProjectSwitcher
+          projects={projects}
+          activeProjectId={switcherActiveProjectId}
+          onSelect={switchToProject}
+          onAddProject={onAddProject}
+          onSignInAgain={() => onNavigate('settings:remote-hubs')}
+        />
+      </div>
 
-      {/* Personal chrome. The organization switcher lives further down and only scopes Agents and Projects. */}
+      {/* Personal chrome. */}
       <div className="shrink-0 border-b border-gray-800 px-3 pt-3 pb-2">
         <div className="flex items-center gap-2">
           <button
@@ -973,33 +1001,6 @@ export default function Sidebar({
             </div>
           ) : null}
 
-          {orgSections && activeOrgSection && (
-            <div className="sticky top-0 z-10 -mx-3 mt-3 mb-1 border-y border-gray-800 bg-gray-900 px-3 py-2">
-              <OrganizationMenu
-                options={orgSections.map((section) => ({
-                  id: section.id,
-                  name: section.name,
-                  independent: section.id === 'independent',
-                }))}
-                selectedId={activeOrgSection.id}
-                onSelect={selectOrganization}
-                testId="sidebar-org-switch"
-                optionTestIdPrefix="sidebar-org-option"
-                manageLabel="Manage organizations"
-                onManage={() =>
-                  activeOrgSection.id === 'independent'
-                    ? onNavigate('organizations')
-                    : onNavigate('organizations', activeOrgSection.id)
-                }
-              />
-              {activeOrgSection.id === 'independent' && (
-                <p className="mt-2 px-1 text-[11px] leading-4 text-gray-500">
-                  Projects that are not in an organization.
-                </p>
-              )}
-            </div>
-          )}
-
           {activeOrgSection && activeOrgSection.id !== 'independent' && (
             <div
               data-testid="sidebar-org-agents-heading"
@@ -1032,8 +1033,7 @@ export default function Sidebar({
             Projects
           </div>
           {sidebarEntries.map((entry) => {
-            if (entry.kind === 'org-settings') return null;
-            const { project, index, sectionId } = entry;
+            const { project, index } = entry;
             const activeAgents = project.agents.filter((a: any) => a.active !== false);
             if (activeAgents.length === 0) return null;
 
@@ -1057,7 +1057,7 @@ export default function Sidebar({
 
             return (
               <div
-                key={`${sectionId ?? 'all'}:${project.id}`}
+                key={project.id}
                 className={`mb-1 flex flex-col ${isBeingDragged ? 'opacity-40' : ''} ${
                   isDropTarget ? 'border-t-2 border-emerald-500' : 'border-t-2 border-transparent'
                 }`}

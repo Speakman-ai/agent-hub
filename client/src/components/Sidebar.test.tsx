@@ -1,13 +1,18 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import Sidebar from './Sidebar';
 import { api } from '../utils/api';
 import { saveConnectionConfig } from '../utils/connection';
 import { HUB_WORKSPACE_PANES, type HubWorkspacePane } from '@shared/utils/hub';
 
-// OrgSwitcher hits the server on mount; stub it so we can render Sidebar standalone.
-(vi as any).mock('./OrgSwitcher.jsx', () => ({
-  default: () => <div data-testid="org-switcher-stub" />,
+// ProjectSwitcher loads group labels on mount and repeats the active project's
+// name; stub it and keep its props so tests can drive a switch.
+const switcherProps = vi.hoisted(() => ({ current: null as any }));
+(vi as any).mock('./ProjectSwitcher.jsx', () => ({
+  default: (props: any) => {
+    switcherProps.current = props;
+    return <div data-testid="project-switcher-stub" />;
+  },
 }));
 
 (vi as any).mock('./KanbanSidebarEpicsPanel.jsx', () => ({
@@ -145,7 +150,6 @@ describe('Sidebar — Hub nav (global home)', () => {
       within(screen.getByTestId('sidebar-global-hub')).queryByText('Hub'),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('sidebar-home-heading')).toHaveTextContent('Home');
-    expect(screen.queryByTestId('sidebar-org-switch')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Server Agent' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Dashboard' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Todos' })).toBeInTheDocument();
@@ -993,22 +997,17 @@ describe('Sidebar — version footer (server-only in browser)', () => {
   });
 });
 
-describe('Sidebar — org switcher gating (Electron-only)', () => {
-  // The web app is locked to a single Hub server, so the org switcher
-  // (which manages remote Hub-server bookmarks) only renders in Electron.
-
-  it('does NOT render the OrgSwitcher when window.electronAPI is missing (browser)', () => {
-    // jsdom default: no electronAPI bridge.
-    render(<Sidebar {...buildProps()} />);
-    expect(screen.queryByTestId('org-switcher-stub')).not.toBeInTheDocument();
-  });
-
-  it('renders the OrgSwitcher when window.electronAPI.isElectron is true', () => {
+describe('Sidebar — project switcher', () => {
+  it('renders the project switcher in the browser and in Electron', () => {
+    const view = render(<Sidebar {...buildProps()} />);
+    expect(screen.getByTestId('project-switcher-stub')).toBeInTheDocument();
+    view.unmount();
     const origElectronAPI = globalThis.window.electronAPI;
-    globalThis.window.electronAPI = { isElectron: true };
+    globalThis.window.electronAPI = { isElectron: true } as any;
     try {
       render(<Sidebar {...buildProps()} />);
-      expect(screen.getByTestId('org-switcher-stub')).toBeInTheDocument();
+      expect(screen.getByTestId('project-switcher-stub')).toBeInTheDocument();
+      expect(screen.queryByTestId('org-switcher-stub')).not.toBeInTheDocument();
     } finally {
       if (origElectronAPI === undefined) {
         delete (globalThis as any).window.electronAPI;
@@ -1016,6 +1015,50 @@ describe('Sidebar — org switcher gating (Electron-only)', () => {
         globalThis.window.electronAPI = origElectronAPI;
       }
     }
+  });
+
+  it('opens the chosen project in chat without reloading', () => {
+    const onSelectAgent = vi.fn();
+    const onNavigate = vi.fn();
+    const projects = [
+      ...buildProps().projects,
+      {
+        id: 'proj-2',
+        name: 'Other Project',
+        agents: [{ id: 'agent-3', name: 'Other Agent', active: true }],
+      },
+    ];
+    render(
+      <Sidebar {...buildProps({ projects, onSelectAgent, onNavigate, currentView: 'todos' })} />,
+    );
+    expect(switcherProps.current.activeProjectId).toBe(PROJECT_ID);
+    switcherProps.current.onSelect('proj-2');
+    expect(onSelectAgent).toHaveBeenCalledWith('agent-3');
+    expect(onNavigate).toHaveBeenCalledWith('chat');
+  });
+
+  it('stays on the board when switching from it', () => {
+    const onNavigate = vi.fn();
+    const onSelectAgent = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({ onNavigate, onSelectAgent, kanbanProjectId: PROJECT_ID })}
+        currentView={`kanban:${PROJECT_ID}`}
+      />,
+    );
+    expect(switcherProps.current.activeProjectId).toBe(PROJECT_ID);
+    switcherProps.current.onSelect(PROJECT_ID);
+    expect(onNavigate).toHaveBeenCalledWith(`kanban:${PROJECT_ID}`);
+    expect(onSelectAgent).not.toHaveBeenCalled();
+  });
+
+  it('passes Add project and sends Sign in again to the saved sign-ins', () => {
+    const onAddProject = vi.fn();
+    const onNavigate = vi.fn();
+    render(<Sidebar {...buildProps({ onAddProject, onNavigate })} />);
+    expect(switcherProps.current.onAddProject).toBe(onAddProject);
+    switcherProps.current.onSignInAgain({ id: PROJECT_ID });
+    expect(onNavigate).toHaveBeenCalledWith('settings:remote-hubs');
   });
 });
 
@@ -1931,7 +1974,7 @@ describe('Sidebar organization sections', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows the selected organization and swaps its projects', async () => {
+  it('lists every project and scopes the organization to the active project', async () => {
     const other = {
       id: 'org-2',
       serverId: 'server-1',
@@ -1939,7 +1982,7 @@ describe('Sidebar organization sections', () => {
       role: 'Owner' as const,
       canManage: true,
     };
-    vi.spyOn(api.organizations, 'list').mockResolvedValue({ organizations: [org, other] });
+    vi.spyOn(api.organizations, 'list').mockResolvedValue({ organizations: [other, org] });
     vi.spyOn(api.organizations, 'linked').mockImplementation(async (id: string) => ({
       projects: id === 'org-1' ? [{ id: PROJECT_ID, name: 'Test Project' }] : [],
     }));
@@ -1952,30 +1995,18 @@ describe('Sidebar organization sections', () => {
         agents: [{ id: 'agent-3', name: 'Other Agent', color: '#a78bfa', active: true }],
       },
     ];
-    render(<Sidebar {...buildProps({ projects })} />);
+    const onSelectOrganization = vi.fn();
+    render(<Sidebar {...buildProps({ projects, onSelectOrganization })} />);
 
-    const select = await screen.findByTestId('sidebar-org-switch');
-    expect(select).toHaveTextContent('Acme');
-    expect(
-      screen.getByTestId('sidebar-home-heading').compareDocumentPosition(select) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.getByTestId('sidebar-home-server-agent')).toHaveTextContent('Server Agent');
+    await waitFor(() => expect(onSelectOrganization).toHaveBeenCalledWith('org-1'));
+    expect(localStorage.getItem('sidebarSelectedOrganization')).toBe('org-1');
+    expect(await screen.findByTestId('sidebar-org-agents-heading')).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-org-switch')).not.toBeInTheDocument();
     expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-project-row-proj-2')).not.toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-org-agents-heading')).toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-org-projects-heading')).toHaveTextContent('Projects');
-
-    fireEvent.click(select);
-    fireEvent.click(screen.getByTestId('sidebar-org-option-independent'));
-    expect(screen.queryByTestId(`sidebar-project-row-${PROJECT_ID}`)).not.toBeInTheDocument();
     expect(screen.getByTestId('sidebar-project-row-proj-2')).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-org-agents-heading')).not.toBeInTheDocument();
-    expect(localStorage.getItem('sidebarSelectedOrganization')).toBe('independent');
 
-    fireEvent.click(screen.getByTestId('sidebar-org-switch'));
-    fireEvent.click(screen.getByTestId('sidebar-org-option-org-2'));
-    expect(screen.queryByTestId('sidebar-project-row-proj-2')).not.toBeInTheDocument();
+    act(() => switcherProps.current.onSelect('proj-2'));
+    expect(onSelectOrganization).toHaveBeenLastCalledWith('independent');
   });
 
   it('has no standalone Organization Settings footer button', async () => {
@@ -1984,48 +2015,19 @@ describe('Sidebar organization sections', () => {
     });
     render(<Sidebar {...buildProps()} />);
 
-    expect(await screen.findByTestId('sidebar-org-switch')).toHaveTextContent('Acme');
+    expect(await screen.findByTestId('sidebar-org-agents-heading')).toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-org-settings-org-1')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Organization Settings' })).not.toBeInTheDocument();
   });
 
-  it('opens the active organization from Manage organizations', async () => {
-    vi.spyOn(api.organizations, 'linked').mockResolvedValue({
-      projects: [{ id: PROJECT_ID, name: 'Test Project' }],
-    });
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate })} />);
-
-    const select = await screen.findByTestId('sidebar-org-switch');
-    await waitFor(() => expect(select).toHaveTextContent('Acme'));
-    fireEvent.click(select);
-    fireEvent.click(screen.getByTestId('sidebar-org-switch-manage'));
-    expect(onNavigate).toHaveBeenCalledWith('organizations', 'org-1');
-  });
-
-  it('opens the Organizations page without an org from the Independent section', async () => {
-    vi.spyOn(api.organizations, 'linked').mockResolvedValue({ projects: [] });
-    const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate })} />);
-
-    fireEvent.click(await screen.findByTestId('sidebar-org-switch'));
-    fireEvent.click(screen.getByTestId('sidebar-org-option-independent'));
-    fireEvent.click(screen.getByTestId('sidebar-org-switch'));
-    fireEvent.click(screen.getByTestId('sidebar-org-switch-manage'));
-    expect(onNavigate).toHaveBeenCalledWith('organizations');
-  });
-
-  it('keeps an unlinked project on the Independent option', async () => {
+  it('shows an unlinked project without organization agents', async () => {
     vi.spyOn(api.organizations, 'linked').mockResolvedValue({ projects: [] });
     render(<Sidebar {...buildProps()} />);
 
-    const select = await screen.findByTestId('sidebar-org-switch');
-    expect(select).toHaveTextContent('Acme');
-    expect(screen.queryByTestId(`sidebar-project-row-${PROJECT_ID}`)).not.toBeInTheDocument();
-    fireEvent.click(select);
-    fireEvent.click(screen.getByTestId('sidebar-org-option-independent'));
+    await waitFor(() =>
+      expect(localStorage.getItem('sidebarSelectedOrganization')).toBe('independent'),
+    );
     expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Organization Settings' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-org-agents-heading')).not.toBeInTheDocument();
   });
 

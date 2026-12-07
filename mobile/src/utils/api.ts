@@ -1522,6 +1522,13 @@ export const api = {
   // account sees the same collapsed projects on web, mobile, and Electron.
   // The PUT merges one project server-side so concurrent surfaces can't
   // clobber each other.
+  // Project switcher group labels, the caller's own (per user).
+  getMyProjectGroups: () => fetchJSON('/me/project-groups'),
+  putMyProjectGroups: (body: { projectId: string; label: string | null } | { labels: string[] }) =>
+    fetchJSON('/me/project-groups', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   getMySidebarCollapsedProjects: () => fetchJSON('/auth/me/sidebar-collapsed-projects'),
   putMySidebarCollapsedProject: (projectId: any, collapsed: boolean) =>
     fetchJSON(`/auth/me/sidebar-collapsed-projects/${encodeURIComponent(projectId)}`, {

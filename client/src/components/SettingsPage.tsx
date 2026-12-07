@@ -4830,7 +4830,7 @@ export default function SettingsPage({
   // Legacy `?tab=integrations` / `?tab=tool-errors` / `?tab=slack` deep-links
   // fall back to the General tab (handled by the `tab` initializer above).
 
-  // When navigating directly to a specific tab (e.g. from OrgSwitcher)
+  // When navigating directly to a specific tab (e.g. a settings deep link)
   useEffect(() => {
     if (
       initialTab &&
@@ -4849,8 +4849,7 @@ export default function SettingsPage({
     if (tab === 'orgs' && !isElectron()) setTab('general');
   }, [tab]);
 
-  // The "Servers" tab manages remote Hub-server bookmarks and the
-  // multi-org switcher. That UX only makes sense in Electron (which can
+  // The "Servers" tab manages remote Hub-server bookmarks. That UX only makes sense in Electron (which can
   // hop between Hub servers via its file-backed remote-orgs store +
   // cross-origin API-key injector). The web app is locked to a single
   // Hub server, so hide the tab there.

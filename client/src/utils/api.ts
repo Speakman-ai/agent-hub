@@ -6,6 +6,7 @@ import type {
 import { gatewayProjectHeaders } from './gatewayProject';
 import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { SessionPoller } from '@shared/utils/sessionPoller';
+import type { ProjectGroupsWire } from '@shared/utils/projectSwitcher';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
 import type { FindingCheckSuggestion } from '@shared/utils/correctionCheck';
@@ -4221,6 +4222,13 @@ export const api = {
   // Sidebar project collapse state — persisted per user so the sidebar looks
   // the same on web, mobile, and Electron. The PUT merges one project
   // server-side, so toggling in one tab can't clobber another tab's edit.
+  // Project switcher group labels, the caller's own (per user).
+  getMyProjectGroups: () => fetchJSON<ProjectGroupsWire>('/me/project-groups'),
+  putMyProjectGroups: (body: { projectId: string; label: string | null } | { labels: string[] }) =>
+    fetchJSON<ProjectGroupsWire>('/me/project-groups', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   getMySidebarCollapsedProjects: () => fetchJSON('/auth/me/sidebar-collapsed-projects'),
   putMySidebarCollapsedProject: (projectId: any, collapsed: boolean) =>
     fetchJSON(`/auth/me/sidebar-collapsed-projects/${encodeURIComponent(projectId)}`, {

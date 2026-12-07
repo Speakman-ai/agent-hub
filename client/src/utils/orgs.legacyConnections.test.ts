@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 // Exercise the actual saved-connection helpers, not a mocked switchOrg.
-describe('Server picker with legacy saved connections', () => {
+describe('Saved server connections', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.resetModules();
@@ -30,28 +29,21 @@ describe('Server picker with legacy saved connections', () => {
     // remount the same application and re-read the same persisted keys.
     const navigateToOrg = vi.fn();
     window.electronAPI = { navigateToOrg } as any;
-    const orgs = await import('../utils/orgs');
+    const orgs = await import('./orgs');
     await orgs.fetchOrgs();
-    const { default: OrgSwitcher } = await import('./OrgSwitcher');
-    const onNavigateSettings = vi.fn();
-    const view = render(<OrgSwitcher onNavigateSettings={onNavigateSettings} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Manage Servers' }));
-    expect(onNavigateSettings).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Beta' }));
-    await waitFor(() => expect(navigateToOrg).toHaveBeenCalledOnce());
+    const connection = await import('./connection');
+    await orgs.switchOrg('old-b');
+    connection.reloadForOrgSwitch();
+    expect(navigateToOrg).toHaveBeenCalledOnce();
     expect(localStorage.getItem('agent-hub-active-org')).toBe('old-b');
-    const connection = await import('../utils/connection');
     expect(connection.getApiBase()).toBe('https://b.test/api');
     expect(connection.getAuthHeaders()).toEqual({ 'X-API-Key': 'b-key' });
     expect(orgs.getActiveOrgApiId()).toBe('active');
-    view.unmount();
 
     vi.resetModules();
-    const refreshed = await import('../utils/orgs');
+    const refreshed = await import('./orgs');
     expect(await refreshed.fetchOrgs()).toEqual({ orgs: servers, activeOrgId: 'old-b' });
-    const auth = await import('../utils/auth');
+    const auth = await import('./auth');
     auth.setToken({ token: 'b-jwt', user: { id: 'b-user' } });
     await auth.logout();
     expect(auth.getToken()).toBeNull();

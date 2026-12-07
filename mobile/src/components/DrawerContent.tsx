@@ -24,8 +24,8 @@ import { FolderNameField, MoveToFolderPicker, SessionFolderGroup } from './Sessi
 import { useApp } from '../context/AppContext';
 import { api } from '../utils/api';
 import { getActiveOrg } from '../utils/orgs';
-import ServerPicker from './ServerPicker';
 import { getApiBaseUrl, getWsUrl } from '../utils/config';
+import ProjectSwitcher from './ProjectSwitcher';
 import { colors } from '../theme/colors';
 import { daysUntilPurge, parseDate } from '../utils/time';
 import { isSidebarHiddenAgent } from '@shared/utils/sidebarAgents';
@@ -362,6 +362,25 @@ export default function DrawerContent({ navigation }: any) {
     const d = parseDate(dateStr);
     if (!d || Number.isNaN(d.getTime())) return false;
     return Date.now() - d.getTime() < 30 * 60 * 1000;
+  };
+  // Open the chosen project's first agent in chat, expanding it in the list.
+  const switchToProject = (projectId: string) => {
+    const agent = agents.find((a: any) => a.projectId === projectId && a.active !== false);
+    if (!agent) return;
+    if (collapsedProjects[projectId]) toggleProjectCollapse(projectId);
+    handleAgentSelect(agent.id);
+  };
+  // Add project: create a new project or import an existing one.
+  const openAddProject = () => {
+    const go = (screen: string) => {
+      navigation.navigate(screen);
+      navigation.closeDrawer();
+    };
+    Alert.alert('Add project', undefined, [
+      { text: 'New project', onPress: () => go('NewProject') },
+      { text: 'Import existing project', onPress: () => go('ImportProject') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
   const handleAgentSelect = (agentId: any) => {
     setActiveAgentId(agentId);
@@ -1029,12 +1048,14 @@ export default function DrawerContent({ navigation }: any) {
   ].includes(routeName);
   return (
     <SafeAreaView style={styles.container}>
-      <ServerPicker
-        onManage={() => {
-          navigation.navigate('Settings');
-          navigation.closeDrawer();
-        }}
-      />
+      <View style={styles.projectSwitcherBar}>
+        <ProjectSwitcher
+          projects={projects}
+          activeProjectId={activeAgent?.projectId ?? null}
+          onSelect={switchToProject}
+          onAddProject={openAddProject}
+        />
+      </View>
 
       {/* Agents grouped by Project */}
       <ScrollView style={styles.agentList}>
@@ -1330,6 +1351,7 @@ export default function DrawerContent({ navigation }: any) {
   );
 }
 const styles = StyleSheet.create({
+  projectSwitcherBar: { paddingTop: 12 },
   container: {
     flex: 1,
     backgroundColor: colors.gray900,
