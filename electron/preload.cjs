@@ -237,6 +237,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...(ipcRenderer.sendSync('code-mode:local-ui') === true
     ? {
         codeModeLocalUi: true,
+        desktopRunnerMachineId: ipcRenderer.sendSync('local-session:machine-id') || null,
         ...(codeModeSupported
           ? { openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload) }
           : {}),

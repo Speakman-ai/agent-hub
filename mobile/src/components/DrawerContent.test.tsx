@@ -15,6 +15,8 @@ const testState = vi.hoisted(() => ({
   cacheSaverFactory: vi.fn(),
   api: {
     getHealth: vi.fn(),
+    getEpics: vi.fn().mockResolvedValue([]),
+    getProjectDesktopRunners: vi.fn().mockResolvedValue({ runners: [] }),
     getGoogleStatus: vi.fn(),
     getMySidebarCollapsedProjects: vi.fn(),
     putMySidebarCollapsedProject: vi.fn(),
@@ -81,6 +83,7 @@ vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: nativeHost('Saf
 // ProjectIcon renders lucide-react-native, which does not load under vitest.
 vi.mock('./ProjectIcon', () => ({ default: nativeHost('ProjectIcon') }));
 vi.mock('lucide-react-native', () => ({
+  Laptop: nativeHost('Laptop'),
   Pin: nativeHost('Pin'),
   PinOff: nativeHost('PinOff'),
   Folder: nativeHost('Folder'),
@@ -789,5 +792,90 @@ describe('mobile DrawerContent session folders', () => {
       (n: any) => n.type === 'View' && n.props.testID === 'session-folder-f1',
     )[0];
     expect(textsIn(folder)).toEqual(expect.arrayContaining(['Loose', 'Filed']));
+  });
+});
+
+describe('mobile run sections', () => {
+  it('groups machine sessions and epics, targets creation, and blocks an offline machine', async () => {
+    const previous = { ...testState.app };
+    const { publishDesktopRunnerStatus } = await import('@shared/utils/desktopRunSession');
+    const nav = navigation();
+    testState.cacheLoad.mockResolvedValue([]);
+    testState.cacheSaverFactory.mockImplementation(() => ({
+      save: vi.fn(async () => {}),
+      cancel: vi.fn(),
+    }));
+    testState.api.getMySidebarCollapsedProjects.mockResolvedValue({ sidebarCollapsedProjects: [] });
+    testState.api.getHealth.mockResolvedValue({});
+    testState.api.getGoogleStatus.mockResolvedValue({ connected: false });
+    testState.api.getSessionFolders.mockResolvedValue({ folders: [], assignments: {} });
+    testState.api.getProjectDesktopRunners.mockResolvedValue({
+      runners: [{ machineId: 'mac', machineName: 'Ryan Mac', linked: true }],
+    });
+    testState.api.getEpics.mockResolvedValue([
+      {
+        id: 'e',
+        name: 'Machine epic',
+        manager_state: 'orchestrating',
+        run_target_machine_id: 'mac',
+      },
+    ]);
+    testState.navGroups = () => [];
+    Object.assign(testState.app, {
+      agents: [{ id: 'agent-1', projectId: 'project-1', name: 'Agent', color: '#fff' }],
+      projects: [{ id: 'project-1', name: 'Project' }],
+      activeAgentId: 'agent-1',
+      archivedSessions: [],
+      sessions: [
+        { id: 'hub', name: 'Cloud chat' },
+        {
+          id: 'local',
+          name: 'Local chat',
+          runner_kind: 'desktop',
+          runner_machine_id: 'mac',
+          runner_machine_name: 'Ryan Mac',
+        },
+      ],
+    });
+    testState.app.handleNewSession.mockReset().mockResolvedValue(undefined);
+    const renderer = await renderDrawer(nav);
+    const texts = (node: any) =>
+      node.findAll((n: any) => n.type === 'Text').flatMap((n: any) => [n.props.children].flat());
+    try {
+      const local = renderer.root.findByProps({ testID: 'session-section-project-1-machine:mac' });
+      const cloud = renderer.root.findByProps({ testID: 'session-section-project-1-cloud' });
+      await TestRenderer.act(async () =>
+        local.findByProps({ accessibilityLabel: 'Expand Agent sessions' }).props.onPress(),
+      );
+      expect(texts(local)).toContain('Local chat');
+      expect(texts(local)).toContain('Machine epic');
+      expect(texts(cloud)).not.toContain('Local chat');
+      await TestRenderer.act(async () =>
+        local.findByProps({ accessibilityLabel: 'New session in Ryan Mac' }).props.onPress(),
+      );
+      expect(testState.app.handleNewSession).toHaveBeenCalledWith('agent-1', {
+        runner: { kind: 'desktop', machineId: 'mac' },
+      });
+      expect(nav.navigate).toHaveBeenCalledWith('Chat');
+      testState.app.handleNewSession.mockClear();
+      testState.api.getProjectDesktopRunners.mockResolvedValue({ runners: [] });
+      await TestRenderer.act(async () =>
+        publishDesktopRunnerStatus({
+          type: 'desktop_runner_status',
+          machineId: 'mac',
+          online: false,
+        }),
+      );
+      await TestRenderer.act(async () =>
+        local.findByProps({ accessibilityLabel: 'New session in Ryan Mac' }).props.onPress(),
+      );
+      expect(testState.app.handleNewSession).not.toHaveBeenCalled();
+      expect(texts(local)).toContain('Offline: Ryan Mac is not connected');
+    } finally {
+      TestRenderer.act(() => renderer.unmount());
+      Object.assign(testState.app, previous);
+      testState.api.getProjectDesktopRunners.mockResolvedValue({ runners: [] });
+      testState.api.getEpics.mockResolvedValue([]);
+    }
   });
 });

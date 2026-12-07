@@ -1,4 +1,6 @@
 import ProjectIcon from './ProjectIcon';
+import ProjectSessionSections from './ProjectSessionSections';
+import type { SessionRunSection, SectionCreateOptions } from '@shared/utils/sessionRunSections';
 import AiSignInHint from './AiSignInHint';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -107,6 +109,7 @@ export default function DrawerContent({ navigation }: any) {
     reloadMessages,
     connected,
     reconnecting,
+    kanbanRefreshKey,
   } = useApp();
   const activeAgent = agents.find((a: any) => a.id === activeAgentId) || null;
   const bugReportProjectId = activeAgent?.projectId || '';
@@ -668,11 +671,19 @@ export default function DrawerContent({ navigation }: any) {
       </React.Fragment>
     );
   };
-  const renderAgentRow = (agent: any, project: any) => {
+  const renderAgentRow = (
+    agent: any,
+    project: any,
+    section: SessionRunSection,
+    first: boolean,
+    create: (id: string) => void,
+  ) => {
+    const ids = new Set(section.sessions.map((s) => s.id));
     if (isSidebarHiddenAgent(agent)) return null;
     const isExpanded = !!expandedAgents[agent.id];
-    const agentSessions = sessionsForAgent(agent.id);
-    const agentArchived = archivedForAgent(agent.id);
+    const allAgentSessions = sessionsForAgent(agent.id);
+    const agentSessions = allAgentSessions.filter((s: any) => ids.has(s.id));
+    const agentArchived = archivedForAgent(agent.id).filter((s: any) => ids.has(s.id));
     const actionableOnly = !!collapsedAgents[agent.id];
     const visibleSessions = actionableOnly
       ? agentSessions.filter((session: any) => isSidebarSessionActionable(session, sessionFlags))
@@ -754,33 +765,30 @@ export default function DrawerContent({ navigation }: any) {
                 <View style={styles.sessionActions}>
                   <TouchableOpacity
                     style={styles.newSessionButton}
-                    onPress={async () => {
-                      await handleNewSession(agent.id);
-                      navigation.navigate('Chat');
-                      navigation.closeDrawer();
-                    }}
+                    onPress={() => create(agent.id)}
                   >
                     <Text style={styles.newSessionText}>+ New Session</Text>
                   </TouchableOpacity>
-                  {creatingFolderAgentId === agent.id ? (
-                    <FolderNameField
-                      testID={`session-folder-new-input-${agent.id}`}
-                      onCommit={(name) => {
-                        setCreatingFolderAgentId(null);
-                        void sessionFolders.createFolder(agent.id, name);
-                      }}
-                      onCancel={() => setCreatingFolderAgentId(null)}
-                    />
-                  ) : (
-                    <TouchableOpacity
-                      style={styles.newSessionButton}
-                      onPress={() => setCreatingFolderAgentId(agent.id)}
-                      testID={`session-folder-new-${agent.id}`}
-                    >
-                      <Text style={styles.newSessionText}>+ New Folder</Text>
-                    </TouchableOpacity>
-                  )}
-                  {agentSessions.length > 0 && (
+                  {first &&
+                    (creatingFolderAgentId === agent.id ? (
+                      <FolderNameField
+                        testID={`session-folder-new-input-${agent.id}`}
+                        onCommit={(name) => {
+                          setCreatingFolderAgentId(null);
+                          void sessionFolders.createFolder(agent.id, name);
+                        }}
+                        onCancel={() => setCreatingFolderAgentId(null)}
+                      />
+                    ) : (
+                      <TouchableOpacity
+                        style={styles.newSessionButton}
+                        onPress={() => setCreatingFolderAgentId(agent.id)}
+                        testID={`session-folder-new-${agent.id}`}
+                      >
+                        <Text style={styles.newSessionText}>+ New Folder</Text>
+                      </TouchableOpacity>
+                    ))}
+                  {first && allAgentSessions.length > 0 && (
                     <View style={styles.sessionBulk}>
                       <TouchableOpacity
                         disabled={clearingBulk}
@@ -863,11 +871,11 @@ export default function DrawerContent({ navigation }: any) {
                     )}
                   </View>
                 )}
-                {confirmAction && confirmAgentId === agent.id && (
+                {first && confirmAction && confirmAgentId === agent.id && (
                   <View style={styles.confirmBox}>
                     <Text style={styles.confirmText}>
                       {confirmAction === 'clear-all'
-                        ? `Delete all ${agentSessions.length} session${agentSessions.length === 1 ? '' : 's'}? This cannot be undone.`
+                        ? `Delete all ${allAgentSessions.length} session${allAgentSessions.length === 1 ? '' : 's'} for this agent across all run locations? This cannot be undone.`
                         : 'Delete all sessions with pushed changes? Sessions in any other state will be kept.'}
                     </Text>
                     <View style={styles.confirmActions}>
@@ -1280,7 +1288,46 @@ export default function DrawerContent({ navigation }: any) {
 
                   {!isCollapsed && (
                     <>
-                      {projectAgents.map((agent: any) => renderAgentRow(agent, project))}
+                      <ProjectSessionSections
+                        key={`${getApiBaseUrl()}:${collapseAccountKey}:${project.id}`}
+                        projectId={project.id}
+                        scopeKey={`${getApiBaseUrl()}:${collapseAccountKey}`}
+                        refreshKey={kanbanRefreshKey}
+                        sessions={projectAgents
+                          .filter((a: any) => !isSidebarHiddenAgent(a))
+                          .flatMap((agent: any) => [
+                            ...sessionsForAgent(agent.id),
+                            ...archivedForAgent(agent.id),
+                          ])}
+                        agentId={
+                          (
+                            projectAgents.find(
+                              (a: any) => a.id === activeAgentId && !isSidebarHiddenAgent(a),
+                            ) ||
+                            projectAgents.find((a: any) => a.role === 'dev') ||
+                            projectAgents.find((a: any) => !isSidebarHiddenAgent(a))
+                          )?.id
+                        }
+                        onNewSession={async (agentId: string, options?: SectionCreateOptions) => {
+                          await handleNewSession(agentId, options);
+                          navigation.navigate('Chat');
+                          navigation.closeDrawer();
+                        }}
+                        onOpenEpic={(epicId) => {
+                          navigation.navigate('EpicDetail', {
+                            projectId: project.id,
+                            project,
+                            epicId,
+                          });
+                          navigation.closeDrawer();
+                        }}
+                      >
+                        {(section, first, create) =>
+                          projectAgents.map((agent: any) =>
+                            renderAgentRow(agent, project, section, first, create),
+                          )
+                        }
+                      </ProjectSessionSections>
                       {renderProjectMenu(project)}
                     </>
                   )}

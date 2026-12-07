@@ -38683,6 +38683,53 @@ paths:
           description: 'Import could not proceed. `error: "design_import_failed"` (e.g. no eligible target agent in a linked project) is terminal; `error: "import_in_progress"` (`retryable: true`) means a concurrent import holds the lock — retry shortly.'
         "503":
           description: Worktree provisioning is not wired.
+  /api/projects/{projectId}/desktop-runners:
+    get:
+      tags:
+        - Desktop runners
+      summary: List the caller's connected machines and whether this project has a linked folder
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Connected machines belonging to the caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runners:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        machineId:
+                          type: string
+                        machineName:
+                          type: string
+                        linked:
+                          type: boolean
+                      required:
+                        - machineId
+                        - machineName
+                        - linked
+                required:
+                  - runners
+        "401":
+          description: A signed-in user is required.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/desktop-runners:
     get:
       tags:

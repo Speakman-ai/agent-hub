@@ -87,6 +87,12 @@ describe('mobile CLI browser auth helpers', () => {
   });
 });
 describe('api session helpers — URL + method + body parity with web client', () => {
+  it('sends the machine target when creating from a machine section', async () => {
+    await api.createSession('dev', undefined, { runner: { kind: 'desktop', machineId: 'mac' } });
+    const [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/agents/dev/sessions');
+    expect(JSON.parse(init.body)).toEqual({ runner: { kind: 'desktop', machineId: 'mac' } });
+  });
   it('createSession(agentId, name) omits use_worktree (worktree-only mode)', async () => {
     await api.createSession('agent-1', 'My session');
     const [url, init] = lastCall();

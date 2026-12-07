@@ -284,6 +284,38 @@ describe('Sidebar — no Sheets/Drive pages', () => {
 });
 
 describe('Sidebar — session action icon row', () => {
+  it('keeps machine sessions in their section and opens them through the existing chat handler', async () => {
+    const machines = vi.spyOn(api, 'getProjectDesktopRunners').mockResolvedValue({
+      runners: [{ machineId: 'mac', machineName: 'Ryan Mac', linked: true }],
+    });
+    const epics = vi.spyOn(api, 'getEpics').mockResolvedValue([]);
+    const onFocusSession = vi.fn();
+    const props = buildProps({
+      onFocusSession,
+      sessions: [
+        { id: 'hub', name: 'Cloud conversation' },
+        {
+          id: 'mac-chat',
+          name: 'Local conversation',
+          runner_kind: 'desktop',
+          runner_machine_id: 'mac',
+          runner_machine_name: 'Ryan Mac',
+        },
+      ],
+    });
+    try {
+      render(<Sidebar {...props} />);
+      const local = await screen.findByRole('region', { name: 'Ryan Mac' });
+      expect(
+        within(screen.getByRole('region', { name: 'Cloud' })).queryByText('Local conversation'),
+      ).not.toBeInTheDocument();
+      fireEvent.click(within(local).getByText('Local conversation'));
+      expect(onFocusSession).toHaveBeenCalledWith(AGENT_ID, 'mac-chat');
+    } finally {
+      machines.mockRestore();
+      epics.mockRestore();
+    }
+  });
   it('renders icon buttons whose accessible names match their tooltips', () => {
     render(<Sidebar {...buildProps({ onCreateSessionFolder: vi.fn() })} />);
     const expected: Array<[string, string]> = [

@@ -29,6 +29,7 @@
  */
 import { createHash } from 'node:crypto';
 import WebSocket from 'ws';
+import { isDesktopRunnerStatusEvent } from '../shared/utils/desktopRunSession.js';
 import {
   gatewayTargets,
   hubGatewayFetch,
@@ -624,6 +625,14 @@ export function createHubGatewayWs(
     if (!event || typeof event !== 'object' || Array.isArray(event)) return;
     const e = event as Record<string, unknown>;
     if (typeof e.type !== 'string' || e.type === 'pong') return;
+    // Runner presence belongs to the signed-in person, not one project. It
+    // drives the per-project machine sections even before a session exists.
+    if (isDesktopRunnerStatusEvent(e)) {
+      if (isCurrent(up) && targetsOnHub(up.key).length) {
+        deps.deliver({ ...e, [GATEWAY_SCOPE_FIELD]: hubKey(up.baseUrl) });
+      }
+      return;
+    }
     if (isLinkedSnapshotType(e.type)) {
       const field = LINKED_SNAPSHOT_LISTS[e.type];
       if (!Array.isArray(e[field])) return;

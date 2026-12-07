@@ -1,4 +1,5 @@
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
+import type { SectionRunner } from '@shared/utils/sessionRunSections';
 import type {
   ForwardCardRef,
   OrchestrateLaunchSnapshot,
@@ -251,6 +252,7 @@ export const api = {
         ...(options.consultMode ? { session_mode: 'consult' } : {}),
         ...(options.seedMessage ? { seedMessage: options.seedMessage } : {}),
         ...(options.simpleChat ? { simpleChat: true } : {}),
+        ...(options.runner ? { runner: options.runner } : {}),
       }),
     }),
   getMessages: async (sessionId: any, opts: any = {}) => {
@@ -2456,6 +2458,8 @@ export const api = {
     }),
   // Epics
   getEpics: (projectId: any) => fetchJSON(`/projects/${projectId}/board/epics`),
+  getProjectDesktopRunners: (projectId: string): Promise<{ runners: SectionRunner[] }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/desktop-runners`),
   createEpic: (projectId: any, data: any) =>
     fetchJSON(`/projects/${projectId}/board/epics`, {
       method: 'POST',

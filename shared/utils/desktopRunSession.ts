@@ -6,6 +6,7 @@
  */
 
 export interface DesktopRunSessionFields {
+  agent_id?: string | null;
   owner_user_id?: string | null;
   runner_kind?: string | null;
   runner_machine_id?: string | null;
@@ -19,6 +20,8 @@ export const DESKTOP_RUNNER_STATUS_EVENT = 'desktop_runner_status';
 
 export interface DesktopRunnerStatusEvent {
   type: typeof DESKTOP_RUNNER_STATUS_EVENT;
+  /** Present when the desktop gateway relays a status from one saved Hub. */
+  gatewayHub?: string;
   machineId: string;
   machineName?: string;
   online: boolean;
@@ -188,6 +191,9 @@ export function applyDesktopRunnerStatus<T extends DesktopRunSessionFields>(
 ): T[] {
   let changed = false;
   const next = sessions.map((s) => {
+    // The same Mac can be online on one Hub and offline on another. Gateway
+    // agent ids include their Hub key, including sessions loaded through REST.
+    if (event.gatewayHub && !s.agent_id?.startsWith(`hub~${event.gatewayHub}~`)) return s;
     if (!isDesktopRunSession(s) || s.runner_machine_id !== event.machineId) return s;
     const off = !event.online && event.localSessionsOff === true;
     if (s.runner_online === event.online && !!s.runner_local_sessions_off === off) return s;

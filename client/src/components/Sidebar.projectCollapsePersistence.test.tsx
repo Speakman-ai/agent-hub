@@ -18,6 +18,8 @@ const sharedSaverState = vi.hoisted(() => ({ savers: [] as any[] }));
 
 (vi as any).mock('../utils/api', () => ({
   api: {
+    getProjectDesktopRunners: vi.fn().mockResolvedValue({ runners: [] }),
+    getEpics: vi.fn().mockResolvedValue([]),
     getMySidebarCollapsedProjects: (...args: any[]) => getMySidebarCollapsedProjects(...args),
     putMySidebarCollapsedProject: (...args: any[]) => putMySidebarCollapsedProject(...args),
   },
