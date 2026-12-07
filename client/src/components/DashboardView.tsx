@@ -16,6 +16,8 @@ import { getApiBase, getAuthHeaders } from '../utils/connection';
 import { getAuthRecord } from '../utils/auth';
 import { relativeTime } from '../utils/time';
 import { parseNativePrUrl, openPrDashboardStatusBadge } from '../utils/prFormatting';
+import { isOpenablePrUrl } from '../utils/prLink';
+import { LocalBranchRefLabel } from './finalize/LocalBranchRef';
 import SessionStateIcon from './SessionStateIcon';
 import {
   sessionStateMeta,
@@ -265,7 +267,7 @@ function OpenPRsPanel({ prs = [], onOpenPulls, onOpenExternalUrl }: any) {
       onOpenPulls(native.projectId);
       return;
     }
-    if (prUrl && onOpenExternalUrl) {
+    if (isOpenablePrUrl(prUrl) && onOpenExternalUrl) {
       onOpenExternalUrl(prUrl);
       return;
     }
@@ -277,7 +279,7 @@ function OpenPRsPanel({ prs = [], onOpenPulls, onOpenExternalUrl }: any) {
   const isActionable = (pr: any) => {
     const prUrl = pr.prUrl != null ? String(pr.prUrl) : '';
     if (parseNativePrUrl(prUrl) && onOpenPulls) return true;
-    if (prUrl && onOpenExternalUrl) return true;
+    if (isOpenablePrUrl(prUrl) && onOpenExternalUrl) return true;
     return Boolean(pr.projectId && onOpenPulls);
   };
 
@@ -321,6 +323,7 @@ function OpenPRsPanel({ prs = [], onOpenPulls, onOpenExternalUrl }: any) {
                     {pr.projectName || pr.projectId}
                     {pr.authorAgent ? ` · ${pr.authorAgent}` : ''}
                   </div>
+                  <LocalBranchRefLabel url={pr.prUrl} testId="open-pr-local-branch" />
                 </div>
                 {pr.priority && PR_PRIORITY_DOT[pr.priority] && (
                   <span
@@ -716,7 +719,7 @@ function RecentActivity({
         onOpenPulls(native.projectId);
         return;
       }
-      if (prUrl && onOpenExternalUrl) {
+      if (isOpenablePrUrl(prUrl) && onOpenExternalUrl) {
         onOpenExternalUrl(prUrl);
         return;
       }
@@ -744,7 +747,7 @@ function RecentActivity({
     if (item.type === 'card_created' || item.type === 'card_updated') {
       return Boolean(
         (meta.projectId && onOpenKanban) ||
-        (meta.prUrl && onOpenExternalUrl) ||
+        (isOpenablePrUrl(meta.prUrl) && onOpenExternalUrl) ||
         (meta.projectId && onOpenPulls),
       );
     }

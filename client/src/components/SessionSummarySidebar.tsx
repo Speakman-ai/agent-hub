@@ -8,6 +8,8 @@ import {
 } from '../utils/prFormatting';
 import { formatInjectedBytes } from '../utils/formatBytes';
 import { dedupeSkillInvocations } from '../utils/dedupeSkillInvocations';
+import { parseLocalShipUrl } from '@shared/utils/localShipRef';
+import { LocalBranchRefLabel } from './finalize/LocalBranchRef';
 
 function collapsedStorageKey(sessionId: any) {
   return sessionId ? `sessionSummaryCollapsed:${sessionId}` : null;
@@ -124,6 +126,8 @@ export default function SessionSummarySidebar({
 
   const linkedPrUrl =
     summary?.linkedCard?.pr_url ?? summary?.finalizePrUrl ?? summary?.sessionTitlePrUrl ?? null;
+
+  const linkedLocalBranch = parseLocalShipUrl(linkedPrUrl) != null;
 
   const prNum = useMemo(() => {
     return linkedPrUrl ? prNumberFromUrl(linkedPrUrl) : null;
@@ -342,7 +346,7 @@ export default function SessionSummarySidebar({
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <h3 className="text-[11px] font-semibold text-gray-200 flex items-center gap-1.5">
                       <GitPullRequest size={14} className="text-gray-500" />
-                      {prNum ? `PR #${prNum}` : 'Linked PR'}
+                      {prNum ? `PR #${prNum}` : linkedLocalBranch ? 'Local branch' : 'Linked PR'}
                     </h3>
                     {prStatus && (
                       <span
@@ -359,7 +363,14 @@ export default function SessionSummarySidebar({
                   >
                     {prTitle || '—'}
                   </p>
-                  {!pullDetailRepoAligned && (
+                  {linkedLocalBranch && (
+                    <LocalBranchRefLabel
+                      url={linkedPrUrl}
+                      className="mt-1"
+                      testId="session-linked-local-branch"
+                    />
+                  )}
+                  {!pullDetailRepoAligned && !linkedLocalBranch && (
                     <p className="text-gray-500 mt-1 text-[10px]">
                       PR is outside this project repo.
                     </p>

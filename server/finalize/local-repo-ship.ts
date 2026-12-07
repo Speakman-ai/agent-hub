@@ -12,20 +12,40 @@
  * Only the base ref moves, by compare-and-swap `update-ref`; no working tree
  * is ever written. A base that is checked out anywhere refuses the merge (see
  * `landLocalBase`), so a person's checkout never ends up behind its branch.
+ * The one exception is a merge a person asks for from the app: a base checked
+ * out in one clean folder fast-forwards there with `git merge --ff-only`.
  */
 import { execFile } from 'child_process';
-import { closeSync, existsSync, openSync, realpathSync, rmSync } from 'fs';
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from 'fs';
+import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import type { Project } from '../types.js';
 import { isLocalOnlyProject } from '../project-mode.js';
 import { mergePullRequest } from '../native-pr/merge.js';
+import { localShipUrl, parseLocalShipUrl } from '../../shared/utils/localShipRef.js';
+
+export {
+  LOCAL_SHIP_URL_PREFIX,
+  localShipUrl,
+  parseLocalShipUrl,
+} from '../../shared/utils/localShipRef.js';
 
 const execFileP = promisify(execFile);
 const GIT_TIMEOUT_MS = 60_000;
 const UNATTENDED_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
-
-export const LOCAL_SHIP_URL_PREFIX = 'local-branch:';
 
 async function runGit(
   cwd: string,
@@ -38,25 +58,6 @@ async function runGit(
     env: { ...process.env, ...UNATTENDED_ENV, ...extraEnv },
   });
   return stdout;
-}
-
-/** The reference a local ship records where a PR URL would go. */
-export function localShipUrl(baseBranch: string, headBranch: string): string {
-  return `${LOCAL_SHIP_URL_PREFIX}${baseBranch}...${headBranch}`;
-}
-
-/** Base and head of a local ship reference, or null for any other URL. */
-export function parseLocalShipUrl(
-  url: string | null | undefined,
-): { baseBranch: string; headBranch: string } | null {
-  if (!url || !url.startsWith(LOCAL_SHIP_URL_PREFIX)) return null;
-  const rest = url.slice(LOCAL_SHIP_URL_PREFIX.length);
-  const i = rest.indexOf('...');
-  if (i <= 0) return null;
-  const baseBranch = rest.slice(0, i);
-  const headBranch = rest.slice(i + 3);
-  if (!headBranch) return null;
-  return { baseBranch, headBranch };
 }
 
 /** A filesystem path from a remote URL (`/abs/path` or `file://`), else null. */
@@ -167,10 +168,17 @@ interface LockedTree {
  * whose metadata cannot be read, or one added while the locks were taken,
  * refuses.
  */
+/**
+ * Replace a locked tree's index with `file`, the way git commits a lockfile:
+ * the new contents go into the `index.lock` we hold, which is then renamed
+ * over `index`. The lock is gone afterwards, so it is not released again.
+ */
+type InstallIndex = (gitDir: string, file: string) => void;
+
 async function withAllIndexesLocked<T>(
   repoPath: string,
   busy: T,
-  fn: (trees: LockedTree[]) => Promise<T>,
+  fn: (trees: LockedTree[], installIndex: InstallIndex) => Promise<T>,
 ): Promise<T> {
   let trees: LockedTree[];
   try {
@@ -185,7 +193,7 @@ async function withAllIndexesLocked<T>(
   } catch {
     return busy;
   }
-  const held: Array<{ lock: string; fd: number }> = [];
+  const held: Array<{ lock: string; fd: number; gitDir: string; installed?: boolean }> = [];
   try {
     for (const { gitDir } of trees) {
       const lock = path.join(gitDir, 'index.lock');
@@ -195,14 +203,24 @@ async function withAllIndexesLocked<T>(
       } catch {
         return busy;
       }
-      held.push({ lock, fd });
+      held.push({ lock, fd, gitDir });
     }
     const locked = new Set(trees.map((t) => t.tree));
     const now = (await listWorktreePaths(repoPath)).filter((t) => existsSync(t));
     if (now.some((t) => !locked.has(t))) return busy;
-    return await fn(trees);
+    const installIndex: InstallIndex = (gitDir, file) => {
+      const h = held.find((x) => x.gitDir === gitDir && !x.installed);
+      if (!h) throw new Error(`no index lock held for ${gitDir}`);
+      writeSync(h.fd, readFileSync(file));
+      fsyncSync(h.fd);
+      closeSync(h.fd);
+      renameSync(h.lock, path.join(gitDir, 'index'));
+      h.installed = true;
+    };
+    return await fn(trees, installIndex);
   } finally {
     for (const h of held) {
+      if (h.installed) continue;
       try {
         closeSync(h.fd);
       } catch {
@@ -212,6 +230,17 @@ async function withAllIndexesLocked<T>(
     }
   }
 }
+
+/** Files in a working tree's git dir that mean an operation is in progress. */
+const UNFINISHED_OPERATION_FILES = [
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'rebase-merge',
+  'rebase-apply',
+  'sequencer',
+  'BISECT_LOG',
+];
 
 /** Every working tree of the repo that has `branch` checked out. */
 async function checkedOutWorktreesFor(repoPath: string, branch: string): Promise<string[]> {
@@ -259,19 +288,105 @@ async function landLocalBase(args: {
   whileLocked?: () => void;
   beforeRefMove?: () => void;
   onStale: (trees: string[]) => void;
+  fastForwardCheckout?: boolean;
 }): Promise<string | null> {
   const { repoPath, baseBranch, baseSha, mergedSha } = args;
   const baseRef = `refs/heads/${baseBranch}`;
   const busy = `A working tree of ${repoPath} is busy with another git command, so ${baseBranch} was not moved. Merge again.`;
-  return withAllIndexesLocked<string | null>(repoPath, busy, async () => {
+  return withAllIndexesLocked<string | null>(repoPath, busy, async (trees, installIndex) => {
     args.whileLocked?.();
     const checkedOut = await checkedOutWorktreesFor(repoPath, baseBranch);
-    if (checkedOut.length > 0) {
-      return `${baseBranch} is checked out in ${checkedOut.join(', ')}, and Auto Merge does not change files in a folder you may be working in. Switch that folder to another branch and merge again, or give the epic a target branch.`;
+    if (checkedOut.length === 1 && args.fastForwardCheckout) {
+      const locked = trees.find((t) => samePath(t.tree, checkedOut[0]));
+      if (!locked) return busy;
+      return landInCheckout(locked, installIndex);
     }
+    if (checkedOut.length > 0) {
+      return args.fastForwardCheckout
+        ? `${baseBranch} is checked out in ${checkedOut.join(', ')}. Leave it checked out in one folder only and merge again.`
+        : `${baseBranch} is checked out in ${checkedOut.join(', ')}, and Auto Merge does not change files in a folder you may be working in. Switch that folder to another branch and merge again, or give the epic a target branch.`;
+    }
+    return landRef();
+  });
+
+  /**
+   * Fast-forward the one folder that has the base checked out, for a merge a
+   * person asked for. Runs entirely under the index locks, so the folder
+   * cannot switch branches between the checks and the landing: the new index
+   * is built in a scratch file, the files are updated from it, the ref moves
+   * by compare-and-swap, and only then is the index committed through the
+   * held lock.
+   */
+  async function landInCheckout(
+    locked: LockedTree,
+    installIndex: InstallIndex,
+  ): Promise<string | null> {
+    const { tree, gitDir } = locked;
+    const head = (await runGit(tree, ['symbolic-ref', '-q', 'HEAD']).catch(() => '')).trim();
+    const at = (
+      await runGit(tree, ['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => '')
+    ).trim();
+    if (head !== baseRef || at !== baseSha) {
+      return `${tree} is no longer on ${baseBranch} at ${baseSha.slice(0, 12)}. Merge again.`;
+    }
+    // Plumbing has none of porcelain's guards against a half-finished
+    // operation: moving HEAD under a pending merge would let the person's
+    // next commit finish that merge against the moved branch.
+    const pending = UNFINISHED_OPERATION_FILES.filter((f) => existsSync(path.join(gitDir, f)));
+    if (pending.length > 0) {
+      return `${baseBranch} is checked out in ${tree} with an unfinished git operation (${pending.join(', ')}). Finish or abort it and merge again.`;
+    }
+    const scratch = mkdtempSync(path.join(os.tmpdir(), 'local-merge-index-'));
+    const index = path.join(scratch, 'index');
+    const env = { GIT_INDEX_FILE: index };
+    try {
+      const current = path.join(gitDir, 'index');
+      if (existsSync(current)) copyFileSync(current, index);
+      else await runGit(tree, ['read-tree', 'HEAD'], env);
+      await runGit(tree, ['update-index', '-q', '--refresh'], env).catch(() => '');
+      const clean = await runGit(tree, ['diff-index', '--quiet', 'HEAD', '--'], env).then(
+        () => true,
+        () => false,
+      );
+      if (!clean) {
+        return `${baseBranch} is checked out in ${tree} with uncommitted changes. Commit or stash them and merge again.`;
+      }
+      try {
+        await runGit(tree, ['read-tree', '-m', '-u', baseSha, mergedSha], env);
+      } catch (err) {
+        const detail = (err as { stderr?: string }).stderr?.trim().split('\n')[0] || String(err);
+        return `Could not update the files of ${baseBranch} in ${tree}: ${detail}`;
+      }
+      args.beforeRefMove?.();
+      try {
+        await runGit(repoPath, ['update-ref', baseRef, mergedSha, baseSha]);
+      } catch {
+        // Put the files back: the branch did not move.
+        await runGit(tree, ['read-tree', '-m', '-u', mergedSha, baseSha], env).catch(() => '');
+        return `${baseBranch} moved while merging, so it was not changed. Merge again.`;
+      }
+      installIndex(gitDir, index);
+      await afterRefMoved();
+      return null;
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  async function landRef(): Promise<string | null> {
     args.beforeRefMove?.();
     await runGit(repoPath, ['update-ref', baseRef, mergedSha, baseSha]);
+    await afterRefMoved();
+    return null;
+  }
 
+  /**
+   * Every landing ends here once the ref has moved. Git has no lock that
+   * covers adding a worktree, so a checkout of the base can appear at any
+   * moment; one that took the old commit while the ref moved (its index
+   * holds neither the merge nor nothing yet) is reported to `onStale`.
+   */
+  async function afterRefMoved(): Promise<void> {
     const stale: string[] = [];
     for (const tree of await checkedOutWorktreesFor(repoPath, baseBranch)) {
       const gitDir = (
@@ -281,8 +396,7 @@ async function landLocalBase(args: {
       if (!(await indexMatches(tree, mergedSha))) stale.push(tree);
     }
     if (stale.length > 0) args.onStale(stale);
-    return null;
-  });
+  }
 }
 
 /** A worktree that checked out the base at its old commit while the ref moved. */
@@ -317,6 +431,11 @@ export async function mergeIntoLocalRepo(args: {
   whileLocked?: () => void;
   /** Runs right before the base ref moves (tests drive races here). */
   beforeRefMove?: () => void;
+  /**
+   * A person asked for this merge: a base checked out in one clean folder
+   * fast-forwards there instead of refusing. Automation never sets it.
+   */
+  fastForwardCheckout?: boolean;
 }): Promise<LocalMergeResult> {
   const ref = parseLocalShipUrl(args.shipUrl);
   if (!ref) return { merged: false, note: `not a local branch reference: ${args.shipUrl}` };
@@ -346,6 +465,7 @@ export async function mergeIntoLocalRepo(args: {
         mergedSha,
         ...(args.whileLocked ? { whileLocked: args.whileLocked } : {}),
         ...(args.beforeRefMove ? { beforeRefMove: args.beforeRefMove } : {}),
+        ...(args.fastForwardCheckout ? { fastForwardCheckout: true } : {}),
         onStale: (trees) => {
           stale = trees;
           baseShaLanded = baseSha;
@@ -399,4 +519,22 @@ export async function mergeIntoLocalRepo(args: {
         ? `; ${stale.join(', ')} checked out ${baseBranch} at its old commit while it moved: run \`${staleWorktreeCommand(baseShaLanded)}\` there to bring it level`
         : ''),
   };
+}
+
+/** Branches of a local ship reference that no longer exist in the project folder. */
+export async function missingLocalShipBranches(
+  repoPath: string,
+  ref: { baseBranch: string; headBranch: string },
+): Promise<string[]> {
+  const missing: string[] = [];
+  for (const branch of [ref.baseBranch, ref.headBranch]) {
+    const sha = await runGit(repoPath, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}^{commit}`,
+    ]).catch(() => '');
+    if (!sha.trim()) missing.push(branch);
+  }
+  return missing;
 }

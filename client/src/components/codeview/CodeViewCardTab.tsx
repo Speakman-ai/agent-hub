@@ -3,6 +3,7 @@ import { ExternalLink, Kanban } from 'lucide-react';
 import { api } from '../../utils/api';
 import { MarkdownContent } from '../MarkdownRenderer';
 import { isOpenablePrUrl } from '../../utils/prLink';
+import { LocalBranchRefLabel } from '../finalize/LocalBranchRef';
 
 interface CardRow {
   id: string;
@@ -141,7 +142,9 @@ export default function CodeViewCardTab({
               <ExternalLink size={12} aria-hidden />
               Pull request
             </a>
-          ) : null}
+          ) : (
+            <LocalBranchRefLabel url={card.pr_url} testId="code-view-card-local-branch" />
+          )}
         </div>
       </div>
       <div className="min-w-0 px-4 py-3 text-sm text-gh-fg">
