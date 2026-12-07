@@ -70,6 +70,7 @@ import {
   type HubSiteApprovalReplyFrame,
   type HubSitePolicyReplyFrame,
   type HubFlowSecretReplyFrame,
+  type HubChromeOpReplyFrame,
   type FlowSecretSourceRequest,
   type HubWorktreeCleanupFrame,
   type HubWorktreeCleanupConfirmedFrame,
@@ -103,6 +104,7 @@ import {
 } from './local-worktree.js';
 import { createLocalCodeModeFolders } from './local-code-mode-folder.js';
 import type { DevtoolsRequest, DevtoolsResult } from '../../shared/utils/devtoolsTool.js';
+import { CHROME_NOT_CONNECTED_ERROR } from '../../shared/utils/chromeExtensionProtocol.js';
 import type {
   DevtoolsSiteCheck,
   HubSiteAuthorizeResult,
@@ -356,6 +358,8 @@ export interface LocalRunnerHostDeps {
   sitePolicyTimeoutMs?: number;
   /** How long to wait for the Hub to answer a flow secret request. */
   flowSecretTimeoutMs?: number;
+  /** Extra time a relayed chrome op may take past its own deadline. */
+  chromeRelayGraceMs?: number;
   /**
    * How long to wait for a site approval. The Hub times the human out itself
    * (24 hours); this only catches a Hub that never answers.
@@ -582,6 +586,18 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   >();
   // Sessions whose Hub said, on their latest turn, that it answers flow secret requests.
   const flowSecretHubs = new Map<string, string>();
+  // Sessions whose Hub said, on their latest turn, that it relays chrome ops.
+  const chromeHubs = new Map<string, string>();
+  const pendingChrome = new Map<
+    string,
+    {
+      hubKey: string;
+      sessionId: string;
+      op: string;
+      resolve: (r: DevtoolsResult) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   const snapshotter = createTurnSnapshotter({
     send: (msg) => deps.send(msg),
     timeoutMs: deps.turnSnapshotTimeoutMs,
@@ -1616,6 +1632,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     else sitePolicyHubs.delete(sessionId);
     if (frame.flowSecrets) flowSecretHubs.set(sessionId, hubKey);
     else flowSecretHubs.delete(sessionId);
+    if (frame.chrome) chromeHubs.set(sessionId, hubKey);
+    else chromeHubs.delete(sessionId);
     const existing = deps.getSession(sessionId);
     if (frame.cliSessionId && !existing?.engine_session_id) {
       deps.setEngineSessionId(sessionId, frame.cliSessionId);
@@ -1960,6 +1978,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (p.hubKey === key)
         settleSite(requestId, 'the connection to the Hub ended before it answered');
     }
+    for (const [requestId, p] of [...pendingChrome]) {
+      if (p.hubKey === key) settleChrome(requestId, notConnectedChrome(p.op));
+    }
     for (const [requestId, p] of [...pendingFlowSecret]) {
       if (p.hubKey === key)
         settleFlowSecret(
@@ -2152,6 +2173,68 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       });
     },
   };
+
+  function notConnectedChrome(op: string): DevtoolsResult {
+    return { ok: false, op, code: 'no_window', error: CHROME_NOT_CONNECTED_ERROR };
+  }
+
+  function settleChrome(requestId: string, result: DevtoolsResult) {
+    const p = pendingChrome.get(requestId);
+    if (!p) return;
+    pendingChrome.delete(requestId);
+    clearTimeout(p.timer);
+    p.resolve(result);
+  }
+
+  const chromeRelayGraceMs = deps.chromeRelayGraceMs ?? 5_000;
+
+  /**
+   * Run a `chrome` op of a desktop-run session on its owner's Chrome, which
+   * connects to the session's Hub. Never rejects. A Hub that does not relay
+   * chrome ops (too old), or no link to it, reads as not connected.
+   */
+  function driveChrome(
+    sessionId: string,
+    action: DevtoolsRequest['action'],
+    opts: { expectOrigin?: string | null; expectRequestUrl?: string; timeoutMs?: number } = {},
+  ): Promise<DevtoolsResult> {
+    const op = String((action as { op?: unknown }).op ?? '');
+    const link = sessionLink(sessionId);
+    const hubKey = chromeHubs.get(sessionId);
+    if (!link || !hubKey || hubKeyOf(link) !== hubKey) {
+      return Promise.resolve(notConnectedChrome(op));
+    }
+    const requestId = randomUUID();
+    const timeoutMs = opts.timeoutMs ?? 30_000;
+    return new Promise<DevtoolsResult>((resolve) => {
+      const timer = setTimeout(
+        () =>
+          settleChrome(requestId, {
+            ok: false,
+            op,
+            code: 'timeout',
+            error: 'The Hub did not answer in time.',
+          }),
+        timeoutMs + chromeRelayGraceMs,
+      );
+      pendingChrome.set(requestId, { hubKey, sessionId, op, resolve, timer });
+      out(link.hubUrl, {
+        type: 'chrome-op',
+        requestId,
+        sessionId,
+        action,
+        ...(opts.expectOrigin !== undefined ? { expectOrigin: opts.expectOrigin } : {}),
+        ...(opts.expectRequestUrl !== undefined ? { expectRequestUrl: opts.expectRequestUrl } : {}),
+        timeoutMs,
+      });
+    });
+  }
+
+  function chromeOpReply(hub: { hubUrl: string }, frame: HubChromeOpReplyFrame) {
+    const p = pendingChrome.get(frame.requestId);
+    if (!p || p.hubKey !== hubKeyOf(hub) || p.sessionId !== frame.sessionId) return;
+    settleChrome(frame.requestId, frame.result);
+  }
 
   function flowSecretReply(hub: { hubUrl: string }, frame: HubFlowSecretReplyFrame) {
     const p = pendingFlowSecret.get(frame.requestId);
@@ -2699,6 +2782,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'flow-secret-reply':
         flowSecretReply(hub, frame);
         break;
+      case 'chrome-op-reply':
+        chromeOpReply(hub, frame);
+        break;
       case 'push-branch':
         void pushBranch(hub, frame);
         break;
@@ -2749,6 +2835,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     sitePolicy,
     /** Flow run values of desktop-run sessions, from their Hub. */
     flowSecrets,
+    /** The chrome tool of desktop-run sessions, relayed to the owner's Chrome through their Hub. */
+    driveChrome,
     /** The cloud Hub of a session this machine runs, or null. */
     hubUrlOf: (sessionId: string): string | null => sessionLink(sessionId)?.hubUrl ?? null,
     /** Ask main for a turn snapshot (Code mode's Agent changes view); local chat turns use it too. */

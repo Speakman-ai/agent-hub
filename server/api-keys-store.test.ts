@@ -8,6 +8,9 @@ import {
   verifyApiKey,
   isAutopilotWorkerKeyName,
   revokeAutopilotWorkerKeys,
+  revokeApiKey,
+  revokeApiKeysByName,
+  onApiKeysRevoked,
 } from './api-keys-store.js';
 import { getOrgsDb, initOrgsDb, setOrgsDbPathForTests } from './orgs.js';
 import { createUser } from './users-store.js';
@@ -45,6 +48,21 @@ describe('api-keys-store — retired Autopilot worker keys', () => {
     // A regular per-user key with the same owner would authenticate fine — but
     // the autopilot namespace must be rejected at auth even while still valid.
     expect(verifyApiKey(created.token)).toBeNull();
+  });
+
+  it('tells revocation listeners when a key is revoked, and only then', () => {
+    const seen: number[] = [];
+    const off = onApiKeysRevoked(() => seen.push(1));
+    const a = createApiKey(userId, 'Chrome extension (macOS)', 7);
+    createApiKey(userId, 'Other', 7);
+    expect(revokeApiKey(userId, a.id)).toBe(true);
+    expect(revokeApiKey(userId, a.id)).toBe(false);
+    expect(revokeApiKeysByName(userId, 'Other')).toBe(1);
+    expect(seen).toHaveLength(2);
+    off();
+    revokeApiKeysByName(userId, 'missing');
+    expect(seen).toHaveLength(2);
+    expect(verifyApiKey(a.token)).toBeNull();
   });
 
   it('still authenticates an ordinary per-user key', () => {

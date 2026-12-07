@@ -12,6 +12,7 @@ export default [
     ignores: [
       'node_modules/',
       'client/dist/',
+      'chrome-extension/dist/',
       'release/',
       '.claude/',
       '.husky/',
@@ -212,6 +213,34 @@ export default [
       'no-constant-condition': 'warn',
       'no-empty': ['warn', { allowEmptyCatch: true }],
       'no-prototype-builtins': 'off',
+    },
+  },
+
+  // Chrome extension: service worker and extension pages (browser TypeScript)
+  {
+    files: ['chrome-extension/**/*.ts'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      parser: tseslint.parser,
+      globals: {
+        ...globals.browser,
+        ...globals.serviceworker,
+        chrome: 'readonly',
+      },
+    },
+    plugins: {
+      '@typescript-eslint': tseslint.plugin,
+    },
+    rules: {
+      'no-unused-vars': 'off',
+      '@typescript-eslint/no-unused-vars': [
+        'warn',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' },
+      ],
+      'no-undef': 'off',
+      'no-console': 'off',
+      'no-empty': ['warn', { allowEmptyCatch: true }],
     },
   },
 

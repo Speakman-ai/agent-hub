@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Agent Hub for Chrome</title>
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body { max-width: 460px; }
+    </style>
+  </head>
+  <body>
+    <h1>Agent Hub for Chrome</h1>
+    <div id="status" class="status">Loading…</div>
+
+    <form id="signin">
+      <label for="hubUrl">Hub address</label>
+      <input id="hubUrl" placeholder="https://hub.example.com" autocomplete="url" required />
+      <label for="identifier">Email or username</label>
+      <input id="identifier" autocomplete="username" required />
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required />
+      <div id="mfa" class="hidden">
+        <label for="code">Authentication code</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" />
+      </div>
+      <button id="submit" type="submit">Sign in</button>
+      <div class="hint">
+        Signing in creates a personal API key for this browser. You can revoke it from your API keys
+        in Agent Hub.
+      </div>
+    </form>
+
+    <details id="keyBox">
+      <summary class="hint">Use an existing personal API key instead</summary>
+      <form id="keyForm">
+        <label for="keyHubUrl">Hub address</label>
+        <input id="keyHubUrl" placeholder="https://hub.example.com" />
+        <label for="apiKey">Personal API key</label>
+        <input id="apiKey" type="password" placeholder="ahub_…" />
+        <button type="submit" class="secondary">Save key</button>
+      </form>
+    </details>
+
+    <button id="signout" class="secondary hidden" type="button">Sign out</button>
+    <div id="error" class="error"></div>
+    <script src="options.js" type="module"></script>
+  </body>
+</html>

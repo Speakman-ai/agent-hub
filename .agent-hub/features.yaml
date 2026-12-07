@@ -1045,6 +1045,36 @@ features:
       - shared/utils/devtoolsRecorder.ts
       - shared/utils/devtoolsInspector.ts
 
+  - id: chrome-extension
+    name: Agent Hub for Chrome (agents read your own Chrome)
+    aliases: [chrome extension, chrome tool, my chrome, logged-in browser, share tab with agent]
+    description: >-
+      An MV3 extension (chrome-extension/, loaded unpacked) signs in to a Hub with the user's account,
+      which mints a personal API key for the browser, and keeps a WebSocket to the Hub. A tab the user
+      shares from the toolbar popup joins the session's "Agent Hub" tab group, and agents in that session
+      read it with the `chrome` ReAct tool: tabs, screenshot, dom, accessibility, console, errors, network,
+      network_detail and storage, under the same site policy, masking and approvals as the devtools tool.
+      Only the session owner's browser is reached, and only that session's tabs. Without a connected
+      extension every chrome op answers "Your Chrome is not connected". Archiving or deleting the session
+      closes its group. Interception, debugger, performance and flow ops answer that they work in the
+      desktop Code mode browser.
+    route: /#/chat
+    steps:
+      - "Run `npm run build:chrome-extension` and load chrome-extension/dist with Load unpacked on chrome://extensions"
+      - Open the extension's options, enter the Hub address, email and password, and sign in
+      - Open a page, click the Agent Hub toolbar button and share the tab with a session
+      - In that session, ask the agent to read the page with the chrome tool
+    proof:
+      - The options page says "Connected to <hub>"
+      - "The shared tab sits in an 'Agent Hub: <session>' tab group and Chrome shows its debugging bar"
+      - "The agent's reply quotes what the page shows, and its observation ends with 'Surface: chrome'"
+      - "GET /api/chrome-extension/status returns connected: true for the user"
+    paths:
+      - chrome-extension/**
+      - server/chrome-extension/**
+      - server/routes/chrome-extension.ts
+      - shared/utils/chromeExtensionProtocol.ts
+
   - id: devtools-agent-perf
     name: Agent devtools tool measures performance and memory (trace, heap, coverage)
     aliases: [performance trace, agent trace, heap snapshot, memory leak, detached dom, js coverage, css coverage, lcp, cls, long tasks]

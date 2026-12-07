@@ -60,20 +60,13 @@ import {
   type StatusClass,
   type WebSocketRecord,
 } from './devtoolsCapture.js';
+import { base64Bytes, bytesToBase64, bytesToUtf8, utf8Bytes, utf8Length } from './bytes.js';
 
 /**
- * Runs in Node only (Electron main, the Hub server): body and frame sizes use
- * Node's Buffer. Declared here so this module type-checks under shared/,
- * which has no Node types.
+ * Runs in Electron main, the Hub server and the Chrome extension's service
+ * worker, so bytes are plain Uint8Arrays (no Node Buffer).
  */
-interface Bytes extends Uint8Array {
-  subarray(start?: number, end?: number): Bytes;
-  toString(encoding?: 'utf8' | 'base64'): string;
-}
-declare const Buffer: {
-  from(text: string, encoding: 'utf8' | 'base64'): Bytes;
-  byteLength(text: string, encoding: 'utf8'): number;
-};
+type Bytes = Uint8Array;
 
 /** The read side of the person's per-site masking choice. */
 export interface MaskingPolicy {
@@ -1322,13 +1315,13 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     let size: number;
     let truncated = false;
     if (opcode === 1) {
-      size = Buffer.byteLength(payload, 'utf8');
+      size = utf8Length(payload);
       const cut = capText(payload, limits.maxFramePreviewChars);
       preview = cut.text;
       truncated = cut.cut;
     } else {
       // Binary and control frames arrive base64 encoded.
-      size = Buffer.from(payload, 'base64').length;
+      size = base64Bytes(payload).length;
       preview =
         opcode === 2 ? `[binary frame, ${size} bytes]` : `[control frame, opcode ${opcode ?? '?'}]`;
     }
@@ -1729,16 +1722,16 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
         mimeType,
         size,
         notice,
-        base64: shown.toString('base64'),
+        base64: bytesToBase64(shown),
         truncated: shown.length < size,
       };
     }
     if (size <= maxBytes)
-      return { status: 'ok', body: bytes.toString('utf8'), mimeType, size, truncated: false };
+      return { status: 'ok', body: bytesToUtf8(bytes), mimeType, size, truncated: false };
     const shown = trimUtf8(bytes.subarray(0, maxBytes));
     return {
       status: 'ok',
-      body: shown.toString('utf8') + truncationMarker(shown.length, size),
+      body: bytesToUtf8(shown) + truncationMarker(shown.length, size),
       mimeType,
       size,
       truncated: true,
@@ -1787,7 +1780,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
           sessionId,
         );
         const raw = str(res?.postData);
-        const bytes = res?.base64Encoded ? Buffer.from(raw, 'base64') : Buffer.from(raw, 'utf8');
+        const bytes = res?.base64Encoded ? base64Bytes(raw) : utf8Bytes(raw);
         const type =
           Object.entries(rec.requestHeaders).find(
             ([k]) => k.toLowerCase() === 'content-type',
@@ -1815,7 +1808,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
         sessionId,
       );
       const raw = str(res?.body);
-      const bytes = res?.base64Encoded ? Buffer.from(raw, 'base64') : Buffer.from(raw, 'utf8');
+      const bytes = res?.base64Encoded ? base64Bytes(raw) : utf8Bytes(raw);
       return shapeBody(bytes, rec.mimeType, !res?.base64Encoded, maxBytes, !!opts.includeBinary);
     } catch (err) {
       return gone(tab, rec, err);
