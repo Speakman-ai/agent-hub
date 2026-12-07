@@ -5,6 +5,7 @@
 
 import type supertest from 'supertest';
 import { getRequest, createProject, createCard } from './helpers.js';
+import { getDb } from '../db.js';
 
 let request: supertest.Agent;
 let projectId: string;
@@ -43,6 +44,28 @@ describe('POST /board/cards/:cardId/blockers', () => {
     expect(res.body.card_id).toBe(a);
     expect(res.body.blocked_by_card_id).toBe(b);
     expect(typeof res.body.id).toBe('string');
+  });
+
+  it("withdraws the card's open epic manager offer without counting it unused", async () => {
+    const a = await makeCard('post-withdraw-a');
+    const b = await makeCard('post-withdraw-b');
+    getDb()
+      .prepare(
+        `INSERT INTO epic_manager_offers (card_id, epic_id, offered_at, delivered_at, offer_count)
+         VALUES (?, 'epic-x', 1000, 2000, 1)`,
+      )
+      .run(a);
+    await request
+      .post(`/api/projects/${projectId}/board/cards/${a}/blockers`)
+      .send({ blockedByCardId: b })
+      .expect(201);
+    expect(
+      getDb()
+        .prepare(
+          'SELECT offered_at, delivered_at, offer_count FROM epic_manager_offers WHERE card_id = ?',
+        )
+        .get(a),
+    ).toEqual({ offered_at: null, delivered_at: null, offer_count: 1 });
   });
 
   it('400s when blockedByCardId is missing', async () => {

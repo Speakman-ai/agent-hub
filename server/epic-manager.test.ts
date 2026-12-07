@@ -589,12 +589,160 @@ describe('EpicManager ready offers', () => {
       ready: [{ card, agentId: 'dev-1', phaseId: null }],
       ownerUserId: OWNER,
     });
+    await h.runTimers();
 
     expect(h.manager.isOffered(card.id)).toBe(true);
     expect(h.manager.liveOffers(h.epic().id)).toEqual([card.id]);
     h.now.value += 31 * 60_000;
     expect(h.manager.isOffered(card.id)).toBe(false);
     expect(h.manager.liveOffers(h.epic().id)).toEqual([]);
+  });
+
+  it('a delivered offer lapses on its own clock while other workers stay active', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Declined');
+    const offer = () =>
+      h.manager.offerReady({
+        projectId: h.projectId,
+        epic: h.epic(),
+        phase: null,
+        ready: [{ card, agentId: 'dev-1', phaseId: null }],
+        ownerUserId: OWNER,
+      });
+    for (let round = 0; round < EPIC_MANAGER_MAX_UNUSED_OFFERS; round++) {
+      h.dispatchChat.mockClear();
+      offer();
+      await h.runTimers();
+      // Lapsed offers are re-offered in the next wake.
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+      expect(h.dispatchChat.mock.calls[0][0].content).toContain(card.id);
+      // Another card's worker reports every ten minutes; none of it extends this offer.
+      for (let i = 0; i < 3; i++) {
+        expect(h.manager.isOffered(card.id)).toBe(true);
+        h.now.value += 10 * 60_000;
+        h.manager.noteWorkerEvent(h.epic().id, { kind: 'needs_input', cardId: 'other-card' });
+      }
+      expect(h.manager.isOffered(card.id)).toBe(false);
+      expect(h.manager.isHeld(card.id)).toBe(false);
+    }
+    // Each lapse counted as unused; the next offer is a stall, not another re-offer.
+    offer();
+    expect(h.manager.isHeld(card.id)).toBe(true);
+    expect(h.persistSystemMessage).toHaveBeenCalledTimes(1);
+    expect(h.persistSystemMessage.mock.calls[0][1]).toContain('never started');
+  });
+
+  it('an offer not yet delivered stays live however long the manager is busy', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const card = h.card('Queued');
+    h.busy.add(manager.id);
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready: [{ card, agentId: 'dev-1', phaseId: null }],
+      ownerUserId: OWNER,
+    });
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    h.now.value += 2 * 60 * 60_000;
+    expect(h.manager.isOffered(card.id)).toBe(true);
+
+    // Delivered when the turn ends; the clock starts then.
+    h.busy.delete(manager.id);
+    h.manager.flush(h.epic().id);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    h.now.value += 30 * 60_000 - 1;
+    expect(h.manager.isOffered(card.id)).toBe(true);
+    h.now.value++;
+    expect(h.manager.isOffered(card.id)).toBe(false);
+  });
+
+  it('a delivery stamps only the offer it carried, not one re-made while it was in flight', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const card = h.card('Re-offered mid-delivery');
+    const offer = () =>
+      h.manager.offerReady({
+        projectId: h.projectId,
+        epic: h.epic(),
+        phase: null,
+        ready: [{ card, agentId: 'dev-1', phaseId: null }],
+        ownerUserId: OWNER,
+      });
+    let release: () => void = () => {};
+    h.dispatchChat.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    offer();
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+
+    // Before that dispatch settles: blocked, unblocked, offered again, and the
+    // manager is mid-turn so the new offer's wake has to wait.
+    h.manager.withdrawOffer(card.id);
+    offer();
+    h.busy.add(manager.id);
+    release();
+    await h.runTimers();
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+
+    h.now.value += 2 * 60 * 60_000;
+    expect(h.manager.isOffered(card.id)).toBe(true);
+
+    h.busy.delete(manager.id);
+    h.manager.flush(h.epic().id);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(2);
+    expect(h.dispatchChat.mock.calls[1][0].content).toContain(card.id);
+    h.now.value += 30 * 60_000 - 1;
+    expect(h.manager.isOffered(card.id)).toBe(true);
+    h.now.value++;
+    expect(h.manager.isOffered(card.id)).toBe(false);
+  });
+
+  it('a blocked offer is withdrawn and offered again once the blocker clears', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Needs prerequisite');
+    const offer = () =>
+      h.manager.offerReady({
+        projectId: h.projectId,
+        epic: h.epic(),
+        phase: null,
+        ready: [{ card, agentId: 'dev-1', phaseId: null }],
+        ownerUserId: OWNER,
+      });
+    offer();
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    h.dispatchChat.mockClear();
+
+    // The manager answers with a blocker; the route withdraws the offer.
+    h.now.value += 5 * 60_000;
+    h.manager.withdrawOffer(card.id);
+    expect(h.manager.isOffered(card.id)).toBe(false);
+    expect(h.manager.liveOffers(h.epic().id)).toEqual([]);
+
+    // Blocker cleared: the next tick offers it and the next wake lists it.
+    h.now.value += 60_000;
+    offer();
+    expect(h.manager.isOffered(card.id)).toBe(true);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(h.dispatchChat.mock.calls[0][0].content).toContain('### Ready to start');
+    expect(h.dispatchChat.mock.calls[0][0].content).toContain(card.id);
+    const row = getDb()
+      .prepare('SELECT offer_count FROM epic_manager_offers WHERE card_id = ?')
+      .get(card.id) as { offer_count: number };
+    expect(row.offer_count).toBe(0);
   });
 
   it('a started worker clears the offer and counts toward the retry cap', async () => {
@@ -635,6 +783,7 @@ describe('EpicManager ready offers', () => {
         ready: [{ card, agentId: 'dev-1', phaseId: null }],
         ownerUserId: OWNER,
       });
+      await h.runTimers();
       h.now.value += 31 * 60_000;
     }
 
@@ -1135,7 +1284,7 @@ describe('EpicManager inactivity fallback', () => {
     },
   );
 
-  it('keeps unanswered offers live while the manager is active', async () => {
+  it("the manager's own activity does not extend a delivered offer", async () => {
     const h = setup();
     await briefed(h);
     const card = h.card('Ready');
@@ -1150,7 +1299,7 @@ describe('EpicManager inactivity fallback', () => {
     h.now.value += 21 * 60_000;
     expect(h.manager.isOffered(card.id)).toBe(true);
     h.manager.noteBroadcast({ type: 'stream', sessionId: h.managerId });
-    h.now.value += idleMs - 1;
+    h.now.value += idleMs - 21 * 60_000 - 1;
     expect(h.manager.isOffered(card.id)).toBe(true);
     h.now.value++;
     expect(h.manager.isOffered(card.id)).toBe(false);

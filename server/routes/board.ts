@@ -69,7 +69,7 @@ import { prsForEpicFeatureBranch } from '../native-pr/epic-branch-link.js';
 import { loadAssignableUsers, normalizeAssignedUserId } from '../kanban-assigned-user.js';
 import { normalizeTemplatePriority, templateRowToClient } from '../kanban-card-templates.js';
 import { getDb } from '../db.js';
-import { getEpicManager } from '../epic-manager.js';
+import { getEpicManager, withdrawEpicManagerOffer } from '../epic-manager.js';
 import { pauseEpicDispatch } from '../epic-session-close.js';
 import { readAll } from '../db-async/read-facade.js';
 import {
@@ -1917,6 +1917,9 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
 
       const id = uuidv4();
       stmts.createBlocker.run(id, cardId, blockedByCardId);
+      // A blocked card is not startable, so an open offer to the epic manager
+      // is withdrawn; once the blocker clears the next tick offers it again.
+      withdrawEpicManagerOffer(getDb(), cardId);
       broadcast({ type: 'kanban_update', projectId: req.params.projectId });
       // The edge is still created (scoping may reorder phases afterwards), but
       // a blocker the phase order can never reach is called out right away.
