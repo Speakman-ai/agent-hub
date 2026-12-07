@@ -7,11 +7,13 @@ import { Router, type Request, type Response } from 'express';
 import { isLocalBundledServer } from '../local-mode.js';
 import { isAgentCaller } from './approvals.js';
 import { RemoteHubBridgeError } from '../remote-hubs.js';
+import { getLinkTransfer } from '../project-link-transfer.js';
 import { buildLinkedProjectRow } from '../linked-project-row.js';
 import {
   checkLocalProjectLink,
   createLinkedProject,
   type NewLinkedProjectRow,
+  type LinkDeps,
   linkLocalProject,
   ProjectLinkError,
   remoteProjectRepoSource,
@@ -28,7 +30,7 @@ const BRIDGE_STATUS: Record<string, number> = {
   timeout: 504,
 };
 
-export interface LocalProjectLinkDeps {
+export interface LocalProjectLinkDeps extends LinkDeps {
   findProject: (projectId: string) => Project | null;
   saveProjects: () => void;
   broadcast?: (data: Record<string, unknown>) => void;
@@ -110,6 +112,13 @@ export default function createLocalProjectLinkRoutes(deps: LocalProjectLinkDeps)
       }
     },
   );
+
+  router.get('/api/local/projects/:projectId/remote-link/status', (req: Request, res: Response) => {
+    if (!localOnly(res) || !person(req, res)) return;
+    const p = project(req);
+    if (!p) return res.status(404).json({ error: 'Project not found', code: 'unknown_project' });
+    res.json({ transfer: getLinkTransfer(p.id) });
+  });
 
   router.put('/api/local/projects/:projectId/remote-link', async (req: Request, res: Response) => {
     if (!localOnly(res) || !person(req, res)) return;

@@ -3853,6 +3853,8 @@ export interface ProjectRemoteLink {
    * calls there (`server/hub-gateway.ts`) instead of serving the local copy.
    */
   gateway?: boolean;
+  /** Durable local read-only archive in project_link_transfers, keyed by local project id. */
+  archiveBundleId?: string;
 }
 
 export interface Project {

@@ -1,3 +1,4 @@
+import { beginLocalProjectTurn, type LocalProjectTurn } from './project-link-transfer.js';
 import { logToolError } from './tool-errors.js';
 import {
   desktopRunnerSystemPromptFor,
@@ -3163,8 +3164,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     scheduleAgentTurn(agentActivity, sessionId, delayMs, start);
   }
 
-  async function handleChat(ws: WebSocketLike | null, msg: InternalChatMessage): Promise<void> {
+  async function handleChat(
+    ws: WebSocketLike | null,
+    msg: InternalChatMessage,
+    continuedAdmission: LocalProjectTurn | null = null,
+  ): Promise<void> {
     let turnStartLockHeld = false;
+    let releaseProjectTurn = continuedAdmission;
+    let interactionAdmission = continuedAdmission;
     // Pending context (skill injections, a mode-change notice) is cleared from
     // the row when the turn reads it. Until a CLI actually receives it, it is
     // held here; any exit before that puts it back (see `finally`).
@@ -3172,14 +3179,33 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     // Cloud Finalize folder reservation for this turn (see admitAgentTurn).
     let releaseCloudReservation: () => void = () => {};
     const { sessionId } = msg;
-    // The agent's interaction goes on until this turn spawns or gives up (agent-activity.ts).
-    agentActivity.hold(sessionId);
     const persistHook = msg._onUserMessagePersisted;
     let persistReported = false;
     const reportUserMessagePersisted = (accepted: boolean) => {
       if (!persistHook || persistReported) return;
       persistReported = true;
       persistHook(accepted);
+    };
+
+    // Reserve admission before scheduling, not when the callback runs. This
+    // keeps Link's idle barrier held through ReAct gaps and retry backoff.
+    const scheduleContinuation = (
+      delayMs: number,
+      start: (resume: (next: InternalChatMessage) => Promise<void>) => void,
+    ) => {
+      const admission = interactionAdmission?.retain() ?? null;
+      if (interactionAdmission && !admission) return;
+      scheduleTurn(sessionId, delayMs, () => {
+        let consumed = false;
+        try {
+          start((next) => {
+            consumed = true;
+            return handleChat(null, next, admission);
+          });
+        } finally {
+          if (!consumed) admission?.();
+        }
+      });
     };
 
     try {
@@ -3218,6 +3244,19 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         return;
       }
       const { project, agent } = found;
+      if (isLocalBundledServer()) {
+        releaseProjectTurn ??= beginLocalProjectTurn(project.id);
+        if (!releaseProjectTurn || releaseProjectTurn.projectId !== project.id) {
+          const error =
+            'Local work is paused while this project transfers to its Hub, or belongs to its read-only archive.';
+          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
+          reportUserMessagePersisted(false);
+          return;
+        }
+      }
+      interactionAdmission = releaseProjectTurn;
+      // Rejected archive turns must not keep the project's idle wait alive.
+      agentActivity.hold(sessionId);
       // Reviewer agents are write-only from the system spawn path
       // (GitHub webhook → runReviewerDispatch). A client WS message
       // (ws !== null) targeting a reviewer agent means a user is
@@ -3584,8 +3623,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           turnStartLockHeld = false;
         }
         if (worktreeTurnStartBlocked && msg._fromQueue) {
-          scheduleTurn(sessionId, 100, () => {
-            void handleChat(null, msg);
+          scheduleContinuation(100, (resume) => {
+            void resume(msg);
           });
           return;
         }
@@ -3597,8 +3636,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               `[auto-continuation] session ${sessionId}: active task present; ` +
                 `scheduling retry ${plan.nextRetry}/${AUTO_CONTINUATION_MAX_RETRIES}`,
             );
-            scheduleTurn(sessionId, 500, () => {
-              void handleChat(null, {
+            scheduleContinuation(500, (resume) => {
+              void resume({
                 ...msg,
                 _continuationRetry: plan.nextRetry,
               } as InternalChatMessage);
@@ -6574,7 +6613,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         errorOutput += chunk;
       });
 
-      cliIo.onClose(async (code: number | null, signal: NodeJS.Signals | null) => {
+      const closeAdmission = releaseProjectTurn?.retain() ?? null;
+      interactionAdmission = closeAdmission;
+      const onTurnClose = async (code: number | null, signal: NodeJS.Signals | null) => {
         handleParsedEvents(parser.flush());
         await codexEventHandler?.drain();
         // Every way the CLI stops (done, error, cancel, replaced, failed spawn)
@@ -6828,8 +6869,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               console.warn(
                 `[chat] SideBar fork of ${sidebarForkFrom} not found for session ${sessionId}; retrying with transcript seed`,
               );
-              setImmediate(() => {
-                void handleChat(null, {
+              scheduleContinuation(0, (resume) => {
+                void resume({
                   ...msg,
                   _noConversationRetry: 1,
                   _spawnCwd: effectiveCwd,
@@ -6871,8 +6912,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   `[chat] No conversation for resume on session ${sessionId} (${isAutoContinuation ? 'auto-continuation' : 'user turn'}); ` +
                     `retrying once with --session-id (cwd=${effectiveCwd})`,
                 );
-                setImmediate(() => {
-                  void handleChat(null, {
+                scheduleContinuation(0, (resume) => {
+                  void resume({
                     ...msg,
                     _noConversationRetry: noConvRetries + 1,
                     _spawnCwd: effectiveCwd,
@@ -6917,8 +6958,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 buildTransientRetryNotice(errorMsg, attempt, retryPlan.delayMs),
                 { kind: 'turn_error_retry', attempt, errorText: errorMsg.slice(0, 500) },
               );
-              scheduleTurn(sessionId, retryPlan.delayMs, () => {
-                void handleChat(null, {
+              scheduleContinuation(retryPlan.delayMs, (resume) => {
+                void resume({
                   ...msg,
                   _transientErrorRetry: attempt,
                   _spawnCwd: effectiveCwd,
@@ -6956,8 +6997,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               triedEngines: msg._engineFailoverTried ?? [],
             });
             if (failover) {
-              setImmediate(() => {
-                void handleChat(null, {
+              scheduleContinuation(0, (resume) => {
+                void resume({
                   ...msg,
                   // The new engine gets its own transient-retry budget.
                   _transientErrorRetry: 0,
@@ -7521,7 +7562,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                           projectId: project?.id ?? null,
                           sessionName: session!.name ?? null,
                         },
-                        { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                        {
+                          broadcast,
+                          isCancelled: () => isReactChainCancelRequested(sessionId),
+                        },
                       ),
                   }),
                   // A cloud session run here stores its traces and heap snapshots on its Hub.
@@ -7626,7 +7670,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                           projectId: project?.id ?? null,
                           sessionName: session!.name ?? null,
                         },
-                        { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                        {
+                          broadcast,
+                          isCancelled: () => isReactChainCancelRequested(sessionId),
+                        },
                         {
                           sessionLive: () =>
                             chromeSessionLive(
@@ -7649,7 +7696,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                           projectId: project?.id ?? null,
                           sessionName: session!.name ?? null,
                         },
-                        { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                        {
+                          broadcast,
+                          isCancelled: () => isReactChainCancelRequested(sessionId),
+                        },
                       ),
                   }),
                   saveScreenshot: (imageBase64, mime) =>
@@ -8011,7 +8061,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                           projectId: project?.id ?? null,
                           sessionName: session!.name ?? null,
                         },
-                        { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                        {
+                          broadcast,
+                          isCancelled: () => isReactChainCancelRequested(sessionId),
+                        },
                       ),
                     ),
                   );
@@ -8803,8 +8856,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
         if (shouldAutoContinue && !isReactChainCancelRequested(sessionId)) {
           await runWorktreeAutoCommitAndDrainTail(false);
-          setImmediate(() => {
-            handleChat(null, {
+          scheduleContinuation(0, (resume) => {
+            resume({
               type: 'chat',
               agentId,
               sessionId,
@@ -8860,8 +8913,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 errorText: turnEndError.errorText.slice(0, 500),
               },
             );
-            scheduleTurn(sessionId, retryPlan.delayMs, () => {
-              void handleChat(null, {
+            scheduleContinuation(retryPlan.delayMs, (resume) => {
+              void resume({
                 type: 'chat',
                 agentId,
                 sessionId,
@@ -8900,8 +8953,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             projectMode: getProjectMode(project as Project),
           });
           if (failover) {
-            setImmediate(() => {
-              void handleChat(null, {
+            scheduleContinuation(0, (resume) => {
+              void resume({
                 type: 'chat',
                 agentId,
                 sessionId,
@@ -8968,8 +9021,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               `outstanding background Bash shell(s); dispatching recovery continuation ${attempt}`,
           );
           await runWorktreeAutoCommitAndDrainTail(false);
-          setImmediate(() => {
-            void handleChat(null, {
+          scheduleContinuation(0, (resume) => {
+            void resume({
               type: 'chat',
               agentId,
               sessionId,
@@ -9019,7 +9072,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // Never auto-start Finalize on a turn that ends with an open question:
         // shipping would answer it on the user's behalf.
         await runWorktreeAutoCommitAndDrainTail(!awaitingUserInput);
-      });
+      };
+      cliIo.onClose(releasingAfter(() => closeAdmission?.(), onTurnClose));
 
       cliIo.onError((err: Error) => {
         spawnErrored = true;
@@ -9100,6 +9154,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         drainQueue(sessionId);
       });
     } finally {
+      releaseProjectTurn?.();
       if (undeliveredPendingContext) {
         restoreUndeliveredPendingContext(sessionId, undeliveredPendingContext);
       }
@@ -9116,7 +9171,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
   }
 
   return {
-    handleChat,
+    // Admission is private to the continuation closures above.
+    handleChat: (ws: WebSocketLike | null, msg: InternalChatMessage) => handleChat(ws, msg),
     saveErrorMessage,
     createCursorChat,
     initMultiAgent: () =>

@@ -1,0 +1,374 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import Database from 'better-sqlite3';
+import express from 'express';
+import request from 'supertest';
+import { initDb, getDb, getStmts } from './db.js';
+import { linkLocalProject } from './remote-project-link.js';
+import {
+  beginLocalProjectTurn,
+  createLinkTransferBarrier,
+  getLinkTransfer,
+} from './project-link-transfer.js';
+import { importProjectBundle } from './project-transfer.js';
+import { setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
+import type { Project } from './types.js';
+
+let project: Project;
+let target: Project;
+let dir: string;
+let bridge: RemoteHubBridge;
+let mode: string | undefined;
+let sessionId: string;
+let cardId: string;
+let wikiId: string;
+const saveProjects = vi.fn();
+const uploads: string[] = [];
+let upload: (body: string) => Promise<Response>;
+const db = getDb();
+const hub = { id: 'hub', url: 'https://hub.test', status: 'ok' };
+const input = () => ({ project, hubId: hub.id, remoteProjectId: target.id });
+const link = () => linkLocalProject({ saveProjects }, input());
+
+async function importOnHub(body: string) {
+  async function* lines() {
+    yield* body.trim().split('\n');
+  }
+  const result = await importProjectBundle(
+    { db, project: target, importingUserId: null, userExists: () => false },
+    lines(),
+  );
+  return Response.json(result);
+}
+
+beforeEach(() => {
+  mode = process.env.AGENT_HUB_MODE;
+  process.env.AGENT_HUB_MODE = 'local';
+  dir = mkdtempSync(`${tmpdir()}/project-upload-`);
+  const id = `local-${randomUUID()}`;
+  project = {
+    id,
+    name: 'Local',
+    cwd: dir,
+    ahw: dir,
+    workInPlace: true,
+    agents: [{ id: `${id}-dev`, name: 'Dev', role: 'dev' }],
+  } as unknown as Project;
+  target = {
+    id: `remote-${randomUUID()}`,
+    name: 'Hub',
+    agents: [{ id: `${id}-hub-dev`, name: 'Dev', role: 'dev' }],
+  } as unknown as Project;
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  execFileSync('git', ['remote', 'add', 'origin', `${hub.url}/git/${target.id}.git`], { cwd: dir });
+  bridge = setRemoteHubBridge({
+    available: () => true,
+    request: (async (op: string) =>
+      op === 'list' ? [hub] : { key: 'test-key', hubId: hub.id }) as RemoteHubBridge['request'],
+  });
+  uploads.length = 0;
+  upload = importOnHub;
+  saveProjects.mockReset();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/api/projects'))
+        return Response.json([{ id: target.id, name: target.name }]);
+      if (url.endsWith('/git-host')) return Response.json({ enabled: true, repoExists: true });
+      if (url.endsWith('/transfer/import')) {
+        expect(project.remoteLink).toBeUndefined();
+        let body = '';
+        for await (const chunk of init.body as unknown as AsyncIterable<string>) body += chunk;
+        uploads.push(body);
+        return upload(body);
+      }
+      return new Response('', { status: 404 });
+    }),
+  );
+  sessionId = randomUUID();
+  cardId = randomUUID();
+  wikiId = randomUUID();
+  const board = randomUUID(),
+    column = randomUUID(),
+    epic = randomUUID();
+  db.prepare(
+    "INSERT INTO kanban_boards(id, project_id, name, card_prefix) VALUES (?, ?, 'Board', 'LT')",
+  ).run(board, id);
+  db.prepare(
+    "INSERT INTO kanban_columns(id, board_id, name, position, color) VALUES (?, ?, 'To Do', 0, '#fff')",
+  ).run(column, board);
+  db.prepare(
+    "INSERT INTO kanban_epics(id, board_id, name, description, state, color, position) VALUES (?, ?, 'Epic', '', 'not_started', '#fff', 0)",
+  ).run(epic, board);
+  db.prepare(
+    "INSERT INTO kanban_cards(id, board_id, column_id, title, description, priority, position, epic_id) VALUES (?, ?, ?, 'Card', 'original', 'medium', 0, ?)",
+  ).run(cardId, board, column, epic);
+  db.prepare(
+    "INSERT INTO wiki_pages(id, project_id, slug, title, content, category) VALUES (?, ?, 'page', 'Page', 'original', 'general')",
+  ).run(wikiId, id);
+  getStmts().createSession.run(
+    sessionId,
+    project.agents[0].id,
+    'Session',
+    'claude-code',
+    'auto',
+    0,
+    0,
+    1,
+  );
+  db.prepare(
+    "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'original')",
+  ).run(randomUUID(), sessionId);
+});
+
+afterEach(() => {
+  setRemoteHubBridge(bridge);
+  vi.unstubAllGlobals();
+  if (mode === undefined) delete process.env.AGENT_HUB_MODE;
+  else process.env.AGENT_HUB_MODE = mode;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('durable local project upload', () => {
+  it('retains admission through continuation gaps but cannot revive a finished interaction', async () => {
+    const first = beginLocalProjectTurn(project.id)!;
+    await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+    const scheduled = first.retain()!;
+    expect(scheduled).not.toBeNull();
+    first();
+    first(); // release is idempotent; it cannot release the scheduled turn.
+    expect(first.retain()).toBeNull();
+    expect(beginLocalProjectTurn(project.id)).toBeNull();
+    await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+    expect(uploads).toHaveLength(0);
+    const running = scheduled.retain()!;
+    scheduled();
+    await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+    running();
+    expect(running.retain()).toBeNull();
+    await link();
+    expect(uploads).toHaveLength(1);
+    expect(beginLocalProjectTurn(project.id)).toBeNull();
+  });
+
+  it('waits for admitted turns, freezes new turns, and uploads board, epics, wiki and history', async () => {
+    const release = beginLocalProjectTurn(project.id)!;
+    await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+    expect(uploads).toHaveLength(0);
+    expect(getLinkTransfer(project.id)?.phase).toBe('waiting');
+    expect(beginLocalProjectTurn(project.id)).toBeNull();
+    release();
+    await link();
+    expect(project.remoteLink).toMatchObject({
+      gateway: true,
+      archiveBundleId: getLinkTransfer(project.id)?.bundleId,
+    });
+    expect(project.cwd).toBe(dir);
+    expect(project.id).toMatch(/^local-/);
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    for (const type of ['card', 'epic', 'wiki_page', 'session', 'message'])
+      expect(uploads[0]).toContain(`"type":"${type}"`);
+    expect(db.prepare('SELECT content FROM wiki_pages WHERE id = ?').get(wikiId)).toEqual({
+      content: 'original',
+    });
+    expect(() =>
+      db.prepare("UPDATE wiki_pages SET content = 'changed' WHERE id = ?").run(wikiId),
+    ).toThrow(/read-only/);
+    expect(() => db.prepare('DELETE FROM kanban_cards WHERE id = ?').run(cardId)).toThrow(
+      /read-only/,
+    );
+    expect(() =>
+      getStmts().createSession.run(
+        randomUUID(),
+        project.agents[0].id,
+        'New',
+        'claude-code',
+        'auto',
+        0,
+        0,
+        1,
+      ),
+    ).toThrow(/read-only/);
+    expect(
+      db.prepare('SELECT COUNT(*) n FROM wiki_pages WHERE project_id = ?').get(target.id),
+    ).toEqual({ n: 1 });
+  });
+
+  it('waits for a running local task before snapshotting its final data', async () => {
+    const message = db.prepare('SELECT id FROM messages WHERE session_id = ?').get(sessionId) as {
+      id: string;
+    };
+    getStmts().insertActiveTask.run(
+      sessionId,
+      message.id,
+      project.agents[0].id,
+      null,
+      'test',
+      'claude-code',
+      'auto',
+    );
+    await expect(link()).rejects.toMatchObject({
+      code: 'sessions_running',
+      details: { busySessionIds: [sessionId] },
+    });
+    expect(uploads).toHaveLength(0);
+    // The existing turn can still finish before the snapshot is frozen.
+    db.prepare("UPDATE messages SET content = 'final reply' WHERE id = ?").run(message.id);
+    getStmts().deleteActiveTask.run(sessionId);
+    await link();
+    expect(uploads[0]).toContain('final reply');
+  });
+
+  it('keeps local data unlinked and unchanged after a failed upload, and refuses a new target', async () => {
+    upload = async () => {
+      throw new Error('Network lost');
+    };
+    await expect(link()).rejects.toThrow('Network lost');
+    expect(project.remoteLink).toBeUndefined();
+    expect(saveProjects).not.toHaveBeenCalled();
+    expect(getLinkTransfer(project.id)?.phase).toBe('failed');
+    expect(db.prepare('SELECT description FROM kanban_cards WHERE id = ?').get(cardId)).toEqual({
+      description: 'original',
+    });
+    expect(() =>
+      db.prepare("UPDATE sessions SET name = 'changed' WHERE id = ?").run(sessionId),
+    ).toThrow(/read-only/);
+    await expect(
+      linkLocalProject({ saveProjects }, { ...input(), remoteProjectId: 'another' }),
+    ).rejects.toMatchObject({ code: 'transfer_target_locked' });
+    upload = importOnHub;
+    await link();
+    expect(uploads[1]).toBe(uploads[0]);
+  });
+
+  it('replays the same snapshot after remote commit loses its response without duplicating data', async () => {
+    upload = async (body) => {
+      await importOnHub(body);
+      throw new Error('Response lost');
+    };
+    await expect(link()).rejects.toThrow('Response lost');
+    const savedId = getLinkTransfer(project.id)?.bundleId;
+    // A new connection sees both the durable identity and the database write barrier.
+    const restarted = new Database(db.name);
+    expect(getLinkTransfer(project.id, restarted)?.bundleId).toBe(savedId);
+    expect(() =>
+      restarted.prepare("UPDATE wiki_pages SET content = 'race' WHERE id = ?").run(wikiId),
+    ).toThrow(/read-only/);
+    restarted.close();
+    project = JSON.parse(JSON.stringify(project));
+    upload = importOnHub;
+    await link();
+    expect(uploads[1]).toBe(uploads[0]);
+    expect(
+      db.prepare('SELECT COUNT(*) n FROM wiki_pages WHERE project_id = ?').get(target.id),
+    ).toEqual({ n: 1 });
+    expect(
+      db.prepare('SELECT COUNT(*) n FROM sessions WHERE agent_id = ?').get(target.agents[0].id),
+    ).toEqual({ n: 1 });
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+  });
+
+  it('accepts an idempotent response before the Hub consumes the retried request body', async () => {
+    upload = async (body) => {
+      await importOnHub(body);
+      throw new Error('Response lost');
+    };
+    await expect(link()).rejects.toThrow('Response lost');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          bundleId: getLinkTransfer(project.id)?.bundleId,
+          status: 'already_imported',
+        }),
+      ),
+    );
+    await link();
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+  });
+
+  it('recovers after confirmed import but before saving project ownership', async () => {
+    saveProjects.mockImplementationOnce(() => {
+      throw new Error('Disk write failed');
+    });
+    await expect(link()).rejects.toThrow('Disk write failed');
+    expect(project.remoteLink).toBeUndefined();
+    expect(getLinkTransfer(project.id)?.phase).toBe('imported');
+    await link();
+    expect(uploads).toHaveLength(1);
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+  });
+
+  it('does not archive a partial import and serializes concurrent attempts', async () => {
+    let finish!: (response: Response) => void;
+    upload = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const pending = link();
+    await vi.waitFor(() => expect(uploads).toHaveLength(1));
+    await expect(link()).rejects.toMatchObject({ code: 'link_in_progress' });
+    const failed = expect(pending).rejects.toThrow(/not confirmed/);
+    finish(
+      Response.json(
+        { bundleId: getLinkTransfer(project.id)?.bundleId, status: 'in_progress' },
+        { status: 202 },
+      ),
+    );
+    await failed;
+    expect(project.remoteLink).toBeUndefined();
+    expect(getLinkTransfer(project.id)?.phase).toBe('failed');
+  });
+
+  it('can restart the server database with an archived project', async () => {
+    await link();
+    const restartDir = mkdtempSync(`${tmpdir()}/link-restart-`);
+    const originalDir = process.env.AGENT_HUB_DATA_DIR!;
+    try {
+      await db.backup(`${restartDir}/agent-hub.db`);
+      initDb(restartDir);
+      expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+      expect(() => getDb().prepare('DELETE FROM wiki_pages WHERE id = ?').run(wikiId)).toThrow(
+        /read-only/,
+      );
+    } finally {
+      initDb(originalDir);
+      rmSync(restartDir, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks local REST edits while waiting, but permits stopping an existing session', async () => {
+    const release = beginLocalProjectTurn(project.id)!;
+    await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createLinkTransferBarrier({
+        findProject: (id) => (id === project.id ? project : null),
+        findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+      }),
+    );
+    app.use((_req, res) => res.json({ ok: true }));
+    expect(
+      (await request(app).put(`/api/projects/${project.id}`).send({ name: 'race' })).status,
+    ).toBe(409);
+    expect((await request(app).post(`/api/sessions/${sessionId}/stop`)).status).toBe(200);
+    const shells = `/api/sessions/${sessionId}/background-shells`;
+    expect((await request(app).post(`${shells}/shell-1/stop`)).status).toBe(200);
+    expect((await request(app).post(`${shells}/watch/cancel`)).status).toBe(200);
+    expect((await request(app).post(shells).send({ command: 'new work' })).status).toBe(409);
+    expect(
+      (await request(app).post(`${shells}/shell-1/input`).send({ input: 'more work' })).status,
+    ).toBe(409);
+    expect((await request(app).post(`/api/agents/${project.agents[0].id}/sessions`)).status).toBe(
+      409,
+    );
+    release();
+    await link();
+    expect((await request(app).post(`${shells}/shell-1/stop`)).status).toBe(409);
+    expect((await request(app).post(`${shells}/watch/cancel`)).status).toBe(409);
+  });
+});

@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import path from 'path';
 import type { ActiveChatProcess } from './active-chat-process.js';
+import { projectHasPreparingTurn } from './project-link-transfer.js';
 import { getStmts } from './db.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { Agent, EnrichedAgent, Project } from './types.js';
@@ -184,6 +185,7 @@ describe('Ask before commands spawn', () => {
     await waitFor(() => broadcasts.some((b) => b.type === 'error' && b.sessionId === sessionId));
     const err = broadcasts.find((b) => b.type === 'error' && b.sessionId === sessionId)!;
     expect(String(err.error)).toMatch(/Ask before commands is on/);
+    expect(projectHasPreparingTurn(`${testPrefix}-project`)).toBe(false);
     expect(existsSync(argFile)).toBe(false);
   });
 

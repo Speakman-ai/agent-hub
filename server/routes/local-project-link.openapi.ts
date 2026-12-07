@@ -11,12 +11,16 @@ const ErrorResponse = registerComponent(
       error: z.string(),
       code: z.string().openapi({
         description:
-          'Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `already_added`, `folder_in_use`, `invalid_folder`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`.',
+          'Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `already_added`, `folder_in_use`, `invalid_folder`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`, `sessions_running`, `link_in_progress`, `transfer_target_locked`, `already_linked`, `download_required`.',
       }),
       check: z
         .unknown()
         .optional()
         .openapi({ description: 'The git-remote check, when the refusal came from it.' }),
+      busySessionIds: z
+        .array(z.string())
+        .optional()
+        .openapi({ description: 'Local sessions still running when linking waits for idle.' }),
       projectId: z.string().optional().openapi({
         description:
           'For `already_added` and `folder_in_use`: the local project that already holds it.',
@@ -45,6 +49,7 @@ export const ProjectRemoteLinkSchema = registerComponent(
         .optional()
         .openapi({ description: '`owner/repo` when `source` is `github`.' }),
       linkedAt: z.string(),
+      archiveBundleId: z.string().optional(),
       gateway: z.boolean().optional().openapi({
         description:
           "The project's data lives on the Hub; the desktop server forwards the project's REST calls to it.",
@@ -123,7 +128,7 @@ export const LinkBody = z
       }),
     gateway: z.boolean().optional().openapi({
       description:
-        "Serve the project's data from the Hub: the desktop server forwards its project, session and agent calls there. Off by default, which keeps the local data.",
+        "Serve the project's data from the Hub: the desktop server forwards its project, session and agent calls there. Always enabled after confirmed upload; false is retained only for old callers and is ignored.",
     }),
   })
   .openapi({ description: 'Body for PUT /api/local/projects/{projectId}/remote-link.' });
@@ -155,11 +160,39 @@ registerPath({
   },
 });
 
+export const LinkTransferSchema = registerComponent(
+  'ProjectLinkTransfer',
+  z.object({
+    bundleId: z.string(),
+    phase: z.enum(['waiting', 'uploading', 'failed', 'imported', 'archived']),
+    remoteLink: ProjectRemoteLinkSchema,
+    check: ProjectLinkCheckSchema,
+    error: z.string().nullable(),
+  }),
+);
+registerPath({
+  method: 'get',
+  path: '/api/local/projects/{projectId}/remote-link/status',
+  tags: ['Local'],
+  summary: 'Read persisted local project upload progress and retry target',
+  request: { params: Params },
+  responses: {
+    200: {
+      description: 'No transfer, or the durable upload/archive state.',
+      content: json(z.object({ transfer: LinkTransferSchema.nullable() })),
+    },
+    ...common,
+    403: err('Called with agent credentials.'),
+  },
+});
+
 registerPath({
   method: 'put',
   path: '/api/local/projects/{projectId}/remote-link',
   tags: ['Local'],
-  summary: 'Link a local work-in-place project to a remote Hub project',
+  summary: 'Upload local project data and switch to its Hub project',
+  description:
+    'Persists the exact export and bundle id for retries. Waits with sessions_running until local work is idle; freezes local writes until confirmed import. On success keeps the local data read-only and enables the Hub gateway. Retry the same target after failure or restart.',
   request: { params: Params, body: { content: json(LinkBody) } },
   responses: {
     200: {
@@ -171,7 +204,7 @@ registerPath({
     ...common,
     403: err('Called with agent credentials.'),
     409: err(
-      "No remote points at the project's repo and `gitRemote` was not given, the name is taken, or the remote project has neither a hosted repo nor a GitHub repository.",
+      "Running local sessions (sessions_running), another link request (link_in_progress), a different saved transfer target (transfer_target_locked), or no remote points at the project's repo and `gitRemote` was not given, the name is taken, or the remote project has neither a hosted repo nor a GitHub repository.",
     ),
   },
 });
@@ -181,11 +214,13 @@ registerPath({
   path: '/api/local/projects/{projectId}/remote-link',
   tags: ['Local'],
   summary: 'Unlink a local project from its remote Hub project',
-  description: 'Clears the link only. The folder and any git remote stay as they are.',
+  description:
+    'Legacy links only. Transfer-backed links require the unlink/download flow and return download_required; their archive must not be exposed as current data.',
   request: { params: Params },
   responses: {
     200: { description: 'Unlinked.', content: json(z.object({ ok: z.literal(true) })) },
     400: err('Not a local desktop server.'),
+    409: err('Current Hub data must be downloaded before unlinking (download_required).'),
     403: err('Called with agent credentials.'),
     404: err('Unknown local project.'),
   },

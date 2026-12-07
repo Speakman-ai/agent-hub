@@ -11,11 +11,16 @@
 import './test/setup.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'crypto';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import type { ActiveChatProcess } from './active-chat-process.js';
-import { getStmts } from './db.js';
+import { getDb, getStmts } from './db.js';
+import { getLinkTransfer, projectHasPreparingTurn } from './project-link-transfer.js';
+import { linkLocalProject } from './remote-project-link.js';
+import { remoteHubFetch, setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
+import { agentActivity } from './devtools/agent-activity.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { Agent, EnrichedAgent, MessageRow, Project, SessionRow } from './types.js';
 import type { EngineAvailability, SupportedEngine } from './engine-availability.js';
@@ -44,6 +49,11 @@ vi.mock('./engine-availability.js', async (importOriginal) => {
     }),
   };
 });
+
+vi.mock('./remote-hubs.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./remote-hubs.js')>()),
+  remoteHubFetch: vi.fn(),
+}));
 
 const testPrefix = `await-cont-${randomUUID().slice(0, 8)}`;
 const agentId = `${testPrefix}-agent`;
@@ -122,10 +132,16 @@ async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
  * on the first spawn only (from a file, since fenced blocks contain
  * backticks), and exits with `firstExit` on that spawn and 0 afterwards.
  */
-function makeFakeCli(streamJsonLines: string[], firstExit = 0): { bin: string; argFile: string } {
+function makeFakeCli(
+  streamJsonLines: string[],
+  firstExit = 0,
+  nextLines: string[] = [],
+): { bin: string; argFile: string } {
   const id = randomUUID();
   const argFile = path.join(tmpRoot, `${id}.args`);
   const streamFile = path.join(tmpRoot, `${id}.jsonl`);
+  const nextFile = path.join(tmpRoot, `${id}.next.jsonl`);
+  writeFileSync(nextFile, nextLines.join('\n') + '\n');
   const onceFile = path.join(tmpRoot, `${id}.once`);
   const bin = path.join(tmpRoot, `${id}-fake-cli.sh`);
   writeFileSync(streamFile, streamJsonLines.map((line) => `${line}\n`).join(''));
@@ -140,6 +156,7 @@ function makeFakeCli(streamJsonLines: string[], firstExit = 0): { bin: string; a
       `  cat "${streamFile}"\n` +
       `  exit ${firstExit}\n` +
       `fi\n` +
+      `cat "${nextFile}"\n` +
       `exit 0\n`,
   );
   chmodSync(bin, 0o755);
@@ -302,4 +319,113 @@ describe('Finalize auto-start', () => {
     const { autoCommit } = await runTurn([textLine(`Need a login.\n\n${CREDENTIAL}`)]);
     expect(allowFinalize(autoCommit)).toBe(false);
   });
+});
+
+describe('linking during an admitted interaction', () => {
+  it.each(['ReAct', 'transient retry'] as const)(
+    '%s finishes before the transfer snapshot',
+    async (kind) => {
+      const priorMode = process.env.AGENT_HUB_MODE;
+      process.env.AGENT_HUB_MODE = 'local';
+      const sessionId = seedSession();
+      const lines =
+        kind === 'ReAct'
+          ? [textLine(`Loading context.\n${REACT}`)]
+          : [textLine('Partial work'), errorResultLine('API Error: socket hang up')];
+      const { bin, argFile } = makeFakeCli(lines, 0, [
+        textLine('Continuation completed before snapshot'),
+      ]);
+      const previousBridge = setRemoteHubBridge({
+        available: () => true,
+        request: (async () => [
+          { id: 'test-hub', url: 'https://hub.test', status: 'ok' },
+        ]) as RemoteHubBridge['request'],
+      });
+      execFileSync('git', ['init', '-q'], { cwd: tmpRoot });
+      execFileSync('git', ['config', 'remote.origin.url', 'https://hub.test/git/target.git'], {
+        cwd: tmpRoot,
+      });
+      const activeProcesses = new Map<string, ActiveChatProcess>();
+      let finishFirst!: () => void;
+      const firstTail = new Promise<void>((resolve) => {
+        finishFirst = resolve;
+      });
+      let finishSecond!: () => void;
+      const secondTail = new Promise<void>((resolve) => {
+        finishSecond = resolve;
+      });
+      let tails = 0;
+      const autoCommit = vi.fn(async () => {
+        tails++;
+        await (tails === 1 ? firstTail : secondTail);
+      });
+      const deps = makeDeps(activeProcesses, bin, autoCommit as unknown as AutoCommit);
+      const { project, agent } = deps.findAgent(agentId)!;
+      project.id = `link-chain-${randomUUID()}`;
+      project.agents = [agent];
+      project.workInPlace = true;
+      const { handleChat } = createChatHandler(deps);
+      const link = () =>
+        linkLocalProject(
+          { saveProjects: vi.fn() },
+          {
+            project,
+            hubId: 'test-hub',
+            remoteProjectId: 'target',
+          },
+        );
+      let exported = '';
+      vi.mocked(remoteHubFetch).mockImplementation(async (_hub, route, init) => {
+        if (route === '/api/projects') return Response.json([{ id: 'target', name: 'Target' }]);
+        if (route.endsWith('/git-host')) return Response.json({ enabled: true, repoExists: true });
+        for await (const chunk of init?.body as unknown as AsyncIterable<string>) exported += chunk;
+        return Response.json({
+          status: 'completed',
+          bundleId: getLinkTransfer(project.id)!.bundleId,
+        });
+      });
+      try {
+        await handleChat(null, { type: 'chat', agentId, sessionId, content: 'Finish the chain' });
+        await waitFor(() => tails === 1);
+        // Link's persisted waiting transition occurs while the first CLI's
+        // ReAct exit handler is still running, before it schedules the next hop.
+        await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+        await handleChat(null, {
+          type: 'chat',
+          agentId,
+          sessionId,
+          content: 'NEW WORK MUST NOT RUN',
+        });
+        expect(spawnCount(argFile)).toBe(1);
+        finishFirst();
+        // Waiting-state polling must not mistake the scheduling gap or retry
+        // backoff for idle and export the partial transcript.
+        await waitFor(() => tails === 2, 8000);
+        expect(spawnCount(argFile)).toBe(2);
+        await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+        expect(exported).toBe('');
+        finishSecond();
+        await waitFor(
+          () =>
+            !agentActivity.busySessions().includes(sessionId) &&
+            !projectHasPreparingTurn(project.id),
+        );
+        await link();
+        expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+        expect(exported).toContain('Continuation completed before snapshot');
+        expect(exported).not.toContain('NEW WORK MUST NOT RUN');
+      } finally {
+        finishFirst();
+        finishSecond();
+        getDb().prepare('DELETE FROM project_link_transfers WHERE project_id = ?').run(project.id);
+        getDb()
+          .prepare('DELETE FROM project_link_transfer_agents WHERE project_id = ?')
+          .run(project.id);
+        if (priorMode === undefined) delete process.env.AGENT_HUB_MODE;
+        else process.env.AGENT_HUB_MODE = priorMode;
+        setRemoteHubBridge(previousBridge);
+        vi.mocked(remoteHubFetch).mockReset();
+      }
+    },
+  );
 });

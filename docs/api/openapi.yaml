@@ -13341,10 +13341,15 @@ components:
           type: string
         code:
           type: string
-          description: "Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `already_added`, `folder_in_use`, `invalid_folder`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`."
+          description: "Machine-readable reason: `project_link_requires_local_mode`, `agent_caller`, `invalid_request`, `unknown_project`, `not_work_in_place`, `not_git_repo`, `not_hosted`, `git_remote_missing`, `remote_name_taken`, `unknown_remote`, `invalid_remote_name`, `git_failed`, `already_added`, `folder_in_use`, `invalid_folder`, `unknown_hub`, `unknown_remote_project`, `signed_out`, `unreachable`, `unavailable`, `timeout`, `sessions_running`, `link_in_progress`, `transfer_target_locked`, `already_linked`, `download_required`."
         check:
           nullable: true
           description: The git-remote check, when the refusal came from it.
+        busySessionIds:
+          type: array
+          items:
+            type: string
+          description: Local sessions still running when linking waits for idle.
         projectId:
           type: string
           description: "For `already_added` and `folder_in_use`: the local project that already holds it."
@@ -13378,6 +13383,8 @@ components:
           type: string
           description: "`owner/repo` when `source` is `github`."
         linkedAt:
+          type: string
+        archiveBundleId:
           type: string
         gateway:
           type: boolean
@@ -13487,6 +13494,32 @@ components:
         - remotes
         - suggestedRemoteName
         - message
+    ProjectLinkTransfer:
+      type: object
+      properties:
+        bundleId:
+          type: string
+        phase:
+          type: string
+          enum:
+            - waiting
+            - uploading
+            - failed
+            - imported
+            - archived
+        remoteLink:
+          $ref: "#/components/schemas/ProjectRemoteLink"
+        check:
+          $ref: "#/components/schemas/ProjectLinkCheck"
+        error:
+          type: string
+          nullable: true
+      required:
+        - bundleId
+        - phase
+        - remoteLink
+        - check
+        - error
     RemoteRepoSource:
       type: object
       properties:
@@ -52319,11 +52352,73 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
+  /api/local/projects/{projectId}/remote-link/status:
+    get:
+      tags:
+        - Local
+      summary: Read persisted local project upload progress and retry target
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: No transfer, or the durable upload/archive state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfer:
+                    allOf:
+                      - $ref: "#/components/schemas/ProjectLinkTransfer"
+                      - nullable: true
+                required:
+                  - transfer
+        "400":
+          description: Not a local desktop server, not a work-in-place project, not a git repo, or a bad request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown local project, remote Hub, or remote project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "422":
+          description: "The remote Hub rejected the saved key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "502":
+          description: The remote Hub could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "503":
+          description: Not running inside the desktop app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
   /api/local/projects/{projectId}/remote-link:
     put:
       tags:
         - Local
-      summary: Link a local work-in-place project to a remote Hub project
+      summary: Upload local project data and switch to its Hub project
+      description: Persists the exact export and bundle id for retries. Waits with sessions_running until local work is idle; freezes local writes until confirmed import. On success keeps the local data read-only and enables the Hub gateway. Retry the same target after failure or restart.
       parameters:
         - schema:
             type: string
@@ -52366,7 +52461,7 @@ paths:
                   description: "When no remote points at the project's repo: `add` a new remote, or `set-url` to repoint an existing one. Only the plain URL is written; the key never is."
                 gateway:
                   type: boolean
-                  description: "Serve the project's data from the Hub: the desktop server forwards its project, session and agent calls there. Off by default, which keeps the local data."
+                  description: "Serve the project's data from the Hub: the desktop server forwards its project, session and agent calls there. Always enabled after confirmed upload; false is retained only for old callers and is ignored."
               required:
                 - hubId
                 - remoteProjectId
@@ -52405,7 +52500,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
         "409":
-          description: No remote points at the project's repo and `gitRemote` was not given, the name is taken, or the remote project has neither a hosted repo nor a GitHub repository.
+          description: Running local sessions (sessions_running), another link request (link_in_progress), a different saved transfer target (transfer_target_locked), or no remote points at the project's repo and `gitRemote` was not given, the name is taken, or the remote project has neither a hosted repo nor a GitHub repository.
           content:
             application/json:
               schema:
@@ -52432,7 +52527,7 @@ paths:
       tags:
         - Local
       summary: Unlink a local project from its remote Hub project
-      description: Clears the link only. The folder and any git remote stay as they are.
+      description: Legacy links only. Transfer-backed links require the unlink/download flow and return download_required; their archive must not be exposed as current data.
       parameters:
         - schema:
             type: string
@@ -52467,6 +52562,12 @@ paths:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
         "404":
           description: Unknown local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "409":
+          description: Current Hub data must be downloaded before unlinking (download_required).
           content:
             application/json:
               schema:
