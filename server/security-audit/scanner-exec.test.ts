@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -119,6 +120,37 @@ describe('runScanner: gitleaks', () => {
     expect(path.dirname(seen.env.HOME)).toBe(path.dirname(seen.cwd));
     // The private run dir is removed afterwards.
     expect(existsSync(path.dirname(seen.cwd))).toBe(false);
+  });
+
+  it('redacts the JSON report unless a trusted template is given', async () => {
+    const target = maliciousTree();
+    const plain = nextRun('[]', 0);
+    await runScanner({ engine: 'gitleaks', bin: 'gitleaks', target });
+    expect(plain.args).toContain('--redact');
+    expect(after(plain.args, '--report-format')).toBe('json');
+
+    const tplDir = mkdtempSync(path.join(os.tmpdir(), 'scan-tpl-'));
+    const tpl = path.join(tplDir, 'report.tmpl');
+    writeFileSync(tpl, '[]');
+    const templated = nextRun('[]', 0);
+    await runScanner({ engine: 'gitleaks', bin: 'gitleaks', target, gitleaksReportTemplate: tpl });
+    expect(templated.args).not.toContain('--redact');
+    expect(after(templated.args, '--report-format')).toBe('template');
+    expect(after(templated.args, '--report-template')).toBe(realpathSync(tpl));
+  });
+
+  it('refuses a report template that lives in the scanned tree', async () => {
+    const target = maliciousTree();
+    writeFileSync(path.join(target, 'report.tmpl'), '[]');
+    await expect(
+      runScanner({
+        engine: 'gitleaks',
+        bin: 'gitleaks',
+        target,
+        gitleaksReportTemplate: path.join(target, 'report.tmpl'),
+      }),
+    ).resolves.toMatchObject({ ok: false, reason: 'rejected' });
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it('refuses a config that lives in the scanned tree', async () => {

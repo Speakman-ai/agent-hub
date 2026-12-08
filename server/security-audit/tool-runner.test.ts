@@ -192,6 +192,12 @@ describe('parseJsonOutput', () => {
     expect(parseJsonOutput('', 'trivy')).toMatchObject({ ok: false, reason: 'failed' });
     expect(parseJsonOutput('not json', 'trivy')).toMatchObject({ ok: false, reason: 'failed' });
   });
+
+  it('never echoes the payload in a parse error', () => {
+    const result = parseJsonOutput('[{"Secret":"AKIAQWERTYUIOPASDF12"', 'gitleaks');
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('AKIA');
+  });
 });
 
 describe('toolVersion', () => {

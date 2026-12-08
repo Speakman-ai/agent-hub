@@ -53,6 +53,7 @@
     "nodemailer": "^10.1.4",
     "playwright": "^1.59.1",
     "sanitize-html": "^2.18.1",
+    "smol-toml": "^1.9.1",
     "swagger-ui-express": "^5.0.1",
     "tsx": "^4.21.0",
     "unpdf": "^1.8.1",
