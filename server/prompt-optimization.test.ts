@@ -601,6 +601,18 @@ describe('buildEnrichedPrompt — first message gating', () => {
     expect(planning).not.toContain('correction-to-check');
   });
 
+  it('tells Build mode sessions to ask before creating an epic', () => {
+    const build = buildEnrichedPrompt(makeProject(), makeAgent(), {
+      isFirstMessage: true,
+      epicNeedsConfirmation: true,
+    });
+    expect(build).toContain('Do you want to create an epic for this?');
+    expect(build).toContain('No, proceed with a single session');
+    expect(build).toContain('"confirmedByUser": true');
+    const otherMode = buildEnrichedPrompt(makeProject(), makeAgent(), { isFirstMessage: true });
+    expect(otherMode).not.toContain('Do you want to create an epic for this?');
+  });
+
   it('excludes bias-to-action directive on subsequent messages', () => {
     const prompt = buildEnrichedPrompt(makeProject(), makeAgent(), {
       isFirstMessage: false,

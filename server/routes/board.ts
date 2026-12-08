@@ -1,3 +1,4 @@
+import { EPIC_NEEDS_USER_CONFIRMATION, epicCreateRefusal } from '../epic-build-mode-guard.js';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
@@ -2023,6 +2024,14 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     const parsedEpic = parseBody(CreateEpicRequestSchema, req, res);
     if (!parsedEpic) return;
     const { name, description, color, labels, assignedUserId } = parsedEpic;
+    const refusal = epicCreateRefusal(
+      req as AuthenticatedRequest,
+      (id) => stmts.getSession.get(id) as SessionRow | undefined,
+      parsedEpic.confirmedByUser,
+    );
+    if (refusal) {
+      return res.status(409).json({ error: refusal, code: EPIC_NEEDS_USER_CONFIRMATION });
+    }
     const hasEpicPrBase = parsedEpic.prBaseBranch !== undefined;
     if (hasEpicPrBase) {
       const parsedBranch = parsePrBaseBranchInput(parsedEpic.prBaseBranch);
