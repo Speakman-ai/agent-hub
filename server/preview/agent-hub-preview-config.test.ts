@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parseDevServerConfig } from '../dev-server-config.js';
+import { createStreamParser } from '../stream-parser.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -38,7 +39,7 @@ describe('Agent Hub preview config', () => {
         // Capture the startup environment without booting a server or installing dependencies.
         writeFileSync(
           path.join(binDir, 'npm'),
-          '#!/bin/sh\nprintf "%s\\n" "$*" "$AGENT_HUB_MODE" "$AGENT_HUB_DATA_DIR" "$AGENT_HUB_DEFAULT_USERNAME" "$AGENT_HUB_DEFAULT_PASSWORD"\n',
+          '#!/bin/sh\nprintf "%s\\n" "$*" "$AGENT_HUB_MODE" "$AGENT_HUB_DATA_DIR" "$AGENT_HUB_DEFAULT_USERNAME" "$AGENT_HUB_DEFAULT_PASSWORD" "$AGENT_HUB_PREVIEW_FIXTURE" "$CLAUDE_BIN" "${CODEX_BIN:-unset}"\n',
           { mode: 0o755 },
         );
         const output = execFileSync('/bin/sh', ['-c', parseSnapshotDevServer().startCommand], {
@@ -52,12 +53,30 @@ describe('Agent Hub preview config', () => {
           path.join(workspace, '.agent-hub-preview/data'),
           'admin',
           'password',
+          '1',
+          path.join(workspace, 'server/preview-fixture/fake-agent-cli.sh'),
+          // The stand-in speaks Claude stream-json only; other engines keep their own CLI.
+          'unset',
         ]);
       } finally {
         rmSync(workspace, { recursive: true, force: true });
       }
     },
   );
+
+  it('points the Claude CLI at a stand-in whose reply the claude-code parser reads', () => {
+    const fake = path.join(repoRoot, 'server/preview-fixture/fake-agent-cli.sh');
+    expect(statSync(fake).mode & 0o111).not.toBe(0);
+    const out = execFileSync(fake, ['-p', 'hello'], { input: 'hello', encoding: 'utf8' });
+    const parser = createStreamParser('claude-code');
+    const events = [...parser.feed(out), ...parser.flush()];
+    const streamed = events
+      .filter((e) => e.type === 'assistant_text' && e.partial)
+      .map((e) => (e as { text: string }).text)
+      .join('');
+    expect(streamed).toContain('preview stand-in agent');
+    expect(events.some((e) => e.type === 'result')).toBe(true);
+  });
 
   it('is a devServer config that passes the shared validator', () => {
     const parsed = parseDevServerConfig(readSnapshot().prEnv?.devServer ?? {});

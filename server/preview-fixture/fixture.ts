@@ -1,0 +1,297 @@
+/**
+ * The Agent Hub project the session preview boots with, so an agent verifying
+ * a change in the preview has a project, agents, a board, a wiki and session
+ * history to look at instead of an empty Hub.
+ *
+ * Rows use the column names of the live tables. `preview-fixture.test.ts`
+ * fails when a column named here no longer exists, so a schema change that
+ * would silently drop fixture data has to update this file too.
+ *
+ * Times are minutes before the seed runs, so the fixture never looks stale.
+ */
+
+export interface FixtureAgent {
+  /** Appended to the project id: `<projectId>-<key>`. */
+  key: string;
+  name: string;
+  role: string;
+  color: string;
+  systemPrompt: string;
+}
+
+export interface FixtureToolCall {
+  tool: string;
+  input: Record<string, unknown>;
+  output: string;
+}
+
+export interface FixtureMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  minutesAgo: number;
+  tools?: FixtureToolCall[];
+}
+
+export interface FixtureSession {
+  key: string;
+  agent: string;
+  name: string;
+  messages: FixtureMessage[];
+}
+
+export interface FixtureCard {
+  key: string;
+  column: 'To Do' | 'In Progress' | 'Review' | 'Done';
+  title: string;
+  description: string;
+  priority: 'low' | 'medium' | 'high' | 'urgent';
+  labels?: string[];
+  /** Agent key. */
+  assignee?: string;
+  epic?: string;
+  session?: string;
+  blockedBy?: string[];
+  comments?: Array<{ author: string; content: string; minutesAgo: number }>;
+  minutesAgo: number;
+}
+
+export interface FixtureEpic {
+  key: string;
+  name: string;
+  description: string;
+  color: string;
+  state: 'not_started' | 'in_progress' | 'done';
+}
+
+export interface FixtureWikiPage {
+  key: string;
+  slug: string;
+  title: string;
+  category: string;
+  content: string;
+  minutesAgo: number;
+}
+
+export interface PreviewFixture {
+  project: { id: string; name: string; color: string; icon: string };
+  agents: FixtureAgent[];
+  epics: FixtureEpic[];
+  cards: FixtureCard[];
+  wiki: FixtureWikiPage[];
+  sessions: FixtureSession[];
+}
+
+export const PREVIEW_FIXTURE: PreviewFixture = {
+  project: { id: 'agent-hub', name: 'Agent Hub', color: '#6366F1', icon: '🛰️' },
+  agents: [
+    {
+      key: 'dev',
+      name: 'Agent Hub Dev',
+      role: 'dev',
+      color: '#22C55E',
+      systemPrompt: 'You are the full-stack engineer for Agent Hub.',
+    },
+    {
+      key: 'docs',
+      name: 'Agent Hub Docs',
+      role: 'docs',
+      color: '#0EA5E9',
+      systemPrompt: 'You keep the Agent Hub wiki accurate after changes land.',
+    },
+  ],
+  epics: [
+    {
+      key: 'preview',
+      name: 'Preview verification',
+      description: 'Agents verify their own changes in the running preview before committing.',
+      color: '#6366F1',
+      state: 'in_progress',
+    },
+  ],
+  cards: [
+    {
+      key: 'fixture',
+      column: 'In Progress',
+      title: 'Seed the preview with an Agent Hub fixture',
+      description:
+        '**Problem:** The preview boots an empty Hub.\n\n**Acceptance Criteria**\n- [x] Project, agents, board, wiki and sessions load on first boot\n- [ ] Chat streams a reply without an AI account',
+      priority: 'high',
+      labels: ['preview', 'dx'],
+      assignee: 'dev',
+      epic: 'preview',
+      session: 'board-fix',
+      comments: [
+        {
+          author: 'dev',
+          content: 'Loading it through the transfer import so schema changes are absorbed.',
+          minutesAgo: 40,
+        },
+      ],
+      minutesAgo: 90,
+    },
+    {
+      key: 'verify-status',
+      column: 'To Do',
+      title: 'Show verify status per feature in the session strip',
+      description: 'List each touched feature with its last preview verdict.',
+      priority: 'medium',
+      labels: ['preview'],
+      epic: 'preview',
+      blockedBy: ['fixture'],
+      minutesAgo: 80,
+    },
+    {
+      key: 'wiki-search',
+      column: 'To Do',
+      title: 'Wiki search ignores the category filter',
+      description: 'Filtering by `conventions` still returns architecture pages.',
+      priority: 'low',
+      labels: ['wiki', 'bug'],
+      minutesAgo: 300,
+    },
+    {
+      key: 'drag-order',
+      column: 'Review',
+      title: 'Keep card order after a drag between columns',
+      description: 'Cards dropped mid-column jump to the bottom after a refresh.',
+      priority: 'medium',
+      labels: ['board', 'bug'],
+      assignee: 'dev',
+      session: 'board-fix',
+      minutesAgo: 600,
+    },
+    {
+      key: 'docs-finalize',
+      column: 'Done',
+      title: 'Document the Finalize automation levels',
+      description: 'Manual, Review, Push and Merge, and which sessions default to which.',
+      priority: 'medium',
+      labels: ['docs'],
+      assignee: 'docs',
+      minutesAgo: 2000,
+    },
+  ],
+  wiki: [
+    {
+      key: 'architecture',
+      slug: 'architecture-overview',
+      title: 'Architecture overview',
+      category: 'architecture',
+      minutesAgo: 3000,
+      content: [
+        '# Architecture overview',
+        '',
+        'Agent Hub runs agent CLIs (Claude Code, Cursor, Codex, Gemini) and streams their output to web, mobile and desktop clients over a WebSocket.',
+        '',
+        '- **server/**: Express and SQLite (WAL). Projects and agents live in `projects.json`; sessions, messages, board and wiki in the database.',
+        '- **client/**: React, Vite and Tailwind.',
+        '- **mobile/**: React Native and Expo, at parity with the web client.',
+        '- **electron/**: the desktop shell around a bundled local server.',
+      ].join('\n'),
+    },
+    {
+      key: 'tests',
+      slug: 'testing-conventions',
+      title: 'Testing conventions',
+      category: 'conventions',
+      minutesAgo: 2500,
+      content: [
+        '# Testing conventions',
+        '',
+        'Every change ships with a Vitest test. Tests never spawn a real agent CLI and never reach a live deployment; mock the wrapper module or `fetch` instead.',
+      ].join('\n'),
+    },
+    {
+      key: 'preview',
+      slug: 'session-preview',
+      title: 'Session preview',
+      category: 'architecture',
+      minutesAgo: 120,
+      content: [
+        '# Session preview',
+        '',
+        'The preview boots the session worktree with its own data dir and loads this project from `server/preview-fixture/`. Chat replies come from a stand-in CLI, so no AI account is needed.',
+        '',
+        'Delete `.agent-hub-preview/data` and restart the preview to load the fixture again.',
+      ].join('\n'),
+    },
+  ],
+  sessions: [
+    {
+      key: 'board-fix',
+      agent: 'dev',
+      name: 'Keep card order after a drag',
+      messages: [
+        {
+          role: 'user',
+          content:
+            'Cards I drop in the middle of a column end up at the bottom after a refresh. Can you fix it?',
+          minutesAgo: 95,
+        },
+        {
+          role: 'assistant',
+          minutesAgo: 93,
+          tools: [
+            {
+              tool: 'Grep',
+              input: { pattern: 'position', path: 'server/routes/board.ts' },
+              output: 'server/routes/board.ts:1380: router.put(...cards/:cardId...)',
+            },
+            {
+              tool: 'Read',
+              input: { file_path: 'server/routes/board.ts' },
+              output: '(1 200 lines)',
+            },
+          ],
+          content: [
+            'The move handler writes the new `column_id` but keeps the old `position`, so the card sorts by its position from the previous column.',
+            '',
+            '```ts',
+            'const position = req.body.position ?? nextPosition(columnId);',
+            'stmts.moveCard.run(columnId, position, cardId);',
+            '```',
+            '',
+            'I added a regression test that drops a card between two others and reads the board back.',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: 'Looks good. Does mobile need the same change?',
+          minutesAgo: 60,
+        },
+        {
+          role: 'assistant',
+          minutesAgo: 59,
+          content:
+            'No. Mobile sends the same `position` field through the same route, so the server fix covers both.',
+        },
+      ],
+    },
+    {
+      key: 'docs',
+      agent: 'docs',
+      name: 'Document Finalize automation levels',
+      messages: [
+        {
+          role: 'user',
+          content: 'Write a wiki page on the Finalize automation levels.',
+          minutesAgo: 2100,
+        },
+        {
+          role: 'assistant',
+          minutesAgo: 2090,
+          content: [
+            'Done. The page covers the four levels:',
+            '',
+            '| Level | After review |',
+            '| --- | --- |',
+            '| Manual | Nothing; you press Finalize |',
+            '| Review | Runs the in-Hub review |',
+            '| Push | Pushes the branch and opens the PR |',
+            '| Merge | Merges once checks pass |',
+          ].join('\n'),
+        },
+      ],
+    },
+  ],
+};
