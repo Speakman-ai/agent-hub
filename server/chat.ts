@@ -1,4 +1,8 @@
-import { beginLocalProjectTurn, type LocalProjectTurn } from './project-link-transfer.js';
+import {
+  beginLocalProjectTurn,
+  localProjectTurnRefusal,
+  type LocalProjectTurn,
+} from './project-link-transfer.js';
 import { logToolError } from './tool-errors.js';
 import {
   desktopRunnerSystemPromptFor,
@@ -3245,9 +3249,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           hubRunnerTurn: desktopRunnerSystemPromptFor(sessionId) !== undefined,
         });
         if (!releaseProjectTurn || releaseProjectTurn.projectId !== project.id) {
-          const error =
-            'Local work is paused while this project transfers to its Hub, or belongs to its read-only archive.';
-          refuseTurn(error);
+          refuseTurn(localProjectTurnRefusal(project.id));
           reportUserMessagePersisted(false);
           return;
         }

@@ -17,6 +17,7 @@ import {
   beginLocalProjectTurn,
   getLinkTransfer,
   isRunnerSession,
+  localProjectTurnRefusal,
   saveLinkTransfer,
 } from './project-link-transfer.js';
 import { importProjectBundle } from './project-transfer.js';
@@ -331,6 +332,62 @@ describe('legacy link migration', () => {
     expect(uploads[2]).toBe(uploads[0]);
     expect(hubSessionsNamed('Local work')).toBe(1);
     expect(project.remoteLink?.gateway).toBe(true);
+  });
+
+  it('keeps Hub sessions running while the upload fails, then finishes on a later pass', async () => {
+    importFails = true;
+    expect(await runLegacyLinkMigrationPass(deps())).toEqual({
+      [project.id]: expect.objectContaining({ status: 'pending' }),
+    });
+    const failed = getLinkTransfer(project.id)!;
+    expect(failed.phase).toBe('failed');
+    expect(failed.error).toContain('HTTP 500');
+    expect(failed.error).toContain('boom');
+
+    // The desktop runner's row for a Hub session is not part of the upload:
+    // its turns run while the migration is failing.
+    expect(isRunnerSession(project.id, runnerSession)).toBe(true);
+    const runnerTurn = beginLocalProjectTurn(project.id, {
+      sessionId: runnerSession,
+      hubRunnerTurn: true,
+    });
+    expect(runnerTurn).not.toBeNull();
+    // Archived history stays read-only, and its refusal names the upload error.
+    expect(
+      beginLocalProjectTurn(project.id, { sessionId: localSession, hubRunnerTurn: true }),
+    ).toBeNull();
+    expect(beginLocalProjectTurn(project.id)).toBeNull();
+    expect(localProjectTurnRefusal(project.id)).toContain('boom');
+    expect(() =>
+      db.prepare("UPDATE sessions SET name = 'changed' WHERE id = ?").run(localSession),
+    ).toThrow(/read-only/);
+
+    // A retry in flight holds new turns back but lets the running one continue.
+    saveLinkTransfer(project.id, { ...failed, phase: 'uploading' });
+    expect(
+      beginLocalProjectTurn(project.id, { sessionId: runnerSession, hubRunnerTurn: true }),
+    ).toBeNull();
+    const continued = runnerTurn!.retain();
+    expect(continued).not.toBeNull();
+    continued!();
+    runnerTurn!();
+    saveLinkTransfer(project.id, failed);
+
+    // The Hub is fixed: the next pass resends the saved bundle and finishes.
+    importFails = false;
+    expect(await runLegacyLinkMigrationPass(deps())).toEqual({
+      [project.id]: { status: 'migrated' },
+    });
+    expect(uploads[1]).toBe(uploads[0]);
+    expect(getLinkTransfer(project.id)).toMatchObject({ phase: 'archived', error: null });
+    expect(project.remoteLink?.gateway).toBe(true);
+    expect(hubSessionsNamed('Local work')).toBe(1);
+    const after = beginLocalProjectTurn(project.id, {
+      sessionId: runnerSession,
+      hubRunnerTurn: true,
+    });
+    expect(after).not.toBeNull();
+    after!();
   });
 
   it('finishes a migration that stopped between saving the project and recording the archive', async () => {

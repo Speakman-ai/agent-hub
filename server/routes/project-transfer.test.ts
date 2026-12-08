@@ -1,6 +1,10 @@
 import express, { type Express } from 'express';
 import request from 'supertest';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { normalizeKanbanTitle } from '../kanban-title.js';
 import { v4 as uuidv4 } from 'uuid';
 import type Database from 'better-sqlite3';
 import type { Project } from '../types.js';
@@ -16,6 +20,7 @@ import {
   ProjectBundleImporter,
   TransferError,
   exportProjectBundle,
+  insertValues,
   ndjsonLines,
   type TransferHeader,
   type TransferRowLine,
@@ -1069,5 +1074,121 @@ describe('project transfer from a desktop machine', () => {
     // Alice's own download keeps her machine.
     const own = await exportBundle(project, '', app('Admin', 'alice'));
     expect(own).toContain('Alice Private Mac');
+  });
+});
+
+describe('project transfer into a schema that drifted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'transfer-drift-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** A file copy of the test database, opened on its own. */
+  function copyOfDb(): Database.Database {
+    const file = join(dir, `${uuidv4()}.db`);
+    db.exec(`VACUUM INTO '${file}'`);
+    const copy = new (db.constructor as typeof Database)(file);
+    copy.function('kanban_title_norm', { deterministic: true }, (v: unknown) =>
+      normalizeKanbanTitle(v),
+    );
+    return copy;
+  }
+
+  /**
+   * A copy of the test database whose `messages` table also has a NOT NULL
+   * column without a default, as a table created by an older build keeps
+   * after the column left the current schema.
+   */
+  function driftedCopy(): Database.Database {
+    const copy = copyOfDb();
+    copy.pragma('foreign_keys = OFF');
+    const { sql } = copy
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'")
+      .get() as { sql: string };
+    copy.exec('DROP TABLE messages');
+    copy.exec(sql.replace('(', '(legacy_channel TEXT NOT NULL, legacy_rank INTEGER NOT NULL, '));
+    copy.pragma('foreign_keys = ON');
+    return copy;
+  }
+
+  function appOn(handle: Database.Database): Express {
+    const a = express();
+    a.use((req, _res, next) => {
+      Object.assign(req, { authRole: 'Admin', authUserId: 'admin-1' });
+      next();
+    });
+    a.use(
+      createProjectTransferRoutes({
+        findProject: (id) => projects.find((p) => p.id === id) ?? null,
+        broadcast: () => {},
+        db: () => handle,
+        userExists: (id) => KNOWN_USERS.has(id),
+      }),
+    );
+    return a;
+  }
+
+  it('fills a legacy NOT NULL column the bundle does not carry', async () => {
+    const source = seedSource();
+    const bundle = await exportBundle(source);
+    const target = emptyTarget();
+    const copy = driftedCopy();
+    try {
+      const res = await importBundle(target, bundle, appOn(copy)).expect(200);
+      expect(res.body.status).toBe('completed');
+      expect(res.body.inserted).toMatchObject({ message: 4 });
+      const rows = copy
+        .prepare(
+          `SELECT DISTINCT legacy_channel, legacy_rank FROM messages WHERE session_id IN (
+             SELECT id FROM sessions WHERE agent_id IN (?, ?))`,
+        )
+        .all(...target.agents.map((a) => a.id));
+      expect(rows).toEqual([{ legacy_channel: '', legacy_rank: 0 }]);
+    } finally {
+      copy.close();
+    }
+  });
+
+  it('answers a server-side failure with its cause instead of a bare 500', async () => {
+    const source = seedSource();
+    const bundle = await exportBundle(source);
+    const copy = copyOfDb();
+    copy.exec('DROP TABLE project_transfer_import_lines');
+    try {
+      const res = await importBundle(emptyTarget(), bundle, appOn(copy)).expect(500);
+      expect(res.body).toEqual({
+        error: expect.stringMatching(
+          /^Import failed: SQLITE_ERROR: no such table: project_transfer_import_lines/,
+        ),
+        code: 'import_failed',
+      });
+    } finally {
+      copy.close();
+    }
+  });
+});
+
+describe('insertValues', () => {
+  const col = (name: string, type: string, notnull = 0, dflt: string | null = null, pk = 0) =>
+    [name, { name, type, notnull, dflt_value: dflt, pk }] as const;
+
+  it('drops unknown keys, keeps defaults, and fills NOT NULL columns without one', () => {
+    const cols = new Map([
+      col('id', 'TEXT', 1, null, 1),
+      col('n', 'INTEGER', 0, null, 0),
+      col('state', 'TEXT', 1, "'open'"),
+      col('legacy', 'TEXT', 1),
+      col('weight', 'REAL', 1),
+      col('meta', 'TEXT'),
+    ]);
+    expect(
+      insertValues(cols, { id: 'a', n: null, state: null, extra: 'x', meta: { a: true } }),
+    ).toEqual({
+      keys: ['id', 'n', 'legacy', 'weight', 'meta'],
+      values: ['a', null, '', 0, '{"a":true}'],
+    });
+  });
+
+  it('leaves an INTEGER PRIMARY KEY to fill itself', () => {
+    const cols = new Map([col('id', 'INTEGER', 1, null, 1), col('v', 'BOOLEAN', 1)]);
+    expect(insertValues(cols, { v: true })).toEqual({ keys: ['v'], values: [1] });
   });
 });

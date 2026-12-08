@@ -15,6 +15,7 @@ import { getActiveOrgId } from '../orgs.js';
 import {
   TRANSFER_CONTENT_TYPE,
   TransferError,
+  errorSummary,
   exportProjectBundle,
   importProjectBundle,
   ndjsonLines,
@@ -251,7 +252,10 @@ export default function createProjectTransferRoutes(deps: ProjectTransferRouteDe
           });
         }
         console.error(`[project-transfer] import into ${project.id} failed:`, err);
-        res.status(500).json({ error: 'Import failed' });
+        // The desktop app shows this in the project's transfer error, and only
+        // the Hub's own log holds more: send the cause, minus server paths.
+        const cause = errorSummary(err).replace(/(?:\/[\w.@~-]+){2,}/g, '<path>');
+        res.status(500).json({ error: `Import failed: ${cause}`, code: 'import_failed' });
       }
     },
   );

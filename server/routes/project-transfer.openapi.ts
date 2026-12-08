@@ -19,6 +19,10 @@ const ErrorResponse = registerComponent(
         .int()
         .optional()
         .openapi({ description: 'Bundle position whose row failed to apply.' }),
+      code: z
+        .string()
+        .optional()
+        .openapi({ description: '`import_failed` when the import failed on the server (500).' }),
     })
     .openapi({ description: 'Error envelope.' }),
 );
@@ -161,6 +165,11 @@ registerPath({
     },
     415: {
       description: 'Body is not application/x-ndjson.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    500: {
+      description:
+        'The import failed on this server. `error` is `Import failed: <cause>`, one line with server file paths removed, and `code` is `import_failed`. Staged rows and applied chunks stay, so resending the bundle resumes.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
   },
