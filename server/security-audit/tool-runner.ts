@@ -244,8 +244,15 @@ export function parseJsonOutput<T = unknown>(
   try {
     return { ok: true, value: JSON.parse(text) as T };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, reason: 'failed', message: `${toolName} output is not valid JSON: ${msg}` };
+    // Only the position: some engines' messages quote the payload, and a
+    // report can hold secrets.
+    const msg = err instanceof Error ? err.message : '';
+    const at = /position \d+/.exec(msg)?.[0];
+    return {
+      ok: false,
+      reason: 'failed',
+      message: `${toolName} output is not valid JSON${at ? ` (${at})` : ''}`,
+    };
   }
 }
 

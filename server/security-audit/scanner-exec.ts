@@ -41,6 +41,13 @@ export interface RunScannerOptions extends Pick<
   rulesPaths?: string[];
   /** gitleaks only: trusted config outside `target`. Default: gitleaks' built-in rules. */
   gitleaksConfigPath?: string;
+  /**
+   * gitleaks only: trusted report template outside `target`. The template
+   * decides what of each finding leaves the process, so it replaces
+   * `--redact` and the JSON report (redaction would blank the secret before
+   * the template could hash it). Default: the redacted JSON report.
+   */
+  gitleaksReportTemplate?: string;
   /** Binary override; defaults to the engine's configured path. */
   bin?: string;
 }
@@ -118,9 +125,19 @@ async function trustedPath(label: string, candidate: string, targetReal: string)
   return real;
 }
 
+/** How gitleaks writes its report: the redacted JSON report, or a trusted template. */
+async function gitleaksReportArgs(template: string | undefined, targetReal: string) {
+  if (!template) return ['--redact', '--report-format', 'json'];
+  const trusted = await trustedPath('gitleaks report template', template, targetReal);
+  return ['--report-format', 'template', '--report-template', trusted];
+}
+
 /** Full argv for one engine. `workDir` is the private per-run dir. */
 export async function buildScannerArgs(
-  opts: Pick<RunScannerOptions, 'engine' | 'target' | 'rulesPaths' | 'gitleaksConfigPath'>,
+  opts: Pick<
+    RunScannerOptions,
+    'engine' | 'target' | 'rulesPaths' | 'gitleaksConfigPath' | 'gitleaksReportTemplate'
+  >,
   workDir: string,
   scanTarget: string,
 ): Promise<string[]> {
@@ -146,9 +163,7 @@ export async function buildScannerArgs(
       ignoreDir,
       '--ignore-gitleaks-allow',
       '--no-banner',
-      '--redact',
-      '--report-format',
-      'json',
+      ...(await gitleaksReportArgs(opts.gitleaksReportTemplate, targetReal)),
       '--report-path',
       '-',
       '--exit-code',
