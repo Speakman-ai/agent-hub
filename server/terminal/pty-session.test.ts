@@ -88,6 +88,41 @@ describe('PtySession', () => {
     });
   });
 
+  it('opens the PTY with the launch wrapLaunch returns', async () => {
+    const pty = new FakePty();
+    const { session, ptyOpts } = makeSession(pty, {
+      shell: '/bin/bash',
+      shellEnv: { FOO: 'bar' },
+      wrapLaunch: async (launch) => ({
+        command: 'python3',
+        args: ['launcher.py', '--', launch.command!, ...launch.args],
+        env: { ...launch.env, TMPDIR: '/t' },
+      }),
+    });
+    await session.start();
+    expect(ptyOpts[0]).toMatchObject({
+      command: 'python3',
+      args: ['launcher.py', '--', '/bin/bash', '-l'],
+      env: { FOO: 'bar', TMPDIR: '/t' },
+    });
+  });
+
+  it('a wrapLaunch that throws refuses the terminal and allows a retry', async () => {
+    const pty = new FakePty();
+    let refuse = true;
+    const { session, ptyOpts } = makeSession(pty, {
+      wrapLaunch: (launch) => {
+        if (refuse) throw new Error('sandbox unavailable');
+        return launch;
+      },
+    });
+    await expect(session.start()).rejects.toThrow('sandbox unavailable');
+    expect(ptyOpts).toHaveLength(0);
+    refuse = false;
+    await session.start();
+    expect(ptyOpts).toHaveLength(1);
+  });
+
   it('start is idempotent and concurrency-safe (one PTY for racing callers)', async () => {
     const pty = new FakePty();
     const { session, ptyOpts } = makeSession(pty);

@@ -55,6 +55,13 @@ export interface PtySessionExit {
   signal?: number;
 }
 
+export interface PtyShellLaunch {
+  /** Shell program; undefined means the env's default login shell. */
+  command?: string;
+  args: string[];
+  env: Record<string, string | undefined>;
+}
+
 export interface PtySessionDeps {
   sessionId: string;
   /**
@@ -77,6 +84,14 @@ export interface PtySessionDeps {
   shellEnv?:
     | Record<string, string | undefined>
     | ((env: SessionEnv) => Record<string, string | undefined>);
+  /**
+   * Rewrites the resolved shell launch before the PTY opens, e.g. to start the
+   * shell inside a filesystem sandbox. May throw to refuse the terminal.
+   */
+  wrapLaunch?: (
+    launch: PtyShellLaunch,
+    env: SessionEnv,
+  ) => PtyShellLaunch | Promise<PtyShellLaunch>;
   /** Initial PTY geometry before the first viewer resizes it. */
   cols?: number;
   rows?: number;
@@ -209,6 +224,7 @@ export class PtySession {
   readonly #shellArgs: string[];
   readonly #cwd?: string;
   readonly #shellEnv?: PtySessionDeps['shellEnv'];
+  readonly #wrapLaunch?: PtySessionDeps['wrapLaunch'];
   readonly #initialCols: number;
   readonly #initialRows: number;
   readonly #scrollback: number;
@@ -254,6 +270,7 @@ export class PtySession {
     this.#shellArgs = deps.shellArgs ?? ['-l'];
     this.#cwd = deps.cwd;
     this.#shellEnv = deps.shellEnv;
+    this.#wrapLaunch = deps.wrapLaunch;
     this.#initialCols = deps.cols ?? DEFAULT_TERMINAL_COLS;
     this.#initialRows = deps.rows ?? DEFAULT_TERMINAL_ROWS;
     this.#scrollback = deps.scrollback ?? DEFAULT_TERMINAL_SCROLLBACK;
@@ -318,11 +335,17 @@ export class PtySession {
     let pty: SessionEnvPty;
     try {
       const env = await this.#resolveEnv();
-      pty = await env.openPty({
+      let launch: PtyShellLaunch = {
         command: this.#shell,
         args: this.#shellArgs,
+        env: (typeof this.#shellEnv === 'function' ? this.#shellEnv(env) : this.#shellEnv) ?? {},
+      };
+      if (this.#wrapLaunch) launch = await this.#wrapLaunch(launch, env);
+      pty = await env.openPty({
+        command: launch.command,
+        args: launch.args,
         cwd: this.#cwd,
-        env: typeof this.#shellEnv === 'function' ? this.#shellEnv(env) : this.#shellEnv,
+        env: launch.env,
         cols: this.#initialCols,
         rows: this.#initialRows,
       });

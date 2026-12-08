@@ -46,6 +46,7 @@ import {
   removeBrowserScreenshotsForSession,
   sweepBrowserScreenshotStore,
 } from './browser-screenshot-store.js';
+import { removeTerminalSandbox } from './terminal/terminal-sandbox.js';
 import config from './config.js';
 import type { BroadcastFn, Project, SessionRow, Stmts } from './types.js';
 import { queueDesktopWorktreeCleanup } from './desktop-runner/worktree-cleanup.js';
@@ -143,6 +144,7 @@ export async function purgeExpiredArchivedSessions(
       rowsDeleted++;
       cleanupSpawnCredsForSession(row.id, config.dataDir);
       removeBrowserScreenshotsForSession(row.id, config.dataDir);
+      removeTerminalSandbox(row.id, config.dataDir);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[Purge] deleteSession(${row.id}) failed:`, message);
