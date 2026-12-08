@@ -154,4 +154,12 @@ describe('SessionQaControl', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.getByTestId('session-qa-status').textContent).toMatch(/QA run starts/);
   });
+
+  it('stacks as menu rows in the session Actions menu', async () => {
+    getSessionQaRequest.mockResolvedValue(state({ merged: true }));
+    render(<SessionQaControl sessionId="s1" variant="menu" />);
+    const button = await screen.findByTestId('session-qa-run-button');
+    expect(button.className).toContain('w-full');
+    expect(screen.getByTestId('session-qa-control').className).toContain('flex-col');
+  });
 });

@@ -127,6 +127,7 @@ import SessionPreviewStartButton from './components/SessionPreviewStartButton';
 import SessionBranchPicker from './components/SessionBranchPicker';
 import AwsSsoLoginMenu from './components/AwsSsoLoginMenu';
 import SessionActionsMenu from './components/SessionActionsMenu';
+import useMediaQuery, { NARROW_VIEWPORT_QUERY } from './hooks/useMediaQuery';
 import SessionContextUsagePanel from './components/SessionContextUsagePanel';
 import {
   paneOpenStorageKey,
@@ -591,6 +592,7 @@ function HubApp({
   // The CLI-detection signal (`gitWorktreeDetected`) is similarly retired.
   const [sessionConsultMode, setSessionConsultMode] = useState(false);
   const [currentView, setCurrentView] = useState(initialNavigation.view);
+  const narrowViewport = useMediaQuery(NARROW_VIEWPORT_QUERY);
   const [hubPane, setHubPane] = useState<HubWorkspacePane>(() =>
     parseHubPane(initialNavigation.hubPane || hubPaneFromLegacyView(initialNavigation.view)),
   );
@@ -8081,12 +8083,15 @@ function HubApp({
 
   const desktopSessionBar =
     isElectron && !!codeView.api && shellMode !== 'simple' && codeView.sessionViewActive;
-  const sessionFinalizeAction =
+  // On a phone-width viewport the composer row's controls all move into the
+  // Actions dropdown so the row doesn't wrap into several lines above the input.
+  const composerControlsInMenu = narrowViewport && !desktopSessionBar;
+  const renderSessionFinalizeAction = (variant: 'titlebar' | 'default' | 'menu') =>
     activeSessionId && activeChatProject?.id ? (
       <>
         {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
           <FinalizeButton
-            variant={desktopSessionBar ? 'titlebar' : 'default'}
+            variant={variant}
             projectId={activeChatProject.id}
             cardId={activeSession?.card_id ?? null}
             sessionId={activeSessionId}
@@ -8107,9 +8112,13 @@ function HubApp({
         )}
       </>
     ) : null;
+  const sessionFinalizeAction = renderSessionFinalizeAction(
+    desktopSessionBar ? 'titlebar' : 'default',
+  );
   const sessionAutomationAction =
     activeSessionId && activeChatProject?.id ? (
       <FinalizeAutomationSelect
+        variant={composerControlsInMenu ? 'menu' : 'default'}
         sessionId={activeSessionId}
         session={activeSession}
         agent={activeAgent}
@@ -8120,6 +8129,66 @@ function HubApp({
         onError={(msg: any) => showToast(msg, 'error', 8000)}
       />
     ) : null;
+  // Branch, automation, planning, Finalize and QA controls of the composer row.
+  const renderComposerShipControls = (variant: 'toolbar' | 'menu') => (
+    <>
+      {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
+        <SessionBranchPicker
+          variant={variant}
+          sessionId={activeSessionId}
+          session={activeSession}
+          projectId={activeChatProject?.id}
+          disabled={!connected || !activeChatProject}
+          onError={(msg: any) => showToast(msg, 'error', 8000)}
+          onNotice={(msg: string, level: any) => showToast(msg, level, 8000)}
+        />
+      )}
+      {activeSessionId && activeChatProject?.id ? (
+        <>
+          {sessionAutomationAction}
+          <EpicPlanningToggle
+            variant={variant}
+            session={activeSession}
+            projectId={activeChatProject?.id}
+            disabled={!connected}
+            onSession={(updated: any) => {
+              setSessions((prev: any) =>
+                prev.map((s: any) => (s.id === updated.id ? { ...s, ...updated } : s)),
+              );
+              setSessionsByAgentId((prev: any) =>
+                patchSessionInAgentCaches(prev, updated.id, (s: any) => ({
+                  ...s,
+                  ...updated,
+                })),
+              );
+            }}
+            onError={(msg: string) => showToast(msg, 'error', 8000)}
+          />
+          {!desktopSessionBar &&
+            renderSessionFinalizeAction(variant === 'menu' ? 'menu' : 'default')}
+          {/* Not gated on Consult: a shipped session flips to Consult,
+              which is when the post-merge button is needed. */}
+          {!chatProjectIsWorkflow &&
+            activeSession?.session_mode !== 'qa' &&
+            !!activeSession &&
+            isSessionWorktreeEnabled(activeSession) && (
+              <SessionQaControl
+                variant={variant}
+                sessionId={activeSessionId}
+                sessionState={activeSession?.state ?? null}
+                disabled={!connected}
+                onOpenPlan={(planId: string) => {
+                  setQaFocusPlanId(planId);
+                  setCurrentView(`qa:${activeChatProject.id}`);
+                  setSidebarOpen(false);
+                }}
+                onError={(msg: string) => showToast(msg, 'error', 8000)}
+              />
+            )}
+        </>
+      ) : null}
+    </>
+  );
   const sessionTopBar = (
     <TopBar
       desktopTitleBar={
@@ -10030,7 +10099,7 @@ function HubApp({
                             }
                           >
                             <SessionActionsMenu
-                              inline={chatProjectIsWorkflow}
+                              inline={chatProjectIsWorkflow && !composerControlsInMenu}
                               items={[
                                 {
                                   id: 'timeline',
@@ -10198,6 +10267,7 @@ function HubApp({
                                 },
                               ]}
                             >
+                              {composerControlsInMenu ? renderComposerShipControls('menu') : null}
                               {!chatProjectIsWorkflow && (
                                 <SessionPreviewStartButton
                                   variant="menu"
@@ -10218,7 +10288,11 @@ function HubApp({
                               )}
                               {activeSessionId && activeChatProject?.id ? (
                                 <AwsSsoLoginMenu
-                                  variant={chatProjectIsWorkflow ? 'toolbar' : 'menu'}
+                                  variant={
+                                    chatProjectIsWorkflow && !composerControlsInMenu
+                                      ? 'toolbar'
+                                      : 'menu'
+                                  }
                                   projectId={activeChatProject.id}
                                   project={activeChatProject}
                                   disabled={!connected}
@@ -10245,59 +10319,7 @@ function HubApp({
                                 />
                               ) : null}
                             </SessionActionsMenu>
-                            {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
-                              <SessionBranchPicker
-                                sessionId={activeSessionId}
-                                session={activeSession}
-                                projectId={activeChatProject?.id}
-                                disabled={!connected || !activeChatProject}
-                                onError={(msg: any) => showToast(msg, 'error', 8000)}
-                                onNotice={(msg: string, level: any) => showToast(msg, level, 8000)}
-                              />
-                            )}
-                            {activeSessionId && activeChatProject?.id ? (
-                              <>
-                                {sessionAutomationAction}
-                                <EpicPlanningToggle
-                                  session={activeSession}
-                                  projectId={activeChatProject?.id}
-                                  disabled={!connected}
-                                  onSession={(updated: any) => {
-                                    setSessions((prev: any) =>
-                                      prev.map((s: any) =>
-                                        s.id === updated.id ? { ...s, ...updated } : s,
-                                      ),
-                                    );
-                                    setSessionsByAgentId((prev: any) =>
-                                      patchSessionInAgentCaches(prev, updated.id, (s: any) => ({
-                                        ...s,
-                                        ...updated,
-                                      })),
-                                    );
-                                  }}
-                                  onError={(msg: string) => showToast(msg, 'error', 8000)}
-                                />
-                                {!desktopSessionBar && sessionFinalizeAction}
-                                {/* Not gated on Consult: a shipped session flips to Consult,
-                                    which is when the post-merge button is needed. */}
-                                {!chatProjectIsWorkflow &&
-                                  activeSession?.session_mode !== 'qa' &&
-                                  !!activeSession &&
-                                  isSessionWorktreeEnabled(activeSession) && (
-                                    <SessionQaControl
-                                      sessionId={activeSessionId}
-                                      sessionState={activeSession?.state ?? null}
-                                      disabled={!connected}
-                                      onOpenPlan={(planId: string) => {
-                                        setQaFocusPlanId(planId);
-                                        setCurrentView(`qa:${activeChatProject.id}`);
-                                        setSidebarOpen(false);
-                                      }}
-                                      onError={(msg: string) => showToast(msg, 'error', 8000)}
-                                    />
-                                  )}
-                              </>
-                            ) : null}
+                            {composerControlsInMenu ? null : renderComposerShipControls('toolbar')}
                           </div>
                         </div>
                       )}

@@ -40,6 +40,7 @@ import { api } from '../utils/api';
 import { mapRowsFromMessageEventsApi } from '../utils/sessionTailEventsLoad';
 // FinalizeBar — single action row (Summary, View changes, Build, Finalize, Push).
 import SessionAgentsPanel from '../components/SessionAgentsPanel';
+import SessionActionsMenuSheet from '../components/SessionActionsMenuSheet';
 import FinalizeBar from '../components/FinalizeBar';
 import { OnDemandReviewAction, onDemandAskAgent } from '../components/OnDemandReview';
 import SpawnedSessionsSheet from '../components/SpawnedSessionsSheet';
@@ -554,6 +555,32 @@ export default function ChatScreen({
       </Text>
     </View>
   );
+  const finalizeBarProps = {
+    projectId: activeProject?.id,
+    project: activeProject,
+    sessionId: activeSessionId,
+    cardId: activeSession?.card_id ?? null,
+    session: activeSession,
+    sessionAgents,
+    hosted: activeProject?.gitHost === 'agenthub',
+    hasChanges: hasCommittableChanges,
+    showViewChanges: shouldShowViewChanges(activeSession),
+    onViewChanges: () =>
+      navigation.navigate('SessionChanges', {
+        sessionId: activeSessionId,
+        sessionName: activeSession?.name || '',
+        projectId: activeProject?.id || null,
+        cardId: activeSession?.card_id ?? null,
+        hosted: activeProject?.gitHost === 'agenthub',
+        session: activeSession || null,
+      }),
+    showFinalize: showFinalizeBar,
+    status: finalize.status,
+    phase: finalize.phase,
+    phases: finalize.phases,
+    run: finalize.run,
+    onChanged: finalize.refetch,
+  };
   return (
     <SafeAreaView style={styles.container} edges={embedded ? ['bottom'] : ['top', 'bottom']}>
       {embedded || simple ? null : (
@@ -590,33 +617,7 @@ export default function ChatScreen({
         />
       ) : null}
       {!simple && activeSessionId && !hubSession ? (
-        <FinalizeBar
-          projectId={activeProject?.id}
-          project={activeProject}
-          sessionId={activeSessionId}
-          cardId={activeSession?.card_id ?? null}
-          session={activeSession}
-          sessionAgents={sessionAgents}
-          hosted={activeProject?.gitHost === 'agenthub'}
-          hasChanges={hasCommittableChanges}
-          showViewChanges={shouldShowViewChanges(activeSession)}
-          onViewChanges={() =>
-            navigation.navigate('SessionChanges', {
-              sessionId: activeSessionId,
-              sessionName: activeSession?.name || '',
-              projectId: activeProject?.id || null,
-              cardId: activeSession?.card_id ?? null,
-              hosted: activeProject?.gitHost === 'agenthub',
-              session: activeSession || null,
-            })
-          }
-          showFinalize={showFinalizeBar}
-          status={finalize.status}
-          phase={finalize.phase}
-          phases={finalize.phases}
-          run={finalize.run}
-          onChanged={finalize.refetch}
-        />
+        <FinalizeBar part="status" {...finalizeBarProps} />
       ) : null}
       {!simple && activeSessionId && activeSession?.session_mode === 'design' ? (
         <SessionDesignFilesPanel
@@ -660,7 +661,8 @@ export default function ChatScreen({
             </TouchableOpacity>
           </View>
           {showActions ? (
-            <View style={styles.actionsMenu} testID="mobile-session-actions-menu">
+            <SessionActionsMenuSheet>
+              {!simple && !hubSession ? <FinalizeBar part="actions" {...finalizeBarProps} /> : null}
               {!simple ? (
                 <TouchableOpacity
                   testID="toggle-mobile-timeline"
@@ -779,7 +781,7 @@ export default function ChatScreen({
                   {showContextUsage ? 'Hide context usage' : 'Context usage'}
                 </Text>
               </TouchableOpacity>
-            </View>
+            </SessionActionsMenuSheet>
           ) : null}
           {!simple && showTimeline ? (
             <SessionTimelinePanel
@@ -1082,14 +1084,6 @@ const styles = StyleSheet.create({
   timelineToggleActive: {
     borderColor: colors.gray500,
     backgroundColor: colors.gray800,
-  },
-  actionsMenu: {
-    borderBottomWidth: 1,
-    borderBottomColor: colors.gray800,
-    paddingHorizontal: 8,
-    paddingBottom: 8,
-    gap: 4,
-    backgroundColor: colors.gray950,
   },
   actionRow: {
     flexDirection: 'row',

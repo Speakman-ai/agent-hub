@@ -1,4 +1,8 @@
 import { useState } from 'react';
+import {
+  SESSION_ACTION_MENU_ITEM_CLASS,
+  type SessionActionControlVariant,
+} from '../utils/sessionActionMenu';
 import { api } from '../utils/api';
 import { epicPlanningOn, showEpicPlanningToggle } from '@shared/utils/epicPlanning';
 
@@ -12,6 +16,7 @@ export default function EpicPlanningToggle({
   disabled = false,
   onSession,
   onError,
+  variant = 'toolbar',
 }: {
   session: any;
   projectId?: string | null;
@@ -19,6 +24,8 @@ export default function EpicPlanningToggle({
   onSession?: (session: any) => void;
   /** Required: a failed transition must be shown to the person who clicked. */
   onError: (message: string) => void;
+  /** `menu` renders a row for the session Actions dropdown. */
+  variant?: SessionActionControlVariant;
 }) {
   const [pending, setPending] = useState(false);
   if (!showEpicPlanningToggle(session)) return null;
@@ -61,11 +68,15 @@ export default function EpicPlanningToggle({
       disabled={disabled || pending}
       data-testid="epic-planning-toggle"
       onClick={() => void toggle()}
-      className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border disabled:opacity-60 ${
-        on
-          ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
-          : 'border-slate-700/70 bg-slate-900/50 text-slate-400'
-      }`}
+      className={
+        variant === 'menu'
+          ? `${SESSION_ACTION_MENU_ITEM_CLASS} ${on ? 'text-cyan-200' : ''}`
+          : `inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border disabled:opacity-60 ${
+              on
+                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                : 'border-slate-700/70 bg-slate-900/50 text-slate-400'
+            }`
+      }
     >
       <span
         className={`h-3.5 w-6 rounded-full p-0.5 transition-colors ${on ? 'bg-cyan-400' : 'bg-slate-600'}`}
