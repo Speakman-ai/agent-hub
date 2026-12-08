@@ -6931,6 +6931,9 @@ function HubApp({
   );
 
   const sessionConsultActive = isSessionConsultModeEnabled(activeSession);
+  // The Code view docks the session terminal under the code, beside the chat.
+  const codeViewTerminal =
+    codeView.changesOnScreen && !chatProjectIsWorkflow && !sessionConsultActive;
   // An in-place local folder session has no branch to pick and nothing for
   // Finalize to ship: the user's own git owns the folder.
   const sessionShipControlsHidden =
@@ -9496,41 +9499,64 @@ function HubApp({
                       />
                     )}
                     {codeView.changesOnScreen && activeSessionId && (
-                      <Suspense
-                        fallback={
-                          <div className="flex flex-1 items-center justify-center">
-                            <Loader2 size={18} className="animate-spin text-sky-300" />
-                          </div>
-                        }
+                      <div
+                        className="flex min-h-0 min-w-0 flex-1 flex-col"
+                        data-testid="code-view-main"
                       >
-                        <WebDiffView
-                          sessionId={activeSessionId}
-                          reloadToken={
-                            (codeChangedTickBySession[activeSessionId] || 0) + codeViewBoardTick
+                        <Suspense
+                          fallback={
+                            <div className="flex flex-1 items-center justify-center">
+                              <Loader2 size={18} className="animate-spin text-sky-300" />
+                            </div>
                           }
-                          baseHint={
-                            sessions.find((s: any) => s.id === activeSessionId)?.pr_base_branch ??
-                            null
-                          }
-                          onClose={() => codeView.setView('chat')}
-                          railTarget={sidebarContent === 'code-changes' ? codeRailTarget : null}
-                          onRailPick={() => setSidebarOpen(false)}
-                          onSummary={(s: any) =>
-                            setDiffFileCountBySession((prev: any) =>
-                              setSessionFileCount(
-                                prev,
-                                activeSessionId,
-                                fileCountFromChangesSummary(s),
-                              ),
-                            )
-                          }
-                        />
-                      </Suspense>
+                        >
+                          <WebDiffView
+                            sessionId={activeSessionId}
+                            reloadToken={
+                              (codeChangedTickBySession[activeSessionId] || 0) + codeViewBoardTick
+                            }
+                            baseHint={
+                              sessions.find((s: any) => s.id === activeSessionId)?.pr_base_branch ??
+                              null
+                            }
+                            onClose={() => codeView.setView('chat')}
+                            railTarget={sidebarContent === 'code-changes' ? codeRailTarget : null}
+                            onRailPick={() => setSidebarOpen(false)}
+                            onSummary={(s: any) =>
+                              setDiffFileCountBySession((prev: any) =>
+                                setSessionFileCount(
+                                  prev,
+                                  activeSessionId,
+                                  fileCountFromChangesSummary(s),
+                                ),
+                              )
+                            }
+                          />
+                        </Suspense>
+                        {codeViewTerminal && (
+                          <div
+                            className="h-[35%] min-h-[160px] shrink-0 border-t border-gray-800"
+                            data-testid="code-view-terminal"
+                          >
+                            <Suspense
+                              fallback={
+                                <div className="flex h-full items-center justify-center">
+                                  <Loader2 size={16} className="animate-spin text-cyan-300" />
+                                </div>
+                              }
+                            >
+                              {renderSessionTerminalPane(true)}
+                            </Suspense>
+                          </div>
+                        )}
+                      </div>
                     )}
-                    {/* Hidden, not unmounted, so the draft and scroll survive Code. */}
+                    {/* The same element in both views, so the draft and scroll survive Code. */}
                     <div
-                      className={`flex-1 flex-col min-w-0 min-h-0 overflow-hidden ${
-                        codeView.changesOnScreen ? 'hidden' : 'flex'
+                      className={`flex-col min-w-0 min-h-0 overflow-hidden ${
+                        codeView.changesOnScreen
+                          ? 'hidden lg:flex w-[420px] shrink-0 border-l border-gray-800'
+                          : 'flex flex-1'
                       }`}
                       data-testid="session-chat-column"
                     >
@@ -10082,7 +10108,7 @@ function HubApp({
                           </div>
                         )}
 
-                      {shellMode !== 'simple' && activeSessionId && (
+                      {shellMode !== 'simple' && activeSessionId && !codeView.changesOnScreen && (
                         <div className="relative shrink-0 border-t border-gray-800/80">
                           {contextUsageOpenBySession[activeSessionId] ? (
                             <div className="absolute bottom-full left-3 md:left-6 mb-2 z-30">

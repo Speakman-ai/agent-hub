@@ -4,7 +4,7 @@
  * that keep the view.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, waitFor, act, screen } from '@testing-library/react';
+import { render, waitFor, act, screen, within } from '@testing-library/react';
 
 const ctl = vi.hoisted(() => ({
   resolveProjects: null as any,
@@ -58,6 +58,9 @@ const ctl = vi.hoisted(() => ({
   },
 }));
 
+(vi as any).mock('./components/SessionTerminalPane', () => ({
+  default: () => <div data-testid="session-terminal-pane" />,
+}));
 (vi as any).mock('./components/KanbanBoard.jsx', () => ({
   default: function MockKanbanBoard(p: any) {
     return <div data-testid="kanban" data-project={p.projectId} />;
@@ -311,17 +314,25 @@ describe('App — top bar views', () => {
     expect(readSessionView(key)).toBe('chat');
   });
 
-  it("shows a session's Code as its changes in the main area, with the chat kept but hidden", async () => {
+  it("shows a session's Code beside its chat, with the terminal under the code", async () => {
     await boot([SESSION]);
     await run(() => ctl.topBar.onSelectSession(SESSION));
     await waitFor(() => expect(ctl.topBar.activeSessionId).toBe('s1'));
     expect(screen.getByTestId('session-chat-column')).not.toHaveClass('hidden');
+    expect(screen.getByTestId('session-composer-controls')).toBeInTheDocument();
 
     await run(() => ctl.topBar.onViewChange('code'));
     const changes = await screen.findByTestId('web-code-view');
     // Not the wide-screen side pane: no lg-only visibility.
     expect(changes.className).not.toContain('hidden');
-    expect(screen.getByTestId('session-chat-column')).toHaveClass('hidden');
+    const main = screen.getByTestId('code-view-main');
+    expect(main).toContainElement(changes);
+    expect(within(main).getByTestId('code-view-terminal')).toBeInTheDocument();
+    // The chat stays on screen to the right of the code, without the actions row.
+    const chat = screen.getByTestId('session-chat-column');
+    expect(chat).toHaveClass('lg:flex');
+    expect(main.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByTestId('session-composer-controls')).toBeNull();
 
     await run(() => screen.getByRole('button', { name: 'Back to chat' }).click());
     expect(bar()).toHaveAttribute('data-view', 'chat');
