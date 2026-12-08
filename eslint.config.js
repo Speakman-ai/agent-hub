@@ -27,6 +27,8 @@ export default [
       // They have their own linters (ruff / eslint / golangci-lint / clippy)
       // that run inside the scaffolded workspace after setup.
       'server/provisioning/templates/*/files/',
+      // Deliberately vulnerable samples the SAST rule pack is tested against.
+      'server/security-audit/rules/opengrep/tests/',
     ],
   },
 

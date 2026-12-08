@@ -1,0 +1,69 @@
+{
+  "version": "2.1.0",
+  "results": [
+    {
+      "check_id": "app.server.security-audit.rules.opengrep.js-command-injection-exec",
+      "path": "./src/run.ts",
+      "start": {
+        "line": 3,
+        "col": 3,
+        "offset": 0
+      },
+      "end": {
+        "line": 3,
+        "col": 27,
+        "offset": 0
+      },
+      "extra": {
+        "message": "A shell command is built from a non-constant value.",
+        "severity": "ERROR",
+        "lines": "  exec(`git log ${name}`);",
+        "metadata": {
+          "title": "Command injection",
+          "cwe": "CWE-78",
+          "severity": "critical",
+          "fix": "Use execFile with an argument array.",
+          "controls": ["SOC2-CC8.1"]
+        }
+      }
+    },
+    {
+      "check_id": "app.server.security-audit.rules.opengrep.js-tls-reject-unauthorized-false",
+      "path": "src/agent.ts",
+      "start": {
+        "line": 1,
+        "col": 40,
+        "offset": 0
+      },
+      "end": {
+        "line": 1,
+        "col": 70,
+        "offset": 0
+      },
+      "extra": {
+        "message": "TLS certificate verification is turned off.",
+        "severity": "WARNING",
+        "lines": "export const a = new https.Agent({ rejectUnauthorized: false });",
+        "metadata": {
+          "title": "TLS verification disabled",
+          "cwe": "CWE-295",
+          "severity": "high",
+          "fix": "Keep verification on.",
+          "controls": ["SOC2-CC6.7", "not a control", "SOC2-CC8.1"]
+        }
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": 3,
+      "level": "warn",
+      "type": "Syntax error",
+      "message": "Syntax error at line src/broken.ts:1",
+      "path": "src/broken.ts"
+    }
+  ],
+  "paths": {
+    "scanned": ["src/run.ts", "src/agent.ts"]
+  }
+}

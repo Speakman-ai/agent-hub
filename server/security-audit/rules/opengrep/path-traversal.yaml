@@ -1,0 +1,102 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+#
+# Sanitizers in this pack must be safe by construction: a transform whose
+# output cannot carry the attack whatever the input. Checks that only look
+# like validation (a helper's name, a prefix test, a regex, an encoding call)
+# do not clear a finding, because the rule cannot prove what they enforce;
+# triage dismisses the ones that are guarded. path.basename is not a
+# sanitizer either: it returns `..` for `..`.
+rules:
+  - id: js-path-traversal-request-path
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A file path built from the incoming request (query, body or params)
+      reaches a filesystem call. `../` in it can read, write or delete files
+      outside the intended directory unless the code confines it.
+    metadata:
+      title: Path traversal
+      cwe: CWE-22
+      severity: high
+      owasp: 'A01:2021 Broken Access Control'
+      controls: [SOC2-CC8.1]
+      fix: 'Resolve the path against the base directory and reject it unless path.relative(base, resolved) is non-empty, does not start with .., and is not absolute; or serve with res.sendFile(name, { root }).'
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.body
+              - pattern: $REQ.params
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|ctx\.request)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $FS.$READ($P, ...)
+              - pattern: $READ($P, ...)
+          - metavariable-regex:
+              metavariable: $READ
+              regex: ^(.*\.)?(readFile|readFileSync|createReadStream|writeFile|writeFileSync|createWriteStream|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync|readdir|readdirSync|open|openSync)$
+          - focus-metavariable: $P
+      # Express refuses `..` segments when sendFile has a root option.
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.sendFile($P, ...)
+              - pattern: $RES.download($P, ...)
+          - metavariable-regex:
+              metavariable: $RES
+              regex: ^(res|response)$
+          - pattern-not: '$RES.sendFile($X, {..., root: $ROOT, ...}, ...)'
+          - focus-metavariable: $P
+
+  - id: py-path-traversal-request-path
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A file path taken from the incoming request reaches open or a file
+      response. `../` in it can read
+      or write files outside the intended directory.
+    metadata:
+      title: Path traversal
+      cwe: CWE-22
+      severity: high
+      owasp: 'A01:2021 Broken Access Control'
+      controls: [SOC2-CC8.1]
+      fix: 'Use werkzeug secure_filename, or resolve the path and reject it unless it is inside the base directory (Path.resolve().is_relative_to(base)).'
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args
+          - pattern: request.form
+          - pattern: request.values
+          - pattern: request.json
+          - pattern: request.get_json(...)
+          - pattern: request.GET
+          - pattern: request.POST
+          - pattern: request.query_params
+          - pattern: request.path_params
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($P, ...)
+              - pattern: io.open($P, ...)
+              - pattern: send_file($P, ...)
+              - pattern: flask.send_file($P, ...)
+              - pattern: FileResponse($P, ...)
+              - pattern: os.remove($P)
+              - pattern: os.unlink($P)
+              - pattern: shutil.rmtree($P, ...)
+              - pattern: pathlib.Path($P, ...).$M(...)
+              - pattern: Path($P, ...).$M(...)
+          - focus-metavariable: $P
+    # secure_filename drops separators and leading dots, so its output is a
+    # single plain name. os.path.basename is not a sanitizer: it keeps `..`.
+    # exact: only the returned name is clean, not a read nested inside the
+    # call (secure_filename(open(request.args["path"]).read())).
+    pattern-sanitizers:
+      - exact: true
+        pattern: secure_filename(...)
+      - exact: true
+        pattern: werkzeug.utils.secure_filename(...)

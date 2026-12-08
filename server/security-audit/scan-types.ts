@@ -56,6 +56,12 @@ export interface ScanRunResult {
    * run is recorded as `unavailable` and no existing finding is cleared.
    */
   unavailable?: string;
+  /**
+   * Repo-relative files the engine read only partly or not at all on this
+   * run (a parse error, a per-file timeout). Their absence of findings proves
+   * nothing, so the fixed sweep leaves open findings in them alone.
+   */
+  incompletePaths?: string[];
 }
 
 export interface Scanner {

@@ -13,7 +13,8 @@
  *
  * The fixed sweep uses the run id stamped in `last_scan_id`, scoped to the
  * scanner that ran, and only after a successful run: a failed or unavailable
- * run records itself and touches no finding.
+ * run records itself and touches no finding. Findings in files the run could
+ * not fully read (`incompletePaths`) are not swept either.
  */
 
 import type Database from 'better-sqlite3';
@@ -281,6 +282,12 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
      WHERE project_id = ? AND scanner = ? AND status = 'open'
        AND (last_scan_id IS NULL OR last_scan_id <> ?)
   `);
+  const sweepCandidates = db.prepare(`
+    SELECT id, file_path FROM security_scan_findings
+     WHERE project_id = ? AND scanner = ? AND status = 'open'
+       AND (last_scan_id IS NULL OR last_scan_id <> ?)
+  `);
+  const markFixed = db.prepare(`UPDATE security_scan_findings SET status = 'fixed' WHERE id = ?`);
   const insertRun = db.prepare(`
     INSERT INTO security_scan_runs
       (id, project_id, category, scanner, status, ref, started_at, finished_at,
@@ -345,7 +352,19 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
             newFindings.push(get(projectId, id) as ScanFinding);
           }
         }
-        fixed = sweepFixed.run(projectId, scanner, runId).changes;
+        const incomplete = new Set(result.incompletePaths ?? []);
+        if (incomplete.size === 0) {
+          fixed = sweepFixed.run(projectId, scanner, runId).changes;
+        } else {
+          const candidates = sweepCandidates.all(projectId, scanner, runId) as Array<{
+            id: string;
+            file_path: string | null;
+          }>;
+          for (const c of candidates) {
+            if (c.file_path !== null && incomplete.has(c.file_path)) continue;
+            fixed += markFixed.run(c.id).changes;
+          }
+        }
       }
 
       insertRun.run({

@@ -1,0 +1,103 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: py-pickle-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      pickle, cPickle, dill or shelve deserializes data. Loading untrusted
+      bytes this way runs arbitrary code.
+    metadata:
+      title: Insecure deserialization
+      cwe: CWE-502
+      severity: high
+      owasp: 'A08:2021 Software and Data Integrity Failures'
+      controls: [SOC2-CC8.1]
+      fix: 'Store and exchange data as JSON (or another data-only format); only unpickle bytes this process wrote and signed.'
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: pickle.Unpickler(...)
+      - pattern: cPickle.load(...)
+      - pattern: cPickle.loads(...)
+      - pattern: dill.load(...)
+      - pattern: dill.loads(...)
+      - pattern: shelve.open(...)
+
+  - id: py-marshal-load
+    languages: [python]
+    severity: ERROR
+    message: marshal.load(s) deserializes code objects and is not safe for untrusted data.
+    metadata:
+      title: Insecure deserialization
+      cwe: CWE-502
+      severity: high
+      owasp: 'A08:2021 Software and Data Integrity Failures'
+      controls: [SOC2-CC8.1]
+      fix: 'Use json for data exchange; marshal is only for trusted interpreter-internal data.'
+    pattern-either:
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+
+  - id: py-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      yaml.load without SafeLoader (or yaml.unsafe_load) can construct
+      arbitrary Python objects from the document.
+    metadata:
+      title: Insecure deserialization
+      cwe: CWE-502
+      severity: high
+      owasp: 'A08:2021 Software and Data Integrity Failures'
+      controls: [SOC2-CC8.1]
+      fix: 'Use yaml.safe_load, or pass Loader=yaml.SafeLoader.'
+    pattern-either:
+      - patterns:
+          - pattern: yaml.load(...)
+          - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+          - pattern-not: yaml.load(..., Loader=SafeLoader, ...)
+          - pattern-not: yaml.load(..., Loader=CSafeLoader, ...)
+          - pattern-not: yaml.load($S, yaml.SafeLoader)
+          - pattern-not: yaml.load($S, SafeLoader)
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.full_load(...)
+      - pattern: yaml.load_all(..., Loader=yaml.Loader, ...)
+      - pattern: yaml.load_all(..., Loader=yaml.UnsafeLoader, ...)
+
+  - id: js-node-serialize-unserialize
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      node-serialize (or serialize-to-js / funcster) unserialize evaluates
+      function bodies in the input, so untrusted data runs as code.
+    metadata:
+      title: Insecure deserialization
+      cwe: CWE-502
+      severity: critical
+      owasp: 'A08:2021 Software and Data Integrity Failures'
+      controls: [SOC2-CC8.1]
+      fix: 'Use JSON.parse and validate the result with a schema.'
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $S = require('node-serialize');
+                  ...
+              - pattern-inside: |
+                  import $S from 'node-serialize';
+                  ...
+              - pattern-inside: |
+                  import * as $S from 'node-serialize';
+                  ...
+          - pattern: $S.unserialize(...)
+      - pattern: require('node-serialize').unserialize(...)
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $S = require('funcster');
+                  ...
+              - pattern-inside: |
+                  import $S from 'funcster';
+                  ...
+          - pattern: $S.deepDeserialize(...)

@@ -1,0 +1,89 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: js-sql-string-built
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A value from the incoming request (query, body, params or headers)
+      becomes part of a SQL statement's text. A caller can change the query.
+    metadata:
+      title: SQL injection
+      cwe: CWE-89
+      severity: high
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: 'Pass values as bound parameters (? or $1 placeholders) and build identifiers only from an allowlist.'
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.body
+              - pattern: $REQ.params
+              - pattern: $REQ.headers
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|ctx\.request)$
+    # Only the statement argument is a sink: request values passed as bound
+    # parameters after it are the safe pattern, not a finding.
+    pattern-sinks:
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(query|execute|exec|prepare|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)$
+          # RegExp.prototype.exec shares the name: a regex literal or a
+          # regex-named receiver (FOO_RE, pattern, regex) is not a database.
+          - pattern-not: /.../.exec(...)
+          - metavariable-regex:
+              metavariable: $DB
+              regex: ^(?!(?i:re|rx|regexp?|pattern)$)(?!.*(?:_RE|_REGEX|_PATTERN|Re|Regex|Pattern)$)
+          - focus-metavariable: $SQL
+    # exact: only the conversion's result is clean. Without it every
+    # subexpression inside the call counts as sanitized, including a query
+    # that runs before the conversion (Number(db.exec(req.body.sql))).
+    pattern-sanitizers:
+      - exact: true
+        pattern: Number(...)
+      - exact: true
+        pattern: parseInt(...)
+      - exact: true
+        pattern: parseFloat(...)
+
+  - id: py-sql-string-built
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A SQL statement passed to execute is built with an f-string, %, .format
+      or +. Input that reaches it can change the query.
+    metadata:
+      title: SQL injection
+      cwe: CWE-89
+      severity: high
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: 'Pass values as the second argument to execute (cursor.execute(sql, params)).'
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.$EXEC(f"...", ...)
+          - pattern: $CUR.$EXEC("..." % $V, ...)
+          - pattern: $CUR.$EXEC("...".format(...), ...)
+          - pattern: $CUR.$EXEC("..." + $V, ...)
+          - patterns:
+              - pattern-inside: |
+                  $Q = f"..."
+                  ...
+              - pattern: $CUR.$EXEC($Q, ...)
+          - patterns:
+              - pattern-inside: |
+                  $Q = "..." % $V
+                  ...
+              - pattern: $CUR.$EXEC($Q, ...)
+          - patterns:
+              - pattern-inside: |
+                  $Q = "...".format(...)
+                  ...
+              - pattern: $CUR.$EXEC($Q, ...)
+      - metavariable-regex:
+          metavariable: $EXEC
+          regex: ^(execute|executemany|executescript|raw|text)$

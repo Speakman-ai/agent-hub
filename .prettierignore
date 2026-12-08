@@ -7,6 +7,8 @@ client/package-lock.json
 *.sqlite
 *.db
 server/provisioning/templates/*/files/
+# Opengrep rule test targets: line annotations must stay where they are.
+server/security-audit/rules/opengrep/tests/
 
 # Generated bundles: regenerating them would reintroduce a format:check failure
 # every time. See scripts/generate-mobile-rrweb-bundle.mjs.
