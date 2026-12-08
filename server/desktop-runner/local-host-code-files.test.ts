@@ -32,7 +32,11 @@ beforeEach(() => {
 
 afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
 
-function host(sessionKnown = true, isFolderBusy?: (folder: string) => boolean) {
+function host(
+  sessionKnown = true,
+  isFolderBusy?: (folder: string) => boolean,
+  hasRunningShellIn?: (folder: string) => boolean,
+) {
   const sessions = new Map<string, HostSessionRow>(
     sessionKnown
       ? [['cloud-s1', { id: 'cloud-s1', agent_id: 'local-dev', engine: 'codex', model: 'gpt' }]]
@@ -64,6 +68,7 @@ function host(sessionKnown = true, isFolderBusy?: (folder: string) => boolean) {
     send: (msg) => sent.push(msg as HostOutboundMessage),
     logger: { warn: () => {} },
     ...(isFolderBusy ? { isFolderBusy } : {}),
+    ...(hasRunningShellIn ? { hasRunningShellIn } : {}),
   };
   const runner = createLocalRunnerHost(deps);
   const ask = async (op: Record<string, unknown>) => {
@@ -139,6 +144,23 @@ describe('code-files on the machine', () => {
     expect(saved).toMatchObject({ status: 409, body: { error: 'agent_running' } });
     expect(asked).toEqual([folder]);
     expect(fs.readFileSync(path.join(folder, 'a.txt'), 'utf8')).toBe('one\n');
+  });
+
+  it('refuses a save while a background shell of this computer runs in the folder', async () => {
+    let shellRunning = true;
+    const { ask } = host(true, undefined, (f) => shellRunning && f === folder);
+    const read = await ask({ op: 'read', path: 'a.txt' });
+    const save = () =>
+      ask({ op: 'write', path: 'a.txt', content: 'two\n', version: read.body.version });
+    expect(await save()).toMatchObject({
+      status: 409,
+      body: { error: 'background_shell_running' },
+    });
+    expect(fs.readFileSync(path.join(folder, 'a.txt'), 'utf8')).toBe('one\n');
+
+    shellRunning = false;
+    expect((await save()).status).toBe(200);
+    expect(fs.readFileSync(path.join(folder, 'a.txt'), 'utf8')).toBe('two\n');
   });
 
   it('answers 404 for a session that never ran here', async () => {

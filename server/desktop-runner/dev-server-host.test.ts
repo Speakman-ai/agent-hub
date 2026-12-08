@@ -27,6 +27,7 @@ describe('backgroundShellDevServerHost', () => {
       cwd: '/w',
       label: 'preview',
       watch: false,
+      service: true,
     });
     expect(host.status('sh1')).toEqual({ running: true, status: 'running', exitCode: null });
     expect(host.logTail('sh1', 50)).toEqual(['ready']);

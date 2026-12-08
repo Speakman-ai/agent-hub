@@ -19,7 +19,8 @@ export function backgroundShellDevServerHost(runtime: ShellRuntime, label: strin
   return {
     start: ({ sessionId, projectId, command, cwd }) =>
       // Not watched: a dev server runs until stopped and must not wake the agent.
-      runtime.start({ sessionId, projectId, command, cwd, label, watch: false }).id,
+      // A service shell: it serves the app, so browser saves do not wait for it.
+      runtime.start({ sessionId, projectId, command, cwd, label, watch: false, service: true }).id,
     stop: async (shellId) => {
       await runtime.stop(shellId);
     },

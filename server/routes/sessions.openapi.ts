@@ -2124,10 +2124,10 @@ registerPath({
     404: errorResponse('Session not found or has no worktree.'),
     409: {
       description:
-        "Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), or the session's agent turn is running and may be writing files (`agent_running`).",
+        'Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), an agent turn is running in the folder and may be writing files (`agent_running`), or a background shell the agent started is still running in the folder (`background_shell_running`).',
       content: jsonContent(
         z.object({
-          error: z.enum(['stale_version', 'agent_running']),
+          error: z.enum(['stale_version', 'agent_running', 'background_shell_running']),
           message: z.string(),
           currentVersion: z.string().nullable().optional(),
         }),
