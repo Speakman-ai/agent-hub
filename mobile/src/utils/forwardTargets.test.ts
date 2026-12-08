@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { describe, it, expect } from 'vitest';
-import { filterForwardTargets } from './forwardTargets';
+import { filterForwardTargets, otherForwardRecipients } from './forwardTargets';
 const source = {
   id: 'src-1',
   name: 'Hub Frontend',
@@ -68,5 +68,23 @@ describe('filterForwardTargets (mobile)', () => {
     const inactiveSource = { ...source, active: false };
     const result = filterForwardTargets([inactiveSource, siblingA], inactiveSource);
     expect(result.map((a: any) => a.id)).toEqual(['sib-a']);
+  });
+});
+
+describe('otherForwardRecipients', () => {
+  it('drops the caller, sorts by name, and tolerates bad input', () => {
+    const list = {
+      members: [
+        { userId: 'me', username: 'ryan' },
+        { userId: 'u-z', username: 'zoe' },
+        { userId: 'u-a', username: 'ana' },
+        { username: 'no-id' },
+      ],
+    };
+    expect(otherForwardRecipients(list, 'me')).toEqual([
+      { userId: 'u-a', username: 'ana' },
+      { userId: 'u-z', username: 'zoe' },
+    ]);
+    expect(otherForwardRecipients(undefined, 'me')).toEqual([]);
   });
 });

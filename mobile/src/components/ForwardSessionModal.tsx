@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import AppIcon from './AppIcon';
 import { colors } from '../theme/colors';
-import { filterForwardTargets } from '../utils/forwardTargets';
+import { filterForwardTargets, otherForwardRecipients } from '../utils/forwardTargets';
 import {
   modelsForEngine,
   ENGINE_DEFAULT_MODELS,
@@ -32,8 +32,30 @@ export default function ForwardSessionModal({
   onForward,
   onForwarded,
   onError,
+  // Optional: resolves the org's members so the session can be handed to
+  // someone else. Hidden when absent or nobody else is in the org.
+  loadMembers,
+  currentUserId,
 }: any) {
   const [selectedAgentId, setSelectedAgentId] = useState<any>(null);
+  const [members, setMembers] = useState<any[]>([]);
+  // '' means "me": the forward keeps the source session's owner.
+  const [recipientId, setRecipientId] = useState('');
+  const toOtherUser = !!recipientId;
+  useEffect(() => {
+    if (!visible || typeof loadMembers !== 'function') return;
+    let cancelled = false;
+    Promise.resolve(loadMembers())
+      .then((list: any) => {
+        if (!cancelled) setMembers(otherForwardRecipients(list, currentUserId));
+      })
+      .catch(() => {
+        if (!cancelled) setMembers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, loadMembers, currentUserId]);
   const [prompt, setPrompt] = useState('');
   const [autoStart, setAutoStart] = useState(false);
   // A model override tagged with the agent id it was picked for. Storing the
@@ -93,6 +115,7 @@ export default function ForwardSessionModal({
     setSelectedAgentId(null);
     setPrompt('');
     setAutoStart(false);
+    setRecipientId('');
     setModelChoice(null);
     setError(null);
     setSubmitting(false);
@@ -110,7 +133,8 @@ export default function ForwardSessionModal({
       const result = await onForward({
         targetAgentId: selectedAgentId,
         prompt: prompt.trim() || undefined,
-        autoStart,
+        autoStart: toOtherUser ? false : autoStart,
+        targetUserId: recipientId || undefined,
         model: model || undefined,
         // Only send an engine override when the pick moves off the target
         // agent's own engine; otherwise the server keeps inheriting it.
@@ -189,6 +213,37 @@ export default function ForwardSessionModal({
               </ScrollView>
 
               <View style={styles.controls}>
+                {members.length > 0 && (
+                  <View style={styles.modelSection}>
+                    <Text style={styles.label}>Send to</Text>
+                    <View style={styles.modelChips}>
+                      {[{ userId: '', username: 'Me' }, ...members].map((m: any) => {
+                        const active = m.userId === recipientId;
+                        return (
+                          <TouchableOpacity
+                            key={m.userId || 'me'}
+                            style={[styles.modelChip, active && styles.modelChipActive]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Send to ${m.username}`}
+                            onPress={() => setRecipientId(m.userId)}
+                          >
+                            <Text
+                              style={[styles.modelChipText, active && styles.modelChipTextActive]}
+                            >
+                              {m.username}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    {toOtherUser && (
+                      <Text style={styles.modelEngineHint}>
+                        The new session will belong to them and run on their AI account. They get a
+                        notification and start it themselves.
+                      </Text>
+                    )}
+                  </View>
+                )}
                 {selectedAgent && hasAnyModels && (
                   <View style={styles.modelSection}>
                     <Text style={styles.label}>Model</Text>
@@ -243,14 +298,16 @@ export default function ForwardSessionModal({
                   placeholderTextColor={colors.gray500}
                   style={styles.textarea}
                 />
-                <View style={styles.autoStartRow}>
-                  <Text style={styles.autoStartLabel}>Auto-start target agent</Text>
-                  <Switch
-                    value={autoStart}
-                    onValueChange={setAutoStart}
-                    trackColor={{ true: colors.blue400, false: colors.gray700 }}
-                  />
-                </View>
+                {!toOtherUser && (
+                  <View style={styles.autoStartRow}>
+                    <Text style={styles.autoStartLabel}>Auto-start target agent</Text>
+                    <Switch
+                      value={autoStart}
+                      onValueChange={setAutoStart}
+                      trackColor={{ true: colors.blue400, false: colors.gray700 }}
+                    />
+                  </View>
+                )}
                 {error && <Text style={styles.error}>{error}</Text>}
               </View>
             </>

@@ -214,6 +214,8 @@ import {
 } from '../request-idempotency.js';
 import { canViewProject } from '../project-visibility.js';
 import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
+import { resolveForwardRecipient } from '../session-forward-recipient.js';
+import { getUserById } from '../users-store.js';
 import {
   acquireSessionWorktreeLock,
   isSessionWorktreeLocked,
@@ -3844,6 +3846,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     autoStart?: boolean;
     model?: string;
     engine?: string;
+    targetUserId?: string;
   }
 
   /**
@@ -3870,6 +3873,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
    *   model          (optional) — override the model the new session runs. Must be valid for the
    *                                resolved engine (400 otherwise). Defaults to the target agent's
    *                                own effective model.
+   *   targetUserId   (optional) — hand the new session to another org member. They own it and
+   *                                must be able to view the target agent's project. autoStart is
+   *                                refused, since the run would spend the recipient's AI account.
    *
    * Limits: prompt max 50k chars; without messageIds only last 200 messages are forwarded;
    *         with messageIds, 400 if count exceeds 200 or content exceeds 500 KB.
@@ -3885,6 +3891,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         autoStart,
         model: requestedModel,
         engine: requestedEngine,
+        targetUserId,
       } = req.body as ForwardBody;
 
       if (!targetAgentId) {
@@ -3927,6 +3934,31 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         return res.status(400).json({
           error: `Agent "${targetAgentId}" is not marked as Dev`,
           code: 'no_session_agent',
+        });
+      }
+
+      let callerOrgId: string | null = (req as AuthenticatedRequest).authOrgId ?? null;
+      if (!callerOrgId && targetUserId) {
+        try {
+          callerOrgId = getActiveOrgId();
+        } catch {
+          callerOrgId = null;
+        }
+      }
+      const recipient = resolveForwardRecipient({
+        targetUserId,
+        sourceOwnerId: getSessionOwner(String(req.params.sessionId)),
+        orgId: callerOrgId,
+        targetProject: targetFound.project,
+      });
+      if (recipient.kind === 'error') {
+        return res.status(recipient.status).json({ error: recipient.error, code: recipient.code });
+      }
+      const toOtherUser = recipient.kind === 'user';
+      if (toOtherUser && autoStart) {
+        return res.status(400).json({
+          error: 'Auto-start is not available when forwarding to another user',
+          code: 'recipient_auto_start',
         });
       }
 
@@ -3988,7 +4020,15 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         parts.push(prompt.trim());
         parts.push('');
       }
-      parts.push(`--- Forwarded from session with ${sourceAgentName} ---`);
+      const senderUid = (req as AuthenticatedRequest).authUserId ?? null;
+      const senderName = toOtherUser
+        ? (senderUid ? getUserById(senderUid)?.username : null) || 'a teammate'
+        : null;
+      parts.push(
+        senderName
+          ? `--- Forwarded by ${senderName} from session with ${sourceAgentName} ---`
+          : `--- Forwarded from session with ${sourceAgentName} ---`,
+      );
       parts.push('');
       parts.push(transcript);
       parts.push('');
@@ -4014,7 +4054,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (overrideEngine && (config.engineValidModels?.[overrideEngine]?.length ?? 0) === 0) {
         return res.status(400).json({ error: `engine "${overrideEngine}" is not a valid engine` });
       }
-      const fwdOwnerUid = getSessionOwner(String(req.params.sessionId));
+      const fwdOwnerUid = recipient.ownerUserId;
       const engine =
         overrideEngine ||
         resolveAgentSpawnEngineAndModel(
@@ -4050,8 +4090,11 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       // Forwarded session inherits ownership from the source — the caller
       // must own the source (gated by the prefix middleware above), and the
       // forwarded transcript should stay strictly with that same user.
-      inheritOwnerFromSession(newSessionId, String(req.params.sessionId));
-      const spawnedFromSessionId = orchestrateSpawnParentId(sourceSession);
+      if (toOtherUser) setSessionOwner(newSessionId, recipient.ownerUserId);
+      else inheritOwnerFromSession(newSessionId, String(req.params.sessionId));
+      // A session handed to someone else is not a worker of the sender's
+      // Orchestrate chat.
+      const spawnedFromSessionId = toOtherUser ? null : orchestrateSpawnParentId(sourceSession);
       if (spawnedFromSessionId) {
         stmts.markSessionSpawnedFrom.run(spawnedFromSessionId, newSessionId);
       }
@@ -4087,6 +4130,15 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         targetAgentId,
         session: newSessionWire,
         forwardedMessageId,
+        ...(toOtherUser
+          ? {
+              projectId: targetFound.project.id,
+              ownerUserId: recipient.ownerUserId,
+              forwardedToUserId: recipient.ownerUserId,
+              forwardedToUsername: recipient.username,
+              forwardedByName: senderName,
+            }
+          : {}),
       });
 
       // Optionally auto-start the target agent (fire-and-forget like background tasks).
@@ -4103,7 +4155,15 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         });
       }
 
-      res.status(201).json({ session: newSessionWire, forwardedMessageId });
+      res.status(201).json({
+        session: newSessionWire,
+        forwardedMessageId,
+        ...(toOtherUser
+          ? {
+              forwardedTo: { userId: recipient.ownerUserId, username: recipient.username },
+            }
+          : {}),
+      });
     } catch (err) {
       console.error('Forward session error:', err);
       res.status(500).json({ error: (err as Error).message });

@@ -634,6 +634,10 @@ export const ForwardSessionRequestSchema = z.object({
     description:
       'Override the model the new session runs. Must be valid for the resolved engine, otherwise 400. Defaults to the target agent’s own effective model.',
   }),
+  targetUserId: z.string().optional().openapi({
+    description:
+      'Hand the new session to another member of the caller’s organization. The recipient owns it and must be able to view the target agent’s project (404 when not a member, 400 when they cannot view the project). Cannot be combined with autoStart. Defaults to the source session’s owner.',
+  }),
 });
 
 /**
@@ -894,7 +898,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Forward a session’s conversation to another agent',
   description:
-    'Creates a new session on the target agent seeded with the forwarded transcript as the initial user message. The target agent may live in a different project (cross-project forwarding); the caller must own the source session and be able to view the target agent’s project, otherwise 404. The new session inherits the source session’s owner.',
+    'Creates a new session on the target agent seeded with the forwarded transcript as the initial user message. The target agent may live in a different project (cross-project forwarding); the caller must own the source session and be able to view the target agent’s project, otherwise 404. The new session inherits the source session’s owner, unless targetUserId hands it to another organization member, who then owns it and is notified.',
   request: {
     params: sessionIdParams,
     body: { content: jsonContent(ForwardSessionRequestSchema) },
@@ -904,13 +908,22 @@ registerPath({
       description:
         'New forwarded session plus the pre-stored forwarded message id (null when autoStart).',
       content: jsonContent(
-        z.object({ session: SessionComponent, forwardedMessageId: z.string().nullable() }),
+        z.object({
+          session: SessionComponent,
+          forwardedMessageId: z.string().nullable(),
+          forwardedTo: z
+            .object({ userId: z.string(), username: z.string() })
+            .optional()
+            .openapi({ description: 'Present when the session was handed to another user.' }),
+        }),
       ),
     },
     400: errorResponse(
-      'Validation failed, no messages to forward, or forwarded content too large.',
+      'Validation failed, no messages to forward, forwarded content too large, the recipient cannot view the target project, or autoStart was combined with another recipient.',
     ),
-    404: errorResponse('Source session not found, or target agent not found / not viewable.'),
+    404: errorResponse(
+      'Source session not found, target agent not found / not viewable, or recipient not in the organization.',
+    ),
     503: errorResponse('Auto-start requested but the chat handler is not initialized.'),
   },
 });

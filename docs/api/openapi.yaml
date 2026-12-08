@@ -15106,6 +15106,7 @@ components:
               additionalProperties: false
             browser_sign_in: *a3
             approval_requested: *a3
+            session_shared: *a3
             session_completed: *a3
             session_poller: *a3
             reminder: *a3
@@ -15166,6 +15167,7 @@ components:
                     - awaiting_feedback
                     - browser_sign_in
                     - approval_requested
+                    - session_shared
                     - session_completed
                     - session_poller
                     - reminder
@@ -15200,6 +15202,7 @@ components:
                   - awaiting_feedback
                   - browser_sign_in
                   - approval_requested
+                  - session_shared
                   - session_completed
                   - session_poller
                   - reminder
@@ -32055,7 +32058,7 @@ paths:
       tags:
         - Sessions
       summary: Forward a session’s conversation to another agent
-      description: Creates a new session on the target agent seeded with the forwarded transcript as the initial user message. The target agent may live in a different project (cross-project forwarding); the caller must own the source session and be able to view the target agent’s project, otherwise 404. The new session inherits the source session’s owner.
+      description: Creates a new session on the target agent seeded with the forwarded transcript as the initial user message. The target agent may live in a different project (cross-project forwarding); the caller must own the source session and be able to view the target agent’s project, otherwise 404. The new session inherits the source session’s owner, unless targetUserId hands it to another organization member, who then owns it and is notified.
       parameters:
         - schema:
             type: string
@@ -32092,6 +32095,9 @@ paths:
                 model:
                   type: string
                   description: Override the model the new session runs. Must be valid for the resolved engine, otherwise 400. Defaults to the target agent’s own effective model.
+                targetUserId:
+                  type: string
+                  description: Hand the new session to another member of the caller’s organization. The recipient owns it and must be able to view the target agent’s project (404 when not a member, 400 when they cannot view the project). Cannot be combined with autoStart. Defaults to the source session’s owner.
               required:
                 - targetAgentId
       responses:
@@ -32107,17 +32113,28 @@ paths:
                   forwardedMessageId:
                     type: string
                     nullable: true
+                  forwardedTo:
+                    type: object
+                    properties:
+                      userId:
+                        type: string
+                      username:
+                        type: string
+                    required:
+                      - userId
+                      - username
+                    description: Present when the session was handed to another user.
                 required:
                   - session
                   - forwardedMessageId
         "400":
-          description: Validation failed, no messages to forward, or forwarded content too large.
+          description: Validation failed, no messages to forward, forwarded content too large, the recipient cannot view the target project, or autoStart was combined with another recipient.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "404":
-          description: Source session not found, or target agent not found / not viewable.
+          description: Source session not found, target agent not found / not viewable, or recipient not in the organization.
           content:
             application/json:
               schema:

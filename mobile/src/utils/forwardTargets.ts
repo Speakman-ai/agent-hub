@@ -24,3 +24,15 @@ export function filterForwardTargets(agents: any, sourceAgent: any) {
   const ordered = [...sameProject, ...otherProjects];
   return self ? [self, ...ordered] : ordered;
 }
+
+/**
+ * Org members the session can be handed to: everyone but the caller, sorted
+ * by name. Mirrors the web client's `otherForwardRecipients`.
+ */
+export function otherForwardRecipients(list: any, currentUserId: any) {
+  const raw = Array.isArray(list) ? list : Array.isArray(list?.members) ? list.members : [];
+  return raw
+    .filter((m: any) => m && typeof m.userId === 'string' && m.userId && m.userId !== currentUserId)
+    .map((m: any) => ({ userId: m.userId, username: m.username || m.userId }))
+    .sort((a: any, b: any) => a.username.localeCompare(b.username));
+}

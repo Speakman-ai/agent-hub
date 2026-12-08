@@ -6,6 +6,7 @@ import { useApp } from '../context/AppContext';
 import { colors } from '../theme/colors';
 import { SidebarContext } from '../context/SidebarContext';
 import { api } from '../utils/api';
+import { getAuthRecord } from '../utils/auth';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   engineOptionsFromConfig,
@@ -274,13 +275,27 @@ export default function TopBar({ onOpenChatChannel }: TopBarProps = {}) {
         agents={agents || []}
         sessionId={activeSessionId}
         modelConfig={modelConfig}
+        loadMembers={api.hubChat.members}
+        currentUserId={getAuthRecord()?.user?.id ?? null}
         onClose={() => setShowForward(false)}
-        onForward={({ targetAgentId, prompt, autoStart, model, engine }: any) =>
-          api.forwardSession(activeSessionId, { targetAgentId, prompt, autoStart, model, engine })
+        onForward={({ targetAgentId, prompt, autoStart, model, engine, targetUserId }: any) =>
+          api.forwardSession(activeSessionId, {
+            targetAgentId,
+            prompt,
+            autoStart,
+            model,
+            engine,
+            targetUserId,
+          })
         }
         onForwarded={(result: any) => {
           const session = result?.session;
           if (!session) return;
+          // Handed to someone else: it is theirs now, so stay here.
+          if (result?.forwardedTo) {
+            Alert.alert('Session sent', `Sent to ${result.forwardedTo.username}`);
+            return;
+          }
           // Reuse the handoff-open path: flips activeAgent + activeSession,
           // stashing targetSessionId in pendingSessionIdRef so the sessions
           // loader honors it instead of clobbering with data[0].id.

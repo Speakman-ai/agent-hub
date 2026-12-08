@@ -346,6 +346,28 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
       };
     }
 
+    case 'session_forwarded': {
+      // Only a forward handed to another user notifies; forwarding to
+      // yourself already navigates you into the new session.
+      const recipient = str(data.forwardedToUserId);
+      const session = (data.session ?? {}) as { id?: unknown; name?: unknown; agent_id?: unknown };
+      const sessionId = str(session.id);
+      if (!recipient || !sessionId) return null;
+      const name = str(session.name);
+      const who = str(data.forwardedByName) ?? 'A teammate';
+      return {
+        category: 'session_shared',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title: 'Session forwarded to you',
+        body: `${who} forwarded ${name ? `"${name}"` : 'a session'} to you`,
+        data: { sessionId, agentId: str(session.agent_id), type: 'session_shared' },
+        projectId: str(data.projectId) ?? null,
+        sourceKey: `session_shared:${sessionId}`,
+        recipients: { kind: 'users', userIds: [recipient] },
+      };
+    }
+
     case 'browser_login_requested': {
       const sessionId = broadcastSessionId(data);
       const request = (data.request ?? {}) as { requestId?: unknown; domain?: unknown };
