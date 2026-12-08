@@ -583,6 +583,7 @@ import { logBrowserCapabilityAtBoot } from './browser-capability.js';
 import { PtyHost } from './terminal/pty-host.js';
 import { PtySession } from './terminal/pty-session.js';
 import { buildTerminalShellEnv } from './terminal/terminal-shell-env.js';
+import { sandboxTerminalLaunch } from './terminal/terminal-sandbox.js';
 import { attachTerminalWebSocket } from './terminal/terminal-websocket.js';
 import { attachBrowserScreencastWebSocket } from './browser-screencast-websocket.js';
 import { installCloudCapture } from './browser-devtools.js';
@@ -2372,6 +2373,15 @@ export const ptyHost = new PtyHost({
         buildTerminalShellEnv(found.project, {
           envKind: env.kind,
           ownerUserId: session.owner_user_id ?? null,
+        }),
+      // The shell runs as the Hub's OS user; confine it to this session's
+      // worktree so it cannot read other sessions' folders or the data dir.
+      wrapLaunch: (launch, env) =>
+        sandboxTerminalLaunch(launch, {
+          sessionId,
+          projectId: found.project.id,
+          envKind: env.kind,
+          resolveWorktreePath: async () => (await env.mountWorktree()).hostPath,
         }),
     });
   },
