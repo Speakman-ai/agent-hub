@@ -1,8 +1,7 @@
 import ChangesSidebar from './codeview/ChangesTree';
-import ProjectSessionSections from './ProjectSessionSections';
+import ProjectSessionSections, { type AgentRunSections } from './ProjectSessionSections';
 import type { SessionRunSection } from '@shared/utils/sessionRunSections';
 import { useFilesSplit } from './codeview/useFilesSplit';
-import ProjectIcon from './ProjectIcon';
 import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
 import { useState, useEffect, useMemo, useRef } from 'react';
@@ -22,8 +21,6 @@ import {
   Archive,
   RotateCcw,
   Loader2,
-  Lock,
-  GripVertical,
   Bot,
   MonitorPlay,
   PanelLeftClose,
@@ -69,7 +66,6 @@ import Tooltip from './Tooltip';
 import NotificationBell from './NotificationBell';
 import BrandLogo from './BrandLogo';
 import KanbanSidebarEpicsPanel from './KanbanSidebarEpicsPanel';
-import { isWorkflowProject } from '../utils/projectMode';
 import {
   readCollapsedSessionFolders,
   writeCollapsedSessionFolders,
@@ -81,18 +77,7 @@ import {
   writeSelectedOrganization,
   type SidebarOrgSection,
 } from '../utils/sidebarOrgSections';
-import {
-  currentCollapsedProjectsKey,
-  readCollapsedProjects,
-  writeCollapsedProjects,
-} from '../utils/sidebarProjectCollapse';
-import {
-  createCollapsedProjectSaver,
-  fromCollapsedMap,
-  mergeHydratedCollapsedProjects,
-  normalizeCollapsedProjects,
-  toCollapsedMap,
-} from '@shared/utils/sidebarProjectCollapse';
+import { currentCollapsedProjectsKey } from '../utils/sidebarProjectCollapse';
 import { api } from '../utils/api';
 import { useRequestScope } from '../utils/requestScope';
 import { rosterAgents, type OrganizationAgent } from '@shared/utils/organization-agents';
@@ -100,14 +85,6 @@ import { hubPaneFromLegacyView, parseHubPane, type HubWorkspacePane } from '@sha
 import type { OrganizationChatTarget } from './OrganizationAgentsPanel';
 import { hubSidebarSessions } from '../utils/shellMode';
 import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
-
-/**
- * The one API call the collapsed-project saver makes. Module scope so every
- * per-account saver shares the same function identity — the account binding
- * lives in the saver's lifetime, not in this closure.
- */
-const putCollapsedProject = (projectId: string, collapsed: boolean) =>
-  api.putMySidebarCollapsedProject(projectId, collapsed);
 
 const FOOTER_LINK_CLASS =
   'w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 text-sm transition-colors text-gray-400 hover:bg-gray-800/50 hover:text-gray-200';
@@ -122,6 +99,7 @@ export default function Sidebar({
   projects = [],
   agents: _agents,
   activeAgentId,
+  selectedProjectId,
   onSelectAgent,
   /** Fetch session lists for sidebar expand without switching the open chat. */
   onExpandAgent,
@@ -183,13 +161,6 @@ export default function Sidebar({
   onOpenProject,
   onImportProject,
   onOpenFolder,
-  /**
-   * Persist a new sidebar project order. Called with the full `projects`
-   * id list in the desired order (the parent is responsible for the
-   * optimistic local-state update + API call). When omitted, drag-and-drop
-   * is disabled and project headers render without the grip handle.
-   */
-  onReorderProjects,
   /**
    * Open the in-app PR detail view: `(projectId, prNumber) => void`. Used for
    * Agent Hub-native PR links, which are client routes rather than external
@@ -291,54 +262,8 @@ export default function Sidebar({
   useEffect(() => {
     writeCollapsedSessionFolders(collapsedFolders);
   }, [collapsedFolders]);
-  /**
-   * Which projects are collapsed in the project list. The authoritative store
-   * is per-USER on the server (`/api/auth/me/sidebar-collapsed-projects`), so
-   * the same account sees the same collapsed projects on every device and
-   * surface. localStorage is seeded synchronously here purely so the first
-   * paint after a reload matches what the user last saw rather than flashing
-   * every project open while the hydration fetch is in flight — and it is
-   * keyed per account, so a second user signing in on this browser never
-   * inherits the first user's view (see utils/sidebarProjectCollapse).
-   */
-  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, any>>(() =>
-    toCollapsedMap(readCollapsedProjects()),
-  );
-  /**
-   * Toggles made before the hydration fetch resolved. They win over the server
-   * list when it lands — otherwise a click a few hundred ms too early would
-   * visibly snap back, and the reverted value is what the cache would persist.
-   */
-  const pendingCollapseEditsRef = useRef<Record<string, boolean>>({});
-  const collapseHydratedRef = useRef(false);
-  /**
-   * Serializes + coalesces the save PUTs per project. Rapid clicks would
-   * otherwise race and could leave the account holding the opposite of what
-   * the UI shows — a divergence that only surfaces on the next reload.
-   *
-   * The saver belongs to ONE account: its queue holds values, and the auth
-   * token is only read when a value is finally dispatched. The hydration
-   * effect below retires it and installs a replacement whenever the account
-   * changes, so a toggle queued by the previous user can never be written to
-   * the new user's preferences. Seeded eagerly so a click landing between
-   * first render and the first effect flush still has somewhere to go.
-   */
-  /**
-   * Which account the current collapse state belongs to. Re-running hydration
-   * when this changes covers a sign-out/sign-in that doesn't remount Sidebar.
-   */
+  /** Which account the sidebar's per-project data belongs to. */
   const collapseAccountKey = currentCollapsedProjectsKey();
-  const collapseSaverRef = useRef(createCollapsedProjectSaver(putCollapsedProject));
-  const collapseSaverAccountKeyRef = useRef(collapseAccountKey);
-  // The first render needs an eager saver so a click cannot land before the
-  // hydration effect. Retire and replace it synchronously on an account
-  // change; otherwise a pre-effect queue would be orphaned when the effect
-  // installs the account-bound saver.
-  if (collapseSaverAccountKeyRef.current !== collapseAccountKey) {
-    collapseSaverRef.current.cancel();
-    collapseSaverRef.current = createCollapsedProjectSaver(putCollapsedProject);
-    collapseSaverAccountKeyRef.current = collapseAccountKey;
-  }
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, any>>({});
   /** Agent rows whose session list is expanded in the sidebar (independent of the open chat). */
   const [expandedAgents, setExpandedAgents] = useState<Record<string, any>>({});
@@ -415,16 +340,7 @@ export default function Sidebar({
     );
   }, [projects, orgLinks]);
   const activeOrgSection = activeOrganizationSection(orgSections, selectedOrgId);
-  // Organizations no longer filter or group the list; the project switcher
-  // groups by the person's own labels.
-  const sidebarEntries = useMemo(
-    (): { project: any; index: number }[] =>
-      projects.map((project: any, index: number) => ({
-        project,
-        index,
-      })),
-    [projects],
-  );
+
   const selectOrganization = (id: string) => {
     setStoredOrgId(id);
     writeSelectedOrganization(id);
@@ -497,11 +413,6 @@ export default function Sidebar({
       // Leave the sidebar as it is; the organizations page can retry.
     }
   };
-  // Project drag-and-drop state. `draggedProjectId` is the row the user
-  // is currently dragging; `dragOverProjectId` is whichever other row has
-  // a pending drop indicator. Both reset on dragend / drop / cancel.
-  const [draggedProjectId, setDraggedProjectId] = useState<any>(null);
-  const [dragOverProjectId, setDragOverProjectId] = useState<any>(null);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<any>(null);
   const [editingSessionName, setEditingSessionName] = useState('');
@@ -518,46 +429,6 @@ export default function Sidebar({
       prev[activeAgentId] ? prev : { ...prev, [activeAgentId]: true },
     );
   }, [activeAgentId]);
-
-  // Hydrate the collapsed-project list from the caller's account. A failure
-  // (offline, or a caller with no per-user row) leaves the cached view in
-  // place rather than expanding everything. Re-runs when the signed-in account
-  // changes so the new user never keeps looking at the previous one's state.
-  useEffect(() => {
-    let cancelled = false;
-    const accountSaver = collapseSaverRef.current;
-    // Repaint from the incoming account's own cache before its fetch lands —
-    // otherwise the previous account's collapsed projects stay on screen for
-    // the duration of the request, and indefinitely if it fails.
-    collapseHydratedRef.current = false;
-    pendingCollapseEditsRef.current = {};
-    setCollapsedProjects(toCollapsedMap(readCollapsedProjects()));
-    api
-      .getMySidebarCollapsedProjects()
-      .then((data: any) => {
-        if (cancelled) return;
-        const merged = mergeHydratedCollapsedProjects(
-          normalizeCollapsedProjects(data?.sidebarCollapsedProjects),
-          pendingCollapseEditsRef.current,
-        );
-        collapseHydratedRef.current = true;
-        pendingCollapseEditsRef.current = {};
-        setCollapsedProjects(toCollapsedMap(merged));
-        writeCollapsedProjects(merged);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        collapseHydratedRef.current = true;
-        pendingCollapseEditsRef.current = {};
-      });
-    return () => {
-      cancelled = true;
-      // Runs before the next effect body (account change) and on unmount
-      // (sign-out). Either way the queued toggles belong to an account that is
-      // no longer the one we'd authenticate as.
-      accountSaver.cancel();
-    };
-  }, [collapseAccountKey]);
 
   const focusSession = (agentId: any, sessionId: any) => {
     if (onFocusSession) {
@@ -595,20 +466,6 @@ export default function Sidebar({
   const footerServerGitHash = electronSuppressHealthFetch
     ? (electronHealthSnapshot?.gitHash ?? null)
     : serverGitHash;
-
-  const toggleProjectCollapse = (projectId: any, e: any) => {
-    e.stopPropagation();
-    const collapsed = !collapsedProjects[projectId];
-    const next = { ...collapsedProjects, [projectId]: collapsed };
-    setCollapsedProjects(next);
-    if (!collapseHydratedRef.current) pendingCollapseEditsRef.current[projectId] = collapsed;
-    writeCollapsedProjects(fromCollapsedMap(next));
-    // Serialized + coalesced per project, so double-clicking can't land the
-    // PUTs out of order and leave the account inverted relative to the UI.
-    // Still fire-and-forget: the optimistic local state is already correct and
-    // the saver swallows failures.
-    void collapseSaverRef.current.save(projectId, collapsed);
-  };
 
   const toggleAgentCollapse = (agentId: any, e: any) => {
     e.stopPropagation();
@@ -679,24 +536,6 @@ export default function Sidebar({
     { pane: 'org', label: 'Server', icon: BarChart3, testId: 'sidebar-home-server' },
   ];
 
-  // Move `sourceId` into the slot currently occupied by `targetId`,
-  // preserving the order of every other project. Hands the resulting
-  // full id list (every project the sidebar received, not just the
-  // rendered subset) back to the parent so the server reorder payload
-  // matches the caller-visible set.
-  const handleReorderDrop = (sourceId: any, targetId: any) => {
-    if (!onReorderProjects) return;
-    if (!sourceId || !targetId || sourceId === targetId) return;
-    const ids = projects.map((p: any) => p.id);
-    const srcIdx = ids.indexOf(sourceId);
-    const tgtIdx = ids.indexOf(targetId);
-    if (srcIdx === -1 || tgtIdx === -1) return;
-    ids.splice(srcIdx, 1);
-    const insertIdx = srcIdx < tgtIdx ? tgtIdx - 1 : tgtIdx;
-    ids.splice(insertIdx, 0, sourceId);
-    onReorderProjects(ids);
-  };
-
   const isRecent = (dateStr: any) => {
     if (!dateStr) return false;
     const d = dateStr.includes('T') ? new Date(dateStr) : new Date(dateStr + 'Z');
@@ -707,6 +546,12 @@ export default function Sidebar({
   const activeProject = projects.find((p: any) =>
     p.agents.some((a: any) => a.id === activeAgentId),
   );
+  // The project picked in the top bar's switcher; the sidebar shows only it.
+  const sidebarProject =
+    projects.find((p: any) => p.id === selectedProjectId) ??
+    activeProject ??
+    projects.find((p: any) => p.agents?.some((a: any) => a.active !== false)) ??
+    null;
 
   // A session is "actionable" when it must remain visible regardless of collapse state:
   // - it's currently running (tracked via activeTaskSessionIds)
@@ -725,16 +570,6 @@ export default function Sidebar({
 
   const isKanbanView = Boolean(kanbanProjectId);
   const kanbanProject = isKanbanView ? projects.find((p: any) => p.id === kanbanProjectId) : null;
-
-  // The top bar switches projects; bring the active project's row into view.
-  const activeProjectId = activeProject?.id ?? null;
-  useEffect(() => {
-    if (!activeProjectId) return;
-    const rowId = `sidebar-project-row-${activeProjectId}`;
-    Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="sidebar-project-row-"]'))
-      .find((el) => el.dataset.testid === rowId)
-      ?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeProjectId]);
 
   useEffect(() => {
     if (!isKanbanView || !kanbanProjectId) {
@@ -934,1023 +769,760 @@ export default function Sidebar({
             data-testid={activeOrgSection ? 'sidebar-org-projects-heading' : undefined}
             className="px-2 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
           >
-            Projects
+            Agents
           </div>
-          {sidebarEntries.map((entry) => {
-            const { project, index } = entry;
+          {(() => {
+            // The top bar's project switcher picks the project; the sidebar
+            // lists that project's agents only.
+            const project = sidebarProject;
+            if (!project) return null;
             const activeAgents = project.agents.filter((a: any) => a.active !== false);
             if (activeAgents.length === 0) return null;
-
-            const isActiveProject = activeProject?.id === project.id;
-            const isCollapsed = collapsedProjects[project.id];
-            // A project exposes a full-collapse affordance when it has more than
-            // one agent OR is a workflow project. Workflow projects are always
-            // seeded with a single agent, so without the mode check they'd fall
-            // into the single-agent "auto-expand" path and could never be fully
-            // collapsed the way multi-agent projects can (matches mobile, which
-            // collapses every project regardless of agent count). A regular
-            // single-agent project keeps the auto-expand behavior.
-            const canCollapse = activeAgents.length > 1 || isWorkflowProject(project);
-
-            const isBeingDragged = draggedProjectId === project.id;
-            const isDropTarget =
-              dragOverProjectId === project.id &&
-              draggedProjectId &&
-              draggedProjectId !== project.id;
-            const dragEnabled = !!onReorderProjects;
-
             return (
               <div
                 key={project.id}
-                className={`mb-1 flex flex-col ${isBeingDragged ? 'opacity-40' : ''} ${
-                  isDropTarget ? 'border-t-2 border-emerald-500' : 'border-t-2 border-transparent'
-                }`}
+                className="mb-1 flex flex-col"
                 data-testid={`sidebar-project-row-${project.id}`}
-                onDragOver={
-                  dragEnabled
-                    ? (e: any) => {
-                        if (!draggedProjectId || draggedProjectId === project.id) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        if (dragOverProjectId !== project.id) setDragOverProjectId(project.id);
-                      }
-                    : undefined
-                }
-                onDragLeave={
-                  dragEnabled
-                    ? (e: any) => {
-                        // dragleave fires when the pointer crosses into a
-                        // child element too — guard against the indicator
-                        // flickering as the cursor moves over agent rows
-                        // inside the same project block.
-                        if (e.currentTarget.contains(e.relatedTarget)) return;
-                        if (dragOverProjectId === project.id) setDragOverProjectId(null);
-                      }
-                    : undefined
-                }
-                onDrop={
-                  dragEnabled
-                    ? (e: any) => {
-                        e.preventDefault();
-                        const sourceId = e.dataTransfer.getData('text/plain') || draggedProjectId;
-                        handleReorderDrop(sourceId, project.id);
-                        setDraggedProjectId(null);
-                        setDragOverProjectId(null);
-                      }
-                    : undefined
-                }
               >
-                {index > 0 && !isDropTarget && (
-                  <div className="border-t border-gray-800/50 my-2 mx-2" />
-                )}
-                {/* Project header */}
-                <div className="group flex items-center">
-                  {dragEnabled && (
-                    // Grip is the only drag source — making the entire row
-                    // `draggable` would steal the gesture from agent clicks
-                    // and the collapse chevron, which feel like buttons.
-                    // The row keeps its drop-target handlers above.
-                    <span
-                      draggable
-                      data-drag-handle
-                      data-testid={`sidebar-project-drag-handle-${project.id}`}
-                      role="button"
-                      tabIndex={-1}
-                      aria-label="Drag to reorder project"
-                      onDragStart={(e: any) => {
-                        e.stopPropagation();
-                        e.dataTransfer.effectAllowed = 'move';
-                        try {
-                          e.dataTransfer.setData('text/plain', project.id);
-                        } catch {
-                          /* some browsers block setData under certain conditions */
-                        }
-                        // Use the surrounding row as the drag preview so the
-                        // ghost matches what the user is actually moving,
-                        // not a 12px icon.
-                        const row = e.currentTarget.closest(
-                          `[data-testid="sidebar-project-row-${project.id}"]`,
-                        );
-                        if (row) {
-                          try {
-                            e.dataTransfer.setDragImage(row, 0, 0);
-                          } catch {
-                            /* setDragImage can throw in some embedded contexts */
-                          }
-                        }
-                        setDraggedProjectId(project.id);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedProjectId(null);
-                        setDragOverProjectId(null);
-                      }}
-                      className="flex-shrink-0 cursor-grab active:cursor-grabbing px-0.5 py-1 text-gray-700 group-hover:text-gray-500"
-                    >
-                      <GripVertical size={12} />
-                    </span>
-                  )}
-                  <button
-                    onClick={(e: any) => {
-                      if (canCollapse) {
-                        toggleProjectCollapse(project.id, e);
-                      } else {
-                        toggleAgentExpanded(activeAgents[0].id);
-                      }
-                    }}
-                    className={`flex-1 text-left px-2 py-2 rounded-lg flex items-center gap-2 transition-colors ${
-                      isActiveProject && currentView === 'chat'
-                        ? 'text-white'
-                        : 'text-gray-400 hover:text-gray-200'
-                    }`}
-                  >
-                    <ProjectIcon
-                      project={project}
-                      className="w-2.5 h-2.5 rounded-sm block flex-shrink-0"
-                    />
-                    <span className="flex-1 truncate text-sm font-medium">{project.name}</span>
-                    {project.visibility === 'private' && (
-                      <Lock
-                        size={11}
-                        className="text-gray-500 flex-shrink-0"
-                        aria-label="Private project"
-                        data-testid={`project-private-icon-${project.id}`}
-                      />
-                    )}
-                    {project.mode === 'workflow' && (
-                      <span className="text-[10px] font-medium text-violet-400/90 uppercase tracking-wide flex-shrink-0">
-                        Wf
-                      </span>
-                    )}
-                    {canCollapse && (
-                      <span className="text-gray-500 text-2xl leading-none flex items-center">
-                        {isCollapsed ? '▸' : '▾'}
-                      </span>
-                    )}
-                  </button>
-                </div>
+                <div data-testid={`sidebar-project-agents-${project.id}`}>
+                  {(() => {
+                    // Reviewer, Skill Builder, and QA agents live on their own pages.
+                    const visibleAgents = activeAgents.filter((a: any) => !isSidebarHiddenAgent(a));
+                    const renderAgent = (agent: any, run: AgentRunSections) => {
+                      const agentArchived = archivedForAgent(agent.id);
+                      const isActive = activeAgentId === agent.id;
+                      const isExpanded = !!expandedAgents[agent.id];
+                      const allAgentSessions = sessionsForAgent(agent.id);
+                      const isTopLevel = true;
+                      const isLead = agent.role === 'lead';
 
-                {/* Agents within project (auto-expand if single agent) */}
-                {(!isCollapsed || !canCollapse) && (
-                  <div
-                    className={`order-1 ${activeAgents.length > 1 ? 'ml-3' : ''}`}
-                    data-testid={`sidebar-project-agents-${project.id}`}
-                  >
-                    {(() => {
-                      // Reviewer, Skill Builder, and QA agents live on their own pages.
-                      const visibleAgents = activeAgents.filter(
-                        (a: any) => !isSidebarHiddenAgent(a),
-                      );
-
-                      const renderAgent = (
-                        agent: any,
-                        section: SessionRunSection,
-                        first: boolean,
-                        create: (id: string) => void,
-                      ) => {
-                        const ids = new Set(section.sessions.map((s) => s.id));
-                        const agentArchived = archivedForAgent(agent.id).filter((s: any) =>
-                          ids.has(s.id),
-                        );
-                        const isActive = activeAgentId === agent.id;
-                        const isExpanded = !!expandedAgents[agent.id];
-                        const allAgentSessions = sessionsForAgent(agent.id);
-                        const agentSessions = allAgentSessions.filter((s: any) => ids.has(s.id));
-                        const isTopLevel = true;
-                        const isLead = agent.role === 'lead';
-
-                        return (
-                          <div key={agent.id}>
-                            <div
-                              className={`w-full flex items-center gap-1 rounded-lg mb-0.5 transition-colors ${
+                      return (
+                        <div key={agent.id}>
+                          <div
+                            className={`w-full flex items-center gap-1 rounded-lg mb-0.5 transition-colors ${
+                              isActive && currentView === 'chat'
+                                ? 'bg-gray-800 text-white'
+                                : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                // Primary affordance: make this the active chat
+                                // agent and jump to chat. The chevron beside it
+                                // (separate button) expands/collapses the session
+                                // list WITHOUT switching, so a non-active agent's
+                                // sessions can be peeked at too.
+                                onSelectAgent(agent.id);
+                                onNavigate('chat');
+                              }}
+                              className={`flex-1 min-w-0 text-left px-3 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
                                 isActive && currentView === 'chat'
-                                  ? 'bg-gray-800 text-white'
-                                  : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'
+                                  ? 'text-white'
+                                  : 'text-gray-400 hover:text-gray-200'
                               }`}
                             >
+                              <div className="relative flex-shrink-0">
+                                {agent.avatar ? (
+                                  <AgentAvatar
+                                    avatar={agent.avatar}
+                                    color={agent.color}
+                                    size={20}
+                                    apiBase={getServerBase()}
+                                  />
+                                ) : (
+                                  <span
+                                    className={`block ${isTopLevel ? 'w-2.5 h-2.5 rounded-sm' : 'w-2.5 h-2.5 rounded-full'}`}
+                                    style={{ backgroundColor: agent.color }}
+                                  />
+                                )}
+                                {isRecent(agent.lastActivity) && (
+                                  <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 bg-emerald-500 rounded-full border border-gray-900" />
+                                )}
+                              </div>
+                              <span className="flex-1 truncate text-sm">
+                                {agent.name}
+                                {isLead && <span className="text-xs text-gray-600 ml-1">lead</span>}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e: any) => {
+                                e.stopPropagation();
+                                toggleAgentExpanded(agent.id);
+                              }}
+                              aria-expanded={isExpanded}
+                              aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${agent.name} sessions`}
+                              title={isExpanded ? 'Hide sessions' : 'Show sessions'}
+                              className="flex-shrink-0 px-2 py-2 text-gray-500 hover:text-gray-200 transition-colors"
+                            >
+                              <span className="text-lg leading-none">{isExpanded ? '▾' : '▸'}</span>
+                            </button>
+                            {project.mode !== 'workflow' && activeReviews[agent.name] && (
                               <button
                                 type="button"
                                 onClick={() => {
-                                  // Primary affordance: make this the active chat
-                                  // agent and jump to chat. The chevron beside it
-                                  // (separate button) expands/collapses the session
-                                  // list WITHOUT switching, so a non-active agent's
-                                  // sessions can be peeked at too.
-                                  onSelectAgent(agent.id);
-                                  onNavigate('chat');
+                                  const sid = activeReviews[agent.name]?.sessionId;
+                                  if (sid) focusSession(agent.id, sid);
                                 }}
-                                className={`flex-1 min-w-0 text-left px-3 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
-                                  isActive && currentView === 'chat'
-                                    ? 'text-white'
-                                    : 'text-gray-400 hover:text-gray-200'
-                                }`}
+                                className="flex-shrink-0 inline-flex items-center gap-1 px-1.5 py-1 mr-1 rounded text-[10px] font-medium bg-amber-500/20 text-amber-400 animate-pulse cursor-pointer hover:bg-amber-500/30"
+                                title={`Reviewing: ${activeReviews[agent.name].cardTitle}`}
                               >
-                                <div className="relative flex-shrink-0">
-                                  {agent.avatar ? (
-                                    <AgentAvatar
-                                      avatar={agent.avatar}
-                                      color={agent.color}
-                                      size={20}
-                                      apiBase={getServerBase()}
-                                    />
-                                  ) : (
-                                    <span
-                                      className={`block ${isTopLevel ? 'w-2.5 h-2.5 rounded-sm' : 'w-2.5 h-2.5 rounded-full'}`}
-                                      style={{ backgroundColor: agent.color }}
-                                    />
-                                  )}
-                                  {isRecent(agent.lastActivity) && (
-                                    <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 bg-emerald-500 rounded-full border border-gray-900" />
-                                  )}
-                                </div>
-                                <span className="flex-1 truncate text-sm">
-                                  {agent.name}
-                                  {isLead && (
-                                    <span className="text-xs text-gray-600 ml-1">lead</span>
-                                  )}
-                                </span>
+                                reviewing PR
                               </button>
+                            )}
+                            {isExpanded && (
                               <button
                                 type="button"
-                                onClick={(e: any) => {
-                                  e.stopPropagation();
-                                  toggleAgentExpanded(agent.id);
-                                }}
-                                aria-expanded={isExpanded}
-                                aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${agent.name} sessions`}
-                                title={isExpanded ? 'Hide sessions' : 'Show sessions'}
-                                className="flex-shrink-0 px-2 py-2 text-gray-500 hover:text-gray-200 transition-colors"
+                                onClick={(e: any) => toggleAgentCollapse(agent.id, e)}
+                                className="flex-shrink-0 pr-2 text-gray-500 hover:text-gray-300 text-xs leading-none flex items-center cursor-pointer"
+                                title={
+                                  collapsedAgents[agent.id]
+                                    ? 'Show all sessions'
+                                    : 'Show actionable only'
+                                }
                               >
-                                <span className="text-lg leading-none">
-                                  {isExpanded ? '▾' : '▸'}
-                                </span>
+                                {collapsedAgents[agent.id] ? '···' : '≡'}
                               </button>
-                              {project.mode !== 'workflow' && activeReviews[agent.name] && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const sid = activeReviews[agent.name]?.sessionId;
-                                    if (sid) focusSession(agent.id, sid);
-                                  }}
-                                  className="flex-shrink-0 inline-flex items-center gap-1 px-1.5 py-1 mr-1 rounded text-[10px] font-medium bg-amber-500/20 text-amber-400 animate-pulse cursor-pointer hover:bg-amber-500/30"
-                                  title={`Reviewing: ${activeReviews[agent.name].cardTitle}`}
-                                >
-                                  reviewing PR
-                                </button>
-                              )}
-                              {isExpanded && (
-                                <button
-                                  type="button"
-                                  onClick={(e: any) => toggleAgentCollapse(agent.id, e)}
-                                  className="flex-shrink-0 pr-2 text-gray-500 hover:text-gray-300 text-xs leading-none flex items-center cursor-pointer"
-                                  title={
-                                    collapsedAgents[agent.id]
-                                      ? 'Show all sessions'
-                                      : 'Show actionable only'
-                                  }
-                                >
-                                  {collapsedAgents[agent.id] ? '···' : '≡'}
-                                </button>
-                              )}
-                            </div>
+                            )}
+                          </div>
 
-                            {/* Sessions for expanded agent. */}
-                            {isExpanded &&
-                              (() => {
-                                const agentCollapsed = !!collapsedAgents[agent.id];
-                                const visibleSessions = agentCollapsed
-                                  ? agentSessions.filter(isSessionActionable)
-                                  : agentSessions;
-                                if (agentCollapsed && visibleSessions.length === 0) return null;
-                                const folderListing: SessionFolderListingWire | undefined =
-                                  onCreateSessionFolder
-                                    ? sessionFoldersByAgentId[agent.id]
-                                    : undefined;
-                                const grouped = groupSessionsByFolder(
-                                  visibleSessions as any[],
-                                  folderListing,
+                          {/* Sessions for expanded agent. */}
+                          {isExpanded &&
+                            (() => {
+                              const agentCollapsed = !!collapsedAgents[agent.id];
+                              const sectionSessions = (section: SessionRunSection) => {
+                                const ids = new Set(section.sessions.map((s) => s.id));
+                                return allAgentSessions.filter(
+                                  (s: any) =>
+                                    ids.has(s.id) && (!agentCollapsed || isSessionActionable(s)),
                                 );
-                                const folderGroups = agentCollapsed
-                                  ? grouped.folders.filter((g) => g.sessions.length > 0)
-                                  : grouped.folders;
-                                const renderSessionRow = (session: any) => {
-                                  const sessionState = deriveSessionState(session, {
-                                    activeTaskSessionIds,
-                                    finalizeStatusBySession,
-                                    needsInputBySession,
-                                    backgroundShellsBySession,
-                                  });
-                                  const isEditing = editingSessionId === session.id;
-                                  const prReady = changesReadyBySession[session.id];
-                                  const resolvePrHref =
-                                    prReady && isResolvePrSessionTitle(session.name)
-                                      ? inferPrUrlFromSessionTitle(
-                                          session.name,
-                                          project.githubRepo,
-                                          {
-                                            gitHost: project.gitHost,
-                                            projectId: project.id,
-                                          },
-                                        )
-                                      : null;
-                                  const resolvePrNative = parseNativePrUrl(resolvePrHref);
-                                  return (
-                                    <div
-                                      key={session.id}
-                                      onMouseEnter={() => setHoveredSession(session.id)}
-                                      onMouseLeave={() => setHoveredSession(null)}
-                                      className={`group relative flex items-center rounded-md mb-0.5 transition-colors ${
-                                        activeSessionId === session.id
-                                          ? 'bg-gray-800 text-white'
-                                          : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
-                                      }`}
-                                    >
-                                      {isEditing ? (
-                                        <input
-                                          autoFocus
-                                          value={editingSessionName}
-                                          onChange={(e: any) =>
-                                            setEditingSessionName(e.target.value)
-                                          }
-                                          onKeyDown={(e: any) => {
-                                            if (e.key === 'Enter' && editingSessionName.trim()) {
-                                              renameSavedRef.current = true;
-                                              onRenameSession(
-                                                session.id,
-                                                editingSessionName.trim(),
-                                              );
-                                              setEditingSessionId(null);
-                                            } else if (e.key === 'Escape') {
-                                              renameSavedRef.current = true;
-                                              setEditingSessionId(null);
-                                            }
-                                          }}
-                                          onBlur={() => {
-                                            if (renameSavedRef.current) {
-                                              renameSavedRef.current = false;
-                                              return;
-                                            }
-                                            if (
-                                              editingSessionName.trim() &&
-                                              editingSessionName.trim() !== session.name
-                                            ) {
-                                              onRenameSession(
-                                                session.id,
-                                                editingSessionName.trim(),
-                                              );
-                                            }
+                              };
+                              // Running epics stay visible in actionable-only mode.
+                              const sectionHasContent = (section: SessionRunSection) =>
+                                section.epics.length > 0 || sectionSessions(section).length > 0;
+                              if (agentCollapsed && !run.sections.some(sectionHasContent)) {
+                                return null;
+                              }
+                              const folderListing: SessionFolderListingWire | undefined =
+                                onCreateSessionFolder
+                                  ? sessionFoldersByAgentId[agent.id]
+                                  : undefined;
+                              const renderSessionRow = (session: any) => {
+                                const sessionState = deriveSessionState(session, {
+                                  activeTaskSessionIds,
+                                  finalizeStatusBySession,
+                                  needsInputBySession,
+                                  backgroundShellsBySession,
+                                });
+                                const isEditing = editingSessionId === session.id;
+                                const prReady = changesReadyBySession[session.id];
+                                const resolvePrHref =
+                                  prReady && isResolvePrSessionTitle(session.name)
+                                    ? inferPrUrlFromSessionTitle(session.name, project.githubRepo, {
+                                        gitHost: project.gitHost,
+                                        projectId: project.id,
+                                      })
+                                    : null;
+                                const resolvePrNative = parseNativePrUrl(resolvePrHref);
+                                return (
+                                  <div
+                                    key={session.id}
+                                    onMouseEnter={() => setHoveredSession(session.id)}
+                                    onMouseLeave={() => setHoveredSession(null)}
+                                    className={`group relative flex items-center rounded-md mb-0.5 transition-colors ${
+                                      activeSessionId === session.id
+                                        ? 'bg-gray-800 text-white'
+                                        : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
+                                    }`}
+                                  >
+                                    {isEditing ? (
+                                      <input
+                                        autoFocus
+                                        value={editingSessionName}
+                                        onChange={(e: any) => setEditingSessionName(e.target.value)}
+                                        onKeyDown={(e: any) => {
+                                          if (e.key === 'Enter' && editingSessionName.trim()) {
+                                            renameSavedRef.current = true;
+                                            onRenameSession(session.id, editingSessionName.trim());
                                             setEditingSessionId(null);
-                                          }}
-                                          className="flex-1 text-xs bg-gray-700 text-gray-200 px-2 py-1.5 md:py-1 rounded outline-none focus:ring-1 focus:ring-indigo-500 mx-1"
-                                        />
-                                      ) : (
-                                        <>
-                                          {resolvePrHref && (
-                                            <button
-                                              type="button"
-                                              data-testid="resolve-pr-external-link"
-                                              className="flex-shrink-0 p-1 mr-0.5 rounded text-sky-400 hover:text-sky-300 hover:bg-gray-700/50"
-                                              title={`Open existing PR on ${
-                                                resolvePrNative ? 'Agent Hub' : 'GitHub'
-                                              }`}
-                                              onClick={(e: any) => {
-                                                e.stopPropagation();
-                                                // Native PR URLs are in-app
-                                                // routes — window.open would
-                                                // miss the hash router.
-                                                if (resolvePrNative) {
-                                                  onOpenPrDetail?.(
-                                                    resolvePrNative.projectId,
-                                                    resolvePrNative.number,
-                                                  );
-                                                  return;
-                                                }
-                                                window.open(
-                                                  resolvePrHref,
-                                                  '_blank',
-                                                  'noopener,noreferrer',
-                                                );
-                                              }}
-                                            >
-                                              <ExternalLink size={11} />
-                                            </button>
-                                          )}
+                                          } else if (e.key === 'Escape') {
+                                            renameSavedRef.current = true;
+                                            setEditingSessionId(null);
+                                          }
+                                        }}
+                                        onBlur={() => {
+                                          if (renameSavedRef.current) {
+                                            renameSavedRef.current = false;
+                                            return;
+                                          }
+                                          if (
+                                            editingSessionName.trim() &&
+                                            editingSessionName.trim() !== session.name
+                                          ) {
+                                            onRenameSession(session.id, editingSessionName.trim());
+                                          }
+                                          setEditingSessionId(null);
+                                        }}
+                                        className="flex-1 text-xs bg-gray-700 text-gray-200 px-2 py-1.5 md:py-1 rounded outline-none focus:ring-1 focus:ring-indigo-500 mx-1"
+                                      />
+                                    ) : (
+                                      <>
+                                        {resolvePrHref && (
                                           <button
                                             type="button"
-                                            onClick={() => focusSession(agent.id, session.id)}
-                                            onDoubleClick={(e: any) => {
+                                            data-testid="resolve-pr-external-link"
+                                            className="flex-shrink-0 p-1 mr-0.5 rounded text-sky-400 hover:text-sky-300 hover:bg-gray-700/50"
+                                            title={`Open existing PR on ${
+                                              resolvePrNative ? 'Agent Hub' : 'GitHub'
+                                            }`}
+                                            onClick={(e: any) => {
                                               e.stopPropagation();
-                                              setEditingSessionId(session.id);
-                                              setEditingSessionName(session.name);
+                                              // Native PR URLs are in-app
+                                              // routes — window.open would
+                                              // miss the hash router.
+                                              if (resolvePrNative) {
+                                                onOpenPrDetail?.(
+                                                  resolvePrNative.projectId,
+                                                  resolvePrNative.number,
+                                                );
+                                                return;
+                                              }
+                                              window.open(
+                                                resolvePrHref,
+                                                '_blank',
+                                                'noopener,noreferrer',
+                                              );
                                             }}
-                                            className="flex-1 min-w-0 text-left px-2 py-2 md:py-1.5 pr-7 truncate text-xs flex items-center gap-1.5 cursor-pointer"
                                           >
-                                            <SessionStateIcon
-                                              state={sessionState}
-                                              size={12}
-                                              testId={`session-state-icon-${session.id}`}
-                                              pollerNextRunAt={session.poller_next_run_at}
-                                              label={
-                                                sessionState === 'needs_input'
-                                                  ? needsInputLabel(
-                                                      sessionNeedsInputKind(session, {
-                                                        needsInputBySession,
-                                                      }),
+                                            <ExternalLink size={11} />
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => focusSession(agent.id, session.id)}
+                                          onDoubleClick={(e: any) => {
+                                            e.stopPropagation();
+                                            setEditingSessionId(session.id);
+                                            setEditingSessionName(session.name);
+                                          }}
+                                          className="flex-1 min-w-0 text-left px-2 py-2 md:py-1.5 pr-7 truncate text-xs flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <SessionStateIcon
+                                            state={sessionState}
+                                            size={12}
+                                            testId={`session-state-icon-${session.id}`}
+                                            pollerNextRunAt={session.poller_next_run_at}
+                                            label={
+                                              sessionState === 'needs_input'
+                                                ? needsInputLabel(
+                                                    sessionNeedsInputKind(session, {
+                                                      needsInputBySession,
+                                                    }),
+                                                  )
+                                                : sessionState === 'waiting_on_background'
+                                                  ? backgroundStateLabel(
+                                                      backgroundShellsBySession[session.id],
                                                     )
-                                                  : sessionState === 'waiting_on_background'
-                                                    ? backgroundStateLabel(
-                                                        backgroundShellsBySession[session.id],
-                                                      )
-                                                    : undefined
-                                              }
-                                            />
-                                            {subagentsBySession[session.id]?.running > 0 && (
+                                                  : undefined
+                                            }
+                                          />
+                                          {subagentsBySession[session.id]?.running > 0 && (
+                                            <span
+                                              className="flex items-center gap-0.5 text-[9px] text-indigo-400 flex-shrink-0"
+                                              title={`${subagentsBySession[session.id].running} subagent${subagentsBySession[session.id].running === 1 ? '' : 's'} running`}
+                                            >
+                                              <GitFork size={10} />
+                                              {subagentsBySession[session.id].running}
+                                            </span>
+                                          )}
+                                          {(() => {
+                                            // The state icon already shows it.
+                                            if (sessionState === 'waiting_on_background') {
+                                              return null;
+                                            }
+                                            const watch = deriveWatchIndicator(
+                                              backgroundShellsBySession[session.id],
+                                            );
+                                            if (!watch) return null;
+                                            return (
                                               <span
-                                                className="flex items-center gap-0.5 text-[9px] text-indigo-400 flex-shrink-0"
-                                                title={`${subagentsBySession[session.id].running} subagent${subagentsBySession[session.id].running === 1 ? '' : 's'} running`}
+                                                className={`flex items-center gap-0.5 text-[9px] flex-shrink-0 ${
+                                                  watch.watching > 0
+                                                    ? 'text-amber-400'
+                                                    : 'text-gray-500'
+                                                }`}
+                                                title={watchIndicatorTitle(watch)}
+                                                data-testid={`session-watch-pill-${session.id}`}
                                               >
-                                                <GitFork size={10} />
-                                                {subagentsBySession[session.id].running}
+                                                <Radio
+                                                  size={10}
+                                                  className={
+                                                    watch.watching > 0 ? 'animate-pulse' : ''
+                                                  }
+                                                />
+                                                {watch.watching > 0
+                                                  ? watch.watching
+                                                  : watch.running}
                                               </span>
-                                            )}
-                                            {(() => {
-                                              // The state icon already shows it.
-                                              if (sessionState === 'waiting_on_background') {
-                                                return null;
-                                              }
-                                              const watch = deriveWatchIndicator(
-                                                backgroundShellsBySession[session.id],
-                                              );
-                                              if (!watch) return null;
-                                              return (
-                                                <span
-                                                  className={`flex items-center gap-0.5 text-[9px] flex-shrink-0 ${
-                                                    watch.watching > 0
-                                                      ? 'text-amber-400'
-                                                      : 'text-gray-500'
-                                                  }`}
-                                                  title={watchIndicatorTitle(watch)}
-                                                  data-testid={`session-watch-pill-${session.id}`}
-                                                >
-                                                  <Radio
-                                                    size={10}
-                                                    className={
-                                                      watch.watching > 0 ? 'animate-pulse' : ''
-                                                    }
-                                                  />
-                                                  {watch.watching > 0
-                                                    ? watch.watching
-                                                    : watch.running}
-                                                </span>
-                                              );
-                                            })()}
-                                            {(() => {
-                                              const preview = derivePreviewIndicator(
-                                                previewEventBySession[session.id],
-                                                !!previewStartingBySession[session.id],
-                                              );
-                                              if (!preview) return null;
-                                              const building = preview.status === 'building';
-                                              return (
-                                                <span
-                                                  className={`flex items-center flex-shrink-0 ${
-                                                    building ? 'text-sky-400' : 'text-emerald-400'
-                                                  }`}
-                                                  title={previewIndicatorTitle(preview)}
-                                                  data-testid={`session-preview-pill-${session.id}`}
-                                                >
-                                                  <MonitorPlay
-                                                    size={10}
-                                                    className={building ? 'animate-pulse' : ''}
-                                                  />
-                                                </span>
-                                              );
-                                            })()}
-                                            {isSessionPinned(session) && (
-                                              <Pin
-                                                size={10}
-                                                className="flex-shrink-0 text-gray-500"
-                                                aria-label="Pinned"
-                                                data-testid={`session-pinned-icon-${session.id}`}
-                                              />
-                                            )}
-                                            {runsOnLabel(session) && (
+                                            );
+                                          })()}
+                                          {(() => {
+                                            const preview = derivePreviewIndicator(
+                                              previewEventBySession[session.id],
+                                              !!previewStartingBySession[session.id],
+                                            );
+                                            if (!preview) return null;
+                                            const building = preview.status === 'building';
+                                            return (
                                               <span
                                                 className={`flex items-center flex-shrink-0 ${
-                                                  session.runner_online === false
-                                                    ? 'text-gray-600'
-                                                    : 'text-sky-400'
+                                                  building ? 'text-sky-400' : 'text-emerald-400'
                                                 }`}
-                                                title={
-                                                  desktopRunOfflineReason(session) ??
-                                                  runsOnLabel(session) ??
-                                                  undefined
-                                                }
-                                                aria-label={runsOnLabel(session) ?? undefined}
-                                                data-testid={`session-runs-on-${session.id}`}
+                                                title={previewIndicatorTitle(preview)}
+                                                data-testid={`session-preview-pill-${session.id}`}
                                               >
-                                                <Laptop size={10} />
+                                                <MonitorPlay
+                                                  size={10}
+                                                  className={building ? 'animate-pulse' : ''}
+                                                />
                                               </span>
-                                            )}
-                                            <span className="truncate">{session.name}</span>
-                                            {session.advisor_count > 0 && (
-                                              <span
-                                                className="flex-shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-900/50 text-indigo-300 border border-indigo-800/50"
-                                                title={`${session.advisor_count} advisor${session.advisor_count !== 1 ? 's' : ''}`}
-                                              >
-                                                +{session.advisor_count}
-                                              </span>
-                                            )}
-                                          </button>
-                                        </>
-                                      )}
-                                      {deletingSessionIds.has(session.id) ? (
-                                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500 text-xs animate-spin pointer-events-none">
-                                          ⟳
-                                        </span>
-                                      ) : hoveredSession === session.id && !isEditing ? (
-                                        <div className="absolute right-1 top-1/2 -translate-y-1/2 z-10 flex items-center rounded bg-gray-800">
-                                          {onCreateSessionFolder && onMoveSessionToFolder && (
-                                            <button
-                                              type="button"
-                                              onClick={(e: any) => {
-                                                e.stopPropagation();
-                                                setFolderMenuSessionId((cur) =>
-                                                  cur === session.id ? null : session.id,
-                                                );
-                                              }}
-                                              className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
-                                              title="Move to folder"
-                                              aria-haspopup="menu"
-                                              data-testid={`session-folder-move-${session.id}`}
-                                            >
-                                              <FolderInput size={11} />
-                                            </button>
+                                            );
+                                          })()}
+                                          {isSessionPinned(session) && (
+                                            <Pin
+                                              size={10}
+                                              className="flex-shrink-0 text-gray-500"
+                                              aria-label="Pinned"
+                                              data-testid={`session-pinned-icon-${session.id}`}
+                                            />
                                           )}
-                                          {onTogglePinSession && (
-                                            <button
-                                              type="button"
-                                              onClick={(e: any) => {
-                                                e.stopPropagation();
-                                                onTogglePinSession(
-                                                  session.id,
-                                                  !isSessionPinned(session),
-                                                );
-                                              }}
-                                              className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
+                                          {runsOnLabel(session) && (
+                                            <span
+                                              className={`flex items-center flex-shrink-0 ${
+                                                session.runner_online === false
+                                                  ? 'text-gray-600'
+                                                  : 'text-sky-400'
+                                              }`}
                                               title={
-                                                isSessionPinned(session)
-                                                  ? 'Unpin session'
-                                                  : 'Pin session to top'
+                                                desktopRunOfflineReason(session) ??
+                                                runsOnLabel(session) ??
+                                                undefined
                                               }
-                                              data-testid={`session-pin-toggle-${session.id}`}
+                                              aria-label={runsOnLabel(session) ?? undefined}
+                                              data-testid={`session-runs-on-${session.id}`}
                                             >
-                                              {isSessionPinned(session) ? (
-                                                <PinOff size={11} />
-                                              ) : (
-                                                <Pin size={11} />
-                                              )}
-                                            </button>
+                                              <Laptop size={10} />
+                                            </span>
                                           )}
+                                          <span className="truncate">{session.name}</span>
+                                          {session.advisor_count > 0 && (
+                                            <span
+                                              className="flex-shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-900/50 text-indigo-300 border border-indigo-800/50"
+                                              title={`${session.advisor_count} advisor${session.advisor_count !== 1 ? 's' : ''}`}
+                                            >
+                                              +{session.advisor_count}
+                                            </span>
+                                          )}
+                                        </button>
+                                      </>
+                                    )}
+                                    {deletingSessionIds.has(session.id) ? (
+                                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500 text-xs animate-spin pointer-events-none">
+                                        ⟳
+                                      </span>
+                                    ) : hoveredSession === session.id && !isEditing ? (
+                                      <div className="absolute right-1 top-1/2 -translate-y-1/2 z-10 flex items-center rounded bg-gray-800">
+                                        {onCreateSessionFolder && onMoveSessionToFolder && (
                                           <button
                                             type="button"
                                             onClick={(e: any) => {
                                               e.stopPropagation();
-                                              onDeleteSession(session.id);
+                                              setFolderMenuSessionId((cur) =>
+                                                cur === session.id ? null : session.id,
+                                              );
                                             }}
-                                            className="p-1.5 text-gray-600 hover:text-red-400 text-xs rounded hover:bg-gray-700/80"
-                                            title="Delete session"
+                                            className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
+                                            title="Move to folder"
+                                            aria-haspopup="menu"
+                                            data-testid={`session-folder-move-${session.id}`}
                                           >
-                                            ✕
+                                            <FolderInput size={11} />
                                           </button>
-                                        </div>
-                                      ) : null}
-                                      {folderMenuSessionId === session.id &&
-                                        onMoveSessionToFolder && (
-                                          <MoveToFolderMenu
-                                            sessionId={session.id}
-                                            folders={folderListing?.folders ?? []}
-                                            currentFolderId={
-                                              folderListing?.assignments[session.id] ?? null
-                                            }
-                                            onClose={() => setFolderMenuSessionId(null)}
-                                            onMove={(folderId) => {
-                                              setFolderMenuSessionId(null);
-                                              onMoveSessionToFolder(agent.id, session.id, folderId);
-                                            }}
-                                            onCreateAndMove={async (name) => {
-                                              setFolderMenuSessionId(null);
-                                              const folder: SessionFolderWire | null =
-                                                await onCreateSessionFolder?.(agent.id, name);
-                                              if (folder) {
-                                                onMoveSessionToFolder(
-                                                  agent.id,
-                                                  session.id,
-                                                  folder.id,
-                                                );
-                                              }
-                                            }}
-                                          />
                                         )}
-                                    </div>
-                                  );
-                                };
-                                return (
-                                  <div className="ml-5 mb-2" data-testid="agent-sessions-list">
-                                    {folderGroups.map((group) => (
-                                      <SessionFolderGroup
-                                        key={group.folder.id}
-                                        folder={group.folder}
-                                        count={group.sessions.length}
-                                        collapsed={!!collapsedFolders[group.folder.id]}
-                                        onToggle={() =>
-                                          setCollapsedFolders((prev) => ({
-                                            ...prev,
-                                            [group.folder.id]: !prev[group.folder.id],
-                                          }))
-                                        }
-                                        onRename={(name) =>
-                                          onRenameSessionFolder?.(agent.id, group.folder.id, name)
-                                        }
-                                        onDelete={() =>
-                                          onDeleteSessionFolder?.(agent.id, group.folder.id)
-                                        }
-                                      >
-                                        {group.sessions.map(renderSessionRow)}
-                                      </SessionFolderGroup>
-                                    ))}
-                                    {grouped.unfiled.map(renderSessionRow)}
-                                    {!agentCollapsed && (
-                                      <>
-                                        <div
-                                          className="flex items-center gap-0.5 mt-1 pl-1"
-                                          data-testid={`session-actions-${agent.id}`}
+                                        {onTogglePinSession && (
+                                          <button
+                                            type="button"
+                                            onClick={(e: any) => {
+                                              e.stopPropagation();
+                                              onTogglePinSession(
+                                                session.id,
+                                                !isSessionPinned(session),
+                                              );
+                                            }}
+                                            className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
+                                            title={
+                                              isSessionPinned(session)
+                                                ? 'Unpin session'
+                                                : 'Pin session to top'
+                                            }
+                                            data-testid={`session-pin-toggle-${session.id}`}
+                                          >
+                                            {isSessionPinned(session) ? (
+                                              <PinOff size={11} />
+                                            ) : (
+                                              <Pin size={11} />
+                                            )}
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={(e: any) => {
+                                            e.stopPropagation();
+                                            onDeleteSession(session.id);
+                                          }}
+                                          className="p-1.5 text-gray-600 hover:text-red-400 text-xs rounded hover:bg-gray-700/80"
+                                          title="Delete session"
                                         >
-                                          <Tooltip label="New session">
-                                            <button
-                                              type="button"
-                                              onClick={() => create(agent.id)}
-                                              aria-label="New session"
-                                              className={`${SESSION_ACTION_BTN} hover:text-gray-300`}
-                                              data-testid={`session-new-${agent.id}`}
+                                          ✕
+                                        </button>
+                                      </div>
+                                    ) : null}
+                                    {folderMenuSessionId === session.id &&
+                                      onMoveSessionToFolder && (
+                                        <MoveToFolderMenu
+                                          sessionId={session.id}
+                                          folders={folderListing?.folders ?? []}
+                                          currentFolderId={
+                                            folderListing?.assignments[session.id] ?? null
+                                          }
+                                          onClose={() => setFolderMenuSessionId(null)}
+                                          onMove={(folderId) => {
+                                            setFolderMenuSessionId(null);
+                                            onMoveSessionToFolder(agent.id, session.id, folderId);
+                                          }}
+                                          onCreateAndMove={async (name) => {
+                                            setFolderMenuSessionId(null);
+                                            const folder: SessionFolderWire | null =
+                                              await onCreateSessionFolder?.(agent.id, name);
+                                            if (folder) {
+                                              onMoveSessionToFolder(
+                                                agent.id,
+                                                session.id,
+                                                folder.id,
+                                              );
+                                            }
+                                          }}
+                                        />
+                                      )}
+                                  </div>
+                                );
+                              };
+                              return (
+                                <div className="ml-5 mb-2" data-testid="agent-sessions-list">
+                                  {run.render(
+                                    (section) => {
+                                      const grouped = groupSessionsByFolder(
+                                        sectionSessions(section) as any[],
+                                        folderListing,
+                                      );
+                                      // A folder shows where its sessions run;
+                                      // an empty one only under the first place.
+                                      const folderGroups = grouped.folders.filter(
+                                        (g) =>
+                                          g.sessions.length > 0 ||
+                                          (!agentCollapsed && section === run.sections[0]),
+                                      );
+                                      return (
+                                        <>
+                                          {folderGroups.map((group) => (
+                                            <SessionFolderGroup
+                                              key={group.folder.id}
+                                              folder={group.folder}
+                                              count={group.sessions.length}
+                                              collapsed={!!collapsedFolders[group.folder.id]}
+                                              onToggle={() =>
+                                                setCollapsedFolders((prev) => ({
+                                                  ...prev,
+                                                  [group.folder.id]: !prev[group.folder.id],
+                                                }))
+                                              }
+                                              onRename={(name) =>
+                                                onRenameSessionFolder?.(
+                                                  agent.id,
+                                                  group.folder.id,
+                                                  name,
+                                                )
+                                              }
+                                              onDelete={() =>
+                                                onDeleteSessionFolder?.(agent.id, group.folder.id)
+                                              }
                                             >
-                                              <MessageSquarePlus size={14} />
-                                            </button>
-                                          </Tooltip>
-                                          {/* Fixed-width slot so an optional
+                                              {group.sessions.map(renderSessionRow)}
+                                            </SessionFolderGroup>
+                                          ))}
+                                          {grouped.unfiled.map(renderSessionRow)}
+                                        </>
+                                      );
+                                    },
+                                    agentCollapsed ? sectionHasContent : undefined,
+                                  )}
+                                  {!agentCollapsed && (
+                                    <>
+                                      <div
+                                        className="flex items-center gap-0.5 mt-1 pl-1"
+                                        data-testid={`session-actions-${agent.id}`}
+                                      >
+                                        <Tooltip label="New session">
+                                          <button
+                                            type="button"
+                                            onClick={run.createDefault}
+                                            aria-label="New session"
+                                            className={`${SESSION_ACTION_BTN} hover:text-gray-300`}
+                                            data-testid={`session-new-${agent.id}`}
+                                          >
+                                            <MessageSquarePlus size={14} />
+                                          </button>
+                                        </Tooltip>
+                                        {/* Fixed-width slot so an optional
                                               desktop-only action does not shift
                                               the row when it appears. */}
-                                          <span
-                                            className="inline-flex w-6 h-6 items-center justify-center"
-                                            data-testid={`session-action-slot-${agent.id}`}
-                                          >
-                                            {first && renderLocalSessionAction?.(agent.id, project)}
-                                          </span>
-                                          {first &&
-                                            onCreateSessionFolder &&
-                                            (creatingFolderAgentId === agent.id ? (
-                                              <FolderNameInput
-                                                testId={`session-folder-new-input-${agent.id}`}
-                                                onCommit={(name) => {
-                                                  setCreatingFolderAgentId(null);
-                                                  void onCreateSessionFolder(agent.id, name);
-                                                }}
-                                                onCancel={() => setCreatingFolderAgentId(null)}
-                                              />
-                                            ) : (
-                                              <Tooltip label="New folder">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setCreatingFolderAgentId(agent.id)}
-                                                  aria-label="New folder"
-                                                  className={`${SESSION_ACTION_BTN} hover:text-gray-300`}
-                                                  data-testid={`session-folder-new-${agent.id}`}
-                                                >
-                                                  <FolderPlus size={14} />
-                                                </button>
-                                              </Tooltip>
-                                            ))}
-                                          {first && allAgentSessions.length > 0 && (
-                                            <div className="ml-auto flex items-center gap-0.5 pr-1">
-                                              {/* Clears sessions whose work has
+                                        <span
+                                          className="inline-flex w-6 h-6 items-center justify-center"
+                                          data-testid={`session-action-slot-${agent.id}`}
+                                        >
+                                          {renderLocalSessionAction?.(agent.id, project)}
+                                        </span>
+                                        {onCreateSessionFolder &&
+                                          (creatingFolderAgentId === agent.id ? (
+                                            <FolderNameInput
+                                              testId={`session-folder-new-input-${agent.id}`}
+                                              onCommit={(name) => {
+                                                setCreatingFolderAgentId(null);
+                                                void onCreateSessionFolder(agent.id, name);
+                                              }}
+                                              onCancel={() => setCreatingFolderAgentId(null)}
+                                            />
+                                          ) : (
+                                            <Tooltip label="New folder">
+                                              <button
+                                                type="button"
+                                                onClick={() => setCreatingFolderAgentId(agent.id)}
+                                                aria-label="New folder"
+                                                className={`${SESSION_ACTION_BTN} hover:text-gray-300`}
+                                                data-testid={`session-folder-new-${agent.id}`}
+                                              >
+                                                <FolderPlus size={14} />
+                                              </button>
+                                            </Tooltip>
+                                          ))}
+                                        {allAgentSessions.length > 0 && (
+                                          <div className="ml-auto flex items-center gap-0.5 pr-1">
+                                            {/* Clears sessions whose work has
                                                   merged; users call that state
                                                   "pushed". */}
-                                              <Tooltip label="Clear pushed sessions">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    setConfirmAgentId(agent.id);
-                                                    setConfirmAction('clear-merged');
-                                                  }}
-                                                  disabled={!!deletingBulk}
-                                                  aria-label="Clear pushed sessions"
-                                                  className={`${SESSION_ACTION_BTN} hover:text-amber-400`}
-                                                  data-testid={`session-clear-pushed-${agent.id}`}
-                                                >
-                                                  {deletingBulk === 'merged' ? (
-                                                    <Loader2 size={14} className="animate-spin" />
-                                                  ) : (
-                                                    <CheckCheck size={14} />
-                                                  )}
-                                                </button>
-                                              </Tooltip>
-                                              <Tooltip label="Clear all sessions">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    setConfirmAgentId(agent.id);
-                                                    setConfirmAction('clear-all');
-                                                  }}
-                                                  disabled={!!deletingBulk}
-                                                  aria-label="Clear all sessions"
-                                                  className={`${SESSION_ACTION_BTN} hover:text-red-400`}
-                                                  data-testid={`session-clear-all-${agent.id}`}
-                                                >
-                                                  {deletingBulk === 'all' ? (
-                                                    <Loader2 size={14} className="animate-spin" />
-                                                  ) : (
-                                                    <Trash2 size={14} />
-                                                  )}
-                                                </button>
-                                              </Tooltip>
-                                            </div>
-                                          )}
-                                        </div>
-                                        {first && renderLocalSessionFeedback?.(agent.id)}
-                                        {/* Archived (soft-deleted) sessions —
+                                            <Tooltip label="Clear pushed sessions">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setConfirmAgentId(agent.id);
+                                                  setConfirmAction('clear-merged');
+                                                }}
+                                                disabled={!!deletingBulk}
+                                                aria-label="Clear pushed sessions"
+                                                className={`${SESSION_ACTION_BTN} hover:text-amber-400`}
+                                                data-testid={`session-clear-pushed-${agent.id}`}
+                                              >
+                                                {deletingBulk === 'merged' ? (
+                                                  <Loader2 size={14} className="animate-spin" />
+                                                ) : (
+                                                  <CheckCheck size={14} />
+                                                )}
+                                              </button>
+                                            </Tooltip>
+                                            <Tooltip label="Clear all sessions">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setConfirmAgentId(agent.id);
+                                                  setConfirmAction('clear-all');
+                                                }}
+                                                disabled={!!deletingBulk}
+                                                aria-label="Clear all sessions"
+                                                className={`${SESSION_ACTION_BTN} hover:text-red-400`}
+                                                data-testid={`session-clear-all-${agent.id}`}
+                                              >
+                                                {deletingBulk === 'all' ? (
+                                                  <Loader2 size={14} className="animate-spin" />
+                                                ) : (
+                                                  <Trash2 size={14} />
+                                                )}
+                                              </button>
+                                            </Tooltip>
+                                          </div>
+                                        )}
+                                      </div>
+                                      {renderLocalSessionFeedback?.(agent.id)}
+                                      {/* Archived (soft-deleted) sessions —
                                             recovery window is 24 hours, server
                                             enforces the cut-off. Collapsed by
                                             default to keep the sidebar quiet
                                             when nothing is pending recovery. */}
-                                        {agentArchived.length > 0 && (
-                                          <div
-                                            className="mt-2 border-t border-gray-800/50 pt-1"
-                                            data-testid="archived-sessions-section"
+                                      {agentArchived.length > 0 && (
+                                        <div
+                                          className="mt-2 border-t border-gray-800/50 pt-1"
+                                          data-testid="archived-sessions-section"
+                                        >
+                                          <button
+                                            onClick={() => setArchivedExpanded((v: any) => !v)}
+                                            className="w-full text-left px-2 py-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-gray-600 hover:text-gray-400 transition-colors"
                                           >
-                                            <button
-                                              onClick={() => setArchivedExpanded((v: any) => !v)}
-                                              className="w-full text-left px-2 py-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-gray-600 hover:text-gray-400 transition-colors"
-                                            >
-                                              <Archive size={10} />
-                                              <span className="flex-1">
-                                                Archived ({agentArchived.length})
-                                              </span>
-                                              <span className="text-gray-600">
-                                                {archivedExpanded ? '▾' : '▸'}
-                                              </span>
-                                            </button>
-                                            {archivedExpanded && (
-                                              <div data-testid="archived-sessions-list">
-                                                {agentArchived.map((a: any) => {
-                                                  const purge = daysUntilPurge(a.deleted_at);
-                                                  // App.jsx always passes a Set; optional chaining
-                                                  // tolerates a stale consumer that forgot the prop.
-                                                  const isRestoring = restoringSessionIds.has(a.id);
-                                                  const urgent = purge && purge.daysLeft <= 1;
-                                                  return (
-                                                    <div
-                                                      key={a.id}
-                                                      className="group flex items-center rounded-md mb-0.5 px-2 py-1 text-xs text-gray-500 hover:bg-gray-800/40"
-                                                    >
-                                                      <div className="flex-1 min-w-0">
-                                                        <div className="truncate">{a.name}</div>
-                                                        {purge && (
-                                                          <div
-                                                            className={`text-[10px] ${
-                                                              urgent
-                                                                ? 'text-amber-400'
-                                                                : 'text-gray-600'
-                                                            }`}
-                                                          >
-                                                            {purge.label}
-                                                          </div>
-                                                        )}
-                                                      </div>
-                                                      <button
-                                                        onClick={() =>
-                                                          onRestoreSession && onRestoreSession(a.id)
-                                                        }
-                                                        disabled={isRestoring}
-                                                        className="ml-2 flex items-center gap-1 text-[10px] text-gray-500 hover:text-emerald-400 px-1.5 py-0.5 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                                                        title="Restore session"
-                                                      >
-                                                        {isRestoring ? (
-                                                          <span className="animate-spin inline-block">
-                                                            ⟳
-                                                          </span>
-                                                        ) : (
-                                                          <RotateCcw size={11} />
-                                                        )}
-                                                        Restore
-                                                      </button>
+                                            <Archive size={10} />
+                                            <span className="flex-1">
+                                              Archived ({agentArchived.length})
+                                            </span>
+                                            <span className="text-gray-600">
+                                              {archivedExpanded ? '▾' : '▸'}
+                                            </span>
+                                          </button>
+                                          {archivedExpanded && (
+                                            <div data-testid="archived-sessions-list">
+                                              {agentArchived.map((a: any) => {
+                                                const purge = daysUntilPurge(a.deleted_at);
+                                                // App.jsx always passes a Set; optional chaining
+                                                // tolerates a stale consumer that forgot the prop.
+                                                const isRestoring = restoringSessionIds.has(a.id);
+                                                const urgent = purge && purge.daysLeft <= 1;
+                                                return (
+                                                  <div
+                                                    key={a.id}
+                                                    className="group flex items-center rounded-md mb-0.5 px-2 py-1 text-xs text-gray-500 hover:bg-gray-800/40"
+                                                  >
+                                                    <div className="flex-1 min-w-0">
+                                                      <div className="truncate">{a.name}</div>
+                                                      {purge && (
+                                                        <div
+                                                          className={`text-[10px] ${
+                                                            urgent
+                                                              ? 'text-amber-400'
+                                                              : 'text-gray-600'
+                                                          }`}
+                                                        >
+                                                          {purge.label}
+                                                        </div>
+                                                      )}
                                                     </div>
-                                                  );
-                                                })}
-                                              </div>
-                                            )}
-                                          </div>
-                                        )}
-                                        {/* Confirmation dialog — scoped to the agent the
+                                                    <button
+                                                      onClick={() =>
+                                                        onRestoreSession && onRestoreSession(a.id)
+                                                      }
+                                                      disabled={isRestoring}
+                                                      className="ml-2 flex items-center gap-1 text-[10px] text-gray-500 hover:text-emerald-400 px-1.5 py-0.5 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                                      title="Restore session"
+                                                    >
+                                                      {isRestoring ? (
+                                                        <span className="animate-spin inline-block">
+                                                          ⟳
+                                                        </span>
+                                                      ) : (
+                                                        <RotateCcw size={11} />
+                                                      )}
+                                                      Restore
+                                                    </button>
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                      {/* Confirmation dialog — scoped to the agent the
                                             action was triggered on. The confirm state is
                                             global, so without the `confirmAgentId === agent.id`
                                             guard the dialog would also render under any OTHER
                                             expanded agent and could clear the wrong agent's
                                             sessions. */}
-                                        {first && confirmAction && confirmAgentId === agent.id && (
-                                          <div className="mx-1 mt-1 p-2 bg-gray-800 border border-gray-700 rounded-lg">
-                                            <p className="text-xs text-gray-300 mb-2">
-                                              {confirmAction === 'clear-all'
-                                                ? `Delete all ${allAgentSessions.length} session${allAgentSessions.length !== 1 ? 's' : ''}? This applies to this agent across all run locations and cannot be undone.`
-                                                : `Delete all sessions with pushed changes? This applies to this agent across all run locations. Sessions in any other state will be kept.`}
-                                            </p>
-                                            <div className="flex gap-2 justify-end">
-                                              <button
-                                                onClick={() => setConfirmAction(null)}
-                                                className="text-xs px-2 py-1 text-gray-400 hover:text-gray-200 transition-colors"
-                                              >
-                                                Cancel
-                                              </button>
-                                              <button
-                                                onClick={async () => {
-                                                  const targetAgentId = confirmAgentId || agent.id;
-                                                  if (confirmAction === 'clear-all') {
-                                                    await onClearAllSessions(targetAgentId);
-                                                  } else {
-                                                    await onClearMergedSessions(targetAgentId);
-                                                  }
-                                                  setConfirmAction(null);
-                                                  setConfirmAgentId(null);
-                                                }}
-                                                disabled={!!deletingBulk}
-                                                className={`text-xs px-2 py-1 rounded transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
-                                                  confirmAction === 'clear-all'
-                                                    ? 'bg-red-600 hover:bg-red-500 text-white'
-                                                    : 'bg-amber-600 hover:bg-amber-500 text-white'
-                                                }`}
-                                              >
-                                                {deletingBulk
-                                                  ? 'Deleting...'
-                                                  : confirmAction === 'clear-all'
-                                                    ? 'Delete All'
-                                                    : 'Delete Pushed'}
-                                              </button>
-                                            </div>
+                                      {confirmAction && confirmAgentId === agent.id && (
+                                        <div className="mx-1 mt-1 p-2 bg-gray-800 border border-gray-700 rounded-lg">
+                                          <p className="text-xs text-gray-300 mb-2">
+                                            {confirmAction === 'clear-all'
+                                              ? `Delete all ${allAgentSessions.length} session${allAgentSessions.length !== 1 ? 's' : ''}? This applies to this agent across all run locations and cannot be undone.`
+                                              : `Delete all sessions with pushed changes? This applies to this agent across all run locations. Sessions in any other state will be kept.`}
+                                          </p>
+                                          <div className="flex gap-2 justify-end">
+                                            <button
+                                              onClick={() => setConfirmAction(null)}
+                                              className="text-xs px-2 py-1 text-gray-400 hover:text-gray-200 transition-colors"
+                                            >
+                                              Cancel
+                                            </button>
+                                            <button
+                                              onClick={async () => {
+                                                const targetAgentId = confirmAgentId || agent.id;
+                                                if (confirmAction === 'clear-all') {
+                                                  await onClearAllSessions(targetAgentId);
+                                                } else {
+                                                  await onClearMergedSessions(targetAgentId);
+                                                }
+                                                setConfirmAction(null);
+                                                setConfirmAgentId(null);
+                                              }}
+                                              disabled={!!deletingBulk}
+                                              className={`text-xs px-2 py-1 rounded transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                                                confirmAction === 'clear-all'
+                                                  ? 'bg-red-600 hover:bg-red-500 text-white'
+                                                  : 'bg-amber-600 hover:bg-amber-500 text-white'
+                                              }`}
+                                            >
+                                              {deletingBulk
+                                                ? 'Deleting...'
+                                                : confirmAction === 'clear-all'
+                                                  ? 'Delete All'
+                                                  : 'Delete Pushed'}
+                                            </button>
                                           </div>
-                                        )}
-                                      </>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-                          </div>
-                        );
-                      };
-
-                      return (
-                        <ProjectSessionSections
-                          key={`${getServerBase()}:${collapseAccountKey}:${project.id}:${project.remoteLink?.hubUrl || ''}:${project.remoteLink?.projectId || ''}`}
-                          project={project}
-                          scopeKey={`${getServerBase()}:${collapseAccountKey}`}
-                          refreshKey={kanbanRefreshKey}
-                          sessions={visibleAgents.flatMap((agent: any) => [
-                            ...sessionsForAgent(agent.id),
-                            ...archivedForAgent(agent.id),
-                          ])}
-                          agentId={
-                            (
-                              visibleAgents.find((a: any) => a.id === activeAgentId) ||
-                              visibleAgents.find((a: any) => a.role === 'dev') ||
-                              visibleAgents[0]
-                            )?.id
-                          }
-                          onNewSession={onNewSession}
-                          onNavigate={onNavigate}
-                        >
-                          {(section, first, create) =>
-                            visibleAgents.map((agent: any) =>
-                              renderAgent(agent, section, first, create),
-                            )
-                          }
-                        </ProjectSessionSections>
+                                        </div>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                        </div>
                       );
-                    })()}
-                  </div>
-                )}
+                    };
 
-                {/* When the project is collapsed we still surface any actionable
-                    sessions (running / PR-ready) belonging to the active agent in
-                    this project, so users never miss a running task or a PR that's
-                    ready for review behind the project chevron. */}
-                {isCollapsed &&
-                  canCollapse &&
-                  isActiveProject &&
-                  (() => {
-                    const actionableSessions = hubSidebarSessions(sessions || []).filter(
-                      isSessionActionable,
-                    );
-                    if (actionableSessions.length === 0) return null;
+                    const fallbackAgent =
+                      visibleAgents.find((a: any) => a.role === 'dev') || visibleAgents[0];
                     return (
-                      <div
-                        className="ml-3 mt-0.5 mb-1 pl-2 border-l border-gray-800/60"
-                        data-testid="project-collapsed-actionable"
+                      <ProjectSessionSections
+                        key={`${getServerBase()}:${collapseAccountKey}:${project.id}:${project.remoteLink?.hubUrl || ''}:${project.remoteLink?.projectId || ''}`}
+                        project={project}
+                        agentIds={visibleAgents.map((a: any) => a.id)}
+                        fallbackAgentId={fallbackAgent?.id}
+                        scopeKey={`${getServerBase()}:${collapseAccountKey}`}
+                        refreshKey={kanbanRefreshKey}
+                        onNewSession={onNewSession}
+                        onNavigate={onNavigate}
                       >
-                        {actionableSessions.map((session: any) => {
-                          const sessionState = deriveSessionState(session, {
-                            activeTaskSessionIds,
-                            finalizeStatusBySession,
-                            needsInputBySession,
-                            backgroundShellsBySession,
-                          });
-                          const prReady = changesReadyBySession[session.id];
-                          const resolvePrHref =
-                            prReady && isResolvePrSessionTitle(session.name)
-                              ? inferPrUrlFromSessionTitle(session.name, project.githubRepo, {
-                                  gitHost: project.gitHost,
-                                  projectId: project.id,
-                                })
-                              : null;
-                          return (
-                            <button
-                              type="button"
-                              key={session.id}
-                              onClick={() =>
-                                focusSession(session.agent_id || activeAgentId, session.id)
-                              }
-                              className={`w-full text-left px-2 py-1 rounded-md mb-0.5 flex items-center gap-1.5 text-xs transition-colors cursor-pointer ${
-                                activeSessionId === session.id
-                                  ? 'bg-gray-800 text-white'
-                                  : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
-                              }`}
-                              title={session.name}
-                            >
-                              <SessionStateIcon
-                                state={sessionState}
-                                size={12}
-                                testId={`session-state-icon-${session.id}`}
-                                pollerNextRunAt={session.poller_next_run_at}
-                                label={
-                                  sessionState === 'needs_input'
-                                    ? needsInputLabel(
-                                        sessionNeedsInputKind(session, { needsInputBySession }),
-                                      )
-                                    : undefined
-                                }
-                              />
-                              {resolvePrHref && (
-                                <span
-                                  className="flex items-center text-sky-400 flex-shrink-0"
-                                  title="Existing PR — open session for the PR link"
-                                  aria-hidden
-                                >
-                                  <ExternalLink size={11} />
-                                </span>
-                              )}
-                              <span className="truncate">{session.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                        {(forAgent) =>
+                          visibleAgents.map((agent: any) =>
+                            renderAgent(
+                              agent,
+                              forAgent(agent.id, [
+                                ...sessionsForAgent(agent.id),
+                                ...archivedForAgent(agent.id),
+                              ]),
+                            ),
+                          )
+                        }
+                      </ProjectSessionSections>
                     );
                   })()}
+                </div>
               </div>
             );
-          })}
-
-          {/* End-of-list drop zone — gives users a target for "move to the
-              bottom." Insert-before semantics on the project rows above
-              mean dropping on the last row puts the dragged project at
-              second-to-last, never last. This sentinel closes that gap.
-              Rendered only mid-drag so it doesn't take up sidebar real
-              estate the rest of the time. */}
-          {onReorderProjects && draggedProjectId && (
-            <div
-              data-testid="sidebar-project-drop-zone-end"
-              className={`h-3 mx-2 mt-1 rounded-sm transition-colors ${
-                dragOverProjectId === '__end__'
-                  ? 'border-t-2 border-emerald-500 bg-emerald-500/10'
-                  : 'border-t-2 border-transparent'
-              }`}
-              onDragOver={(e: any) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                if (dragOverProjectId !== '__end__') setDragOverProjectId('__end__');
-              }}
-              onDragLeave={(e: any) => {
-                if (e.currentTarget.contains(e.relatedTarget)) return;
-                if (dragOverProjectId === '__end__') setDragOverProjectId(null);
-              }}
-              onDrop={(e: any) => {
-                e.preventDefault();
-                const sourceId = e.dataTransfer.getData('text/plain') || draggedProjectId;
-                if (sourceId) {
-                  const ids = projects.map((p: any) => p.id).filter((id: any) => id !== sourceId);
-                  ids.push(sourceId);
-                  onReorderProjects(ids);
-                }
-                setDraggedProjectId(null);
-                setDragOverProjectId(null);
-              }}
-            />
-          )}
+          })()}
         </div>
       </div>
 

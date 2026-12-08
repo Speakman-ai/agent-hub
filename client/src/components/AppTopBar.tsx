@@ -33,6 +33,7 @@ export default function AppTopBar({
   onSelectProject,
   onAddProject,
   onSignInAgain,
+  onReorderProjects,
   sessions,
   activeSessionId,
   onSelectSession,
@@ -56,6 +57,7 @@ export default function AppTopBar({
   onSelectProject: (projectId: string) => void;
   onAddProject?: () => void;
   onSignInAgain?: (project: SwitcherProjectRow) => void;
+  onReorderProjects?: (projectIds: string[]) => void;
   sessions: PickerSession[];
   activeSessionId: string | null;
   onSelectSession: (session: PickerSession) => void;
@@ -112,6 +114,7 @@ export default function AppTopBar({
             onSelect={onSelectProject}
             onAddProject={onAddProject}
             onSignInAgain={onSignInAgain}
+            onReorder={onReorderProjects}
           />
         </div>
         {hasProject && (

@@ -133,6 +133,20 @@ describe('ProjectSwitcher', () => {
     expect(screen.queryByTestId('project-switcher-row-local')).not.toBeInTheDocument();
   });
 
+  it('moves a project within its group from the row menu', async () => {
+    const onReorder = vi.fn();
+    open({ onReorder });
+    await screen.findByTestId('project-switcher-group-Client');
+    fireEvent.click(screen.getByTestId('project-switcher-row-menu-local'));
+    expect(screen.queryByTestId('project-switcher-move-up')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('project-switcher-move-down'));
+    expect(onReorder).toHaveBeenCalledWith(['linked', 'local', 'loose']);
+    // Loose Ends is alone in Ungrouped, so it has nowhere to move.
+    fireEvent.click(screen.getByTestId('project-switcher-row-menu-loose'));
+    expect(screen.queryByTestId('project-switcher-move-up')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('project-switcher-move-down')).not.toBeInTheDocument();
+  });
+
   it('sets, renames and clears a group from the row menu', async () => {
     open();
     await screen.findByTestId('project-switcher-group-Client');

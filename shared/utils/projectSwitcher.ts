@@ -90,6 +90,29 @@ export function groupProjectsByLabel<P extends SwitcherProject>(
 }
 
 /**
+ * The full project order after moving `projectId` one place up (-1) or down
+ * (1) within the switcher section it shows in: it trades places with its
+ * neighbour there, and every other project keeps its slot. Null when it is
+ * already at that end of its section.
+ */
+export function moveProjectInSection(
+  projectIds: readonly string[],
+  sectionIds: readonly string[],
+  projectId: string,
+  direction: -1 | 1,
+): string[] | null {
+  const neighbour = sectionIds[sectionIds.indexOf(projectId) + direction];
+  if (!sectionIds.includes(projectId) || !neighbour) return null;
+  const from = projectIds.indexOf(projectId);
+  const to = projectIds.indexOf(neighbour);
+  if (from < 0 || to < 0) return null;
+  const next = projectIds.slice();
+  next[from] = neighbour;
+  next[to] = projectId;
+  return next;
+}
+
+/**
  * Requests that rename a group: relabel each project in it, then put the new
  * label where the old one sat in the order.
  */

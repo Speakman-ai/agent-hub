@@ -68,4 +68,39 @@ describe('mobile ProjectSwitcherContent', () => {
     expect(loose).toContain('project-switcher-group-input');
     expect(loose).not.toContain('project-switcher-clear-group');
   });
+
+  it('moves a project up or down within its group', () => {
+    const onReorder = vi.fn();
+    // The list has no hooks, so its element tree can be walked directly.
+    const tree = ProjectSwitcherContent({
+      projects,
+      groups: { labels: ['Work'], projects: { a: 'Work', c: 'Work' } },
+      query: '',
+      onQueryChange: noop,
+      activeProjectId: 'a',
+      hubLabel: 'hub.example.com',
+      edit: null,
+      onSelect: noop,
+      onStartEdit: noop,
+      onEditChange: noop,
+      onSaveEdit: noop,
+      onClearGroup: noop,
+      onReorder,
+    });
+    const found: any[] = [];
+    const walk = (node: any) => {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (!node || typeof node !== 'object' || !node.props) return;
+      if (String(node.props.testID || '').startsWith('project-switcher-move-')) found.push(node);
+      walk(node.props.children);
+    };
+    walk(tree);
+    // Beta is alone in Ungrouped; Alpha and Gamma share Work.
+    expect(found.map((n) => n.props.testID)).toEqual([
+      'project-switcher-move-down-a',
+      'project-switcher-move-up-c',
+    ]);
+    found[1].props.onPress();
+    expect(onReorder).toHaveBeenCalledWith(['c', 'b', 'a']);
+  });
 });
