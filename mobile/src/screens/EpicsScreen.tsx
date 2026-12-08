@@ -33,6 +33,7 @@ import {
 } from '../utils/epicListFilters';
 import { groupEpicsByState } from '../utils/epicBoard';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
+import ProjectViewTabs from '../components/ProjectViewTabs';
 import LinkedTodosPanel from '../components/LinkedTodosPanel';
 import EpicPullsSection from '../components/EpicPullsSection';
 import { epicAutosaveLabel, useEpicAutosave } from '../hooks/useEpicAutosave';
@@ -290,6 +291,7 @@ export default function EpicsScreen({ route, navigation }: any) {
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
       <ProjectScreenHeader title="Epics" project={project} onBack={() => navigation.goBack()} />
+      <ProjectViewTabs navigation={navigation} active="epics" projectId={projectId} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <Text style={styles.desc}>Group kanban cards into epics for this project.</Text>

@@ -22,7 +22,7 @@ const BADGE_TONE = { blue: 'bg-blue-500', red: 'bg-red-500', amber: 'bg-amber-50
 
 /**
  * The one bar on web and desktop: project switcher, session picker, the
- * Chat | Code | Board switch, More (every other project page) and settings.
+ * Chat | Code | Board | Epics switch, More (every other project page) and settings.
  * In the desktop app it is the window's title bar: the bar drags the window
  * and every control opts out.
  */

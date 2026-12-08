@@ -95,7 +95,7 @@ const SESSION_ACTION_BTN =
 export default function Sidebar({
   /** When true, shows a loading overlay on the nav body (org switcher stays usable). */
   isLoading = false,
-  /** What the body shows; follows the top bar's Chat | Code | Board switch. */
+  /** What the body shows; follows the top bar's Chat | Code | Board | Epics switch. */
   content = 'sessions' as SidebarContent,
   /** Desktop Code view: the editor bridge's Changes, Commits and All files. */
   codeFiles = null,

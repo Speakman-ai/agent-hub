@@ -34,6 +34,7 @@ import {
   sessionCodeViewChoice,
   sessionViewTarget,
   sessionViewForTarget,
+  isSessionPageView,
   type CodeViewKind,
   type SessionView,
 } from './sessionViews';
@@ -127,8 +128,7 @@ export function useCodeView(params: UseCodeViewParams) {
     (ownedTarget.view !== 'wiki' || params.wikiProjectId === projectId);
   const sessionViewActive = enabled && !!sessionId && !!projectId && (onSessionPage || ownsPage);
   const view =
-    (savedView === 'code' && !codeKind) ||
-    (onSessionPage && (savedView === 'board' || savedView === 'wiki'))
+    (savedView === 'code' && !codeKind) || (onSessionPage && isSessionPageView(savedView))
       ? 'chat'
       : savedView;
   const onScreen = offered && onSessionPage && view === 'code';
@@ -138,7 +138,7 @@ export function useCodeView(params: UseCodeViewParams) {
   const setView = useCallback(
     (next: SessionView) => {
       if (!sessionId || !projectId || (next === 'code' && !codeKind)) return;
-      setPageOwner(next === 'board' || next === 'wiki' ? { key: key!, view: next } : null);
+      setPageOwner(isSessionPageView(next) ? { key: key!, view: next } : null);
       latest.current.openView(sessionViewTarget(next, projectId));
       rememberView(sessionId, projectId, next);
     },
@@ -157,7 +157,7 @@ export function useCodeView(params: UseCodeViewParams) {
     }
     if (previousSelection.current === key) return;
     previousSelection.current = key;
-    if (savedView === 'board' || savedView === 'wiki') setView(savedView);
+    if (isSessionPageView(savedView)) setView(savedView);
   }, [enabled, key, onSessionPage, savedView, setView]);
 
   const [layout, setLayoutState] = useState<CodeViewLayout>(() => readCodeViewLayout());
@@ -232,7 +232,7 @@ export function useCodeView(params: UseCodeViewParams) {
         const next = projectId ? sessionViewForTarget(route.target, projectId) : null;
         if (next && sessionId) {
           rememberView(sessionId, projectId!, next);
-          if (next === 'board' || next === 'wiki') setPageOwner({ key: key!, view: next });
+          if (isSessionPageView(next)) setPageOwner({ key: key!, view: next });
         }
         latest.current.openView(route.target);
         return;

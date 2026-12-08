@@ -90,14 +90,14 @@ for (const platform of ['darwin', 'linux', 'win32'] as const) {
 }
 
 describe('main-window menus', () => {
-  it.each(['chat', 'board', 'wiki', 'code'])('offers all four view bindings in %s', () => {
+  it.each(['chat', 'board', 'wiki', 'code'])('offers every view binding in %s', () => {
     const show = vi.fn();
     const menu = sessionViewMenuItems(show);
     expect(menu.map((i) => i.accelerator)).toEqual(
       SESSION_VIEW_ACCELERATORS.map((s) => s.accelerator),
     );
     menu.forEach((item) => (item.click as () => void)());
-    expect(show.mock.calls.flat()).toEqual(['chat', 'code', 'board', 'wiki']);
+    expect(show.mock.calls.flat()).toEqual(['chat', 'code', 'board', 'epics', 'wiki']);
   });
   it.each(['editor', 'panel', 'browser'] as const)(
     'Code menu respects %s and popup focus',
@@ -212,12 +212,13 @@ describe('top bar view keys from the editor and debug browser', () => {
     ['darwin', { meta: true }],
     ['win32', { control: true }],
     ['linux', { control: true }],
-  ] as const)('Cmd/Ctrl+1/2/3 switch to Chat, Code and Board on %s', (platform, mods) => {
+  ] as const)('Cmd/Ctrl+1/2/3/4 switch to Chat, Code, Board and Epics on %s', (platform, mods) => {
     for (const pane of ['editor', 'browser', 'panel'] as const) {
       for (const [key, view] of [
         ['1', 'chat'],
         ['2', 'code'],
         ['3', 'board'],
+        ['4', 'epics'],
       ] as const) {
         expect(
           routeCodeViewKey(press(key, mods), {

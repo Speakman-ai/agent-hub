@@ -3,7 +3,7 @@ import { formatShortcut } from '../../utils/shortcuts';
 import type { SessionView } from './sessionViews';
 
 /**
- * Chat | Code | Board for the selected project and session. Code is disabled
+ * Chat | Code | Board | Epics for the selected project and session. Code is disabled
  * only when this window cannot show the session's code (a desktop session on
  * another machine, an app too old to host it); with no session selected it
  * opens the pick-a-session page.

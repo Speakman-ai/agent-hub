@@ -25,13 +25,13 @@ export function useCodeModeMenu(
   onError: (message: string) => void,
   hosted?: {
     active: boolean;
-    setView(view: 'chat' | 'code' | 'board' | 'wiki'): void;
+    setView(view: 'chat' | 'code' | 'board' | 'epics' | 'wiki'): void;
     /**
-     * Project-level navigation for the native view keys (Cmd/Ctrl+1/2/3):
+     * Project-level navigation for the native view keys (Cmd/Ctrl+1/2/3/4):
      * main prevents those keys reaching the page, so they must work with no
      * session selected and on project pages too, the way the top bar does.
      */
-    navigate?(view: 'chat' | 'code' | 'board' | 'wiki'): void;
+    navigate?(view: 'chat' | 'code' | 'board' | 'epics' | 'wiki'): void;
   },
 ): void {
   const latest = useRef({ session, projectId, onError, hosted });

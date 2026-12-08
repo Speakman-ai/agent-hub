@@ -27,11 +27,16 @@ describe('projectViewForRoute', () => {
     expect(route(codePickView('other'), false)).toBeNull();
   });
 
-  it('marks Board on the kanban and the epics of the project', () => {
+  it('marks Board on the kanban of the project', () => {
     expect(route('kanban:p')).toBe('board');
-    expect(route('epics:p')).toBe('board');
-    expect(route('epic:p:e1')).toBe('board');
     expect(route('kanban:other')).toBeNull();
+  });
+
+  it("marks Epics on the project's epic list and on each epic", () => {
+    expect(route('epics:p')).toBe('epics');
+    expect(route('epic:p:e1')).toBe('epics');
+    expect(route('epics:other')).toBeNull();
+    expect(route('epic:other:e1')).toBeNull();
   });
 
   it('marks none of the three on a More page', () => {

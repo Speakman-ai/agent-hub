@@ -1,5 +1,5 @@
 /**
- * Every project page outside the Chat | Code | Board switch, grouped the way
+ * Every project page outside the Chat | Code | Board | Epics switch, grouped the way
  * the More menu shows them on web, desktop and mobile:
  *   - Git       Repository, Pulls, Deployments
  *   - Planning  Board, Epics, QA, Stats, Notes
@@ -7,8 +7,9 @@
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
  *
- * Board stays in the list so nothing depends on the switch being present;
- * callers that render the switch drop it with `{ omit: ['board'] }`.
+ * Board and Epics stay in the list so nothing depends on the switch being
+ * present; callers that render the switch drop them with
+ * `{ omit: ['board', 'epics'] }`.
  * Git is omitted when it has no items. Support stays even when a workflow
  * project has nothing under it.
  */
@@ -274,11 +275,12 @@ export function webDestinationActive(
   return currentView === `${entry.web.view}:${projectId}`;
 }
 
-/** The three views every project page switches between, in shortcut order. */
+/** The views every project page switches between, in shortcut order. */
 export const PROJECT_VIEWS = [
   { id: 'chat', label: 'Chat' },
   { id: 'code', label: 'Code' },
   { id: 'board', label: 'Board' },
+  { id: 'epics', label: 'Epics' },
 ] as const;
 
 export type ProjectView = (typeof PROJECT_VIEWS)[number]['id'];
@@ -287,6 +289,7 @@ export type ProjectView = (typeof PROJECT_VIEWS)[number]['id'];
 export function projectViewForScreen(screen: string | null | undefined): ProjectView | null {
   if (screen === 'Chat') return 'chat';
   if (screen === 'SessionChanges') return 'code';
-  if (screen === 'Kanban' || screen === 'Epics' || screen === 'EpicDetail') return 'board';
+  if (screen === 'Kanban') return 'board';
+  if (screen === 'Epics' || screen === 'EpicDetail') return 'epics';
   return null;
 }

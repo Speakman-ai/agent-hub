@@ -62,18 +62,19 @@ function renderBar(overrides: Record<string, unknown> = {}) {
 }
 
 describe('AppTopBar', () => {
-  it('switches between Chat, Code and Board', () => {
+  it('switches between Chat, Code, Board and Epics', () => {
     const props = renderBar();
     const group = screen.getByRole('group', { name: 'Project view' });
     expect(
       within(group)
         .getAllByRole('button')
         .map((b) => b.textContent),
-    ).toEqual(['Chat', 'Code', 'Board']);
+    ).toEqual(['Chat', 'Code', 'Board', 'Epics']);
     expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     fireEvent.click(screen.getByRole('button', { name: 'Code' }));
-    expect(props.onViewChange.mock.calls).toEqual([['board'], ['code']]);
+    fireEvent.click(screen.getByRole('button', { name: 'Epics' }));
+    expect(props.onViewChange.mock.calls).toEqual([['board'], ['code'], ['epics']]);
   });
 
   it('explains a Code view this window cannot show', () => {

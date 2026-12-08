@@ -28,7 +28,7 @@ const GO_TO_BOARD = {
 } as Record<string, any>;
 
 /**
- * Chat | Code | Board in the top bar. Mod+digit without Alt: browsers may keep
+ * Chat | Code | Board | Epics in the top bar. Mod+digit without Alt: browsers may keep
  * these for tab switching, the desktop app and most pages receive them.
  */
 export const VIEW_SWITCH_SHORTCUTS = [
@@ -49,8 +49,15 @@ export const VIEW_SWITCH_SHORTCUTS = [
   {
     id: 'view-board',
     label: 'Board view',
-    description: 'Show the board and epics of the project',
+    description: 'Show the board of the project',
     binding: 'Mod+3',
+    group: 'Views',
+  },
+  {
+    id: 'view-epics',
+    label: 'Epics view',
+    description: 'Show the epics of the project',
+    binding: 'Mod+4',
     group: 'Views',
   },
 ];

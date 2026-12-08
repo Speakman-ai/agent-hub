@@ -70,24 +70,30 @@ describe('projectViewTarget', () => {
       screen: 'Kanban',
       params: { projectId: 'p1', project },
     });
+    expect(projectViewTarget('epics', project, null)).toEqual({
+      screen: 'Epics',
+      params: { projectId: 'p1', project },
+    });
     expect(projectViewTarget('chat', project, null)).toEqual({ screen: 'Chat' });
   });
 });
 
 describe('ProjectViewTabs', () => {
-  it('shows Chat, Code, Board and More with the active one selected', () => {
+  it('shows Chat, Code, Board, Epics and More with the active one selected', () => {
     const { tree } = mount({}, 'board');
     const tabs = tree.root.findAll((n: any) => n.props.accessibilityRole === 'tab');
     expect(tabs.map((t: any) => t.props.testID)).toEqual([
       'project-view-tab-chat',
       'project-view-tab-code',
       'project-view-tab-board',
+      'project-view-tab-epics',
       'project-view-tab-more',
     ]);
     expect(tabs.map((t: any) => t.props.accessibilityState.selected)).toEqual([
       false,
       false,
       true,
+      false,
       false,
     ]);
   });
@@ -114,6 +120,7 @@ describe('ProjectViewTabs', () => {
     expect(entries).toContain('qa');
     expect(entries).toContain('repo');
     expect(entries).not.toContain('board');
+    expect(entries).not.toContain('epics');
     press('project-view-more-wiki');
     expect(navigation.navigate).toHaveBeenLastCalledWith('Wiki', { projectId: 'p1', project });
   });
