@@ -20,6 +20,7 @@
  */
 import { Router, Request, Response } from 'express';
 import { requireRole } from '../roles.js';
+import { codeRunningSecretNames, executionWriteRefusal } from '../dev-server-command-policy.js';
 import type { RouteDeps } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import {
@@ -79,6 +80,26 @@ const IMPORT_PATHS = [
   '/api/projects/:projectId/preview/secrets/import',
 ] as const;
 
+/**
+ * Values for names that run code in the dev server (`NODE_OPTIONS`, ...) are
+ * set by a signed-in Admin, like the dev server commands themselves.
+ */
+function refuseCodeRunningSecrets(
+  req: Request,
+  res: Response,
+  inputs: readonly { key: string }[],
+): boolean {
+  const names = codeRunningSecretNames(inputs.map((i) => i.key));
+  if (names.length === 0) return false;
+  const refusal = executionWriteRefusal(req);
+  if (!refusal) return false;
+  res.status(refusal.status).json({
+    error: `${names.join(', ')} would run code in the dev server; an Admin must set it in project settings.`,
+    code: refusal.code,
+  });
+  return true;
+}
+
 export default function createPreviewSecretsRoutes(deps: RouteDeps): Router {
   const { findProject } = deps;
   const router = Router();
@@ -102,6 +123,7 @@ export default function createPreviewSecretsRoutes(deps: RouteDeps): Router {
       }
       try {
         const inputs = normalizeInputs((req.body as Record<string, unknown>)?.secrets);
+        if (refuseCodeRunningSecrets(req, res, inputs)) return;
         const actorUserId = (req as AuthenticatedRequest).authUserId ?? null;
         const result = replacePreviewSecrets(project.id, inputs, actorUserId);
         res.json({ secrets: result });
@@ -174,6 +196,7 @@ export default function createPreviewSecretsRoutes(deps: RouteDeps): Router {
           ...p,
           kind: p.kind ?? defaultKind,
         }));
+        if (refuseCodeRunningSecrets(req, res, inputs)) return;
 
         const actorUserId = (req as AuthenticatedRequest).authUserId ?? null;
         let result;

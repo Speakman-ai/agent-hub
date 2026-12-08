@@ -198,7 +198,7 @@ import { computeSessionState } from '../session-state.js';
 import { enrichSessionWithAgents } from '../session-agents.js';
 import { getDesign } from '../designs-store.js';
 import { getActiveOrgId } from '../orgs.js';
-import type { AuthenticatedRequest } from '../auth.js';
+import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
 import { CODEX_AUTO_MODEL } from '../codex-auth.js';
 import {
   readCodexModelsCacheForUser,
@@ -771,7 +771,8 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     let desktopRunner: { machineId: string; machineName: string } | null = null;
     if (parsed.runner) {
       const runnerCheck = checkDesktopRunnerCreate({
-        callerUserId: (req as AuthenticatedRequest).authUserId ?? null,
+        // Agent keys carry the owner's id but are not the owner at the machine.
+        callerUserId: desktopCallerUserId(req),
         machineId: parsed.runner.machineId,
         projectId: found?.project?.id ?? null,
         agentRole: found?.agent?.role ?? null,

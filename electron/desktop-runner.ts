@@ -42,6 +42,7 @@ import {
 } from '../shared/utils/engineStartFailure.js';
 import { createAutomatedTurnTracker, type AutomatedTurn } from './automated-turns.js';
 import { normalizeRemoteBase } from './remote-connection-probe.js';
+import { localSessionsTransportRefusal } from './hub-transport.js';
 import {
   RemoteHubError,
   type RemoteHubBridgeService,
@@ -839,6 +840,12 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   }
 
   async function open(conn: Connection) {
+    // Checked before the key is read, so it never goes out over plain HTTP.
+    const insecure = localSessionsTransportRefusal(conn.hub.url);
+    if (insecure) {
+      halt(conn, insecure);
+      return;
+    }
     const url = runnerSocketUrl(conn.hub.url);
     if (!url) {
       halt(conn, 'The Hub URL is not valid.');
@@ -1197,7 +1204,10 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     };
   }
 
+  /** Throws when turning local sessions on for a Hub reached over plain public HTTP. */
   function setAllowed(hubUrl: string, allowed: boolean) {
+    const insecure = allowed ? localSessionsTransportRefusal(hubUrl) : null;
+    if (insecure) throw new Error(insecure);
     deps.settings.setAllowed(hubUrl, allowed);
     sync({ retryStopped: true });
   }
@@ -1406,6 +1416,10 @@ export function withRunnerOps(
       }
       const hub = service.list().find((h) => h.id === id);
       if (!hub) throw new RemoteHubError('unknown_hub', 'No remote Hub with that id.');
+      if (allowed === true) {
+        const insecure = localSessionsTransportRefusal(hub.url);
+        if (insecure) throw new RemoteHubError('invalid_request', insecure);
+      }
       if (engine !== undefined) runner.setReviewerEngine(hub.url, engine);
       if (typeof allowed === 'boolean') runner.setAllowed(hub.url, allowed);
       if (typeof automatedTurns === 'boolean') {

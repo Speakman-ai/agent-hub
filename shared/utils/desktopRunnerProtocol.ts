@@ -571,6 +571,8 @@ export interface LocalDevServerSpec {
   env: Record<string, string>;
   /** The primary port; injected as PORT and used for readiness. */
   port: number | null;
+  /** Env names the desktop refused to set (see `isDeniedDevServerEnvName`). */
+  droppedEnv?: string[];
 }
 
 // Agent browser pane: the hidden preview window, streamed while a Hub viewer watches.
@@ -1492,8 +1494,63 @@ const PREVIEW_STATUSES = new Set<LocalPreviewServerStatus>([
 const MAX_PORTS = 64;
 export const PREVIEW_LOG_TAIL_MAX_LINES = 200;
 export const PREVIEW_LOG_LINE_MAX_CHARS = 2000;
-const MAX_ENV_ENTRIES = 64;
+/** Limits on a dev server spec sent to the desktop; the Hub's config validator uses the same. */
+export const DEV_SERVER_SPEC_LIMITS = {
+  commandChars: 2000,
+  envEntries: 64,
+  envKeyChars: 128,
+  envValueChars: 4096,
+} as const;
+const MAX_ENV_ENTRIES = DEV_SERVER_SPEC_LIMITS.envEntries;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The longest `sh -c` command a valid spec can produce (`devServerShellCommand`
+ * on the desktop): every env entry plus PORT exported as `export K='v'; `
+ * with each value quote expanded to `'\''`, then `build && start`. The
+ * approval dialog accepts anything up to this, so a valid spec can always be
+ * approved.
+ */
+export const DEV_SERVER_SHELL_COMMAND_MAX_CHARS =
+  (DEV_SERVER_SPEC_LIMITS.envEntries + 1) *
+    ('export '.length +
+      DEV_SERVER_SPEC_LIMITS.envKeyChars +
+      '='.length +
+      DEV_SERVER_SPEC_LIMITS.envValueChars * 4 +
+      2 +
+      '; '.length) +
+  DEV_SERVER_SPEC_LIMITS.commandChars * 2 +
+  ' && '.length;
+
+/**
+ * Env names a Hub may not set for a dev server on the desktop: they make the
+ * loader, the shell or a language runtime run code of their own before the
+ * command does, so a value nobody reads closely becomes a command.
+ */
+const DENIED_DEV_SERVER_ENV = new Set([
+  'NODE_OPTIONS',
+  'BASH_ENV',
+  'ENV',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'PS4',
+  'PROMPT_COMMAND',
+  'IFS',
+  'PERL5OPT',
+  'RUBYOPT',
+  'PYTHONSTARTUP',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+]);
+const DENIED_DEV_SERVER_ENV_PREFIXES = ['LD_', 'DYLD_', 'BASH_FUNC_'];
+
+export function isDeniedDevServerEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return (
+    DENIED_DEV_SERVER_ENV.has(upper) ||
+    DENIED_DEV_SERVER_ENV_PREFIXES.some((p) => upper.startsWith(p))
+  );
+}
 
 class FrameError extends Error {}
 
@@ -1677,7 +1734,7 @@ function devServerSpec(raw: unknown): LocalDevServerSpec {
     throw new FrameError('devServer must be an object');
   }
   const d = raw as Obj;
-  const startCommand = text(d, 'startCommand', 2000);
+  const startCommand = text(d, 'startCommand', DEV_SERVER_SPEC_LIMITS.commandChars);
   if (!startCommand.trim()) throw new FrameError('devServer.startCommand is empty');
   const cwd = optText(d, 'cwd', 512);
   if (cwd && (cwd.startsWith('/') || cwd.startsWith('\\') || /^[A-Za-z]:/.test(cwd))) {
@@ -1693,19 +1750,36 @@ function devServerSpec(raw: unknown): LocalDevServerSpec {
   const entries = Object.entries(envRaw as Obj);
   if (entries.length > MAX_ENV_ENTRIES) throw new FrameError('devServer.env has too many entries');
   const env: Record<string, string> = {};
+  // A spec is parsed on the Hub and again on each hop, after the denied names
+  // left `env`; keep the names an earlier pass dropped so the person still sees them.
+  const droppedEnv: string[] = [];
+  const priorDropped = Array.isArray(d.droppedEnv) ? d.droppedEnv : [];
+  for (const k of priorDropped.slice(0, MAX_ENV_ENTRIES)) {
+    if (typeof k === 'string' && ENV_KEY_RE.test(k) && isDeniedDevServerEnvName(k)) {
+      if (!droppedEnv.includes(k)) droppedEnv.push(k);
+    }
+  }
   for (const [k, v] of entries) {
-    if (!ENV_KEY_RE.test(k) || typeof v !== 'string' || v.length > 4096) {
+    if (
+      !ENV_KEY_RE.test(k) ||
+      k.length > DEV_SERVER_SPEC_LIMITS.envKeyChars ||
+      typeof v !== 'string' ||
+      v.length > DEV_SERVER_SPEC_LIMITS.envValueChars
+    ) {
       throw new FrameError('devServer.env must map names to strings');
     }
-    env[k] = v;
+    if (isDeniedDevServerEnvName(k)) {
+      if (!droppedEnv.includes(k)) droppedEnv.push(k);
+    } else env[k] = v;
   }
   const port = d.port === undefined || d.port === null ? null : int(d, 'port', 1, 65535);
   return {
     startCommand,
-    buildCommand: optText(d, 'buildCommand', 2000),
+    buildCommand: optText(d, 'buildCommand', DEV_SERVER_SPEC_LIMITS.commandChars),
     cwd,
     env,
     port,
+    ...(droppedEnv.length > 0 ? { droppedEnv } : {}),
   };
 }
 

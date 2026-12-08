@@ -14,6 +14,7 @@
 import { normalizeRemoteBase } from './remote-connection-probe.js';
 import { urlOrigin } from './remote-auth-scope.js';
 import { noRepoMessage, type RepoSource } from './hub-repo-clone.js';
+import { localSessionsTransportRefusal } from './hub-transport.js';
 
 export const PREPARE_LOCAL_SESSION_CHANNEL = 'local-session:prepare';
 /** Sync query the preload makes to decide whether to expose the bridge. */
@@ -416,6 +417,8 @@ export async function prepareLocalSession(
 ): Promise<StartLocalSessionResult> {
   try {
     if (!deps.runner.isAllowed(req.hubUrl)) {
+      const insecure = localSessionsTransportRefusal(req.hubUrl);
+      if (insecure) return { ok: false, error: insecure };
       const hubHost = new URL(req.hubUrl).host;
       if (!(await deps.dialogs.confirmAllowLocalSessions({ hubHost }))) {
         return {

@@ -114,7 +114,13 @@ export interface TerminalWebSocketDeps {
    */
   mayAttach?: (
     sessionId: string,
-    caller: { userId: string | null; viaApiKey: boolean; machineId: string | null },
+    caller: {
+      userId: string | null;
+      viaApiKey: boolean;
+      /** The caller used an agent's per-session spawn key. */
+      viaSpawnKey: boolean;
+      machineId: string | null;
+    },
   ) => boolean;
   maxPayloadBytes?: number;
   maxBufferedBytes?: number;
@@ -220,6 +226,7 @@ export function attachTerminalWebSocket(
         !deps.mayAttach(sessionId, {
           userId: auth.userId ?? null,
           viaApiKey: Boolean(auth.viaApiKey),
+          viaSpawnKey: Boolean(auth.spawnSessionId || auth.viaAgentKey),
           machineId: parseWsClientMachineId(request.url),
         }))
     ) {

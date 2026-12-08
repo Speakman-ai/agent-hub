@@ -51,7 +51,7 @@ export function buildInterruptQueuedChatWsMessage({
     content: message?.content || '',
     ...(images.length > 0 ? { images } : {}),
     interrupt: true,
-    _existingMsgId: message.id,
+    interruptQueuedMessageId: message.id,
   };
 }
 

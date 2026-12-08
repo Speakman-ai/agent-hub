@@ -14,6 +14,7 @@ import { getActiveOrgId } from './orgs.js';
 import { getUserById, getUserByUsername } from './users-store.js';
 import { getMembershipRole } from './memberships-store.js';
 import { verifyApiKey as verifyUserApiKey } from './api-keys-store.js';
+import { isAgentKeyName } from './agent-key-name.js';
 import { sessionIdFromSpawnKeyName } from './kanban-caller-session.js';
 import {
   AUTH_CODE_INVALID_SESSION,
@@ -148,6 +149,11 @@ export interface AuthenticatedRequest extends Request {
   authViaUserApiKey?: boolean;
   /** When auth used a per-session spawn-creds key (`spawn:<sessionId>`), the linked chat session id. */
   authSpawnSessionId?: string;
+  /**
+   * The caller used a key the server minted for an agent (`isAgentKeyName`:
+   * spawn, spawn-recovery, autopilot). It carries a user's id but is not them.
+   */
+  authViaAgentKey?: boolean;
   /** Active org id at the time the request was authenticated. */
   authOrgId?: string;
   /** True when the caller used the apiKey fallback. */
@@ -238,9 +244,31 @@ function isLoginTokenPayload(payload: unknown): boolean {
 export function isPersonRequest(req: Request): boolean {
   const r = req as AuthenticatedRequest;
   if (r.authViaPersonLogin !== true) return false;
-  if (r.authViaApiKey || r.authViaUserApiKey || r.authSpawnSessionId) return false;
+  if (r.authViaApiKey || r.authViaUserApiKey || isAgentRequest(req)) return false;
   if (extractApiKey(req)) return false;
   return true;
+}
+
+/**
+ * True when an agent's key made the request: a session's spawn key, a
+ * recovery or autopilot key, or an organization capability bound to a session.
+ */
+export function isAgentRequest(req: Request): boolean {
+  const r = req as AuthenticatedRequest;
+  return r.authViaAgentKey === true || Boolean(r.authSpawnSessionId);
+}
+
+/**
+ * The user a request may act for on their own desktop machine: a signed-in
+ * person, or the user's personal `ahub_` key (the desktop app holds one per
+ * Hub). Null for agent credentials: the global key, and per-session spawn
+ * keys, which carry the session owner's id but are held by the agent.
+ */
+export function desktopCallerUserId(req: Request): string | null {
+  const r = req as AuthenticatedRequest;
+  if (!r.authUserId) return null;
+  if (r.authViaApiKey || isAgentRequest(req)) return null;
+  return r.authViaPersonLogin === true || r.authViaUserApiKey === true ? r.authUserId : null;
 }
 
 /**
@@ -618,6 +646,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
           authedReq.authViaUserApiKey = true;
           const spawnSessionId = sessionIdFromSpawnKeyName(verified.name);
           if (spawnSessionId) authedReq.authSpawnSessionId = spawnSessionId;
+          if (isAgentKeyName(verified.name)) authedReq.authViaAgentKey = true;
           next();
           return;
         }
@@ -678,6 +707,13 @@ export interface WsAuthResult {
   orgId?: string;
   role?: Role;
   viaApiKey?: boolean;
+  /**
+   * Set when the caller used an agent's per-session key (`spawn:<sessionId>`):
+   * the session it was minted for. Such a caller is an agent, not the user.
+   */
+  spawnSessionId?: string;
+  /** The key is one the server minted for an agent (`isAgentKeyName`), with or without a session. */
+  viaAgentKey?: boolean;
   /** Bundled local mode retains its legacy bypass while also attributing a real user. */
   localBypass?: boolean;
   /** When `ok === false`, a short reason so callers can log / close-code. */
@@ -793,12 +829,15 @@ export function authenticateWsDetailed(request: IncomingMessage): WsAuthResult {
           } catch {}
           const role = orgId ? getMembershipRole(verified.userId, orgId) : null;
           if (orgId && !role) return { ok: false, reason: 'no-membership' };
+          const spawnSessionId = sessionIdFromSpawnKeyName(verified.name);
           return {
             ok: true,
             subject: user.username,
             userId: user.id,
             orgId,
             role: role ?? 'User',
+            ...(spawnSessionId ? { spawnSessionId } : {}),
+            ...(isAgentKeyName(verified.name) ? { viaAgentKey: true } : {}),
           };
         }
         return { ok: false, reason: 'unauthenticated' };

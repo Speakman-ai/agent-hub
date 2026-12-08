@@ -360,7 +360,10 @@ describe('handleChat on a desktop-run session', () => {
       MessageQueueRow & { desktop_sent_from: string | null }
     >;
     expect(queued.map((q) => q.content)).toEqual(['are you there']);
-    expect(JSON.parse(String(queued[0].desktop_sent_from))).toEqual({ machineId: null });
+    expect(JSON.parse(String(queued[0].desktop_sent_from))).toEqual({
+      machineId: null,
+      userId: 'alice',
+    });
     expect(
       t.broadcasts.find((b) => b.type === 'message' && (b.message as MessageRow).role === 'user'),
     ).toMatchObject({ message: { content: 'are you there', queued: true } });
@@ -392,6 +395,58 @@ describe('handleChat on a desktop-run session', () => {
     await run;
     const stored = t.stmts.getMessages.all(t.sessionId) as MessageRow[];
     expect(stored.map((m) => [m.role, m.content])).toEqual([['user', 'are you there']]);
+  }, 20_000);
+
+  it("refuses the owner's recovery key, an agent key bound to no session", async () => {
+    const t = setup();
+    const agent = { ...t.ws('alice'), _authViaAgentKey: true };
+    await t.handleChat(
+      agent as never,
+      { type: 'chat', agentId: t.agentId, sessionId: t.sessionId, content: 'run this' } as never,
+    );
+    expect(
+      errorsSent(agent)
+        .map((m) => m.error)
+        .join('\n'),
+    ).toMatch(/An agent in another session cannot start a turn/);
+    expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+  }, 20_000);
+
+  it('refuses a non-owner socket that claims its message comes from the queue', async () => {
+    const t = setup();
+    const bob = t.ws('bob', 'mac-1');
+    await t.handleChat(
+      bob as never,
+      {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: 'run this',
+        _fromQueue: true,
+        _desktopSentFrom: { machineId: 'mac-1', userId: 'alice' },
+      } as never,
+    );
+    expect(
+      errorsSent(bob)
+        .map((m) => m.error)
+        .join('\n'),
+    ).toMatch(/Only its owner can send it messages/);
+    expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+  }, 20_000);
+
+  it('refuses a drained message whose recorded sender is not the owner', async () => {
+    const t = setup();
+    await t.handleChat(null, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'queued by someone else',
+      _fromQueue: true,
+      _existingMsgId: 'q-forged',
+      _desktopSentFrom: { machineId: null, userId: 'bob' },
+    } as never);
+    expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+    expect(t.getClaudeBin).not.toHaveBeenCalled();
   }, 20_000);
 
   it('puts a drained message back at the front when the machine drops before delivery', async () => {
@@ -434,7 +489,10 @@ describe('handleChat on a desktop-run session', () => {
       [expect.any(String), 'second'],
     ]);
     expect(queued[0].attachments).toBe(first.attachments);
-    expect(parseDesktopSentFrom(queued[0].desktop_sent_from)).toEqual({ machineId: 'mac-2' });
+    expect(parseDesktopSentFrom(queued[0].desktop_sent_from)).toEqual({
+      machineId: 'mac-2',
+      userId: 'alice',
+    });
     expect((t.stmts.getMessages.all(t.sessionId) as MessageRow[]).map((m) => m.content)).toEqual([
       'first',
       'second',

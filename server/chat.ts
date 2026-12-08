@@ -377,6 +377,8 @@ import { isLocalBundledServer } from './auth.js';
 import {
   setSessionOwner,
   getWsAuthUserId,
+  getWsAuthSpawnSessionId,
+  getWsAuthViaAgentKey,
   getWsClientMachineId,
   type AuthStampedWs,
 } from './session-ownership.js';
@@ -3318,9 +3320,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const desktopSentFrom: DesktopSentFrom | null =
         desktopTarget && !desktopSource
           ? ws
-            ? { machineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null) }
+            ? {
+                machineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null),
+                userId: ownerUserIdForChatSpawn(ws),
+              }
             : msg._desktopTurnPerson
-              ? { machineId: msg._desktopTurnPerson.machineId }
+              ? {
+                  machineId: msg._desktopTurnPerson.machineId,
+                  userId: msg._desktopTurnPerson.userId,
+                }
               : (msg._desktopSentFrom ?? null)
           : null;
       // Stored on the turn's messages so the transcript says what started it
@@ -3328,7 +3336,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const desktopSourceMetadata = desktopSource
         ? JSON.stringify({ desktopTurnSource: desktopSource })
         : desktopSentFrom
-          ? JSON.stringify({ desktopSentFrom })
+          ? JSON.stringify({ desktopSentFrom: { machineId: desktopSentFrom.machineId } })
           : null;
       // The session's machine is offline: the owner's message waits in the queue.
       let queueForMachine = false;
@@ -3361,7 +3369,19 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             senderUserId: ownerUserIdForChatSpawn(ws),
             senderMachineId: getWsClientMachineId(ws as unknown as AuthStampedWs | null),
             fromServer: ws === null,
-            fromQueue: msg._fromQueue === true,
+            // Only the server drains the queue; a socket naming the flag is a typed message.
+            fromQueue: msg._fromQueue === true && ws === null,
+            queuedByUserId:
+              msg._fromQueue === true && ws === null
+                ? (msg._desktopSentFrom?.userId ?? null)
+                : null,
+            agentKeyFromOtherSession: (() => {
+              const stamped = ws as unknown as AuthStampedWs | null;
+              // A recovery or autopilot key names no session, so it is never this one's.
+              return (
+                getWsAuthViaAgentKey(stamped) && getWsAuthSpawnSessionId(stamped) !== sessionId
+              );
+            })(),
             autoContinuation: isAutoContinuation,
             autoResume: msg._autoResume === true,
             sessionPollerRun: msg._sessionPollerRun === true,
@@ -5021,7 +5041,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           sessionId,
           engine,
           // The Server Agent acts as its owner: their role, their projects.
-          userScopedApiKey: isHubModeActive(session!),
+          // A dev server wizard gets a key bound to its session, the only
+          // credential setup-apply accepts from an agent.
+          userScopedApiKey:
+            isHubModeActive(session!) || Boolean(session!.dev_server_wizard_project_id),
         });
       } catch (err) {
         if (err instanceof EngineAuthRequiredError) {

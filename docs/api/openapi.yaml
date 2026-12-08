@@ -25505,6 +25505,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Agent credentials and the instance API key cannot manage logins, keys or accounts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: User not found.
           content:
@@ -27124,6 +27130,12 @@ paths:
                 $ref: "#/components/schemas/ZodErrorResponse"
         "401":
           description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Agent credentials and the instance API key cannot manage logins, keys or accounts.
           content:
             application/json:
               schema:

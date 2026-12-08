@@ -4109,6 +4109,13 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE desktop_runner_cleanups ADD COLUMN next_attempt_at INTEGER DEFAULT NULL');
   }
 
+  // The project a person started this dev server setup wizard session for.
+  try {
+    db.prepare('SELECT dev_server_wizard_project_id FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE sessions ADD COLUMN dev_server_wizard_project_id TEXT DEFAULT NULL');
+  }
+
   // Set while the owner has the session pinned to the top of the sidebar.
   try {
     db.prepare('SELECT pinned_at FROM sessions LIMIT 1').get();
@@ -6350,6 +6357,9 @@ function initDb(dataDir: string): void {
       'UPDATE sessions SET finalize_automation_set_by = ? WHERE id = ?',
     ),
     setSessionModeSetBy: db.prepare('UPDATE sessions SET session_mode_set_by = ? WHERE id = ?'),
+    setSessionDevServerWizardProject: db.prepare(
+      'UPDATE sessions SET dev_server_wizard_project_id = ? WHERE id = ?',
+    ),
     getUserProjectSettings: db.prepare(
       'SELECT * FROM user_project_settings WHERE user_id = ? AND project_id = ?',
     ),

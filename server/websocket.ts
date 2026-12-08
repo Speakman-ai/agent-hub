@@ -10,11 +10,14 @@ import { isUpgradeClaimed } from './upgrade-claim.js';
 import type { Server } from 'http';
 import type { IncomingMessage } from 'http';
 import { authenticateWsDetailed } from './auth.js';
+import { clientChatFrameForHandleChat } from './ws-chat-frame.js';
 import { stmts } from './db.js';
 import {
   userOwnsSession,
   getSessionOwner,
   isReviewerSession,
+  setWsAuthSpawnSessionId,
+  setWsAuthViaAgentKey,
   setWsAuthUserId,
   setWsClientMachineId,
   parseWsClientMachineId,
@@ -688,6 +691,8 @@ export default function createWebSocket(
     // sessions to the caller. Local-bundled mode and apiKey paths don't
     // populate `userId`; those are resolved to the org owner downstream.
     setWsAuthUserId(ws as AuthStampedWs, wsAuth.userId);
+    setWsAuthSpawnSessionId(ws as AuthStampedWs, wsAuth.spawnSessionId);
+    setWsAuthViaAgentKey(ws as AuthStampedWs, wsAuth.viaAgentKey);
     setWsClientMachineId(ws as AuthStampedWs, parseWsClientMachineId(request.url));
 
     // Also stamp the visibility snapshot used by `broadcast()` to skip
@@ -788,21 +793,7 @@ export default function createWebSocket(
           );
           return;
         }
-        // Strip `extraEnv` so clients cannot inject arbitrary env vars into
-        // the spawned CLI process (e.g. overriding GH_TOKEN, ANTHROPIC_API_KEY,
-        // AGENT_HUB_URL, LD_PRELOAD).  Only the autonomous-dispatch in-process
-        // call site (server/autonomous.ts) — which never goes through WebSocket
-        // — is a legitimate producer of extraEnv.
-        // The desktop-run turn sender fields are set only by server code: a
-        // client naming them would pass its message off as automation or as
-        // typed on another machine.
-        const {
-          extraEnv: _drop,
-          _desktopTurnSource: _dropSource,
-          _desktopTurnPerson: _dropPerson,
-          _desktopSentFrom: _dropSentFrom,
-          ...safeMsg
-        } = msg;
+        const safeMsg = clientChatFrameForHandleChat(msg);
         void handleChat(ws, safeMsg as unknown as import('./types.js').ChatMessage).catch(
           (err: unknown) => {
             const message = err instanceof Error ? err.message : String(err);

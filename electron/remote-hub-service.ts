@@ -576,6 +576,8 @@ export interface RemoteHubBridgeExtras {
     reviewerEngine?: unknown;
   }): unknown;
   runnerMachine(args: { url?: unknown }): { machineId: string; machineName: string } | null;
+  /** Ask the person before a Hub's dev server command runs here; resolves to their answer. */
+  confirmDevServerCommand(args: Record<string, unknown>): Promise<boolean>;
 }
 
 export type RemoteHubBridgeService = RemoteHubService & Partial<RemoteHubBridgeExtras>;
@@ -592,6 +594,7 @@ const OPS = new Set<Op>([
   'markSignedOut',
   'setRunnerAllowed',
   'runnerMachine',
+  'confirmDevServerCommand',
 ]);
 
 export interface BridgeResponse {

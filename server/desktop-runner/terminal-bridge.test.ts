@@ -148,4 +148,14 @@ describe('mayAttachDesktopTerminal', () => {
     ).toBe(false);
     expect(mayAttachDesktopTerminal(target, null, { ...owner, machineId: 'mac-1' })).toBe(false);
   });
+
+  it("refuses an agent's spawn key, though it carries the owner's id", () => {
+    expect(
+      mayAttachDesktopTerminal(target, 'alice', {
+        ...owner,
+        viaSpawnKey: true,
+        machineId: 'mac-1',
+      }),
+    ).toBe(false);
+  });
 });

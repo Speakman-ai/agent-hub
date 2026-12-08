@@ -37,7 +37,16 @@ beforeAll(async () => {
   app.use(express.json());
   app.use((req: Request, _res: Response, next: NextFunction) => {
     const user = req.header('x-test-user');
-    if (user) (req as unknown as { authUserId?: string }).authUserId = user;
+    if (user) {
+      // A person signed in, unless the test presents an agent's spawn key.
+      const spawn = req.header('x-test-spawn-session');
+      Object.assign(
+        req,
+        spawn
+          ? { authUserId: user, authViaUserApiKey: true, authSpawnSessionId: spawn }
+          : { authUserId: user, authViaPersonLogin: true },
+      );
+    }
     next();
   });
   const deps = {
@@ -174,6 +183,15 @@ describe('POST /api/agents/:agentId/sessions with runner', () => {
       .set(as('bob'))
       .send({ runner: { kind: 'desktop', machineId: 'mac-1' } })
       .expect(409);
+  });
+
+  it("refuses an agent's spawn key, though it carries the owner's id", async () => {
+    const res = await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set({ ...as('alice'), 'x-test-spawn-session': 'other-session' })
+      .send({ runner: { kind: 'desktop', machineId: 'mac-1' } })
+      .expect(403);
+    expect(res.body.error).toMatch(/signed-in user/);
   });
 
   it('refuses a caller with no user', async () => {

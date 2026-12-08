@@ -72,6 +72,10 @@ import {
 } from '../project-members-store.js';
 import { getMembershipRole } from '../memberships-store.js';
 import { hasAtLeastRole } from '../roles.js';
+import {
+  devServerExecutionChanges,
+  devServerCommandWriteRefusal,
+} from '../dev-server-command-policy.js';
 import { getActiveOrgId } from '../orgs.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import {
@@ -696,6 +700,21 @@ function validatePrEnvVars(
     out[key] = val;
   }
   return { ok: true, value: out };
+}
+
+/**
+ * Whether a `prEnv` PATCH changes what the dev server runs
+ * (`devServerExecutionChanges`). A payload that fails validation (answered
+ * with 400 later) is not a change.
+ */
+export function prEnvDevServerExecutionChanges(
+  existing: { devServer?: unknown } | null | undefined,
+  rawPrEnv: unknown,
+): boolean {
+  if (rawPrEnv === null || rawPrEnv === undefined) return false;
+  const parsed = validatePrEnvProjectConfig(rawPrEnv);
+  if (!parsed.ok) return false;
+  return devServerExecutionChanges(existing?.devServer, parsed.value.devServer);
 }
 
 export function validatePrEnvProjectConfig(
@@ -2297,6 +2316,22 @@ This workspace has no git repo and no PR automation — your job is planning, or
     // The hook runs a shell command on the Hub with the push's GitHub token, so
     // only a signed-in person with Admin or higher may set it. Every API key is
     // refused, personal keys included: a bearer key can be held by automation.
+    // What the dev server runs (commands, env, secret names, cwd, ...) runs in
+    // a shell on the Hub and on the desktop machines of desktop-run sessions,
+    // so changing it takes the same person-and-Admin gate as the pre-push hook.
+    if (
+      Object.prototype.hasOwnProperty.call(req.body as object, 'prEnv') &&
+      prEnvDevServerExecutionChanges(
+        (project as { prEnv?: Parameters<typeof prEnvDevServerExecutionChanges>[0] }).prEnv,
+        (req.body as Record<string, unknown>).prEnv,
+      )
+    ) {
+      const refusal = devServerCommandWriteRefusal(req);
+      if (refusal) {
+        return res.status(refusal.status).json({ error: refusal.error, code: refusal.code });
+      }
+    }
+
     let pendingPrePushHook: NonNullable<Project['prePushHook']> | null | undefined;
     if (Object.prototype.hasOwnProperty.call(req.body as object, 'prePushHook')) {
       const areq = req as AuthenticatedRequest;

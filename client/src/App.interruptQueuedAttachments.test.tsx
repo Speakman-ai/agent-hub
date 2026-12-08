@@ -255,7 +255,7 @@ describe('App — interrupt queued message with persisted attachments', () => {
         agentId: 'agent-1',
         content: 'follow-up while streaming',
         interrupt: true,
-        _existingMsgId: 'q-msg-1',
+        interruptQueuedMessageId: 'q-msg-1',
         images: [PERSISTED_ATTACHMENT],
       });
     });

@@ -283,3 +283,255 @@ describe('DELETE /api/auth/keys/:id', () => {
     expect(list.body.keys.find((k: { id: string }) => k.id === created.id)).toBeUndefined();
   });
 });
+
+describe("an agent's spawn key cannot issue its owner a credential", () => {
+  it('refuses minting a personal key or a login token, so desktop gates still refuse it', async () => {
+    const spawnKey = createApiKey(userA.id, 'spawn:apikey-test-session').token;
+    const before = listApiKeys(userA.id).length;
+
+    const mint = await request
+      .post('/api/auth/keys')
+      .set('x-api-key', spawnKey)
+      .send({ name: 'Agent Hub desktop' })
+      .expect(403);
+    expect(mint.body.code).toBe('agent_credential_cannot_manage_logins');
+    expect(listApiKeys(userA.id)).toHaveLength(before);
+
+    const email = await request
+      .put('/api/auth/me/email')
+      .set('x-api-key', spawnKey)
+      .send({ email: `taken-over-${Date.now()}@example.com` })
+      .expect(403);
+    expect(email.body.code).toBe('agent_credential_cannot_manage_logins');
+    expect(email.body.token).toBeUndefined();
+
+    // The spawn key itself is still refused at a desktop-machine gate, while
+    // a key the person minted passes it (and stops at "not connected").
+    const auth = { Authorization: `Bearer ${userA.jwt}` };
+    const projectId = `spawn-mint-${Date.now()}`;
+    await request
+      .post('/api/projects')
+      .set(auth)
+      .send({ id: projectId, name: projectId, cwd: '/tmp', color: '#3B82F6' })
+      .expect(201);
+    const agentId = `${projectId}-agent`;
+    await request
+      .post('/api/agents')
+      .set(auth)
+      .send({ id: agentId, projectId, name: 'Dev', engine: 'claude-code' })
+      .expect(201);
+    const runner = { runner: { kind: 'desktop', machineId: 'mac-1' } };
+    const asAgent = await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set('x-api-key', spawnKey)
+      .send(runner)
+      .expect(403);
+    expect(asAgent.body.error).toMatch(/signed-in user/);
+
+    const personal = await request
+      .post('/api/auth/keys')
+      .set(auth)
+      .send({ name: 'Agent Hub desktop' })
+      .expect(201);
+    await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set('x-api-key', personal.body.token as string)
+      .send(runner)
+      .expect(409);
+  });
+});
+
+describe("an agent's spawn key cannot take over its owner's login", () => {
+  it('refuses a password reset, so the agent cannot sign in as the owner', async () => {
+    const spawnKey = createApiKey(userB.id, 'spawn:pwd-test-session').token;
+    const newPassword = 'agent-chosen-password-1';
+    const reset = await request
+      .post(`/api/auth/users/${userB.id}/password`)
+      .set('x-api-key', spawnKey)
+      .send({ newPassword })
+      .expect(403);
+    expect(reset.body.code).toBe('agent_credential_cannot_manage_logins');
+    await request
+      .post('/api/auth/login')
+      .send({ email: userB.username, password: newPassword })
+      .expect(401);
+
+    // The same reset by the signed-in person goes through and signs in.
+    await request
+      .post(`/api/auth/users/${userB.id}/password`)
+      .set('Authorization', `Bearer ${userB.jwt}`)
+      .send({ newPassword })
+      .expect(200);
+    await request
+      .post('/api/auth/login')
+      .send({ email: userB.username, password: newPassword })
+      .expect(200);
+  });
+
+  it('refuses MFA, account, role and invite changes', async () => {
+    const spawnKey = createApiKey(userB.id, 'spawn:mfa-test-session').token;
+    for (const [method, url, body] of [
+      ['post', '/api/auth/me/mfa/enrollment/start', {}],
+      ['post', '/api/auth/me/mfa/disable', { code: '000000' }],
+      ['post', '/api/auth/users', { email: 'new-owner@example.com', password: 'x'.repeat(12) }],
+      ['put', `/api/auth/users/${userA.id}/role`, { role: 'Owner' }],
+      ['post', `/api/auth/users/${userA.id}/reset-token`, {}],
+      ['post', '/api/auth/invites', { email: 'x@example.com', role: 'Owner' }],
+    ] as const) {
+      const res = await request[method](url).set('x-api-key', spawnKey).send(body);
+      expect(res.status, `${method} ${url}`).toBe(403);
+      expect(res.body.code, `${method} ${url}`).toBe('agent_credential_cannot_manage_logins');
+    }
+  });
+});
+
+describe('every credential route refuses spawn keys', () => {
+  // Non-read /api/auth routes that do not create or change a login, key, MFA,
+  // account, role or invite. A new route that is not here must carry
+  // refuseAgentCredentials.
+  const NOT_CREDENTIAL_ROUTES = new Set([
+    'POST /api/auth/forgot-password',
+    'POST /api/auth/reset-password',
+    'POST /api/auth/setup',
+    'POST /api/auth/local-setup',
+    'POST /api/auth/login',
+    'POST /api/auth/login/mfa',
+    'POST /api/auth/logout',
+    'POST /api/auth/invites/:token/accept',
+    'DELETE /api/auth/keys/:id',
+  ]);
+
+  it('carries refuseAgentCredentials on each route that is not listed as safe', async () => {
+    const { default: createAuthRoutes, refuseAgentCredentials } = await import('../routes/auth.js');
+    const router = createAuthRoutes() as unknown as {
+      stack: Array<{
+        route?: {
+          path: string | string[];
+          methods: Record<string, boolean>;
+          stack: Array<{ handle: unknown }>;
+        };
+      }>;
+    };
+    const missing: string[] = [];
+    let guarded = 0;
+    for (const layer of router.stack) {
+      const route = layer.route;
+      if (!route) continue;
+      for (const path of ([] as string[]).concat(route.path)) {
+        if (!path.startsWith('/api/auth/')) continue;
+        // Per-user preferences and integration settings, not Hub logins.
+        if (path.startsWith('/api/auth/me/') && !/^\/api\/auth\/me\/(email|mfa)/.test(path)) {
+          continue;
+        }
+        for (const method of Object.keys(route.methods)) {
+          if (method === 'get' || method === 'head') continue;
+          const key = `${method.toUpperCase()} ${path}`;
+          if (route.stack.some((l) => l.handle === refuseAgentCredentials)) guarded++;
+          else if (!NOT_CREDENTIAL_ROUTES.has(key)) missing.push(key);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(guarded).toBeGreaterThanOrEqual(15);
+    // The invite list returns redeemable tokens.
+    const list = router.stack.find(
+      (l) => l.route?.path === '/api/auth/invites' && l.route.methods.get,
+    );
+    expect(list?.route?.stack.some((l) => l.handle === refuseAgentCredentials)).toBe(true);
+  });
+
+  it('holds for trailing-slash and mixed-case paths', async () => {
+    const spawnKey = createApiKey(userB.id, 'spawn:variant-test-session').token;
+    const before = listApiKeys(userB.id).length;
+    for (const [method, url, body] of [
+      ['post', '/api/auth/keys/', { name: 'Agent Hub desktop' }],
+      ['post', '/api/auth/KEYS', { name: 'Agent Hub desktop' }],
+      ['put', '/api/auth/me/EMAIL/', { email: `variant-${Date.now()}@example.com` }],
+      ['post', `/api/auth/Users/${userB.id}/Password/`, { newPassword: 'agent-chosen-pw-2' }],
+      ['post', '/api/auth/me/MFA/enrollment/start/', {}],
+    ] as const) {
+      const res = await request[method](url).set('x-api-key', spawnKey).send(body);
+      expect(res.status, `${method} ${url}`).toBe(403);
+      expect(res.body.code, `${method} ${url}`).toBe('agent_credential_cannot_manage_logins');
+    }
+    // A prefix the auth middleware does not cover never authenticates at all.
+    const upper = await request
+      .post('/API/Auth/Keys/')
+      .set('x-api-key', spawnKey)
+      .send({ name: 'Agent Hub desktop' });
+    expect([401, 403, 404]).toContain(upper.status);
+    expect(listApiKeys(userB.id)).toHaveLength(before);
+    await request
+      .post('/api/auth/login')
+      .send({ email: userB.username, password: 'agent-chosen-pw-2' })
+      .expect(401);
+  });
+});
+
+describe('a setup recovery key cannot issue credentials either', () => {
+  it('is refused on key creation and password changes', async () => {
+    const recovery = createApiKey(userB.id, 'spawn-recovery (abcd1234)').token;
+    const before = listApiKeys(userB.id).length;
+    for (const [method, url, body] of [
+      ['post', '/api/auth/keys', { name: 'Agent Hub desktop' }],
+      ['post', `/api/auth/users/${userB.id}/password`, { newPassword: 'recovery-chosen-pw-3' }],
+    ] as const) {
+      const res = await request[method](url).set('x-api-key', recovery).send(body);
+      expect(res.status, url).toBe(403);
+      expect(res.body.code, url).toBe('agent_credential_cannot_manage_logins');
+    }
+    expect(listApiKeys(userB.id)).toHaveLength(before);
+  });
+});
+
+describe('the instance API key, which spawned agents hold, cannot take over a login', () => {
+  it('refuses a password reset, so the agent cannot log in as an owner and reach person gates', async () => {
+    const prev = config.apiKey;
+    config.apiKey = 'instance-key-for-takeover-test';
+    try {
+      const newPassword = 'instance-key-chosen-pw-4';
+      const res = await request
+        .post(`/api/auth/users/${userA.id}/password`)
+        .set('x-api-key', 'instance-key-for-takeover-test')
+        .send({ newPassword })
+        .expect(403);
+      expect(res.body.code).toBe('agent_credential_cannot_manage_logins');
+      await request
+        .post('/api/auth/login')
+        .send({ email: userA.username, password: newPassword })
+        .expect(401);
+      const created = await request
+        .post('/api/auth/users')
+        .set('x-api-key', 'instance-key-for-takeover-test')
+        .send({ email: `instance-made-${Date.now()}@example.com`, password: 'x'.repeat(12) });
+      expect(created.status).toBe(403);
+    } finally {
+      config.apiKey = prev;
+    }
+  });
+});
+
+describe('agent credentials cannot read redeemable invite tokens', () => {
+  it('refuses the invite list, so no invite can be redeemed from it', async () => {
+    const invite = await request
+      .post('/api/auth/invites')
+      .set('Authorization', `Bearer ${userA.jwt}`)
+      .send({ email: `invitee-${Date.now()}@example.com`, role: 'Admin' });
+    expect(invite.status).toBeLessThan(300);
+    const spawnKey = createApiKey(userA.id, 'spawn:invite-list-session').token;
+    const recovery = createApiKey(userA.id, 'spawn-recovery (feedbeef)').token;
+    const prev = config.apiKey;
+    config.apiKey = 'instance-key-for-invite-test';
+    try {
+      for (const key of [spawnKey, recovery, 'instance-key-for-invite-test']) {
+        const res = await request.get('/api/auth/invites').set('x-api-key', key);
+        expect(res.status, key).toBe(403);
+        expect(JSON.stringify(res.body)).not.toContain('token');
+      }
+    } finally {
+      config.apiKey = prev;
+    }
+    // A signed-in Admin still sees the list.
+    await request.get('/api/auth/invites').set('Authorization', `Bearer ${userA.jwt}`).expect(200);
+  });
+});

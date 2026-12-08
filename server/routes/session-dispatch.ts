@@ -1,4 +1,4 @@
-import type { AuthenticatedRequest } from '../auth.js';
+import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
 import { organizationCapabilityCanReadProject } from '../organization-capabilities.js';
 /**
  * POST /api/projects/:projectId/sessions/dispatch — start a chat session on a
@@ -288,7 +288,8 @@ export default function createSessionDispatchRoutes(
       body: parsed.data,
       ownerUserId,
       callingSession,
-      callerUserId: (req as AuthenticatedRequest).authUserId ?? null,
+      // Only a person may start a session on their machine; an agent's key is not one.
+      callerUserId: desktopCallerUserId(req),
     });
     res.status(outcome.status).json(outcome.body);
   });

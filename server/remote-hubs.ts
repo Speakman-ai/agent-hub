@@ -23,6 +23,9 @@ export const REMOTE_HUB_BRIDGE_RESPONSE = 'agenthub:remote-hubs:response';
 /** Bridge deadline for ops where Electron main calls the remote Hub. */
 export const REMOTE_HUB_NETWORK_OP_TIMEOUT_MS = 120_000;
 const NETWORK_OPS = new Set(['addManual', 'addReuse', 'verify', 'remove']);
+/** Ops that wait for the person to answer a dialog in the desktop app. */
+export const REMOTE_HUB_PERSON_OP_TIMEOUT_MS = 10 * 60_000;
+const PERSON_OPS = new Set(['confirmDevServerCommand']);
 
 export type RemoteHubStatus = 'ok' | 'signed_out' | 'unreachable';
 
@@ -129,7 +132,11 @@ export function createRemoteHubBridge(
   }
 
   function request<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
-    const deadline = NETWORK_OPS.has(op) ? networkTimeoutMs : timeoutMs;
+    const deadline = PERSON_OPS.has(op)
+      ? REMOTE_HUB_PERSON_OP_TIMEOUT_MS
+      : NETWORK_OPS.has(op)
+        ? networkTimeoutMs
+        : timeoutMs;
     if (!available()) {
       return Promise.reject(
         new RemoteHubBridgeError(
@@ -295,4 +302,20 @@ export async function remoteKeyRejected(res: Response): Promise<boolean> {
   return (
     body?.code === AUTH_CODE_INVALID_SESSION || body?.code === AUTH_CODE_NO_ACTIVE_ORG_MEMBERSHIP
   );
+}
+
+/**
+ * Ask the person at this computer whether a Hub's dev server command may run
+ * for a linked project. False when the desktop app cannot ask.
+ */
+export async function confirmDevServerCommand(args: {
+  hubUrl: string;
+  projectId: string;
+  command: string;
+  /** The folder it runs in, relative to the linked folder. */
+  cwd: string;
+  droppedEnv: string[];
+}): Promise<boolean> {
+  if (!bridge.available()) return false;
+  return (await bridge.request<unknown>('confirmDevServerCommand', args)) === true;
 }

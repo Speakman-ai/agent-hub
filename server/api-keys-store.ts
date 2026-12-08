@@ -58,6 +58,8 @@ interface ApiKeyRow {
   expires_at: string | null;
 }
 
+import { isAgentKeyName } from './agent-key-name.js';
+
 const TOKEN_PREFIX = 'ahub_';
 const TOKEN_RANDOM_BYTES = 32;
 const PREFIX_LENGTH = 12; // first 12 chars including the `ahub_` prefix
@@ -81,10 +83,7 @@ const HIDDEN_SYSTEM_KEY_SQL = `(name NOT LIKE 'spawn:%' AND name NOT LIKE 'spawn
 
 /** Returns true when `name` belongs to a server-minted internal credential. */
 export function isHiddenSystemKeyName(name: string): boolean {
-  if (typeof name !== 'string') return false;
-  return (
-    name.startsWith('spawn:') || name.startsWith('spawn-recovery ') || name.startsWith('autopilot:')
-  );
+  return isAgentKeyName(name);
 }
 
 /**

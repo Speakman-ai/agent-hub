@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RESERVED_KEY_RE } from './preview/reserved-env-keys.js';
+import { DEV_SERVER_SPEC_LIMITS } from '../shared/utils/desktopRunnerProtocol.js';
 
 /**
  * Dev-server config contract (`Project.prEnv.devServer`).
@@ -25,12 +26,13 @@ const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Caps mirror the PR-env `env` validator in routes/projects.ts — generous
 // for the expected use (a handful of flags + service URLs) but bounded so
 // user error surfaces at save time, not at spawn time.
-const MAX_ENV_VARS = 64;
-const MAX_ENV_KEY_LEN = 128;
-const MAX_ENV_VALUE_LEN = 4096;
+// Shared with the desktop protocol, which sizes its approval dialog from them.
+const MAX_ENV_VARS = DEV_SERVER_SPEC_LIMITS.envEntries;
+const MAX_ENV_KEY_LEN = DEV_SERVER_SPEC_LIMITS.envKeyChars;
+const MAX_ENV_VALUE_LEN = DEV_SERVER_SPEC_LIMITS.envValueChars;
 const MAX_SECRET_KEYS = 64;
 const MAX_PORT_MAP_ENTRIES = 16;
-const MAX_START_COMMAND_LEN = 2000;
+const MAX_START_COMMAND_LEN = DEV_SERVER_SPEC_LIMITS.commandChars;
 const MAX_LABEL_LEN = 64;
 const MAX_HEALTH_PATH_LEN = 256;
 const MAX_CWD_LEN = 512;

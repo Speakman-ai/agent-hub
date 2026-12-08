@@ -80,6 +80,12 @@ export interface LocalPreviewManagerDeps {
   /** This local server's pid; its descendants stay the session's, it does not. */
   hostPid?: number;
   devServers: DevServerHost;
+  /**
+   * Asks the person at this computer before a Hub's dev server command runs
+   * for the first time on a linked project, or after it changed. Without it,
+   * commands run unasked.
+   */
+  commandApproval?: DevServerCommandApproval;
   send(hubUrl: string, frame: RunnerPreviewStatusFrame): void;
   /**
    * Processes the session is running right now: its terminal shell, the
@@ -96,6 +102,36 @@ export interface LocalPreviewManagerDeps {
   clearInterval?: (handle: unknown) => void;
   logger?: { warn: (m: string) => void };
 }
+
+/** Where a dev server command comes from: a Hub, and the local project its folder belongs to. */
+export interface DevServerCommandPlace {
+  hubUrl: string;
+  projectId: string;
+}
+
+/**
+ * Everything that decides what a dev server start runs, as approved: the
+ * shell command (env exports, port, build and start commands) and the folder
+ * it runs in, relative to the linked folder.
+ */
+export interface DevServerRun {
+  command: string;
+  cwd: string;
+}
+
+export interface DevServerCommandApproval {
+  /** The person already allowed exactly this run for this Hub and project. */
+  isApproved(place: DevServerCommandPlace, run: DevServerRun): boolean;
+  /** Ask the person; resolves true when they allowed it, which also records it. */
+  request(
+    input: DevServerCommandPlace & DevServerRun & { sessionId: string; droppedEnv: string[] },
+  ): Promise<boolean>;
+}
+
+export const LOCAL_PREVIEW_AWAITING_APPROVAL =
+  'Waiting for you to allow the dev server command in the Agent Hub desktop app on this computer.';
+export const LOCAL_PREVIEW_COMMAND_DECLINED =
+  'The dev server command was not run: it was declined in the desktop app on this computer.';
 
 export interface LocalPreviewSnapshot {
   sessionId: string;
@@ -126,6 +162,13 @@ interface SessionState {
   lastShellId: string | null;
   /** Stop was requested for `shellId`; its end reads as stopped, not failed. */
   stopping: boolean;
+  /** The person is being asked to allow the dev server command. */
+  awaitingApproval: boolean;
+  /**
+   * A start is waiting on that answer. Stop clears it, so an answer that
+   * arrives after Stop records the choice but launches nothing.
+   */
+  startAfterApproval: boolean;
   /**
    * Listening processes detection attributed to the session, by pid and
    * start token. A server launched from the terminal or by the agent stays
@@ -377,6 +420,8 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
       shellId: null,
       lastShellId: null,
       stopping: false,
+      awaitingApproval: false,
+      startAfterApproval: false,
       owned: new Map(),
       lastSent: '',
       polled: false,
@@ -415,12 +460,55 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
     if (deps.platform === 'win32') return refuse(LOCAL_PREVIEW_WINDOWS_START_UNAVAILABLE);
     const cwd = resolveCwd(s.folder, spec.cwd);
     if (!cwd) return refuse('The dev server cwd is outside the linked folder.');
+    const command = devServerShellCommand(spec);
+    const approval = deps.commandApproval;
+    const place = { hubUrl: s.hubUrl, projectId: s.projectId };
+    // A different folder runs a different package's scripts, so it is part
+    // of what the person approves.
+    // Windows was refused above, so the folder is a POSIX path here.
+    const run: DevServerRun = { command, cwd: path.posix.relative(s.folder, cwd) || '.' };
+    if (approval && !approval.isApproved(place, run)) {
+      s.startAfterApproval = true;
+      if (!s.awaitingApproval) {
+        s.awaitingApproval = true;
+        approval
+          .request({
+            ...place,
+            sessionId: s.sessionId,
+            ...run,
+            droppedEnv: spec.droppedEnv ?? [],
+          })
+          .catch((err: unknown) => {
+            logger.warn(`[local-preview] approval failed: ${(err as Error).message}`);
+            return false;
+          })
+          .then((allowed) => {
+            s.awaitingApproval = false;
+            const wanted = s.startAfterApproval && sessions.get(s.sessionId) === s;
+            s.startAfterApproval = false;
+            if (!wanted) return;
+            // The spec may have changed while the person was asked; start
+            // checks the current one again.
+            if (allowed) startDevServer(s);
+            else refuse(LOCAL_PREVIEW_COMMAND_DECLINED);
+          });
+      }
+      s.server = 'idle';
+      s.message = LOCAL_PREVIEW_AWAITING_APPROVAL;
+      report(s);
+      return { ok: false, error: LOCAL_PREVIEW_AWAITING_APPROVAL };
+    }
+    if (spec.droppedEnv?.length) {
+      logger.warn(
+        `[local-preview] not setting ${spec.droppedEnv.join(', ')} for the dev server of ${s.sessionId}`,
+      );
+    }
     let shellId: string;
     try {
       shellId = deps.devServers.start({
         sessionId: s.sessionId,
         projectId: s.projectId,
-        command: devServerShellCommand(spec),
+        command,
         cwd,
       });
     } catch (err) {
@@ -489,6 +577,7 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
     stop(sessionId: string) {
       const s = sessions.get(sessionId);
       if (!s) return;
+      s.startAfterApproval = false;
       syncShell(s);
       const id = s.shellId;
       if (id && !s.stopping) {

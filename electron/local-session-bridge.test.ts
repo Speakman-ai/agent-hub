@@ -259,6 +259,15 @@ describe('link resolution', () => {
     expect(deps.api.listProjects).not.toHaveBeenCalled();
   });
 
+  it('refuses to allow local sessions for a public Hub over plain HTTP, without asking', async () => {
+    const deps = makeDeps();
+    deps.runner.isAllowed.mockReturnValue(false);
+    const result = await prepareLocalSession(deps, { ...REQ, hubUrl: 'http://hub.example.com' });
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/HTTPS/) });
+    expect(deps.dialogs.confirmAllowLocalSessions).not.toHaveBeenCalled();
+    expect(deps.runner.allow).not.toHaveBeenCalled();
+  });
+
   it('does not ask again when local sessions are already on', async () => {
     const deps = makeDeps();
     expect((await prepareLocalSession(deps, REQ)).ok).toBe(true);

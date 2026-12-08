@@ -69,6 +69,16 @@ export interface DesktopTurnSender {
   fromServer: boolean;
   /** The message was queued while a turn ran; it passed this check when queued. */
   fromQueue: boolean;
+  /**
+   * For a dequeued typed message: the user the check passed for when it was
+   * queued. It runs only when that user is still the owner.
+   */
+  queuedByUserId?: string | null;
+  /**
+   * The sender authenticated with an agent's per-session key minted for a
+   * different session. An agent may message its own session, not another.
+   */
+  agentKeyFromOtherSession?: boolean;
   /** What started an automated turn; wins over the flags below. */
   source?: DesktopTurnSource | null;
   /**
@@ -89,6 +99,7 @@ export interface DesktopTurnSender {
 
 /** Name of an automation flag set without a source. */
 function flaggedAutomationName(s: DesktopTurnSender): string | null {
+  if (s.agentKeyFromOtherSession) return 'An agent in another session';
   if (s.sessionPollerRun) return 'A session poller';
   if (s.epicManagerWake || s.epicManagerRuling) return 'The epic manager';
   if (s.fromAutonomousDispatch) return 'Epic phase dispatch';
@@ -111,7 +122,8 @@ export function desktopTurnActor(s: DesktopTurnSender): DesktopTurnActor {
 
 /**
  * Whether a message may run on the session's desktop runner now, wait for
- * the machine, or is refused. Queued messages were checked when queued.
+ * the machine, or is refused. Queued typed messages were checked when
+ * queued and run for the sender recorded then.
  */
 export function desktopTurnDecision(
   target: DesktopRunnerTarget,
@@ -129,6 +141,19 @@ export function desktopTurnDecision(
     actor.kind !== 'automation' &&
     !(actor.kind === 'unattributed' && flaggedAutomationName(sender))
   ) {
+    // The drain runs server-side, so the sender is the one recorded at queue
+    // time. A row without one, or from someone who no longer owns the
+    // session, gets the same check a fresh message from them would.
+    if (!sender.queuedByUserId || sender.queuedByUserId !== ownerUserId) {
+      return decideDesktopTurn({
+        target,
+        ownerUserId,
+        actor: sender.queuedByUserId
+          ? { kind: 'person', userId: sender.queuedByUserId, machineId: null }
+          : { kind: 'unattributed', what: 'A queued message with no recorded sender' },
+        runner,
+      });
+    }
     return runner.online
       ? { action: 'allow' }
       : { action: 'queue', message: desktopMachineOfflineQueueMessage(machineLabel(target)) };

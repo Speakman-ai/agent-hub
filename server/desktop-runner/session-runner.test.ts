@@ -45,8 +45,40 @@ describe('desktopTurnDecision', () => {
     expect(desktopTurnDecision(target, 'alice', owner, up)).toEqual({ action: 'allow' });
   });
 
-  it('lets a queued message through (it was checked when queued)', () => {
-    expect(refusal({ senderUserId: null, fromServer: true, fromQueue: true })).toBeNull();
+  it("lets the owner's queued message through (it was checked when queued)", () => {
+    expect(
+      refusal({ senderUserId: null, fromServer: true, fromQueue: true, queuedByUserId: 'alice' }),
+    ).toBeNull();
+  });
+
+  it('refuses a queued message whose recorded sender is not the owner', () => {
+    expect(
+      refusal({ senderUserId: null, fromServer: true, fromQueue: true, queuedByUserId: 'bob' }),
+    ).toMatch(/Only its owner can send it messages/);
+  });
+
+  it('refuses a queued message with no recorded sender', () => {
+    expect(refusal({ senderUserId: null, fromServer: true, fromQueue: true })).toMatch(
+      /cannot start a turn on this session/,
+    );
+  });
+
+  it('refuses a client that claims to be the queue drain', () => {
+    // A WebSocket frame that got `_fromQueue` past the strip still carries no recorded sender.
+    expect(
+      desktopTurnDecision(
+        target,
+        'alice',
+        { senderUserId: 'bob', senderMachineId: null, fromServer: false, fromQueue: true },
+        up,
+      ),
+    ).toMatchObject({ action: 'refuse' });
+  });
+
+  it("refuses an owner's agent key minted for another session", () => {
+    expect(refusal({ ...owner, agentKeyFromOtherSession: true })).toMatch(
+      /An agent in another session cannot start a turn/,
+    );
   });
 
   it('sends a drained typed message back to the queue when the machine dropped', () => {
@@ -54,7 +86,7 @@ describe('desktopTurnDecision', () => {
       desktopTurnDecision(
         target,
         'alice',
-        { senderUserId: null, fromServer: true, fromQueue: true },
+        { senderUserId: null, fromServer: true, fromQueue: true, queuedByUserId: 'alice' },
         { online: false, automatedTurnsAllowed: true },
       ),
     ).toEqual({

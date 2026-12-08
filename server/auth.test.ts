@@ -63,7 +63,8 @@ vi.mock('./memberships-store.js', () => ({
 
 const VALID_USER_KEY = 'ahub_validuserkey000000000';
 vi.mock('./api-keys-store.js', () => ({
-  verifyApiKey: (key: string) => (key === VALID_USER_KEY ? { userId: 'key-user' } : null),
+  verifyApiKey: (key: string) =>
+    key === VALID_USER_KEY ? { userId: 'key-user', keyId: 'k-user', name: 'Desktop app' } : null,
 }));
 
 function seedUser(row: UserRow): void {

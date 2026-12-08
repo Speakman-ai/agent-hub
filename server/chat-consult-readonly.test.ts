@@ -105,7 +105,12 @@ async function waitFor(cond: () => boolean, timeoutMs = 5_000): Promise<void> {
 
 async function spawnTurn(
   engine: string,
-  options: { projectMode?: string; sessionMode?: string; askMode?: number } = {},
+  options: {
+    projectMode?: string;
+    sessionMode?: string;
+    askMode?: number;
+    devServerWizardProject?: string;
+  } = {},
 ): Promise<string[]> {
   const argFile = path.join(tmpRoot, `${engine}-${randomUUID()}.args`);
   const argvRecorderBin = path.join(tmpRoot, `${engine}-${randomUUID()}-record-argv.sh`);
@@ -123,6 +128,9 @@ async function spawnTurn(
     options.sessionMode ?? 'consult',
     options.askMode ?? 0,
   );
+  if (options.devServerWizardProject) {
+    getStmts().setSessionDevServerWizardProject?.run(options.devServerWizardProject, sessionId);
+  }
 
   await handleChat(null, { type: 'chat', agentId, sessionId, content: 'Can you inspect this?' });
   await waitFor(() => existsSync(argFile));
@@ -195,5 +203,12 @@ describe('Consult session spawn permissions', () => {
     spawnEnv.mockClear();
     await spawnTurn('claude-code', { sessionMode: 'consult' });
     expect(spawnEnv).toHaveBeenCalledWith(expect.objectContaining({ userScopedApiKey: false }));
+  });
+
+  it("runs a person-started dev server wizard with its session's own key", async () => {
+    const spawnEnv = vi.mocked(resolveSessionCliSpawnEnv);
+    spawnEnv.mockClear();
+    await spawnTurn('claude-code', { sessionMode: 'chat', devServerWizardProject: 'proj-1' });
+    expect(spawnEnv).toHaveBeenCalledWith(expect.objectContaining({ userScopedApiKey: true }));
   });
 });

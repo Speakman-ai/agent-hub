@@ -9,6 +9,7 @@ import {
   PreviewSecretValidationError,
   type PreviewSecretInput,
 } from './preview/preview-secrets-store.js';
+import { codeRunningSecretNames } from './dev-server-command-policy.js';
 
 export interface WizardApplySecrets {
   env: string;
@@ -18,7 +19,7 @@ export interface WizardApplySecrets {
 
 export type WizardSecretsApplyResult =
   | { ok: true; secretsImported: number }
-  | { ok: false; statusCode: number; error: string };
+  | { ok: false; statusCode: number; error: string; code?: string };
 
 export function validateWizardSecrets(
   secrets: WizardApplySecrets | undefined,
@@ -41,10 +42,16 @@ export function validateWizardSecrets(
   }
 }
 
+/**
+ * Write a wizard's secrets. `codeRunningAllowed` is the caller's
+ * `executionWriteRefusal` answer (or its wizard-session exception): without
+ * it, a value for a name that runs code in the dev server is refused.
+ */
 export function applyWizardSecrets(
   projectId: string,
   secrets: WizardApplySecrets | undefined,
   actorUserId: string | null,
+  codeRunningAllowed: boolean,
 ): WizardSecretsApplyResult {
   if (!secrets || typeof secrets.env !== 'string') {
     return { ok: true, secretsImported: 0 };
@@ -57,6 +64,15 @@ export function applyWizardSecrets(
   const defaultKind = secrets.defaultKind === 'plain' ? 'plain' : 'secret';
   try {
     const parsed = parseDotEnv(secrets.env);
+    const codeRunning = codeRunningSecretNames(parsed.map((p) => p.key));
+    if (!codeRunningAllowed && codeRunning.length > 0) {
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'dev_server_command_requires_person',
+        error: `${codeRunning.join(', ')} would run code in the dev server; an Admin must set it in project settings.`,
+      };
+    }
     const inputs: PreviewSecretInput[] = parsed.map((p) => ({
       ...p,
       kind: p.kind ?? defaultKind,

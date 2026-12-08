@@ -25,7 +25,7 @@
  * authentication. Everything else goes through the auth middleware.
  */
 import { randomBytes } from 'crypto';
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { existsSync } from 'fs';
 import rateLimit, { type Options as RateLimitOptions } from 'express-rate-limit';
 import config from '../config.js';
@@ -43,7 +43,7 @@ import {
   updateAuthUsername,
 } from '../auth-store.js';
 import { requireRole, hasAtLeastRole, parseRole, type Role } from '../roles.js';
-import { isLocalBundledServer, type AuthenticatedRequest } from '../auth.js';
+import { isAgentRequest, isLocalBundledServer, type AuthenticatedRequest } from '../auth.js';
 import { ensureDevEmailUser } from '../dev-email-user.js';
 import { getActiveOrgId, getOrg } from '../orgs.js';
 import {
@@ -454,6 +454,11 @@ registerPath({
     },
     401: {
       description: 'Not authenticated.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    403: {
+      description:
+        'Agent credentials and the instance API key cannot manage logins, keys or accounts.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
     404: {
@@ -1383,6 +1388,11 @@ registerPath({
       description: 'Not authenticated.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
+    403: {
+      description:
+        'Agent credentials and the instance API key cannot manage logins, keys or accounts.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
     429: {
       description: 'Key cap reached.',
       content: { 'application/json': { schema: ErrorResponse } },
@@ -1876,6 +1886,31 @@ registerPath({
 });
 
 const DEFAULT_TOKEN_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
+
+/**
+ * Middleware on every route that creates or changes a login, a key, MFA, an
+ * account, a role or an invite, and on the invite list (it returns
+ * redeemable tokens). Agent credentials are refused there: an agent's own
+ * keys (`isAgentRequest`), which carry its owner's user id and role, and the
+ * instance API key, which spawned agents receive on Hubs that set one. Either
+ * could otherwise become a person credential (a personal key, a password it
+ * then logs in with, an MFA secret, a redeemed invite, or a new or promoted
+ * account), which the person-only checks (desktop machines, terminals,
+ * cross-session chat) would accept. People do this signed in. It sits on the
+ * routes themselves so Express's own matching (case, trailing slash) decides
+ * where it applies.
+ */
+export function refuseAgentCredentials(req: Request, res: Response, next: NextFunction): void {
+  if (isAgentRequest(req) || (req as AuthenticatedRequest).authViaApiKey) {
+    res.status(403).json({
+      error:
+        'Logins, keys and accounts are managed by a signed-in person, not an API key an agent holds.',
+      code: 'agent_credential_cannot_manage_logins',
+    });
+    return;
+  }
+  next();
+}
 
 function issueToken(
   user: { id: string; username: string; credential_version?: number | null },
@@ -2507,6 +2542,7 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
   // POST /api/auth/users/:id/reset-token: Owner-issued no-email fallback.
   router.post(
     '/api/auth/users/:id/reset-token',
+    refuseAgentCredentials,
     requireRole('Owner'),
     (req: Request, res: Response) => {
       const { id } = req.params as { id: string };
@@ -2955,7 +2991,7 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
     });
   });
 
-  router.put('/api/auth/me/email', (req: Request, res: Response) => {
+  router.put('/api/auth/me/email', refuseAgentCredentials, (req: Request, res: Response) => {
     const authedReq = req as AuthenticatedRequest;
     const record = getAuthRecord();
     const parsedEmail = UpdateEmailBody.safeParse(req.body ?? {});
@@ -3071,104 +3107,116 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
     res.json({ token, expiresAt, user: tokenUserPayload(updated, role) });
   });
 
-  router.post('/api/auth/me/mfa/enrollment/start', (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    if (!authedReq.authUserId || !authedReq.authUser) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
-    }
-    const secret = generateTotpSecret();
-    const state = startUserMfaEnrollment(authedReq.authUserId, secret);
-    if (!state) {
-      res.status(404).json({ error: 'user not found' });
-      return;
-    }
-    res.json({
-      ok: true,
-      secret,
-      otpauthUri: buildTotpProvisioningUri({
-        accountName: authedReq.authUser,
+  router.post(
+    '/api/auth/me/mfa/enrollment/start',
+    refuseAgentCredentials,
+    (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      if (!authedReq.authUserId || !authedReq.authUser) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const secret = generateTotpSecret();
+      const state = startUserMfaEnrollment(authedReq.authUserId, secret);
+      if (!state) {
+        res.status(404).json({ error: 'user not found' });
+        return;
+      }
+      res.json({
+        ok: true,
         secret,
-      }),
-      mfaEnabled: state.enabled,
-    });
-  });
+        otpauthUri: buildTotpProvisioningUri({
+          accountName: authedReq.authUser,
+          secret,
+        }),
+        mfaEnabled: state.enabled,
+      });
+    },
+  );
 
-  router.post('/api/auth/me/mfa/enrollment/confirm', (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    if (!authedReq.authUserId) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
-    }
-    const parsed = MfaCodeBody.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      res.status(400).json(formatZodError(parsed.error));
-      return;
-    }
-    if (!checkMfaAttemptAllowed(authedReq.authUserId)) {
-      mfaRateLimitedResponse(res);
-      return;
-    }
-    const state = getUserMfaState(authedReq.authUserId);
-    if (!state?.pendingSecret) {
-      res.status(400).json({ error: 'No pending MFA enrollment' });
-      return;
-    }
-    const verified = verifyTotpCode(state.pendingSecret, parsed.data.code);
-    if (!verified.ok || verified.step == null) {
-      recordMfaAttemptFailure(authedReq.authUserId);
-      res.status(401).json({ error: 'Invalid MFA code' });
-      return;
-    }
-    const recoveryCodes = generateRecoveryCodes();
-    const confirmed = confirmUserMfaEnrollment(authedReq.authUserId, {
-      totpSecret: state.pendingSecret,
-      recoveryCodeHashes: hashRecoveryCodes(recoveryCodes),
-      usedStep: verified.step,
-    });
-    if (!confirmed) {
-      res.status(404).json({ error: 'user not found' });
-      return;
-    }
-    clearMfaAttemptFailures(authedReq.authUserId);
-    res.json({ ok: true, recoveryCodes, mfaEnabled: true });
-  });
+  router.post(
+    '/api/auth/me/mfa/enrollment/confirm',
+    refuseAgentCredentials,
+    (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      if (!authedReq.authUserId) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const parsed = MfaCodeBody.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json(formatZodError(parsed.error));
+        return;
+      }
+      if (!checkMfaAttemptAllowed(authedReq.authUserId)) {
+        mfaRateLimitedResponse(res);
+        return;
+      }
+      const state = getUserMfaState(authedReq.authUserId);
+      if (!state?.pendingSecret) {
+        res.status(400).json({ error: 'No pending MFA enrollment' });
+        return;
+      }
+      const verified = verifyTotpCode(state.pendingSecret, parsed.data.code);
+      if (!verified.ok || verified.step == null) {
+        recordMfaAttemptFailure(authedReq.authUserId);
+        res.status(401).json({ error: 'Invalid MFA code' });
+        return;
+      }
+      const recoveryCodes = generateRecoveryCodes();
+      const confirmed = confirmUserMfaEnrollment(authedReq.authUserId, {
+        totpSecret: state.pendingSecret,
+        recoveryCodeHashes: hashRecoveryCodes(recoveryCodes),
+        usedStep: verified.step,
+      });
+      if (!confirmed) {
+        res.status(404).json({ error: 'user not found' });
+        return;
+      }
+      clearMfaAttemptFailures(authedReq.authUserId);
+      res.json({ ok: true, recoveryCodes, mfaEnabled: true });
+    },
+  );
 
-  router.post('/api/auth/me/mfa/recovery-codes/regenerate', (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    if (!authedReq.authUserId) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
-    }
-    const parsed = MfaCodeBody.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      res.status(400).json(formatZodError(parsed.error));
-      return;
-    }
-    if (!checkMfaAttemptAllowed(authedReq.authUserId)) {
-      mfaRateLimitedResponse(res);
-      return;
-    }
-    const verification = verifyUserMfaCode(authedReq.authUserId, parsed.data.code);
-    if (!verification.ok) {
-      recordMfaAttemptFailure(authedReq.authUserId);
-      res.status(401).json({ error: 'Invalid MFA code' });
-      return;
-    }
-    const recoveryCodes = generateRecoveryCodes();
-    const replaced = replaceUserMfaRecoveryCodes(
-      authedReq.authUserId,
-      hashRecoveryCodes(recoveryCodes),
-    );
-    if (!replaced) {
-      res.status(400).json({ error: 'MFA is not enabled' });
-      return;
-    }
-    clearMfaAttemptFailures(authedReq.authUserId);
-    res.json({ ok: true, recoveryCodes });
-  });
+  router.post(
+    '/api/auth/me/mfa/recovery-codes/regenerate',
+    refuseAgentCredentials,
+    (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      if (!authedReq.authUserId) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const parsed = MfaCodeBody.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json(formatZodError(parsed.error));
+        return;
+      }
+      if (!checkMfaAttemptAllowed(authedReq.authUserId)) {
+        mfaRateLimitedResponse(res);
+        return;
+      }
+      const verification = verifyUserMfaCode(authedReq.authUserId, parsed.data.code);
+      if (!verification.ok) {
+        recordMfaAttemptFailure(authedReq.authUserId);
+        res.status(401).json({ error: 'Invalid MFA code' });
+        return;
+      }
+      const recoveryCodes = generateRecoveryCodes();
+      const replaced = replaceUserMfaRecoveryCodes(
+        authedReq.authUserId,
+        hashRecoveryCodes(recoveryCodes),
+      );
+      if (!replaced) {
+        res.status(400).json({ error: 'MFA is not enabled' });
+        return;
+      }
+      clearMfaAttemptFailures(authedReq.authUserId);
+      res.json({ ok: true, recoveryCodes });
+    },
+  );
 
-  router.post('/api/auth/me/mfa/disable', (req: Request, res: Response) => {
+  router.post('/api/auth/me/mfa/disable', refuseAgentCredentials, (req: Request, res: Response) => {
     const authedReq = req as AuthenticatedRequest;
     if (!authedReq.authUserId) {
       res.status(401).json({ error: 'Authentication required' });
@@ -4116,7 +4164,7 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
     res.json({ keys });
   });
 
-  router.post('/api/auth/keys', (req: Request, res: Response) => {
+  router.post('/api/auth/keys', refuseAgentCredentials, (req: Request, res: Response) => {
     const authedReq = req as AuthenticatedRequest;
     if (!authedReq.authUserId) {
       res.status(401).json({ error: 'Authentication required' });
@@ -4256,216 +4304,232 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
   });
 
   // POST /api/auth/users — Owner only
-  router.post('/api/auth/users', requireRole('Owner'), async (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    const parsedCreateUser = CreateUserBody.safeParse(req.body ?? {});
-    if (!parsedCreateUser.success) {
-      res.status(400).json(formatZodError(parsedCreateUser.error));
-      return;
-    }
-    const { password: rawPass, role: rawRole } = parsedCreateUser.data;
-    const username = sanitizeEmailIdentifier(credentialFromBody(parsedCreateUser.data));
-    const password = sanitizePassword(rawPass);
-    const role = parseRole(rawRole) ?? 'User';
-    // Optional pre-assignment: which projects the new user should be a member
-    // of on creation. The Zod schema already guarantees an array of non-empty
-    // strings (empty ids are rejected as a 400, not silently dropped), so we
-    // only dedupe here.
-    const requestedProjectIds = [...new Set(parsedCreateUser.data.projectIds ?? [])];
-    if (!username) {
-      res.status(400).json({ error: 'email must be a valid email address' });
-      return;
-    }
-    if (!password) {
-      res
-        .status(400)
-        .json({ error: `password must be ${MIN_PASSWORD_LEN}–${MAX_PASSWORD_LEN} chars` });
-      return;
-    }
-    if (role === 'Owner' && authedReq.authRole !== 'Owner') {
-      // Belt-and-suspenders — requireRole('Owner') already gates this,
-      // but the extra check keeps the invariant readable at the route.
-      res.status(403).json({ error: 'Only an Owner can create another Owner.' });
-      return;
-    }
-    if (getUserByUsername(username)) {
-      res.status(409).json({ error: 'email already taken' });
-      return;
-    }
-    // Validate the pre-assignment list before creating anything, so a bad
-    // project id fails the whole request instead of half-creating a user.
-    // Validation is against the caller's visible project set in the active
-    // org (not global existence): a caller cannot pre-assign a project they
-    // can't see, which closes the cross-org / hidden-project assignment gap.
-    if (requestedProjectIds.length) {
-      // Fail closed: never accept a project list we can't authorize + validate.
-      if (!options.resolveAssignableProjectIds || !options.projectExists) {
-        res.status(500).json({ error: 'Project assignment is unavailable on this server.' });
+  router.post(
+    '/api/auth/users',
+    refuseAgentCredentials,
+    requireRole('Owner'),
+    async (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      const parsedCreateUser = CreateUserBody.safeParse(req.body ?? {});
+      if (!parsedCreateUser.success) {
+        res.status(400).json(formatZodError(parsedCreateUser.error));
         return;
       }
-      const assignable = options.resolveAssignableProjectIds(authedReq);
-      const unknown = requestedProjectIds.filter((id) => !assignable.has(id));
-      if (unknown.length) {
+      const { password: rawPass, role: rawRole } = parsedCreateUser.data;
+      const username = sanitizeEmailIdentifier(credentialFromBody(parsedCreateUser.data));
+      const password = sanitizePassword(rawPass);
+      const role = parseRole(rawRole) ?? 'User';
+      // Optional pre-assignment: which projects the new user should be a member
+      // of on creation. The Zod schema already guarantees an array of non-empty
+      // strings (empty ids are rejected as a 400, not silently dropped), so we
+      // only dedupe here.
+      const requestedProjectIds = [...new Set(parsedCreateUser.data.projectIds ?? [])];
+      if (!username) {
+        res.status(400).json({ error: 'email must be a valid email address' });
+        return;
+      }
+      if (!password) {
         res
           .status(400)
-          .json({ error: `Unknown or inaccessible project id(s): ${unknown.join(', ')}` });
+          .json({ error: `password must be ${MIN_PASSWORD_LEN}–${MAX_PASSWORD_LEN} chars` });
         return;
       }
-    }
-    const orgId = getActiveOrgId();
-    const passwordHash = await hashPassword(password);
-    // Atomic: user + membership + project assignments commit together or not
-    // at all (see provisionUser) — no half-created accounts if an assignment
-    // fails. provisionUser re-checks each project's existence at write time
-    // (projectExists) so no dangling ACL row is written. Project pre-assignment
-    // is the Owner-only visibility ACL that `/api/projects/:id/members`
-    // manages; this route is itself Owner-gated (requireRole('Owner')), so the
-    // actor's authority is established — mirrors the Owner check the invite
-    // path applies inline.
-    const { user, assignedProjectIds } = provisionUser({
-      username,
-      passwordHash,
-      orgId,
-      role,
-      projectIds: requestedProjectIds,
-      assignedBy: authedReq.authUserId ?? null,
-      projectExists: options.projectExists,
-    });
-    res.status(201).json({
-      user: {
-        id: user.id,
-        ...emailPayload(user.username),
+      if (role === 'Owner' && authedReq.authRole !== 'Owner') {
+        // Belt-and-suspenders — requireRole('Owner') already gates this,
+        // but the extra check keeps the invariant readable at the route.
+        res.status(403).json({ error: 'Only an Owner can create another Owner.' });
+        return;
+      }
+      if (getUserByUsername(username)) {
+        res.status(409).json({ error: 'email already taken' });
+        return;
+      }
+      // Validate the pre-assignment list before creating anything, so a bad
+      // project id fails the whole request instead of half-creating a user.
+      // Validation is against the caller's visible project set in the active
+      // org (not global existence): a caller cannot pre-assign a project they
+      // can't see, which closes the cross-org / hidden-project assignment gap.
+      if (requestedProjectIds.length) {
+        // Fail closed: never accept a project list we can't authorize + validate.
+        if (!options.resolveAssignableProjectIds || !options.projectExists) {
+          res.status(500).json({ error: 'Project assignment is unavailable on this server.' });
+          return;
+        }
+        const assignable = options.resolveAssignableProjectIds(authedReq);
+        const unknown = requestedProjectIds.filter((id) => !assignable.has(id));
+        if (unknown.length) {
+          res
+            .status(400)
+            .json({ error: `Unknown or inaccessible project id(s): ${unknown.join(', ')}` });
+          return;
+        }
+      }
+      const orgId = getActiveOrgId();
+      const passwordHash = await hashPassword(password);
+      // Atomic: user + membership + project assignments commit together or not
+      // at all (see provisionUser) — no half-created accounts if an assignment
+      // fails. provisionUser re-checks each project's existence at write time
+      // (projectExists) so no dangling ACL row is written. Project pre-assignment
+      // is the Owner-only visibility ACL that `/api/projects/:id/members`
+      // manages; this route is itself Owner-gated (requireRole('Owner')), so the
+      // actor's authority is established — mirrors the Owner check the invite
+      // path applies inline.
+      const { user, assignedProjectIds } = provisionUser({
+        username,
+        passwordHash,
+        orgId,
         role,
-        createdAt: user.created_at,
-      },
-      assignedProjectIds,
-    });
-  });
+        projectIds: requestedProjectIds,
+        assignedBy: authedReq.authUserId ?? null,
+        projectExists: options.projectExists,
+      });
+      res.status(201).json({
+        user: {
+          id: user.id,
+          ...emailPayload(user.username),
+          role,
+          createdAt: user.created_at,
+        },
+        assignedProjectIds,
+      });
+    },
+  );
 
   // PUT /api/auth/users/:id/role — change membership role in active org
-  router.put('/api/auth/users/:id/role', requireRole('Admin'), (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    const { id } = req.params as { id: string };
-    const parsedRoleBody = UpdateUserRoleBody.safeParse(req.body ?? {});
-    if (!parsedRoleBody.success) {
-      // Preserve the legacy "role must be Owner, Admin, or User" wording so
-      // existing clients and regex-based tests keep matching, while still
-      // routing other shape errors through the structured Zod response.
-      const roleIssue = parsedRoleBody.error.issues.some(
-        (i) =>
-          i.path[0] === 'role' &&
-          (i.code === 'invalid_type' || i.code === 'invalid_value' || i.code === 'too_small'),
-      );
-      if (roleIssue) {
+  router.put(
+    '/api/auth/users/:id/role',
+    refuseAgentCredentials,
+    requireRole('Admin'),
+    (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      const { id } = req.params as { id: string };
+      const parsedRoleBody = UpdateUserRoleBody.safeParse(req.body ?? {});
+      if (!parsedRoleBody.success) {
+        // Preserve the legacy "role must be Owner, Admin, or User" wording so
+        // existing clients and regex-based tests keep matching, while still
+        // routing other shape errors through the structured Zod response.
+        const roleIssue = parsedRoleBody.error.issues.some(
+          (i) =>
+            i.path[0] === 'role' &&
+            (i.code === 'invalid_type' || i.code === 'invalid_value' || i.code === 'too_small'),
+        );
+        if (roleIssue) {
+          res.status(400).json({ error: 'role must be Owner, Admin, or User' });
+          return;
+        }
+        res.status(400).json(formatZodError(parsedRoleBody.error));
+        return;
+      }
+      const nextRole = parseRole(parsedRoleBody.data.role);
+      if (!nextRole) {
         res.status(400).json({ error: 'role must be Owner, Admin, or User' });
         return;
       }
-      res.status(400).json(formatZodError(parsedRoleBody.error));
-      return;
-    }
-    const nextRole = parseRole(parsedRoleBody.data.role);
-    if (!nextRole) {
-      res.status(400).json({ error: 'role must be Owner, Admin, or User' });
-      return;
-    }
 
-    const target = getUserById(id);
-    if (!target) {
-      res.status(404).json({ error: 'user not found' });
-      return;
-    }
-    const orgId = getActiveOrgId();
-    const currentRole = getMembershipRole(id, orgId);
-    if (!currentRole) {
-      res.status(404).json({ error: 'user is not a member of this org' });
-      return;
-    }
-
-    // Promotions to or from Owner require Owner privilege on the caller.
-    const touchingOwner = currentRole === 'Owner' || nextRole === 'Owner';
-    if (touchingOwner && authedReq.authRole !== 'Owner') {
-      res.status(403).json({ error: 'Only an Owner can change the Owner role.' });
-      return;
-    }
-
-    // Preserve the "don't strand the org without an Owner" invariant.
-    if (currentRole === 'Owner' && nextRole !== 'Owner') {
-      const owners = countOwnersForOrg(orgId);
-      if (owners <= 1) {
-        res.status(400).json({
-          error: 'Cannot demote the only Owner of this org. Promote another user first.',
-        });
+      const target = getUserById(id);
+      if (!target) {
+        res.status(404).json({ error: 'user not found' });
         return;
       }
-    }
+      const orgId = getActiveOrgId();
+      const currentRole = getMembershipRole(id, orgId);
+      if (!currentRole) {
+        res.status(404).json({ error: 'user is not a member of this org' });
+        return;
+      }
 
-    setMembershipRole(id, orgId, nextRole);
-    res.json({ ok: true, userId: id, orgId, role: nextRole });
-  });
+      // Promotions to or from Owner require Owner privilege on the caller.
+      const touchingOwner = currentRole === 'Owner' || nextRole === 'Owner';
+      if (touchingOwner && authedReq.authRole !== 'Owner') {
+        res.status(403).json({ error: 'Only an Owner can change the Owner role.' });
+        return;
+      }
 
-  // DELETE /api/auth/users/:id — remove from active org (Owner only)
-  router.delete('/api/auth/users/:id', requireRole('Owner'), (req: Request, res: Response) => {
-    const { id } = req.params as { id: string };
-    const target = getUserById(id);
-    if (!target) {
-      res.status(404).json({ error: 'user not found' });
-      return;
-    }
-    const orgId = getActiveOrgId();
-    const currentRole = getMembershipRole(id, orgId);
-    if (!currentRole) {
-      res.status(404).json({ error: 'user is not a member of this org' });
-      return;
-    }
-    if (currentRole === 'Owner' && countOwnersForOrg(orgId) <= 1) {
-      res.status(400).json({ error: 'Cannot remove the only Owner of this org.' });
-      return;
-    }
-
-    deleteMembership(id, orgId);
-    let userDeleted = false;
-    let cascadedPrivateProjects: string[] = [];
-    let orphanedSharedProjects: string[] = [];
-    if (countMembershipsForUser(id) === 0) {
-      deleteUser(id);
-      userDeleted = true;
-      // Cascade — private projects owned by this user are now unreachable
-      // (no member of any org can pass the visibility gate). Auto-delete
-      // per the design decision; shared projects survive with a now-stale
-      // `ownerUserId`. The cascade is best-effort: per-project failures
-      // log but don't fail the user-delete response.
-      if (options.onUserDeleted) {
-        try {
-          const result = options.onUserDeleted(id);
-          cascadedPrivateProjects = result.deletedProjectIds;
-          orphanedSharedProjects = result.orphanedSharedProjectIds;
-          if (cascadedPrivateProjects.length > 0) {
-            console.log(
-              `[auth] user-delete cascade swept ${cascadedPrivateProjects.length} private project(s) owned by ${id}: ${cascadedPrivateProjects.join(', ')}`,
-            );
-          }
-          if (orphanedSharedProjects.length > 0) {
-            console.log(
-              `[auth] user-delete left ${orphanedSharedProjects.length} shared project(s) orphaned (ownerUserId now stale): ${orphanedSharedProjects.join(', ')}`,
-            );
-          }
-        } catch (err) {
-          console.error('[auth] user-delete cascade threw:', (err as Error).message);
+      // Preserve the "don't strand the org without an Owner" invariant.
+      if (currentRole === 'Owner' && nextRole !== 'Owner') {
+        const owners = countOwnersForOrg(orgId);
+        if (owners <= 1) {
+          res.status(400).json({
+            error: 'Cannot demote the only Owner of this org. Promote another user first.',
+          });
+          return;
         }
       }
-    }
-    res.json({
-      ok: true,
-      userId: id,
-      orgId,
-      userDeleted,
-      cascadedPrivateProjects,
-      orphanedSharedProjects,
-    });
-  });
+
+      setMembershipRole(id, orgId, nextRole);
+      res.json({ ok: true, userId: id, orgId, role: nextRole });
+    },
+  );
+
+  // DELETE /api/auth/users/:id — remove from active org (Owner only)
+  router.delete(
+    '/api/auth/users/:id',
+    refuseAgentCredentials,
+    requireRole('Owner'),
+    (req: Request, res: Response) => {
+      const { id } = req.params as { id: string };
+      const target = getUserById(id);
+      if (!target) {
+        res.status(404).json({ error: 'user not found' });
+        return;
+      }
+      const orgId = getActiveOrgId();
+      const currentRole = getMembershipRole(id, orgId);
+      if (!currentRole) {
+        res.status(404).json({ error: 'user is not a member of this org' });
+        return;
+      }
+      if (currentRole === 'Owner' && countOwnersForOrg(orgId) <= 1) {
+        res.status(400).json({ error: 'Cannot remove the only Owner of this org.' });
+        return;
+      }
+
+      deleteMembership(id, orgId);
+      let userDeleted = false;
+      let cascadedPrivateProjects: string[] = [];
+      let orphanedSharedProjects: string[] = [];
+      if (countMembershipsForUser(id) === 0) {
+        deleteUser(id);
+        userDeleted = true;
+        // Cascade — private projects owned by this user are now unreachable
+        // (no member of any org can pass the visibility gate). Auto-delete
+        // per the design decision; shared projects survive with a now-stale
+        // `ownerUserId`. The cascade is best-effort: per-project failures
+        // log but don't fail the user-delete response.
+        if (options.onUserDeleted) {
+          try {
+            const result = options.onUserDeleted(id);
+            cascadedPrivateProjects = result.deletedProjectIds;
+            orphanedSharedProjects = result.orphanedSharedProjectIds;
+            if (cascadedPrivateProjects.length > 0) {
+              console.log(
+                `[auth] user-delete cascade swept ${cascadedPrivateProjects.length} private project(s) owned by ${id}: ${cascadedPrivateProjects.join(', ')}`,
+              );
+            }
+            if (orphanedSharedProjects.length > 0) {
+              console.log(
+                `[auth] user-delete left ${orphanedSharedProjects.length} shared project(s) orphaned (ownerUserId now stale): ${orphanedSharedProjects.join(', ')}`,
+              );
+            }
+          } catch (err) {
+            console.error('[auth] user-delete cascade threw:', (err as Error).message);
+          }
+        }
+      }
+      res.json({
+        ok: true,
+        userId: id,
+        orgId,
+        userDeleted,
+        cascadedPrivateProjects,
+        orphanedSharedProjects,
+      });
+    },
+  );
 
   router.post(
     '/api/auth/users/:id/mfa/reset',
+    refuseAgentCredentials,
     requireRole('Admin'),
     (req: Request, res: Response) => {
       const authedReq = req as AuthenticatedRequest;
@@ -4503,186 +4567,209 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
   );
 
   // POST /api/auth/users/:id/password — self-reset or Owner-reset
-  router.post('/api/auth/users/:id/password', async (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    const { id } = req.params as { id: string };
-    const parsedPwd = PasswordResetBody.safeParse(req.body ?? {});
-    if (!parsedPwd.success) {
-      // Preserve the legacy "newPassword must be …" wording when the field
-      // is missing/wrong-type; route other shape errors through Zod.
-      const pwdIssue = parsedPwd.error.issues.some(
-        (i) => i.path[0] === 'newPassword' && (i.code === 'invalid_type' || i.code === 'too_small'),
-      );
-      if (pwdIssue) {
+  router.post(
+    '/api/auth/users/:id/password',
+    refuseAgentCredentials,
+    async (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      const { id } = req.params as { id: string };
+      const parsedPwd = PasswordResetBody.safeParse(req.body ?? {});
+      if (!parsedPwd.success) {
+        // Preserve the legacy "newPassword must be …" wording when the field
+        // is missing/wrong-type; route other shape errors through Zod.
+        const pwdIssue = parsedPwd.error.issues.some(
+          (i) =>
+            i.path[0] === 'newPassword' && (i.code === 'invalid_type' || i.code === 'too_small'),
+        );
+        if (pwdIssue) {
+          res.status(400).json({
+            error: `newPassword must be ${MIN_PASSWORD_LEN}–${MAX_PASSWORD_LEN} chars`,
+          });
+          return;
+        }
+        res.status(400).json(formatZodError(parsedPwd.error));
+        return;
+      }
+      const { newPassword } = parsedPwd.data;
+      const password = sanitizePassword(newPassword);
+      if (!password) {
         res.status(400).json({
           error: `newPassword must be ${MIN_PASSWORD_LEN}–${MAX_PASSWORD_LEN} chars`,
         });
         return;
       }
-      res.status(400).json(formatZodError(parsedPwd.error));
-      return;
-    }
-    const { newPassword } = parsedPwd.data;
-    const password = sanitizePassword(newPassword);
-    if (!password) {
-      res.status(400).json({
-        error: `newPassword must be ${MIN_PASSWORD_LEN}–${MAX_PASSWORD_LEN} chars`,
+
+      const target = getUserById(id);
+      if (!target) {
+        res.status(404).json({ error: 'user not found' });
+        return;
+      }
+
+      const isSelf = authedReq.authUserId === id;
+      const isOwner = authedReq.authRole === 'Owner';
+      if (!isSelf && !isOwner) {
+        res.status(403).json({
+          error: 'You can only reset your own password. Owners can reset any password.',
+        });
+        return;
+      }
+
+      const passwordHash = await hashPassword(password);
+      updateUserPassword(id, passwordHash);
+      // Known limitation: stateless JWTs can't be server-revoked — tokens
+      // issued before this call remain valid until their `exp`. Phase 4
+      // will layer on a revocation list.
+      res.json({
+        ok: true,
+        userId: id,
+        passwordReset: getPasswordResetDeliveryStatus(config.smtp),
       });
-      return;
-    }
-
-    const target = getUserById(id);
-    if (!target) {
-      res.status(404).json({ error: 'user not found' });
-      return;
-    }
-
-    const isSelf = authedReq.authUserId === id;
-    const isOwner = authedReq.authRole === 'Owner';
-    if (!isSelf && !isOwner) {
-      res.status(403).json({
-        error: 'You can only reset your own password. Owners can reset any password.',
-      });
-      return;
-    }
-
-    const passwordHash = await hashPassword(password);
-    updateUserPassword(id, passwordHash);
-    // Known limitation: stateless JWTs can't be server-revoked — tokens
-    // issued before this call remain valid until their `exp`. Phase 4
-    // will layer on a revocation list.
-    res.json({
-      ok: true,
-      userId: id,
-      passwordReset: getPasswordResetDeliveryStatus(config.smtp),
-    });
-  });
+    },
+  );
 
   //  Invites
 
   // POST /api/auth/invites — Admin+
-  router.post('/api/auth/invites', requireRole('Admin'), async (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    const parsedInvite = CreateInviteBody.safeParse(req.body ?? {});
-    if (!parsedInvite.success) {
-      // Preserve the legacy invite-role wording when the role field itself
-      // is bad; otherwise fall through to structured Zod errors.
-      const roleIssue = parsedInvite.error.issues.some(
-        (i) =>
-          i.path[0] === 'role' &&
-          (i.code === 'invalid_type' || i.code === 'invalid_value' || i.code === 'too_small'),
-      );
-      if (roleIssue) {
+  router.post(
+    '/api/auth/invites',
+    refuseAgentCredentials,
+    requireRole('Admin'),
+    async (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      const parsedInvite = CreateInviteBody.safeParse(req.body ?? {});
+      if (!parsedInvite.success) {
+        // Preserve the legacy invite-role wording when the role field itself
+        // is bad; otherwise fall through to structured Zod errors.
+        const roleIssue = parsedInvite.error.issues.some(
+          (i) =>
+            i.path[0] === 'role' &&
+            (i.code === 'invalid_type' || i.code === 'invalid_value' || i.code === 'too_small'),
+        );
+        if (roleIssue) {
+          res.status(400).json({ error: 'role must be Admin or User (Owner is never invited)' });
+          return;
+        }
+        res.status(400).json(formatZodError(parsedInvite.error));
+        return;
+      }
+      const { role: rawRole, ttlHours } = parsedInvite.data;
+      const role = parseRole(rawRole);
+      if (!role || role === 'Owner') {
         res.status(400).json({ error: 'role must be Admin or User (Owner is never invited)' });
         return;
       }
-      res.status(400).json(formatZodError(parsedInvite.error));
-      return;
-    }
-    const { role: rawRole, ttlHours } = parsedInvite.data;
-    const role = parseRole(rawRole);
-    if (!role || role === 'Owner') {
-      res.status(400).json({ error: 'role must be Admin or User (Owner is never invited)' });
-      return;
-    }
-    if (!authedReq.authUserId || !authedReq.authOrgId) {
-      // API-key caller or misconfigured request — we need both to
-      // attribute the invite. Break-glass callers can POST with a
-      // bearer token if they need to issue invites.
-      res.status(400).json({ error: 'invite issuance requires an authenticated user session' });
-      return;
-    }
-    const inviteEmail =
-      parsedInvite.data.email == null || parsedInvite.data.email === ''
-        ? null
-        : sanitizeEmailIdentifier(parsedInvite.data.email);
-    if (parsedInvite.data.email && !inviteEmail) {
-      res.status(400).json({ error: 'email must be a valid email address' });
-      return;
-    }
-    // Optional project pre-assignment on the invite. Project-member
-    // assignment is an Owner-only ACL (see requireProjectMemberAdmin on the
-    // /api/projects/:id/members routes), so even though invites are Admin+,
-    // attaching a project list requires the *issuer* to be an Owner — an
-    // Admin cannot mint project-member rows via an invite. Validated against
-    // the issuer's visible set, then persisted and applied at accept time.
-    // The Zod schema guarantees non-empty strings (empty ids 400 rather than
-    // being dropped), so we only dedupe here.
-    const requestedProjectIds = [...new Set(parsedInvite.data.projectIds ?? [])];
-    if (requestedProjectIds.length > 0) {
-      if (authedReq.authRole !== 'Owner') {
-        res.status(403).json({ error: 'Owner role required to pre-assign projects on an invite.' });
+      if (!authedReq.authUserId || !authedReq.authOrgId) {
+        // API-key caller or misconfigured request — we need both to
+        // attribute the invite. Break-glass callers can POST with a
+        // bearer token if they need to issue invites.
+        res.status(400).json({ error: 'invite issuance requires an authenticated user session' });
         return;
       }
-      // Fail closed: never persist a project list we can't authorize + validate.
-      if (!options.resolveAssignableProjectIds || !options.projectExists) {
-        res.status(500).json({ error: 'Project assignment is unavailable on this server.' });
+      const inviteEmail =
+        parsedInvite.data.email == null || parsedInvite.data.email === ''
+          ? null
+          : sanitizeEmailIdentifier(parsedInvite.data.email);
+      if (parsedInvite.data.email && !inviteEmail) {
+        res.status(400).json({ error: 'email must be a valid email address' });
         return;
       }
-      const assignable = options.resolveAssignableProjectIds(authedReq);
-      const unknown = requestedProjectIds.filter((id) => !assignable.has(id));
-      if (unknown.length) {
-        res
-          .status(400)
-          .json({ error: `Unknown or inaccessible project id(s): ${unknown.join(', ')}` });
-        return;
+      // Optional project pre-assignment on the invite. Project-member
+      // assignment is an Owner-only ACL (see requireProjectMemberAdmin on the
+      // /api/projects/:id/members routes), so even though invites are Admin+,
+      // attaching a project list requires the *issuer* to be an Owner — an
+      // Admin cannot mint project-member rows via an invite. Validated against
+      // the issuer's visible set, then persisted and applied at accept time.
+      // The Zod schema guarantees non-empty strings (empty ids 400 rather than
+      // being dropped), so we only dedupe here.
+      const requestedProjectIds = [...new Set(parsedInvite.data.projectIds ?? [])];
+      if (requestedProjectIds.length > 0) {
+        if (authedReq.authRole !== 'Owner') {
+          res
+            .status(403)
+            .json({ error: 'Owner role required to pre-assign projects on an invite.' });
+          return;
+        }
+        // Fail closed: never persist a project list we can't authorize + validate.
+        if (!options.resolveAssignableProjectIds || !options.projectExists) {
+          res.status(500).json({ error: 'Project assignment is unavailable on this server.' });
+          return;
+        }
+        const assignable = options.resolveAssignableProjectIds(authedReq);
+        const unknown = requestedProjectIds.filter((id) => !assignable.has(id));
+        if (unknown.length) {
+          res
+            .status(400)
+            .json({ error: `Unknown or inaccessible project id(s): ${unknown.join(', ')}` });
+          return;
+        }
       }
-    }
-    const invite = createInvite({
-      orgId: authedReq.authOrgId,
-      role,
-      email: inviteEmail,
-      createdBy: authedReq.authUserId,
-      ttlHours,
-      projectIds: requestedProjectIds,
-    });
-    const url = buildInviteUrl(req, invite);
-    const emailDelivery = await deliverInviteEmail(req, invite);
-    res.status(201).json({
-      token: invite.token,
-      url,
-      role: invite.role,
-      email: invite.email,
-      expiresAt: invite.expires_at,
-      createdAt: invite.created_at,
-      projectIds: inviteProjectIds(invite),
-      emailDelivery,
-    });
-  });
+      const invite = createInvite({
+        orgId: authedReq.authOrgId,
+        role,
+        email: inviteEmail,
+        createdBy: authedReq.authUserId,
+        ttlHours,
+        projectIds: requestedProjectIds,
+      });
+      const url = buildInviteUrl(req, invite);
+      const emailDelivery = await deliverInviteEmail(req, invite);
+      res.status(201).json({
+        token: invite.token,
+        url,
+        role: invite.role,
+        email: invite.email,
+        expiresAt: invite.expires_at,
+        createdAt: invite.created_at,
+        projectIds: inviteProjectIds(invite),
+        emailDelivery,
+      });
+    },
+  );
 
   // GET /api/auth/invites — Admin+ — list active invites for active org
-  router.get('/api/auth/invites', requireRole('Admin'), (req: Request, res: Response) => {
-    const authedReq = req as AuthenticatedRequest;
-    const orgId = authedReq.authOrgId || getActiveOrgId();
-    const rows = listActiveInvitesForOrg(orgId);
-    res.json({
-      invites: rows.map((r) => serializeInviteForList(req, r)),
-      emailDelivery: inviteEmailStatus(),
-    });
-  });
+  router.get(
+    '/api/auth/invites',
+    refuseAgentCredentials,
+    requireRole('Admin'),
+    (req: Request, res: Response) => {
+      const authedReq = req as AuthenticatedRequest;
+      const orgId = authedReq.authOrgId || getActiveOrgId();
+      const rows = listActiveInvitesForOrg(orgId);
+      res.json({
+        invites: rows.map((r) => serializeInviteForList(req, r)),
+        emailDelivery: inviteEmailStatus(),
+      });
+    },
+  );
 
   // DELETE /api/auth/invites/:token — Admin+
-  router.delete('/api/auth/invites/:token', requireRole('Admin'), (req: Request, res: Response) => {
-    const { token } = req.params as { token: string };
-    const row = getInvite(token);
-    if (!row) {
-      res.status(404).json({ error: 'invite not found' });
-      return;
-    }
-    const authedReq = req as AuthenticatedRequest;
-    if (authedReq.authOrgId && row.org_id !== authedReq.authOrgId) {
-      // Prevent cross-org revocation — caller's active org has to
-      // match the invite's home org.
-      res.status(403).json({ error: 'invite belongs to another org' });
-      return;
-    }
-    deleteInvite(token);
-    res.json({ ok: true, token });
-  });
+  router.delete(
+    '/api/auth/invites/:token',
+    refuseAgentCredentials,
+    requireRole('Admin'),
+    (req: Request, res: Response) => {
+      const { token } = req.params as { token: string };
+      const row = getInvite(token);
+      if (!row) {
+        res.status(404).json({ error: 'invite not found' });
+        return;
+      }
+      const authedReq = req as AuthenticatedRequest;
+      if (authedReq.authOrgId && row.org_id !== authedReq.authOrgId) {
+        // Prevent cross-org revocation — caller's active org has to
+        // match the invite's home org.
+        res.status(403).json({ error: 'invite belongs to another org' });
+        return;
+      }
+      deleteInvite(token);
+      res.json({ ok: true, token });
+    },
+  );
 
   // POST /api/auth/invites/:token/email — Admin+
   router.post(
     '/api/auth/invites/:token/email',
+    refuseAgentCredentials,
     requireRole('Admin'),
     inviteEmailLimiter,
     async (req: Request, res: Response) => {
