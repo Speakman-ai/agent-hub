@@ -2597,6 +2597,26 @@ export const api = {
     fetchJSON(`/sessions/${sessionId}/discard-changes`, { method: 'POST' }),
   getSessionChangesDiff: (sessionId: any, file: any) =>
     fetchJSON(`/sessions/${sessionId}/changes/diff?file=${encodeURIComponent(file)}`),
+  /** Commits on the session branch since its base: `{ commits, truncated }`. */
+  getSessionCommits: (sessionId: string) =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/changes/commits`),
+  /** Files one session commit changed: `{ sha, parentSha, files, truncated }`. */
+  getSessionCommitFiles: (sessionId: string, sha: string) =>
+    fetchJSON(
+      `/sessions/${encodeURIComponent(sessionId)}/changes/commits/${encodeURIComponent(sha)}`,
+    ),
+  getSessionCommitDiff: (sessionId: string, sha: string, file: string) =>
+    fetchJSON(
+      `/sessions/${encodeURIComponent(sessionId)}/changes/commits/${encodeURIComponent(sha)}/diff?file=${encodeURIComponent(file)}`,
+    ),
+  /** One folder of the session's files: `{ path, entries, truncated }`. */
+  getSessionFolder: (sessionId: string, path = '') =>
+    fetchJSON(
+      `/sessions/${encodeURIComponent(sessionId)}/files${path ? `?path=${encodeURIComponent(path)}` : ''}`,
+    ),
+  /** One file of the session: `{ path, size, tooLarge, binary, content? }`. */
+  getSessionFile: (sessionId: string, path: string) =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`),
   // Pull Requests (read-only viewer)
   getProjectPulls: (projectId: any, { state = 'open', limit = 30, page = 1 }: any = {}) => {
     const params = new URLSearchParams();

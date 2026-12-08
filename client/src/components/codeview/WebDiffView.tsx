@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { DiffView, DiffModeEnum } from '@git-diff-view/react';
 import '@git-diff-view/react/styles/diff-view.css';
 import {
@@ -705,6 +706,13 @@ interface Props {
   onClose(): void;
   onSummary?(summary: ChangesSummary): void;
   pollMs?: number;
+  /**
+   * The app's left sidebar slot. When set, Changes, Commits and All files
+   * render there instead of in a rail of their own, so the page has one.
+   */
+  railTarget?: HTMLElement | null;
+  /** A file was picked in the rail; the app closes its sidebar drawer on phones. */
+  onRailPick?(): void;
 }
 
 /**
@@ -724,6 +732,8 @@ function SessionWebDiffView({
   onClose,
   onSummary,
   pollMs = CHANGES_POLL_MS,
+  railTarget = null,
+  onRailPick,
 }: Props) {
   const changes = useSessionChanges({ sessionId, reloadToken, baseHint });
   const { refresh, summary, selection, select } = changes;
@@ -821,10 +831,101 @@ function SessionWebDiffView({
       return next;
     });
 
+  const pickFromRail = (next: ChangeSelection) => {
+    pick(next);
+    onRailPick?.();
+  };
+  const openFromRail = (path: string) => {
+    openFile(path);
+    onRailPick?.();
+  };
+
   const files = summary?.files ?? [];
   const counts = changeCounts(files);
   const base = changesBaseLabel(summary);
   const selected = opened.kind === 'diff' ? selectionKey(selection) : '';
+
+  const rail = (
+    <div
+      className={
+        railTarget
+          ? 'flex min-h-0 flex-1 flex-col bg-gh-subtle'
+          : 'flex max-h-[45%] w-full shrink-0 flex-col border-b border-gh-borderMuted bg-gh-subtle sm:max-h-none sm:w-72 sm:border-b-0 sm:border-r'
+      }
+      data-testid="web-code-rail"
+    >
+      <div className="flex h-8 shrink-0 items-center gap-1 px-2 text-xs">
+        <GitBranch size={12} className="shrink-0 text-gh-muted" />
+        <span className="min-w-0 flex-1 truncate text-gh-muted" data-testid="changes-base">
+          {base ? (
+            <>
+              vs <span className="font-mono text-gh-fg">{base}</span>
+            </>
+          ) : (
+            'Base branch…'
+          )}
+        </span>
+        {files.length > 0 && (
+          <span className="shrink-0 text-[10px] tabular-nums">
+            <span className="text-gh-success">+{counts.additions}</span>{' '}
+            <span className="text-gh-danger">−{counts.deletions}</span>
+          </span>
+        )}
+        <button
+          type="button"
+          title="Refresh changes"
+          aria-label="Refresh changes"
+          className="rounded p-1 hover:bg-gh-overlay"
+          onClick={refresh}
+        >
+          <RefreshCw size={12} className={changes.loading ? 'animate-spin' : ''} />
+        </button>
+      </div>
+      <RailSection
+        title="Changes"
+        open={sections.changes}
+        onToggle={() => toggleSection('changes')}
+        badge={files.length > 0 && <span className="text-[10px] tabular-nums">{files.length}</span>}
+      >
+        <ChangesTree
+          summary={summary}
+          loading={changes.loading}
+          error={changes.error}
+          selected={selected}
+          onSelect={pickFromRail}
+        />
+      </RailSection>
+      {summary?.diffBase !== 'working-tree' && (
+        <RailSection
+          title="Commits"
+          open={sections.commits}
+          onToggle={() => toggleSection('commits')}
+          badge={
+            changes.commits.length > 0 && (
+              <span className="text-[10px] tabular-nums">{changes.commits.length}</span>
+            )
+          }
+        >
+          <CommitsList
+            commits={changes.commits}
+            error={changes.commitsError}
+            truncated={changes.commitsTruncated}
+            loadCommit={changes.loadCommit}
+            selected={selected}
+            onSelect={pickFromRail}
+          />
+        </RailSection>
+      )}
+      <RailSection title="All files" open={sections.files} onToggle={() => toggleSection('files')}>
+        <WebFilesTree
+          sessionId={sessionId}
+          revision={revision}
+          selected={opened.kind === 'edit' ? opened.path : null}
+          onOpen={openFromRail}
+        />
+      </RailSection>
+    </div>
+  );
 
   return (
     <section
@@ -832,87 +933,7 @@ function SessionWebDiffView({
       aria-label="Session code"
       data-testid="web-code-view"
     >
-      <div
-        className="flex max-h-[45%] w-full shrink-0 flex-col border-b border-gh-borderMuted bg-gh-subtle sm:max-h-none sm:w-72 sm:border-b-0 sm:border-r"
-        data-testid="web-code-rail"
-      >
-        <div className="flex h-8 shrink-0 items-center gap-1 px-2 text-xs">
-          <GitBranch size={12} className="shrink-0 text-gh-muted" />
-          <span className="min-w-0 flex-1 truncate text-gh-muted" data-testid="changes-base">
-            {base ? (
-              <>
-                vs <span className="font-mono text-gh-fg">{base}</span>
-              </>
-            ) : (
-              'Base branch…'
-            )}
-          </span>
-          {files.length > 0 && (
-            <span className="shrink-0 text-[10px] tabular-nums">
-              <span className="text-gh-success">+{counts.additions}</span>{' '}
-              <span className="text-gh-danger">−{counts.deletions}</span>
-            </span>
-          )}
-          <button
-            type="button"
-            title="Refresh changes"
-            aria-label="Refresh changes"
-            className="rounded p-1 hover:bg-gh-overlay"
-            onClick={refresh}
-          >
-            <RefreshCw size={12} className={changes.loading ? 'animate-spin' : ''} />
-          </button>
-        </div>
-        <RailSection
-          title="Changes"
-          open={sections.changes}
-          onToggle={() => toggleSection('changes')}
-          badge={
-            files.length > 0 && <span className="text-[10px] tabular-nums">{files.length}</span>
-          }
-        >
-          <ChangesTree
-            summary={summary}
-            loading={changes.loading}
-            error={changes.error}
-            selected={selected}
-            onSelect={pick}
-          />
-        </RailSection>
-        {summary?.diffBase !== 'working-tree' && (
-          <RailSection
-            title="Commits"
-            open={sections.commits}
-            onToggle={() => toggleSection('commits')}
-            badge={
-              changes.commits.length > 0 && (
-                <span className="text-[10px] tabular-nums">{changes.commits.length}</span>
-              )
-            }
-          >
-            <CommitsList
-              commits={changes.commits}
-              error={changes.commitsError}
-              truncated={changes.commitsTruncated}
-              loadCommit={changes.loadCommit}
-              selected={selected}
-              onSelect={pick}
-            />
-          </RailSection>
-        )}
-        <RailSection
-          title="All files"
-          open={sections.files}
-          onToggle={() => toggleSection('files')}
-        >
-          <WebFilesTree
-            sessionId={sessionId}
-            revision={revision}
-            selected={opened.kind === 'edit' ? opened.path : null}
-            onOpen={openFile}
-          />
-        </RailSection>
-      </div>
+      {railTarget ? createPortal(rail, railTarget) : rail}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {opened.kind === 'edit' ? (
           <FileEditor

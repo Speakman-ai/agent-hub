@@ -38,6 +38,7 @@ import CalendarScreen from './src/screens/CalendarScreen';
 import GmailScreen from './src/screens/GmailScreen';
 import SecurityScreen from './src/screens/SecurityScreen';
 import SessionChangesScreen from './src/screens/SessionChangesScreen';
+import SessionFileScreen from './src/screens/SessionFileScreen';
 import DesignsListScreen from './src/screens/DesignsListScreen';
 import DesignViewScreen from './src/screens/DesignViewScreen';
 import ReleasesScreen from './src/screens/ReleasesScreen';
@@ -276,6 +277,7 @@ function AppContent() {
             <Stack.Screen name="Gmail" component={GmailScreen} />
             <Stack.Screen name="Security" component={SecurityScreen} />
             <Stack.Screen name="SessionChanges" component={SessionChangesScreen} />
+            <Stack.Screen name="SessionFile" component={SessionFileScreen} />
             <Stack.Screen name="Designs" component={DesignsListScreen} />
             <Stack.Screen name="DesignView" component={DesignViewScreen} />
             <Stack.Screen name="Releases" component={ReleasesScreen} />

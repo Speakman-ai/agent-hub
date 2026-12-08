@@ -15,6 +15,7 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 vi.mock('./HubIcon', () => ({ default: 'HubIcon' }));
+vi.mock('./AppIcon', () => ({ default: 'AppIcon' }));
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 const getSessions = vi.fn(async (agentId: string) =>
   agentId === 'b1'

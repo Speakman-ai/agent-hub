@@ -23,6 +23,14 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import ProjectViewTabs from '../components/ProjectViewTabs';
 import {
+  boardFiltersActive,
+  distinctLabels,
+  filterBoardCards,
+  setBoardFilterOptions,
+  setBoardFilters,
+  useBoardFilters,
+} from '../utils/boardFilters';
+import {
   EPIC_COLORS,
   DEFAULT_EPIC_COLOR,
   DEFAULT_EPIC_FORM,
@@ -209,7 +217,24 @@ export default function KanbanScreen({ route, navigation }: any) {
   const [showBlockerPicker, setShowBlockerPicker] = useState(false);
   const [blockerPickerQuery, setBlockerPickerQuery] = useState('');
   // Epic state
-  const [selectedEpicId, setSelectedEpicId] = useState<any>(null);
+  // Filters live in a store shared with the drawer's board panel, so both
+  // always show and change the same selection.
+  const boardFilters = useBoardFilters(projectId);
+  const selectedEpicId = boardFilters.epicId;
+  const setSelectedEpicId = useCallback(
+    (epicId: string | null) => {
+      if (projectId) setBoardFilters(projectId, { epicId: epicId || null });
+    },
+    [projectId],
+  );
+  // A link that opens the board on an epic is a one-shot command: apply it,
+  // then clear it so the same link works again after the filter changed.
+  const routeEpicId = route.params?.epicId;
+  useEffect(() => {
+    if (routeEpicId === undefined || !projectId) return;
+    setBoardFilters(projectId, { epicId: routeEpicId || null });
+    navigation.setParams({ epicId: undefined });
+  }, [routeEpicId, projectId, navigation]);
   const [showEpicFilterModal, setShowEpicFilterModal] = useState(false);
   const [showEpicManager, setShowEpicManager] = useState(false);
   const [showColumnsModal, setShowColumnsModal] = useState(false);
@@ -523,7 +548,7 @@ export default function KanbanScreen({ route, navigation }: any) {
     navigation.setParams({ pendingTemplate: undefined });
   }, [navigation, pendingTemplate, columns.length]);
   const cardsForColumn = (columnId: any) => {
-    const scoped = filterCardsByEpic(cards, selectedEpicId);
+    const scoped = filterBoardCards(cards, boardFilters);
     return scoped
       .filter((c: any) => c.column_id === columnId)
       .sort((a: any, b: any) => (a.position || 0) - (b.position || 0));
@@ -1085,7 +1110,8 @@ export default function KanbanScreen({ route, navigation }: any) {
   // While an epic filter is active the column is drained to its end (see the
   // effect below), so suppress the infinite-scroll fetch — filtering runs
   // client-side over the fully loaded set.
-  const paginationActive = !selectedEpicId;
+  const filtering = boardFiltersActive(boardFilters);
+  const paginationActive = !filtering;
   // When an epic filter is active, the filter runs over loaded cards only, so
   // matches living past the first page would be invisible. Load the active
   // column in full whenever a filter is selected.
@@ -1094,10 +1120,18 @@ export default function KanbanScreen({ route, navigation }: any) {
   // below — declaring them after a conditional return would change the hook
   // count between the loading and loaded renders (rules-of-hooks violation).
   useEffect(() => {
-    if (selectedEpicId && activeColumn) {
+    if (filtering && activeColumn) {
       drainColumn(activeColumn);
     }
-  }, [selectedEpicId, activeColumn, drainColumn]);
+  }, [filtering, activeColumn, drainColumn]);
+  // Offer the loaded labels and the board's people to the drawer's filters.
+  useEffect(() => {
+    if (!projectId) return;
+    setBoardFilterOptions(projectId, {
+      labels: distinctLabels(cards),
+      users: Array.isArray(board?.assignableUsers) ? board.assignableUsers : [],
+    });
+  }, [projectId, cards, board]);
   const handleEndReached = useCallback(() => {
     if (!activeColumn || !paginationActive) return;
     loadMoreColumn(activeColumn);
@@ -1941,7 +1975,7 @@ export default function KanbanScreen({ route, navigation }: any) {
         {columns.map((col: any) => {
           // With an epic filter active we can only count loaded+filtered cards;
           // otherwise prefer the server-reported column total.
-          const count = selectedEpicId
+          const count = filtering
             ? cardsForColumn(col.id).length
             : (columnPaging[col.id]?.total ?? cardsForColumn(col.id).length);
           const isActive = activeColumn === col.id;

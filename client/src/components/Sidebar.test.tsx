@@ -965,63 +965,75 @@ describe('Sidebar — project pages live in the top bar', () => {
   });
 });
 
-describe('Sidebar kanban board mode', () => {
-  beforeEach(() => {
-    (globalThis as any).fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ version: 'test', gitHash: 'abc' }) as any,
-    });
+describe('Sidebar follows the view', () => {
+  const boardProps = {
+    kanbanProjectId: PROJECT_ID,
+    kanbanProjectName: 'Test Project',
+    onKanbanSearchChange: vi.fn(),
+    onKanbanSelectedEpicIdsChange: vi.fn(),
+  };
+  const expectNoSessions = () => {
+    expect(screen.queryByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeNull();
+    expect(screen.queryByTestId('sidebar-home-heading')).toBeNull();
+    expect(screen.queryByText('Running task')).toBeNull();
+  };
+
+  it('Chat lists sessions and no board or Changes panel', () => {
+    render(<Sidebar {...buildProps({ content: 'sessions', ...boardProps })} />);
+    expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
+    expect(screen.queryByTestId('kanban-sidebar-epics-panel')).toBeNull();
+    expect(screen.queryByTestId('sidebar-code-changes')).toBeNull();
+    expect(screen.queryByTestId('sidebar-code-rail')).toBeNull();
   });
 
-  it('shows the kanban board panel above the agents', () => {
+  it('Board shows only the board panel', () => {
+    render(<Sidebar {...buildProps({ content: 'board', ...boardProps })} />);
+    expect(screen.getByTestId('kanban-sidebar-epics-panel')).toBeInTheDocument();
+    expectNoSessions();
+    expect(screen.getByTestId('sidebar-footer')).toBeInTheDocument();
+  });
+
+  it('Code with a desktop session shows only its Changes, Commits and All files', () => {
+    const codeApi = {
+      getState: vi.fn(async () => ({ shown: null, loaded: [], visible: true })),
+      onState: vi.fn(() => () => {}),
+      files: vi.fn(async () => ({ ok: true, entries: [], changes: 0 })),
+      onFilesChanged: vi.fn(() => () => {}),
+      onEditorState: vi.fn(() => () => {}),
+      openFile: vi.fn(async () => ({ ok: true })),
+    };
     render(
       <Sidebar
         {...buildProps({
-          currentView: 'kanban:proj-1',
-          kanbanProjectId: 'proj-1',
-          kanbanProjectName: 'Test Project',
-          kanbanSearchQuery: '',
-          onKanbanSearchChange: vi.fn(),
-          kanbanSelectedEpicIds: new Set(),
-          onKanbanSelectedEpicIdsChange: vi.fn(),
-          onOpenKanbanEpics: vi.fn(),
-          onOpenProject: vi.fn(),
+          content: 'code-changes',
+          codeFiles: {
+            api: codeApi,
+            session: { hubUrl: 'http://hub', projectId: PROJECT_ID, sessionId: 's-running' },
+            reloadToken: 0,
+            baseHint: null,
+          },
         })}
       />,
     );
-
-    expect(screen.getByText('Agents')).toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-new-project-cta')).toBeInTheDocument();
-    expect(screen.getByTestId('kanban-sidebar-epics-panel')).toBeInTheDocument();
+    const panel = screen.getByTestId('sidebar-code-changes');
+    expect(within(panel).getByLabelText('Session changes')).toBeInTheDocument();
+    expectNoSessions();
   });
 
-  it('scrolls the board filters into view when the board opens', async () => {
-    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
-    const scrollIntoView = vi.fn();
-    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  it('Code on the web gives the diff viewer a slot for its rail', () => {
+    const codeRailRef = vi.fn();
+    render(<Sidebar {...buildProps({ content: 'code-changes', codeRailRef })} />);
+    const slot = screen.getByTestId('sidebar-code-rail');
+    expect(codeRailRef).toHaveBeenCalledWith(slot);
+    expectNoSessions();
+  });
 
-    try {
-      render(
-        <Sidebar
-          {...buildProps({
-            currentView: 'kanban:proj-1',
-            kanbanProjectId: 'proj-1',
-            kanbanProjectName: 'Test Project',
-            kanbanSearchQuery: '',
-            onKanbanSearchChange: vi.fn(),
-            kanbanSelectedEpicIds: new Set(),
-            onKanbanSelectedEpicIdsChange: vi.fn(),
-          })}
-        />,
-      );
-
-      await waitFor(() =>
-        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', inline: 'nearest' }),
-      );
-      expect(screen.getByTestId('kanban-sidebar-filters-anchor')).toBeInTheDocument();
-    } finally {
-      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
-    }
+  it('Code with no session asks for one', () => {
+    render(<Sidebar {...buildProps({ content: 'code-pick' })} />);
+    expect(screen.getByTestId('sidebar-code-pick')).toHaveTextContent(
+      'Pick a session from the top bar',
+    );
+    expectNoSessions();
   });
 });
 

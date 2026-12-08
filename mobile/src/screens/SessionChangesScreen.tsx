@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -24,6 +24,8 @@ import {
   dirname,
   worktreeStatusLine,
 } from '../utils/sessionChangesView';
+import { createFocusScroller, type FocusScroller } from '../utils/focusScroll';
+import { focusStep, type FocusRequest } from '../utils/focusRequest';
 import { useFinalizeRunPoll } from '../hooks/useFinalizeRunPoll';
 import FinalizeChecksCard from '../components/FinalizeChecksCard';
 import { readTestSelection } from '@shared/utils/testSelectionDisplay';
@@ -60,7 +62,7 @@ function DiffNotice({ children, tone }: any) {
 }
 /** Unified diff body — vertical line stack inside a horizontal scroller so
  * long lines pan instead of wrapping. */
-function DiffBody({ body }: any) {
+export function DiffBody({ body }: any) {
   if (body.kind === 'loading') {
     return (
       <View style={styles.diffLoading}>
@@ -108,6 +110,8 @@ export default function SessionChangesScreen({ navigation, route }: any) {
   const projectId = route?.params?.projectId || null;
   const finalize = useFinalizeRunPoll(sessionId, { enabled: !!projectId });
   const [summary, setSummary] = useState<any>(null);
+  // The session `summary` was loaded for; it lags `sessionId` while a switch loads.
+  const [summarySessionId, setSummarySessionId] = useState<string | null>(null);
   const [worktree, setWorktree] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -126,6 +130,7 @@ export default function SessionChangesScreen({ navigation, route }: any) {
     async ({ asRefresh = false }: any = {}) => {
       if (!sessionId) return;
       loadGenRef.current += 1;
+      const gen = loadGenRef.current;
       if (asRefresh) setRefreshing(true);
       else setLoading(true);
       setError(null);
@@ -135,18 +140,25 @@ export default function SessionChangesScreen({ navigation, route }: any) {
           // Live git status is a nice-to-have hint — never fail the screen on it.
           api.getSessionWorktreeChanges(sessionId).catch(() => null),
         ]);
+        // A newer load (a refresh, or another session) owns the screen now.
+        if (loadGenRef.current !== gen) return;
         setSummary(normalizeChangesSummary(changes));
+        setSummarySessionId(sessionId);
         setWorktree(wt);
         // The diffs may have moved — reset the per-file cache on every load.
         setDiffs({});
         setDiffLoading({});
         setLoadCount((n: number) => n + 1);
       } catch (err: any) {
+        if (loadGenRef.current !== gen) return;
         setError(err?.message || String(err));
         setSummary(null);
+        setSummarySessionId(sessionId);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (loadGenRef.current === gen) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [sessionId],
@@ -154,13 +166,25 @@ export default function SessionChangesScreen({ navigation, route }: any) {
   useEffect(() => {
     load();
   }, [load]);
-  const toggleFile = useCallback(
-    (path: any) => {
-      const opening = !expanded[path];
-      setExpanded((prev: any) => ({ ...prev, [path]: !prev[path] }));
-      if (!opening || diffs[path] || diffLoading[path]) return;
-      // Lazily fetch the unified diff the first time a file is expanded.
-      const gen = loadGenRef.current;
+  // Expansion is UI state only. Every expanded file of the current list gets
+  // its diff from the effect below, so a reload (which clears the diff cache)
+  // refetches what is open instead of leaving it on Loading.
+  const toggleFile = useCallback((path: string) => {
+    setExpanded((prev: any) => ({ ...prev, [path]: !prev[path] }));
+  }, []);
+  const expandFile = useCallback((path: string) => {
+    setExpanded((prev: any) => (prev[path] ? prev : { ...prev, [path]: true }));
+  }, []);
+  // Paths are per session: a switch starts with every file closed.
+  useEffect(() => {
+    setExpanded({});
+  }, [sessionId]);
+  const files = useMemo(() => summary?.files || [], [summary]);
+  useEffect(() => {
+    if (!sessionId || summarySessionId !== sessionId) return;
+    const gen = loadGenRef.current;
+    for (const { path } of files) {
+      if (!expanded[path] || diffs[path] || diffLoading[path]) continue;
       setDiffLoading((prev: any) => ({ ...prev, [path]: true }));
       api
         .getSessionChangesDiff(sessionId, path)
@@ -176,10 +200,63 @@ export default function SessionChangesScreen({ navigation, route }: any) {
           if (loadGenRef.current !== gen) return;
           setDiffLoading((prev: any) => ({ ...prev, [path]: false }));
         });
-    },
-    [sessionId, expanded, diffs, diffLoading],
-  );
-  const files = summary?.files || [];
+    }
+  }, [sessionId, summarySessionId, files, expanded, diffs, diffLoading]);
+  // The drawer's Changes list opens a file here: expand it and scroll to it.
+  // The drawer reads the changes itself, so the file can be newer than this
+  // list; focusStep waits for, or asks for, a list that can answer. Scrolling
+  // keeps the row as its target until it is on screen (see focusScroll).
+  const focusPath = route?.params?.focusPath;
+  const listRef = useRef<any>(null);
+  const scrollerRef = useRef<FocusScroller | null>(null);
+  if (!scrollerRef.current) scrollerRef.current = createFocusScroller(() => listRef.current);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  useEffect(() => {
+    if (!focusPath || !sessionId) return;
+    setFocusRequest({ sessionId, path: focusPath, reloadedFrom: null });
+    // One-shot: clearing it lets the same file be opened again later.
+    navigation?.setParams?.({ focusPath: undefined });
+  }, [focusPath, sessionId, navigation]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    if (!focusRequest) return;
+    const step = focusStep(focusRequest, {
+      sessionId: sessionId ?? null,
+      listSessionId: summarySessionId,
+      paths: files.map((f: any) => f.path),
+      busy: loading || refreshing,
+      loadCount,
+      error,
+    });
+    if (step.action === 'wait') return;
+    if (step.action === 'reload') {
+      setFocusRequest({ ...focusRequest, reloadedFrom: loadCount });
+      void loadRef.current({ asRefresh: true });
+      return;
+    }
+    setFocusRequest(null);
+    if (step.action === 'drop') return;
+    const path = focusRequest.path;
+    expandFile(path);
+    scrollerRef.current?.start(path, step.index);
+  }, [
+    focusRequest,
+    sessionId,
+    summarySessionId,
+    files,
+    loading,
+    refreshing,
+    loadCount,
+    error,
+    expandFile,
+  ]);
+  useEffect(() => () => scrollerRef.current?.cancel(), []);
+  const onViewableItemsChanged = useRef(({ viewableItems }: any) => {
+    scrollerRef.current?.visible(
+      (viewableItems || []).map((v: any) => v.key ?? v.item?.path).filter(Boolean),
+    );
+  }).current;
   const wtHint = worktreeStatusLine(worktree);
   const hasChanges = files.length > 0;
   // CI + review cards. Finalize controls (build dropdown / Finalize / Push) live
@@ -333,6 +410,9 @@ export default function SessionChangesScreen({ navigation, route }: any) {
         </View>
       ) : (
         <FlatList
+          ref={listRef}
+          onScrollToIndexFailed={(info: any) => scrollerRef.current?.failed(info)}
+          onViewableItemsChanged={onViewableItemsChanged}
           data={files}
           keyExtractor={(item: any) => item.path}
           renderItem={renderFile}

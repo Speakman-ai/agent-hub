@@ -589,7 +589,7 @@ export default function ChatScreen({
         />
       )}
       {embedded || simple || hubSession ? null : (
-        <ProjectViewTabs navigation={navigation} active="chat" />
+        <ProjectViewTabs navigation={navigation} active="chat" menu={false} />
       )}
       {hubSession && onClearChat ? (
         <TouchableOpacity

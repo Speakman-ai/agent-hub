@@ -13,6 +13,7 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 vi.mock('./HubIcon', () => ({ default: 'HubIcon' }));
+vi.mock('./AppIcon', () => ({ default: 'AppIcon' }));
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 
 const project = { id: 'p1', name: 'Alpha', gitHost: 'agenthub' };
@@ -23,6 +24,7 @@ vi.mock('../context/AppContext', () => ({ useApp: () => app.current }));
 const React = await import('react');
 const { default: TestRenderer, act } = await import('react-test-renderer');
 const { default: ProjectViewTabs, projectViewTarget } = await import('./ProjectViewTabs');
+const { SidebarContext } = await import('../context/SidebarContext');
 
 function mount(state: any, active: any = 'chat', projectId?: string) {
   app.current = {
@@ -151,5 +153,42 @@ describe('ProjectViewTabs', () => {
       projectId: 'p2',
       project: other,
     });
+  });
+});
+
+describe('ProjectViewTabs drawer button', () => {
+  const mountIn = (props: any) => {
+    const sidebar = { openSidebar: vi.fn(), closeSidebar: vi.fn(), toggleSidebar: vi.fn() };
+    app.current = {
+      projects: [project],
+      agents: [{ id: 'a1', projectId: 'p1' }],
+      activeAgent: { id: 'a1', projectId: 'p1' },
+      sessions: [],
+      activeSessionId: null,
+    };
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        React.createElement(
+          SidebarContext.Provider,
+          { value: sidebar },
+          React.createElement(ProjectViewTabs, { navigation: { navigate: vi.fn() }, ...props }),
+        ),
+      );
+    });
+    return { tree, sidebar };
+  };
+
+  it('opens the drawer from Code and Board, where the drawer holds their panels', () => {
+    for (const active of ['code', 'board']) {
+      const { tree, sidebar } = mountIn({ active, projectId: 'p1' });
+      act(() => tree.root.findByProps({ testID: 'project-view-menu' }).props.onPress());
+      expect(sidebar.openSidebar).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('leaves the button out where the screen has its own', () => {
+    const { tree } = mountIn({ active: 'chat', menu: false });
+    expect(tree.root.findAllByProps({ testID: 'project-view-menu' })).toHaveLength(0);
   });
 });
