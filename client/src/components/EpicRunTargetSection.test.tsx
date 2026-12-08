@@ -62,6 +62,45 @@ describe('EpicRunTargetSection', () => {
     expect(getEpicRunTarget).toHaveBeenCalledTimes(2);
   });
 
+  it("follows a teammate's epic between Cloud and another person's computer", async () => {
+    const cloud = { target: { kind: 'cloud' }, wait: null, machines: [], canSetMachine: false };
+    const theirs = {
+      ...cloud,
+      target: {
+        kind: 'desktop',
+        machineId: null,
+        machineName: "another person's computer",
+        userId: 'u2',
+        otherPerson: true,
+      },
+    };
+    getEpicRunTarget.mockResolvedValueOnce(cloud).mockResolvedValueOnce(theirs);
+    // Both shapes reach a teammate with no machine id.
+    const cloudEpic = { id: 'e1', run_target_machine_id: null };
+    const theirEpic = {
+      id: 'e1',
+      run_target_machine_id: null,
+      run_target_machine_name: "another person's computer",
+      run_target_other_person: true,
+    };
+    const { rerender } = render(
+      <EpicRunTargetSection projectId="p" epicId="e1" epic={cloudEpic} />,
+    );
+    await waitFor(() => expect(getEpicRunTarget).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('epic-run-target')).toBeNull();
+
+    rerender(<EpicRunTargetSection projectId="p" epicId="e1" epic={theirEpic} />);
+    await waitFor(() => expect(getEpicRunTarget).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId('epic-run-target-select')).toHaveTextContent(
+      "another person's computer",
+    );
+
+    getEpicRunTarget.mockResolvedValueOnce(cloud);
+    rerender(<EpicRunTargetSection projectId="p" epicId="e1" epic={cloudEpic} />);
+    await waitFor(() => expect(getEpicRunTarget).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByTestId('epic-run-target')).toBeNull());
+  });
+
   it("sets the person's machine and shows the wait reason", async () => {
     getEpicRunTarget.mockResolvedValue({
       target: { kind: 'cloud' },

@@ -1259,6 +1259,10 @@ export interface KanbanCardRow {
   machine_wait?: string | null;
   /** `dispatch`, `disconnected` or `finalize`; only a finalize wait frees the machine slot. */
   machine_wait_kind?: string | null;
+  /** Whose machine `machine_wait` names, and which one; other viewers get neither. */
+  machine_wait_user_id?: string | null;
+  machine_wait_machine_id?: string | null;
+  machine_wait_machine_name?: string | null;
   /** Per-card auto-merge preference captured at assign / support-ticket-convert
    *  time. 1 = force auto-merge ("Auto Merge"), 0 = explicitly off ("Build and
    *  Push"), NULL/absent = no explicit preference (fall back to the project's
@@ -1421,6 +1425,10 @@ export interface KanbanEpicRow {
   manager_state?: EpicManagerState;
   /** The offline machine the manager runs on and waits for; only on the board's epic list. */
   manager_waiting_for_machine?: string | null;
+  /** Whose machine `manager_waiting_for_machine` is. */
+  manager_waiting_for_machine_user_id?: string | null;
+  /** Set for a viewer who does not own the run target machine; its id and name are withheld. */
+  run_target_other_person?: boolean;
   /** Desktop machine the epic's workers run on; null runs them in the cloud. */
   run_target_machine_id?: string | null;
   run_target_machine_name?: string | null;
@@ -2856,6 +2864,7 @@ export interface Stmts {
   setEpicRunTarget: Stmt;
   setEpicRunTargetWait: Stmt;
   setKanbanCardMachineWait: Stmt;
+  setKanbanCardMachineWaitOwner: Stmt;
   clearKanbanCardMachineWaitsForEpic: Stmt;
   listDesktopMachinesSeenByUser: Stmt;
   listActiveDesktopWorkersOnMachine: Stmt;

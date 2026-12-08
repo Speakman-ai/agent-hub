@@ -17,7 +17,12 @@ registerPath({
         'application/json': {
           schema: z.object({
             runners: z.array(
-              z.object({ machineId: z.string(), machineName: z.string(), linked: z.boolean() }),
+              z.object({
+                machineId: z.string(),
+                machineName: z.string(),
+                userId: z.string().openapi({ description: 'The caller: whose machine it is.' }),
+                linked: z.boolean(),
+              }),
             ),
           }),
         },
@@ -38,6 +43,7 @@ export const DesktopRunnerSchema = registerComponent(
         .string()
         .openapi({ description: 'Stable id the desktop app keeps per install.' }),
       machineName: z.string(),
+      userId: z.string().openapi({ description: 'The caller: whose machine it is.' }),
       appVersion: z.string(),
       connectedAt: z.string(),
       folders: z

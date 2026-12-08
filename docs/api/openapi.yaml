@@ -2924,7 +2924,19 @@ components:
         machine_wait:
           type: string
           nullable: true
-          description: "Why the card waits on its epic's machine: dispatch to an offline or full machine, a worker whose machine went offline mid-turn, or a worker done on its machine that waits for someone to press Finalize. Null otherwise."
+          description: "Why the card waits on its epic's machine: dispatch to an offline or full machine, a worker whose machine went offline mid-turn, or a worker done on its machine that waits for someone to press Finalize. Null otherwise. For a caller who does not own the machine, its name reads \"another person's computer\"."
+        machine_wait_user_id:
+          type: string
+          nullable: true
+          description: Whose machine `machine_wait` names.
+        machine_wait_machine_id:
+          type: string
+          nullable: true
+          description: The machine `machine_wait` names. Null for a caller who does not own it.
+        machine_wait_machine_name:
+          type: string
+          nullable: true
+          description: Its name. Null for a caller who does not own it.
         assign_model:
           type: string
           nullable: true
@@ -3063,7 +3075,11 @@ components:
         manager_waiting_for_machine:
           type: string
           nullable: true
-          description: "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list."
+          description: "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name, or \"another person's computer\" for a caller who does not own it. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list."
+        manager_waiting_for_machine_user_id:
+          type: string
+          nullable: true
+          description: Whose machine `manager_waiting_for_machine` is.
         run_target_machine_id:
           type: string
           nullable: true
@@ -3071,6 +3087,10 @@ components:
         run_target_machine_name:
           type: string
           nullable: true
+          description: The machine's name. For a caller who does not own the machine, the id is null and this reads "another person's computer".
+        run_target_other_person:
+          type: boolean
+          description: "True when the target is another person's machine: its id and name are withheld from the caller."
         run_target_user_id:
           type: string
           nullable: true
@@ -3511,11 +3531,14 @@ components:
         runner_machine_id:
           type: string
           nullable: true
-          description: Machine id of the desktop runner. Set with `runner_kind`.
+          description: Machine id of the desktop runner. Set with `runner_kind`; null for a caller who does not own the session (the machine is another person's).
         runner_machine_name:
           type: string
           nullable: true
-          description: Machine name when the session was created, shown while it is offline.
+          description: Machine name when the session was created, shown while it is offline. Reads "another person's computer" for a caller who does not own the session.
+        runner_machine_other_person:
+          type: boolean
+          description: "True when the session runs on another person's machine: its id and name are withheld from the caller."
         runner_branch:
           type: string
           nullable: true
@@ -6761,6 +6784,9 @@ components:
           description: Stable id the desktop app keeps per install.
         machineName:
           type: string
+        userId:
+          type: string
+          description: "The caller: whose machine it is."
         appVersion:
           type: string
         connectedAt:
@@ -6782,6 +6808,7 @@ components:
       required:
         - machineId
         - machineName
+        - userId
         - appVersion
         - connectedAt
         - folders
@@ -7053,6 +7080,10 @@ components:
           type: string
         machineName:
           type: string
+        userId:
+          type: string
+          nullable: true
+          description: "The caller: whose machine it is."
         online:
           type: boolean
         linked:
@@ -7114,12 +7145,18 @@ components:
                 - desktop
             machineId:
               type: string
+              nullable: true
+              description: "Null when the machine is another person's: the Hub never names it."
             machineName:
               type: string
               nullable: true
+              description: Reads "another person's computer" when the machine is not the caller's.
             userId:
               type: string
               description: Whose machine it is.
+            otherPerson:
+              type: boolean
+              description: True when the machine is another person's; its id and name are withheld.
           required:
             - kind
             - machineId
@@ -39021,11 +39058,15 @@ paths:
                           type: string
                         machineName:
                           type: string
+                        userId:
+                          type: string
+                          description: "The caller: whose machine it is."
                         linked:
                           type: boolean
                       required:
                         - machineId
                         - machineName
+                        - userId
                         - linked
                 required:
                   - runners
@@ -57730,9 +57771,14 @@ paths:
                               - desktop
                           machineId:
                             type: string
+                            nullable: true
                           machineName:
                             type: string
                             nullable: true
+                          userId:
+                            type: string
+                          otherPerson:
+                            type: boolean
                         required:
                           - kind
                           - machineId

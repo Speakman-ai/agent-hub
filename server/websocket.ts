@@ -9,8 +9,14 @@ import { WebSocketServer, WebSocket as WsClient } from 'ws';
 import { isUpgradeClaimed } from './upgrade-claim.js';
 import type { Server } from 'http';
 import type { IncomingMessage } from 'http';
-import { authenticateWsDetailed } from './auth.js';
+import { authenticateWsDetailed, isLocalBundledServer } from './auth.js';
 import { clientChatFrameForHandleChat } from './ws-chat-frame.js';
+import {
+  mayNameMachine,
+  redactForeignMachines,
+  sessionScope,
+  type KnownMachine,
+} from './desktop-runner/machine-privacy.js';
 import { stmts } from './db.js';
 import {
   userOwnsSession,
@@ -490,13 +496,14 @@ export default function createWebSocket(
     const data = tagSidebarBroadcast(rawData);
     const msg = JSON.stringify(data);
     if (data.suppressWebSocket !== true) {
+      const perViewer = viewerSerializer(data, msg);
       wss.clients.forEach((client: WsClient) => {
         if (client.readyState !== WsClient.OPEN) return;
         const stamp = getWsAuthVisibility(client as AuthStampedWs);
         if (!shouldDeliverBroadcast(data, stamp, broadcastFilterDeps)) {
           return;
         }
-        client.send(msg);
+        client.send(perViewer(stamp));
       });
     }
     // Fan out relevant broadcasts to the inbox and mobile clients. Fire-and-
@@ -731,7 +738,7 @@ export default function createWebSocket(
     // path after these.
     for (const event of connectReplayEvents(stamp)) {
       try {
-        ws.send(JSON.stringify(event));
+        ws.send(viewerSerializer(event, JSON.stringify(event))(stamp));
       } catch {
         /* send failure: client may have disconnected */
       }
@@ -907,7 +914,7 @@ export default function createWebSocket(
         // A desktop gateway whose UI reconnected: everything a connect sends.
         for (const event of connectReplayEvents(stamp)) {
           try {
-            ws.send(JSON.stringify(event));
+            ws.send(viewerSerializer(event, JSON.stringify(event))(stamp));
           } catch {
             /* best-effort, like the connect snapshots */
           }
@@ -1009,4 +1016,35 @@ function handleProvisioningSubscription(
   ws.on('error', () => {
     unsubscribe();
   });
+}
+
+/**
+ * The serialized event for one recipient: another person's desktop machine is
+ * never named (`machine-privacy.ts`). Serializes again once per viewer, and
+ * only when the event holds a machine field, or a row in it, at any depth,
+ * is about another person's session and names one of its machines. The desktop app's own server sends
+ * as-is: its machines are its user's, and Hub events it relays were already
+ * rewritten by the Hub.
+ */
+export function viewerSerializer(
+  data: Record<string, unknown>,
+  msg: string,
+  isLocal: () => boolean = isLocalBundledServer,
+  opts: { machines?: readonly KnownMachine[]; scopeOf?: typeof sessionScope } = {},
+): (stamp: WsVisibilityStamp | undefined) => string {
+  if (isLocal()) return () => msg;
+  const scopeOf = opts.scopeOf ?? sessionScope;
+  const cache = new Map<string, string>();
+  return (stamp) => {
+    const viewer = stamp?.userId;
+    if (!viewer || stamp?.localBypass) return msg;
+    let out = cache.get(viewer);
+    if (out === undefined) {
+      out = mayNameMachine(msg, viewer, scopeOf)
+        ? JSON.stringify(redactForeignMachines(data, viewer, { machines: opts.machines, scopeOf }))
+        : msg;
+      cache.set(viewer, out);
+    }
+    return out;
+  };
 }

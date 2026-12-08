@@ -84,10 +84,16 @@ export const SessionComponent = registerComponent(
           "`desktop` when the owner's desktop app runs this session's turns; the Hub never spawns a CLI for it. Null for every other session.",
       }),
       runner_machine_id: z.string().nullable().optional().openapi({
-        description: 'Machine id of the desktop runner. Set with `runner_kind`.',
+        description:
+          "Machine id of the desktop runner. Set with `runner_kind`; null for a caller who does not own the session (the machine is another person's).",
       }),
       runner_machine_name: z.string().nullable().optional().openapi({
-        description: 'Machine name when the session was created, shown while it is offline.',
+        description:
+          'Machine name when the session was created, shown while it is offline. Reads "another person\'s computer" for a caller who does not own the session.',
+      }),
+      runner_machine_other_person: z.boolean().optional().openapi({
+        description:
+          "True when the session runs on another person's machine: its id and name are withheld from the caller.",
       }),
       runner_branch: z.string().nullable().optional().openapi({
         description:

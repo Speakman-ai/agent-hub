@@ -11,10 +11,17 @@ export interface DesktopRunSessionFields {
   runner_kind?: string | null;
   runner_machine_id?: string | null;
   runner_machine_name?: string | null;
+  /**
+   * The machine is another person's: the Hub withholds its id and the name
+   * reads "another person's computer".
+   */
+  runner_machine_other_person?: boolean | null;
   runner_online?: boolean | null;
   /** Offline because its owner turned "Allow local sessions" off for this Hub. */
   runner_local_sessions_off?: boolean | null;
 }
+
+export const OTHER_PERSONS_COMPUTER = "another person's computer";
 
 export const DESKTOP_RUNNER_STATUS_EVENT = 'desktop_runner_status';
 
@@ -30,10 +37,20 @@ export interface DesktopRunnerStatusEvent {
 }
 
 export function isDesktopRunSession(s: DesktopRunSessionFields | null | undefined): boolean {
-  return !!s && s.runner_kind === 'desktop' && !!s.runner_machine_id;
+  return (
+    !!s && s.runner_kind === 'desktop' && (!!s.runner_machine_id || !!s.runner_machine_other_person)
+  );
+}
+
+/** A desktop-run session on another person's machine (the Hub withholds which one). */
+export function isOtherPersonsMachine(s: DesktopRunSessionFields | null | undefined): boolean {
+  return (
+    !!s && s.runner_kind === 'desktop' && (!!s.runner_machine_other_person || !s.runner_machine_id)
+  );
 }
 
 function machineName(s: DesktopRunSessionFields): string {
+  if (s.runner_machine_other_person) return OTHER_PERSONS_COMPUTER;
   return s.runner_machine_name?.trim() || s.runner_machine_id || 'this machine';
 }
 
@@ -106,7 +123,8 @@ export function desktopRunMachineBoundReason(
   clientMachineId: string | null,
 ): string | null {
   if (!s || !isDesktopRunSession(s)) return null;
-  if (clientMachineId && clientMachineId === s.runner_machine_id) return null;
+  if (clientMachineId && s.runner_machine_id && clientMachineId === s.runner_machine_id)
+    return null;
   return `Opens on ${machineName(s)}`;
 }
 
@@ -121,7 +139,7 @@ export function desktopRunFinalizeBlock(
   clientMachineId: string | null,
 ): string | null {
   if (!s || !isDesktopRunSession(s)) return null;
-  if (clientMachineId !== s.runner_machine_id) {
+  if (!s.runner_machine_id || clientMachineId !== s.runner_machine_id) {
     return `Runs on ${machineName(s)}. Start Finalize from the desktop app there.`;
   }
   return desktopRunOfflineReason(s);

@@ -769,7 +769,13 @@ export function boardEpicRows(stmts: Stmts, boardId: string): KanbanEpicRow[] {
   const manager = getEpicManager();
   return (stmts.getKanbanEpics.all(boardId) as KanbanEpicRow[]).map((epic) => {
     const machine = manager?.machineWaitFor(epic.id) ?? null;
-    return machine ? { ...epic, manager_waiting_for_machine: machine } : epic;
+    return machine
+      ? {
+          ...epic,
+          manager_waiting_for_machine: machine,
+          manager_waiting_for_machine_user_id: manager?.machineWaitOwner(epic.id) ?? null,
+        }
+      : epic;
   });
 }
 

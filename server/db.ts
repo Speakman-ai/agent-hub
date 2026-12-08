@@ -3479,6 +3479,14 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE kanban_cards ADD COLUMN machine_wait_kind TEXT DEFAULT NULL');
   }
+  // Whose machine `machine_wait` names, so other viewers are not told its name.
+  try {
+    db.prepare('SELECT machine_wait_user_id FROM kanban_cards LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE kanban_cards ADD COLUMN machine_wait_user_id TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE kanban_cards ADD COLUMN machine_wait_machine_id TEXT DEFAULT NULL');
+    db.exec('ALTER TABLE kanban_cards ADD COLUMN machine_wait_machine_name TEXT DEFAULT NULL');
+  }
   // Per-card bookkeeping for the manager: when a card was last offered to it
   // (null once claimed or withdrawn), how often, and how many workers it has
   // started for the card (the retry cap).
@@ -4063,6 +4071,201 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE sessions ADD COLUMN runner_branch TEXT DEFAULT NULL');
     db.exec('ALTER TABLE sessions ADD COLUMN runner_worktree_name TEXT DEFAULT NULL');
+  }
+
+  // Every desktop machine a session or an epic was ever tied to, and every
+  // epic a session was ever tied to, so text written while a machine was
+  // current (an epic manager's wake naming the run target) keeps being
+  // withheld from other people after the target changes
+  // (desktop-runner/machine-privacy.ts). Append-only, written by triggers so
+  // no write path can skip it. A machine is recorded once its owner is known
+  // (a worker gets its runner before its owner; setting the owner records
+  // it), so an owner never sees their own machine as someone else's. Every
+  // machine machine-privacy.ts finds through current rows is recorded here
+  // too, so it stays withheld after those rows change. Every
+  // trigger also bumps machine_privacy_version in the same transaction; the
+  // privacy caches are valid only while it is unchanged. '' stands for an
+  // unknown id or name.
+  {
+    const created = !db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_mentions'")
+      .get();
+    const bump = 'UPDATE machine_privacy_version SET v = v + 1;';
+    const sessionMachine = `INSERT OR IGNORE INTO machine_mentions
+          SELECT 'session', NEW.id, NEW.owner_user_id, COALESCE(NEW.runner_machine_id, ''),
+                 COALESCE(NEW.runner_machine_name, '')
+           WHERE NEW.owner_user_id IS NOT NULL
+             AND (NEW.runner_machine_id IS NOT NULL OR NEW.runner_machine_name IS NOT NULL);
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', c.epic_id, NEW.owner_user_id, COALESCE(NEW.runner_machine_id, ''),
+                 COALESCE(NEW.runner_machine_name, '')
+            FROM kanban_cards c
+           WHERE c.id = NEW.worker_card_id AND c.epic_id IS NOT NULL
+             AND NEW.owner_user_id IS NOT NULL
+             AND (NEW.runner_machine_id IS NOT NULL OR NEW.runner_machine_name IS NOT NULL);`;
+    const sessionLinks = `INSERT OR IGNORE INTO session_epic_links
+          SELECT NEW.id, NEW.linked_epic_id WHERE NEW.linked_epic_id IS NOT NULL;
+        INSERT OR IGNORE INTO session_epic_links
+          SELECT NEW.id, c.epic_id FROM kanban_cards c
+           WHERE c.id = NEW.worker_card_id AND c.epic_id IS NOT NULL;`;
+    const finalizeMachine = `INSERT OR IGNORE INTO machine_mentions
+          SELECT 'session', NEW.session_id, s.owner_user_id, COALESCE(NEW.runner_machine_id, ''),
+                 COALESCE(NEW.runner_machine_name, '')
+            FROM sessions s WHERE s.id = NEW.session_id AND s.owner_user_id IS NOT NULL;`;
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS machine_mentions (
+        scope_kind TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        machine_id TEXT NOT NULL DEFAULT '',
+        machine_name TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (scope_kind, scope_id, user_id, machine_id, machine_name)
+      );
+      CREATE TABLE IF NOT EXISTS session_epic_links (
+        session_id TEXT NOT NULL,
+        epic_id TEXT NOT NULL,
+        PRIMARY KEY (session_id, epic_id)
+      );
+      CREATE TABLE IF NOT EXISTS machine_privacy_version (v INTEGER NOT NULL);
+      INSERT INTO machine_privacy_version SELECT 0
+        WHERE NOT EXISTS (SELECT 1 FROM machine_privacy_version);
+      DELETE FROM machine_mentions WHERE user_id = '';
+
+      DROP TRIGGER IF EXISTS mm_session_insert;
+      CREATE TRIGGER mm_session_insert AFTER INSERT ON sessions
+      BEGIN
+        ${sessionMachine}
+        ${sessionLinks}
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_session_update;
+      DROP TRIGGER IF EXISTS mm_session_links_insert;
+      DROP TRIGGER IF EXISTS mm_session_links_update;
+      CREATE TRIGGER mm_session_update
+        AFTER UPDATE OF runner_machine_id, runner_machine_name, owner_user_id, worker_card_id,
+          linked_epic_id ON sessions
+      BEGIN
+        ${sessionMachine}
+        ${sessionLinks}
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_finalize_insert;
+      CREATE TRIGGER mm_finalize_insert AFTER INSERT ON finalize_runs
+        WHEN NEW.session_id IS NOT NULL
+          AND (NEW.runner_machine_id IS NOT NULL OR NEW.runner_machine_name IS NOT NULL)
+      BEGIN
+        ${finalizeMachine}
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_finalize_update;
+      CREATE TRIGGER mm_finalize_update
+        AFTER UPDATE OF runner_machine_id, runner_machine_name, session_id ON finalize_runs
+        WHEN NEW.session_id IS NOT NULL
+          AND (NEW.runner_machine_id IS NOT NULL OR NEW.runner_machine_name IS NOT NULL)
+      BEGIN
+        ${finalizeMachine}
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_epic_target;
+      CREATE TRIGGER mm_epic_target
+        AFTER UPDATE OF run_target_machine_id, run_target_machine_name, run_target_user_id
+        ON kanban_epics
+      BEGIN
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', NEW.id, NEW.run_target_user_id, NEW.run_target_machine_id,
+                 COALESCE(NEW.run_target_machine_name, '')
+           WHERE NEW.run_target_machine_id IS NOT NULL AND NEW.run_target_user_id IS NOT NULL;
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_epic_manager;
+      CREATE TRIGGER mm_epic_manager AFTER UPDATE OF manager_session_id ON kanban_epics
+      BEGIN
+        INSERT OR IGNORE INTO session_epic_links
+          SELECT NEW.manager_session_id, NEW.id WHERE NEW.manager_session_id IS NOT NULL;
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_card_wait;
+      CREATE TRIGGER mm_card_wait
+        AFTER UPDATE OF machine_wait_user_id, machine_wait_machine_id, machine_wait_machine_name
+        ON kanban_cards
+      BEGIN
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', NEW.epic_id, NEW.machine_wait_user_id, NEW.machine_wait_machine_id,
+                 COALESCE(NEW.machine_wait_machine_name, '')
+           WHERE NEW.machine_wait_machine_id IS NOT NULL AND NEW.epic_id IS NOT NULL
+             AND NEW.machine_wait_user_id IS NOT NULL;
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_card_epic;
+      CREATE TRIGGER mm_card_epic AFTER UPDATE OF epic_id ON kanban_cards
+        WHEN NEW.epic_id IS NOT NULL
+      BEGIN
+        INSERT OR IGNORE INTO session_epic_links
+          SELECT s.id, NEW.epic_id FROM sessions s WHERE s.worker_card_id = NEW.id;
+        -- The card brings its machines to the epic it moves into.
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', NEW.epic_id, NEW.machine_wait_user_id, NEW.machine_wait_machine_id,
+                 COALESCE(NEW.machine_wait_machine_name, '')
+           WHERE NEW.machine_wait_machine_id IS NOT NULL AND NEW.machine_wait_user_id IS NOT NULL;
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', NEW.epic_id, s.owner_user_id, COALESCE(s.runner_machine_id, ''),
+                 COALESCE(s.runner_machine_name, '')
+            FROM sessions s
+           WHERE s.worker_card_id = NEW.id AND s.owner_user_id IS NOT NULL
+             AND (s.runner_machine_id IS NOT NULL OR s.runner_machine_name IS NOT NULL);
+        ${bump}
+      END;
+      DROP TRIGGER IF EXISTS mm_epic_insert;
+      CREATE TRIGGER mm_epic_insert AFTER INSERT ON kanban_epics
+      BEGIN
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', NEW.id, NEW.run_target_user_id, NEW.run_target_machine_id,
+                 COALESCE(NEW.run_target_machine_name, '')
+           WHERE NEW.run_target_machine_id IS NOT NULL AND NEW.run_target_user_id IS NOT NULL;
+        INSERT OR IGNORE INTO session_epic_links
+          SELECT NEW.manager_session_id, NEW.id WHERE NEW.manager_session_id IS NOT NULL;
+        ${bump}
+      END;
+    `);
+    if (created) {
+      // What the database already holds when the tables first appear.
+      db.exec(`
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'session', id, owner_user_id, COALESCE(runner_machine_id, ''),
+                 COALESCE(runner_machine_name, '')
+            FROM sessions WHERE owner_user_id IS NOT NULL
+             AND (runner_machine_id IS NOT NULL OR runner_machine_name IS NOT NULL);
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'session', f.session_id, s.owner_user_id,
+                 COALESCE(f.runner_machine_id, ''), COALESCE(f.runner_machine_name, '')
+            FROM finalize_runs f JOIN sessions s ON s.id = f.session_id
+           WHERE s.owner_user_id IS NOT NULL
+             AND (f.runner_machine_id IS NOT NULL OR f.runner_machine_name IS NOT NULL);
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', id, run_target_user_id, run_target_machine_id,
+                 COALESCE(run_target_machine_name, '')
+            FROM kanban_epics
+           WHERE run_target_machine_id IS NOT NULL AND run_target_user_id IS NOT NULL;
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', epic_id, machine_wait_user_id, machine_wait_machine_id,
+                 COALESCE(machine_wait_machine_name, '')
+            FROM kanban_cards WHERE machine_wait_machine_id IS NOT NULL AND epic_id IS NOT NULL
+             AND machine_wait_user_id IS NOT NULL;
+        INSERT OR IGNORE INTO machine_mentions
+          SELECT 'epic', c.epic_id, s.owner_user_id, COALESCE(s.runner_machine_id, ''),
+                 COALESCE(s.runner_machine_name, '')
+            FROM sessions s JOIN kanban_cards c ON c.id = s.worker_card_id
+           WHERE c.epic_id IS NOT NULL AND s.owner_user_id IS NOT NULL
+             AND (s.runner_machine_id IS NOT NULL OR s.runner_machine_name IS NOT NULL);
+        INSERT OR IGNORE INTO session_epic_links
+          SELECT manager_session_id, id FROM kanban_epics WHERE manager_session_id IS NOT NULL;
+        INSERT OR IGNORE INTO session_epic_links
+          SELECT id, linked_epic_id FROM sessions WHERE linked_epic_id IS NOT NULL;
+        INSERT OR IGNORE INTO session_epic_links
+          SELECT s.id, c.epic_id FROM sessions s JOIN kanban_cards c ON c.id = s.worker_card_id
+           WHERE c.epic_id IS NOT NULL;
+      `);
+    }
   }
 
   // Who last set the session's Finalize automation level and mode, so
@@ -7465,10 +7668,13 @@ function initDb(dataDir: string): void {
     setKanbanCardMachineWait: db.prepare(
       'UPDATE kanban_cards SET machine_wait = ?, machine_wait_kind = ? WHERE id = ?',
     ),
+    setKanbanCardMachineWaitOwner: db.prepare(
+      'UPDATE kanban_cards SET machine_wait_user_id = ?, machine_wait_machine_id = ?, machine_wait_machine_name = ? WHERE id = ?',
+    ),
     // Only cards waiting to be dispatched (no worker assigned yet); a worker's
     // own wait (Finalize, disconnected) stays until that worker moves on.
     clearKanbanCardMachineWaitsForEpic: db.prepare(
-      "UPDATE kanban_cards SET machine_wait = NULL, machine_wait_kind = NULL WHERE epic_id = ? AND machine_wait IS NOT NULL AND (assignee IS NULL OR trim(assignee) = '')",
+      "UPDATE kanban_cards SET machine_wait = NULL, machine_wait_kind = NULL, machine_wait_user_id = NULL, machine_wait_machine_id = NULL, machine_wait_machine_name = NULL WHERE epic_id = ? AND machine_wait IS NOT NULL AND (assignee IS NULL OR trim(assignee) = '')",
     ),
     // Machines a user has run desktop-run sessions on, per agent, so the epic
     // target picker can offer machines that are offline now.

@@ -44,7 +44,7 @@ import {
   isRestrictedTurnAccess,
 } from './desktop-runner/turn-access.js';
 import type { DesktopRunnerRegistry } from './desktop-runner/registry.js';
-import type { MachineDispatchCheck } from './desktop-runner/epic-run-target.js';
+import { epicRunTarget, type MachineDispatchCheck } from './desktop-runner/epic-run-target.js';
 import {
   clearCardMachineWait,
   clearEpicMachineWait,
@@ -711,7 +711,16 @@ function noteEpicMachineWait(
 ): void {
   const d = getDeps();
   try {
-    const changed = recordEpicMachineWait(d.stmts, epic.id, cardIds, check.reason);
+    const target = epicRunTarget(epic);
+    const changed = recordEpicMachineWait(
+      d.stmts,
+      epic.id,
+      cardIds,
+      check.reason,
+      target
+        ? { userId: target.userId, machineId: target.machineId, machineName: target.machineName }
+        : null,
+    );
     if (changed && check.code !== 'machine_full') {
       epicManagerForEpic(epic)?.noteWorkerEvent(epic.id, {
         kind: 'machine_wait',

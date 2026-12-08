@@ -12,9 +12,16 @@ export const EpicRunTargetSchema = z
     }),
     z.object({
       kind: z.literal('desktop'),
-      machineId: z.string(),
-      machineName: z.string().nullable(),
+      machineId: z.string().nullable().openapi({
+        description: "Null when the machine is another person's: the Hub never names it.",
+      }),
+      machineName: z.string().nullable().openapi({
+        description: 'Reads "another person\'s computer" when the machine is not the caller\'s.',
+      }),
       userId: z.string().openapi({ description: 'Whose machine it is.' }),
+      otherPerson: z.boolean().optional().openapi({
+        description: "True when the machine is another person's; its id and name are withheld.",
+      }),
     }),
   ])
   .openapi('EpicRunTarget', {
@@ -28,6 +35,9 @@ export const KnownDesktopMachineSchema = registerComponent(
     .object({
       machineId: z.string(),
       machineName: z.string(),
+      userId: z.string().nullable().optional().openapi({
+        description: 'The caller: whose machine it is.',
+      }),
       online: z.boolean(),
       linked: z.boolean().nullable().openapi({
         description: 'A folder on the machine is linked to the project. Null while it is offline.',

@@ -20,7 +20,21 @@ import {
   ndjsonLines,
 } from '../project-transfer.js';
 import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
+import {
+  redactForeignMachines,
+  sessionScope,
+  type SessionScope,
+} from '../desktop-runner/machine-privacy.js';
+import { isLocalBundledServer, type AuthenticatedRequest } from '../auth.js';
 import type { BroadcastFn, Project } from '../types.js';
+
+/** Bundle lines that belong to the session line before them. */
+const SESSION_LINE_TYPES: ReadonlySet<string> = new Set([
+  'session',
+  'session_agent',
+  'message',
+  'message_event',
+]);
 
 /** A single bundle line above this is refused rather than buffered. */
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
@@ -126,10 +140,23 @@ export default function createProjectTransferRoutes(deps: ProjectTransferRouteDe
         'Content-Disposition',
         `attachment; filename="${project.id.replace(/[^A-Za-z0-9._-]/g, '-')}-transfer.ndjson"`,
       );
+      // The bundle goes to one person: another person's desktop machine is
+      // withheld as in every other response (machine-privacy.ts). Sessions are
+      // followed by their agents, messages and message events, which are
+      // judged by that session.
+      const viewer = (req as AuthenticatedRequest).authUserId ?? null;
+      const redact = viewer && !isLocalBundledServer();
+      let session: SessionScope | null = null;
+      const forViewer = (line: { type: string; row?: Record<string, unknown> }) => {
+        if (!redact) return line;
+        if (line.type === 'session') session = sessionScope(String(line.row?.id ?? ''), db);
+        const scoped = SESSION_LINE_TYPES.has(line.type);
+        return redactForeignMachines(line, viewer, scoped ? { db, scope: session } : { db });
+      };
       try {
         for (const line of lines) {
           if (closed) return;
-          if (!res.write(`${JSON.stringify(line)}\n`)) {
+          if (!res.write(`${JSON.stringify(forViewer(line))}\n`)) {
             await waitForDrainOrClose(res);
           }
         }

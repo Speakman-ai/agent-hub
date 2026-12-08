@@ -458,6 +458,17 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     return this.#turnedOff.has(userId, machineId);
   }
 
+  /** Every connected machine and its owner, for keeping one user's machines from another. */
+  listAllMachines(): Array<{ userId: string; machineId: string; machineName: string }> {
+    const out: Array<{ userId: string; machineId: string; machineName: string }> = [];
+    for (const [userId, machines] of this.#byUser) {
+      for (const e of machines.values()) {
+        out.push({ userId, machineId: e.info.machineId, machineName: e.info.machineName });
+      }
+    }
+    return out;
+  }
+
   listRunners(userId: string): DesktopRunnerInfo[] {
     return [...(this.#byUser.get(userId)?.values() ?? [])].map((e) => ({
       ...e.info,

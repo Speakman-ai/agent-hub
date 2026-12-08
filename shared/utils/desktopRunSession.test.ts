@@ -182,6 +182,28 @@ describe('desktopRunFinalizeBlock', () => {
   });
 });
 
+describe("another person's machine", () => {
+  const theirs = {
+    ...desktop,
+    runner_machine_id: null,
+    runner_machine_name: "another person's computer",
+    runner_machine_other_person: true,
+    runner_online: null,
+  };
+  it('reads as desktop-run without naming the machine and opens or finalizes nowhere', () => {
+    expect(runsOnLabel(theirs)).toBe("Runs on another person's computer");
+    expect(desktopRunComposerState(theirs, { clientMachineId: null, viewerUserId: 'bob' })).toEqual(
+      {
+        block: "Runs on another person's computer. Only its owner can send it messages.",
+        note: null,
+      },
+    );
+    expect(desktopRunFinalizeBlock(theirs, null)).toContain('Start Finalize from');
+    expect(desktopRunMachineBoundReason(theirs, null)).toBe("Opens on another person's computer");
+    expect(canOpenCodeMode(theirs, null)).toBe(false);
+  });
+});
+
 describe('canOpenCodeMode', () => {
   it("shows the action only in the desktop app on the session's own machine", () => {
     expect(canOpenCodeMode(desktop, desktop.runner_machine_id)).toBe(true);

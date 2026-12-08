@@ -22,9 +22,12 @@ export default function createDesktopRunnersRoutes(
     }
     const projectId = String(req.params.projectId);
     res.json({
+      // `userId` names the owner, so the per-viewer machine redaction keeps
+      // the caller's own machines as they are.
       runners: registry.listRunners(userId).map(({ machineId, machineName, folders }) => ({
         machineId,
         machineName,
+        userId,
         linked: folders.some((f) => f.remoteProjectId === projectId),
       })),
     });
@@ -41,6 +44,7 @@ export default function createDesktopRunnersRoutes(
       .map(({ machineId, machineName, appVersion, connectedAt, folders }) => ({
         machineId,
         machineName,
+        userId,
         appVersion,
         connectedAt,
         folders,

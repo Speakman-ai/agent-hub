@@ -18,6 +18,7 @@ import {
 } from '../desktop-runner/epic-run-target.js';
 import { SetEpicRunTargetRequestSchema } from './epic-run-target.openapi.js';
 import { isLocalOnlyProject } from '../project-mode.js';
+import { OTHER_PERSONS_COMPUTER, scrubMachine } from '../desktop-runner/machine-privacy.js';
 
 type Deps = Pick<RouteDeps, 'stmts' | 'findProject' | 'broadcast'> & {
   registry?: DesktopRunnerRegistry;
@@ -63,17 +64,29 @@ export default function createEpicRunTargetRoutes(deps: Deps): Router {
     }
     const target = epicRunTarget(epic);
     const starter = epicManagerActingFor(stmts, epic.id);
+    // Another person's machine is never named to the viewer.
+    const theirs = !!target && target.userId !== userId;
+    const wait = epic.run_target_wait ?? null;
     return {
       target: target
-        ? {
-            kind: 'desktop' as const,
-            machineId: target.machineId,
-            machineName: target.machineName,
-            userId: target.userId,
-          }
+        ? theirs
+          ? {
+              kind: 'desktop' as const,
+              machineId: null,
+              machineName: OTHER_PERSONS_COMPUTER,
+              userId: target.userId,
+              otherPerson: true,
+            }
+          : {
+              kind: 'desktop' as const,
+              machineId: target.machineId,
+              machineName: target.machineName,
+              userId: target.userId,
+            }
         : { kind: 'cloud' as const },
-      wait: epic.run_target_wait ?? null,
-      machines: callerMachines(userId, projectId),
+      wait: theirs && wait ? scrubMachine(wait, target.machineName, target.machineId) : wait,
+      // Each carries its owner, so the per-viewer machine redaction keeps them.
+      machines: callerMachines(userId, projectId).map((m) => ({ ...m, userId })),
       canSetMachine: !!userId && (!starter || starter === userId),
     };
   };

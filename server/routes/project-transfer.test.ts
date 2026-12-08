@@ -352,8 +352,8 @@ function snapshot(project: Project) {
   return { columns, cards, epics, wiki, sessions };
 }
 
-async function exportBundle(project: Project, query = ''): Promise<string> {
-  const res = await request(app())
+async function exportBundle(project: Project, query = '', a = app()): Promise<string> {
+  const res = await request(a)
     .get(`/api/projects/${project.id}/transfer/export${query}`)
     .buffer(true)
     .parse((r, cb) => {
@@ -1024,5 +1024,50 @@ describe('project transfer from a desktop machine', () => {
     });
     expect(defaultFindUserMachine(db, 'other-user', 'mac-seen')).toBeNull();
     expect(defaultFindUserMachine(db, 'seen-user', 'mac-unknown')).toBeNull();
+  });
+
+  it("withholds another person's desktop machine from the downloaded bundle", async () => {
+    const project = seedSource();
+    const main = db
+      .prepare("SELECT id FROM sessions WHERE agent_id = ? AND name = 'Main session'")
+      .get(`${project.id}-dev`) as { id: string };
+    // Alice's session runs on her Mac, and says so in its transcript and events.
+    db.prepare(
+      `UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = 'pt-mac-1',
+         runner_machine_name = 'Alice Private Mac' WHERE id = ?`,
+    ).run(main.id);
+    const messageId = uuidv4();
+    db.prepare(
+      'INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(messageId, main.id, 'assistant', 'Built on Alice Private Mac.', '2026-01-08 10:30:00');
+    db.prepare(
+      "INSERT INTO session_events (parent_kind, parent_id, seq, event_type, payload, timestamp) VALUES ('message', ?, 0, 'assistant_text', ?, 1700000000000)",
+    ).run(
+      messageId,
+      JSON.stringify({
+        type: 'assistant_text',
+        text: 'Built on Alice Private Mac.',
+        partial: false,
+      }),
+    );
+
+    // The same name split across stored partial events.
+    const splitId = uuidv4();
+    db.prepare(
+      'INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(splitId, main.id, 'assistant', 'Done.', '2026-01-08 10:31:00');
+    ['Now on Alice Pri', 'vate Mac it'].forEach((piece, i) => {
+      db.prepare(
+        "INSERT INTO session_events (parent_kind, parent_id, seq, event_type, payload, timestamp) VALUES ('message', ?, ?, 'assistant_text', ?, 1700000000000)",
+      ).run(splitId, i, JSON.stringify({ type: 'assistant_text', text: piece, partial: true }));
+    });
+
+    // An Admin who is not Alice downloads it.
+    const theirs = await exportBundle(project, '', app('Admin', 'admin-1'));
+    expect(theirs).not.toMatch(/Alice Private Mac|pt-mac-1|Alice Pri|vate Mac/);
+    expect(theirs).toContain("another person's computer");
+    // Alice's own download keeps her machine.
+    const own = await exportBundle(project, '', app('Admin', 'alice'));
+    expect(own).toContain('Alice Private Mac');
   });
 });
