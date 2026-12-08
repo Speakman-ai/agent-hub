@@ -49,6 +49,7 @@ import {
   type DesktopRunnerTarget,
 } from './session-runner.js';
 import { runPendingEpicSiblingRebase } from '../epic-sibling-rebase.js';
+import { clampPayload } from '../session-events-store.js';
 
 interface RunStmt {
   run(...args: unknown[]): unknown;
@@ -58,6 +59,8 @@ export interface DesktopTurnDeps {
   registry: DesktopRunnerRegistry;
   stmts: {
     addMessage: RunStmt;
+    /** `(parent_kind, parent_id, seq, event_type, payload)`, as the local chat path writes it. */
+    addSessionEvent: RunStmt;
     touchSession: RunStmt;
     insertActiveTask: RunStmt;
     deleteActiveTask: RunStmt;
@@ -260,6 +263,40 @@ export async function runDesktopRunnerTurn(
     }
   };
 
+  // The machine's parser lifts forward cards, asks and steps out of the reply
+  // text into their own events, so the stored message text no longer holds
+  // them. Hub readers of a turn's cards (epic worker dispatch, auto start,
+  // needs-input, a reloaded transcript) read these rows, as for a local turn.
+  const storedEvents = new Set<string>();
+  const storeSessionEvent = (event: Record<string, unknown>) => {
+    const messageId = str(event.messageId);
+    const seq = typeof event.seq === 'number' && Number.isInteger(event.seq) ? event.seq : null;
+    const inner =
+      event.event && typeof event.event === 'object'
+        ? (event.event as Record<string, unknown>)
+        : null;
+    const eventType = inner ? str(inner.type) : null;
+    if (!messageId || seq == null || !inner || !eventType) return;
+    const key = `${messageId}:${seq}`;
+    if (storedEvents.has(key)) return;
+    storedEvents.add(key);
+    try {
+      deps.stmts.addSessionEvent.run(
+        'message',
+        messageId,
+        seq,
+        eventType,
+        clampPayload(JSON.stringify(inner)),
+      );
+    } catch (err) {
+      logger.warn(
+        `[desktop-turn] could not store ${eventType} event for ${messageId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  };
+
   const storeError = (messageId: string, text: string) => {
     if (stored.has(messageId)) return;
     storeMessage({ id: messageId, role: 'assistant', content: `⚠️ Error: ${text}` });
@@ -308,6 +345,7 @@ export async function runDesktopRunnerTurn(
       event.message && typeof event.message === 'object'
         ? (event.message as Record<string, unknown>)
         : null;
+    if (type === 'session-event') storeSessionEvent(event);
     if (MESSAGE_EVENTS.has(type) && message) {
       if (message.role === 'user') return;
       storeMessage(message);

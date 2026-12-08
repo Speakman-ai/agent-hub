@@ -421,7 +421,10 @@ export function dispatchProjectSession(
   }
   // A forward card from an epic manager that names a card starts that card's
   // worker: claimed, linked to the card, and parented to the manager.
-  const epicTarget = resolveEpicForwardTarget(deps.stmts, callingSession, idempotencyKey);
+  const epicTarget = resolveEpicForwardTarget(deps.stmts, callingSession, idempotencyKey, {
+    agentId: body.agentId ?? null,
+    prompt: body.prompt,
+  });
   if (epicTarget.kind === 'invalid') {
     if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
     return reply(409, { error: epicTarget.error, code: 'epic_forward_invalid' });
