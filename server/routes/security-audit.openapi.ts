@@ -33,6 +33,9 @@ export const SecurityFindingSchema = registerComponent(
     first_seen_at: z.number(),
     last_seen_at: z.number(),
     scan_ref: z.string().nullable(),
+    category: z.literal('dependency').openapi({
+      description: 'Always `dependency` for OSV dependency findings.',
+    }),
     // NOTE: the internal `last_scan_id` persistence marker is intentionally NOT
     // part of this public DTO — the route maps rows through toFindingDto() to
     // strip it so an implementation detail never becomes API contract.
@@ -47,10 +50,73 @@ export const SeverityCountsSchema = z.object({
   unknown: z.number(),
 });
 
+export const ScanCategorySchema = z.enum(['secret', 'code', 'iac', 'cloud']);
+export const FindingCategorySchema = z.enum(['dependency', 'secret', 'code', 'iac', 'cloud']);
+
+export const ScanFindingTriageSchema = z.object({
+  verdict: z.enum(['likely_real', 'likely_false_positive', 'needs_review']),
+  explanation: z.string(),
+  suggestedFix: z.string().optional(),
+  triagedAt: z.number(),
+});
+
+export const SecurityScanFindingSchema = registerComponent(
+  'SecurityScanFinding',
+  z.object({
+    id: z.string(),
+    project_id: z.string(),
+    category: ScanCategorySchema,
+    scanner: z.string().openapi({ description: 'Engine, e.g. gitleaks, opengrep, trivy, aws.' }),
+    rule_id: z.string(),
+    severity: SeveritySchema,
+    title: z.string(),
+    description: z.string(),
+    file_path: z.string().nullable(),
+    line: z.number().nullable(),
+    resource: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Cloud resource (ARN or region/id) for cloud findings.' }),
+    fingerprint: z.string(),
+    controls: z.array(z.string()).openapi({ description: 'Mapped CIS AWS / SOC 2 control ids.' }),
+    snippet: z.string().nullable().openapi({
+      description: 'Matched text. For secret findings only a short masked prefix is stored.',
+    }),
+    status: z.enum(['open', 'fixed', 'dismissed']),
+    dismiss_reason: z.string().nullable(),
+    dismissed_by: z.string().nullable(),
+    dismissed_at: z.number().nullable(),
+    triage: ScanFindingTriageSchema.nullable().openapi({
+      description: 'Advisory AI triage verdict; never changes the status.',
+    }),
+    first_seen_at: z.number(),
+    last_seen_at: z.number(),
+  }),
+);
+
+export const AnyFindingSchema = z.union([SecurityFindingSchema, SecurityScanFindingSchema]);
+
 export const FindingsListSchema = z.object({
-  findings: z.array(SecurityFindingSchema),
+  findings: z.array(AnyFindingSchema).openapi({
+    description:
+      'Dependency and scanner findings in one list, newest activity first. Read `category` to tell them apart.',
+  }),
   /** Open-finding counts by severity (independent of the `status` filter). */
-  openCounts: SeverityCountsSchema,
+  openCounts: SeverityCountsSchema.openapi({
+    description:
+      'Open DEPENDENCY findings by severity, independent of the status and category filters.',
+  }),
+  countsByCategory: z
+    .object({
+      dependency: SeverityCountsSchema,
+      secret: SeverityCountsSchema,
+      code: SeverityCountsSchema,
+      iac: SeverityCountsSchema,
+      cloud: SeverityCountsSchema,
+    })
+    .openapi({
+      description: 'Open findings by category and severity, independent of the filters.',
+    }),
 });
 
 /**
@@ -131,13 +197,19 @@ export const ScanResultSchema = z.object({
 export const DismissRequestSchema = z
   .object({
     reason: z.string().max(500).optional(),
-    /** When true (default), also suppress the advisory on future re-scans. */
+    /**
+     * Dependency findings: when true (default), also suppress the advisory on
+     * future re-scans. Scanner findings stay dismissed regardless.
+     */
     suppress: z.boolean().optional(),
   })
   .strict();
 
 export const FindingsQuerySchema = z.object({
   status: z.enum(['open', 'fixed', 'dismissed']).optional(),
+  category: FindingCategorySchema.optional().openapi({
+    description: 'Only findings of this category. Omit for every category.',
+  }),
 });
 
 // Severity threshold a batch fix may target. Excludes `unknown` — there is no
@@ -183,16 +255,16 @@ registerPath({
   method: 'get',
   path: '/api/projects/{projectId}/security-audit/findings',
   tags: ['Projects'],
-  summary: 'List dependency vulnerability findings for a project',
+  summary: 'List security findings for a project',
   description:
-    'Returns persisted dependency-audit findings (optionally filtered by status) plus open-finding counts by severity. Findings come from the most recent scans; statuses are open / fixed / dismissed.',
+    'Returns dependency findings and secret / code / IaC / cloud scanner findings in one list, each with a `category`. Filter with `status` (open / fixed / dismissed) and `category`. `openCounts` stays the open dependency count by severity; `countsByCategory` has open counts for every category.',
   request: {
     params: z.object({ projectId: z.string() }),
     query: FindingsQuerySchema,
   },
   responses: {
     200: { description: 'Findings + severity counts.', content: jsonContent(FindingsListSchema) },
-    400: { description: 'Invalid status filter.', content: jsonContent(ErrorResponse) },
+    400: { description: 'Invalid status or category filter.', content: jsonContent(ErrorResponse) },
     404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
   },
 });
@@ -294,15 +366,15 @@ registerPath({
   method: 'post',
   path: '/api/projects/{projectId}/security-audit/findings/{id}/dismiss',
   tags: ['Projects'],
-  summary: 'Dismiss (and optionally suppress) a dependency finding',
+  summary: 'Dismiss a dependency or scanner finding',
   description:
-    'Marks a finding dismissed. When `suppress` is true (default) a suppression is recorded so the advisory stays dismissed on future re-scans and is excluded from card generation. Requires the Admin role.',
+    'Marks a finding dismissed; `id` may name a dependency or a scanner finding. For a dependency finding, `suppress` (default true) records a suppression so the advisory stays dismissed on future re-scans and is excluded from card generation. A scanner finding stays dismissed across re-scans and stores `reason` on the row. Requires the Admin role.',
   request: {
     params: z.object({ projectId: z.string(), id: z.string() }),
     body: { required: false, content: jsonContent(DismissRequestSchema) },
   },
   responses: {
-    200: { description: 'Updated finding.', content: jsonContent(SecurityFindingSchema) },
+    200: { description: 'Updated finding.', content: jsonContent(AnyFindingSchema) },
     400: {
       description: 'Invalid request body (e.g. an unknown key).',
       content: jsonContent(ErrorResponse),

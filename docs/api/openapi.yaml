@@ -20355,6 +20355,11 @@ components:
         scan_ref:
           type: string
           nullable: true
+        category:
+          type: string
+          enum:
+            - dependency
+          description: Always `dependency` for OSV dependency findings.
       required:
         - id
         - project_id
@@ -20371,6 +20376,121 @@ components:
         - first_seen_at
         - last_seen_at
         - scan_ref
+        - category
+    SecurityScanFinding:
+      type: object
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        category:
+          type: string
+          enum:
+            - secret
+            - code
+            - iac
+            - cloud
+        scanner:
+          type: string
+          description: Engine, e.g. gitleaks, opengrep, trivy, aws.
+        rule_id:
+          type: string
+        severity:
+          type: string
+          enum:
+            - critical
+            - high
+            - medium
+            - low
+            - unknown
+        title:
+          type: string
+        description:
+          type: string
+        file_path:
+          type: string
+          nullable: true
+        line:
+          type: number
+          nullable: true
+        resource:
+          type: string
+          nullable: true
+          description: Cloud resource (ARN or region/id) for cloud findings.
+        fingerprint:
+          type: string
+        controls:
+          type: array
+          items:
+            type: string
+          description: Mapped CIS AWS / SOC 2 control ids.
+        snippet:
+          type: string
+          nullable: true
+          description: Matched text. For secret findings only a short masked prefix is stored.
+        status:
+          type: string
+          enum:
+            - open
+            - fixed
+            - dismissed
+        dismiss_reason:
+          type: string
+          nullable: true
+        dismissed_by:
+          type: string
+          nullable: true
+        dismissed_at:
+          type: number
+          nullable: true
+        triage:
+          type: object
+          nullable: true
+          properties:
+            verdict:
+              type: string
+              enum:
+                - likely_real
+                - likely_false_positive
+                - needs_review
+            explanation:
+              type: string
+            suggestedFix:
+              type: string
+            triagedAt:
+              type: number
+          required:
+            - verdict
+            - explanation
+            - triagedAt
+          description: Advisory AI triage verdict; never changes the status.
+        first_seen_at:
+          type: number
+        last_seen_at:
+          type: number
+      required:
+        - id
+        - project_id
+        - category
+        - scanner
+        - rule_id
+        - severity
+        - title
+        - description
+        - file_path
+        - line
+        - resource
+        - fingerprint
+        - controls
+        - snippet
+        - status
+        - dismiss_reason
+        - dismissed_by
+        - dismissed_at
+        - triage
+        - first_seen_at
+        - last_seen_at
     SessionContextUsageErrorResponse:
       type: object
       properties:
@@ -74031,8 +74151,8 @@ paths:
     get:
       tags:
         - Projects
-      summary: List dependency vulnerability findings for a project
-      description: Returns persisted dependency-audit findings (optionally filtered by status) plus open-finding counts by severity. Findings come from the most recent scans; statuses are open / fixed / dismissed.
+      summary: List security findings for a project
+      description: Returns dependency findings and secret / code / IaC / cloud scanner findings in one list, each with a `category`. Filter with `status` (open / fixed / dismissed) and `category`. `openCounts` stays the open dependency count by severity; `countsByCategory` has open counts for every category.
       parameters:
         - schema:
             type: string
@@ -74048,6 +74168,19 @@ paths:
           required: false
           name: status
           in: query
+        - schema:
+            type: string
+            enum:
+              - dependency
+              - secret
+              - code
+              - iac
+              - cloud
+            description: Only findings of this category. Omit for every category.
+          required: false
+          description: Only findings of this category. Omit for every category.
+          name: category
+          in: query
       responses:
         "200":
           description: Findings + severity counts.
@@ -74059,7 +74192,10 @@ paths:
                   findings:
                     type: array
                     items:
-                      $ref: "#/components/schemas/SecurityFinding"
+                      anyOf:
+                        - $ref: "#/components/schemas/SecurityFinding"
+                        - $ref: "#/components/schemas/SecurityScanFinding"
+                    description: Dependency and scanner findings in one list, newest activity first. Read `category` to tell them apart.
                   openCounts:
                     type: object
                     properties:
@@ -74079,11 +74215,118 @@ paths:
                       - medium
                       - low
                       - unknown
+                    description: Open DEPENDENCY findings by severity, independent of the status and category filters.
+                  countsByCategory:
+                    type: object
+                    properties:
+                      dependency:
+                        type: object
+                        properties:
+                          critical:
+                            type: number
+                          high:
+                            type: number
+                          medium:
+                            type: number
+                          low:
+                            type: number
+                          unknown:
+                            type: number
+                        required:
+                          - critical
+                          - high
+                          - medium
+                          - low
+                          - unknown
+                      secret:
+                        type: object
+                        properties:
+                          critical:
+                            type: number
+                          high:
+                            type: number
+                          medium:
+                            type: number
+                          low:
+                            type: number
+                          unknown:
+                            type: number
+                        required:
+                          - critical
+                          - high
+                          - medium
+                          - low
+                          - unknown
+                      code:
+                        type: object
+                        properties:
+                          critical:
+                            type: number
+                          high:
+                            type: number
+                          medium:
+                            type: number
+                          low:
+                            type: number
+                          unknown:
+                            type: number
+                        required:
+                          - critical
+                          - high
+                          - medium
+                          - low
+                          - unknown
+                      iac:
+                        type: object
+                        properties:
+                          critical:
+                            type: number
+                          high:
+                            type: number
+                          medium:
+                            type: number
+                          low:
+                            type: number
+                          unknown:
+                            type: number
+                        required:
+                          - critical
+                          - high
+                          - medium
+                          - low
+                          - unknown
+                      cloud:
+                        type: object
+                        properties:
+                          critical:
+                            type: number
+                          high:
+                            type: number
+                          medium:
+                            type: number
+                          low:
+                            type: number
+                          unknown:
+                            type: number
+                        required:
+                          - critical
+                          - high
+                          - medium
+                          - low
+                          - unknown
+                    required:
+                      - dependency
+                      - secret
+                      - code
+                      - iac
+                      - cloud
+                    description: Open findings by category and severity, independent of the filters.
                 required:
                   - findings
                   - openCounts
+                  - countsByCategory
         "400":
-          description: Invalid status filter.
+          description: Invalid status or category filter.
           content:
             application/json:
               schema:
@@ -74516,8 +74759,8 @@ paths:
     post:
       tags:
         - Projects
-      summary: Dismiss (and optionally suppress) a dependency finding
-      description: Marks a finding dismissed. When `suppress` is true (default) a suppression is recorded so the advisory stays dismissed on future re-scans and is excluded from card generation. Requires the Admin role.
+      summary: Dismiss a dependency or scanner finding
+      description: Marks a finding dismissed; `id` may name a dependency or a scanner finding. For a dependency finding, `suppress` (default true) records a suppression so the advisory stays dismissed on future re-scans and is excluded from card generation. A scanner finding stays dismissed across re-scans and stores `reason` on the row. Requires the Admin role.
       parameters:
         - schema:
             type: string
@@ -74548,7 +74791,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SecurityFinding"
+                anyOf:
+                  - $ref: "#/components/schemas/SecurityFinding"
+                  - $ref: "#/components/schemas/SecurityScanFinding"
         "400":
           description: Invalid request body (e.g. an unknown key).
           content:

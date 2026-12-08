@@ -9,6 +9,11 @@ import {
   createSecurityAuditStore,
   type SecurityAuditStore,
 } from '../security-audit/findings-store.js';
+import {
+  SECURITY_SCAN_SCHEMA,
+  createScanFindingsStore,
+  type ScanFindingsStore,
+} from '../security-audit/scan-findings-store.js';
 import { SecurityScanError } from '../security-audit/run.js';
 import type { RouteDeps, Project } from '../types.js';
 
@@ -19,6 +24,7 @@ type RouteOpts = NonNullable<Parameters<typeof createSecurityAuditRoutes>[1]>;
 
 function makeApp(opts: {
   store?: SecurityAuditStore;
+  scanStore?: ScanFindingsStore;
   runScan?: RouteOpts['runScan'];
   dispatchFixSession?: RouteOpts['dispatchFixSession'];
   findProject?: (id: string) => Project | null;
@@ -56,6 +62,7 @@ function makeApp(opts: {
   app.use(
     createSecurityAuditRoutes(deps, {
       store: opts.store,
+      scanStore: opts.scanStore ?? scanStore,
       runScan: opts.runScan,
       dispatchFixSession: opts.dispatchFixSession,
     }),
@@ -93,11 +100,14 @@ function fakeDispatch(opts: { noAgent?: boolean; reused?: boolean } = {}) {
 
 let db: Database.Database;
 let store: SecurityAuditStore;
+let scanStore: ScanFindingsStore;
 
 beforeEach(() => {
   db = new Database(':memory:');
   db.exec(SECURITY_AUDIT_SCHEMA);
+  db.exec(SECURITY_SCAN_SCHEMA);
   store = createSecurityAuditStore(db);
+  scanStore = createScanFindingsStore(db);
 });
 
 describe('GET /security-audit/findings', () => {
@@ -896,5 +906,186 @@ describe('POST /security-audit/findings/:id/dismiss', () => {
       .expect(403);
     expect(store.getFinding('p1', s.newFindings[0].id)?.status).toBe('open');
     expect(store.listSuppressions('p1')).toHaveLength(0);
+  });
+});
+
+function seedDependency(now = 1000) {
+  return store.recordScanResults({
+    projectId: 'p1',
+    scannedManifests: ['package-lock.json'],
+    findings: [
+      {
+        dependency: {
+          ecosystem: 'npm',
+          name: 'lodash',
+          version: '4.17.11',
+          manifestPath: 'package-lock.json',
+        },
+        advisory: {
+          id: 'GHSA-a',
+          summary: 's',
+          severity: 'high',
+          aliases: [],
+          fixedVersion: '4.17.21',
+          url: 'https://example.test/GHSA-a',
+        },
+      },
+    ],
+    ref: 'main',
+    now,
+  });
+}
+
+function seedScan(now = 2000) {
+  const secret = scanStore.recordRun({
+    projectId: 'p1',
+    scanner: 'gitleaks',
+    category: 'secret',
+    startedAt: now,
+    finishedAt: now,
+    result: {
+      findings: [
+        {
+          ruleId: 'github-pat',
+          severity: 'critical',
+          title: 'GitHub token',
+          description: 'Token committed to the repo.',
+          filePath: 'config.js',
+          line: 3,
+          fingerprint: 'config.js:github-pat:abc',
+          controls: ['SOC2-CC6.1'],
+          snippet: 'ghp_0123456789abcdefghij',
+        },
+      ],
+    },
+  });
+  const cloud = scanStore.recordRun({
+    projectId: 'p1',
+    scanner: 'aws',
+    category: 'cloud',
+    startedAt: now + 1,
+    finishedAt: now + 1,
+    result: {
+      findings: [
+        {
+          ruleId: 's3-public-access',
+          severity: 'medium',
+          title: 'Bucket allows public access',
+          description: 'Block Public Access is off.',
+          resource: 'arn:aws:s3:::logs',
+          fingerprint: 'arn:aws:s3:::logs',
+          controls: ['CIS-AWS-2.1.4'],
+        },
+      ],
+    },
+  });
+  return { secret: secret.newFindings[0], cloud: cloud.newFindings[0] };
+}
+
+describe('GET /security-audit/findings (merged with scanner findings)', () => {
+  it('returns both kinds with a category, newest first, and keeps dependency fields unchanged', async () => {
+    seedDependency(1000);
+    seedScan(2000);
+    const app = makeApp({ store });
+    const res = await request(app).get('/api/projects/p1/security-audit/findings').expect(200);
+    expect(res.body.findings.map((f: { category: string }) => f.category)).toEqual([
+      'cloud',
+      'secret',
+      'dependency',
+    ]);
+    const dep = res.body.findings[2];
+    expect(Object.keys(dep).sort()).toEqual(
+      [
+        'advisory_id',
+        'advisory_url',
+        'category',
+        'ecosystem',
+        'first_seen_at',
+        'fixed_version',
+        'id',
+        'last_seen_at',
+        'manifest_path',
+        'package_name',
+        'package_version',
+        'project_id',
+        'scan_ref',
+        'severity',
+        'status',
+        'summary',
+      ].sort(),
+    );
+    const secret = res.body.findings[1];
+    expect(secret).toMatchObject({ scanner: 'gitleaks', snippet: 'ghp_****', status: 'open' });
+    expect(secret).not.toHaveProperty('last_scan_id');
+    // openCounts keeps its dependency-only meaning; countsByCategory has all.
+    expect(res.body.openCounts).toEqual({ critical: 0, high: 1, medium: 0, low: 0, unknown: 0 });
+    expect(res.body.countsByCategory.dependency.high).toBe(1);
+    expect(res.body.countsByCategory.secret.critical).toBe(1);
+    expect(res.body.countsByCategory.cloud.medium).toBe(1);
+    expect(res.body.countsByCategory.code.critical).toBe(0);
+  });
+
+  it('filters by category and status', async () => {
+    seedDependency(1000);
+    const { secret } = seedScan(2000);
+    scanStore.dismissFinding({ projectId: 'p1', id: secret.id });
+    const app = makeApp({ store });
+    const dep = await request(app)
+      .get('/api/projects/p1/security-audit/findings?category=dependency')
+      .expect(200);
+    expect(dep.body.findings.map((f: { category: string }) => f.category)).toEqual(['dependency']);
+    const cloud = await request(app)
+      .get('/api/projects/p1/security-audit/findings?category=cloud')
+      .expect(200);
+    expect(cloud.body.findings).toHaveLength(1);
+    expect(cloud.body.findings[0].resource).toBe('arn:aws:s3:::logs');
+    const dismissed = await request(app)
+      .get('/api/projects/p1/security-audit/findings?status=dismissed')
+      .expect(200);
+    expect(dismissed.body.findings.map((f: { id: string }) => f.id)).toEqual([secret.id]);
+    await request(app).get('/api/projects/p1/security-audit/findings?category=sast').expect(400);
+  });
+});
+
+describe('POST /security-audit/findings/:id/dismiss (scanner findings)', () => {
+  it('dismisses a scanner finding and records the reason', async () => {
+    const { secret } = seedScan();
+    const app = makeApp({ store });
+    const res = await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/dismiss`)
+      .send({ reason: 'rotated and revoked' })
+      .expect(200);
+    expect(res.body).toMatchObject({
+      id: secret.id,
+      category: 'secret',
+      status: 'dismissed',
+      dismiss_reason: 'rotated and revoked',
+      dismissed_by: 'u1',
+    });
+    expect(res.body).not.toHaveProperty('last_scan_id');
+    // A scanner dismissal never writes a dependency suppression.
+    expect(store.listSuppressions('p1')).toHaveLength(0);
+  });
+
+  it('still dismisses dependency findings with category dependency', async () => {
+    const s = seedDependency();
+    seedScan();
+    const app = makeApp({ store });
+    const res = await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${s.newFindings[0].id}/dismiss`)
+      .send({ reason: 'dev only' })
+      .expect(200);
+    expect(res.body).toMatchObject({ category: 'dependency', status: 'dismissed' });
+    expect(store.listSuppressions('p1')[0].reason).toBe('dev only');
+  });
+
+  it('requires the Admin role for scanner findings too', async () => {
+    const { secret } = seedScan();
+    const app = makeApp({ store, role: 'User' });
+    await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/dismiss`)
+      .send({})
+      .expect(403);
+    expect(scanStore.getFinding('p1', secret.id)?.status).toBe('open');
   });
 });

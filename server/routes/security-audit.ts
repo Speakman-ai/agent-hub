@@ -2,9 +2,9 @@
  * REST surface for the Dependabot-style dependency
  * security audit of Hub-hosted repos.
  *
- *   GET  /api/projects/:id/security-audit/findings        list + severity counts
+ *   GET  /api/projects/:id/security-audit/findings        dependency + scanner findings, counts
  *   POST /api/projects/:id/security-audit/scan            scan now (OSV) + card
- *   POST /api/projects/:id/security-audit/findings/:fid/dismiss   suppress
+ *   POST /api/projects/:id/security-audit/findings/:fid/dismiss   dismiss either kind
  *
  * The advisory source, store, and scan orchestrator are injectable so the
  * route is testable without hitting OSV or a real git repo (see
@@ -22,6 +22,12 @@ import {
   type SecurityAuditStore,
   type SecurityFindingRow,
 } from '../security-audit/findings-store.js';
+import {
+  createScanFindingsStore,
+  emptySeverityCounts,
+  type ScanFinding,
+  type ScanFindingsStore,
+} from '../security-audit/scan-findings-store.js';
 import { OsvAdvisorySource } from '../security-audit/osv.js';
 import type { AdvisorySource, Severity } from '../security-audit/types.js';
 import { runSecurityScan, SecurityScanError } from '../security-audit/run.js';
@@ -42,7 +48,38 @@ import {
 } from './security-audit.openapi.js';
 
 /** Public finding shape: the persisted row minus internal-only columns. */
-export type SecurityFindingDto = Omit<SecurityFindingRow, 'last_scan_id'>;
+export type SecurityFindingDto = Omit<SecurityFindingRow, 'last_scan_id'> & {
+  category: 'dependency';
+};
+
+/** Public scanner finding: the stored finding minus the run marker. */
+export type ScanFindingDto = Omit<ScanFinding, 'last_scan_id'>;
+
+export function toScanFindingDto(f: ScanFinding): ScanFindingDto {
+  return {
+    id: f.id,
+    project_id: f.project_id,
+    category: f.category,
+    scanner: f.scanner,
+    rule_id: f.rule_id,
+    severity: f.severity,
+    title: f.title,
+    description: f.description,
+    file_path: f.file_path,
+    line: f.line,
+    resource: f.resource,
+    fingerprint: f.fingerprint,
+    controls: f.controls,
+    snippet: f.snippet,
+    status: f.status,
+    dismiss_reason: f.dismiss_reason,
+    dismissed_by: f.dismissed_by,
+    dismissed_at: f.dismissed_at,
+    triage: f.triage,
+    first_seen_at: f.first_seen_at,
+    last_seen_at: f.last_seen_at,
+  };
+}
 
 /**
  * Map a persisted finding row to its public DTO, stripping internal persistence
@@ -69,12 +106,15 @@ export function toFindingDto(row: SecurityFindingRow): SecurityFindingDto {
     first_seen_at: row.first_seen_at,
     last_seen_at: row.last_seen_at,
     scan_ref: row.scan_ref,
+    category: 'dependency',
   };
 }
 
 export interface SecurityAuditRouteOptions {
   /** Override the store (tests). Defaults to one bound to the shared db. */
   store?: SecurityAuditStore;
+  /** Override the scanner findings store (tests). Defaults to the shared db. */
+  scanStore?: ScanFindingsStore;
   /** Override the advisory source (tests). Defaults to OSV over the network. */
   advisorySource?: AdvisorySource;
   /** Override the scan orchestrator (tests). Defaults to {@link runSecurityScan}. */
@@ -94,6 +134,11 @@ export default function createSecurityAuditRoutes(
   const store = (): SecurityAuditStore => {
     if (!boundStore) boundStore = createSecurityAuditStore(getDb());
     return boundStore;
+  };
+  let boundScanStore: ScanFindingsStore | null = opts.scanStore ?? null;
+  const scanStore = (): ScanFindingsStore => {
+    if (!boundScanStore) boundScanStore = createScanFindingsStore(getDb());
+    return boundScanStore;
   };
   const advisorySource: AdvisorySource = opts.advisorySource ?? new OsvAdvisorySource();
   const runScan = opts.runScan ?? runSecurityScan;
@@ -152,12 +197,31 @@ export default function createSecurityAuditRoutes(
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid query' });
     }
-    const { status } = parsed.data;
-    const findings = store()
-      .listFindings(project.id, status ? { status } : undefined)
-      .map(toFindingDto);
+    const { status, category } = parsed.data;
+    const dependencyFindings =
+      !category || category === 'dependency'
+        ? store()
+            .listFindings(project.id, status ? { status } : undefined)
+            .map(toFindingDto)
+        : [];
+    const scanFindings =
+      category === 'dependency'
+        ? []
+        : scanStore().listFindings(project.id, { status, category }).map(toScanFindingDto);
+    const findings: Array<SecurityFindingDto | ScanFindingDto> = [
+      ...dependencyFindings,
+      ...scanFindings,
+    ];
+    // Newest activity first across both tables; id breaks ties so the order is
+    // stable between requests.
+    findings.sort((a, b) => b.last_seen_at - a.last_seen_at || a.id.localeCompare(b.id));
+    // openCounts keeps its dependency-only meaning for existing clients.
     const openCounts = store().countOpenBySeverity(project.id);
-    res.json({ findings, openCounts });
+    const countsByCategory = {
+      dependency: { ...emptySeverityCounts(), ...openCounts },
+      ...scanStore().countOpenByCategory(project.id),
+    };
+    res.json({ findings, openCounts, countsByCategory });
   });
 
   router.post(
@@ -342,15 +406,25 @@ export default function createSecurityAuditRoutes(
         return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid body' });
       }
       const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
+      const id = req.params.id as string;
+      // Ids are uuids from two tables; try the dependency table first, then the
+      // scanner table.
       const updated = store().dismissFinding({
         projectId: project.id,
-        id: req.params.id as string,
+        id,
         reason: parsed.data.reason ?? null,
         createdBy,
         suppress: parsed.data.suppress !== false,
       });
-      if (!updated) return res.status(404).json({ error: 'Finding not found' });
-      res.json(toFindingDto(updated));
+      if (updated) return res.json(toFindingDto(updated));
+      const scanUpdated = scanStore().dismissFinding({
+        projectId: project.id,
+        id,
+        reason: parsed.data.reason ?? null,
+        dismissedBy: createdBy,
+      });
+      if (!scanUpdated) return res.status(404).json({ error: 'Finding not found' });
+      res.json(toScanFindingDto(scanUpdated));
     },
   );
 

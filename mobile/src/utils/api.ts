@@ -3027,9 +3027,12 @@ export const api = {
   // `status` optionally narrows to one lifecycle state (open | fixed |
   // dismissed); omit for all. Returns { findings, openCounts } where openCounts
   // is the per-severity tally of OPEN findings that drives the Security badge.
+  // Pinned to category=dependency: this screen renders dependency rows only, and
+  // the endpoint also returns secret / code / IaC / cloud scanner findings.
   getSecurityFindings: (projectId: any, status: any) => {
-    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-    return fetchJSON(`/projects/${projectId}/security-audit/findings${qs}`);
+    const params = new URLSearchParams({ category: 'dependency' });
+    if (status) params.set('status', status);
+    return fetchJSON(`/projects/${projectId}/security-audit/findings?${params.toString()}`);
   },
   // Run a dependency security scan now. Admin-only, Hub-hosted projects only.
   // Pass { autoPr: true } (the "Autofix" action) to also dispatch an agent
