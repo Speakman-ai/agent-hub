@@ -330,7 +330,7 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
             {transfer?.phase === 'waiting'
               ? 'Waiting for local sessions to finish. New local work is paused; linking will continue automatically.'
               : transfer?.phase === 'failed'
-                ? 'Upload was not confirmed. Local data is untouched and read-only. Retry resumes the same saved upload.'
+                ? 'Upload was not confirmed. Local data is untouched and read-only, and Hub sessions keep running on this computer. Retry resumes the same saved upload.'
                 : transfer?.phase === 'imported'
                   ? 'Upload confirmed. Finishing the switch to Hub data.'
                   : 'Exporting and uploading board, epics, wiki and sessions…'}

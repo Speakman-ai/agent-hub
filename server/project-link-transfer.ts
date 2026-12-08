@@ -237,18 +237,44 @@ export interface LocalTurnOrigin {
 }
 
 /**
+ * Phases in which a desktop runner turn in a runner row may start. The upload
+ * is the snapshot stored before these phases, and runner rows are neither in
+ * it nor under the archive barrier, so a failed or unconfirmed upload does
+ * not hold up Hub sessions this computer runs. A new turn still waits out an
+ * upload in flight; one already running continues through it.
+ */
+const RUNNER_TURN_PHASES: ReadonlySet<LinkTransferState['phase']> = new Set([
+  'failed',
+  'imported',
+  'archived',
+]);
+
+/**
  * Whether a turn may run with this transfer state. Without a state every turn
- * may; in the archive only runner turns in runner rows may.
+ * may; once the snapshot is taken only runner turns in runner rows may.
  */
 function admits(projectId: string, origin: LocalTurnOrigin | null, fresh: boolean): boolean {
   const state = getLinkTransfer(projectId);
   if (!state) return true;
   if (!fresh && state.phase === 'waiting') return true;
-  return (
-    state.phase === 'archived' &&
-    !!origin?.hubRunnerTurn &&
-    isRunnerSession(projectId, origin.sessionId)
-  );
+  const runnerPhase =
+    RUNNER_TURN_PHASES.has(state.phase) || (!fresh && state.phase === 'uploading');
+  return runnerPhase && !!origin?.hubRunnerTurn && isRunnerSession(projectId, origin.sessionId);
+}
+
+/**
+ * Why a turn of this project was refused, for the person who sent it. Names
+ * the saved upload error while the move to the Hub is failing.
+ */
+export function localProjectTurnRefusal(projectId: string): string {
+  const state = getLinkTransfer(projectId);
+  if (state?.phase === 'failed' || (state?.phase === 'uploading' && state.error)) {
+    const cause = state.error ? ` Last error: ${state.error}` : '';
+    return `Local work in this session is paused: moving this project's data to its Hub failed, and this session's history is part of that upload. The desktop app retries every few minutes.${cause}`;
+  }
+  if (state?.phase === 'archived')
+    return 'This session is part of the read-only archive kept on this computer after the project moved to its Hub. Continue it on the Hub.';
+  return 'Local work is paused while this project transfers to its Hub, or belongs to its read-only archive.';
 }
 
 function retainLocalProjectTurn(

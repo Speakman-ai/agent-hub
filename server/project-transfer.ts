@@ -600,10 +600,76 @@ export function mapTransferId(namespace: string, kind: RowKind, oldId: string): 
   return uuidv5(`${kind}\u0000${oldId}`, namespace);
 }
 
-function tableColumns(db: Database.Database, table: string): Set<string> {
-  return new Set(
-    (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name),
-  );
+interface ColumnInfo {
+  name: string;
+  type: string;
+  notnull: number;
+  dflt_value: string | null;
+  pk: number;
+}
+
+function tableColumns(db: Database.Database, table: string): Map<string, ColumnInfo> {
+  const info = db.prepare(`PRAGMA table_info(${table})`).all() as ColumnInfo[];
+  return new Map(info.map((c) => [c.name, c]));
+}
+
+/**
+ * Stand-in for a NOT NULL column without a default that the bundle leaves
+ * empty: a column this server's schema still carries from an older build, or
+ * one the source schema allowed to be null. Chosen by the column's affinity.
+ */
+export function emptyValueFor(type: string): string | number {
+  const t = type.toUpperCase();
+  if (t.includes('INT')) return 0;
+  if (/CHAR|CLOB|TEXT/.test(t)) return '';
+  if (/REAL|FLOA|DOUB/.test(t)) return 0;
+  if (t === '' || t.includes('BLOB')) return '';
+  return 0;
+}
+
+/**
+ * Columns and values to insert for `row` into a table with these columns.
+ * Keys the table lacks are dropped. An empty value for a NOT NULL column takes
+ * the column's default, or an empty value of its type when it has none, so a
+ * schema that drifted from the exporter's (a legacy NOT NULL column) does not
+ * refuse the row.
+ */
+export function insertValues(
+  cols: Map<string, ColumnInfo>,
+  row: Record<string, unknown>,
+): { keys: string[]; values: unknown[] } {
+  const keys: string[] = [];
+  const values: unknown[] = [];
+  for (const [name, col] of cols) {
+    let v = row[name];
+    if (v == null) {
+      // An INTEGER PRIMARY KEY aliases rowid and fills itself.
+      if (col.pk && col.type.toUpperCase() === 'INTEGER') continue;
+      if (!col.notnull) {
+        if (v === null) {
+          keys.push(name);
+          values.push(null);
+        }
+        continue;
+      }
+      if (col.dflt_value != null) continue;
+      v = emptyValueFor(col.type);
+    }
+    if (typeof v === 'boolean') v = v ? 1 : 0;
+    else if (typeof v === 'object') v = JSON.stringify(v);
+    keys.push(name);
+    values.push(v);
+  }
+  return { keys, values };
+}
+
+/** One line for an error response: no stack, no newlines, bounded length. */
+export function errorSummary(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: unknown })?.code;
+  const text = raw.replace(/\s+/g, ' ').trim() || 'Unknown error';
+  const withCode = typeof code === 'string' && !text.includes(code) ? `${code}: ${text}` : text;
+  return withCode.length > 300 ? `${withCode.slice(0, 297)}...` : withCode;
 }
 
 /**
@@ -625,7 +691,7 @@ function tableColumns(db: Database.Database, table: string): Set<string> {
  */
 export class ProjectBundleImporter {
   private readonly db: Database.Database;
-  private readonly columnsByTable = new Map<string, Set<string>>();
+  private readonly columnsByTable = new Map<string, Map<string, ColumnInfo>>();
   private readonly insertStmts = new Map<string, Database.Statement>();
   private ns = '';
   private header: TransferHeader | null = null;
@@ -1119,8 +1185,7 @@ export class ProjectBundleImporter {
       cols = tableColumns(this.db, table);
       this.columnsByTable.set(table, cols);
     }
-    // Columns this server's schema lacks are dropped; missing ones take defaults.
-    const keys = Object.keys(row).filter((k) => cols.has(k) && row[k] !== undefined);
+    const { keys, values } = insertValues(cols, row);
     const sig = `${table}:${keys.join(',')}`;
     let stmt = this.insertStmts.get(sig);
     if (!stmt) {
@@ -1129,14 +1194,7 @@ export class ProjectBundleImporter {
       );
       this.insertStmts.set(sig, stmt);
     }
-    stmt.run(
-      ...keys.map((k) => {
-        const v = row[k];
-        if (typeof v === 'boolean') return v ? 1 : 0;
-        if (v !== null && typeof v === 'object') return JSON.stringify(v);
-        return v;
-      }),
-    );
+    stmt.run(...values);
   }
 
   /** Returns true when the row was inserted, false when it already existed. */
