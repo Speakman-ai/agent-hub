@@ -10,6 +10,8 @@ export interface SectionEpic extends EpicRunTargetFields {
   manager_state?: string;
   autonomous?: number;
   autonomous_running?: number;
+  /** Agent of the epic's manager session; the epic is listed under that agent. */
+  manager_agent_id?: string | null;
 }
 export interface SectionRunner {
   machineId: string;
@@ -99,4 +101,22 @@ export function sessionRunSections<S extends SectionSession>({
     section.epics.push(epic);
   }
   return [cloud, ...machines.values()];
+}
+
+/**
+ * The epics listed under one agent. An epic shows under its manager's agent;
+ * one with no manager among `agentIds` shows under `fallbackAgentId`, so every
+ * epic appears exactly once in the project.
+ */
+export function epicsForAgent(
+  epics: SectionEpic[],
+  agentId: string,
+  agentIds: readonly string[],
+  fallbackAgentId: string | null | undefined,
+): SectionEpic[] {
+  return epics.filter((epic) => {
+    const owner = epic.manager_agent_id;
+    if (owner && agentIds.includes(owner)) return owner === agentId;
+    return agentId === fallbackAgentId;
+  });
 }

@@ -4,6 +4,7 @@ import {
   createProjectGroupsWriter,
   type ProjectGroupsWire,
   groupProjectsByLabel,
+  moveProjectInSection,
   normalizeProjectGroups,
   organizationForProject,
   projectPlace,
@@ -299,5 +300,27 @@ describe('createProjectGroupsWriter', () => {
     expect(groups.projects.a).toBe('Clients');
     expect(groups.projects.b).toBe('Work');
     expect(seen).toEqual(['reload', 'next saw a=Clients']);
+  });
+});
+
+describe('moveProjectInSection', () => {
+  it('swaps with the neighbour in its section and leaves other projects in place', () => {
+    expect(moveProjectInSection(['a', 'b', 'c', 'd'], ['a', 'c'], 'c', -1)).toEqual([
+      'c',
+      'b',
+      'a',
+      'd',
+    ]);
+    expect(moveProjectInSection(['a', 'b', 'c', 'd'], ['a', 'c'], 'a', 1)).toEqual([
+      'c',
+      'b',
+      'a',
+      'd',
+    ]);
+  });
+
+  it('returns null at the ends of a section', () => {
+    expect(moveProjectInSection(['a', 'b'], ['a', 'b'], 'a', -1)).toBeNull();
+    expect(moveProjectInSection(['a', 'b'], ['a', 'b'], 'b', 1)).toBeNull();
   });
 });

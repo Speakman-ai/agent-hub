@@ -1,5 +1,4 @@
-import ProjectIcon from './ProjectIcon';
-import ProjectSessionSections from './ProjectSessionSections';
+import ProjectSessionSections, { type AgentRunSections } from './ProjectSessionSections';
 import type { SessionRunSection, SectionCreateOptions } from '@shared/utils/sessionRunSections';
 import AiSignInHint from './AiSignInHint';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -12,7 +11,6 @@ import {
   Alert,
   Platform,
   Pressable,
-  ActivityIndicator,
   TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -32,26 +30,14 @@ import { colors } from '../theme/colors';
 import { daysUntilPurge, parseDate } from '../utils/time';
 import { isSidebarHiddenAgent } from '@shared/utils/sidebarAgents';
 import { hubSidebarSessions, rememberPreSimpleTarget, writeShellMode } from '../utils/simpleShell';
-import { isWorkflowProject } from '../utils/project-mode';
 import { projectNavGroups } from '../utils/projectMenu';
-import { isSidebarSessionActionable, projectCanFullyCollapse } from '../utils/sidebarSchedule';
+import { isSidebarSessionActionable } from '../utils/sidebarSchedule';
 import {
   loadNavGroupCollapsed,
   saveNavGroupCollapsed,
   mergeHydratedNavGroups,
 } from '../utils/navGroupCollapse';
-import {
-  createCollapsedProjectsCacheSaver,
-  currentCollapsedProjectsKey,
-  loadCollapsedProjects,
-} from '../utils/sidebarProjectCollapse';
-import {
-  createCollapsedProjectSaver,
-  fromCollapsedMap,
-  mergeHydratedCollapsedProjects,
-  normalizeCollapsedProjects,
-  toCollapsedMap,
-} from '@shared/utils/sidebarProjectCollapse';
+import { currentCollapsedProjectsKey } from '../utils/sidebarProjectCollapse';
 import { deriveSessionState } from '../utils/deriveSessionState';
 import SessionStateIcon from './SessionStateIcon';
 import HubIcon from './HubIcon';
@@ -62,14 +48,6 @@ import { useHubChatBadge } from '../hooks/useHubChat';
 import { useGoogleChatAvailable } from '../hooks/useGoogleChatAvailable';
 import { HUB_ASSISTANT_AGENT_ID, parseHubPane, type HubWorkspacePane } from '@shared/utils/hub';
 import { serverAgentDisplayName, useServerAgentSettings } from '../utils/serverAgentInstance';
-
-/**
- * The one API call the collapsed-project saver makes. Module scope so every
- * per-account saver shares the same function identity — the account binding
- * lives in the saver's lifetime, not in this closure.
- */
-const putCollapsedProject = (projectId: string, collapsed: boolean) =>
-  api.putMySidebarCollapsedProject(projectId, collapsed);
 
 const useSessionFolders = createUseSessionFolders({ useState, useRef, useCallback });
 
@@ -114,118 +92,8 @@ export default function DrawerContent({ navigation }: any) {
   const activeAgent = agents.find((a: any) => a.id === activeAgentId) || null;
   const bugReportProjectId = activeAgent?.projectId || '';
   const [collapsedAgents, setCollapsedAgents] = useState<any>({});
-  // Which projects are collapsed in the drawer. The authoritative store is
-  // per-USER on the server (`/api/auth/me/sidebar-collapsed-projects`), so the
-  // same account sees the same collapsed projects on web, mobile, and
-  // Electron. AsyncStorage is only a cold-start cache that keeps the drawer
-  // from flashing every project open while the hydration GET is in flight —
-  // and it is keyed per account, so a second user signing in on this device
-  // never inherits the first user's view.
-  const [collapsedProjects, setCollapsedProjects] = useState<any>({});
-  // AsyncStorage is asynchronous, so do not paint project rows until this
-  // account's cold-start cache has been read. Without the gate the first
-  // render shows every project expanded and then visibly snaps to the cache.
-  const [projectCollapseCacheHydrated, setProjectCollapseCacheHydrated] = useState(false);
-  // Taps made before hydration resolved; they win over the server list so an
-  // early interaction is neither discarded nor written back to the cache.
-  const pendingProjectCollapseRef = useRef<Record<string, boolean>>({});
-  const projectCollapseHydratedRef = useRef(false);
-  // Serializes + coalesces the save PUTs per project. Rapid taps would
-  // otherwise race and could leave the account holding the opposite of what
-  // the drawer shows — a divergence that only surfaces on the next launch.
-  //
-  // The saver belongs to ONE account: its queue holds values, and the auth
-  // token is only read when a value is finally dispatched. The effect below
-  // retires it and installs a replacement whenever the account changes, so a
-  // tap queued by the previous user can never be written to the new user's
-  // preferences. Seeded eagerly so a tap landing between first render and the
-  // first effect flush still has somewhere to go.
-  // Re-hydrate when the signed-in account changes (sign-out/sign-in keeps the
-  // drawer mounted), so the new user never keeps looking at the old state.
+  // Which account the drawer's per-project data belongs to.
   const collapseAccountKey = currentCollapsedProjectsKey();
-  const projectCollapseSaverRef = useRef<ReturnType<typeof createCollapsedProjectSaver> | null>(
-    null,
-  );
-  if (!projectCollapseSaverRef.current)
-    projectCollapseSaverRef.current = createCollapsedProjectSaver(putCollapsedProject);
-  const projectCollapseSaverAccountKeyRef = useRef(collapseAccountKey);
-  const projectCollapseCacheSaverRef = useRef<ReturnType<
-    typeof createCollapsedProjectsCacheSaver
-  > | null>(null);
-  if (!projectCollapseCacheSaverRef.current)
-    projectCollapseCacheSaverRef.current = createCollapsedProjectsCacheSaver();
-  const projectCollapseCacheSaverAccountKeyRef = useRef(collapseAccountKey);
-  // Retire and replace both eager savers synchronously on an account change.
-  // This closes the gap before the hydration effect runs: a pre-effect queue
-  // can never become orphaned and dispatch under the next account's token.
-  if (projectCollapseSaverAccountKeyRef.current !== collapseAccountKey) {
-    projectCollapseSaverRef.current!.cancel();
-    projectCollapseSaverRef.current = createCollapsedProjectSaver(putCollapsedProject);
-    projectCollapseSaverAccountKeyRef.current = collapseAccountKey;
-  }
-  if (projectCollapseCacheSaverAccountKeyRef.current !== collapseAccountKey) {
-    projectCollapseCacheSaverRef.current!.cancel();
-    projectCollapseCacheSaverRef.current = createCollapsedProjectsCacheSaver();
-    projectCollapseCacheSaverAccountKeyRef.current = collapseAccountKey;
-  }
-  useEffect(() => {
-    let cancelled = false;
-    const accountSaver = projectCollapseSaverRef.current!;
-    const accountCacheSaver = projectCollapseCacheSaverRef.current!;
-    projectCollapseHydratedRef.current = false;
-    pendingProjectCollapseRef.current = {};
-    setProjectCollapseCacheHydrated(false);
-    setCollapsedProjects({});
-    (async () => {
-      const cachedIds = await loadCollapsedProjects();
-      if (cancelled) return;
-      if (cachedIds.length) {
-        // Cache paints UNDER any taps already made (`prev` wins).
-        setCollapsedProjects((prev: any) => ({ ...toCollapsedMap(cachedIds), ...prev }));
-      }
-      // The cache is the first-paint source of truth while the server
-      // request is still in flight. An empty cache is also a completed
-      // read and must release the loading gate.
-      setProjectCollapseCacheHydrated(true);
-      let serverIds: string[] | null = null;
-      try {
-        const data: any = await api.getMySidebarCollapsedProjects();
-        serverIds = normalizeCollapsedProjects(data?.sidebarCollapsedProjects);
-      } catch {
-        // Offline / no per-user row — keep the cached view rather than
-        // expanding everything.
-        serverIds = null;
-      }
-      if (cancelled) return;
-      if (serverIds) {
-        const merged = mergeHydratedCollapsedProjects(serverIds, pendingProjectCollapseRef.current);
-        setCollapsedProjects(toCollapsedMap(merged));
-        void accountCacheSaver.save(merged);
-      }
-      projectCollapseHydratedRef.current = true;
-      pendingProjectCollapseRef.current = {};
-    })();
-    return () => {
-      cancelled = true;
-      // Runs before the next effect body (account change) and on unmount
-      // (sign-out). Either way the queued taps belong to an account that
-      // is no longer the one we'd authenticate as.
-      accountSaver.cancel();
-      accountCacheSaver.cancel();
-    };
-  }, [collapseAccountKey]);
-  const toggleProjectCollapse = (projectId: string) => {
-    const collapsed = !collapsedProjects[projectId];
-    const next = { ...collapsedProjects, [projectId]: collapsed };
-    setCollapsedProjects(next);
-    if (!projectCollapseHydratedRef.current)
-      pendingProjectCollapseRef.current[projectId] = collapsed;
-    void projectCollapseCacheSaverRef.current!.save(fromCollapsedMap(next));
-    // Serialized + coalesced per project, so double-tapping can't land the
-    // PUTs out of order. Still fire-and-forget: the optimistic local state is
-    // already correct and the saver swallows failures.
-    void projectCollapseSaverRef.current!.save(projectId, collapsed);
-  };
   // Per-project nav-group collapse state, keyed by `${projectId}:${groupKey}`.
   // Default COLLAPSED (mirrors the web sidebar). Hydrated from AsyncStorage on
   // mount and persisted on change so the user's choices survive app restarts.
@@ -351,16 +219,6 @@ export default function DrawerContent({ navigation }: any) {
     changesReadyBySession: changesReady,
     finalizeStatusBySession,
   };
-  const moveProject = (projectId: string, direction: -1 | 1) => {
-    const ids = projects.map((p: any) => p.id);
-    const index = ids.indexOf(projectId);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= ids.length) return;
-    const next = ids.slice();
-    const [moved] = next.splice(index, 1);
-    next.splice(target, 0, moved);
-    handleReorderProjects(next);
-  };
   const isRecent = (dateStr: any) => {
     const d = parseDate(dateStr);
     if (!d || Number.isNaN(d.getTime())) return false;
@@ -370,7 +228,6 @@ export default function DrawerContent({ navigation }: any) {
   const switchToProject = (projectId: string) => {
     const agent = agents.find((a: any) => a.projectId === projectId && a.active !== false);
     if (!agent) return;
-    if (collapsedProjects[projectId]) toggleProjectCollapse(projectId);
     handleAgentSelect(agent.id);
   };
   // Add project: create a new project or import an existing one.
@@ -671,32 +528,25 @@ export default function DrawerContent({ navigation }: any) {
       </React.Fragment>
     );
   };
-  const renderAgentRow = (
-    agent: any,
-    project: any,
-    section: SessionRunSection,
-    first: boolean,
-    create: (id: string) => void,
-  ) => {
-    const ids = new Set(section.sessions.map((s) => s.id));
+  const renderAgentRow = (agent: any, project: any, run: AgentRunSections) => {
     if (isSidebarHiddenAgent(agent)) return null;
     const isExpanded = !!expandedAgents[agent.id];
     const allAgentSessions = sessionsForAgent(agent.id);
-    const agentSessions = allAgentSessions.filter((s: any) => ids.has(s.id));
-    const agentArchived = archivedForAgent(agent.id).filter((s: any) => ids.has(s.id));
+    const agentArchived = archivedForAgent(agent.id);
     const actionableOnly = !!collapsedAgents[agent.id];
-    const visibleSessions = actionableOnly
-      ? agentSessions.filter((session: any) => isSidebarSessionActionable(session, sessionFlags))
-      : agentSessions;
+    const sectionSessions = (section: SessionRunSection) => {
+      const ids = new Set(section.sessions.map((s) => s.id));
+      return allAgentSessions.filter(
+        (s: any) =>
+          ids.has(s.id) && (!actionableOnly || isSidebarSessionActionable(s, sessionFlags)),
+      );
+    };
+    // Running epics stay visible in actionable-only mode.
+    const sectionHasContent = (section: SessionRunSection) =>
+      section.epics.length > 0 || sectionSessions(section).length > 0;
+    const hasVisibleSessions = run.sections.some(sectionHasContent);
     const isActive = activeAgentId === agent.id;
     const review = project?.mode === 'workflow' ? null : activeReviews?.[agent.name];
-    const grouped = groupSessionsByFolder(
-      visibleSessions as any[],
-      sessionFolders.foldersByAgentId[agent.id],
-    );
-    const folderGroups = actionableOnly
-      ? grouped.folders.filter((g) => g.sessions.length > 0)
-      : grouped.folders;
     return (
       <View key={agent.id}>
         <View style={[styles.agentItem, isActive && styles.agentItemActive]}>
@@ -737,58 +587,72 @@ export default function DrawerContent({ navigation }: any) {
           ) : null}
         </View>
 
-        {isExpanded && !(actionableOnly && visibleSessions.length === 0) && (
+        {isExpanded && !(actionableOnly && !hasVisibleSessions) && (
           <View style={styles.sessionsContainer} testID="agent-sessions-list">
-            {folderGroups.map((group) => (
-              <SessionFolderGroup
-                key={group.folder.id}
-                folder={group.folder}
-                count={group.sessions.length}
-                collapsed={!!collapsedFolders[group.folder.id]}
-                onToggle={() =>
-                  setCollapsedFolders((prev) => ({
-                    ...prev,
-                    [group.folder.id]: !prev[group.folder.id],
-                  }))
-                }
-                onRename={(name) =>
-                  void sessionFolders.renameFolder(agent.id, group.folder.id, name)
-                }
-                onDelete={() => void sessionFolders.deleteFolder(agent.id, group.folder.id)}
-              >
-                {group.sessions.map((session: any) => renderSessionRow(session, agent))}
-              </SessionFolderGroup>
-            ))}
-            {grouped.unfiled.map((session: any) => renderSessionRow(session, agent))}
+            {run.render(
+              (section) => {
+                const grouped = groupSessionsByFolder(
+                  sectionSessions(section) as any[],
+                  sessionFolders.foldersByAgentId[agent.id],
+                );
+                // A folder shows where its sessions run; an empty one only
+                // under the first place.
+                const folderGroups = grouped.folders.filter(
+                  (g) => g.sessions.length > 0 || (!actionableOnly && section === run.sections[0]),
+                );
+                return (
+                  <>
+                    {folderGroups.map((group) => (
+                      <SessionFolderGroup
+                        key={group.folder.id}
+                        folder={group.folder}
+                        count={group.sessions.length}
+                        collapsed={!!collapsedFolders[group.folder.id]}
+                        onToggle={() =>
+                          setCollapsedFolders((prev) => ({
+                            ...prev,
+                            [group.folder.id]: !prev[group.folder.id],
+                          }))
+                        }
+                        onRename={(name) =>
+                          void sessionFolders.renameFolder(agent.id, group.folder.id, name)
+                        }
+                        onDelete={() => void sessionFolders.deleteFolder(agent.id, group.folder.id)}
+                      >
+                        {group.sessions.map((session: any) => renderSessionRow(session, agent))}
+                      </SessionFolderGroup>
+                    ))}
+                    {grouped.unfiled.map((session: any) => renderSessionRow(session, agent))}
+                  </>
+                );
+              },
+              actionableOnly ? sectionHasContent : undefined,
+            )}
             {!actionableOnly && (
               <>
                 <View style={styles.sessionActions}>
-                  <TouchableOpacity
-                    style={styles.newSessionButton}
-                    onPress={() => create(agent.id)}
-                  >
+                  <TouchableOpacity style={styles.newSessionButton} onPress={run.createDefault}>
                     <Text style={styles.newSessionText}>+ New Session</Text>
                   </TouchableOpacity>
-                  {first &&
-                    (creatingFolderAgentId === agent.id ? (
-                      <FolderNameField
-                        testID={`session-folder-new-input-${agent.id}`}
-                        onCommit={(name) => {
-                          setCreatingFolderAgentId(null);
-                          void sessionFolders.createFolder(agent.id, name);
-                        }}
-                        onCancel={() => setCreatingFolderAgentId(null)}
-                      />
-                    ) : (
-                      <TouchableOpacity
-                        style={styles.newSessionButton}
-                        onPress={() => setCreatingFolderAgentId(agent.id)}
-                        testID={`session-folder-new-${agent.id}`}
-                      >
-                        <Text style={styles.newSessionText}>+ New Folder</Text>
-                      </TouchableOpacity>
-                    ))}
-                  {first && allAgentSessions.length > 0 && (
+                  {creatingFolderAgentId === agent.id ? (
+                    <FolderNameField
+                      testID={`session-folder-new-input-${agent.id}`}
+                      onCommit={(name) => {
+                        setCreatingFolderAgentId(null);
+                        void sessionFolders.createFolder(agent.id, name);
+                      }}
+                      onCancel={() => setCreatingFolderAgentId(null)}
+                    />
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.newSessionButton}
+                      onPress={() => setCreatingFolderAgentId(agent.id)}
+                      testID={`session-folder-new-${agent.id}`}
+                    >
+                      <Text style={styles.newSessionText}>+ New Folder</Text>
+                    </TouchableOpacity>
+                  )}
+                  {allAgentSessions.length > 0 && (
                     <View style={styles.sessionBulk}>
                       <TouchableOpacity
                         disabled={clearingBulk}
@@ -871,7 +735,7 @@ export default function DrawerContent({ navigation }: any) {
                     )}
                   </View>
                 )}
-                {first && confirmAction && confirmAgentId === agent.id && (
+                {confirmAction && confirmAgentId === agent.id && (
                   <View style={styles.confirmBox}>
                     <Text style={styles.confirmText}>
                       {confirmAction === 'clear-all'
@@ -1062,6 +926,7 @@ export default function DrawerContent({ navigation }: any) {
           activeProjectId={activeAgent?.projectId ?? null}
           onSelect={switchToProject}
           onAddProject={openAddProject}
+          onReorder={handleReorderProjects}
         />
       </View>
 
@@ -1183,187 +1048,87 @@ export default function DrawerContent({ navigation }: any) {
           </TouchableOpacity>
         ))}
 
-        {!projectCollapseCacheHydrated && (
-          <View style={styles.projectCollapseLoading} testID="drawer-projects-loading">
-            <ActivityIndicator color={colors.gray500} />
-          </View>
-        )}
-
-        {projectCollapseCacheHydrated && (
-          <>
-            <Text style={styles.sectionLabel}>PROJECTS</Text>
-            <TouchableOpacity
-              testID="drawer-new-project"
-              style={styles.newProjectCta}
-              onPress={() => {
-                navigation.navigate('NewProject');
-                navigation.closeDrawer();
-              }}
-            >
-              <HubIcon name="Plus" size={18} color={colors.white} strokeWidth={2.5} />
-              <Text style={styles.newProjectCtaText}>New Project</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              testID="drawer-import-project"
-              style={styles.importProjectCta}
-              onPress={() => {
-                navigation.navigate('ImportProject');
-                navigation.closeDrawer();
-              }}
-            >
-              <HubIcon name="Plus" size={14} color={colors.gray400} />
-              <Text style={styles.importProjectCtaText}>Import existing project</Text>
-            </TouchableOpacity>
-            {projects.map((project: any) => {
-              const projectAgents = agents.filter(
-                (a: any) => a.projectId === project.id && a.active !== false,
+        <>
+          <Text style={styles.sectionLabel}>AGENTS</Text>
+          <TouchableOpacity
+            testID="drawer-new-project"
+            style={styles.newProjectCta}
+            onPress={() => {
+              navigation.navigate('NewProject');
+              navigation.closeDrawer();
+            }}
+          >
+            <HubIcon name="Plus" size={18} color={colors.white} strokeWidth={2.5} />
+            <Text style={styles.newProjectCtaText}>New Project</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            testID="drawer-import-project"
+            style={styles.importProjectCta}
+            onPress={() => {
+              navigation.navigate('ImportProject');
+              navigation.closeDrawer();
+            }}
+          >
+            <HubIcon name="Plus" size={14} color={colors.gray400} />
+            <Text style={styles.importProjectCtaText}>Import existing project</Text>
+          </TouchableOpacity>
+          {(() => {
+            // The switcher picks the project; the drawer lists that
+            // project's agents only.
+            const project =
+              projects.find((p: any) => p.id === activeAgent?.projectId) ??
+              projects.find((p: any) =>
+                agents.some((a: any) => a.projectId === p.id && a.active !== false),
               );
-              if (projectAgents.length === 0) return null;
-              const workflow = isWorkflowProject(project);
-              const canCollapse = projectCanFullyCollapse(projectAgents.length, workflow);
-              const isCollapsed = !!collapsedProjects[project.id] && canCollapse;
-              const isActiveProject = projectAgents.some((a: any) => a.id === activeAgentId);
-              const projectIndex = projects
-                .filter((candidate: any) =>
-                  agents.some(
-                    (agent: any) => agent.projectId === candidate.id && agent.active !== false,
-                  ),
-                )
-                .findIndex((candidate: any) => candidate.id === project.id);
-              const actionableWhileCollapsed =
-                isCollapsed && isActiveProject
-                  ? (sessions || []).filter((session: any) =>
-                      isSidebarSessionActionable(session, sessionFlags),
+            if (!project) return null;
+            const projectAgents = agents.filter(
+              (a: any) =>
+                a.projectId === project.id && a.active !== false && !isSidebarHiddenAgent(a),
+            );
+            if (projectAgents.length === 0) return null;
+            const fallbackAgent =
+              projectAgents.find((a: any) => a.role === 'dev') || projectAgents[0];
+            return (
+              <View key={project.id} testID={`drawer-project-row-${project.id}`}>
+                <ProjectSessionSections
+                  key={`${getApiBaseUrl()}:${collapseAccountKey}:${project.id}`}
+                  projectId={project.id}
+                  agentIds={projectAgents.map((a: any) => a.id)}
+                  fallbackAgentId={fallbackAgent?.id}
+                  scopeKey={`${getApiBaseUrl()}:${collapseAccountKey}`}
+                  refreshKey={kanbanRefreshKey}
+                  onNewSession={async (agentId: string, options?: SectionCreateOptions) => {
+                    await handleNewSession(agentId, options);
+                    navigation.navigate('Chat');
+                    navigation.closeDrawer();
+                  }}
+                  onOpenEpic={(epicId) => {
+                    navigation.navigate('EpicDetail', {
+                      projectId: project.id,
+                      project,
+                      epicId,
+                    });
+                    navigation.closeDrawer();
+                  }}
+                >
+                  {(forAgent) =>
+                    projectAgents.map((agent: any) =>
+                      renderAgentRow(
+                        agent,
+                        project,
+                        forAgent(agent.id, [
+                          ...sessionsForAgent(agent.id),
+                          ...archivedForAgent(agent.id),
+                        ]),
+                      ),
                     )
-                  : [];
-              return (
-                <View key={project.id} testID={`drawer-project-row-${project.id}`}>
-                  {projectIndex > 0 && <View style={styles.projectDivider} />}
-                  <View style={styles.projectHeaderRow}>
-                    <TouchableOpacity
-                      testID={`drawer-project-${project.id}`}
-                      style={[styles.projectHeader, { flex: 1 }]}
-                      onPress={() => {
-                        if (canCollapse) toggleProjectCollapse(project.id);
-                        else if (projectAgents[0]) toggleAgentExpanded(projectAgents[0].id);
-                      }}
-                      onLongPress={() => {
-                        const ids = projects.map((p: any) => p.id);
-                        const at = ids.indexOf(project.id);
-                        const buttons: any[] = [];
-                        if (at > 0) {
-                          buttons.push({
-                            text: 'Move up',
-                            onPress: () => moveProject(project.id, -1),
-                          });
-                        }
-                        if (at >= 0 && at < ids.length - 1) {
-                          buttons.push({
-                            text: 'Move down',
-                            onPress: () => moveProject(project.id, 1),
-                          });
-                        }
-                        buttons.push({ text: 'Cancel', style: 'cancel' });
-                        Alert.alert(project.name, 'Reorder project', buttons);
-                      }}
-                    >
-                      <ProjectIcon project={project} style={styles.projectDot} />
-                      <Text style={styles.projectName} numberOfLines={1}>
-                        {project.name}
-                        {workflow ? <Text style={styles.workflowTag}> Wf</Text> : null}
-                      </Text>
-                      {project.visibility === 'private' && (
-                        <HubIcon
-                          name="Lock"
-                          size={11}
-                          color={colors.gray500}
-                          accessibilityLabel="Private project"
-                        />
-                      )}
-                      {canCollapse && (
-                        <Text style={styles.collapseIcon}>{isCollapsed ? '\u25B8' : '\u25BE'}</Text>
-                      )}
-                    </TouchableOpacity>
-                  </View>
-
-                  {!isCollapsed && (
-                    <>
-                      <ProjectSessionSections
-                        key={`${getApiBaseUrl()}:${collapseAccountKey}:${project.id}`}
-                        projectId={project.id}
-                        scopeKey={`${getApiBaseUrl()}:${collapseAccountKey}`}
-                        refreshKey={kanbanRefreshKey}
-                        sessions={projectAgents
-                          .filter((a: any) => !isSidebarHiddenAgent(a))
-                          .flatMap((agent: any) => [
-                            ...sessionsForAgent(agent.id),
-                            ...archivedForAgent(agent.id),
-                          ])}
-                        agentId={
-                          (
-                            projectAgents.find(
-                              (a: any) => a.id === activeAgentId && !isSidebarHiddenAgent(a),
-                            ) ||
-                            projectAgents.find((a: any) => a.role === 'dev') ||
-                            projectAgents.find((a: any) => !isSidebarHiddenAgent(a))
-                          )?.id
-                        }
-                        onNewSession={async (agentId: string, options?: SectionCreateOptions) => {
-                          await handleNewSession(agentId, options);
-                          navigation.navigate('Chat');
-                          navigation.closeDrawer();
-                        }}
-                        onOpenEpic={(epicId) => {
-                          navigation.navigate('EpicDetail', {
-                            projectId: project.id,
-                            project,
-                            epicId,
-                          });
-                          navigation.closeDrawer();
-                        }}
-                      >
-                        {(section, first, create) =>
-                          projectAgents.map((agent: any) =>
-                            renderAgentRow(agent, project, section, first, create),
-                          )
-                        }
-                      </ProjectSessionSections>
-                      {renderProjectMenu(project)}
-                    </>
-                  )}
-                  {actionableWhileCollapsed.length > 0 && (
-                    <View style={styles.collapsedActionable} testID="project-collapsed-actionable">
-                      {actionableWhileCollapsed.map((session: any) => (
-                        <TouchableOpacity
-                          key={session.id}
-                          style={styles.sessionItem}
-                          onPress={() =>
-                            focusSession(session.agent_id || activeAgentId, session.id)
-                          }
-                          onLongPress={() => confirmDeleteSession(session.id, session)}
-                          delayLongPress={400}
-                        >
-                          <SessionStateIcon
-                            state={deriveSessionState(session, {
-                              activeTaskSessionIds: activeTasks,
-                              finalizeStatusBySession,
-                              needsInputBySession,
-                            })}
-                            testID={`session-state-icon-${session.id}`}
-                            pollerNextRunAt={session.poller_next_run_at}
-                          />
-                          <Text style={styles.sessionName} numberOfLines={1}>
-                            {session.name}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  )}
-                </View>
-              );
-            })}
-          </>
-        )}
+                  }
+                </ProjectSessionSections>
+                {renderProjectMenu(project)}
+              </View>
+            );
+          })()}
+        </>
       </ScrollView>
 
       {/* Footer matches the web sidebar: Settings, then the version line

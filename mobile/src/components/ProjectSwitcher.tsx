@@ -15,6 +15,7 @@ import {
   EMPTY_PROJECT_GROUPS,
   UNGROUPED_LABEL,
   groupProjectsByLabel,
+  moveProjectInSection,
   hubHost,
   normalizeProjectGroups,
   renameGroupRequests,
@@ -49,6 +50,8 @@ export interface ProjectSwitcherContentProps {
   onSaveEdit: () => void;
   onClearGroup: (projectId: string) => void;
   onAddProject?: () => void;
+  /** Saves a new project order (every project id); adds up / down to each row. */
+  onReorder?: (projectIds: string[]) => void;
 }
 
 /** The switcher list: search, the person's groups with Ungrouped last, row actions. */
@@ -66,9 +69,23 @@ export function ProjectSwitcherContent({
   onSaveEdit,
   onClearGroup,
   onAddProject,
+  onReorder,
 }: ProjectSwitcherContentProps) {
   const sections = groupProjectsByLabel(projects, groups, query);
   const hasLabels = sections.some((s) => s.label !== null);
+  // Reorder against the unfiltered sections so a search cannot hide a neighbour.
+  const reorderTo = (projectId: string, direction: -1 | 1) => {
+    if (!onReorder) return null;
+    const section = groupProjectsByLabel(projects, groups).find((s) =>
+      s.projects.some((p) => p.id === projectId),
+    );
+    return moveProjectInSection(
+      projects.map((p) => p.id),
+      section?.projects.map((p) => p.id) ?? [],
+      projectId,
+      direction,
+    );
+  };
   return (
     <View style={styles.sheet}>
       <TextInput
@@ -120,6 +137,25 @@ export function ProjectSwitcherContent({
                           {hubLabel}
                         </Text>
                       </TouchableOpacity>
+                      {([-1, 1] as const).map((direction) => {
+                        const next = reorderTo(project.id, direction);
+                        if (!next || !onReorder) return null;
+                        const word = direction < 0 ? 'up' : 'down';
+                        return (
+                          <TouchableOpacity
+                            key={word}
+                            testID={`project-switcher-move-${word}-${project.id}`}
+                            style={styles.rowAction}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Move ${project.name} ${word}`}
+                            onPress={() => onReorder(next)}
+                          >
+                            <Text style={styles.rowActionText}>
+                              {direction < 0 ? '\u2191' : '\u2193'}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
                       <TouchableOpacity
                         testID={`project-switcher-set-group-${project.id}`}
                         style={styles.rowAction}
@@ -207,11 +243,13 @@ export default function ProjectSwitcher({
   activeProjectId,
   onSelect,
   onAddProject,
+  onReorder,
 }: {
   projects: MobileSwitcherProject[];
   activeProjectId: string | null;
   onSelect: (projectId: string) => void;
   onAddProject?: () => void;
+  onReorder?: (projectIds: string[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -317,6 +355,7 @@ export default function ProjectSwitcher({
                 close();
                 onSelect(id);
               }}
+              onReorder={onReorder}
               onStartEdit={setEdit}
               onEditChange={(value) => setEdit((e) => (e ? { ...e, value } : e))}
               onSaveEdit={saveEdit}

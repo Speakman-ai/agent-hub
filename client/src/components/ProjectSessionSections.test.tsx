@@ -13,22 +13,26 @@ vi.mock('../utils/api', () => ({ api: state }));
 vi.mock('../utils/codeMode', () => ({ isDesktopLocalUi: () => state.localUi }));
 vi.mock('../utils/clientMachine', () => ({ clientMachineId: () => state.machineId }));
 const mac = { machineId: 'mac', machineName: 'Ryan Mac', linked: true };
+const devSessions = [
+  { id: 'cloud' },
+  {
+    id: 'local',
+    runner_kind: 'desktop',
+    runner_machine_id: 'mac',
+    runner_machine_name: 'Ryan Mac',
+  },
+];
 const props = () => ({
   project: { id: 'p', remoteLink: { gateway: true } },
   scopeKey: 'alice',
-  agentId: 'dev',
-  sessions: [
-    { id: 'cloud' },
-    {
-      id: 'local',
-      runner_kind: 'desktop',
-      runner_machine_id: 'mac',
-      runner_machine_name: 'Ryan Mac',
-    },
-  ],
+  agentIds: ['dev'],
+  fallbackAgentId: 'dev',
   onNewSession: vi.fn(),
   onNavigate: vi.fn(),
-  children: (section: any) => section.sessions.map((s: any) => <span key={s.id}>{s.id}</span>),
+  children: (forAgent: any) =>
+    forAgent('dev', devSessions).render((section: any) =>
+      section.sessions.map((s: any) => <span key={s.id}>{s.id}</span>),
+    ),
 });
 beforeEach(() => {
   state.localUi = false;
@@ -132,5 +136,73 @@ describe('project run sections', () => {
     expect(screen.queryByText('Old account machine')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'New session in Ryan Mac' }));
     expect(p.onNewSession).not.toHaveBeenCalled();
+  });
+
+  it("nests each agent's sessions and epics under its own sections and creates for that agent", async () => {
+    state.localUi = true;
+    state.machineId = 'mac';
+    state.getEpics.mockResolvedValue([
+      {
+        id: 'docs-epic',
+        name: 'Docs epic',
+        manager_state: 'orchestrating',
+        manager_agent_id: 'docs',
+      },
+      { id: 'orphan', name: 'Orphan epic', autonomous: 1 },
+    ]);
+    const onNewSession = vi.fn();
+    const byAgent: Record<string, any[]> = {
+      dev: [
+        { id: 'dev-cloud' },
+        { id: 'dev-local', runner_kind: 'desktop', runner_machine_id: 'mac' },
+      ],
+      docs: [
+        { id: 'docs-cloud' },
+        { id: 'docs-local', runner_kind: 'desktop', runner_machine_id: 'mac' },
+      ],
+    };
+    render(
+      <ProjectSessionSections
+        project={{ id: 'p', remoteLink: { gateway: true } }}
+        scopeKey="alice"
+        agentIds={['dev', 'docs']}
+        fallbackAgentId="dev"
+        onNewSession={onNewSession}
+        onNavigate={vi.fn()}
+      >
+        {(forAgent) =>
+          ['dev', 'docs'].map((id) => (
+            <div key={id} data-testid={`agent-${id}`}>
+              {forAgent(id, byAgent[id]).render((section) =>
+                section.sessions.map((s) => <span key={s.id}>{s.id}</span>),
+              )}
+            </div>
+          ))
+        }
+      </ProjectSessionSections>,
+    );
+    const docs = screen.getByTestId('agent-docs');
+    await within(docs).findByText('Docs epic');
+    const docsCloud = within(docs).getByRole('region', { name: 'Cloud' });
+    const docsLocal = within(docs).getByRole('region', { name: 'Local this machine' });
+    expect(within(docsCloud).getByText('docs-cloud')).toBeInTheDocument();
+    expect(within(docsLocal).getByText('docs-local')).toBeInTheDocument();
+    expect(within(docs).queryByText(/^dev-/)).not.toBeInTheDocument();
+    expect(within(docs).queryByText('Orphan epic')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('agent-dev')).getByText('Orphan epic')).toBeInTheDocument();
+    await act(async () =>
+      fireEvent.click(
+        within(docsLocal).getByRole('button', { name: 'New session in Local this machine' }),
+      ),
+    );
+    expect(onNewSession).toHaveBeenLastCalledWith('docs', {
+      runner: { kind: 'desktop', machineId: 'mac' },
+    });
+    const devCloud = within(screen.getByTestId('agent-dev')).getByRole('region', { name: 'Cloud' });
+    await act(async () =>
+      fireEvent.click(within(devCloud).getByRole('button', { name: 'New session in Cloud' })),
+    );
+    expect(onNewSession).toHaveBeenLastCalledWith('dev');
+    expect(state.getEpics).toHaveBeenCalledTimes(1);
   });
 });

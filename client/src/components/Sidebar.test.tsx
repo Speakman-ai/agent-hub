@@ -1,9 +1,15 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import Sidebar from './Sidebar';
 import { api } from '../utils/api';
 import { saveConnectionConfig } from '../utils/connection';
 import { HUB_WORKSPACE_PANES, type HubWorkspacePane } from '@shared/utils/hub';
+
+const codeModeFlags = vi.hoisted(() => ({ localUi: false }));
+vi.mock('../utils/codeMode', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/codeMode')>()),
+  isDesktopLocalUi: () => codeModeFlags.localUi,
+}));
 
 (vi as any).mock('./KanbanSidebarEpicsPanel.jsx', () => ({
   default: () => <div data-testid="kanban-sidebar-epics-panel" />,
@@ -11,6 +17,7 @@ import { HUB_WORKSPACE_PANES, type HubWorkspacePane } from '@shared/utils/hub';
 
 // getServerBase is invoked from a useEffect that fetches /api/health. Stub fetch.
 beforeEach(() => {
+  codeModeFlags.localUi = false;
   localStorage.clear();
   (globalThis as any).fetch = vi.fn().mockResolvedValue({
     ok: true,
@@ -529,38 +536,6 @@ describe('Sidebar — actionable session visibility', () => {
     expect(screen.queryByTestId('agent-sessions-list')).not.toBeInTheDocument();
   });
 
-  it('renders an actionable-only branch when the project is collapsed', () => {
-    render(<Sidebar {...buildProps()} />);
-
-    // The project row is a button containing the project name + chevron span.
-    // Click it to toggle project collapse.
-    fireEvent.click(screen.getByText('Test Project' as any) as any);
-
-    // Project-collapsed fallback should render with only actionable sessions.
-    const collapsedPanel = screen.getByTestId('project-collapsed-actionable');
-    expect(within(collapsedPanel).getByText('Running task')).toBeInTheDocument();
-    expect(within(collapsedPanel).getByText('PR ready session')).toBeInTheDocument();
-    expect(within(collapsedPanel).queryByText('Idle session')).not.toBeInTheDocument();
-    expect(within(collapsedPanel).queryByTestId('pr-ready-indicator')).not.toBeInTheDocument();
-
-    // Standard sessions list should be gone.
-    expect(screen.queryByTestId('agent-sessions-list')).not.toBeInTheDocument();
-  });
-
-  it('does not render the project-collapsed fallback when there are no actionable sessions', () => {
-    const props = buildProps({
-      sessions: [{ id: 's-idle-only', name: 'Only idle session' }],
-      activeTaskSessionIds: {},
-      changesReadyBySession: {},
-    });
-    render(<Sidebar {...props} />);
-
-    fireEvent.click(screen.getByText('Test Project' as any) as any); // collapse project
-
-    expect(screen.queryByTestId('project-collapsed-actionable')).not.toBeInTheDocument();
-    expect(screen.queryByText('Only idle session')).not.toBeInTheDocument();
-  });
-
   it('keeps Resolve PR sessions with changes_ready visible when the agent is collapsed', () => {
     // Reviewer feedback (PR #839): Resolve-PR sessions that only have
     // `changes_ready` must stay visible in the collapsed sidebar so users can
@@ -583,22 +558,6 @@ describe('Sidebar — actionable session visibility', () => {
     expect(screen.getByTestId('agent-sessions-list')).toBeInTheDocument();
     // But the misleading "create PR" pulse must not appear for the Resolve PR title.
     expect(screen.queryByTestId('pr-ready-indicator')).not.toBeInTheDocument();
-  });
-
-  it('keeps Resolve PR sessions with changes_ready visible in the project-collapsed actionable list', () => {
-    const props = buildProps({
-      sessions: [{ id: 's-resolve', name: '[Resolve PR #77] Fix thing' }],
-      activeTaskSessionIds: {},
-      changesReadyBySession: { 's-resolve': { branch: 'fix/77' } },
-    });
-    render(<Sidebar {...props} />);
-
-    fireEvent.click(screen.getByText('Test Project' as any) as any); // collapse project
-
-    const collapsedPanel = screen.getByTestId('project-collapsed-actionable');
-    expect(within(collapsedPanel).getByText('[Resolve PR #77] Fix thing')).toBeInTheDocument();
-    // No misleading "create PR" pulse on the Resolve PR row.
-    expect(within(collapsedPanel).queryByTestId('pr-ready-indicator')).not.toBeInTheDocument();
   });
 
   it('shows external-link control for Resolve PR sessions with changes_ready when githubRepo is set', () => {
@@ -637,24 +596,6 @@ describe('Sidebar — actionable session visibility', () => {
     expect(within(list).getByText('[Resolve PR #88] Fix thing')).toBeInTheDocument();
     expect(within(list).queryByTestId('pr-ready-indicator')).not.toBeInTheDocument();
     expect(within(list).queryByTestId('resolve-pr-external-link')).not.toBeInTheDocument();
-  });
-
-  it('omits the create-PR pulse in project-collapsed actionable rows for Resolve PR + changes_ready without a PR URL', () => {
-    const props = buildProps({
-      sessions: [{ id: 's-resolve-run', name: '[Resolve PR #3] work' }],
-      activeTaskSessionIds: { 's-resolve-run': true },
-      changesReadyBySession: { 's-resolve-run': { branch: 'fix/3' } },
-    });
-    render(<Sidebar {...props} />);
-
-    fireEvent.click(screen.getByText('Test Project' as any) as any);
-
-    const collapsedPanel = screen.getByTestId('project-collapsed-actionable');
-    expect(within(collapsedPanel).getByText('[Resolve PR #3] work')).toBeInTheDocument();
-    expect(within(collapsedPanel).queryByTestId('pr-ready-indicator')).not.toBeInTheDocument();
-    expect(
-      within(collapsedPanel).queryByTestId('resolve-pr-external-link'),
-    ).not.toBeInTheDocument();
   });
 });
 
@@ -766,24 +707,6 @@ describe('Sidebar — finalize-driven session states', () => {
     expect(screen.getByTestId('session-state-icon-s-1')).toHaveAttribute(
       'data-session-state',
       'waiting_for_user_input',
-    );
-  });
-
-  it('keeps the state icon in the project-collapsed actionable list', () => {
-    const props = buildProps({
-      sessions: [{ id: 's-ready', name: 'Finalized session' }],
-      activeTaskSessionIds: {},
-      changesReadyBySession: {},
-      finalizeStatusBySession: { 's-ready': 'ready_to_push' },
-    });
-    render(<Sidebar {...props} />);
-
-    fireEvent.click(screen.getByText('Test Project' as any) as any); // collapse project
-
-    const collapsedPanel = screen.getByTestId('project-collapsed-actionable');
-    expect(within(collapsedPanel).getByTestId('session-state-icon-s-ready')).toHaveAttribute(
-      'data-session-state',
-      'pending_push',
     );
   });
 });
@@ -1011,172 +934,6 @@ describe('Sidebar — reviewer agents are hidden from the agent list', () => {
   });
 });
 
-describe('Sidebar — project reordering (drag & drop)', () => {
-  const THREE_PROJECTS = [
-    {
-      id: 'p-alpha',
-      name: 'Alpha',
-      color: '#22d3ee',
-      agents: [{ id: 'p-alpha-a', name: 'Alpha A', color: '#22d3ee', active: true }],
-    },
-    {
-      id: 'p-beta',
-      name: 'Beta',
-      color: '#a78bfa',
-      agents: [{ id: 'p-beta-a', name: 'Beta A', color: '#a78bfa', active: true }],
-    },
-    {
-      id: 'p-gamma',
-      name: 'Gamma',
-      color: '#fb7185',
-      agents: [{ id: 'p-gamma-a', name: 'Gamma A', color: '#fb7185', active: true }],
-    },
-  ];
-
-  // Helper: fire a drag sequence that mirrors what the browser does.
-  // jsdom's DataTransfer is incomplete, so we stub setData/getData via a
-  // shared Map and pass that through every event's dataTransfer.
-  const buildDataTransfer = () => {
-    const store = new Map();
-    return {
-      setData: (k: any, v: any) => store.set(k, v),
-      getData: (k: any) => store.get(k) || '',
-      effectAllowed: '',
-      dropEffect: '',
-    };
-  };
-
-  it('exposes a draggable grip handle on each project when onReorderProjects is provided', () => {
-    render(<Sidebar {...buildProps({ projects: THREE_PROJECTS, onReorderProjects: vi.fn() })} />);
-    const grip = screen.getByTestId('sidebar-project-drag-handle-p-alpha');
-    expect(grip.getAttribute('draggable')).toBe('true');
-    expect(grip.getAttribute('data-drag-handle')).not.toBeNull();
-    // The row itself stays non-draggable so clicks on agent links and the
-    // collapse chevron don't accidentally initiate a reorder gesture.
-    const alphaRow = screen.getByTestId('sidebar-project-row-p-alpha');
-    expect(alphaRow.getAttribute('draggable')).not.toBe('true');
-  });
-
-  it('does not render the grip handle when onReorderProjects is omitted', () => {
-    render(<Sidebar {...buildProps({ projects: THREE_PROJECTS })} />);
-    expect(screen.queryByTestId('sidebar-project-drag-handle-p-alpha')).not.toBeInTheDocument();
-  });
-
-  it('invokes onReorderProjects with the new id order when a project is dragged onto another', () => {
-    const onReorderProjects = vi.fn();
-    render(<Sidebar {...buildProps({ projects: THREE_PROJECTS, onReorderProjects })} />);
-    const alphaHandle = screen.getByTestId('sidebar-project-drag-handle-p-alpha');
-    const gammaRow = screen.getByTestId('sidebar-project-row-p-gamma');
-
-    const dt = buildDataTransfer();
-    fireEvent.dragStart(alphaHandle, { dataTransfer: dt });
-    fireEvent.dragOver(gammaRow, { dataTransfer: dt });
-    fireEvent.drop(gammaRow, { dataTransfer: dt });
-
-    // Drop-on semantics: dropping Alpha onto Gamma inserts Alpha at
-    // Gamma's slot (Gamma shifts down). Source travelling forward (idx 0
-    // → idx 2) so insertIdx = 2 - 1 = 1. Result: [beta, alpha, gamma].
-    expect(onReorderProjects!).toHaveBeenCalledTimes(1);
-    expect(onReorderProjects!).toHaveBeenCalledWith(['p-beta', 'p-alpha', 'p-gamma']);
-  });
-
-  it('inserts at the target slot when dragging backward', () => {
-    const onReorderProjects = vi.fn();
-    render(<Sidebar {...buildProps({ projects: THREE_PROJECTS, onReorderProjects })} />);
-    const gammaHandle = screen.getByTestId('sidebar-project-drag-handle-p-gamma');
-    const alphaRow = screen.getByTestId('sidebar-project-row-p-alpha');
-
-    const dt = buildDataTransfer();
-    fireEvent.dragStart(gammaHandle, { dataTransfer: dt });
-    fireEvent.dragOver(alphaRow, { dataTransfer: dt });
-    fireEvent.drop(alphaRow, { dataTransfer: dt });
-
-    // Source travelling backward (idx 2 → idx 0) so insertIdx stays at 0.
-    // Result: [gamma, alpha, beta].
-    expect(onReorderProjects!).toHaveBeenCalledWith(['p-gamma', 'p-alpha', 'p-beta']);
-  });
-
-  it('is a no-op when a project is dropped on itself', () => {
-    const onReorderProjects = vi.fn();
-    render(<Sidebar {...buildProps({ projects: THREE_PROJECTS, onReorderProjects })} />);
-    const betaHandle = screen.getByTestId('sidebar-project-drag-handle-p-beta');
-    const betaRow = screen.getByTestId('sidebar-project-row-p-beta');
-    const dt = buildDataTransfer();
-    fireEvent.dragStart(betaHandle, { dataTransfer: dt });
-    // The row's onDragOver early-returns when source === target, so the
-    // drop indicator never lights up and onReorderProjects stays unused.
-    fireEvent.dragOver(betaRow, { dataTransfer: dt });
-    fireEvent.drop(betaRow, { dataTransfer: dt });
-    expect(onReorderProjects!).not.toHaveBeenCalled();
-  });
-
-  it('exposes an end-of-list drop zone only while a drag is in progress', () => {
-    const onReorderProjects = vi.fn();
-    const { rerender: _rerender } = render(
-      <Sidebar {...buildProps({ projects: THREE_PROJECTS, onReorderProjects })} />,
-    );
-    // No drag yet → no sentinel.
-    expect(screen.queryByTestId('sidebar-project-drop-zone-end')).not.toBeInTheDocument();
-
-    const alphaHandle = screen.getByTestId('sidebar-project-drag-handle-p-alpha');
-    const dt = buildDataTransfer();
-    fireEvent.dragStart(alphaHandle, { dataTransfer: dt });
-
-    // Mid-drag → sentinel is present.
-    expect(screen.getByTestId('sidebar-project-drop-zone-end')).toBeInTheDocument();
-  });
-
-  it('moves the dragged project to the last position when dropped on the end-of-list zone', () => {
-    const onReorderProjects = vi.fn();
-    render(<Sidebar {...buildProps({ projects: THREE_PROJECTS, onReorderProjects })} />);
-    const alphaHandle = screen.getByTestId('sidebar-project-drag-handle-p-alpha');
-    const dt = buildDataTransfer();
-    fireEvent.dragStart(alphaHandle, { dataTransfer: dt });
-
-    const endZone = screen.getByTestId('sidebar-project-drop-zone-end');
-    fireEvent.dragOver(endZone, { dataTransfer: dt });
-    fireEvent.drop(endZone, { dataTransfer: dt });
-
-    // Alpha removed from slot 0, pushed to the back. Result: [beta, gamma, alpha].
-    expect(onReorderProjects!).toHaveBeenCalledTimes(1);
-    expect(onReorderProjects!).toHaveBeenCalledWith(['p-beta', 'p-gamma', 'p-alpha']);
-  });
-
-  it('survives a dragLeave whose relatedTarget is a descendant (no throw, drop still wires)', () => {
-    // Reviewer feedback (3/10 non-blocking): leaving the project row into
-    // a child (e.g. an agent link in the same row) used to clear
-    // `dragOverProjectId`, making the drop indicator flicker. The
-    // handler now guards with `currentTarget.contains(relatedTarget)`.
-    //
-    // Verifying the flicker visually requires React state to propagate
-    // across separate `fireEvent` calls, which it does not reliably do
-    // in jsdom under React 18's auto-batching. Instead this test pins
-    // the handler's surface contract: passing a Node-valued
-    // relatedTarget must not throw and must not break the subsequent
-    // drop. The visual behaviour is exercised by the production code
-    // path (`currentTarget.contains(relatedTarget)`) and is small enough
-    // to verify by reading.
-    const onReorderProjects = vi.fn();
-    render(<Sidebar {...buildProps({ projects: THREE_PROJECTS, onReorderProjects })} />);
-    const alphaHandle = screen.getByTestId('sidebar-project-drag-handle-p-alpha');
-    const gammaRow = screen.getByTestId('sidebar-project-row-p-gamma');
-    const dt = buildDataTransfer();
-    fireEvent.dragStart(alphaHandle, { dataTransfer: dt });
-    fireEvent.dragOver(gammaRow, { dataTransfer: dt });
-
-    // Simulate the pointer crossing into a child element of gammaRow.
-    const childOfGamma = gammaRow.querySelector('button');
-    expect(childOfGamma!).not.toBeNull();
-    expect(() => {
-      fireEvent.dragLeave(gammaRow, { relatedTarget: childOfGamma, dataTransfer: dt });
-    }).not.toThrow();
-
-    // Drop still routes through dataTransfer and produces the expected reorder.
-    fireEvent.drop(gammaRow, { dataTransfer: dt });
-    expect(onReorderProjects!).toHaveBeenCalledWith(['p-beta', 'p-alpha', 'p-gamma']);
-  });
-});
-
 describe('Sidebar — project pages live in the top bar', () => {
   it('lists no project page links or project switcher', () => {
     render(
@@ -1216,7 +973,7 @@ describe('Sidebar kanban board mode', () => {
     });
   });
 
-  it('shows the kanban board panel above the Projects section', () => {
+  it('shows the kanban board panel above the agents', () => {
     render(
       <Sidebar
         {...buildProps({
@@ -1233,7 +990,7 @@ describe('Sidebar kanban board mode', () => {
       />,
     );
 
-    expect(screen.getByText('Projects')).toBeInTheDocument();
+    expect(screen.getByText('Agents')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-new-project-cta')).toBeInTheDocument();
     expect(screen.getByTestId('kanban-sidebar-epics-panel')).toBeInTheDocument();
   });
@@ -1294,88 +1051,6 @@ describe('Sidebar — retired Designs and outer-orchestration chrome', () => {
       />,
     );
     expect(screen.queryByText('Outer orchestration')).not.toBeInTheDocument();
-  });
-});
-
-describe('Sidebar — workflow projects collapse like multi-agent ones', () => {
-  // Regression: workflow projects are always seeded with exactly ONE agent, so
-  // they fell into the single-agent "auto-expand" path — no collapse chevron,
-  // header click toggled the agent instead of the project, and the menu/agents
-  // could never be fully hidden. They must collapse like any other project.
-  const workflowProps = (overrides: any = {}) =>
-    buildProps({
-      projects: [
-        {
-          id: PROJECT_ID,
-          name: 'Workflow Project',
-          color: '#22d3ee',
-          mode: 'workflow',
-          agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-        },
-      ],
-      ...overrides,
-    });
-
-  it('fully collapses a single-agent workflow project on header click', () => {
-    render(<Sidebar {...workflowProps()} />);
-
-    // Expanded by default: the agents block (with the auto-expanded active
-    // agent's sessions) is visible.
-    expect(screen.getByTestId(`sidebar-project-agents-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.getByTestId('agent-sessions-list')).toBeInTheDocument();
-
-    // The header must expose a collapse chevron (▾ when expanded).
-    const header = screen.getByText('Workflow Project').closest('button');
-    expect(header).not.toBeNull();
-    expect(header!.textContent).toContain('▾');
-
-    // Clicking the header collapses the WHOLE project, not just the agent.
-    fireEvent.click(screen.getByText('Workflow Project') as any);
-
-    expect(screen.queryByTestId(`sidebar-project-agents-${PROJECT_ID}`)).not.toBeInTheDocument();
-    expect(screen.queryByTestId('agent-sessions-list')).not.toBeInTheDocument();
-    // Chevron flips to the collapsed glyph.
-    expect(screen.getByText('Workflow Project').closest('button')!.textContent).toContain('▸');
-  });
-
-  it('still surfaces actionable sessions behind a collapsed workflow project', () => {
-    render(<Sidebar {...workflowProps()} />);
-    fireEvent.click(screen.getByText('Workflow Project') as any);
-
-    // Running / PR-ready sessions remain reachable via the collapsed fallback.
-    const collapsedPanel = screen.getByTestId('project-collapsed-actionable');
-    expect(within(collapsedPanel).getByText('Running task')).toBeInTheDocument();
-    expect(within(collapsedPanel).getByText('PR ready session')).toBeInTheDocument();
-    expect(within(collapsedPanel).queryByText('Idle session')).not.toBeInTheDocument();
-  });
-
-  it('leaves a regular single-agent project on the auto-expand path (no full collapse)', () => {
-    // A non-workflow single-agent project keeps its historical behavior: the
-    // header toggles the agent's session list, and there is no collapse chevron.
-    render(
-      <Sidebar
-        {...buildProps({
-          projects: [
-            {
-              id: PROJECT_ID,
-              name: 'Solo Project',
-              color: '#22d3ee',
-              agents: [{ id: AGENT_ID, name: 'Primary Agent', color: '#22d3ee', active: true }],
-            },
-          ],
-        })}
-      />,
-    );
-
-    const header = screen.getByText('Solo Project').closest('button');
-    // No collapse chevron on a regular single-agent project.
-    expect(header!.textContent).not.toContain('▾');
-    expect(header!.textContent).not.toContain('▸');
-
-    fireEvent.click(screen.getByText('Solo Project') as any);
-    // Header click collapses the AGENT's sessions, not the project.
-    expect(screen.getByTestId(`sidebar-project-agents-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.queryByTestId('agent-sessions-list')).not.toBeInTheDocument();
   });
 });
 
@@ -1448,15 +1123,6 @@ describe('Sidebar Google Chat link', () => {
   });
 });
 
-describe('Sidebar project icons', () => {
-  it('shows every project as a folder', () => {
-    const props = buildProps();
-    props.projects[0].icon = 'Rocket';
-    render(<Sidebar {...props} />);
-    expect(screen.getAllByTestId('project-icon')[0]).toHaveAttribute('data-icon', 'Folder');
-  });
-});
-
 describe('Sidebar organization sections', () => {
   const org = {
     id: 'org-1',
@@ -1474,7 +1140,7 @@ describe('Sidebar organization sections', () => {
     vi.restoreAllMocks();
   });
 
-  it('lists every project and scopes the organization to the active project', async () => {
+  it('lists the active project only and scopes the organization to it', async () => {
     const other = {
       id: 'org-2',
       serverId: 'server-1',
@@ -1503,13 +1169,15 @@ describe('Sidebar organization sections', () => {
     expect(await screen.findByTestId('sidebar-org-agents-heading')).toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-org-switch')).not.toBeInTheDocument();
     expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-project-row-proj-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-project-row-proj-2')).not.toBeInTheDocument();
 
     // Switching projects in the top bar makes another agent active.
     view.rerender(
       <Sidebar {...buildProps({ projects, onSelectOrganization, activeAgentId: 'agent-3' })} />,
     );
     await waitFor(() => expect(onSelectOrganization).toHaveBeenLastCalledWith('independent'));
+    expect(screen.getByTestId('sidebar-project-row-proj-2')).toBeInTheDocument();
+    expect(screen.queryByTestId(`sidebar-project-row-${PROJECT_ID}`)).not.toBeInTheDocument();
   });
 
   it('has no standalone Organization Settings footer button', async () => {
@@ -1849,5 +1517,193 @@ describe('Sidebar session folders', () => {
 
     fireEvent.click(screen.getByTestId('session-folder-delete-f-empty'));
     expect(handlers.onDeleteSessionFolder).toHaveBeenCalledWith(AGENT_ID, 'f-empty');
+  });
+});
+
+describe('Sidebar — selected project only, agents nest their run locations', () => {
+  const agentProject = (id: string, agents: Array<[string, string]>) => ({
+    id,
+    name: `Project ${id}`,
+    color: '#22d3ee',
+    agents: agents.map(([agentId, name]) => ({ id: agentId, name, color: '#fff', active: true })),
+  });
+  const threeProjects = [
+    agentProject('p1', [['a1', 'Alpha Dev']]),
+    agentProject('p2', [
+      ['b1', 'Beta Dev'],
+      ['b2', 'Beta Docs'],
+    ]),
+    agentProject('p3', [['c1', 'Gamma Dev']]),
+  ];
+  const onMac = (id: string, name: string, machine = 'mac', machineName = 'Ryan Mac') => ({
+    id,
+    name,
+    runner_kind: 'desktop',
+    runner_machine_id: machine,
+    runner_machine_name: machineName,
+  });
+  const agentHeaders = () => screen.getAllByLabelText(/^(Collapse|Expand) .* sessions$/);
+  let spies: Array<{ mockRestore: () => void }> = [];
+  beforeEach(() => {
+    spies = [
+      vi.spyOn(api, 'getProjectDesktopRunners').mockResolvedValue({
+        runners: [{ machineId: 'mac', machineName: 'Ryan Mac', linked: true }],
+      }),
+      vi.spyOn(api, 'getEpics').mockResolvedValue([]),
+    ];
+  });
+  afterEach(() => spies.forEach((s) => s.mockRestore()));
+
+  it('renders only the project picked in the switcher and swaps without a reload', () => {
+    const props = buildProps({
+      projects: threeProjects,
+      activeAgentId: 'a1',
+      selectedProjectId: 'p2',
+      sessionsByAgentId: {},
+    });
+    const view = render(<Sidebar {...props} />);
+    expect(screen.getByTestId('sidebar-project-row-p2')).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-project-row-p1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-project-row-p3')).not.toBeInTheDocument();
+    expect(screen.getByText('Beta Dev')).toBeInTheDocument();
+    expect(screen.getByText('Beta Docs')).toBeInTheDocument();
+    expect(screen.queryByText('Alpha Dev')).not.toBeInTheDocument();
+    expect(screen.queryByText('Gamma Dev')).not.toBeInTheDocument();
+
+    view.rerender(<Sidebar {...props} selectedProjectId="p3" />);
+    expect(screen.getByText('Gamma Dev')).toBeInTheDocument();
+    expect(screen.queryByText('Beta Dev')).not.toBeInTheDocument();
+    expect(agentHeaders()).toHaveLength(1);
+  });
+
+  it('shows each agent once with its own Cloud and machine sections and routes each +', async () => {
+    const onNewSession = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onNewSession,
+          sessionsByAgentId: {
+            [AGENT_ID]: [{ id: 'p-cloud', name: 'Primary cloud' }, onMac('p-mac', 'Primary mac')],
+            [OTHER_AGENT_ID]: [
+              { id: 's-cloud', name: 'Secondary cloud' },
+              onMac('s-mac', 'Secondary mac'),
+            ],
+          },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText('Expand Secondary Agent sessions'));
+    expect(agentHeaders()).toHaveLength(2);
+    expect(screen.getAllByText('Primary Agent')).toHaveLength(1);
+    expect(screen.getAllByText('Secondary Agent')).toHaveLength(1);
+    expect(screen.getAllByTestId('agent-sessions-list')).toHaveLength(2);
+    expect(screen.getAllByTestId(`session-actions-${AGENT_ID}`)).toHaveLength(1);
+
+    const primaryMac = await screen.findByTestId(`session-section-${AGENT_ID}-machine:mac`);
+    const primaryCloud = screen.getByTestId(`session-section-${AGENT_ID}-cloud`);
+    const secondaryMac = screen.getByTestId(`session-section-${OTHER_AGENT_ID}-machine:mac`);
+    const secondaryCloud = screen.getByTestId(`session-section-${OTHER_AGENT_ID}-cloud`);
+    expect(within(primaryCloud).getByText('Primary cloud')).toBeInTheDocument();
+    expect(within(primaryMac).getByText('Primary mac')).toBeInTheDocument();
+    expect(within(secondaryCloud).getByText('Secondary cloud')).toBeInTheDocument();
+    expect(within(secondaryMac).getByText('Secondary mac')).toBeInTheDocument();
+    for (const section of [primaryCloud, primaryMac]) {
+      expect(within(section).queryByText(/^Secondary/)).not.toBeInTheDocument();
+    }
+    for (const section of [secondaryCloud, secondaryMac]) {
+      expect(within(section).queryByText(/^Primary/)).not.toBeInTheDocument();
+    }
+    for (const name of ['Primary cloud', 'Primary mac', 'Secondary cloud', 'Secondary mac']) {
+      expect(screen.getAllByText(name)).toHaveLength(1);
+    }
+
+    const plus = (section: HTMLElement, label: string) =>
+      act(async () =>
+        fireEvent.click(within(section).getByRole('button', { name: `New session in ${label}` })),
+      );
+    await plus(secondaryMac, 'Ryan Mac');
+    expect(onNewSession).toHaveBeenLastCalledWith(OTHER_AGENT_ID, {
+      runner: { kind: 'desktop', machineId: 'mac' },
+    });
+    await plus(secondaryCloud, 'Cloud');
+    expect(onNewSession).toHaveBeenLastCalledWith(OTHER_AGENT_ID);
+    await plus(primaryMac, 'Ryan Mac');
+    expect(onNewSession).toHaveBeenLastCalledWith(AGENT_ID, {
+      runner: { kind: 'desktop', machineId: 'mac' },
+    });
+    await plus(primaryCloud, 'Cloud');
+    expect(onNewSession).toHaveBeenLastCalledWith(AGENT_ID);
+  });
+
+  it('keeps a running epic visible when the agent shows actionable sessions only', async () => {
+    (api.getEpics as any).mockResolvedValue([
+      {
+        id: 'epic-1',
+        name: 'Running epic',
+        manager_state: 'orchestrating',
+        manager_agent_id: AGENT_ID,
+      },
+    ]);
+    render(
+      <Sidebar
+        {...buildProps({
+          activeTaskSessionIds: {},
+          changesReadyBySession: {},
+          sessionsByAgentId: { [AGENT_ID]: [{ id: 'idle', name: 'Idle chat' }] },
+        })}
+      />,
+    );
+    await screen.findByText('Running epic');
+    fireEvent.click(screen.getByTitle('Show actionable only'));
+    expect(screen.queryByText('Idle chat')).not.toBeInTheDocument();
+    const cloud = screen.getByTestId(`session-section-${AGENT_ID}-cloud`);
+    expect(within(cloud).getByText('Running epic')).toBeInTheDocument();
+    expect(screen.queryByTestId(`session-section-${AGENT_ID}-machine:mac`)).not.toBeInTheDocument();
+  });
+
+  it('keeps an offline machine section with its reason and refuses to create there', async () => {
+    const onNewSession = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onNewSession,
+          sessionsByAgentId: {
+            [AGENT_ID]: [onMac('pc-chat', 'PC chat', 'pc', 'Office PC')],
+          },
+        })}
+      />,
+    );
+    const pc = await screen.findByTestId(`session-section-${AGENT_ID}-machine:pc`);
+    expect(within(pc).getByText('Offline: Office PC is not connected')).toBeInTheDocument();
+    expect(within(pc).getByText('PC chat')).toBeInTheDocument();
+    fireEvent.click(within(pc).getByRole('button', { name: 'New session in Office PC' }));
+    expect(onNewSession).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId('agent-sessions-list')).getByRole('alert')).toHaveTextContent(
+      'not connected',
+    );
+  });
+
+  it('shows a single Local section per agent for a project on this computer only', async () => {
+    codeModeFlags.localUi = true;
+    const onNewSession = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onNewSession,
+          sessionsByAgentId: { [AGENT_ID]: [{ id: 'l1', name: 'Local one' }] },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText('Expand Secondary Agent sessions'));
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual([
+      'Local',
+      'Local',
+    ]);
+    const secondaryLocal = screen.getByTestId(`session-section-${OTHER_AGENT_ID}-local`);
+    await act(async () =>
+      fireEvent.click(within(secondaryLocal).getByRole('button', { name: 'New session in Local' })),
+    );
+    expect(onNewSession).toHaveBeenCalledWith(OTHER_AGENT_ID);
+    expect(api.getProjectDesktopRunners).not.toHaveBeenCalled();
   });
 });

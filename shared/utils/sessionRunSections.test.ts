@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sessionRunSections } from './sessionRunSections';
+import { epicsForAgent, sessionRunSections } from './sessionRunSections';
 import { applyDesktopRunnerStatus } from './desktopRunSession';
 
 const cloud = { id: 'cloud' };
@@ -96,5 +96,24 @@ describe('sessionRunSections', () => {
       runnerError: 'Hub unreachable',
     });
     expect(sections[1].blockedReason).toBe('Hub unreachable');
+  });
+});
+
+describe('epicsForAgent', () => {
+  const epics = [
+    { id: 'dev-epic', name: 'Dev', manager_agent_id: 'dev' },
+    { id: 'docs-epic', name: 'Docs', manager_agent_id: 'docs' },
+    { id: 'orphan', name: 'No manager' },
+    { id: 'hidden', name: 'Hidden manager', manager_agent_id: 'reviewer' },
+  ];
+  const ids = ['dev', 'docs'];
+
+  it('lists each epic under exactly one agent', () => {
+    expect(epicsForAgent(epics, 'dev', ids, 'dev').map((e) => e.id)).toEqual([
+      'dev-epic',
+      'orphan',
+      'hidden',
+    ]);
+    expect(epicsForAgent(epics, 'docs', ids, 'dev').map((e) => e.id)).toEqual(['docs-epic']);
   });
 });

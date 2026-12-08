@@ -1,5 +1,5 @@
 import type { ReactTestRenderer } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 process.env.NODE_ENV = 'development';
 const React = (await import('react')).default;
@@ -172,7 +172,7 @@ async function flush() {
   });
 }
 
-describe('mobile DrawerContent collapsed-project hydration', () => {
+describe('mobile DrawerContent header and switcher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sharedSaverState.savers.length = 0;
@@ -211,6 +211,7 @@ describe('mobile DrawerContent collapsed-project hydration', () => {
     const renderer = await renderDrawer(nav);
     const switcher = renderer.root.find((n: any) => n.type === 'ProjectSwitcher');
     expect(switcher.props.activeProjectId).toBe('project-1');
+    expect(switcher.props.onReorder).toBe(testState.app.handleReorderProjects);
     TestRenderer.act(() => switcher.props.onSelect('project-1'));
     expect(testState.app.setActiveAgentId).toHaveBeenCalledWith('agent-1');
     expect(nav.navigate).toHaveBeenCalledWith('Chat');
@@ -226,73 +227,6 @@ describe('mobile DrawerContent collapsed-project hydration', () => {
     expect(nav.navigate).toHaveBeenCalledWith('ImportProject');
     expect(renderer.root.findAllByProps({ testID: 'server-picker' })).toHaveLength(0);
     expect(renderer.root.findAllByProps({ testID: 'server-picker-toggle' })).toHaveLength(0);
-  });
-
-  it('does not paint project rows before the AsyncStorage cache resolves', async () => {
-    const cache = deferred<string[]>();
-    testState.cacheLoad.mockReturnValue(cache.promise);
-    const renderer = await renderDrawer(navigation());
-
-    expect(renderer.root.findByProps({ testID: 'drawer-projects-loading' })).toBeTruthy();
-    expect(renderer.root.findAllByProps({ testID: 'drawer-project-project-1' })).toHaveLength(0);
-
-    await TestRenderer.act(async () => {
-      cache.resolve(['project-1']);
-      await Promise.resolve();
-    });
-
-    expect(renderer.root.findByProps({ testID: 'drawer-project-project-1' })).toBeTruthy();
-  });
-
-  it('cancels the old account saver and routes later taps through its replacement', async () => {
-    const renderer = await renderDrawer(navigation());
-    // The first cache saver is retained through the initial effect and then
-    // explicitly retired when the account changes.
-    const firstCacheSaver = testState.cacheSaverFactory.mock.results[0].value;
-
-    const header = () => renderer.root.findByProps({ testID: 'drawer-project-project-1' });
-    TestRenderer.act(() => header().props.onPress());
-    TestRenderer.act(() => header().props.onPress());
-    expect(testState.api.putMySidebarCollapsedProject).toHaveBeenCalledTimes(1);
-
-    testState.accountKey = 'sidebarCollapsedProjects:user-b';
-    await TestRenderer.act(async () => {
-      renderer.update(<DrawerContent navigation={navigation()} />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(firstCacheSaver.cancel).toHaveBeenCalled();
-    expect(testState.cacheSaverFactory).toHaveBeenCalledTimes(2);
-    putRequests[0].resolve();
-    await flush();
-    // The queued user-A expansion must be discarded, not dispatched after the
-    // auth/account change.
-    expect(testState.api.putMySidebarCollapsedProject).toHaveBeenCalledTimes(1);
-
-    TestRenderer.act(() => header().props.onPress());
-    expect(testState.api.putMySidebarCollapsedProject).toHaveBeenCalledTimes(2);
-    expect(testState.api.putMySidebarCollapsedProject).toHaveBeenLastCalledWith('project-1', true);
-  });
-
-  it('retires an eager API saver queue when the account changes before hydration', async () => {
-    const renderer = await renderDrawer(navigation());
-    const eagerSaver = sharedSaverState.savers[0];
-    const queued = eagerSaver.save('project-1', true);
-    eagerSaver.save('project-1', false);
-    expect(testState.api.putMySidebarCollapsedProject).toHaveBeenCalledTimes(1);
-
-    testState.accountKey = 'sidebarCollapsedProjects:user-b';
-    await TestRenderer.act(async () => {
-      renderer.update(<DrawerContent navigation={navigation()} />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    putRequests[0].resolve();
-    await queued;
-    await flush();
-    expect(testState.api.putMySidebarCollapsedProject).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -409,7 +343,7 @@ describe('mobile DrawerContent — web sidebar order', () => {
     testState.navGroups = () => [];
   });
 
-  it('opens Organizations while keeping projects in the drawer', async () => {
+  it('opens Organizations while keeping the agents in the drawer', async () => {
     const nav = navigation();
     const renderer = await renderDrawer(nav);
     await TestRenderer.act(async () =>
@@ -417,10 +351,10 @@ describe('mobile DrawerContent — web sidebar order', () => {
     );
     expect(nav.navigate).toHaveBeenCalledWith('Organizations');
     expect(nav.closeDrawer).toHaveBeenCalled();
-    expect(collectText(renderer.toJSON())).toContain('PROJECTS');
+    expect(collectText(renderer.toJSON())).toContain('AGENTS');
   });
 
-  it('puts Home destinations above Projects and keeps Chat out of the footer', async () => {
+  it('puts Home destinations above the agents and keeps Chat out of the footer', async () => {
     const renderer = await renderDrawer(navigation());
     const texts = collectText(renderer.toJSON());
     const homeAt = texts.indexOf('HOME');
@@ -428,7 +362,7 @@ describe('mobile DrawerContent — web sidebar order', () => {
     const calendarAt = texts.indexOf('Calendar');
     const mailAt = texts.indexOf('Mail');
     const serverAt = texts.indexOf('Server');
-    const projectsAt = texts.indexOf('PROJECTS');
+    const projectsAt = texts.indexOf('AGENTS');
     const newProjectAt = texts.indexOf('New Project');
     const importAt = texts.indexOf('Import existing project');
     const settingsAt = texts.indexOf('Settings');
@@ -842,11 +776,11 @@ describe('mobile run sections', () => {
     const texts = (node: any) =>
       node.findAll((n: any) => n.type === 'Text').flatMap((n: any) => [n.props.children].flat());
     try {
-      const local = renderer.root.findByProps({ testID: 'session-section-project-1-machine:mac' });
-      const cloud = renderer.root.findByProps({ testID: 'session-section-project-1-cloud' });
       await TestRenderer.act(async () =>
-        local.findByProps({ accessibilityLabel: 'Expand Agent sessions' }).props.onPress(),
+        renderer.root.findByProps({ accessibilityLabel: 'Expand Agent sessions' }).props.onPress(),
       );
+      const local = renderer.root.findByProps({ testID: 'session-section-agent-1-machine:mac' });
+      const cloud = renderer.root.findByProps({ testID: 'session-section-agent-1-cloud' });
       expect(texts(local)).toContain('Local chat');
       expect(texts(local)).toContain('Machine epic');
       expect(texts(cloud)).not.toContain('Local chat');
@@ -876,6 +810,181 @@ describe('mobile run sections', () => {
       Object.assign(testState.app, previous);
       testState.api.getProjectDesktopRunners.mockResolvedValue({ runners: [] });
       testState.api.getEpics.mockResolvedValue([]);
+    }
+  });
+});
+
+describe('mobile drawer: selected project only, agents nest their run locations', () => {
+  const onMac = (id: string, name: string) => ({
+    id,
+    name,
+    runner_kind: 'desktop',
+    runner_machine_id: 'mac',
+    runner_machine_name: 'Ryan Mac',
+  });
+  const texts = (node: any) =>
+    node.findAll((n: any) => n.type === 'Text').flatMap((n: any) => [n.props.children].flat());
+  const agentHeaders = (renderer: ReactTestRenderer) =>
+    renderer.root.findAll(
+      (n: any) =>
+        n.type === 'TouchableOpacity' &&
+        /^(Collapse|Expand) .* sessions$/.test(n.props.accessibilityLabel || ''),
+    );
+  const hostRows = (renderer: ReactTestRenderer, testID: string) =>
+    renderer.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === testID);
+  let previous: any;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    previous = { ...testState.app };
+    testState.cacheLoad.mockResolvedValue([]);
+    testState.api.getHealth.mockResolvedValue({});
+    testState.api.getGoogleStatus.mockResolvedValue({ connected: false });
+    testState.api.getSessionFolders.mockResolvedValue({ folders: [], assignments: {} });
+    testState.api.getProjectDesktopRunners.mockResolvedValue({
+      runners: [{ machineId: 'mac', machineName: 'Ryan Mac', linked: true }],
+    });
+    testState.api.getEpics.mockResolvedValue([]);
+    testState.navGroups = () => [];
+  });
+  afterEach(() => {
+    Object.assign(testState.app, previous);
+    testState.api.getProjectDesktopRunners.mockResolvedValue({ runners: [] });
+  });
+
+  it('renders only the selected project and swaps when the active agent moves project', async () => {
+    Object.assign(testState.app, {
+      projects: [
+        { id: 'p1', name: 'One' },
+        { id: 'p2', name: 'Two' },
+        { id: 'p3', name: 'Three' },
+      ],
+      agents: [
+        { id: 'a1', projectId: 'p1', name: 'One Dev', color: '#fff' },
+        { id: 'b1', projectId: 'p2', name: 'Two Dev', color: '#fff' },
+        { id: 'b2', projectId: 'p2', name: 'Two Docs', color: '#fff' },
+        { id: 'c1', projectId: 'p3', name: 'Three Dev', color: '#fff' },
+      ],
+      activeAgentId: 'b1',
+      sessions: [],
+    });
+    const renderer = await renderDrawer(navigation());
+    try {
+      expect(hostRows(renderer, 'drawer-project-row-p2')).toHaveLength(1);
+      expect(hostRows(renderer, 'drawer-project-row-p1')).toHaveLength(0);
+      expect(hostRows(renderer, 'drawer-project-row-p3')).toHaveLength(0);
+      const all = texts(renderer.root);
+      expect(all).toContain('Two Dev');
+      expect(all).toContain('Two Docs');
+      expect(all).not.toContain('One Dev');
+      expect(all).not.toContain('Three Dev');
+      expect(agentHeaders(renderer)).toHaveLength(2);
+
+      testState.app.activeAgentId = 'c1';
+      await TestRenderer.act(async () => {
+        renderer.update(<DrawerContent navigation={navigation()} />);
+        await Promise.resolve();
+      });
+      expect(hostRows(renderer, 'drawer-project-row-p3')).toHaveLength(1);
+      expect(texts(renderer.root)).not.toContain('Two Dev');
+      expect(agentHeaders(renderer)).toHaveLength(1);
+    } finally {
+      TestRenderer.act(() => renderer.unmount());
+    }
+  });
+
+  it('keeps a running epic visible when the agent shows actionable sessions only', async () => {
+    testState.api.getEpics.mockResolvedValue([
+      {
+        id: 'e',
+        name: 'Running epic',
+        manager_state: 'orchestrating',
+        manager_agent_id: 'agent-1',
+      },
+    ]);
+    Object.assign(testState.app, {
+      projects: [{ id: 'project-1', name: 'Project' }],
+      agents: [{ id: 'agent-1', projectId: 'project-1', name: 'Agent', color: '#fff' }],
+      activeAgentId: 'agent-1',
+      archivedSessions: [],
+      activeTasks: {},
+      changesReady: {},
+      sessions: [{ id: 'idle', name: 'Idle chat' }],
+    });
+    const renderer = await renderDrawer(navigation());
+    try {
+      await TestRenderer.act(async () =>
+        renderer.root.findByProps({ accessibilityLabel: 'Expand Agent sessions' }).props.onPress(),
+      );
+      await flush();
+      await TestRenderer.act(async () =>
+        renderer.root.findByProps({ accessibilityLabel: 'Show actionable only' }).props.onPress(),
+      );
+      expect(texts(renderer.root)).not.toContain('Idle chat');
+      const cloud = renderer.root.findByProps({ testID: 'session-section-agent-1-cloud' });
+      expect(texts(cloud)).toContain('Running epic');
+    } finally {
+      TestRenderer.act(() => renderer.unmount());
+      testState.api.getEpics.mockResolvedValue([]);
+    }
+  });
+
+  it('shows each agent once with Cloud and machine sections and routes each +', async () => {
+    Object.assign(testState.app, {
+      projects: [{ id: 'project-1', name: 'Project' }],
+      agents: [
+        { id: 'agent-1', projectId: 'project-1', name: 'Agent', color: '#fff' },
+        { id: 'agent-2', projectId: 'project-1', name: 'Second', color: '#fff' },
+      ],
+      activeAgentId: 'agent-1',
+      archivedSessions: [],
+      sessions: [{ id: 'a-cloud', name: 'Agent cloud' }, onMac('a-mac', 'Agent mac')],
+      reloadAgentSessions: vi.fn(async () => ({
+        sessions: [{ id: 's-cloud', name: 'Second cloud' }, onMac('s-mac', 'Second mac')],
+        archived: [],
+      })),
+    });
+    testState.app.handleNewSession.mockReset().mockResolvedValue(undefined);
+    const renderer = await renderDrawer(navigation());
+    try {
+      for (const name of ['Agent', 'Second']) {
+        await TestRenderer.act(async () =>
+          renderer.root
+            .findByProps({ accessibilityLabel: `Expand ${name} sessions` })
+            .props.onPress(),
+        );
+      }
+      await flush();
+      expect(agentHeaders(renderer)).toHaveLength(2);
+      const section = (id: string) =>
+        renderer.root.findByProps({ testID: `session-section-${id}` });
+      expect(texts(section('agent-1-cloud'))).toContain('Agent cloud');
+      expect(texts(section('agent-1-machine:mac'))).toContain('Agent mac');
+      expect(texts(section('agent-2-cloud'))).toContain('Second cloud');
+      expect(texts(section('agent-2-machine:mac'))).toContain('Second mac');
+      expect(texts(section('agent-1-cloud'))).not.toContain('Second cloud');
+      expect(texts(section('agent-2-machine:mac'))).not.toContain('Agent mac');
+      for (const name of ['Agent cloud', 'Agent mac', 'Second cloud', 'Second mac']) {
+        expect(texts(renderer.root).filter((t: any) => t === name)).toHaveLength(1);
+      }
+
+      const plus = (id: string, label: string) =>
+        TestRenderer.act(async () =>
+          section(id)
+            .findByProps({ accessibilityLabel: `New session in ${label}` })
+            .props.onPress(),
+        );
+      await plus('agent-2-machine:mac', 'Ryan Mac');
+      expect(testState.app.handleNewSession).toHaveBeenLastCalledWith('agent-2', {
+        runner: { kind: 'desktop', machineId: 'mac' },
+      });
+      await plus('agent-2-cloud', 'Cloud');
+      expect(testState.app.handleNewSession).toHaveBeenLastCalledWith('agent-2', undefined);
+      await plus('agent-1-machine:mac', 'Ryan Mac');
+      expect(testState.app.handleNewSession).toHaveBeenLastCalledWith('agent-1', {
+        runner: { kind: 'desktop', machineId: 'mac' },
+      });
+    } finally {
+      TestRenderer.act(() => renderer.unmount());
     }
   });
 });

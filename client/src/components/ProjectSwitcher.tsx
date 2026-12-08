@@ -14,6 +14,7 @@ import {
   EMPTY_PROJECT_GROUPS,
   UNGROUPED_LABEL,
   groupProjectsByLabel,
+  moveProjectInSection,
   normalizeProjectGroups,
   projectPlace,
   renameGroupRequests,
@@ -45,6 +46,7 @@ export default function ProjectSwitcher({
   onSelect,
   onAddProject,
   onSignInAgain,
+  onReorder,
   desktopLocal = isDesktopLocalUi(),
   currentHost = typeof window !== 'undefined' ? window.location.host : '',
 }: {
@@ -53,6 +55,8 @@ export default function ProjectSwitcher({
   onSelect: (projectId: string) => void;
   onAddProject?: () => void;
   onSignInAgain?: (project: SwitcherProjectRow) => void;
+  /** Saves a new project order (every project id); adds Move up / down to each row menu. */
+  onReorder?: (projectIds: string[]) => void;
   desktopLocal?: boolean;
   currentHost?: string;
 }) {
@@ -156,6 +160,19 @@ export default function ProjectSwitcher({
     [projects, groups, query],
   );
   const hasLabels = sections.some((s) => s.label !== null);
+  // Reorder against the unfiltered sections so a search cannot hide a neighbour.
+  const reorderTo = (projectId: string, direction: -1 | 1) => {
+    if (!onReorder) return null;
+    const section = groupProjectsByLabel(projects, groups).find((s) =>
+      s.projects.some((p) => p.id === projectId),
+    );
+    return moveProjectInSection(
+      projects.map((p) => p.id),
+      section?.projects.map((p) => p.id) ?? [],
+      projectId,
+      direction,
+    );
+  };
   const active = projects.find((p) => p.id === activeProjectId) ?? null;
 
   const apply = (build: (current: ProjectGroupsWire) => ProjectGroupsRequest[]) => {
@@ -317,7 +334,7 @@ export default function ProjectSwitcher({
                           )}
                           <button
                             type="button"
-                            aria-label={`Group options for ${project.name}`}
+                            aria-label={`Project options for ${project.name}`}
                             data-testid={`project-switcher-row-menu-${project.id}`}
                             onClick={() => {
                               setEdit(null);
@@ -351,6 +368,25 @@ export default function ProjectSwitcher({
                             >
                               {label ? 'Move to group' : 'Add to group'}
                             </button>
+                            {([-1, 1] as const).map((direction) => {
+                              const next = reorderTo(project.id, direction);
+                              if (!next || !onReorder) return null;
+                              return (
+                                <button
+                                  key={direction}
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid={`project-switcher-move-${direction < 0 ? 'up' : 'down'}`}
+                                  onClick={() => {
+                                    setMenuFor(null);
+                                    onReorder(next);
+                                  }}
+                                  className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
+                                >
+                                  {direction < 0 ? 'Move up' : 'Move down'}
+                                </button>
+                              );
+                            })}
                             {label && (
                               <>
                                 <button

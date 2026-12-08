@@ -8051,6 +8051,7 @@ function HubApp({
       onSelectProject={switchTopBarProject}
       onAddProject={openAddProject}
       onSignInAgain={() => navigateTo('settings:remote-hubs')}
+      onReorderProjects={handleReorderProjects}
       sessions={topBarSessions}
       activeSessionId={sessionInTopBarProject ? activeSessionId : null}
       onSelectSession={(session) => focusAgentSession(session.agent_id, session.id)}
@@ -8533,7 +8534,7 @@ function HubApp({
                 onOpenProject={openAdaptiveProjectWizard}
                 onImportProject={openImportProjectWizard}
                 onOpenFolder={openFolderAvailable ? openAddProject : undefined}
-                onReorderProjects={handleReorderProjects}
+                selectedProjectId={currentProjectId}
                 googleCalendarNavVisible={googleCalendarNavVisible}
                 googleGmailNavVisible={googleGmailNavVisible}
                 onOpenPrDetail={handleOpenPrDetail}
