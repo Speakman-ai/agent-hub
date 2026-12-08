@@ -208,8 +208,10 @@ features:
       - A session in Epic mode shows the same "Workers run on" picker above the phases; picking your machine changes that chat's Session forward cards to "Runs on <machine> (epic's target)"
       - A session in Epic mode shows "Target branch" under the run target, defaulting to "<default> (default)"; picking a branch updates the Feature branch field on the epic page without a reload, and while cards are In Progress it warns that running sessions keep their current base
       - When a card in the epic merges, other idle worker sessions on the same base get a "Rebased this session" note, or a wake-up turn on conflict
+      - When an Epic mode session finishes planning it shows an "Epic ready to start" card; clicking "Start epic" turns the Planning toggle off and the card switches to "Epic running" with the first phase running
     paths:
       - client/src/components/EpicView.tsx
+      - client/src/components/StartEpicCard.tsx
       - client/src/components/Epic*.tsx
       - client/src/components/epic-scope/**
       - server/epic-*.ts

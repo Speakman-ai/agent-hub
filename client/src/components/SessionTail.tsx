@@ -44,6 +44,8 @@ import {
 import { formatSystemBannerModelLine } from '@shared/utils/systemBannerModel';
 import { extractCredentialRequestBlocks } from '../utils/credentialRequests';
 import AskUserQuestion from './AskUserQuestion';
+import StartEpicCard from './StartEpicCard';
+import { isStartEpicAsk } from '@shared/utils/epicPlanning';
 import { SessionForwardSlot } from './SessionForwardCard';
 import SessionPollerCard from './SessionPollerCard';
 import { extractPollerBlocks } from '@shared/utils/sessionPoller';
@@ -471,6 +473,17 @@ function SessionTail({
                   />
                 );
               case 'ask_question':
+                if (isStartEpicAsk(block.event)) {
+                  return (
+                    <StartEpicCard
+                      key={`b${i}`}
+                      sessionId={message?.session_id}
+                      ask={block.event}
+                      submitted={askSubmittedIds?.has?.(block.event.askId)}
+                      onSubmit={(text: string) => onAskSubmit?.(block.event.askId, text)}
+                    />
+                  );
+                }
                 return (
                   <AskUserQuestion
                     key={`b${i}`}

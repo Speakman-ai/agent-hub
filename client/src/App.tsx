@@ -25,6 +25,7 @@ import {
   type CorrectionCheckStartedDetail,
 } from '@shared/utils/correctionCheck';
 import { SESSION_POLLER_WS_EVENT, SESSION_POLLERS_RELOAD_EVENT } from './utils/sessionPollers';
+import { SESSION_UPDATED_WINDOW_EVENT } from './utils/sessionUpdatedEvent';
 import OrganizationsPage from './components/OrganizationsPage';
 import OrganizationComputerBar from './components/OrganizationComputerBar';
 import type { OrganizationChatTarget } from './components/OrganizationAgentsPanel';
@@ -2933,6 +2934,7 @@ function HubApp({
           // `orchestrationMeta` — use snake_case `orchestration_meta` on the row. Spreading
           // replaces the prior object so DB fields stay in sync; if the payload ever becomes
           // partial, merge field-by-field.
+          window.dispatchEvent(new CustomEvent(SESSION_UPDATED_WINDOW_EVENT, { detail: data }));
           setSessions((prev: any) =>
             prev.map((s: any) => (s.id === data.session.id ? { ...s, ...data.session } : s)),
           );

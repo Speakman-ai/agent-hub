@@ -4580,6 +4580,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  // Start epic card: planning off and the linked epic starts in this session.
+  startSessionEpic: (sessionId: string) =>
+    fetchJSON<{ session: SessionWire; planning: boolean; phaseId?: string }>(
+      `/sessions/${sessionId}/start-epic`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   // Reorder an epic's phases. Pass `phaseIds` for an explicit order, or
   // `sortByDependencies: true` to derive the order from the card blocker graph.
   reorderPhases: (

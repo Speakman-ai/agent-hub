@@ -23,6 +23,8 @@ import { resolveToolImageSrc } from '../utils/toolImageSrc';
 import DiffView from './DiffView';
 import SubagentCard from './SubagentCard';
 import AskUserQuestion from './AskUserQuestion';
+import StartEpicCard from './StartEpicCard';
+import { isStartEpicAsk } from '@shared/utils/epicPlanning';
 import { SessionForwardSlot } from './SessionForwardCard';
 import CredentialRequestPrompt from './CredentialRequestPrompt';
 import SessionPollerCard from './SessionPollerCard';
@@ -512,15 +514,25 @@ function SessionTail({
     }
     return (
       <View>
-        {askBlocks.map((b: any) => (
-          <AskUserQuestion
-            key={b.event.askId}
-            askId={b.event.askId}
-            questions={b.event.questions || []}
-            onSubmit={(text: any) => onAskSubmit?.(b.event.askId, text)}
-            submitted={askSubmittedIds?.has(b.event.askId)}
-          />
-        ))}
+        {askBlocks.map((b: any) =>
+          isStartEpicAsk(b.event) ? (
+            <StartEpicCard
+              key={b.event.askId}
+              sessionId={message?.session_id}
+              ask={b.event}
+              submitted={askSubmittedIds?.has(b.event.askId)}
+              onSubmit={(text: string) => onAskSubmit?.(b.event.askId, text)}
+            />
+          ) : (
+            <AskUserQuestion
+              key={b.event.askId}
+              askId={b.event.askId}
+              questions={b.event.questions || []}
+              onSubmit={(text: any) => onAskSubmit?.(b.event.askId, text)}
+              submitted={askSubmittedIds?.has(b.event.askId)}
+            />
+          ),
+        )}
         {forwardBlocks.map((b: any) => (
           <SessionForwardSlot
             key={`${b.event.forwardId}:${b.occurrence ?? 0}`}
@@ -584,15 +596,25 @@ function SessionTail({
 
       {browserPanel}
 
-      {askBlocks.map((b: any) => (
-        <AskUserQuestion
-          key={b.event.askId}
-          askId={b.event.askId}
-          questions={b.event.questions || []}
-          onSubmit={(text: any) => onAskSubmit?.(b.event.askId, text)}
-          submitted={askSubmittedIds?.has(b.event.askId)}
-        />
-      ))}
+      {askBlocks.map((b: any) =>
+        isStartEpicAsk(b.event) ? (
+          <StartEpicCard
+            key={b.event.askId}
+            sessionId={message?.session_id}
+            ask={b.event}
+            submitted={askSubmittedIds?.has(b.event.askId)}
+            onSubmit={(text: string) => onAskSubmit?.(b.event.askId, text)}
+          />
+        ) : (
+          <AskUserQuestion
+            key={b.event.askId}
+            askId={b.event.askId}
+            questions={b.event.questions || []}
+            onSubmit={(text: any) => onAskSubmit?.(b.event.askId, text)}
+            submitted={askSubmittedIds?.has(b.event.askId)}
+          />
+        ),
+      )}
       {forwardBlocks.map((b: any) => (
         <SessionForwardSlot
           key={`${b.event.forwardId}:${b.occurrence ?? 0}`}

@@ -201,9 +201,12 @@ export async function setEpicSessionPlanning(
   if (updated.epic_planning !== 0 || after?.manager_session_id !== session.id) {
     return fail(409, 'The epic did not start in this session', 'epic_not_adopted');
   }
+  const enriched = enrichSessionForClient(updated, stmts);
+  // Every open client flips its Planning toggle, whichever surface started it.
+  broadcast({ type: 'session-updated', session: enriched });
   return {
     ok: true,
-    session: enrichSessionForClient(updated, stmts),
+    session: enriched,
     planning: sessionEpicPlanningOn(updated),
     phaseId: phase.id,
   };
@@ -241,6 +244,5 @@ export async function startEpicFromAnswer(
     ownerUserId,
   });
   if (!result.ok) return { started: false, error: result.error };
-  deps.broadcast({ type: 'session-updated', session: result.session });
   return { started: true };
 }
