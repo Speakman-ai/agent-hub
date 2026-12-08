@@ -29967,6 +29967,8 @@ paths:
                 sessionId:
                   type: string
                   nullable: true
+                confirmedByUser:
+                  type: boolean
               required:
                 - name
       responses:
@@ -29978,6 +29980,12 @@ paths:
                 $ref: "#/components/schemas/KanbanEpic"
         "400":
           description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "409":
+          description: "The calling session is in Build mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic."
           content:
             application/json:
               schema:

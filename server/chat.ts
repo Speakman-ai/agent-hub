@@ -650,6 +650,11 @@ interface BuildEnrichedPromptOptions {
    */
   planningOnly?: boolean;
   /**
+   * Build mode session: tell the agent to ask before creating an epic. The
+   * epic create route refuses these sessions without `confirmedByUser`.
+   */
+  epicNeedsConfirmation?: boolean;
+  /**
    * True when this session is already linked to a kanban card (via
    * `kanban_cards.session_id`). Suppresses the "create a kanban card"
    * instructions in the Development Lifecycle, Kanban Self-Reporting, and
@@ -1221,6 +1226,8 @@ const CREDENTIAL_CHANNEL_WITH_ONEPASSWORD =
  */
 export const ONEPASSWORD_PROMPT_GUIDANCE = `**The user's 1Password is connected.** \`OP_SERVICE_ACCOUNT_TOKEN\` is set and the \`op\` CLI is on PATH. When a secret the task needs is already in their 1Password, read it with \`op read "op://<vault>/<item>/<field>"\` instead of asking for it; discover names with \`op vault list\` and \`op item list --vault <vault>\`. The service account only sees the vaults the user granted it. Use the value inside the command that needs it (for example \`API_KEY="$(op read 'op://Dev/Acme/credential')" ./deploy.sh\`) and never echo, log or write it to a file or chat. Do not ask the user to move secrets into 1Password or to paste them; anything not in 1Password still goes through the \`agenthub:credential-request\` card.`;
 
+export const EPIC_CONFIRMATION_RULE = `**Epics need a yes first.** Do not create an epic on your own here, even when the work spans several cards. If you think it deserves one, ask with an \`agenthub:ask\` picker: "Do you want to create an epic for this?" with the options "Yes, create an epic" and "No, proceed with a single session". On Yes, create it with \`"confirmedByUser": true\` in the body; on No, keep going in this session with one card. The server refuses an epic create from this session without that flag.`;
+
 export function buildEnrichedPrompt(
   projectOrAgent: ProjectWithCommands | EnrichedAgent,
   maybeAgent?: AgentWithModel,
@@ -1686,7 +1693,7 @@ ${biasToActionSteps}
 - The action is destructive and irreversible (e.g. \`git push --force\` to main, deleting production data, rotating shared secrets).
 - The user has explicitly asked you to propose a plan before executing.
 
-Everything else: do the work. A rejected change costs a few minutes; a blocked agent costs the user's entire turn.
+Everything else: do the work. A rejected change costs a few minutes; a blocked agent costs the user's entire turn.${options.epicNeedsConfirmation ? `\n\n${EPIC_CONFIRMATION_RULE}` : ''}
 
 **Repeated mistakes:** when the user corrects a mistake agents keep making, load the \`correction-to-check\` skill and turn the correction into a check that fails (code change, lint rule, type, or test), not a new line in a rules file.`;
     const planningActionSection = `## Planning Only — Scope It, Don't Build It
@@ -4189,6 +4196,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           workInPlace: sessionWorksInPlace(project as Project, session),
           omitDevLifecycle: scopingPlanOnly,
           planningOnly: scopingPlanOnly,
+          epicNeedsConfirmation: normalizeSessionMode(session!.session_mode) === 'chat',
           // Non-resuming engines (grok-cli, gemini-cli) start each spawn with a
           // blank system prompt, so treat every turn as a first message and
           // re-send the full enriched prompt. Resuming engines keep the

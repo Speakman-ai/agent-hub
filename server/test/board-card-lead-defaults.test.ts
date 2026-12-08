@@ -194,7 +194,13 @@ describe('Card/epic lead defaults', () => {
     const created = await agent
       .post(`/api/projects/${projectId}/board/epics`)
       .set('X-Agent-Hub-Session-Id', sessionId)
-      .send({ name: `agent epic ${Date.now()}`, description: '', color: '#6366F1' })
+      .send({
+        name: `agent epic ${Date.now()}`,
+        description: '',
+        color: '#6366F1',
+        // A Build mode session needs the user's yes before it creates an epic.
+        confirmedByUser: true,
+      })
       .expect(200);
 
     expect((created.body as { assigned_user_id: string | null }).assigned_user_id).toBe(owner.id);
