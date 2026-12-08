@@ -340,7 +340,9 @@ features:
       the folder; closing it sticks for that session across reloads. When it
       shows as the preview pane's Terminal tab, dragging the panel's top edge
       (or Arrow Up/Down on it) changes its height, which is remembered across
-      reloads; double-click resets it. On mobile the header's up/down button
+      reloads; double-click resets it. The terminal docked under the Code
+      view's diff resizes the same way from its top edge, with its own saved
+      height. On mobile the header's up/down button
       cycles Compact, Default and Tall heights.
     route: /#/chat
     steps:
@@ -353,6 +355,8 @@ features:
       - client/src/components/SessionTerminalPane.tsx
       - client/src/utils/terminalPanePrefs.ts
       - client/src/utils/sessionRightPaneFlags.ts
+      - client/src/components/codeview/CodeViewTerminalDock.tsx
+      - client/src/hooks/useResizablePaneHeight.ts
       - mobile/src/components/MobileTerminalPane.tsx
       - server/terminal/**
       - server/session-env/**
