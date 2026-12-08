@@ -30,7 +30,8 @@ const react = await import('./chrome-react.js');
 const { observeBroadcastForChrome } = await import('./hub-wiring.js');
 const { ChromeExtensionRegistry } = await import('./registry.js');
 const { chromeTransportFor } = await import('./session-transport.js');
-const { answerChromeOp } = await import('./hub-relay.js');
+const { answerChromeOp, createChromeHubRelay } = await import('./hub-relay.js');
+const { EventEmitter } = await import('node:events');
 
 let alice: string;
 let bob: string;
@@ -498,13 +499,184 @@ describe('Stop during a relayed approval (desktop-run)', () => {
     stopped = true;
     const out = await step;
     expect(out.hostDetail).toBe('chrome_access_aborted');
+    expect(out.markdown).toContain('The user stopped this turn');
     await vi.waitFor(() => expect(store.getApprovalRequest(id)?.status).toBe('cancelled'));
+    // Web, mobile and Electron drop the card on this broadcast.
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: ap.APPROVAL_RESOLVED_EVENT, approvalId: id }),
+    );
     expect(ap.answerApprovalRequest(id, 'allow_once', alice)).toMatchObject({
       ok: false,
       code: 'not_pending',
     });
     expect(grant.chromeRelayPermitted(alice, 'sess-1')).toBe(false);
     expect(extension).not.toHaveBeenCalled();
+
+    // The cancel granted nothing: the next op raises a fresh card.
+    stopped = false;
+    const again = react.runChromeReActStep('sess-1', { op: 'tabs' } as never, {
+      transport: relayed,
+      sessionGate: grant.createRelayedChromeSessionGate(relayed, {
+        isCancelled: () => stopped,
+        pollMs: 5,
+      }),
+      audit: vi.fn(),
+    });
+    const fresh = await pendingId();
+    expect(fresh).not.toBe(id);
+    expect(store.getApprovalRequest(fresh)?.status).toBe('pending');
+    stopped = true;
+    expect((await again).hostDetail).toBe('chrome_access_aborted');
+  });
+
+  it('gives the same observation as a Stop pressed on the Hub', async () => {
+    // A Hub-side Stop reaches the machine as a turn cancel and ends the wait
+    // through the same gate, so both Stops read the same to the agent.
+    const results: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      let stopped = false;
+      const gate = grant.createRelayedChromeSessionGate(
+        {
+          connected: () => null,
+          drive: (async (_sid: string, action: { op: string }) => {
+            if (action.op === 'chrome_access') return new Promise(() => {});
+            return { ok: true, tab: null, data: { op: 'chrome_access_done' } };
+          }) as never,
+        },
+        { isCancelled: () => stopped, pollMs: 5 },
+      );
+      const p = gate('s1', 'dom');
+      stopped = true;
+      const r = await p;
+      expect(r).toMatchObject({ allow: false, hostDetail: 'chrome_access_aborted' });
+      results.push((r as { markdown: string }).markdown);
+    }
+    expect(results[0]).toBe(results[1]);
+  });
+
+  it("closes the card when the machine's connection drops while it waits", async () => {
+    const runners = Object.assign(new EventEmitter(), { sendChromeOpReply: vi.fn(() => true) });
+    const session = (id: string) =>
+      ({
+        id,
+        runner_kind: 'desktop',
+        runner_machine_id: 'mac-1',
+        runner_machine_name: 'Mac',
+        deleted_at: null,
+      }) as never;
+    const relay = createChromeHubRelay({
+      runners: runners as never,
+      chrome: { drive: vi.fn() as never, isConnected: () => true },
+      getSession: session,
+      ownerOf: () => alice,
+      requestAccess: (u: string, sid: string, forOp: string) =>
+        grant.requestChromeAccess(ctx(u, sid), forOp, deps()),
+      logger: { warn: vi.fn() },
+    });
+    try {
+      const ask = (sessionId: string, requestId: string) =>
+        runners.emit('chrome-op', {
+          userId: alice,
+          machineId: 'mac-1',
+          frame: {
+            type: 'chrome-op',
+            requestId,
+            sessionId,
+            action: { op: 'chrome_access', forOp: 'dom' },
+          },
+        });
+      ask('sess-1', 'r1');
+      const id = await pendingId();
+      // Another machine of the same user dropping leaves the card up.
+      runners.emit('disconnect', { userId: alice, machineId: 'mac-2' });
+      runners.emit('disconnect', { userId: bob, machineId: 'mac-1' });
+      expect(store.getApprovalRequest(id)?.status).toBe('pending');
+
+      runners.emit('disconnect', { userId: alice, machineId: 'mac-1' });
+      await vi.waitFor(() => expect(store.getApprovalRequest(id)?.status).toBe('cancelled'));
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: ap.APPROVAL_RESOLVED_EVENT, approvalId: id }),
+      );
+      await vi.waitFor(() =>
+        expect(runners.sendChromeOpReply).toHaveBeenCalledWith(
+          alice,
+          'mac-1',
+          expect.objectContaining({
+            requestId: 'r1',
+            result: expect.objectContaining({ ok: false }),
+          }),
+        ),
+      );
+      expect(grant.chromeRelayPermitted(alice, 'sess-1')).toBe(false);
+
+      // After reconnecting, the next op raises a fresh card.
+      ask('sess-1', 'r2');
+      const fresh = await pendingId();
+      expect(fresh).not.toBe(id);
+      expect(store.getApprovalRequest(fresh)?.status).toBe('pending');
+      grant.cancelChromeAccessCards('sess-1', 'test_cleanup');
+    } finally {
+      grant.cancelChromeAccessCards('sess-1', 'test_cleanup');
+      relay.dispose();
+    }
+    expect(runners.listenerCount('disconnect')).toBe(0);
+    expect(runners.listenerCount('chrome-op')).toBe(0);
+  });
+
+  it("keeps a replacement connection's wait when the dropped one's reply settles after it started", async () => {
+    const runners = Object.assign(new EventEmitter(), { sendChromeOpReply: vi.fn(() => true) });
+    const relay = createChromeHubRelay({
+      runners: runners as never,
+      chrome: { drive: vi.fn() as never, isConnected: () => true },
+      getSession: (id: string) =>
+        ({
+          id,
+          runner_kind: 'desktop',
+          runner_machine_id: 'mac-1',
+          runner_machine_name: 'Mac',
+          deleted_at: null,
+        }) as never,
+      ownerOf: () => alice,
+      requestAccess: (u: string, sid: string, forOp: string) =>
+        grant.requestChromeAccess(ctx(u, sid), forOp, deps()),
+      logger: { warn: vi.fn() },
+    });
+    const ask = (requestId: string) =>
+      runners.emit('chrome-op', {
+        userId: alice,
+        machineId: 'mac-1',
+        frame: {
+          type: 'chrome-op',
+          requestId,
+          sessionId: 'sess-1',
+          action: { op: 'chrome_access', forOp: 'dom' },
+        },
+      });
+    try {
+      ask('r1');
+      const first = await pendingId();
+      // The drop cancels r1, but its reply settles only on a later microtask:
+      // the replacement connection's r2 starts before that.
+      runners.emit('disconnect', { userId: alice, machineId: 'mac-1' });
+      ask('r2');
+      await vi.waitFor(() =>
+        expect(runners.sendChromeOpReply).toHaveBeenCalledWith(
+          alice,
+          'mac-1',
+          expect.objectContaining({ requestId: 'r1' }),
+        ),
+      );
+      expect(store.getApprovalRequest(first)?.status).toBe('cancelled');
+      const second = await pendingId();
+      expect(second).not.toBe(first);
+      expect(store.getApprovalRequest(second)?.status).toBe('pending');
+
+      runners.emit('disconnect', { userId: alice, machineId: 'mac-1' });
+      await vi.waitFor(() => expect(store.getApprovalRequest(second)?.status).toBe('cancelled'));
+    } finally {
+      grant.cancelChromeAccessCards('sess-1', 'test_cleanup');
+      relay.dispose();
+    }
   });
 
   it('drops an Allow that races the Stop and ends its once grant on the Hub', async () => {

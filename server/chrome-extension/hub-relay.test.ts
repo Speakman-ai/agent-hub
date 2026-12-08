@@ -139,6 +139,23 @@ describe('chrome hub relay', () => {
     );
     relay.dispose();
     expect(runners.listenerCount('chrome-op')).toBe(0);
+    expect(runners.listenerCount('disconnect')).toBe(0);
+  });
+
+  it("answers a machine's chrome_access_cancel only for that machine, and ends an Allow once", async () => {
+    __resetChromeSessionGrantsForTests();
+    __recordChromeAccessForTests('ana', 's1', 'once');
+    const { d } = deps();
+    const cancel = {
+      ...frame('s1'),
+      action: { op: 'chrome_access_cancel' },
+    } as RunnerChromeOpFrame;
+    const other = await answerChromeOp(d, 'ana', 'mac-2', cancel);
+    expect(other.result).toMatchObject({ ok: false, code: 'no_window' });
+    expect(chromeRelayPermitted('ana', 's1')).toBe(true);
+    const ok = await answerChromeOp(d, 'ana', 'mac-1', cancel);
+    expect(ok.result).toEqual({ ok: true, tab: null, data: { op: 'chrome_access_done' } });
+    expect(chromeRelayPermitted('ana', 's1')).toBe(false);
   });
 
   it('round-trips the runner frames', () => {

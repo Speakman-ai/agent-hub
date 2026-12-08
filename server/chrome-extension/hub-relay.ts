@@ -11,7 +11,9 @@
  * The Hub also holds the session's Chrome grant (chrome-session-grant.ts):
  * the machine asks with a `chrome_access` op before each chrome op, which
  * raises the approval card here, and every other relayed call is refused
- * unless a grant covers it.
+ * unless a grant covers it. A Stop on the machine sends `chrome_access_cancel`,
+ * which closes the waiting card; a machine whose connection drops closes it
+ * from here instead.
  */
 import type {
   HubChromeOpReplyFrame,
@@ -219,8 +221,32 @@ async function answerAccess(
   return { ok: false, op: 'chrome_access', code: 'refused', error: outcome.markdown };
 }
 
+/** Relayed ops that wait on a card here until the machine's turn ends. */
+const WAITING_OPS = new Set(['chrome_access', 'chrome_connect']);
+
 export function createChromeHubRelay(deps: ChromeHubRelayDeps) {
   const logger = deps.logger ?? { warn: (m: string) => console.warn(m) };
+  // Sessions with a card waiting for a machine, by user and machine. A machine
+  // whose connection drops can no longer send its cancel, so its cards close here.
+  // Each wait is its own entry in the set of the connection it arrived on, so
+  // a reply settling after a disconnect only removes itself, never a wait of
+  // the connection that replaced it.
+  const waiting = new Map<string, Set<{ sessionId: string }>>();
+  const machineKey = (userId: string, machineId: string) => `${userId}\n${machineId}`;
+  const startWait = (key: string, sessionId: string) => {
+    let set = waiting.get(key);
+    if (!set) {
+      set = new Set();
+      waiting.set(key, set);
+    }
+    const entry = { sessionId };
+    set.add(entry);
+    const owner = set;
+    return () => {
+      owner.delete(entry);
+      if (owner.size === 0 && waiting.get(key) === owner) waiting.delete(key);
+    };
+  };
   const onFrame = ({
     userId,
     machineId,
@@ -230,16 +256,34 @@ export function createChromeHubRelay(deps: ChromeHubRelayDeps) {
     machineId: string;
     frame: RunnerChromeOpFrame;
   }) => {
+    const op = String((frame.action as { op?: unknown }).op ?? '');
+    const key = machineKey(userId, machineId);
+    const waits = WAITING_OPS.has(op);
+    const endWait = waits ? startWait(key, frame.sessionId) : null;
     void answerChromeOp(deps, userId, machineId, frame).then((reply) => {
+      endWait?.();
       if (!deps.runners.sendChromeOpReply(userId, machineId, reply)) {
         logger.warn(`[chrome-extension] op reply for ${frame.sessionId} not delivered`);
       }
     });
   };
+  // The registry emits this before a replacing connection registers, so a
+  // card raised over the new connection is never closed here.
+  const onDisconnect = (info: { userId: string; machineId: string }) => {
+    const key = machineKey(info.userId, info.machineId);
+    const set = waiting.get(key);
+    waiting.delete(key);
+    for (const sessionId of new Set(Array.from(set ?? [], (e) => e.sessionId))) {
+      cancelChromeAccessCards(sessionId, 'runner_disconnected');
+      abortChromeConnect(sessionId, 'the machine running this turn disconnected');
+    }
+  };
   deps.runners.on('chrome-op', onFrame);
+  deps.runners.on('disconnect', onDisconnect);
   return {
     dispose() {
       deps.runners.off('chrome-op', onFrame);
+      deps.runners.off('disconnect', onDisconnect);
     },
   };
 }
