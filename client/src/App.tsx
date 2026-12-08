@@ -439,6 +439,7 @@ import {
 import { useCodeModePanelBridge } from './hooks/useCodeModePanelBridge';
 import { panelClickCapture } from './components/codeview/chatColumn';
 import { withoutSidePanes, type MainViewTarget } from './components/codeview/codeViewModel';
+import CodeViewTerminalDock from './components/codeview/CodeViewTerminalDock';
 import { ON_DEMAND_REVIEW_WINDOW_EVENT } from './hooks/useOnDemandReview';
 import { ON_DEMAND_REVIEW_EVENT } from '@shared/utils/onDemandReview';
 import { isSessionOwnedByOtherUser } from './utils/sessionNotificationOwnership';
@@ -9534,10 +9535,7 @@ function HubApp({
                           />
                         </Suspense>
                         {codeViewTerminal && (
-                          <div
-                            className="h-[35%] min-h-[160px] shrink-0 border-t border-gray-800"
-                            data-testid="code-view-terminal"
-                          >
+                          <CodeViewTerminalDock>
                             <Suspense
                               fallback={
                                 <div className="flex h-full items-center justify-center">
@@ -9547,7 +9545,7 @@ function HubApp({
                             >
                               {renderSessionTerminalPane(true)}
                             </Suspense>
-                          </div>
+                          </CodeViewTerminalDock>
                         )}
                       </div>
                     )}
