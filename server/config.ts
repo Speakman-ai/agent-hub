@@ -431,6 +431,15 @@ const config: AppConfig = {
   // Meta's installer and the Docker image's pinned install both land here.
   museBin: pickBin('muse', 'MUSE_BIN', 'museBin', path.join(HOME, '.local', 'bin', 'muse')),
 
+  // Security scanner engines. The server image installs pinned builds in
+  // /usr/local/bin; hosts without them (desktop, dev boxes) report the scan
+  // category as unavailable instead of failing.
+  gitleaksBin: pickBin('gitleaks', 'GITLEAKS_BIN', 'gitleaksBin', '/usr/local/bin/gitleaks'),
+  opengrepBin: pickBin('opengrep', 'OPENGREP_BIN', 'opengrepBin', '/usr/local/bin/opengrep'),
+  trivyBin: pickBin('trivy', 'TRIVY_BIN', 'trivyBin', '/usr/local/bin/trivy'),
+  // Holds the checks bundle baked into the image so IaC scans never fetch it.
+  trivyCacheDir: resolve('TRIVY_CACHE_DIR', 'trivyCacheDir', '/opt/trivy-cache') as string,
+
   // Directories
   defaultCwd: resolve('AGENT_HUB_DEFAULT_CWD', 'defaultCwd', HOME) as string,
   dataDir: resolve('AGENT_HUB_DATA_DIR', 'dataDir', DEFAULT_DATA_DIR) as string,

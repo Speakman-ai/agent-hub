@@ -303,4 +303,21 @@ describe('server/Dockerfile — chromedriver for Playwright Chromium', () => {
     expect(install).toBeGreaterThan(copiedServerTree); // the script comes from the copied tree
     expect(install).toBeLessThan(userNode); // /usr/local/bin is root-owned
   });
+
+  it('installs the security scanners at pinned, checksummed versions', () => {
+    const dockerfile = readFileSync(dockerfilePath, 'utf8');
+    for (const tool of ['GITLEAKS', 'OPENGREP', 'TRIVY']) {
+      expect(dockerfile).toMatch(new RegExp(`ARG ${tool}_VERSION=\\d+\\.\\d+\\.\\d+\\n`));
+      for (const arch of ['AMD64', 'ARM64']) {
+        expect(dockerfile).toMatch(new RegExp(`ARG ${tool}_SHA256_${arch}=[0-9a-f]{64}\\n`));
+      }
+    }
+    expect(dockerfile.match(/sha256sum -c -/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    const trivy = dockerfile.match(/ARG TRIVY_VERSION=(\S+)/)?.[1];
+    // GHSA-69fq-xp46-6x23: these Trivy releases were compromised.
+    expect(['0.69.4', '0.69.5', '0.69.6']).not.toContain(trivy);
+    // The checks bundle is pinned by digest and baked for offline scans.
+    expect(dockerfile).toMatch(/ARG TRIVY_CHECKS_BUNDLE=\S+@sha256:[0-9a-f]{64}/);
+    expect(dockerfile).toContain('ENV TRIVY_CACHE_DIR=/opt/trivy-cache');
+  });
 });

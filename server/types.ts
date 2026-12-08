@@ -4472,6 +4472,12 @@ export interface AppConfig {
   grokBin: string;
   /** Muse Code (Meta) CLI binary. */
   museBin: string;
+  /** Security scanner engines (secrets, SAST, IaC). */
+  gitleaksBin: string;
+  opengrepBin: string;
+  trivyBin: string;
+  /** Trivy cache dir holding the offline checks bundle. */
+  trivyCacheDir: string;
   defaultCwd: string;
   dataDir: string;
   /**

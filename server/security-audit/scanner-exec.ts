@@ -1,0 +1,272 @@
+/**
+ * Runs one scanner engine (gitleaks, Opengrep, Trivy) over an exported repo
+ * tree and parses its JSON report. The tree is the repo's own content, so
+ * nothing in it may configure the scan or reach the network:
+ *
+ * - the engine reads a private mirror built by `scan-tree.ts`, never the
+ *   export, with every in-tree control input for that engine neutralized
+ *   (ignore files, suppression comments, symlinks, Terraform module sources);
+ * - this module builds the whole command line, with trusted configuration
+ *   only (rules and configs must be absolute paths outside the export) and
+ *   each engine's own config and ignore loading switched off;
+ * - every run gets a fresh 0700 dir holding the tree (the cwd; the engine
+ *   scans `.`, so paths come out repo-relative) and HOME, removed afterwards.
+ */
+
+import { mkdir, mkdtemp, realpath, stat, writeFile } from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import config from '../config.js';
+import type { SkippedFile } from './scan-tree.js';
+import { prepareScanTree } from './scan-tree-runner.js';
+import { removeTree } from './remove-tree.js';
+import {
+  DEFAULT_TOOL_TIMEOUT_MS,
+  parseJsonOutput,
+  runTool,
+  type RunToolOptions,
+  type ToolFailureReason,
+} from './tool-runner.js';
+
+export type ScannerEngine = 'gitleaks' | 'opengrep' | 'trivy';
+
+export interface RunScannerOptions extends Pick<
+  RunToolOptions,
+  'timeoutMs' | 'maxOutputBytes' | 'signal'
+> {
+  engine: ScannerEngine;
+  /** Absolute path of the exported tree to scan. */
+  target: string;
+  /** Opengrep only, required: rule files or dirs, absolute and outside `target`. */
+  rulesPaths?: string[];
+  /** gitleaks only: trusted config outside `target`. Default: gitleaks' built-in rules. */
+  gitleaksConfigPath?: string;
+  /** Binary override; defaults to the engine's configured path. */
+  bin?: string;
+}
+
+export type ScannerResult<T> =
+  | {
+      ok: true;
+      json: T;
+      exitCode: number;
+      stderr: string;
+      /** Files the engine did not get (archives, oversized files for Trivy). */
+      skipped: SkippedFile[];
+    }
+  | { ok: false; reason: ToolFailureReason; message: string };
+
+/** Flags that keep Trivy off the network and on the checks bundle baked into the image. */
+export function trivyOfflineArgs(): string[] {
+  return [
+    '--cache-dir',
+    config.trivyCacheDir,
+    '--skip-check-update',
+    '--skip-version-check',
+    '--disable-telemetry',
+  ];
+}
+
+export const OPENGREP_OFFLINE_ENV: Readonly<Record<string, string>> = {
+  SEMGREP_ENABLE_VERSION_CHECK: '0',
+  SEMGREP_SEND_METRICS: 'off',
+};
+
+/** gitleaks' own default rules, with nothing from the scanned tree. */
+const GITLEAKS_DEFAULT_CONFIG = '[extend]\nuseDefault = true\n';
+
+/**
+ * Trivy config scanners to run. Ansible is left out: its fetch behaviour on
+ * untrusted playbooks is unverified. Plan snapshots are left out: they are
+ * zip archives of Terraform sources the scan tree cannot check (archives
+ * never reach Trivy's tree anyway). The scan scope needs neither.
+ */
+export const TRIVY_MISCONFIG_SCANNERS =
+  'azure-arm,cloudformation,dockerfile,helm,kubernetes,terraform,terraformplan-json';
+
+class Rejected extends Error {}
+
+function scannerBin(engine: ScannerEngine): string {
+  if (engine === 'gitleaks') return config.gitleaksBin;
+  if (engine === 'opengrep') return config.opengrepBin;
+  return config.trivyBin;
+}
+
+/** True when `child` is `parent` or below it. Both must be resolved paths. */
+export function isInside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child);
+  if (rel === '') return true;
+  if (path.isAbsolute(rel)) return false;
+  // Only a leading `..` component means outside; `..rules.yml` is a name.
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`);
+}
+
+/** A trusted input file: absolute, present, and not part of the scanned tree. */
+async function trustedPath(label: string, candidate: string, targetReal: string): Promise<string> {
+  if (!path.isAbsolute(candidate) || candidate.includes('://')) {
+    throw new Rejected(`${label} must be an absolute local path: ${candidate}`);
+  }
+  let real: string;
+  try {
+    real = await realpath(candidate);
+  } catch {
+    throw new Rejected(`${label} does not exist: ${candidate}`);
+  }
+  if (isInside(real, targetReal)) {
+    throw new Rejected(`${label} must not come from the scanned tree: ${candidate}`);
+  }
+  return real;
+}
+
+/** Full argv for one engine. `workDir` is the private per-run dir. */
+export async function buildScannerArgs(
+  opts: Pick<RunScannerOptions, 'engine' | 'target' | 'rulesPaths' | 'gitleaksConfigPath'>,
+  workDir: string,
+  scanTarget: string,
+): Promise<string[]> {
+  const targetReal = await realpath(opts.target);
+  if (opts.engine === 'gitleaks') {
+    let cfg: string;
+    if (opts.gitleaksConfigPath) {
+      cfg = await trustedPath('gitleaks config', opts.gitleaksConfigPath, targetReal);
+    } else {
+      cfg = path.join(workDir, 'gitleaks.toml');
+      await writeFile(cfg, GITLEAKS_DEFAULT_CONFIG, { mode: 0o600 });
+    }
+    // gitleaks also loads the scan root's .gitleaksignore regardless; the
+    // scan tree empties that one.
+    const ignoreDir = path.join(workDir, 'gitleaks-ignore');
+    await mkdir(ignoreDir, { mode: 0o700 });
+    return [
+      'dir',
+      scanTarget,
+      '--config',
+      cfg,
+      '--gitleaks-ignore-path',
+      ignoreDir,
+      '--ignore-gitleaks-allow',
+      '--no-banner',
+      '--redact',
+      '--report-format',
+      'json',
+      '--report-path',
+      '-',
+      '--exit-code',
+      '0',
+    ];
+  }
+  if (opts.engine === 'opengrep') {
+    const rules = opts.rulesPaths ?? [];
+    if (rules.length === 0) throw new Rejected('opengrep needs local rule paths');
+    const trusted: string[] = [];
+    for (const rule of rules) trusted.push(await trustedPath('opengrep rules', rule, targetReal));
+    return [
+      'scan',
+      ...trusted.flatMap((r) => ['--config', r]),
+      '--json',
+      '--quiet',
+      '--disable-nosem',
+      // Experimental flag (pinned engine version) that stops .semgrepignore
+      // files from hiding files; the scan tree also empties them.
+      '--x-ignore-semgrepignore-files',
+      scanTarget,
+    ];
+  }
+  return [
+    'config',
+    ...trivyOfflineArgs(),
+    // Empty values disable loading trivy.yaml and .trivyignore.
+    '--config',
+    '',
+    '--ignorefile',
+    '',
+    '--misconfig-scanners',
+    TRIVY_MISCONFIG_SCANNERS,
+    '--format',
+    'json',
+    '--quiet',
+    '--exit-code',
+    '0',
+    scanTarget,
+  ];
+}
+
+/**
+ * Run one engine over `target` and parse its report. Success with empty or
+ * malformed output is a typed failure, never an empty report.
+ */
+export async function runScanner<T = unknown>(opts: RunScannerOptions): Promise<ScannerResult<T>> {
+  const { engine } = opts;
+  if (!path.isAbsolute(opts.target)) {
+    return { ok: false, reason: 'rejected', message: `${engine} target must be an absolute path` };
+  }
+  try {
+    if (!(await stat(opts.target)).isDirectory()) throw new Error('not a directory');
+  } catch {
+    return {
+      ok: false,
+      reason: 'rejected',
+      message: `${engine} target is not a directory: ${opts.target}`,
+    };
+  }
+
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const workDir = await mkdtemp(path.join(os.tmpdir(), `agenthub-${engine}-`));
+  try {
+    const scanTarget = path.join(workDir, 'tree');
+    await mkdir(scanTarget, { mode: 0o700 });
+    const prepared = await prepareScanTree(engine, opts.target, scanTarget, {
+      timeoutMs,
+      signal: opts.signal,
+    });
+    if (!prepared.ok) {
+      return { ok: false, reason: prepared.reason, message: `${engine}: ${prepared.message}` };
+    }
+    let args: string[];
+    try {
+      args = await buildScannerArgs(opts, workDir, '.');
+    } catch (err) {
+      if (err instanceof Rejected) return { ok: false, reason: 'rejected', message: err.message };
+      throw err;
+    }
+    const home = path.join(workDir, 'home');
+    await mkdir(home, { mode: 0o700 });
+    // Trivy's git and ssh module getters exec `git`; with nothing on PATH they
+    // cannot run, whatever source survived the tree rewrite. Its in-process
+    // HTTP getters are covered by that rewrite alone.
+    let searchPath: string | undefined;
+    if (engine === 'trivy') {
+      searchPath = path.join(workDir, 'no-bin');
+      await mkdir(searchPath, { mode: 0o700 });
+    }
+    const result = await runTool({
+      bin: opts.bin ?? scannerBin(engine),
+      args,
+      // The engine runs inside its private tree and scans `.`, so reported
+      // paths and fingerprints are repo-relative.
+      cwd: scanTarget,
+      env: { HOME: home, ...(engine === 'opengrep' ? OPENGREP_OFFLINE_ENV : {}) },
+      searchPath,
+      // One deadline for the whole scan: preparation used part of it.
+      timeoutMs: Math.max(1, deadline - Date.now()),
+      maxOutputBytes: opts.maxOutputBytes,
+      signal: opts.signal,
+    });
+    if (!result.ok) return result;
+    const parsed = parseJsonOutput<T>(result.stdout, engine);
+    if (!parsed.ok) return parsed;
+    return {
+      ok: true,
+      json: parsed.value,
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+      skipped: prepared.report.skipped,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: 'failed', message: `${engine} could not be prepared: ${msg}` };
+  } finally {
+    await removeTree(workDir);
+  }
+}
