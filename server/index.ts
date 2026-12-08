@@ -116,6 +116,7 @@ import {
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
+import { fetchHubRequest, seedPreviewFixture } from './preview-fixture/seed.js';
 import { setDesignFileHeaders, setUploadHeaders } from './active-content-headers.js';
 import { resolveUploadsDir } from './uploads-dir.js';
 import { migrateLegacyUploads } from './uploads-migration.js';
@@ -4302,6 +4303,18 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
 
     // Container desktops: registers the backend when selected (or when
     // container desktops already exist) and re-attaches ones left running.
+    if (process.env.AGENT_HUB_PREVIEW_FIXTURE === '1') {
+      void seedPreviewFixture({
+        request: fetchHubRequest(
+          `http://127.0.0.1:${actualPort}`,
+          (config.apiKey as string | null) ?? undefined,
+        ),
+        cwd: path.resolve(__dirname, '..'),
+      }).then(
+        (r) => console.log(`[preview-fixture] ${r.projectId}: ${r.importStatus}`),
+        (e) => console.error('[preview-fixture]', (e as Error).message),
+      );
+    }
     void registerContainerDesktopRuntimeOnBoot();
     startDesktopHomeJanitor();
 
