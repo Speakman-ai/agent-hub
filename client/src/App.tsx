@@ -7489,6 +7489,7 @@ function HubApp({
       'view-chat': () => shellMode === 'hub' && switchProjectView('chat'),
       'view-code': () => shellMode === 'hub' && switchProjectView('code'),
       'view-board': () => shellMode === 'hub' && switchProjectView('board'),
+      'view-epics': () => shellMode === 'hub' && switchProjectView('epics'),
       'go-to-board': goToBoard,
       'go-to-wiki': goToWiki,
       'go-to-notes': goToNotes,
@@ -7943,7 +7944,7 @@ function HubApp({
     setSidebarOpen(false);
   };
 
-  // Top bar: the project in view, its sessions, and Chat | Code | Board.
+  // Top bar: the project in view, its sessions, and Chat | Code | Board | Epics.
   const topBarProjectId: string | null = currentProjectId;
   const topBarProject = projects.find((p: any) => p.id === topBarProjectId) ?? null;
   const topBarAgents = (topBarProject?.agents || []).filter((a: any) => a.active !== false);
@@ -8002,6 +8003,7 @@ function HubApp({
     }
     if (view === 'chat') openProjectChat(topBarProjectId);
     else if (view === 'code') setCurrentView(codePickView(topBarProjectId));
+    else if (view === 'epics') setCurrentView(`epics:${topBarProjectId}`);
     else setCurrentView(`kanban:${topBarProjectId}`);
     setSidebarOpen(false);
   };
@@ -8017,13 +8019,14 @@ function HubApp({
     if (sessionInTopBarProject && codeView.sessionViewActive) codeView.setView('wiki');
     else if (topBarProjectId) navigateTo('wiki', topBarProjectId);
   };
-  // A project switch keeps the view: Board stays on the board, Code on the
-  // pick page, anything else opens the project's chat.
+  // A project switch keeps the view: Board stays on the board, Epics on the
+  // epic list, Code on the pick page, anything else opens the project's chat.
   const switchTopBarProject = (projectId: string) => {
     if (projectId === topBarProjectId) return;
     // The selected session belongs to the project being left, so Code (from a
     // session or from the picker) lands on the new project's picker.
     if (topBarView === 'board') setCurrentView(`kanban:${projectId}`);
+    else if (topBarView === 'epics') setCurrentView(`epics:${projectId}`);
     else if (topBarView === 'code') setCurrentView(codePickView(projectId));
     else openProjectChat(projectId);
   };
@@ -8069,7 +8072,7 @@ function HubApp({
       codeOffered={!sessionInTopBarProject || !!codeView.codeKind}
       codeDisabledReason={sessionInTopBarProject ? codeView.codeDisabledReason : null}
       moreGroups={projectDestinationGroups(topBarProject, topBarProject?.agents, {
-        omit: ['board'],
+        omit: ['board', 'epics'],
       })}
       isDestinationActive={(entry) =>
         !!topBarProjectId &&

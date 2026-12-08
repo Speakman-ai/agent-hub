@@ -3,7 +3,14 @@ import type { ProjectView } from '@shared/utils/projectDestinations';
 import type { MainViewTarget } from './codeViewModel';
 
 /** Wiki stays a session view so editor links into it keep the session's place. */
-export type SessionView = 'chat' | 'code' | 'board' | 'wiki';
+export type SessionView = 'chat' | 'code' | 'board' | 'epics' | 'wiki';
+
+/** Session views shown as a project page rather than on the session page. */
+export type SessionPageView = 'board' | 'epics' | 'wiki';
+
+export function isSessionPageView(view: unknown): view is SessionPageView {
+  return view === 'board' || view === 'epics' || view === 'wiki';
+}
 export type { ProjectView } from '@shared/utils/projectDestinations';
 
 /** Route of the Code view with no session selected: the project's pick-a-session page. */
@@ -17,6 +24,7 @@ export function isCodePickRoute(currentView: string): boolean {
 
 export function sessionViewTarget(view: SessionView, projectId: string): MainViewTarget {
   if (view === 'board') return { view: `kanban:${projectId}` };
+  if (view === 'epics') return { view: `epics:${projectId}` };
   if (view === 'wiki') return { view: 'wiki', wikiProjectId: projectId, wikiSlug: null };
   return { view: 'chat' };
 }
@@ -26,24 +34,25 @@ export function sessionViewForTarget(
   projectId: string,
 ): SessionView | null {
   if (target.view === `kanban:${projectId}`) return 'board';
+  if (target.view === `epics:${projectId}`) return 'epics';
   if (target.view === 'wiki' && target.wikiProjectId === projectId) return 'wiki';
   return null;
 }
 
-/** Board covers the project's kanban and its epics. */
 export function isBoardRoute(currentView: string, projectId: string | null): boolean {
+  return !!projectId && currentView === `kanban:${projectId}`;
+}
+
+/** Epics covers the project's epic list and each epic's page. */
+export function isEpicsRoute(currentView: string, projectId: string | null): boolean {
   if (!projectId) return false;
-  return (
-    currentView === `kanban:${projectId}` ||
-    currentView === `epics:${projectId}` ||
-    currentView.startsWith(`epic:${projectId}:`)
-  );
+  return currentView === `epics:${projectId}` || currentView.startsWith(`epic:${projectId}:`);
 }
 
 /**
- * Which of Chat, Code or Board the top bar marks for the current route. Null
- * for a page reached from More (wiki, settings, …), where none of the three is
- * on screen.
+ * Which of Chat, Code, Board or Epics the top bar marks for the current
+ * route. Null for a page reached from More (wiki, settings, …), where none of
+ * them is on screen.
  */
 export function projectViewForRoute({
   currentView,
@@ -59,6 +68,7 @@ export function projectViewForRoute({
   if (currentView === 'chat') return hasSession && sessionView === 'code' ? 'code' : 'chat';
   if (projectId && currentView === codePickView(projectId)) return 'code';
   if (isBoardRoute(currentView, projectId)) return 'board';
+  if (isEpicsRoute(currentView, projectId)) return 'epics';
   return null;
 }
 

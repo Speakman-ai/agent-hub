@@ -43,11 +43,12 @@ export function projectViewTarget(
     return session
       ? { screen: 'SessionChanges', params: sessionChangesParams(session, project) }
       : { screen: 'SessionChanges', params: { projectId: project?.id || null } };
+  if (view === 'epics') return { screen: 'Epics', params: { projectId: project?.id, project } };
   return { screen: 'Kanban', params: { projectId: project?.id, project } };
 }
 
 /**
- * Chat | Code | Board | More for the project on screen. More lists every other
+ * Chat | Code | Board | Epics | More for the project on screen. More lists every other
  * project page, under the same rules as the web top bar.
  */
 export default function ProjectViewTabs({
@@ -75,7 +76,7 @@ export default function ProjectViewTabs({
     activeAgent?.projectId === project.id
       ? ((sessions || []).find((s: any) => s.id === activeSessionId) ?? null)
       : null;
-  const groups = projectNavGroups(project, projectAgents, { omit: ['board'] });
+  const groups = projectNavGroups(project, projectAgents, { omit: ['board', 'epics'] });
   const open = (view: ProjectView) => {
     // Chat opens this project's conversation, not the active agent's in another
     // project. Without an agent to chat with, its Agents page, as on the web.

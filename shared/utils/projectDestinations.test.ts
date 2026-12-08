@@ -95,7 +95,8 @@ describe('projectViewForScreen', () => {
     ['Chat', 'chat'],
     ['SessionChanges', 'code'],
     ['Kanban', 'board'],
-    ['EpicDetail', 'board'],
+    ['Epics', 'epics'],
+    ['EpicDetail', 'epics'],
     ['Wiki', null],
   ])('%s → %s', (screen, view) => {
     expect(projectViewForScreen(screen)).toBe(view);

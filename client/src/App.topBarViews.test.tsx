@@ -64,6 +64,12 @@ const ctl = vi.hoisted(() => ({
   },
 }));
 
+(vi as any).mock('./components/EpicView.jsx', () => ({
+  default: function MockEpicView(p: any) {
+    return <div data-testid="epics" data-project={p.projectId} />;
+  },
+}));
+
 (vi as any).mock('./hooks/useWebSocket.js', () => ({
   useWebSocket: () => ({
     send: vi.fn(),
@@ -197,6 +203,8 @@ describe('App — top bar views', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    // The route lives in the URL; a test must not start on the last one's page.
+    window.history.replaceState(null, '', '/');
     globalThis.window.electronAPI = undefined;
     mockFetch();
     ctl.resolveProjects = null;
@@ -248,6 +256,38 @@ describe('App — top bar views', () => {
     expect(screen.getByTestId('wiki')).toHaveAttribute('data-project', 'proj-2');
     expect(ctl.topBar.isDestinationActive(wiki)).toBe(true);
     expect(bar()).toHaveAttribute('data-project', 'proj-2');
+  });
+
+  it('opens Epics from the switch and Mod+4, keeps it across projects, and drops it from More', async () => {
+    await boot([]);
+    await run(() => ctl.topBar.onViewChange('epics'));
+    expect(bar()).toHaveAttribute('data-view', 'epics');
+    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
+    expect(
+      ctl.topBar.moreGroups.flatMap((g: any) => g.entries).map((e: any) => e.key),
+    ).not.toContain('epics');
+
+    await run(() => ctl.topBar.onSelectProject('proj-2'));
+    expect(bar()).toHaveAttribute('data-view', 'epics');
+    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-2');
+
+    await run(() => ctl.shortcuts['view-board']());
+    expect(bar()).toHaveAttribute('data-view', 'board');
+    await run(() => ctl.shortcuts['view-epics']());
+    expect(bar()).toHaveAttribute('data-view', 'epics');
+    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-2');
+  });
+
+  it('remembers Epics as the selected session view', async () => {
+    await boot([SESSION]);
+    await run(() => ctl.topBar.onSelectSession(SESSION));
+    await waitFor(() => expect(ctl.topBar.activeSessionId).toBe('s1'));
+    const key = sessionViewKey('http://localhost:3051', 'proj-1', 's1');
+
+    await run(() => ctl.topBar.onViewChange('epics'));
+    expect(bar()).toHaveAttribute('data-view', 'epics');
+    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
+    expect(readSessionView(key)).toBe('epics');
   });
 
   it('acts on the selected session and remembers its last view', async () => {

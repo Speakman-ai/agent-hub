@@ -1,4 +1,4 @@
-import type { SessionView } from './sessionViews';
+import { isSessionPageView, type SessionPageView, type SessionView } from './sessionViews';
 
 /** Local to this browser profile/machine, never sent to the Hub. */
 export function sessionViewKey(hubUrl: string, projectId: string, sessionId: string): string {
@@ -14,7 +14,7 @@ export function sessionViewKey(hubUrl: string, projectId: string, sessionId: str
 export function readSessionView(key: string): SessionView {
   try {
     const value = localStorage.getItem(key);
-    if (value === 'code' || value === 'board' || value === 'wiki') return value;
+    if (value === 'code' || isSessionPageView(value)) return value;
   } catch {
     // Storage can be unavailable; the controller still remembers this run.
   }
@@ -29,17 +29,13 @@ export function writeSessionView(key: string, view: SessionView): void {
   }
 }
 
-export type SessionPageOwner = { key: string; view: 'board' | 'wiki' };
+export type SessionPageOwner = { key: string; view: SessionPageView };
 
-/** Restores the session title bar when restarting on its Board/Wiki route. */
+/** Restores the session title bar when restarting on its Board/Epics/Wiki route. */
 export function readSessionPageOwner(hubUrl: string): SessionPageOwner | null {
   try {
     const value = JSON.parse(localStorage.getItem(sessionViewKey(hubUrl, '', 'owner')) ?? 'null');
-    return value &&
-      typeof value.key === 'string' &&
-      (value.view === 'board' || value.view === 'wiki')
-      ? value
-      : null;
+    return value && typeof value.key === 'string' && isSessionPageView(value.view) ? value : null;
   } catch {
     return null;
   }

@@ -134,19 +134,19 @@ features:
       - shared/utils/verificationEvidenceView.ts
 
   - id: top-bar
-    name: Top bar (Chat | Code | Board, More, settings)
-    aliases: [top bar, view switch, chat code board, more menu, session picker, cmd 1 2 3]
+    name: Top bar (Chat | Code | Board | Epics, More, settings)
+    aliases: [top bar, view switch, chat code board, epics tab, more menu, session picker, cmd 1 2 3 4]
     description: >-
-      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Chat | Code | Board switch, More and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban, and stays marked on its epics. Each session remembers its last view in this browser or machine. More lists every other project page (Repository, Pulls, Deployments, Epics, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules the sidebar used, with the open-pulls, unread-issues, security and pending-lesson badges. Cmd/Ctrl+1/2/3 switch views. Mobile shows Chat | Code | Board | More tabs on the chat, changes and board screens.
+      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Chat | Code | Board | Epics switch, More and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Epics opens the project's epic list and stays marked on each epic's page. Each session remembers its last view in this browser or machine. More lists every other project page (Repository, Pulls, Deployments, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules the sidebar used, with the open-pulls, unread-issues, security and pending-lesson badges. Cmd/Ctrl+1/2/3/4 switch views. Mobile shows Chat | Code | Board | Epics | More tabs on the chat, changes, board and epics screens.
     route: /#/chat
     steps:
       - Open a project, then pick a session in the top bar's session picker
-      - Click Board, then Code, then Chat (or press Cmd/Ctrl+3, 2, 1)
+      - Click Board, then Epics, then Code, then Chat (or press Cmd/Ctrl+3, 4, 2, 1)
       - Pick another session, then come back to the first one
       - Open More and choose Wiki, then QA
       - With no session selected, click Code
     proof:
-      - Board shows the project's kanban; Code shows the session's editor (desktop) or its Changes; Chat shows the conversation
+      - Board shows the project's kanban; Epics shows its epic list; Code shows the session's editor (desktop) or its Changes; Chat shows the conversation
       - Returning to a session reopens the view it was left on
       - More opens each page for the project shown in the switcher and marks the open one
       - Code with no session shows "Pick a session" with the project's sessions
