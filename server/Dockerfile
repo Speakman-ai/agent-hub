@@ -229,6 +229,50 @@ RUN npm install -g @google/gemini-cli
 # bump invalidates Docker's cached install layer.
 RUN npm install -g @openai/codex@0.156.1
 
+# Security scanner engines (secrets, SAST, IaC). Exact versions, each checked
+# against the sha256 published on its GitHub release; never `latest`, never an
+# install script. Trivy 0.69.4-0.69.6 were compromised (GHSA-69fq-xp46-6x23),
+# so stay off that range when bumping.
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+ARG OPENGREP_VERSION=2.1.0
+ARG OPENGREP_SHA256_AMD64=d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
+ARG OPENGREP_SHA256_ARM64=3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092
+ARG TRIVY_VERSION=0.76.2
+ARG TRIVY_SHA256_AMD64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+ARG TRIVY_SHA256_ARM64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+# Trivy's misconfiguration checks bundle, pinned by OCI digest and baked into
+# TRIVY_CACHE_DIR so IaC scans run with --skip-check-update and no network.
+ARG TRIVY_CHECKS_BUNDLE=mirror.gcr.io/aquasec/trivy-checks@sha256:b591e9190cff4aa4e385b1a25bccfd9ecf178d3c77fd194e1410b7ce7e1df058
+ENV TRIVY_CACHE_DIR=/opt/trivy-cache
+RUN set -eu \
+ && arch="$(dpkg --print-architecture)" \
+ && case "$arch" in \
+      amd64) gl_arch=x64; gl_sha="$GITLEAKS_SHA256_AMD64"; og_asset=opengrep_linux_x86; og_sha="$OPENGREP_SHA256_AMD64"; tv_arch=64bit; tv_sha="$TRIVY_SHA256_AMD64" ;; \
+      arm64) gl_arch=arm64; gl_sha="$GITLEAKS_SHA256_ARM64"; og_asset=opengrep_linux_aarch64; og_sha="$OPENGREP_SHA256_ARM64"; tv_arch=ARM64; tv_sha="$TRIVY_SHA256_ARM64" ;; \
+      *) echo "security scanners: unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+ && tmp="$(mktemp -d)" \
+ && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gl_arch}.tar.gz" -o "$tmp/gitleaks.tar.gz" \
+ && echo "${gl_sha}  $tmp/gitleaks.tar.gz" | sha256sum -c - \
+ && tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks \
+ && install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks \
+ && curl -fsSL "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${og_asset}" -o "$tmp/opengrep" \
+ && echo "${og_sha}  $tmp/opengrep" | sha256sum -c - \
+ && install -m 0755 "$tmp/opengrep" /usr/local/bin/opengrep \
+ && curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${tv_arch}.tar.gz" -o "$tmp/trivy.tar.gz" \
+ && echo "${tv_sha}  $tmp/trivy.tar.gz" | sha256sum -c - \
+ && tar -xzf "$tmp/trivy.tar.gz" -C "$tmp" trivy \
+ && install -m 0755 "$tmp/trivy" /usr/local/bin/trivy \
+ && mkdir -p "$tmp/empty" "$TRIVY_CACHE_DIR" \
+ && trivy config --quiet --skip-version-check --disable-telemetry \
+      --cache-dir "$TRIVY_CACHE_DIR" --checks-bundle-repository "$TRIVY_CHECKS_BUNDLE" "$tmp/empty" \
+ && test -f "$TRIVY_CACHE_DIR/policy/metadata.json" \
+ && chmod -R a+rX "$TRIVY_CACHE_DIR" \
+ && rm -rf "$tmp" \
+ && gitleaks --version && opengrep --version && trivy --version
+
 WORKDIR /app
 
 # Own app files at copy time. A recursive chown over ./node_modules alone can take
