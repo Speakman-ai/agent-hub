@@ -357,6 +357,34 @@ describe('starting the epic manager', () => {
     );
   });
 
+  it('starts the linked epic from the Start epic card with only the session id', async () => {
+    const { projectId } = await projectWithDev();
+    const { epicId, sessionId, phaseId } = await scopedEpic(projectId, 'Card epic');
+
+    const res = await request.post(`/api/sessions/${sessionId}/start-epic`).send({}).expect(200);
+
+    expect(res.body).toMatchObject({ planning: false, phaseId });
+    expect(sessionRow(sessionId)).toMatchObject({ session_mode: 'scoping', epic_planning: 0 });
+    expect(epicRow(epicId).manager_session_id).toBe(sessionId);
+    expect(phaseRow(phaseId).autonomous_running).toBe(1);
+  });
+
+  it('refuses the Start epic card for a session with no epic or another owner', async () => {
+    const { projectId } = await projectWithDev();
+    const { epicId, sessionId } = await scopedEpic(projectId, 'Card refusals');
+
+    ownership.callerOwnsSession = false;
+    await request.post(`/api/sessions/${sessionId}/start-epic`).send({}).expect(404);
+    expect(sessionRow(sessionId).epic_planning).toBe(1);
+    expect(epicRow(epicId).manager_session_id).toBeNull();
+
+    ownership.callerOwnsSession = true;
+    getDb().prepare('UPDATE sessions SET linked_epic_id = NULL WHERE id = ?').run(sessionId);
+    const res = await request.post(`/api/sessions/${sessionId}/start-epic`).send({}).expect(400);
+    expect((res.body as { code: string }).code).toBe('no_linked_epic');
+    expect(epicRow(epicId).manager_session_id).toBeNull();
+  });
+
   it('keeps a running worker on the manager rail across planning off, on, off', async () => {
     const { projectId, agentId } = await projectWithDev();
     const { epicId, sessionId } = await scopedEpic(projectId, 'Worker epic');

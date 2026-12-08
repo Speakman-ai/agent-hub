@@ -171,6 +171,9 @@ export const api = {
   getAgents: () => fetchJSON('/agents'),
   getSessions: (agentId: any) => fetchJSON(`/agents/${agentId}/sessions`),
   getSession: (sessionId: any) => fetchJSON(`/sessions/${sessionId}`),
+  // Start epic card: planning off and the linked epic starts in this session.
+  startSessionEpic: (sessionId: string) =>
+    fetchJSON(`/sessions/${sessionId}/start-epic`, { method: 'POST', body: JSON.stringify({}) }),
   getSessionContextUsage: (sessionId: string): Promise<SessionContextUsage> =>
     fetchJSON(`/sessions/${sessionId}/context-usage`),
   // SideBar: one side conversation per session on a hidden Consult-mode fork.

@@ -3,6 +3,9 @@ import {
   answerStartsEpic,
   canRunEpicFromSession,
   epicPlanningOn,
+  isStartEpicAsk,
+  isStartEpicLabel,
+  keepPlanningAnswerText,
   showEpicPlanningToggle,
 } from './epicPlanning';
 
@@ -19,8 +22,64 @@ describe('answerStartsEpic', () => {
     const keep = start.replace('Start the epic"', 'Keep planning"');
     expect(answerStartsEpic(keep)).toBe(false);
     expect(answerStartsEpic('just chatting')).toBe(false);
-    const otherAsk = start.replace('"askId":"start-epic"', '"askId":"pick-library"');
-    expect(answerStartsEpic(otherAsk)).toBe(false);
+    const otherQuestion = [
+      '```agenthub:ask:answer',
+      JSON.stringify({ askId: 'pick-library', answers: { 'Which library?': 'date-fns' } }),
+      '```',
+    ].join('\n');
+    expect(answerStartsEpic(otherQuestion)).toBe(false);
+  });
+
+  // The general picker rules tell the agent to mark the first option
+  // "(Recommended)". An exact label match missed that answer, so the turn ran
+  // with planning still on and the agent said it could not start the epic.
+  it('starts the epic when the agent re-emitted the picker with a Recommended label', () => {
+    const answer = [
+      '```agenthub:ask:answer',
+      JSON.stringify({
+        askId: 'ask-1xw35qm',
+        answers: { 'Ready to start the epic?': 'Start the epic (Recommended)' },
+      }),
+      '```',
+    ].join('\n');
+    expect(answerStartsEpic(answer)).toBe(true);
+  });
+});
+
+describe('start epic picker detection', () => {
+  it('matches the label variants an agent writes', () => {
+    expect(isStartEpicLabel('Start the epic')).toBe(true);
+    expect(isStartEpicLabel('Start the epic (Recommended)')).toBe(true);
+    expect(isStartEpicLabel('start the epic.')).toBe(true);
+    expect(isStartEpicLabel('Keep planning')).toBe(false);
+    expect(isStartEpicLabel(undefined)).toBe(false);
+  });
+
+  it('recognizes the picker by ask id or by its Start the epic option', () => {
+    expect(isStartEpicAsk({ askId: 'start-epic', questions: [{ options: [] }] })).toBe(true);
+    expect(
+      isStartEpicAsk({
+        askId: 'ask-abc',
+        questions: [{ options: [{ label: 'Start the epic (Recommended)' }, { label: 'Wait' }] }],
+      }),
+    ).toBe(true);
+    expect(
+      isStartEpicAsk({ askId: 'ask-abc', questions: [{ options: [{ label: 'date-fns' }] }] }),
+    ).toBe(false);
+  });
+
+  // The card answers only one question, so a picker that bundles the start
+  // question with others stays the generic picker and loses no answers.
+  it('leaves a picker with other questions to the generic picker', () => {
+    const bundled = {
+      askId: 'start-epic',
+      questions: [
+        { options: [{ label: 'main' }, { label: 'develop' }] },
+        { options: [{ label: 'Start the epic' }, { label: 'Keep planning' }] },
+      ],
+    };
+    expect(isStartEpicAsk(bundled)).toBe(false);
+    expect(isStartEpicAsk({ ...bundled, askId: 'ask-abc' })).toBe(false);
   });
 
   it('stays on in Epic mode until planning is turned off', () => {
@@ -40,5 +99,22 @@ describe('answerStartsEpic', () => {
     expect(showEpicPlanningToggle({ session_mode: 'scoping' })).toBe(true);
     expect(showEpicPlanningToggle({ session_mode: 'orchestrate' })).toBe(false);
     expect(showEpicPlanningToggle({ session_mode: 'chat' })).toBe(false);
+  });
+});
+
+describe('keepPlanningAnswerText', () => {
+  it('answers the picker with its keep option, which never starts the epic', () => {
+    const text = keepPlanningAnswerText({
+      askId: 'start-epic',
+      questions: [
+        {
+          question: 'Start the epic?',
+          options: [{ label: 'Start the epic' }, { label: 'Keep planning' }],
+        },
+      ],
+    });
+    expect(text).toContain('"Start the epic?": "Keep planning"');
+    expect(text).toContain('"askId": "start-epic"');
+    expect(answerStartsEpic(text)).toBe(false);
   });
 });

@@ -2457,6 +2457,53 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     },
   );
 
+  // The Start epic card: turns planning off in an Epic mode session and starts
+  // its linked epic. Clients only know the session, so the project and epic
+  // are resolved here.
+  router.post('/api/sessions/:sessionId/start-epic', async (req: Request, res: Response) => {
+    const sessionId = req.params.sessionId as string;
+    const ownerUserId = resolveActingUserId(req, sessionId) ?? localAutomationOwner();
+    if (!ownerUserId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+    if (!session || session.deleted_at) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    const projectId = findAgent(session.agent_id)?.project.id;
+    if (!projectId) return res.status(404).json({ error: 'Session not found' });
+    if (!session.linked_epic_id) {
+      return res
+        .status(400)
+        .json({ error: 'Link an epic before starting it', code: 'no_linked_epic' });
+    }
+    const result = await setEpicSessionPlanning(
+      {
+        stmts,
+        broadcast,
+        findProject,
+        agentProjectId: (agentId) => findAgent(agentId)?.project.id ?? null,
+      },
+      {
+        projectId,
+        epicId: session.linked_epic_id,
+        sessionId,
+        planning: false,
+        ownerUserId,
+      },
+    );
+    if (!result.ok) {
+      return res
+        .status(result.status)
+        .json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
+    }
+    const { ok: _ok, ...body } = result;
+    res.json(body);
+  });
+
   router.get('/api/projects/:projectId/board/phases', (req: Request, res: Response) => {
     const { board } = getOrCreateBoard(stmts, req.params.projectId as string);
     res.json(stmts.getKanbanPhases.all(board.id));

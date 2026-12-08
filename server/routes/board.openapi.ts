@@ -1522,6 +1522,34 @@ registerPath({
 
 registerPath({
   method: 'post',
+  path: '/api/sessions/{sessionId}/start-epic',
+  tags: ['Board'],
+  summary: "Start an Epic mode session's linked epic",
+  description:
+    'Turns planning off in the session and starts the first phase of its linked epic, with the session as the manager. Same transition as `session-planning` with `planning: false`.',
+  request: {
+    params: z.object({ sessionId: z.string() }),
+  },
+  responses: {
+    200: {
+      description: 'The epic started in this session.',
+      content: jsonContent(
+        z.object({
+          session: z.object({ id: z.string() }).passthrough(),
+          planning: z.boolean(),
+          phaseId: z.string().optional(),
+        }),
+      ),
+    },
+    400: errorResponse('The session has no linked epic or cannot start it.'),
+    401: errorResponse('Authentication required.'),
+    404: errorResponse('Session or epic not found, or the caller does not own the session.'),
+    409: errorResponse('Another session already manages the epic.'),
+  },
+});
+
+registerPath({
+  method: 'post',
   path: '/api/projects/{projectId}/board/epics/{epicId}/scope',
   tags: ['Board'],
   summary: 'Open a scoping-mode session pre-linked to an epic',
