@@ -52,6 +52,12 @@ export const NOTIFICATION_SECTIONS = [
         defaults: LOUD,
       },
       {
+        id: 'session_shared',
+        label: 'Session forwarded to you',
+        description: 'A teammate forwarded a session to you',
+        defaults: LOUD,
+      },
+      {
         id: 'session_completed',
         label: 'Session completed',
         description: 'An agent finished its turn',

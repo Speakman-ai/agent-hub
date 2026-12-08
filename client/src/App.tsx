@@ -10692,19 +10692,27 @@ function HubApp({
             agents={agents}
             sessionId={activeSessionId}
             modelConfig={modelConfig}
+            loadMembers={api.hubChat.members}
+            currentUserId={getAuthRecord()?.user?.id ?? null}
             onClose={() => setShowForward(false)}
-            onForward={({ targetAgentId, prompt, autoStart, model, engine }: any) =>
+            onForward={({ targetAgentId, prompt, autoStart, model, engine, targetUserId }: any) =>
               api.forwardSession(activeSessionId, {
                 targetAgentId,
                 prompt,
                 autoStart,
                 model,
                 engine,
+                targetUserId,
               })
             }
             onForwarded={(result: any) => {
               const session = result?.session;
               if (!session) return;
+              // Handed to someone else: it is theirs now, so stay here.
+              if (result?.forwardedTo) {
+                showToast(`Sent to ${result.forwardedTo.username}`, 'success', 4000);
+                return;
+              }
               // Optimistically navigate into the new session (mirrors the
               // handoff open-target pattern in `handleOpenHandoffSession`).
               pendingSessionIdRef.current = session.id;

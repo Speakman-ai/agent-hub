@@ -407,12 +407,13 @@ export const api = {
   // Returns { session, forwardedMessageId }.
   forwardSession: (
     sessionId: any,
-    { targetAgentId, messageIds, prompt, autoStart, model, engine }: any = {},
+    { targetAgentId, messageIds, prompt, autoStart, model, engine, targetUserId }: any = {},
   ) =>
     fetchJSON(`/sessions/${sessionId}/forward`, {
       method: 'POST',
       body: JSON.stringify({
         targetAgentId,
+        ...(targetUserId ? { targetUserId } : {}),
         ...(messageIds ? { messageIds } : {}),
         ...(prompt ? { prompt } : {}),
         ...(autoStart != null ? { autoStart: !!autoStart } : {}),

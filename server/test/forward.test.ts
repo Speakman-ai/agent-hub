@@ -525,3 +525,111 @@ describe('POST /api/sessions/:sessionId/forward — cross-project visibility', (
       .expect(400);
   });
 });
+
+describe('POST /api/sessions/:sessionId/forward — to another user', () => {
+  async function scopedApp(senderId: string, orgId: string, events: Record<string, unknown>[]) {
+    const createSessionRoutes = (await import('../routes/sessions.js')).default;
+    const { getStmts } = await import('../db.js');
+    const { findAgent, findProject, getEnrichedAgent } = await import('../project-model.js');
+    const app = express();
+    app.use(express.json());
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      const r = req as AuthenticatedRequest;
+      r.authUserId = senderId;
+      r.authUser = senderId;
+      r.authRole = 'User';
+      r.authOrgId = orgId;
+      next();
+    });
+    app.use(
+      createSessionRoutes({
+        stmts: getStmts(),
+        findAgent,
+        findProject,
+        getEnrichedAgent,
+        handleChat: () => Promise.resolve(),
+        broadcast: (e: Record<string, unknown>) => events.push(e),
+        activeProcesses: new Map(),
+        config: { engineValidModels: {}, engineDefaultModels: {} },
+      } as unknown as RouteDeps),
+    );
+    return supertest(app);
+  }
+
+  async function fixture() {
+    const { createUser } = await import('../users-store.js');
+    const { createMembership } = await import('../memberships-store.js');
+    const { getActiveOrgId } = await import('../orgs.js');
+    const { setSessionOwner } = await import('../session-ownership.js');
+    const orgId = getActiveOrgId();
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const sender = createUser({ username: `sender-${stamp}`, passwordHash: 'scrypt$dead' });
+    const recipient = createUser({ username: `recipient-${stamp}`, passwordHash: 'scrypt$dead' });
+    const outsider = createUser({ username: `outsider-${stamp}`, passwordHash: 'scrypt$dead' });
+    createMembership(sender.id, orgId, 'User');
+    createMembership(recipient.id, orgId, 'User');
+    const { session } = await createSessionWithMessages(agentA.id as string, [
+      { role: 'user', content: 'Please take this over' },
+      { role: 'assistant', content: 'Context so far' },
+    ]);
+    setSessionOwner(session.id as string, sender.id);
+    const events: Record<string, unknown>[] = [];
+    const req = await scopedApp(sender.id, orgId, events);
+    return { sender, recipient, outsider, session, events, req };
+  }
+
+  it('creates the session owned by the recipient and tells them', async () => {
+    const { sender, recipient, session, events, req } = await fixture();
+    const res = await req
+      .post(`/api/sessions/${session.id}/forward`)
+      .send({ targetAgentId: agentB.id, targetUserId: recipient.id })
+      .expect(201);
+
+    expect(res.body.forwardedTo).toEqual({ userId: recipient.id, username: recipient.username });
+    const { getSessionOwner } = await import('../session-ownership.js');
+    expect(getSessionOwner(res.body.session.id)).toBe(recipient.id);
+    // The source stays with the sender.
+    expect(getSessionOwner(session.id as string)).toBe(sender.id);
+
+    const msgs = await request.get(`/api/sessions/${res.body.session.id}/messages`).expect(200);
+    const first = (Array.isArray(msgs.body) ? msgs.body : msgs.body.messages)[0];
+    expect(first.content).toContain(`Forwarded by ${sender.username} from session with`);
+
+    const evt = events.find((e) => e.type === 'session_forwarded');
+    expect(evt).toMatchObject({
+      forwardedToUserId: recipient.id,
+      ownerUserId: recipient.id,
+      forwardedByName: sender.username,
+      projectId: project.id,
+    });
+  });
+
+  it('404s a recipient outside the organization', async () => {
+    const { outsider, session, req } = await fixture();
+    const res = await req
+      .post(`/api/sessions/${session.id}/forward`)
+      .send({ targetAgentId: agentB.id, targetUserId: outsider.id })
+      .expect(404);
+    expect(res.body.code).toBe('recipient_not_found');
+  });
+
+  it('refuses autoStart for another user', async () => {
+    const { recipient, session, req } = await fixture();
+    const res = await req
+      .post(`/api/sessions/${session.id}/forward`)
+      .send({ targetAgentId: agentB.id, targetUserId: recipient.id, autoStart: true })
+      .expect(400);
+    expect(res.body.code).toBe('recipient_auto_start');
+  });
+
+  it('naming yourself as recipient is a normal forward', async () => {
+    const { sender, session, events, req } = await fixture();
+    const res = await req
+      .post(`/api/sessions/${session.id}/forward`)
+      .send({ targetAgentId: agentB.id, targetUserId: sender.id })
+      .expect(201);
+    expect(res.body.forwardedTo).toBeUndefined();
+    const evt = events.find((e) => e.type === 'session_forwarded');
+    expect(evt?.forwardedToUserId).toBeUndefined();
+  });
+});

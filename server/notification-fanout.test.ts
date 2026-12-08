@@ -1089,3 +1089,29 @@ describe('mapBroadcastToNotification: Server Agent offers', () => {
     expect(mapBroadcastToNotification({ ...created, ownerUserId: undefined })).toBeNull();
   });
 });
+
+describe('mapBroadcastToNotification: session forwarded to another user', () => {
+  it('notifies only the recipient of a forward handed to them', () => {
+    const n = mapBroadcastToNotification({
+      type: 'session_forwarded',
+      session: { id: 's-new', name: 'Fix login', agent_id: 'dev' },
+      projectId: 'p1',
+      forwardedToUserId: 'bob',
+      forwardedByName: 'alice',
+    });
+    expect(n).toMatchObject({
+      category: 'session_shared',
+      title: 'Session forwarded to you',
+      body: 'alice forwarded "Fix login" to you',
+      data: { sessionId: 's-new', agentId: 'dev', type: 'session_shared' },
+      projectId: 'p1',
+      recipients: { kind: 'users', userIds: ['bob'] },
+    });
+  });
+
+  it('ignores a forward that stays with the sender', () => {
+    expect(
+      mapBroadcastToNotification({ type: 'session_forwarded', session: { id: 's-new' } }),
+    ).toBeNull();
+  });
+});

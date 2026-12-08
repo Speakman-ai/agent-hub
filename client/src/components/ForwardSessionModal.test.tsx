@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import ForwardSessionModal, { filterForwardTargets } from './ForwardSessionModal';
+import ForwardSessionModal, {
+  filterForwardTargets,
+  otherForwardRecipients,
+} from './ForwardSessionModal';
 
 const source = {
   id: 'src-1',
@@ -345,6 +348,64 @@ describe('<ForwardSessionModal />', () => {
     fireEvent.click(screen.getByRole('button', { name: /forward/i } as any) as any);
     expect(onForward!).toHaveBeenCalledWith(
       expect.objectContaining({ targetAgentId: 'cdx-1', model: 'gpt-5.4' }),
+    );
+  });
+});
+
+describe('forwarding to another user', () => {
+  const members = {
+    members: [
+      { userId: 'me', username: 'ryan' },
+      { userId: 'u-z', username: 'zoe' },
+      { userId: 'u-a', username: 'ana' },
+    ],
+  };
+
+  it('otherForwardRecipients drops the caller and sorts by name', () => {
+    expect(otherForwardRecipients(members, 'me')).toEqual([
+      { userId: 'u-a', username: 'ana' },
+      { userId: 'u-z', username: 'zoe' },
+    ]);
+    expect(otherForwardRecipients(null, 'me')).toEqual([]);
+  });
+
+  it('hides Send to when nobody else is in the org', async () => {
+    render(
+      <ForwardSessionModal
+        sourceAgent={source}
+        agents={[source, siblingA]}
+        sessionId="session-1"
+        onClose={vi.fn()}
+        onForward={vi.fn()}
+        loadMembers={() => Promise.resolve({ members: [{ userId: 'me', username: 'ryan' }] })}
+        currentUserId="me"
+      />,
+    );
+    await Promise.resolve();
+    expect(screen.queryByTestId('forward-recipient-select')).toBeNull();
+  });
+
+  it('sends targetUserId, hides auto-start, and never auto-starts for someone else', async () => {
+    const onForward = vi.fn(() => Promise.resolve({ session: { id: 'new' } }));
+    render(
+      <ForwardSessionModal
+        sourceAgent={source}
+        agents={[source, siblingA]}
+        sessionId="session-1"
+        onClose={vi.fn()}
+        onForward={onForward}
+        loadMembers={() => Promise.resolve(members)}
+        currentUserId="me"
+      />,
+    );
+    fireEvent.click(screen.getByText('Hub Backend' as any) as any);
+    fireEvent.click(screen.getByLabelText('Auto-start target agent' as any) as any);
+    const select = await screen.findByTestId('forward-recipient-select');
+    fireEvent.change(select, { target: { value: 'u-z' } });
+    expect(screen.queryByLabelText('Auto-start target agent' as any)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /forward/i } as any) as any);
+    expect(onForward!).toHaveBeenCalledWith(
+      expect.objectContaining({ targetAgentId: 'sib-a', targetUserId: 'u-z', autoStart: false }),
     );
   });
 });

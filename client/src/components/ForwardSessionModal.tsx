@@ -41,6 +41,18 @@ export function filterForwardTargets(agents: any, sourceAgent: any) {
   return self ? [self, ...ordered] : ordered;
 }
 
+/**
+ * Org members the session can be handed to: everyone but the caller, sorted
+ * by name. Exported for testing.
+ */
+export function otherForwardRecipients(list: any, currentUserId: any) {
+  const raw = Array.isArray(list) ? list : Array.isArray(list?.members) ? list.members : [];
+  return raw
+    .filter((m: any) => m && typeof m.userId === 'string' && m.userId && m.userId !== currentUserId)
+    .map((m: any) => ({ userId: m.userId, username: m.username || m.userId }))
+    .sort((a: any, b: any) => a.username.localeCompare(b.username));
+}
+
 export default function ForwardSessionModal({
   sourceAgent,
   agents,
@@ -60,6 +72,11 @@ export default function ForwardSessionModal({
   title = 'Forward session',
   sourceLabel,
   ready,
+  // Optional: resolves the org's members ({ userId, username }[]) so the
+  // session can be handed to someone else. Without it, or with nobody else in
+  // the org, the Send to picker stays hidden and the forward stays with you.
+  loadMembers,
+  currentUserId,
 }: any) {
   const [selectedAgentId, setSelectedAgentId] = useState<any>(null);
   const [prompt, setPrompt] = useState('');
@@ -72,7 +89,26 @@ export default function ForwardSessionModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<any>(null);
   const [query, setQuery] = useState('');
+  const [members, setMembers] = useState<any[]>([]);
+  // '' means "me": the forward keeps the source session's owner.
+  const [recipientId, setRecipientId] = useState('');
   const inputRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (typeof loadMembers !== 'function') return;
+    let cancelled = false;
+    Promise.resolve(loadMembers())
+      .then((list: any) => {
+        if (!cancelled) setMembers(otherForwardRecipients(list, currentUserId));
+      })
+      .catch(() => {
+        if (!cancelled) setMembers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadMembers, currentUserId]);
+  const toOtherUser = !!recipientId;
 
   const candidates = useMemo(
     () => filterForwardTargets(agents, sourceAgent),
@@ -158,7 +194,8 @@ export default function ForwardSessionModal({
       const result = await onForward({
         targetAgentId: selectedAgentId,
         prompt: prompt.trim() || undefined,
-        autoStart,
+        autoStart: toOtherUser ? false : autoStart,
+        targetUserId: recipientId || undefined,
         model: model || undefined,
         // Only send an engine override when the pick moves off the target
         // agent's own engine; otherwise the server keeps inheriting it.
@@ -275,6 +312,36 @@ export default function ForwardSessionModal({
               })}
             </div>
             <div className="px-4 py-3 border-t border-gray-800 space-y-3">
+              {members.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="forward-recipient"
+                    className="block text-xs font-medium text-gray-400 mb-1"
+                  >
+                    Send to
+                  </label>
+                  <select
+                    id="forward-recipient"
+                    data-testid="forward-recipient-select"
+                    value={recipientId}
+                    onChange={(e: any) => setRecipientId(e.target.value)}
+                    className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-gray-600"
+                  >
+                    <option value="">Me</option>
+                    {members.map((m: any) => (
+                      <option key={m.userId} value={m.userId}>
+                        {m.username}
+                      </option>
+                    ))}
+                  </select>
+                  {toOtherUser && (
+                    <p className="mt-1 text-[11px] text-gray-500">
+                      The new session will belong to them and run on their AI account. They get a
+                      notification and start it themselves.
+                    </p>
+                  )}
+                </div>
+              )}
               {selectedAgent && hasAnyModels && (
                 <div>
                   <label
@@ -330,15 +397,17 @@ export default function ForwardSessionModal({
                   className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-gray-600 resize-y"
                 />
               </div>
-              <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoStart}
-                  onChange={(e: any) => setAutoStart(e.target.checked)}
-                  className="rounded border-gray-600 bg-gray-800"
-                />
-                Auto-start target agent
-              </label>
+              {!toOtherUser && (
+                <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoStart}
+                    onChange={(e: any) => setAutoStart(e.target.checked)}
+                    className="rounded border-gray-600 bg-gray-800"
+                  />
+                  Auto-start target agent
+                </label>
+              )}
               {error && (
                 <p className="text-xs text-red-400" role="alert">
                   {error}
