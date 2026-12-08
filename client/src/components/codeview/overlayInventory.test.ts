@@ -12,6 +12,12 @@ function files(dir: string): string[] {
   );
 }
 
+// Portals that move part of a page into a layout slot rather than paint a popup.
+const LAYOUT_SLOT_PORTALS = new Set([
+  // The web Code view's Changes rail, rendered into the app's left sidebar.
+  'components/codeview/WebDiffView.tsx',
+]);
+
 it('every portal overlay registers its painted root with workbenchOverlay', () => {
   const portals: string[] = [];
   const missing: string[] = [];
@@ -38,6 +44,7 @@ it('every portal overlay registers its painted root with workbenchOverlay', () =
               ? content
               : null);
         if (
+          !LAYOUT_SLOT_PORTALS.has(relative(root, file)) &&
           !opening?.attributes.properties.some(
             (attr) =>
               ts.isJsxSpreadAttribute(attr) &&

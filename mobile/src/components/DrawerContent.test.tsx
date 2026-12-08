@@ -16,6 +16,10 @@ const testState = vi.hoisted(() => ({
   api: {
     getHealth: vi.fn(),
     getEpics: vi.fn().mockResolvedValue([]),
+    getSessionChanges: vi.fn(),
+    getSessionCommits: vi.fn(),
+    getSessionCommitFiles: vi.fn(),
+    getSessionFolder: vi.fn(),
     getProjectDesktopRunners: vi.fn().mockResolvedValue({ runners: [] }),
     getGoogleStatus: vi.fn(),
     getMySidebarCollapsedProjects: vi.fn(),
@@ -131,6 +135,7 @@ vi.mock('./BugReportButton', () => ({ default: nativeHost('BugReportButton') }))
 vi.mock('./NotificationBell', () => ({ default: nativeHost('NotificationBell') }));
 vi.mock('./BrandLogo', () => ({ default: nativeHost('BrandLogo') }));
 vi.mock('./HubIcon', () => ({ default: nativeHost('HubIcon') }));
+vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
 vi.mock('./ProjectIcon', () => ({ default: nativeHost('ProjectIcon') }));
 vi.mock('./SessionStateIcon', () => ({ default: nativeHost('SessionStateIcon') }));
 vi.mock('./ProjectSwitcher', () => ({ default: nativeHost('ProjectSwitcher') }));
@@ -143,6 +148,8 @@ vi.mock('../utils/simpleShell', async (importOriginal) => ({
 }));
 
 const { default: DrawerContent } = await import('./DrawerContent');
+const { getBoardFilters, resetBoardFilters, setBoardFilterOptions, setBoardFilters } =
+  await import('../utils/boardFilters');
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -986,5 +993,175 @@ describe('mobile drawer: selected project only, agents nest their run locations'
     } finally {
       TestRenderer.act(() => renderer.unmount());
     }
+  });
+});
+
+describe('mobile drawer follows the Chat, Code and Board tabs', () => {
+  const routeNav = (name: string, params?: Record<string, unknown>) => ({
+    ...navigation(),
+    getCurrentRoute: () => ({ name, params }),
+  });
+  const project = { id: 'project-1', name: 'Project One', color: '#fff' };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    testState.cacheLoad.mockResolvedValue([]);
+    testState.cacheSaverFactory.mockImplementation(() => ({ save: vi.fn(), cancel: vi.fn() }));
+    testState.api.getHealth.mockResolvedValue({});
+    testState.api.getGoogleStatus.mockResolvedValue({ connected: false });
+    testState.api.getMySidebarCollapsedProjects.mockResolvedValue({
+      sidebarCollapsedProjects: [],
+    });
+    testState.api.getEpics.mockResolvedValue([{ id: 'e1', title: 'Launch', color: '#f00' }]);
+    testState.navGroups = () => [];
+  });
+  const sessionsShown = (renderer: ReactTestRenderer) =>
+    renderer.root.findAll((n) => n.props.testID === 'drawer-project-row-project-1').length > 0;
+  const byTestId = (renderer: ReactTestRenderer, id: string) =>
+    renderer.root.findAll((n) => n.props.testID === id);
+
+  it('Chat lists sessions', async () => {
+    const renderer = await renderDrawer(routeNav('Chat'));
+    expect(sessionsShown(renderer)).toBe(true);
+    expect(byTestId(renderer, 'drawer-board-panel')).toHaveLength(0);
+    expect(byTestId(renderer, 'drawer-code-panel')).toHaveLength(0);
+  });
+
+  it('Board shows search, epics, labels and people, all on the shared board filters', async () => {
+    resetBoardFilters();
+    setBoardFilterOptions('project-1', {
+      labels: ['bug'],
+      users: [{ id: 'u1', username: 'ana' }],
+    });
+    const nav = routeNav('Kanban', { projectId: 'project-1', project });
+    const renderer = await renderDrawer(nav);
+    await flush();
+    expect(sessionsShown(renderer)).toBe(false);
+    expect(collectText(renderer.toJSON())).not.toContain('HOME');
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-board-search')[0].props.onChangeText('login'),
+    );
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-board-label-bug')[0].props.onPress(),
+    );
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-board-user-u1')[0].props.onPress(),
+    );
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-board-epic-e1')[0].props.onPress(),
+    );
+    expect(getBoardFilters('project-1')).toEqual({
+      epicId: 'e1',
+      query: 'login',
+      labels: ['bug'],
+      userIds: ['u1'],
+    });
+    expect(nav.navigate).toHaveBeenCalledWith('Kanban', { projectId: 'project-1', project });
+    await TestRenderer.act(async () => byTestId(renderer, 'drawer-board-clear')[0].props.onPress());
+    expect(getBoardFilters('project-1')).toEqual({
+      epicId: null,
+      query: '',
+      labels: [],
+      userIds: [],
+    });
+  });
+
+  it('keeps the drawer and the board modal on one epic selection', async () => {
+    resetBoardFilters();
+    testState.api.getEpics.mockResolvedValue([
+      { id: 'a', title: 'A' },
+      { id: 'b', title: 'B' },
+    ]);
+    const renderer = await renderDrawer(routeNav('Kanban', { projectId: 'project-1', project }));
+    await flush();
+    const pick = (id: string) =>
+      TestRenderer.act(async () =>
+        byTestId(renderer, `drawer-board-epic-${id}`)[0].props.onPress(),
+      );
+    const selected = (id: string) =>
+      byTestId(renderer, `drawer-board-epic-${id}`).find((n) => n.props.accessibilityState)?.props
+        .accessibilityState.selected;
+    await pick('a');
+    // The board's own epic modal writes the same store.
+    await TestRenderer.act(async () => setBoardFilters('project-1', { epicId: 'b' }));
+    expect(selected('b')).toBe(true);
+    expect(selected('a')).toBe(false);
+    await pick('a');
+    expect(getBoardFilters('project-1').epicId).toBe('a');
+    expect(selected('a')).toBe(true);
+  });
+
+  it('Code shows the session Changes, Commits and All files and opens what is picked', async () => {
+    testState.api.getSessionChanges.mockResolvedValue({
+      diffBase: 'branch',
+      files: [{ path: 'src/a.ts', status: 'modified', additions: 2, deletions: 1 }],
+    });
+    testState.api.getSessionCommits.mockResolvedValue({
+      commits: [{ sha: 'c1', shortSha: 'c1', subject: 'Fix login' }],
+      truncated: false,
+    });
+    testState.api.getSessionCommitFiles.mockResolvedValue({
+      sha: 'c1',
+      parentSha: null,
+      files: [{ path: 'src/b.ts', status: 'added' }],
+    });
+    testState.api.getSessionFolder.mockImplementation(async (_id: string, path: string) =>
+      path
+        ? { entries: [{ name: 'c.ts', path: 'src/c.ts', directory: false }] }
+        : { entries: [{ name: 'src', path: 'src', directory: true }] },
+    );
+    const nav = routeNav('SessionChanges', {
+      projectId: 'project-1',
+      sessionId: 's1',
+      sessionName: 'Fix',
+    });
+    const renderer = await renderDrawer(nav);
+    await flush();
+    await flush();
+    expect(sessionsShown(renderer)).toBe(false);
+    expect(byTestId(renderer, 'drawer-code-panel').length).toBeGreaterThan(0);
+
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-code-change-src/a.ts')[0].props.onPress(),
+    );
+    expect(nav.navigate).toHaveBeenLastCalledWith(
+      'SessionChanges',
+      expect.objectContaining({ sessionId: 's1', focusPath: 'src/a.ts' }),
+    );
+
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-code-commit-c1')[0].props.onPress(),
+    );
+    await flush();
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-code-commit-file-src/b.ts')[0].props.onPress(),
+    );
+    expect(nav.navigate).toHaveBeenLastCalledWith(
+      'SessionFile',
+      expect.objectContaining({ sessionId: 's1', path: 'src/b.ts', commitSha: 'c1' }),
+    );
+
+    expect(byTestId(renderer, 'drawer-code-file-src')).toHaveLength(0);
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-section-files-toggle')[0].props.onPress(),
+    );
+    await flush();
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-code-file-src')[0].props.onPress(),
+    );
+    await flush();
+    await TestRenderer.act(async () =>
+      byTestId(renderer, 'drawer-code-file-src/c.ts')[0].props.onPress(),
+    );
+    expect(nav.navigate).toHaveBeenLastCalledWith(
+      'SessionFile',
+      expect.objectContaining({ sessionId: 's1', path: 'src/c.ts' }),
+    );
+    expect(nav.navigate.mock.lastCall?.[1]).not.toHaveProperty('commitSha');
+  });
+
+  it('Code with no session asks for one', async () => {
+    const renderer = await renderDrawer(routeNav('SessionChanges', { projectId: 'project-1' }));
+    expect(sessionsShown(renderer)).toBe(false);
+    expect(byTestId(renderer, 'drawer-code-pick').length).toBeGreaterThan(0);
   });
 });

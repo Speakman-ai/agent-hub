@@ -1,4 +1,6 @@
 import ProjectSessionSections, { type AgentRunSections } from './ProjectSessionSections';
+import { DrawerBoardPanel, DrawerCodePanel } from './DrawerViewPanels';
+import { drawerContentFor } from '../utils/drawerContent';
 import type { SessionRunSection, SectionCreateOptions } from '@shared/utils/sessionRunSections';
 import AiSignInHint from './AiSignInHint';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -880,6 +882,19 @@ export default function DrawerContent({ navigation }: any) {
   const currentRoute = navigation.getCurrentRoute?.();
   const routeName = currentRoute?.name;
   const requestedPane = currentRoute?.params?.pane || currentRoute?.params?.tab;
+  const routeParams = currentRoute?.params;
+  const drawerContent = drawerContentFor(routeName, routeParams);
+  const viewProject =
+    routeParams?.project ??
+    projects.find((p: any) => p.id === (routeParams?.projectId ?? activeAgent?.projectId)) ??
+    null;
+  const codeSession = routeParams?.sessionId
+    ? (routeParams.session ??
+      (sessions || []).find((row: any) => row.id === routeParams.sessionId) ?? {
+        id: routeParams.sessionId,
+        name: routeParams.sessionName,
+      })
+    : null;
   const parsedHubPane: HubWorkspacePane | null =
     routeName === 'Hub'
       ? requestedPane === 'assistant'
@@ -1024,111 +1039,127 @@ export default function DrawerContent({ navigation }: any) {
           />
         </View>
 
-        <Text style={styles.sectionLabel}>HOME</Text>
-        {homeLinks.map((item) => (
-          <TouchableOpacity
-            key={item.pane}
-            testID={item.testID}
-            style={[styles.navButton, activeHubPane === item.pane && styles.navButtonActive]}
-            onPress={() => {
-              navigation.navigate('Hub', { pane: item.pane, tab: undefined });
-              navigation.closeDrawer();
-            }}
-            accessibilityLabel={
-              item.pane === 'chat' && chatBadge > 0 ? `Chat, ${chatBadge} unread` : item.label
-            }
-          >
-            <HubIcon name={item.icon} size={16} color={colors.gray400} />
-            <Text style={[styles.navButtonText, { flex: 1 }]}>{item.label}</Text>
-            {item.pane === 'chat' && chatBadge > 0 ? (
-              <View style={[styles.unreadBadge, styles.countBadge]} testID="drawer-chat-badge">
-                <Text style={styles.unreadBadgeText}>{chatBadge > 99 ? '99+' : chatBadge}</Text>
-              </View>
-            ) : null}
-          </TouchableOpacity>
-        ))}
+        {drawerContent === 'board' && (
+          <DrawerBoardPanel navigation={navigation} project={viewProject} />
+        )}
+        {(drawerContent === 'code-changes' || drawerContent === 'code-pick') && (
+          <DrawerCodePanel
+            // Open folders and commits are per session.
+            key={codeSession?.id ?? 'none'}
+            navigation={navigation}
+            project={viewProject}
+            session={codeSession}
+          />
+        )}
+        {drawerContent === 'sessions' && (
+          <>
+            <Text style={styles.sectionLabel}>HOME</Text>
+            {homeLinks.map((item) => (
+              <TouchableOpacity
+                key={item.pane}
+                testID={item.testID}
+                style={[styles.navButton, activeHubPane === item.pane && styles.navButtonActive]}
+                onPress={() => {
+                  navigation.navigate('Hub', { pane: item.pane, tab: undefined });
+                  navigation.closeDrawer();
+                }}
+                accessibilityLabel={
+                  item.pane === 'chat' && chatBadge > 0 ? `Chat, ${chatBadge} unread` : item.label
+                }
+              >
+                <HubIcon name={item.icon} size={16} color={colors.gray400} />
+                <Text style={[styles.navButtonText, { flex: 1 }]}>{item.label}</Text>
+                {item.pane === 'chat' && chatBadge > 0 ? (
+                  <View style={[styles.unreadBadge, styles.countBadge]} testID="drawer-chat-badge">
+                    <Text style={styles.unreadBadgeText}>{chatBadge > 99 ? '99+' : chatBadge}</Text>
+                  </View>
+                ) : null}
+              </TouchableOpacity>
+            ))}
 
-        <>
-          <Text style={styles.sectionLabel}>AGENTS</Text>
-          <TouchableOpacity
-            testID="drawer-new-project"
-            style={styles.newProjectCta}
-            onPress={() => {
-              navigation.navigate('NewProject');
-              navigation.closeDrawer();
-            }}
-          >
-            <HubIcon name="Plus" size={18} color={colors.white} strokeWidth={2.5} />
-            <Text style={styles.newProjectCtaText}>New Project</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            testID="drawer-import-project"
-            style={styles.importProjectCta}
-            onPress={() => {
-              navigation.navigate('ImportProject');
-              navigation.closeDrawer();
-            }}
-          >
-            <HubIcon name="Plus" size={14} color={colors.gray400} />
-            <Text style={styles.importProjectCtaText}>Import existing project</Text>
-          </TouchableOpacity>
-          {(() => {
-            // The switcher picks the project; the drawer lists that
-            // project's agents only.
-            const project =
-              projects.find((p: any) => p.id === activeAgent?.projectId) ??
-              projects.find((p: any) =>
-                agents.some((a: any) => a.projectId === p.id && a.active !== false),
-              );
-            if (!project) return null;
-            const projectAgents = agents.filter(
-              (a: any) =>
-                a.projectId === project.id && a.active !== false && !isSidebarHiddenAgent(a),
-            );
-            if (projectAgents.length === 0) return null;
-            const fallbackAgent =
-              projectAgents.find((a: any) => a.role === 'dev') || projectAgents[0];
-            return (
-              <View key={project.id} testID={`drawer-project-row-${project.id}`}>
-                <ProjectSessionSections
-                  key={`${getApiBaseUrl()}:${collapseAccountKey}:${project.id}`}
-                  projectId={project.id}
-                  agentIds={projectAgents.map((a: any) => a.id)}
-                  fallbackAgentId={fallbackAgent?.id}
-                  scopeKey={`${getApiBaseUrl()}:${collapseAccountKey}`}
-                  refreshKey={kanbanRefreshKey}
-                  onNewSession={async (agentId: string, options?: SectionCreateOptions) => {
-                    await handleNewSession(agentId, options);
-                    navigation.navigate('Chat');
-                    navigation.closeDrawer();
-                  }}
-                  onOpenEpic={(epicId) => {
-                    navigation.navigate('EpicDetail', {
-                      projectId: project.id,
-                      project,
-                      epicId,
-                    });
-                    navigation.closeDrawer();
-                  }}
-                >
-                  {(forAgent) =>
-                    projectAgents.map((agent: any) =>
-                      renderAgentRow(
-                        agent,
-                        project,
-                        forAgent(agent.id, [
-                          ...sessionsForAgent(agent.id),
-                          ...archivedForAgent(agent.id),
-                        ]),
-                      ),
-                    )
-                  }
-                </ProjectSessionSections>
-                {renderProjectMenu(project)}
-              </View>
-            );
-          })()}
-        </>
+            <>
+              <Text style={styles.sectionLabel}>AGENTS</Text>
+              <TouchableOpacity
+                testID="drawer-new-project"
+                style={styles.newProjectCta}
+                onPress={() => {
+                  navigation.navigate('NewProject');
+                  navigation.closeDrawer();
+                }}
+              >
+                <HubIcon name="Plus" size={18} color={colors.white} strokeWidth={2.5} />
+                <Text style={styles.newProjectCtaText}>New Project</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="drawer-import-project"
+                style={styles.importProjectCta}
+                onPress={() => {
+                  navigation.navigate('ImportProject');
+                  navigation.closeDrawer();
+                }}
+              >
+                <HubIcon name="Plus" size={14} color={colors.gray400} />
+                <Text style={styles.importProjectCtaText}>Import existing project</Text>
+              </TouchableOpacity>
+              {(() => {
+                // The switcher picks the project; the drawer lists that
+                // project's agents only.
+                const project =
+                  projects.find((p: any) => p.id === activeAgent?.projectId) ??
+                  projects.find((p: any) =>
+                    agents.some((a: any) => a.projectId === p.id && a.active !== false),
+                  );
+                if (!project) return null;
+                const projectAgents = agents.filter(
+                  (a: any) =>
+                    a.projectId === project.id && a.active !== false && !isSidebarHiddenAgent(a),
+                );
+                if (projectAgents.length === 0) return null;
+                const fallbackAgent =
+                  projectAgents.find((a: any) => a.role === 'dev') || projectAgents[0];
+                return (
+                  <View key={project.id} testID={`drawer-project-row-${project.id}`}>
+                    <ProjectSessionSections
+                      key={`${getApiBaseUrl()}:${collapseAccountKey}:${project.id}`}
+                      projectId={project.id}
+                      agentIds={projectAgents.map((a: any) => a.id)}
+                      fallbackAgentId={fallbackAgent?.id}
+                      scopeKey={`${getApiBaseUrl()}:${collapseAccountKey}`}
+                      refreshKey={kanbanRefreshKey}
+                      onNewSession={async (agentId: string, options?: SectionCreateOptions) => {
+                        await handleNewSession(agentId, options);
+                        navigation.navigate('Chat');
+                        navigation.closeDrawer();
+                      }}
+                      onOpenEpic={(epicId) => {
+                        navigation.navigate('EpicDetail', {
+                          projectId: project.id,
+                          project,
+                          epicId,
+                        });
+                        navigation.closeDrawer();
+                      }}
+                    >
+                      {(forAgent) =>
+                        projectAgents.map((agent: any) =>
+                          renderAgentRow(
+                            agent,
+                            project,
+                            forAgent(agent.id, [
+                              ...sessionsForAgent(agent.id),
+                              ...archivedForAgent(agent.id),
+                            ]),
+                          ),
+                        )
+                      }
+                    </ProjectSessionSections>
+                    {renderProjectMenu(project)}
+                  </View>
+                );
+              })()}
+            </>
+          </>
+        )}
       </ScrollView>
 
       {/* Footer matches the web sidebar: Settings, then the version line

@@ -492,3 +492,33 @@ it('reads a change summary without a file list as no changes', async () => {
   render(<WebDiffView sessionId="s-empty" onClose={() => {}} />);
   expect(await screen.findByText('No changes yet.')).toBeTruthy();
 });
+
+it('renders its rail into the sidebar slot, so the page has one Changes panel', async () => {
+  route = (url) => {
+    if (url.endsWith('/changes')) return { body: SUMMARY };
+    if (url.endsWith('/changes/commits')) return { body: { commits: [], truncated: false } };
+    if (url.includes('/changes/diff')) {
+      return {
+        body: { path: 'src/a.ts', binary: false, tooLarge: false, unifiedDiff: '@@ -1 +1 @@\n' },
+      };
+    }
+    return { body: { path: '', entries: [], truncated: false } };
+  };
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  const onRailPick = vi.fn();
+  try {
+    render(
+      <WebDiffView sessionId="s1" onClose={() => {}} railTarget={slot} onRailPick={onRailPick} />,
+    );
+    await screen.findByTestId('diff-view');
+    const rails = screen.getAllByTestId('web-code-rail');
+    expect(rails).toHaveLength(1);
+    expect(slot.contains(rails[0])).toBe(true);
+    expect(screen.getByTestId('web-code-view').contains(rails[0])).toBe(false);
+    fireEvent.click(await screen.findByText('a.ts'));
+    expect(onRailPick).toHaveBeenCalled();
+  } finally {
+    slot.remove();
+  }
+});

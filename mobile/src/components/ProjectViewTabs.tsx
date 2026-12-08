@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -10,10 +10,12 @@ import {
 } from 'react-native';
 import { PROJECT_VIEWS, type ProjectView } from '@shared/utils/projectDestinations';
 import { useApp } from '../context/AppContext';
+import { SidebarContext } from '../context/SidebarContext';
 import { colors } from '../theme/colors';
 import { projectNavGroups } from '../utils/projectMenu';
 import { activateProjectChat } from '../utils/projectViewNav';
 import HubIcon from './HubIcon';
+import AppIcon from './AppIcon';
 
 /** Params SessionChanges needs to show one session's changes. */
 export function sessionChangesParams(session: any, project: any) {
@@ -52,13 +54,17 @@ export default function ProjectViewTabs({
   navigation,
   active,
   projectId,
+  menu = true,
 }: {
   navigation: any;
   active: ProjectView | null;
   /** Defaults to the active agent's project. */
   projectId?: string | null;
+  /** Shows the button that opens the drawer; off where the screen has its own. */
+  menu?: boolean;
 }) {
   const app = useApp();
+  const { openSidebar } = useContext(SidebarContext);
   const { projects, agents, activeAgent, sessions, activeSessionId } = app;
   const [moreOpen, setMoreOpen] = useState(false);
   const project =
@@ -82,6 +88,17 @@ export default function ProjectViewTabs({
   };
   return (
     <View style={styles.bar} testID="project-view-tabs">
+      {menu && (
+        <TouchableOpacity
+          testID="project-view-menu"
+          accessibilityRole="button"
+          accessibilityLabel="Open the sidebar"
+          style={styles.menu}
+          onPress={openSidebar}
+        >
+          <AppIcon name="menu" size={20} color={colors.gray400} />
+        </TouchableOpacity>
+      )}
       {PROJECT_VIEWS.map(({ id, label }) => (
         <TouchableOpacity
           key={id}
@@ -149,6 +166,7 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.gray800,
     backgroundColor: colors.gray950,
   },
+  menu: { paddingHorizontal: 12, justifyContent: 'center' },
   tab: {
     flex: 1,
     alignItems: 'center',

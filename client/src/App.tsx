@@ -362,6 +362,7 @@ import {
   Gauge,
 } from 'lucide-react';
 import { readSidebarCollapsed, writeSidebarCollapsed } from './utils/sidebarCollapse';
+import { sidebarContentFor } from './utils/sidebarContent';
 import { getServerBase } from './utils/connection';
 import {
   isSimpleShellSession,
@@ -629,6 +630,8 @@ function HubApp({
   // using the `sidebarOpen` slide-out drawer and ignores this flag). Persisted
   // to localStorage so the preference survives reloads.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  /** The left sidebar's slot for the web Code view's Changes rail. */
+  const [codeRailTarget, setCodeRailTarget] = useState<HTMLElement | null>(null);
   // Messaging-style shell. The URL (`shell=simple`) wins when it names the
   // simple view; otherwise the last choice sticks, so a reload does not
   // drop back to the full Hub.
@@ -7966,6 +7969,10 @@ function HubApp({
     hasSession: sessionInTopBarProject,
     sessionView: codeView.view,
   });
+  const sidebarContent = sidebarContentFor({
+    view: topBarView,
+    hasCodeSession: codeView.onScreen || codeView.changesOnScreen,
+  });
   // The bar's project comes from the route, else from the active agent. Every
   // project choice must therefore land on an agent of that project or on a
   // route that names it, or the bar would fall back to the previous project.
@@ -8430,6 +8437,8 @@ function HubApp({
           ) : (
             <>
               <Sidebar
+                content={sidebarContent}
+                codeRailRef={setCodeRailTarget}
                 codeFiles={
                   codeView.onScreen && codeView.api?.files && codeView.session
                     ? {
@@ -8542,14 +8551,8 @@ function HubApp({
                 activeReviews={activeReviews}
                 electronSuppressHealthFetch={isElectron}
                 electronHealthSnapshot={electronDesktopHealth}
-                kanbanProjectId={
-                  currentView.startsWith('kanban:') ? currentView.split(':')[1] : null
-                }
-                kanbanProjectName={
-                  currentView.startsWith('kanban:')
-                    ? projects.find((p: any) => p.id === currentView.split(':')[1])?.name
-                    : null
-                }
+                kanbanProjectId={sidebarContent === 'board' ? topBarProjectId : null}
+                kanbanProjectName={sidebarContent === 'board' ? topBarProject?.name : null}
                 kanbanSearchQuery={kanbanSearchQuery}
                 onKanbanSearchChange={setKanbanSearchQuery}
                 kanbanSelectedEpicIds={kanbanSelectedEpicIds}
@@ -9507,6 +9510,8 @@ function HubApp({
                             null
                           }
                           onClose={() => codeView.setView('chat')}
+                          railTarget={sidebarContent === 'code-changes' ? codeRailTarget : null}
+                          onRailPick={() => setSidebarOpen(false)}
                           onSummary={(s: any) =>
                             setDiffFileCountBySession((prev: any) =>
                               setSessionFileCount(
