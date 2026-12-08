@@ -104,7 +104,7 @@ function seed(opts: { managed?: boolean; cardId?: 'own' | 'foreign' | 'none' } =
     occurrence: 0,
   })!;
   const manager = stmts.getSession.get(managerId) as SessionRow;
-  return { stmts, manager, key, ownCard, epicId };
+  return { stmts, manager, key, ownCard, epicId, messageId, forward };
 }
 
 const starter = vi.fn();
@@ -256,6 +256,83 @@ describe('epic manager forward → worker', () => {
     );
     expect(result).toMatchObject({ status: 409, body: { code: 'epic_forward_invalid' } });
     expect(mocks.background).not.toHaveBeenCalled();
+  });
+
+  it('finds the card when the pressed key numbers it differently from the server', () => {
+    const { stmts, manager, messageId, forward, ownCard } = seed();
+    // The client's key names the right message and card but another occurrence.
+    const offKey = sessionForwardDispatchKey({
+      sessionId: manager.id,
+      messageId,
+      forwardId: forward.forwardId,
+      occurrence: 1,
+    })!;
+    const result = resolveEpicForwardTarget(stmts, manager, offKey);
+    expect(result).toMatchObject({ kind: 'card', card: { id: ownCard } });
+  });
+
+  it("finds the card by the request's prompt when the key's forwardId is unknown", () => {
+    const { stmts, manager, messageId, ownCard } = seed();
+    const offKey = sessionForwardDispatchKey({
+      sessionId: manager.id,
+      messageId,
+      forwardId: 'fwd-stale',
+      occurrence: 0,
+    })!;
+    expect(resolveEpicForwardTarget(stmts, manager, offKey)).toMatchObject({
+      kind: 'invalid',
+      error: expect.stringContaining('does not match any card'),
+    });
+    const matched = resolveEpicForwardTarget(stmts, manager, offKey, {
+      agentId: 'dev-1',
+      prompt: 'Build the payment form.',
+    });
+    expect(matched).toMatchObject({ kind: 'card', card: { id: ownCard } });
+    // A different prompt is not this card.
+    expect(
+      resolveEpicForwardTarget(stmts, manager, offKey, { agentId: 'dev-1', prompt: 'Other.' }),
+    ).toMatchObject({ kind: 'invalid' });
+  });
+
+  it('reads the card from its stored session_forward event when the text no longer holds it', () => {
+    const { stmts, manager, ownCard } = seed();
+    // The parser lifts the block out of the reply, so the stored text is prose only.
+    const messageId = uuidv4();
+    stmts.addMessage.run(
+      messageId,
+      manager.id,
+      'assistant',
+      'Starting E6.',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    );
+    const event = {
+      type: 'session_forward',
+      forwardId: 'fwd-abc',
+      projectId: 'shop',
+      agentId: 'dev-1',
+      name: 'Pay',
+      summary: 'Build it.',
+      prompt: 'Build it.',
+      mode: 'merge',
+      cardId: ownCard,
+    };
+    stmts.addSessionEvent.run('message', messageId, 3, 'session_forward', JSON.stringify(event));
+    const key = sessionForwardDispatchKey({
+      sessionId: manager.id,
+      messageId,
+      forwardId: 'fwd-abc',
+      occurrence: 0,
+    });
+    expect(resolveEpicForwardTarget(stmts, manager, key)).toMatchObject({
+      kind: 'card',
+      card: { id: ownCard },
+    });
   });
 
   it('refuses a plain dispatch from an epic manager (no forward key)', () => {

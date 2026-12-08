@@ -31,12 +31,14 @@ function setup(opts: { connect?: boolean; capabilities?: Array<'turn-access'> } 
     );
   }
   const messages: unknown[][] = [];
+  const sessionEvents: unknown[][] = [];
   const broadcasts: Record<string, unknown>[] = [];
   const activeProcesses = new Map<string, ActiveChatProcess>();
   const deps: DesktopTurnDeps = {
     registry,
     stmts: {
       addMessage: { run: (...a: unknown[]) => messages.push(a) },
+      addSessionEvent: { run: (...a: unknown[]) => sessionEvents.push(a) },
       touchSession: { run: () => {} },
       insertActiveTask: { run: vi.fn() },
       deleteActiveTask: { run: vi.fn() },
@@ -60,7 +62,7 @@ function setup(opts: { connect?: boolean; capabilities?: Array<'turn-access'> } 
     systemPrompt: 'SYSTEM',
     cliSessionId: null,
   };
-  return { registry, sent, reg, messages, broadcasts, activeProcesses, deps, args };
+  return { registry, sent, reg, messages, sessionEvents, broadcasts, activeProcesses, deps, args };
 }
 
 const tick = () => new Promise((r) => setImmediate(r));
@@ -111,6 +113,43 @@ describe('runDesktopRunnerTurn', () => {
     expect(t.activeProcesses.has('s1')).toBe(false);
     expect(t.deps.stmts.deleteActiveTask.run).toHaveBeenCalledWith('s1');
     expect(t.deps.drainQueue).toHaveBeenCalledWith('s1');
+  });
+
+  it("stores the machine's turn events so the Hub can read its forward cards", async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    const forward = {
+      type: 'session_forward',
+      forwardId: 'fwd-1',
+      projectId: 'proj',
+      agentId: 'proj-dev',
+      name: 'E6',
+      summary: 'Fix RECIST',
+      prompt: 'Fix RECIST',
+      mode: 'merge',
+      cardId: 'card-1',
+    };
+    const relay = (seq: number) =>
+      t.reg!.handleFrame({
+        type: 'event',
+        turnId,
+        sessionId: 's1',
+        event: { type: 'session-event', sessionId: 's1', messageId: 'a1', seq, event: forward },
+      });
+    relay(4);
+    // A repeated frame is stored once.
+    relay(4);
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    await run;
+
+    expect(t.sessionEvents).toHaveLength(1);
+    const [kind, parent, seq, type, payload] = t.sessionEvents[0]!;
+    expect([kind, parent, seq, type]).toEqual(['message', 'a1', 4, 'session_forward']);
+    expect(JSON.parse(payload as string)).toMatchObject({ cardId: 'card-1' });
+    // Clients still get the live event.
+    expect(t.broadcasts.some((b) => b.type === 'session-event')).toBe(true);
   });
 
   it("sends the turn's access to an app that applies it", async () => {

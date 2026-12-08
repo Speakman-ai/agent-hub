@@ -66,6 +66,7 @@ describe('worker base branch on a machine run target', () => {
       registry,
       stmts: {
         addMessage: { run: vi.fn() },
+        addSessionEvent: { run: vi.fn() },
         touchSession: { run: () => {} },
         insertActiveTask: { run: vi.fn() },
         deleteActiveTask: { run: vi.fn() },
