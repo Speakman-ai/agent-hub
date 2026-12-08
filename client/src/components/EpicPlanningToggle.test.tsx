@@ -27,4 +27,13 @@ describe('EpicPlanningToggle', () => {
     );
     expect(screen.queryByTestId('epic-planning-toggle')).toBeNull();
   });
+
+  it('renders as a full-width row in the session Actions menu', () => {
+    render(
+      <EpicPlanningToggle session={session} projectId="p1" onError={() => {}} variant="menu" />,
+    );
+    const toggle = screen.getByTestId('epic-planning-toggle');
+    expect(toggle.className).toContain('w-full');
+    expect(toggle.className).not.toContain('rounded-lg border');
+  });
 });

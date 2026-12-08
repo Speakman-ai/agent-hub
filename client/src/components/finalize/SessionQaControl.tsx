@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardCheck, ExternalLink, Loader2 } from 'lucide-react';
 import { api } from '../../utils/api';
-import { SESSION_ACTION_TOOLBAR_BUTTON_CLASS } from '../../utils/sessionActionMenu';
+import {
+  SESSION_ACTION_MENU_ITEM_CLASS,
+  SESSION_ACTION_TOOLBAR_BUTTON_CLASS,
+  type SessionActionControlVariant,
+} from '../../utils/sessionActionMenu';
 import { qaSessionControl, type QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 
 /**
@@ -17,6 +21,7 @@ export default function SessionQaControl({
   disabled = false,
   onOpenPlan,
   onError,
+  variant = 'toolbar',
 }: {
   sessionId: string;
   /** The session's resolved state; a change to `merged` refetches. */
@@ -24,6 +29,8 @@ export default function SessionQaControl({
   disabled?: boolean;
   onOpenPlan?: (planId: string) => void;
   onError?: (message: string) => void;
+  /** `menu` stacks the control as rows in the session Actions dropdown. */
+  variant?: SessionActionControlVariant;
 }) {
   // Results are tagged with the session they belong to, so a GET or mutation
   // that resolves after the user switched sessions never shows (or acts on)
@@ -95,10 +102,11 @@ export default function SessionQaControl({
   };
 
   const unusable = disabled || pending || !control.enabled;
+  const isMenu = variant === 'menu';
   const statusLine = control.status ? (
     <span
       data-testid="session-qa-status"
-      className={`max-w-[14rem] truncate text-[11px] ${
+      className={`${isMenu ? 'px-2.5' : ''} max-w-[14rem] truncate text-[11px] ${
         state.request?.status === 'failed' ? 'text-red-300' : 'text-slate-400'
       }`}
       title={control.status}
@@ -111,7 +119,7 @@ export default function SessionQaControl({
       type="button"
       data-testid="session-qa-plan-link"
       onClick={() => onOpenPlan?.(control.planId!)}
-      className="inline-flex items-center gap-1 text-[11px] text-sky-300 underline decoration-dotted hover:text-sky-200"
+      className={`${isMenu ? 'px-2.5' : ''} inline-flex items-center gap-1 text-[11px] text-sky-300 underline decoration-dotted hover:text-sky-200`}
       title={state.request?.planTitle ?? 'Open the QA plan'}
     >
       View QA test
@@ -120,11 +128,16 @@ export default function SessionQaControl({
   ) : null;
 
   return (
-    <div className="flex shrink-0 items-center gap-2" data-testid="session-qa-control">
+    <div
+      className={
+        isMenu ? 'flex w-full flex-col items-start gap-1' : 'flex shrink-0 items-center gap-2'
+      }
+      data-testid="session-qa-control"
+    >
       {control.kind === 'checkbox' ? (
         <label
           title={control.title}
-          className={`inline-flex items-center gap-1.5 text-xs text-gray-300 ${
+          className={`${isMenu ? SESSION_ACTION_MENU_ITEM_CLASS : 'inline-flex items-center gap-1.5 text-xs text-gray-300'} ${
             unusable ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
           }`}
         >
@@ -148,7 +161,7 @@ export default function SessionQaControl({
           title={control.title}
           disabled={unusable}
           onClick={() => void act(() => api.runSessionQaRequest(sessionId))}
-          className={`${SESSION_ACTION_TOOLBAR_BUTTON_CLASS} border-teal-700/60 bg-teal-950/40 text-teal-100 hover:bg-teal-900/50 disabled:cursor-not-allowed disabled:opacity-50`}
+          className={`${isMenu ? `${SESSION_ACTION_MENU_ITEM_CLASS} text-teal-100` : `${SESSION_ACTION_TOOLBAR_BUTTON_CLASS} border-teal-700/60 bg-teal-950/40 text-teal-100 hover:bg-teal-900/50`} disabled:cursor-not-allowed disabled:opacity-50`}
         >
           {pending || control.busy ? (
             <Loader2 size={14} className="animate-spin shrink-0" />

@@ -335,4 +335,19 @@ describe('FinalizeAutomationSelect', () => {
     fireEvent.click(design);
     expect(api.updateSession).not.toHaveBeenCalled();
   });
+
+  it('menu variant opens its options in flow, without a page-covering backdrop', () => {
+    render(
+      <FinalizeAutomationSelect
+        sessionId={sid}
+        session={{ finalize_automation: 'manual' }}
+        variant="menu"
+      />,
+    );
+    const trigger = screen.getByTestId('finalize-automation-select');
+    expect(trigger.className).toContain('w-full');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('listbox').className).not.toContain('absolute');
+    expect(screen.queryByLabelText('Close runner automation menu')).toBeNull();
+  });
 });

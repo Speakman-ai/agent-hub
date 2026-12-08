@@ -1,8 +1,10 @@
 /**
- * FinalizeBar — single chat action row (Summary, View changes, Build, Finalize, Push).
+ * FinalizeBar: the session's ship controls (Summary, View changes, Build,
+ * Finalize, Push) and the run's status lines.
  *
- * Mirrors the web/mobile reference layout: one horizontal strip directly under
- * TopBar. Voice input lives in MessageInput, not here.
+ * `part="all"` is one horizontal strip. The chat screen splits it: `actions`
+ * renders the buttons as rows of its Actions menu, `status` keeps the run
+ * status lines above the chat so a running Finalize stays visible.
  */
 import React, { useState, useEffect, useCallback } from 'react';
 import {
@@ -86,7 +88,11 @@ export default function FinalizeBar({
   run,
   onChanged,
   onError,
+  part = 'all',
 }: any) {
+  const showButtons = part !== 'status';
+  const showStatus = part !== 'actions';
+  const asMenu = part === 'actions';
   const [showSummary, setShowSummary] = useState(false);
   const [automation, setAutomation] = useState(() => deriveSessionFinalizeMode(session).automation);
   const [askMode, setAskMode] = useState(() => deriveSessionFinalizeMode(session).askMode);
@@ -250,198 +256,225 @@ export default function FinalizeBar({
       );
     }
   }, [pushEnabled, pushing, fullyValidated, pushLabel, doPush]);
-  return (
-    <View style={styles.bar}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.row}
-        keyboardShouldPersistTaps="handled"
+  const statusLines =
+    showFinalize &&
+    ((!workflowProject && !shipControlsHidden && btn.inFlight) ||
+      (engineOffer && projectId && sessionId) ||
+      inheritedLabel ||
+      selectedLabel ||
+      forcedFull);
+  if (!showButtons && !statusLines) return null;
+  const buttons = (
+    <>
+      <TouchableOpacity
+        style={[styles.outlineBtn, asMenu && styles.menuRowBtn]}
+        onPress={() => setShowSummary(true)}
+        accessibilityRole="button"
+        accessibilityLabel="Open session summary"
       >
-        <TouchableOpacity
-          style={styles.outlineBtn}
-          onPress={() => setShowSummary(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Open session summary"
-        >
-          <AppIcon name="information-circle-outline" size={12} color={colors.gray400} />
-          <Text style={styles.outlineBtnText}>Summary</Text>
-        </TouchableOpacity>
+        <AppIcon name="information-circle-outline" size={12} color={colors.gray400} />
+        <Text style={styles.outlineBtnText}>Summary</Text>
+      </TouchableOpacity>
 
-        {showViewChanges &&
-          !workflowProject &&
-          !consultActive &&
-          typeof onViewChanges === 'function' && (
-            <TouchableOpacity
-              style={styles.outlineBtn}
-              onPress={onViewChanges}
-              accessibilityRole="button"
-              accessibilityLabel="View code changes for this session"
-            >
-              <AppIcon name="git-compare-outline" size={12} color={colors.gray400} />
-              <Text style={styles.outlineBtnText}>Changes</Text>
-            </TouchableOpacity>
-          )}
+      {showViewChanges &&
+        !workflowProject &&
+        !consultActive &&
+        typeof onViewChanges === 'function' && (
+          <TouchableOpacity
+            style={[styles.outlineBtn, asMenu && styles.menuRowBtn]}
+            onPress={onViewChanges}
+            accessibilityRole="button"
+            accessibilityLabel="View code changes for this session"
+          >
+            <AppIcon name="git-compare-outline" size={12} color={colors.gray400} />
+            <Text style={styles.outlineBtnText}>Changes</Text>
+          </TouchableOpacity>
+        )}
 
-        {showFinalize && projectId ? (
-          <>
-            {/* Session mode dropdown — always shown; ship controls hidden on workflow projects. */}
-            <TouchableOpacity
-              style={styles.dropdown}
-              onPress={() => setMenuOpen(true)}
-              disabled={!sessionId}
-              testID="finalize-automation-select"
-            >
-              <AppIcon
-                name={sessionControlAppIcon(selectedValue)}
-                size={12}
-                color={colors.gray400}
-              />
-              <Text style={styles.dropdownText} numberOfLines={1}>
-                {dropdownLabel}
-              </Text>
-              <AppIcon name="chevron-down" size={12} color={colors.gray400} />
-            </TouchableOpacity>
+      {showFinalize && projectId ? (
+        <>
+          {/* Session mode dropdown — always shown; ship controls hidden on workflow projects. */}
+          <TouchableOpacity
+            style={[styles.dropdown, asMenu && styles.menuRowBtn]}
+            onPress={() => setMenuOpen(true)}
+            disabled={!sessionId}
+            testID="finalize-automation-select"
+          >
+            <AppIcon name={sessionControlAppIcon(selectedValue)} size={12} color={colors.gray400} />
+            <Text style={styles.dropdownText} numberOfLines={1}>
+              {dropdownLabel}
+            </Text>
+            <AppIcon name="chevron-down" size={12} color={colors.gray400} />
+          </TouchableOpacity>
 
-            {!workflowProject && !shipControlsHidden ? (
-              <>
-                {/* Finalize / Stop */}
-                <TouchableOpacity
-                  style={[
-                    styles.finalizeBtn,
-                    btn.tone === 'busy' && styles.finalizeBtnBusy,
-                    btn.tone === 'done' && styles.finalizeBtnDone,
-                    (btn.disabled || desktopBlock) && !btn.inFlight && styles.btnDisabled,
-                  ]}
-                  onPress={handleFinalize}
-                  // Stays pressable when only the desktop rule blocks it, to say why.
-                  disabled={btn.disabled && !btn.inFlight && !desktopBlock}
-                  accessibilityHint={desktopBlock ?? undefined}
-                  testID="finalize-code-changes-button"
-                >
-                  {busy || btn.inFlight ? (
-                    <ActivityIndicator size="small" color={colors.white} />
-                  ) : (
-                    <AppIcon
-                      name={btn.tone === 'done' ? 'checkmark-circle' : 'flask-outline'}
-                      size={12}
-                      color={colors.white}
-                    />
-                  )}
-                  <Text style={styles.finalizeText}>
-                    {busy && !btn.inFlight ? 'Starting' : btn.label}
-                  </Text>
-                </TouchableOpacity>
-
-                {/* Push */}
-                <TouchableOpacity
-                  style={[styles.pushBtn, (!pushEnabled || pushing) && styles.btnDisabled]}
-                  onPress={handlePush}
-                  disabled={!pushEnabled || pushing}
-                  testID="finalize-push-button"
-                  accessibilityLabel="Push changes"
-                >
-                  {pushing ? (
-                    <ActivityIndicator size="small" color={colors.emerald300} />
-                  ) : (
-                    <AppIcon name="cloud-upload-outline" size={12} color={colors.emerald300} />
-                  )}
-                  <Text style={styles.pushText} numberOfLines={1}>
-                    {pushLabel}
-                  </Text>
-                </TouchableOpacity>
-
-                {/* Discard (not for Resolve-PR sessions: their PR is open, so the server refuses) */}
-                {sessionId && !isResolvePrSessionTitle(session?.name) ? (
-                  <DiscardChangesButton
-                    sessionId={sessionId}
-                    blockedReason={discardBlockedReason({
-                      sessionId,
-                      finalizeInFlight: btn.inFlight || busy,
-                      readyToPush: status === 'ready_to_push',
-                    })}
-                    onDiscarded={({ sessionId: id }) => {
-                      dismissChangesReady(id);
-                      void onChanged?.();
-                    }}
-                    onError={reportError}
+          {!workflowProject && !shipControlsHidden ? (
+            <>
+              {/* Finalize / Stop */}
+              <TouchableOpacity
+                style={[
+                  styles.finalizeBtn,
+                  asMenu && styles.menuRowBtn,
+                  btn.tone === 'busy' && styles.finalizeBtnBusy,
+                  btn.tone === 'done' && styles.finalizeBtnDone,
+                  (btn.disabled || desktopBlock) && !btn.inFlight && styles.btnDisabled,
+                ]}
+                onPress={handleFinalize}
+                // Stays pressable when only the desktop rule blocks it, to say why.
+                disabled={btn.disabled && !btn.inFlight && !desktopBlock}
+                accessibilityHint={desktopBlock ?? undefined}
+                testID="finalize-code-changes-button"
+              >
+                {busy || btn.inFlight ? (
+                  <ActivityIndicator size="small" color={colors.white} />
+                ) : (
+                  <AppIcon
+                    name={btn.tone === 'done' ? 'checkmark-circle' : 'flask-outline'}
+                    size={12}
+                    color={colors.white}
                   />
-                ) : null}
-              </>
-            ) : null}
-            {/* Not gated on Consult: a shipped session flips to Consult,
-                which is when the post-merge button is needed. */}
-            {sessionId &&
-            !workflowProject &&
-            mode !== 'qa' &&
-            Number(session?.use_worktree ?? 1) !== 0 ? (
-              <SessionQaControl
-                sessionId={sessionId}
-                sessionState={session?.state ?? null}
-                onOpenPlan={(planId) => navigation.navigate('Qa', { projectId, project, planId })}
-                onError={reportError}
-              />
-            ) : null}
-          </>
-        ) : null}
-      </ScrollView>
+                )}
+                <Text style={styles.finalizeText}>
+                  {busy && !btn.inFlight ? 'Starting' : btn.label}
+                </Text>
+              </TouchableOpacity>
 
-      {/* Live status line while a run is active */}
-      {showFinalize && !workflowProject && !shipControlsHidden && btn.inFlight && (
-        <Text style={styles.statusLine}>{describeRunPhase(status, phase, run?.phase_detail)}…</Text>
+              {/* Push */}
+              <TouchableOpacity
+                style={[
+                  styles.pushBtn,
+                  asMenu && styles.menuRowBtn,
+                  (!pushEnabled || pushing) && styles.btnDisabled,
+                ]}
+                onPress={handlePush}
+                disabled={!pushEnabled || pushing}
+                testID="finalize-push-button"
+                accessibilityLabel="Push changes"
+              >
+                {pushing ? (
+                  <ActivityIndicator size="small" color={colors.emerald300} />
+                ) : (
+                  <AppIcon name="cloud-upload-outline" size={12} color={colors.emerald300} />
+                )}
+                <Text style={styles.pushText} numberOfLines={1}>
+                  {pushLabel}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Discard (not for Resolve-PR sessions: their PR is open, so the server refuses) */}
+              {sessionId && !isResolvePrSessionTitle(session?.name) ? (
+                <DiscardChangesButton
+                  sessionId={sessionId}
+                  blockedReason={discardBlockedReason({
+                    sessionId,
+                    finalizeInFlight: btn.inFlight || busy,
+                    readyToPush: status === 'ready_to_push',
+                  })}
+                  onDiscarded={({ sessionId: id }) => {
+                    dismissChangesReady(id);
+                    void onChanged?.();
+                  }}
+                  onError={reportError}
+                />
+              ) : null}
+            </>
+          ) : null}
+          {/* Not gated on Consult: a shipped session flips to Consult,
+                which is when the post-merge button is needed. */}
+          {sessionId &&
+          !workflowProject &&
+          mode !== 'qa' &&
+          Number(session?.use_worktree ?? 1) !== 0 ? (
+            <SessionQaControl
+              sessionId={sessionId}
+              sessionState={session?.state ?? null}
+              onOpenPlan={(planId) => navigation.navigate('Qa', { projectId, project, planId })}
+              onError={reportError}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </>
+  );
+  return (
+    <View style={asMenu ? styles.menuColumn : styles.bar} testID={`finalize-bar-${part}`}>
+      {!showButtons ? null : asMenu ? (
+        buttons
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.row}
+          keyboardShouldPersistTaps="handled"
+        >
+          {buttons}
+        </ScrollView>
       )}
 
-      {showFinalize && engineOffer && projectId && sessionId ? (
-        <View style={styles.engineOffer} testID="finalize-bar-review-engine">
-          <Text style={styles.engineOfferText}>{engineOffer.message}</Text>
-          <FinalizeEngineChoice
-            projectId={projectId}
-            cardId={cardId ?? null}
-            sessionId={sessionId}
-            machine={engineOffer.machine}
-            engineChoices={engineOffer.engineChoices}
-          />
-        </View>
-      ) : null}
+      {!showStatus ? null : (
+        <>
+          {/* Live status line while a run is active */}
+          {showFinalize && !workflowProject && !shipControlsHidden && btn.inFlight && (
+            <Text style={styles.statusLine}>
+              {describeRunPhase(status, phase, run?.phase_detail)}…
+            </Text>
+          )}
 
-      {showFinalize && inheritedLabel ? (
-        <Text
-          style={styles.statusLine}
-          testID="finalize-inherited-failures"
-          onPress={
-            inheritedCardId
-              ? () => navigation.navigate('Kanban', { projectId, project, cardId: inheritedCardId })
-              : undefined
-          }
-        >
-          {inheritedLabel}
-        </Text>
-      ) : null}
+          {showFinalize && engineOffer && projectId && sessionId ? (
+            <View style={styles.engineOffer} testID="finalize-bar-review-engine">
+              <Text style={styles.engineOfferText}>{engineOffer.message}</Text>
+              <FinalizeEngineChoice
+                projectId={projectId}
+                cardId={cardId ?? null}
+                sessionId={sessionId}
+                machine={engineOffer.machine}
+                engineChoices={engineOffer.engineChoices}
+              />
+            </View>
+          ) : null}
 
-      {showFinalize && selectedLabel ? (
-        <Text style={[styles.statusLine, styles.selectedLine]} testID="finalize-selected-run">
-          {selectedLabel}
-        </Text>
-      ) : null}
-      {showFinalize && forcedFull ? (
-        <Text
-          style={[styles.statusLine, styles.forcedFullLine]}
-          numberOfLines={1}
-          testID="finalize-forced-full"
-        >
-          {forcedFull}
-        </Text>
-      ) : null}
+          {showFinalize && inheritedLabel ? (
+            <Text
+              style={styles.statusLine}
+              testID="finalize-inherited-failures"
+              onPress={
+                inheritedCardId
+                  ? () =>
+                      navigation.navigate('Kanban', { projectId, project, cardId: inheritedCardId })
+                  : undefined
+              }
+            >
+              {inheritedLabel}
+            </Text>
+          ) : null}
 
-      <SessionSummarySheet
-        visible={showSummary}
-        onClose={() => setShowSummary(false)}
-        sessionId={sessionId}
-        sessionAgents={sessionAgents}
-      />
+          {showFinalize && selectedLabel ? (
+            <Text style={[styles.statusLine, styles.selectedLine]} testID="finalize-selected-run">
+              {selectedLabel}
+            </Text>
+          ) : null}
+          {showFinalize && forcedFull ? (
+            <Text
+              style={[styles.statusLine, styles.forcedFullLine]}
+              numberOfLines={1}
+              testID="finalize-forced-full"
+            >
+              {forcedFull}
+            </Text>
+          ) : null}
+        </>
+      )}
+
+      {showButtons ? (
+        <SessionSummarySheet
+          visible={showSummary}
+          onClose={() => setShowSummary(false)}
+          sessionId={sessionId}
+          sessionAgents={sessionAgents}
+        />
+      ) : null}
 
       {/* Build dropdown menu */}
-      {showFinalize && projectId ? (
+      {showButtons && showFinalize && projectId ? (
         <Modal
           visible={menuOpen}
           transparent
@@ -508,6 +541,17 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.gray800,
     backgroundColor: colors.gray950,
+  },
+  menuColumn: {
+    gap: 6,
+    paddingBottom: 4,
+  },
+  // Full-width rows with a touch-sized height when the buttons sit in the Actions menu.
+  menuRowBtn: {
+    alignSelf: 'stretch',
+    maxWidth: undefined,
+    minHeight: 36,
+    paddingHorizontal: 10,
   },
   row: {
     flexDirection: 'row',
