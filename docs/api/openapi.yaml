@@ -24267,6 +24267,47 @@ components:
         - isDefault
         - connectedAt
         - tokenExpiresAt
+    HighlightResponse:
+      type: object
+      properties:
+        language:
+          type: string
+          description: The language used, `plaintext` when unknown.
+        blocks:
+          type: array
+          items:
+            type: array
+            items:
+              type: array
+              items:
+                type: array
+                items:
+                  type: string
+                minItems: 2
+                maxItems: 2
+              description: "`[text, className]` runs; `className` is empty for plain text."
+          description: Per block, one entry per line of that block.
+      required:
+        - language
+        - blocks
+    HighlightRequest:
+      type: object
+      properties:
+        language:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: highlight.js language name, as `languageForPath` in `shared/codeLanguage.ts` returns it. Unknown names and `plaintext` come back uncolored.
+        blocks:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 64
+          description: Code blocks, each highlighted on its own.
+      required:
+        - language
+        - blocks
   parameters: {}
 paths:
   /api/agents:
@@ -46570,6 +46611,46 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GoogleSheetsErrorResponse"
+  /api/highlight:
+    post:
+      tags:
+        - Code
+      summary: Syntax-highlight code blocks
+      description: Colors each block with highlight.js and returns it split into lines of runs. At most 64 blocks and 300000 characters in total; a block with a line over 1000 characters comes back uncolored.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HighlightRequest"
+      responses:
+        "200":
+          description: Highlighted blocks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HighlightResponse"
+        "400":
+          description: Malformed request.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "413":
+          description: More code than one request may carry.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/hooks/stop:
     post:
       tags:

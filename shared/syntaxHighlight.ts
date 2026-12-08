@@ -217,3 +217,23 @@ export function highlightJsCss(header: string): string {
   }
   return out.join('\n');
 }
+
+/**
+ * The same highlight.js colors limited to `scope`, for a component that ships
+ * its own highlight.js theme (the web diff viewer) so it matches chat and the
+ * editor. `scope` is a selector; untokenized code inside it gets the plain color.
+ */
+export function scopedHighlightJsCss(scope: string): string {
+  const out: string[] = [`${scope} {`, `  color: ${syntax.plain};`, '}'];
+  const block = (classes: string[], body: string[]) => {
+    out.push(`${classes.map((c) => `${scope} .${c}`).join(',\n')} {`, ...body, '}');
+  };
+  for (const [role, rule] of Object.entries(SYNTAX_RULES) as Array<[SyntaxRole, SyntaxRule]>) {
+    block(rule.hljs, [
+      `  color: ${syntax[role]};`,
+      ...(rule.fontStyle ? [`  ${FONT_CSS[rule.fontStyle]}`] : []),
+    ]);
+  }
+  for (const rule of STYLE_ONLY_RULES) block(rule.hljs, [`  ${FONT_CSS[rule.fontStyle]}`]);
+  return out.join('\n');
+}

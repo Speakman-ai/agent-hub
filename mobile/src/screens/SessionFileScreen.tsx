@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -16,6 +16,9 @@ import { colors } from '../theme/colors';
 import { describeDiff } from '../utils/sessionChangesView';
 import { DiffBody } from './SessionChangesScreen';
 import { fileReadView, type SessionFileView as Loaded } from '../utils/sessionFileView';
+import { useHighlightedBlocks } from '../utils/codeHighlight';
+import SyntaxTokens from '../components/SyntaxTokens';
+import { languageForPath } from '@shared/codeLanguage';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -27,6 +30,10 @@ export default function SessionFileScreen({ navigation, route }: any) {
   const { sessionId, path, commitSha } = route?.params || {};
   const [state, setState] = useState<Loaded>({ kind: 'loading' });
   const { openSidebar } = useContext(SidebarContext);
+  const language = languageForPath(path);
+  const text = state.kind === 'text' ? state.text : null;
+  const textBlocks = useMemo(() => (text !== null ? [text] : null), [text]);
+  const textLines = useHighlightedBlocks(language, textBlocks)?.[0] ?? null;
   useEffect(() => {
     if (!sessionId || !path) return undefined;
     let cancelled = false;
@@ -84,13 +91,20 @@ export default function SessionFileScreen({ navigation, route }: any) {
         <Text style={styles.notice}>{state.message}</Text>
       ) : state.kind === 'diff' ? (
         <ScrollView>
-          <DiffBody body={describeDiff(state.body)} />
+          <DiffBody body={describeDiff(state.body)} path={path} />
         </ScrollView>
       ) : (
         <ScrollView>
           <ScrollView horizontal>
             <Text style={styles.code} testID="session-file-text">
-              {state.text}
+              {textLines
+                ? textLines.map((tokens, i) => (
+                    <React.Fragment key={i}>
+                      {i > 0 ? '\n' : null}
+                      <SyntaxTokens tokens={tokens} />
+                    </React.Fragment>
+                  ))
+                : state.text}
             </Text>
           </ScrollView>
         </ScrollView>

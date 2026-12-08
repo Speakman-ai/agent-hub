@@ -208,6 +208,7 @@ import {
   observeBroadcastForEpicSiblingRebase,
 } from './epic-sibling-rebase.js';
 import createCorrectionCheckRoutes from './routes/correction-checks.js';
+import createHighlightRoutes from './routes/highlight.js';
 import createFindingCheckSuggestionRoutes from './routes/finding-check-suggestions.js';
 import { observeBroadcastForCorrectionChecks } from './correction-checks.js';
 import createBoardRoutes from './routes/board.js';
@@ -3138,6 +3139,7 @@ app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReleaseSweepRoutes(routeDeps));
 app.use(createQaSessionRunRoutes(routeDeps));
 app.use(createCorrectionCheckRoutes(routeDeps));
+app.use(createHighlightRoutes());
 app.use(createFindingCheckSuggestionRoutes(routeDeps));
 app.use(createHubChatRoutes(routeDeps));
 app.use(createProjectChatTriggerRoutes(routeDeps));
