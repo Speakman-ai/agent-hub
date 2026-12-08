@@ -4,7 +4,8 @@
  * Auth is the caller's personal `ahub_` key, offered as a WebSocket
  * subprotocol (see `shared/utils/desktopRunnerProtocol.ts`) and checked
  * before the upgrade is accepted. Only per-user keys are accepted: the global
- * break-glass key and JWTs carry no machine owner, so they get a 401. After
+ * break-glass key and JWTs carry no machine owner, and agents' per-session
+ * spawn keys are not the user, so they get a 401. After
  * the upgrade the runner must send `hello` within `helloTimeoutMs`; the
  * connection is then registered under the key's user.
  *
@@ -16,6 +17,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { claimUpgrade, isUpgradeClaimed } from '../upgrade-claim.js';
+import { isAgentKeyName } from '../agent-key-name.js';
 import {
   DESKTOP_RUNNER_CLOSE,
   DESKTOP_RUNNER_TURNED_OFF_REASON,
@@ -43,6 +45,21 @@ export interface DesktopRunnerWebSocketDeps {
   pingIntervalMs?: number;
   maxPayloadBytes?: number;
   logger?: { info: (m: string) => void; warn: (m: string) => void };
+}
+
+/**
+ * The machine owner for a verified personal key, or null when the key may
+ * not register a machine. Per-session spawn keys (`spawn:<sessionId>`) carry
+ * the session owner's id but are held by that session's agent: registering
+ * with one would put the agent in the owner's place, and a second connection
+ * under the owner's machine id replaces the real one.
+ */
+export function desktopRunnerKeyOwner(
+  verified: { userId: string; name: string } | null,
+  userExists: (userId: string) => boolean,
+): { userId: string } | null {
+  if (!verified || isAgentKeyName(verified.name)) return null;
+  return userExists(verified.userId) ? { userId: verified.userId } : null;
 }
 
 /** True for the runner path (query string and trailing slash allowed). */

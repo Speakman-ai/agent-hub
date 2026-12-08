@@ -49,6 +49,7 @@ import { fileURLToPath } from 'url';
 import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { requireRole } from '../roles.js';
+import { executionWriteRefusal } from '../dev-server-command-policy.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
 import { collectFinalizeSetupDraft, type FinalizeSetupDraft } from '../finalize-setup-draft.js';
@@ -372,9 +373,13 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
             project.id,
             body.secrets,
             (req as AuthenticatedRequest).authUserId ?? null,
+            executionWriteRefusal(req) === null,
           );
           if (!secretsResult.ok) {
-            res.status(secretsResult.statusCode).json({ error: secretsResult.error });
+            res.status(secretsResult.statusCode).json({
+              error: secretsResult.error,
+              ...(secretsResult.code ? { code: secretsResult.code } : {}),
+            });
             return;
           }
           secretsImportedServer = secretsResult.secretsImported;
@@ -448,9 +453,13 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
           project.id,
           body.secrets,
           (req as AuthenticatedRequest).authUserId ?? null,
+          executionWriteRefusal(req) === null,
         );
         if (!secretsResult.ok) {
-          res.status(secretsResult.statusCode).json({ error: secretsResult.error });
+          res.status(secretsResult.statusCode).json({
+            error: secretsResult.error,
+            ...(secretsResult.code ? { code: secretsResult.code } : {}),
+          });
           return;
         }
         secretsImported = secretsResult.secretsImported;

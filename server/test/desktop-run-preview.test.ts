@@ -45,7 +45,7 @@ beforeAll(async () => {
   app.use(express.json());
   app.use((req: Request, _res: Response, next: NextFunction) => {
     const user = req.header('x-test-user');
-    if (user) Object.assign(req, { authUserId: user, authRole: 'User' });
+    if (user) Object.assign(req, { authUserId: user, authRole: 'User', authViaPersonLogin: true });
     next();
   });
   app.use(

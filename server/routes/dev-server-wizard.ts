@@ -32,7 +32,13 @@ import { collectDevServerSetupDraft, type DevServerSetupDraft } from '../dev-ser
 import { buildPrEnvPatchFromWizardApply } from '../preview-setup-apply.js';
 import { applyWizardSecrets, validateWizardSecrets } from '../wizard-secrets-apply.js';
 import type { PreviewSetupApplySecrets } from '../preview-setup-apply.js';
-import type { AuthenticatedRequest } from '../auth.js';
+import { isPersonRequest, type AuthenticatedRequest } from '../auth.js';
+import {
+  devServerExecutionChanges,
+  devServerCommandWriteRefusal,
+  executionWriteRefusal,
+  wizardSessionMayApply,
+} from '../dev-server-command-policy.js';
 import type { RouteDeps, Project, SessionRow } from '../types.js';
 import type { PreviewRuntimeActiveLookup } from '../preview/preview-runtime-lookup.js';
 import { readSessionIdHeader } from '../kanban-caller-session.js';
@@ -256,6 +262,10 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
         1,
       );
       setSessionOwner(sessionId, ownerUid);
+      // Only a wizard a person started lets its agent set dev server commands.
+      if (isPersonRequest(req)) {
+        stmts.setSessionDevServerWizardProject?.run(project.id, sessionId);
+      }
 
       const prompt = buildDevServerKickoffPrompt(project.id, cwd, draft, sessionId);
       void handleChat(null, {
@@ -302,6 +312,23 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
         return;
       }
 
+      // The same gate as the project PATCH, except for the wizard's own agent
+      // in a wizard a person started.
+      const executionAllowed =
+        wizardSessionMayApply(
+          req,
+          project.id,
+          (id) => stmts.getSession.get(id) as SessionRow | undefined,
+        ) || executionWriteRefusal(req) === null;
+      if (
+        !executionAllowed &&
+        devServerExecutionChanges(project.prEnv?.devServer, prEnvResult.prEnv.devServer)
+      ) {
+        const refusal = devServerCommandWriteRefusal(req)!;
+        res.status(refusal.status).json({ error: refusal.error, code: refusal.code });
+        return;
+      }
+
       const secretsValidation = validateWizardSecrets(body.secrets);
       if (!secretsValidation.ok) {
         res.status(secretsValidation.statusCode).json({ error: secretsValidation.error });
@@ -314,9 +341,13 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
         project.id,
         body.secrets,
         (req as AuthenticatedRequest).authUserId ?? null,
+        executionAllowed,
       );
       if (!secretsResult.ok) {
-        res.status(secretsResult.statusCode).json({ error: secretsResult.error });
+        res.status(secretsResult.statusCode).json({
+          error: secretsResult.error,
+          ...(secretsResult.code ? { code: secretsResult.code } : {}),
+        });
         return;
       }
 
@@ -354,6 +385,10 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
             });
             return;
           }
+        }
+        if (session?.dev_server_wizard_project_id) {
+          // Completing the wizard ends its agent's leave to set commands.
+          stmts.setSessionDevServerWizardProject?.run(null, sessionId);
         }
       }
       if (project) {

@@ -24,7 +24,7 @@ describe('buildInterruptQueuedMessageDispatch (mobile interrupt-now)', () => {
     expect(chat).toMatchObject({
       type: 'chat',
       interrupt: true,
-      _existingMsgId: 'msg-42',
+      interruptQueuedMessageId: 'msg-42',
       images,
     });
   });

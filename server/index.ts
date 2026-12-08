@@ -371,7 +371,10 @@ import { setChromeMachineRelay } from './chrome-extension/session-transport.js';
 import { chromeSessionLive, requestChromeAccess } from './chrome-extension/chrome-session-grant.js';
 import { waitForChromeConnect } from './chrome-extension/chrome-connect-handoff.js';
 import createEpicRunTargetRoutes from './routes/epic-run-target.js';
-import { attachDesktopRunnerWebSocket } from './desktop-runner/hub-websocket.js';
+import {
+  attachDesktopRunnerWebSocket,
+  desktopRunnerKeyOwner,
+} from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
 import {
   attachHeldTurnDelivery,
@@ -473,7 +476,8 @@ import {
 } from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { createHubGatewayWs } from './hub-gateway-ws.js';
-import { setRemoteHubsChangedNotifier } from './remote-hubs.js';
+import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-hubs.js';
+import { createDevServerCommandApproval } from './desktop-runner/dev-server-approval.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
 import createProjectTransferRoutes from './routes/project-transfer.js';
 import createLocalNetworkRoutes from './routes/local-network.js';
@@ -3302,15 +3306,13 @@ const terminalWebSocket = attachTerminalWebSocket(server, {
 });
 
 // Desktop apps that run cloud sessions on the user's machine. Only personal
-// keys are accepted; the global key has no user to own the machine.
+// keys are accepted; the global key has no user to own the machine, and an
+// agent's spawn key is not the user.
 const desktopRunnerWebSocket = attachDesktopRunnerWebSocket(server, {
   registry: desktopRunnerRegistry,
   defaultWorkerSessionCap: () => config.desktopWorkerSessionCap,
-  verifyKey: (key) => {
-    const verified = verifyPersonalApiKey(key);
-    if (!verified || !getUserById(verified.userId)) return null;
-    return { userId: verified.userId };
-  },
+  verifyKey: (key) =>
+    desktopRunnerKeyOwner(verifyPersonalApiKey(key), (id) => Boolean(getUserById(id))),
 });
 
 setDesktopRunnerOwnerLookup(getSessionOwner);
@@ -3915,6 +3917,12 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         ...nodeDeps,
         send,
         devServers: backgroundShellDevServerHost(backgroundShellRuntime, LOCAL_PREVIEW_SHELL_LABEL),
+        // Hub-sent dev server commands run here only after the person allows them.
+        commandApproval: createDevServerCommandApproval({
+          file: path.join(config.dataDir, 'dev-server-approvals.json'),
+          ask: ({ hubUrl, projectId, command, cwd, droppedEnv }) =>
+            confirmDevServerCommand({ hubUrl, projectId, command, cwd, droppedEnv }),
+        }),
         sessionRootPids: (sessionId) =>
           [
             ptyHost.get(sessionId)?.pid,

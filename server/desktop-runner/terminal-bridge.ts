@@ -175,14 +175,22 @@ export function createDesktopRunnerPtyHost(deps: {
  * desktop app on the machine the session runs on. Messages may come from any
  * of the owner's devices; the shell stays with the machine, like Code mode.
  * The machine id is client-claimed, so ownership is the security check.
+ * Agent credentials never qualify: the global key has no user, and a spawn
+ * key carries the owner's id but is held by an agent.
  */
 export function mayAttachDesktopTerminal(
   target: { machineId: string },
   ownerUserId: string | null,
-  caller: { userId: string | null; viaApiKey: boolean; machineId: string | null },
+  caller: {
+    userId: string | null;
+    viaApiKey: boolean;
+    viaSpawnKey?: boolean;
+    machineId: string | null;
+  },
 ): boolean {
   return (
     !caller.viaApiKey &&
+    !caller.viaSpawnKey &&
     !!caller.userId &&
     caller.userId === ownerUserId &&
     caller.machineId === target.machineId

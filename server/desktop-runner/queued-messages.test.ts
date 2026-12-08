@@ -62,12 +62,17 @@ beforeEach(() => {
 });
 
 describe('sent-from encoding', () => {
-  it('round-trips a machine id and web/mobile (null)', () => {
-    expect(parseDesktopSentFrom(encodeDesktopSentFrom({ machineId: 'mac-1' }))).toEqual({
-      machineId: 'mac-1',
-    });
+  it('round-trips a machine id and web/mobile (null), with the sender', () => {
+    expect(
+      parseDesktopSentFrom(encodeDesktopSentFrom({ machineId: 'mac-1', userId: 'alice' })),
+    ).toEqual({ machineId: 'mac-1', userId: 'alice' });
     expect(parseDesktopSentFrom(encodeDesktopSentFrom({ machineId: null }))).toEqual({
       machineId: null,
+      userId: null,
+    });
+    expect(parseDesktopSentFrom('{"machineId":"mac-1"}')).toEqual({
+      machineId: 'mac-1',
+      userId: null,
     });
     expect(parseDesktopSentFrom(null)).toBeNull();
     expect(parseDesktopSentFrom('{not json')).toBeNull();

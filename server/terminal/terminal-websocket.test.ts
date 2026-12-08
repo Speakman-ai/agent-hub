@@ -179,6 +179,34 @@ describe('terminal WebSocket route', () => {
     expect(host.attachCalls).toEqual([]);
   });
 
+  it("refuses an agent's spawn key where the session gate needs a person", async () => {
+    const { mayAttachDesktopTerminal } = await import('../desktop-runner/terminal-bridge.js');
+    const { url, host } = await makeHarness({
+      authenticate: () => ({ ok: true, userId: 'user-1', role: 'User', spawnSessionId: 's-9' }),
+      mayAttach: (_sessionId, caller) =>
+        mayAttachDesktopTerminal({ machineId: 'mac-1' }, 'user-1', {
+          ...caller,
+          machineId: 'mac-1',
+        }),
+    });
+    await expect(rejectedStatus(url)).resolves.toBe(404);
+    expect(host.attachCalls).toEqual([]);
+  });
+
+  it('refuses a recovery or autopilot key, which names no session', async () => {
+    const { mayAttachDesktopTerminal } = await import('../desktop-runner/terminal-bridge.js');
+    const { url, host } = await makeHarness({
+      authenticate: () => ({ ok: true, userId: 'user-1', role: 'User', viaAgentKey: true }),
+      mayAttach: (_sessionId, caller) =>
+        mayAttachDesktopTerminal({ machineId: 'mac-1' }, 'user-1', {
+          ...caller,
+          machineId: 'mac-1',
+        }),
+    });
+    await expect(rejectedStatus(url)).resolves.toBe(404);
+    expect(host.attachCalls).toEqual([]);
+  });
+
   it('masks a foreign session as 404 and never attaches it', async () => {
     const { url, host } = await makeHarness({ userOwnsSession: () => false });
     await expect(rejectedStatus(url)).resolves.toBe(404);

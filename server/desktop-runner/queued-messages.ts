@@ -12,8 +12,10 @@
  *   note in the session that quotes it, so nothing is dropped silently;
  * - archiving or deleting the session drops what is waiting.
  *
- * Each queued row also records the device it was sent from
- * (`desktop_sent_from`), so the turn carries it to the machine when it runs.
+ * Each queued row also records the device it was sent from and the user the
+ * turn policy checked when it was queued (`desktop_sent_from`). The device
+ * goes to the machine with the turn; on drain the message runs only when that
+ * user is still the session's owner.
  */
 import type Database from 'better-sqlite3';
 import type { Stmts } from '../types.js';
@@ -22,19 +24,24 @@ import type { DesktopRunnerInfo, DesktopRunnerRegistry } from './registry.js';
 /** The device a typed message came from: a desktop machine id, or null for web and mobile. */
 export interface DesktopSentFrom {
   machineId: string | null;
+  /** Who sent it, as checked when it was queued; null on rows that never recorded one. */
+  userId?: string | null;
 }
 
 export function encodeDesktopSentFrom(sentFrom: DesktopSentFrom): string {
-  return JSON.stringify({ machineId: sentFrom.machineId });
+  return JSON.stringify({ machineId: sentFrom.machineId, userId: sentFrom.userId ?? null });
 }
 
 /** Read `message_queue.desktop_sent_from`; null when the row has none or it is unreadable. */
 export function parseDesktopSentFrom(raw: string | null | undefined): DesktopSentFrom | null {
   if (!raw) return null;
   try {
-    const v = JSON.parse(raw) as { machineId?: unknown };
+    const v = JSON.parse(raw) as { machineId?: unknown; userId?: unknown };
     if (!v || typeof v !== 'object') return null;
-    return { machineId: typeof v.machineId === 'string' && v.machineId ? v.machineId : null };
+    return {
+      machineId: typeof v.machineId === 'string' && v.machineId ? v.machineId : null,
+      userId: typeof v.userId === 'string' && v.userId ? v.userId : null,
+    };
   } catch {
     return null;
   }

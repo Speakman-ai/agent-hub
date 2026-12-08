@@ -9,6 +9,7 @@ import {
   getRunnerMachine,
   listRemoteHubs,
   remoteHubFetch,
+  confirmDevServerCommand,
   setRemoteHubBridge,
   setRemoteHubsChangedNotifier,
   type RemoteHubBridge,
@@ -265,6 +266,36 @@ describe('getRunnerMachine', () => {
       await expect(getRunnerMachine('https://hub.test')).rejects.toThrow(/did not answer/);
     } finally {
       restore();
+    }
+  });
+});
+
+describe('confirmDevServerCommand', () => {
+  const args = {
+    hubUrl: 'https://h',
+    projectId: 'p',
+    command: 'npm run dev',
+    cwd: '.',
+    droppedEnv: [],
+  };
+
+  it("is the person's answer from the desktop app", async () => {
+    const request = vi.fn(async () => true);
+    const prev = setRemoteHubBridge({ available: () => true, request } as never);
+    try {
+      expect(await confirmDevServerCommand(args)).toBe(true);
+      expect(request).toHaveBeenCalledWith('confirmDevServerCommand', args);
+    } finally {
+      setRemoteHubBridge(prev);
+    }
+  });
+
+  it('is false when nobody can be asked', async () => {
+    const prev = setRemoteHubBridge({ available: () => false, request: vi.fn() } as never);
+    try {
+      expect(await confirmDevServerCommand(args)).toBe(false);
+    } finally {
+      setRemoteHubBridge(prev);
     }
   });
 });

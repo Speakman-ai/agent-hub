@@ -125,6 +125,10 @@ export interface WsVisibilityStamp {
  */
 export interface AuthStampedWs {
   _authUserId?: string;
+  /** Set when the socket authenticated with an agent's spawn key: the session it was minted for. */
+  _authSpawnSessionId?: string;
+  /** Set when the socket authenticated with any key the server minted for an agent. */
+  _authViaAgentKey?: boolean;
   _authVisibility?: WsVisibilityStamp;
   _clientMachineId?: string;
 }
@@ -159,6 +163,24 @@ export function getWsClientMachineId(ws: AuthStampedWs | null | undefined): stri
 /** Set the resolved user id on a WebSocket client. No-op when `userId` is empty. */
 export function setWsAuthUserId(ws: AuthStampedWs, userId: string | undefined): void {
   if (userId) ws._authUserId = userId;
+}
+
+export function setWsAuthSpawnSessionId(ws: AuthStampedWs, sessionId: string | undefined): void {
+  if (sessionId) ws._authSpawnSessionId = sessionId;
+}
+
+/** The session an agent's spawn key on this socket was minted for; null for people. */
+export function setWsAuthViaAgentKey(ws: AuthStampedWs, viaAgentKey: boolean | undefined): void {
+  if (viaAgentKey) ws._authViaAgentKey = true;
+}
+
+/** The socket authenticated with an agent's key (spawn, recovery or autopilot). */
+export function getWsAuthViaAgentKey(ws: AuthStampedWs | null | undefined): boolean {
+  return ws?._authViaAgentKey === true || Boolean(ws?._authSpawnSessionId);
+}
+
+export function getWsAuthSpawnSessionId(ws: AuthStampedWs | null | undefined): string | null {
+  return ws?._authSpawnSessionId ?? null;
 }
 
 /** Read the auth-stamped user id from a WebSocket client, if any. */

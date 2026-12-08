@@ -186,6 +186,35 @@ describe('desktop runner (Electron main)', () => {
     expect(t.runner.status(HUB.url).state).toBe('off');
   });
 
+  it('refuses to allow local sessions for a public Hub over plain HTTP', () => {
+    const insecure = { ...HUB, url: 'http://hub.example.com' };
+    const t = setup({ settings: memorySettings([]), hubs: () => [insecure] });
+    expect(() => t.runner.setAllowed(insecure.url, true)).toThrow(/HTTPS/);
+    expect(t.runner.status(insecure.url).allowed).toBe(false);
+    // Turning it off still works.
+    t.runner.setAllowed(insecure.url, false);
+  });
+
+  it('does not send the key to a public plain HTTP Hub that was already allowed', async () => {
+    const insecure = { ...HUB, url: 'http://hub.example.com' };
+    const getKey = vi.fn(() => KEY);
+    const t = setup({ settings: memorySettings([insecure.url]), hubs: () => [insecure], getKey });
+    t.runner.sync();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(t.sockets).toHaveLength(0);
+    expect(getKey).not.toHaveBeenCalled();
+    expect(t.runner.status(insecure.url)).toMatchObject({ state: 'stopped' });
+    expect(t.runner.status(insecure.url).message).toMatch(/plain HTTP/);
+  });
+
+  it('connects to a private-network Hub over plain HTTP', async () => {
+    const lan = { ...HUB, url: 'http://192.168.1.20:3051' };
+    const t = setup({ settings: memorySettings([lan.url]), hubs: () => [lan] });
+    t.runner.sync();
+    const socket = await connected(t);
+    expect(socket.url).toBe('ws://192.168.1.20:3051/api/desktop-runner/ws');
+  });
+
   it('closes without the turned-off reason when the Hub signs out', async () => {
     let hubs = [HUB];
     const t = setup({ hubs: () => hubs });
@@ -1264,6 +1293,19 @@ describe('helpers', () => {
       /true or false/,
     );
     expect(() => bridge.setRunnerAllowed!({ id: 'hub-1' })).toThrow(/true or false/);
+
+    const insecure = { ...HUB, id: 'hub-http', url: 'http://hub.example.com' };
+    const httpBridge = withRunnerOps(
+      { list: () => [insecure] } as unknown as RemoteHubService,
+      runner,
+    );
+    runner.setAllowed.mockClear();
+    expect(() => httpBridge.setRunnerAllowed!({ id: 'hub-http', allowed: true })).toThrow(
+      /plain HTTP/,
+    );
+    expect(runner.setAllowed).not.toHaveBeenCalled();
+    httpBridge.setRunnerAllowed!({ id: 'hub-http', allowed: false });
+    expect(runner.setAllowed).toHaveBeenCalledWith(insecure.url, false);
     bridge.setRunnerAllowed!({ id: 'hub-1', automatedTurns: false });
     expect(runner.setAutomatedTurnsAllowed).toHaveBeenCalledWith(HUB.url, false);
     await bridge.remove({ id: 'hub-1' });

@@ -31,7 +31,7 @@ describe('buildInterruptQueuedMessageDispatch (web interrupt-now)', () => {
       agentId: 'agent-hub',
       sessionId: 'sess-42',
     });
-    expect(chat._existingMsgId).toBe('msg-42');
+    expect(chat.interruptQueuedMessageId).toBe('msg-42');
     expect(chat.images).toEqual(images);
     expect(chat.interrupt).toBe(true);
     expect(chat._fromQueue).toBeUndefined();

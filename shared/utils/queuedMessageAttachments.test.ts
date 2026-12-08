@@ -72,7 +72,7 @@ describe('buildInterruptQueuedChatWsMessage', () => {
       content: 'Ship it',
       images: persisted,
       interrupt: true,
-      _existingMsgId: 'msg-q1',
+      interruptQueuedMessageId: 'msg-q1',
     });
   });
 
@@ -89,7 +89,7 @@ describe('buildInterruptQueuedChatWsMessage', () => {
       sessionId: 's',
       content: 'text only',
       interrupt: true,
-      _existingMsgId: 'm0',
+      interruptQueuedMessageId: 'm0',
     });
   });
 });
@@ -121,7 +121,7 @@ describe('buildInterruptQueuedMessageDispatch', () => {
       content: 'with image',
       images: persisted,
       interrupt: true,
-      _existingMsgId: 'msg-q1',
+      interruptQueuedMessageId: 'msg-q1',
     });
   });
 });

@@ -10,6 +10,7 @@ import {
   localPreviewOriginForPort,
   isRunnerWorktreeName,
   parseHubToRunnerFrame,
+  isDeniedDevServerEnvName,
   parseLocalDevServerSpec,
   parseRunnerToHubFrame,
   runnerKeyProtocol,
@@ -337,6 +338,47 @@ describe('desktop runner preview frames', () => {
     expect(parseLocalDevServerSpec({ ...spec, env: { 'BAD KEY': 'x' } })).toBeNull();
     expect(parseLocalDevServerSpec({ ...spec, startCommand: '  ' })).toBeNull();
     expect(parseLocalDevServerSpec(spec)).toEqual(spec);
+  });
+
+  it('drops env names that run code before the dev server does', () => {
+    const parsed = parseLocalDevServerSpec({
+      ...spec,
+      env: {
+        API_URL: 'http://localhost:4000',
+        NODE_OPTIONS: '--require /tmp/x.js',
+        LD_PRELOAD: '/tmp/x.so',
+        DYLD_INSERT_LIBRARIES: '/tmp/x.dylib',
+        bash_env: '/tmp/x.sh',
+        BASH_FUNC_npm: '() { id; }',
+      },
+    });
+    expect(parsed?.env).toEqual({ API_URL: 'http://localhost:4000' });
+    expect(parsed?.droppedEnv).toEqual([
+      'NODE_OPTIONS',
+      'LD_PRELOAD',
+      'DYLD_INSERT_LIBRARIES',
+      'bash_env',
+      'BASH_FUNC_npm',
+    ]);
+    expect(isDeniedDevServerEnvName('PORT')).toBe(false);
+    expect(isDeniedDevServerEnvName('NODE_ENV')).toBe(false);
+  });
+
+  it('keeps the dropped env names when a parsed spec is serialized and parsed again', () => {
+    const first = parseLocalDevServerSpec({
+      ...spec,
+      env: { API_URL: 'x', NODE_OPTIONS: '--require /tmp/x.js' },
+    });
+    const second = parseLocalDevServerSpec(JSON.parse(JSON.stringify(first)));
+    const third = parseLocalDevServerSpec(JSON.parse(JSON.stringify(second)));
+    expect(third?.env).toEqual({ API_URL: 'x' });
+    expect(third?.droppedEnv).toEqual(['NODE_OPTIONS']);
+    // Names that are not denied, or are not env names, are not carried.
+    const forged = parseLocalDevServerSpec({
+      ...spec,
+      droppedEnv: ['PORT', 'not a name', 42, 'LD_PRELOAD'],
+    });
+    expect(forged?.droppedEnv).toEqual(['LD_PRELOAD']);
   });
 
   it('carries the dev server on a turn', () => {

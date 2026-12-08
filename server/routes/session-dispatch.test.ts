@@ -82,9 +82,27 @@ function mount(auth: Record<string, unknown>): Express {
   return app;
 }
 
-const asUser = { authUserId: 'user-1', authUser: 'alice', authRole: 'Owner' };
+const asUser = {
+  authUserId: 'user-1',
+  authUser: 'alice',
+  authRole: 'Owner',
+  authViaPersonLogin: true,
+};
 const asGlobalKey = { authViaApiKey: true, authRole: 'Owner' };
-const asOwner = { authUserId: 'owner-1', authUser: 'olive', authRole: 'Owner' };
+const asOwner = {
+  authUserId: 'owner-1',
+  authUser: 'olive',
+  authRole: 'Owner',
+  authViaPersonLogin: true,
+};
+/** An agent in one of user-1's sessions, holding that session's spawn key. */
+const asUsersAgent = {
+  authUserId: 'user-1',
+  authUser: 'alice',
+  authRole: 'Owner',
+  authViaUserApiKey: true,
+  authSpawnSessionId: 'hub-sess',
+};
 
 beforeEach(() => {
   mocks.dispatch.mockReset();
@@ -510,6 +528,12 @@ describe('Session forward to the caller’s machine (runner)', () => {
     }).set('X-Agent-Hub-Session-Id', 'hub-sess');
     expect(key.status).toBe(403);
     expect(key.body.code).toBe('desktop_runner_unavailable');
+
+    const agent = await forward(asUsersAgent, {
+      runner: { kind: 'desktop', machineId: 'mac-new' },
+    });
+    expect(agent.status).toBe(403);
+    expect(agent.body.code).toBe('desktop_runner_unavailable');
 
     const gone = await forward(asUser, { runner: { kind: 'desktop', machineId: 'mac-gone' } });
     expect(gone.status).toBe(409);

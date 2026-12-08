@@ -111,6 +111,12 @@ export interface SessionRow {
   finalize_automation_set_by?: string | null;
   /** Who last set `session_mode` through the session PATCH. */
   session_mode_set_by?: string | null;
+  /**
+   * The project a dev server setup wizard session was started for, set only
+   * when a signed-in person started it. Its agent may then apply that
+   * project's dev server commands.
+   */
+  dev_server_wizard_project_id?: string | null;
   /** Counts every mode change, never cleared; guards a turn's conversation-id writes. */
   conversation_generation?: number | null;
   /** Counts mode changes not yet delivered to a desktop app as a new conversation; 0 when none. */
@@ -2546,6 +2552,7 @@ export interface Stmts {
   updateSessionFinalizeAutomation: Stmt;
   setSessionFinalizeAutomationSetBy: Stmt;
   setSessionModeSetBy: Stmt;
+  setSessionDevServerWizardProject?: Stmt;
   getUserProjectSettings: Stmt;
   upsertUserProjectDefaultFinalizeAutomation: Stmt;
   updateSessionState: Stmt;
@@ -5169,9 +5176,10 @@ export interface ChatMessage {
   _desktopTurnPerson?: { userId: string; machineId: string };
   /**
    * Internal: the device a queued typed message came from (a desktop machine
-   * id, or null for web and mobile), restored when the queue drains.
+   * id, or null for web and mobile) and the sender checked when it was
+   * queued, restored when the queue drains.
    */
-  _desktopSentFrom?: { machineId: string | null };
+  _desktopSentFrom?: { machineId: string | null; userId?: string | null };
 }
 
 export interface CancelMessage {

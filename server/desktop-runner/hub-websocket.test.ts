@@ -15,6 +15,7 @@ import {
 import {
   attachDesktopRunnerWebSocket,
   closeReason,
+  desktopRunnerKeyOwner,
   isDesktopRunnerWebSocketPath,
   MAX_CLOSE_REASON_BYTES,
 } from './hub-websocket.js';
@@ -401,5 +402,30 @@ describe('desktop runner Hub socket', () => {
       },
     );
     expect((await request(app).get('/api/desktop-runners')).status).toBe(401);
+  });
+});
+
+describe('desktopRunnerKeyOwner', () => {
+  const exists = (id: string) => id === 'alice';
+
+  it('registers a personal key under its user', () => {
+    expect(desktopRunnerKeyOwner({ userId: 'alice', name: 'Desktop app' }, exists)).toEqual({
+      userId: 'alice',
+    });
+  });
+
+  it("refuses an agent's per-session spawn key, though it carries the owner's id", () => {
+    expect(desktopRunnerKeyOwner({ userId: 'alice', name: 'spawn:s-1' }, exists)).toBeNull();
+  });
+
+  it('refuses recovery and autopilot keys, which agents hold too', () => {
+    for (const name of ['spawn-recovery (abcd1234)', 'autopilot:agent-hub:run-1']) {
+      expect(desktopRunnerKeyOwner({ userId: 'alice', name }, exists), name).toBeNull();
+    }
+  });
+
+  it('refuses unknown keys and deleted users', () => {
+    expect(desktopRunnerKeyOwner(null, exists)).toBeNull();
+    expect(desktopRunnerKeyOwner({ userId: 'gone', name: 'Desktop app' }, exists)).toBeNull();
   });
 });

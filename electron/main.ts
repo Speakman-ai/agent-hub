@@ -56,6 +56,10 @@ import {
 } from './server-supervisor.js';
 import { resolvePermissionRequest } from './media-permission.js';
 import { saveDesignPdfWithDialog } from './save-design-pdf-dialog.js';
+import {
+  devServerCommandDialogOptions,
+  parseDevServerCommandConfirm,
+} from './dev-server-command-dialog.js';
 import { mergeElectronServerPath } from './merge-server-path.js';
 import { resolveElectronDevUserDataDir } from './resolve-user-data-dir.js';
 import {
@@ -532,10 +536,20 @@ const desktopRunner = createDesktopRunner({
       req,
     ),
 });
-const remoteHubBridgeService = withRunnerOps(remoteHubService, desktopRunner, {
-  id: () => desktopRunnerSettings.machineId(),
-  name: () => os.hostname(),
-});
+const remoteHubBridgeService = {
+  ...withRunnerOps(remoteHubService, desktopRunner, {
+    id: () => desktopRunnerSettings.machineId(),
+    name: () => os.hostname(),
+  }),
+  confirmDevServerCommand: async (args: Record<string, unknown>) => {
+    const opts = devServerCommandDialogOptions(parseDevServerCommandConfirm(args));
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const result = parent
+      ? await dialog.showMessageBox(parent, opts)
+      : await dialog.showMessageBox(opts);
+    return result.response === 0;
+  },
+};
 
 // Code mode editor: one local code-server per open worktree folder,
 // downloaded into userData on first use.
