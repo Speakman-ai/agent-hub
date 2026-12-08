@@ -1599,7 +1599,7 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['glob', 'readdir-glob'],
       why: 'readdir-glob declares minimatch ^5 and the fix is only on 11; no request data is ever used as a pattern',
     },
-    // Patched but incompatible. Twenty node-tar advisories (PAX header
+    // Patched but incompatible. Twenty-two node-tar advisories (PAX header
     // parsing, symlink containment escapes, extraction deadlocks and DoS) are
     // fixed only in tar 8, a rewrite to promises and web streams that drops
     // callbacks, Node streams and the `sync` option. node-gyp (`^7.5.4`) and
@@ -1631,6 +1631,8 @@ describe('unpatched advisories (containment guards)', () => {
         'GHSA-xm6h-2993-3ch9',
         'GHSA-9239-v992-p74f',
         'GHSA-9hmx-4f52-v64x',
+        'GHSA-5qxq-cgm8-6j7r',
+        'GHSA-343g-5v7x-x325',
       ],
       vulnerableRange: '< 8.0.2',
       dependents: ['app-builder-lib', 'node-gyp'],
