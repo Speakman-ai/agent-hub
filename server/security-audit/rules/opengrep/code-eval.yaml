@@ -1,0 +1,50 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: js-eval-dynamic
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Code built from a non-constant value is evaluated with eval, new
+      Function or the vm module. Input that reaches it runs as code.
+    metadata:
+      title: Dynamic code evaluation
+      cwe: CWE-95
+      severity: high
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: 'Parse the data instead of evaluating it (JSON.parse, a lookup table), or keep the evaluated code constant.'
+    patterns:
+      - pattern-either:
+          - pattern: eval($CODE)
+          - pattern: new Function(..., $CODE)
+          - pattern: Function(..., $CODE)
+          - pattern: $VM.runInNewContext($CODE, ...)
+          - pattern: $VM.runInThisContext($CODE, ...)
+          - pattern: $VM.runInContext($CODE, ...)
+          - pattern: new $VM.Script($CODE, ...)
+      - metavariable-pattern:
+          metavariable: $CODE
+          patterns:
+            - pattern-not: '"..."'
+
+  - id: py-eval-dynamic
+    languages: [python]
+    severity: ERROR
+    message: >-
+      eval or exec runs code built from a non-constant value. Input that
+      reaches it runs as Python.
+    metadata:
+      title: Dynamic code evaluation
+      cwe: CWE-95
+      severity: high
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: 'Use ast.literal_eval for literals or json.loads for data; never evaluate input.'
+    patterns:
+      - pattern-either:
+          - pattern: eval($CODE, ...)
+          - pattern: exec($CODE, ...)
+      - metavariable-pattern:
+          metavariable: $CODE
+          patterns:
+            - pattern-not: '"..."'

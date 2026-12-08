@@ -39,6 +39,8 @@ export interface RunScannerOptions extends Pick<
   target: string;
   /** Opengrep only, required: rule files or dirs, absolute and outside `target`. */
   rulesPaths?: string[];
+  /** Opengrep only: path patterns not to scan, each passed as `--exclude=<pattern>`. */
+  excludes?: string[];
   /** gitleaks only: trusted config outside `target`. Default: gitleaks' built-in rules. */
   gitleaksConfigPath?: string;
   /**
@@ -136,7 +138,12 @@ async function gitleaksReportArgs(template: string | undefined, targetReal: stri
 export async function buildScannerArgs(
   opts: Pick<
     RunScannerOptions,
-    'engine' | 'target' | 'rulesPaths' | 'gitleaksConfigPath' | 'gitleaksReportTemplate'
+    | 'engine'
+    | 'target'
+    | 'rulesPaths'
+    | 'excludes'
+    | 'gitleaksConfigPath'
+    | 'gitleaksReportTemplate'
   >,
   workDir: string,
   scanTarget: string,
@@ -175,9 +182,16 @@ export async function buildScannerArgs(
     if (rules.length === 0) throw new Rejected('opengrep needs local rule paths');
     const trusted: string[] = [];
     for (const rule of rules) trusted.push(await trustedPath('opengrep rules', rule, targetReal));
+    const excludes = opts.excludes ?? [];
+    for (const pattern of excludes) {
+      if (!pattern || pattern.startsWith('-') || /[\0\r\n]/.test(pattern)) {
+        throw new Rejected(`opengrep exclude pattern is not allowed: ${JSON.stringify(pattern)}`);
+      }
+    }
     return [
       'scan',
       ...trusted.flatMap((r) => ['--config', r]),
+      ...excludes.map((pattern) => `--exclude=${pattern}`),
       '--json',
       '--quiet',
       '--disable-nosem',

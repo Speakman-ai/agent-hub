@@ -13,5 +13,10 @@
     "types": ["node", "vitest/globals"]
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "dist", "provisioning/templates/*/files/**"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "provisioning/templates/*/files/**",
+    "security-audit/rules/opengrep/tests/**"
+  ]
 }

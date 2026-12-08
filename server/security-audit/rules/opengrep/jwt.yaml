@@ -1,0 +1,77 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: js-jwt-decode-without-verify
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      jwt.decode reads a token's claims without checking its signature.
+      Anyone can forge a token whose claims are trusted this way. A verify
+      elsewhere in the code does not count: it may cover another value, sit
+      in a catch that swallows the failure, or not run at all.
+    metadata:
+      title: JWT decoded without verification
+      cwe: CWE-347
+      severity: medium
+      owasp: 'A07:2021 Identification and Authentication Failures'
+      controls: [SOC2-CC6.1, SOC2-CC8.1]
+      fix: 'Read claims from the result of jwt.verify with the key and an explicit algorithms list; decode only to read a header before verifying.'
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              $S = require('jsonwebtoken');
+              ...
+          - pattern-inside: |
+              import $S from 'jsonwebtoken';
+              ...
+          - pattern-inside: |
+              import * as $S from 'jsonwebtoken';
+              ...
+      - pattern: $S.decode(...)
+
+  - id: js-jwt-none-algorithm
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      The accepted JWT algorithms include "none", so an unsigned token is
+      accepted as valid.
+    metadata:
+      title: JWT accepts alg none
+      cwe: CWE-347
+      severity: critical
+      owasp: 'A07:2021 Identification and Authentication Failures'
+      controls: [SOC2-CC6.1, SOC2-CC8.1]
+      fix: 'List only the signing algorithms you issue, for example algorithms: ["HS256"].'
+    pattern-either:
+      - pattern: '{..., algorithms: [..., "none", ...], ...}'
+      - pattern: '{..., algorithm: "none", ...}'
+
+  - id: js-jwt-ignore-expiration
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: JWT verification is told to ignore the exp claim, so expired tokens stay valid forever.
+    metadata:
+      title: JWT expiry ignored
+      cwe: CWE-613
+      severity: medium
+      owasp: 'A07:2021 Identification and Authentication Failures'
+      controls: [SOC2-CC6.1, SOC2-CC8.1]
+      fix: 'Remove ignoreExpiration and issue tokens with a short exp; use clockTolerance for skew.'
+    pattern: '{..., ignoreExpiration: true, ...}'
+
+  - id: py-jwt-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: >-
+      PyJWT decodes the token with signature verification off or the "none"
+      algorithm allowed, so forged tokens are accepted.
+    metadata:
+      title: JWT signature not verified
+      cwe: CWE-347
+      severity: high
+      owasp: 'A07:2021 Identification and Authentication Failures'
+      controls: [SOC2-CC6.1, SOC2-CC8.1]
+      fix: 'Call jwt.decode(token, key, algorithms=["HS256"]) with verification on.'
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: 'jwt.decode(..., algorithms=[..., "none", ...], ...)'

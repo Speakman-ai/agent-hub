@@ -1,0 +1,134 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: js-command-injection-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A shell command is built from a non-constant value and run through
+      child_process exec. Input that reaches it can run arbitrary commands.
+    metadata:
+      title: Command injection
+      cwe: CWE-78
+      severity: critical
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: 'Use execFile or spawn with an argument array and no shell, and never put input in the command string.'
+    patterns:
+      - pattern-either:
+          - pattern: child_process.$F(...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      import * as $CP from 'node:child_process';
+                      ...
+                  - pattern-inside: |
+                      import $CP from 'node:child_process';
+                      ...
+                  - pattern-inside: |
+                      $CP = require('node:child_process');
+                      ...
+              - pattern: $CP.$F(...)
+          - patterns:
+              - pattern-inside: |
+                  import { ..., $F, ... } from 'node:child_process';
+                  ...
+              - pattern: $F(...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(exec|execSync)$
+      - pattern-either:
+          - pattern: $X(`...${...}...`, ...)
+          - pattern: $X($A + $B, ...)
+
+  - id: js-command-injection-spawn-shell
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      spawn or execFile runs with shell enabled and a non-constant command or
+      argument, so shell metacharacters in it are interpreted.
+    metadata:
+      title: Command injection
+      cwe: CWE-78
+      severity: high
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: 'Drop the shell option and pass the program and its arguments as an array.'
+    patterns:
+      - pattern-either:
+          - pattern: child_process.$F(...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      import * as $CP from 'node:child_process';
+                      ...
+                  - pattern-inside: |
+                      import $CP from 'node:child_process';
+                      ...
+                  - pattern-inside: |
+                      $CP = require('node:child_process');
+                      ...
+              - pattern: $CP.$F(...)
+          - patterns:
+              - pattern-inside: |
+                  import { ..., $F, ... } from 'node:child_process';
+                  ...
+              - pattern: $F(...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(spawn|spawnSync|execFile|execFileSync)$
+      - pattern-either:
+          - patterns:
+              - pattern: '$X($CMD, ..., {..., shell: true, ...})'
+              - metavariable-pattern:
+                  metavariable: $CMD
+                  patterns:
+                    - pattern-not: '"..."'
+          - patterns:
+              - pattern: '$X($CMD, [..., $V, ...], {..., shell: true, ...})'
+              - metavariable-pattern:
+                  metavariable: $V
+                  patterns:
+                    - pattern-not: '"..."'
+
+  - id: py-command-injection-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >-
+      subprocess runs a non-constant command with shell=True, so shell
+      metacharacters in it are interpreted.
+    metadata:
+      title: Command injection
+      cwe: CWE-78
+      severity: critical
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: Pass the command as a list without shell=True, or quote every value with shlex.quote.
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$F($CMD, ..., shell=True, ...)
+          - pattern: $F($CMD, ..., shell=True, ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(run|call|check_call|check_output|Popen|getoutput|getstatusoutput)$
+      - pattern-not: subprocess.$F("...", ...)
+      - pattern-not: $F("...", ...)
+
+  - id: py-command-injection-os-system
+    languages: [python]
+    severity: ERROR
+    message: >-
+      os.system or os.popen runs a command built from a non-constant value
+      through the shell.
+    metadata:
+      title: Command injection
+      cwe: CWE-78
+      severity: critical
+      owasp: 'A03:2021 Injection'
+      controls: [SOC2-CC8.1]
+      fix: Use subprocess.run with an argument list and no shell.
+    patterns:
+      - pattern-either:
+          - pattern: os.system($CMD)
+          - pattern: os.popen($CMD, ...)
+      - pattern-not: os.system("...")
+      - pattern-not: os.popen("...", ...)

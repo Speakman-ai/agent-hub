@@ -97,6 +97,26 @@ describe('scan findings store', () => {
     expect(byFp).toEqual({ 'fp-1': 'open', 'fp-2': 'fixed', k: 'open' });
   });
 
+  it('keeps findings open in files a partial run could not fully read', () => {
+    run(
+      [
+        finding({ fingerprint: 'in-broken', filePath: 'server/broken.ts' }),
+        finding({ fingerprint: 'in-ok', filePath: 'server/ok.ts' }),
+      ],
+      1000,
+    );
+    // The next run parsed server/broken.ts only partly and reported nothing.
+    const partial = run([], 2000, {
+      result: { findings: [], incompletePaths: ['server/broken.ts'] },
+    });
+    expect(partial.fixed).toBe(1);
+    const byFp = Object.fromEntries(store.listFindings('p1').map((f) => [f.fingerprint, f.status]));
+    expect(byFp).toEqual({ 'in-broken': 'open', 'in-ok': 'fixed' });
+    // Once the file parses again, its absence is evidence.
+    run([], 3000);
+    expect(store.listFindings('p1', { status: 'open' })).toEqual([]);
+  });
+
   it('reopens a fixed finding that comes back and reports it as reopened', () => {
     run([finding()], 1000);
     run([], 2000);

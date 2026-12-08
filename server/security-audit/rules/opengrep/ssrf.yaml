@@ -1,0 +1,90 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+#
+# No sanitizers: whether an encoded or validated value can still reach the
+# host depends on where it lands in the URL, which the rule cannot prove.
+# Request input in the path of a fixed host is reported too; triage
+# dismisses it.
+rules:
+  - id: js-ssrf-request-url
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      An outbound HTTP request goes to a URL taken from the incoming request
+      (query, body, params or headers). A caller can point the server at
+      internal hosts or cloud metadata endpoints.
+    metadata:
+      title: Server-side request forgery
+      cwe: CWE-918
+      severity: high
+      owasp: 'A10:2021 Server-Side Request Forgery'
+      controls: [SOC2-CC8.1]
+      fix: 'Resolve the host and check it against an allowlist (and block private, loopback and link-local ranges) before fetching.'
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.body
+              - pattern: $REQ.params
+              - pattern: $REQ.headers
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|ctx\.request)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($URL, ...)
+              - pattern: axios($URL, ...)
+              - pattern: got($URL, ...)
+              - pattern: 'axios({..., url: $URL, ...})'
+              - patterns:
+                  - pattern-either:
+                      - pattern: axios.$M($URL, ...)
+                      - pattern: got.$M($URL, ...)
+                  - metavariable-regex:
+                      metavariable: $M
+                      regex: ^(get|post|put|patch|delete|head|options|request|stream)$
+              - patterns:
+                  - pattern-either:
+                      - pattern: http.$M($URL, ...)
+                      - pattern: https.$M($URL, ...)
+                  - metavariable-regex:
+                      metavariable: $M
+                      regex: ^(get|request)$
+          - focus-metavariable: $URL
+
+  - id: py-ssrf-request-url
+    languages: [python]
+    severity: ERROR
+    message: >-
+      An outbound HTTP request goes to a URL taken from the incoming request.
+      A caller can point the server at internal hosts or cloud metadata
+      endpoints.
+    metadata:
+      title: Server-side request forgery
+      cwe: CWE-918
+      severity: high
+      owasp: 'A10:2021 Server-Side Request Forgery'
+      controls: [SOC2-CC8.1]
+      fix: 'Resolve the host and check it against an allowlist (and block private, loopback and link-local ranges) before fetching.'
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: flask.request.$ATTR
+          - pattern: request.args
+          - pattern: request.form
+          - pattern: request.values
+          - pattern: request.json
+          - pattern: request.get_json(...)
+          - pattern: request.headers
+          - pattern: request.GET
+          - pattern: request.POST
+          - pattern: request.query_params
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$M($URL, ...)
+              - pattern: httpx.$M($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: urlopen($URL, ...)
+          - focus-metavariable: $URL

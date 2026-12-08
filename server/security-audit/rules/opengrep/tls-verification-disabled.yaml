@@ -1,0 +1,56 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: js-tls-reject-unauthorized-false
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      TLS certificate verification is turned off (rejectUnauthorized: false),
+      so anyone on the network path can impersonate the server.
+    metadata:
+      title: TLS verification disabled
+      cwe: CWE-295
+      severity: high
+      owasp: 'A02:2021 Cryptographic Failures'
+      controls: [SOC2-CC6.7, SOC2-CC8.1]
+      fix: 'Keep verification on; for a private CA pass its certificate in the ca option instead.'
+    pattern-either:
+      - pattern: '{..., rejectUnauthorized: false, ...}'
+      - pattern: $X.rejectUnauthorized = false
+
+  - id: js-tls-reject-env-disabled
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      NODE_TLS_REJECT_UNAUTHORIZED=0 turns off certificate verification for
+      every TLS connection the process makes.
+    metadata:
+      title: TLS verification disabled
+      cwe: CWE-295
+      severity: high
+      owasp: 'A02:2021 Cryptographic Failures'
+      controls: [SOC2-CC6.7, SOC2-CC8.1]
+      fix: 'Remove the override; trust a private CA with NODE_EXTRA_CA_CERTS instead.'
+    pattern-either:
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = 0
+      - pattern: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0"
+      - pattern: '{..., NODE_TLS_REJECT_UNAUTHORIZED: "0", ...}'
+
+  - id: py-tls-verify-false
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An HTTP request is made with verify=False, so certificate checks are
+      skipped and the connection can be intercepted.
+    metadata:
+      title: TLS verification disabled
+      cwe: CWE-295
+      severity: high
+      owasp: 'A02:2021 Cryptographic Failures'
+      controls: [SOC2-CC6.7, SOC2-CC8.1]
+      fix: 'Remove verify=False; for a private CA pass verify="/path/to/ca.pem".'
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: httpx.$M(..., verify=False, ...)
+      - pattern: $SESSION.verify = False
+      - pattern: ssl._create_unverified_context(...)

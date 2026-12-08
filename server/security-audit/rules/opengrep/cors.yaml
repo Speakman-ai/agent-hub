@@ -1,0 +1,66 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: js-cors-wildcard-credentials
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      CORS allows any origin (or reflects the caller's origin) and also allows
+      credentials, so any website can make authenticated requests with the
+      user's cookies and read the responses.
+    metadata:
+      title: CORS allows any origin with credentials
+      cwe: CWE-942
+      severity: high
+      owasp: 'A05:2021 Security Misconfiguration'
+      controls: [SOC2-CC6.6, SOC2-CC8.1]
+      fix: 'Allow credentials only for an explicit list of trusted origins.'
+    pattern-either:
+      - pattern: '{..., origin: "*", ..., credentials: true, ...}'
+      - pattern: '{..., credentials: true, ..., origin: "*", ...}'
+      - pattern: '{..., origin: true, ..., credentials: true, ...}'
+      - pattern: '{..., credentials: true, ..., origin: true, ...}'
+      - patterns:
+          - pattern-inside: |
+              $RES.$SET1("Access-Control-Allow-Credentials", "true");
+              ...
+          - pattern-either:
+              - pattern: $RES.$SET("Access-Control-Allow-Origin", "*")
+              - pattern: $RES.$SET("Access-Control-Allow-Origin", $REQ.headers.origin)
+              - pattern: $RES.$SET("Access-Control-Allow-Origin", $REQ.get("origin"))
+      - patterns:
+          - pattern-inside: |
+              $RES.$SET("Access-Control-Allow-Origin", $O);
+              ...
+          - pattern: $RES.$SET1("Access-Control-Allow-Credentials", "true")
+          - metavariable-pattern:
+              metavariable: $O
+              pattern-either:
+                - pattern: '"*"'
+                - pattern: $REQ.headers.origin
+                - pattern: $REQ.get("origin")
+
+  - id: py-cors-wildcard-credentials
+    languages: [python]
+    severity: WARNING
+    message: >-
+      CORS allows any origin and also allows credentials, so any website can
+      make authenticated requests with the user's cookies.
+    metadata:
+      title: CORS allows any origin with credentials
+      cwe: CWE-942
+      severity: high
+      owasp: 'A05:2021 Security Misconfiguration'
+      controls: [SOC2-CC6.6, SOC2-CC8.1]
+      fix: 'List trusted origins explicitly when supports_credentials or allow_credentials is on.'
+    pattern-either:
+      - patterns:
+          - pattern: CORS($APP, ..., supports_credentials=True, ...)
+          - pattern-not: CORS($APP, ..., origins=$O, ...)
+          - pattern-not: CORS($APP, ..., resources=$R, ...)
+      - pattern: 'CORS($APP, ..., origins="*", ..., supports_credentials=True, ...)'
+      - pattern: 'CORS($APP, ..., origins=["*"], ..., supports_credentials=True, ...)'
+      - pattern: 'CORS($APP, ..., supports_credentials=True, ..., origins="*", ...)'
+      - pattern: 'CORS($APP, ..., supports_credentials=True, ..., origins=["*"], ...)'
+      - pattern: 'CORSMiddleware(..., allow_origins=["*"], ..., allow_credentials=True, ...)'
+      - pattern: '$APP.add_middleware(CORSMiddleware, ..., allow_origins=["*"], ..., allow_credentials=True, ...)'
+      - pattern: '$APP.add_middleware(CORSMiddleware, ..., allow_credentials=True, ..., allow_origins=["*"], ...)'

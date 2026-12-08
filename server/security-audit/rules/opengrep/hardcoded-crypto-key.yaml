@@ -1,0 +1,57 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: js-hardcoded-cipher-key
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A cipher key or IV is a constant in the source. Anyone with the code can
+      decrypt the data, and a fixed IV leaks equal plaintexts.
+    metadata:
+      title: Hardcoded cipher key or IV
+      cwe: CWE-321
+      severity: high
+      owasp: 'A02:2021 Cryptographic Failures'
+      controls: [SOC2-CC6.1, SOC2-CC8.1]
+      fix: 'Load the key from a secret store or environment, and generate a fresh IV per message with crypto.randomBytes.'
+    pattern-either:
+      - pattern: '$C.createCipheriv($ALG, "...", ...)'
+      - pattern: '$C.createCipheriv($ALG, $KEY, "...", ...)'
+      - pattern: '$C.createCipheriv($ALG, Buffer.from("...", ...), ...)'
+      - pattern: '$C.createCipheriv($ALG, $KEY, Buffer.from("...", ...), ...)'
+      - pattern: 'createCipheriv($ALG, "...", ...)'
+      - pattern: 'createCipheriv($ALG, $KEY, "...", ...)'
+      - pattern: 'createCipheriv($ALG, Buffer.from("...", ...), ...)'
+      - pattern: 'createCipheriv($ALG, $KEY, Buffer.from("...", ...), ...)'
+      - pattern: '$C.createDecipheriv($ALG, "...", ...)'
+      - pattern: '$C.createDecipheriv($ALG, $KEY, "...", ...)'
+      - pattern: '$C.createDecipheriv($ALG, Buffer.from("...", ...), ...)'
+      - pattern: '$C.createDecipheriv($ALG, $KEY, Buffer.from("...", ...), ...)'
+      - pattern: 'createDecipheriv($ALG, "...", ...)'
+      - pattern: 'createDecipheriv($ALG, $KEY, "...", ...)'
+      - pattern: 'createDecipheriv($ALG, Buffer.from("...", ...), ...)'
+      - pattern: 'createDecipheriv($ALG, $KEY, Buffer.from("...", ...), ...)'
+
+  - id: py-hardcoded-cipher-key
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A cipher key or IV is a bytes or string literal. Anyone with the code
+      can decrypt the data.
+    metadata:
+      title: Hardcoded cipher key or IV
+      cwe: CWE-321
+      severity: high
+      owasp: 'A02:2021 Cryptographic Failures'
+      controls: [SOC2-CC6.1, SOC2-CC8.1]
+      fix: 'Load the key from a secret store or environment, and generate the IV or nonce with os.urandom per message.'
+    pattern-either:
+      - pattern: 'AES.new("...", ...)'
+      - pattern: 'DES3.new("...", ...)'
+      - pattern: 'ChaCha20.new(..., key="...", ...)'
+      - pattern: 'AES.new($K, $MODE, "...", ...)'
+      - pattern: 'AES.new($K, $MODE, ..., iv="...", ...)'
+      - pattern: 'AES.new($K, $MODE, ..., nonce="...", ...)'
+      - pattern: 'Fernet("...")'
+      - pattern: 'algorithms.AES("...")'
+      - pattern: 'modes.CBC("...")'
+      - pattern: 'modes.GCM("...", ...)'

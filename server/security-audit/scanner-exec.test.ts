@@ -184,6 +184,32 @@ describe('runScanner: opengrep', () => {
     expect(seen.env.SEMGREP_ENABLE_VERSION_CHECK).toBe('0');
   });
 
+  it('passes excludes as single --exclude= arguments and refuses flag-like ones', async () => {
+    const target = maliciousTree();
+    const rulesDir = mkdtempSync(path.join(os.tmpdir(), 'og-rules-'));
+    const rules = path.join(rulesDir, 'rules.yml');
+    writeFileSync(rules, 'rules: []\n');
+    const seen = nextRun('{"results":[],"errors":[]}');
+    await expect(
+      runScanner({
+        engine: 'opengrep',
+        bin: 'opengrep',
+        target,
+        rulesPaths: [rules],
+        excludes: ['node_modules', '*.test.*'],
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(seen.args).toContain('--exclude=node_modules');
+    expect(seen.args).toContain('--exclude=*.test.*');
+    expect(seen.args.at(-1)).toBe('.');
+    for (const bad of ['', '--config=p/default', '-j', 'a\nb']) {
+      await expect(
+        runScanner({ engine: 'opengrep', bin: 'x', target, rulesPaths: [rules], excludes: [bad] }),
+      ).resolves.toMatchObject({ ok: false, reason: 'rejected' });
+    }
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses registry names, URLs and rules from the scanned tree', async () => {
     const target = maliciousTree();
     for (const rulesPaths of [
