@@ -1,4 +1,8 @@
-import { desktopRunOfflineReason, type DesktopRunSessionFields } from './desktopRunSession';
+import {
+  desktopRunOfflineReason,
+  isOtherPersonsMachine,
+  type DesktopRunSessionFields,
+} from './desktopRunSession';
 import type { EpicRunTargetFields } from './epicRunTarget';
 
 export interface SectionSession extends DesktopRunSessionFields {
@@ -84,20 +88,23 @@ export function sessionRunSections<S extends SectionSession>({
   };
   if (clientMachineId) machine(clientMachineId);
   for (const runner of runners) machine(runner.machineId, runner.machineName);
+  // Machine sections are the viewer's own machines only. The Hub withholds
+  // another person's machine (no id, `*_other_person` set), so whatever runs
+  // there is listed under Cloud and never adds a section.
   for (const session of sessions) {
-    const section =
-      session.runner_kind === 'desktop' && session.runner_machine_id
-        ? machine(session.runner_machine_id, session.runner_machine_name)
-        : cloud;
+    const mine =
+      session.runner_kind === 'desktop' &&
+      !!session.runner_machine_id &&
+      !isOtherPersonsMachine(session);
+    const section = mine ? machine(session.runner_machine_id!, session.runner_machine_name) : cloud;
     section.sessions.push(session);
-    if (!runnerError && !runners.some((r) => r.machineId === session.runner_machine_id)) {
+    if (mine && !runnerError && !runners.some((r) => r.machineId === session.runner_machine_id)) {
       section.blockedReason = desktopRunOfflineReason(session) || section.blockedReason;
     }
   }
   for (const epic of epics) {
-    const section = epic.run_target_machine_id
-      ? machine(epic.run_target_machine_id, epic.run_target_machine_name)
-      : cloud;
+    const id = epic.run_target_other_person ? null : epic.run_target_machine_id;
+    const section = id ? machine(id, epic.run_target_machine_name) : cloud;
     section.epics.push(epic);
   }
   return [cloud, ...machines.values()];

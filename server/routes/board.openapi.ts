@@ -210,7 +210,16 @@ export const KanbanCardComponent = registerComponent(
       }),
       machine_wait: z.string().nullable().optional().openapi({
         description:
-          "Why the card waits on its epic's machine: dispatch to an offline or full machine, a worker whose machine went offline mid-turn, or a worker done on its machine that waits for someone to press Finalize. Null otherwise.",
+          'Why the card waits on its epic\'s machine: dispatch to an offline or full machine, a worker whose machine went offline mid-turn, or a worker done on its machine that waits for someone to press Finalize. Null otherwise. For a caller who does not own the machine, its name reads "another person\'s computer".',
+      }),
+      machine_wait_user_id: z.string().nullable().optional().openapi({
+        description: 'Whose machine `machine_wait` names.',
+      }),
+      machine_wait_machine_id: z.string().nullable().optional().openapi({
+        description: 'The machine `machine_wait` names. Null for a caller who does not own it.',
+      }),
+      machine_wait_machine_name: z.string().nullable().optional().openapi({
+        description: 'Its name. Null for a caller who does not own it.',
       }),
       assign_model: z.string().nullable().optional(),
       assign_engine: z.string().nullable().optional().openapi({
@@ -289,13 +298,23 @@ export const KanbanEpicComponent = registerComponent(
       }),
       manager_waiting_for_machine: z.string().nullable().optional().openapi({
         description:
-          "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list.",
+          "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name, or \"another person's computer\" for a caller who does not own it. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list.",
+      }),
+      manager_waiting_for_machine_user_id: z.string().nullable().optional().openapi({
+        description: 'Whose machine `manager_waiting_for_machine` is.',
       }),
       run_target_machine_id: z.string().nullable().optional().openapi({
         description:
           "Desktop machine the epic's worker sessions run on. Null runs them in the cloud (the default). Set with PUT .../epics/{epicId}/run-target.",
       }),
-      run_target_machine_name: z.string().nullable().optional(),
+      run_target_machine_name: z.string().nullable().optional().openapi({
+        description:
+          'The machine\'s name. For a caller who does not own the machine, the id is null and this reads "another person\'s computer".',
+      }),
+      run_target_other_person: z.boolean().optional().openapi({
+        description:
+          "True when the target is another person's machine: its id and name are withheld from the caller.",
+      }),
       run_target_user_id: z.string().nullable().optional().openapi({
         description: 'Whose machine the target is; workers run there only for this person.',
       }),

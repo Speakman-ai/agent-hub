@@ -377,6 +377,7 @@ import {
   desktopRunnerKeyOwner,
 } from './desktop-runner/hub-websocket.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
+import { machinePrivacyMiddleware } from './desktop-runner/machine-privacy.js';
 import {
   attachHeldTurnDelivery,
   DesktopHeldTurnStore,
@@ -1808,6 +1809,8 @@ app.use(
 startFleetScaler();
 
 app.use(authMiddleware);
+// Another person's desktop machine is never named in a response.
+app.use(machinePrivacyMiddleware());
 app.use(createOrganizationCapabilityRoutes());
 
 // Releases page powers the in-app "What's new" view, only reachable from

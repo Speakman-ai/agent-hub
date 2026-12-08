@@ -6,6 +6,7 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 
 const CLOUD = 'cloud';
+const OTHER_PERSON = '__other_person__';
 
 /**
  * Where the epic's worker sessions run: Cloud or one of the signed-in
@@ -25,6 +26,8 @@ export default function EpicRunTargetPicker({ projectId, epic }: { projectId: st
   const epicId = epic?.id;
   const storedMachine = epic?.run_target_machine_id ?? null;
   const storedWait = epic?.run_target_wait ?? null;
+  // Cloud and another person's machine both arrive with no machine id.
+  const storedOtherPerson = !!epic?.run_target_other_person;
 
   // Only the newest refresh may apply; a save that lands bumps this so a
   // refresh still in flight cannot overwrite the saved target.
@@ -49,7 +52,7 @@ export default function EpicRunTargetPicker({ projectId, epic }: { projectId: st
         if (gen === refreshGen.current) setLoaded(null);
       });
     return undefined;
-  }, [projectId, epicId, storedMachine, storedWait, runnerTick]);
+  }, [projectId, epicId, storedMachine, storedWait, storedOtherPerson, runnerTick]);
 
   const view = loaded?.key === currentKey ? loaded.view : null;
   const saving = savingKey === currentKey;
@@ -58,11 +61,12 @@ export default function EpicRunTargetPicker({ projectId, epic }: { projectId: st
   const machines: any[] = Array.isArray(view.machines) ? view.machines : [];
   const target = view.target ?? { kind: CLOUD };
   if (target.kind !== 'desktop' && machines.length === 0) return null;
-  const value = target.kind === 'desktop' ? target.machineId : CLOUD;
+  // Another person's machine comes without an id; it can only be shown.
+  const value = target.kind === 'desktop' ? target.machineId || OTHER_PERSON : CLOUD;
   const options = [
     { id: CLOUD, label: 'Cloud', enabled: true },
     ...(target.kind === 'desktop' && !machines.some((m) => m.machineId === value)
-      ? [{ id: target.machineId, label: target.machineName || target.machineId, enabled: true }]
+      ? [{ id: value, label: target.machineName || target.machineId, enabled: true }]
       : []),
     ...machines.map((m) => ({
       id: m.machineId,

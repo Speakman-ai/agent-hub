@@ -13,6 +13,13 @@ describe('epic run target labels', () => {
       epicRunTargetLabel({ run_target_machine_id: 'm1', run_target_machine_name: 'Ana Mac' }),
     ).toBe('Workers run on Ana Mac');
     expect(epicRunTargetLabel({ run_target_machine_id: 'm1' })).toBe('Workers run on m1');
+    expect(
+      epicRunTargetLabel({
+        run_target_machine_id: null,
+        run_target_machine_name: "another person's computer",
+        run_target_other_person: true,
+      }),
+    ).toBe("Workers run on another person's computer");
     expect(epicRunTargetWait({ run_target_wait: ' Waiting for Ana Mac ' })).toBe(
       'Waiting for Ana Mac',
     );

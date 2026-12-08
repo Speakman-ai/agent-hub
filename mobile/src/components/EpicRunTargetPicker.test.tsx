@@ -71,6 +71,53 @@ describe('EpicRunTargetPicker (mobile)', () => {
     ).toBeGreaterThan(0);
   });
 
+  it("follows a teammate's epic between Cloud and another person's computer", async () => {
+    const cloud = { target: { kind: 'cloud' }, wait: null, machines: [], canSetMachine: false };
+    const theirs = {
+      ...cloud,
+      target: {
+        kind: 'desktop',
+        machineId: null,
+        machineName: "another person's computer",
+        userId: 'u2',
+        otherPerson: true,
+      },
+    };
+    const cloudEpic = { id: 'e1', run_target_machine_id: null };
+    const theirEpic = {
+      id: 'e1',
+      run_target_machine_id: null,
+      run_target_machine_name: "another person's computer",
+      run_target_other_person: true,
+    };
+    getEpicRunTarget.mockResolvedValueOnce(cloud).mockResolvedValueOnce(theirs);
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        React.createElement(EpicRunTargetPicker, { projectId: 'p', epic: cloudEpic }),
+      );
+    });
+    mounted.push(renderer);
+    expect(renderer.root.findAllByProps({ testID: 'epic-run-target' })).toHaveLength(0);
+
+    await act(async () => {
+      renderer.update(
+        React.createElement(EpicRunTargetPicker, { projectId: 'p', epic: theirEpic }),
+      );
+    });
+    expect(getEpicRunTarget).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(renderer.toJSON())).toContain("another person's computer");
+
+    getEpicRunTarget.mockResolvedValueOnce(cloud);
+    await act(async () => {
+      renderer.update(
+        React.createElement(EpicRunTargetPicker, { projectId: 'p', epic: cloudEpic }),
+      );
+    });
+    expect(getEpicRunTarget).toHaveBeenCalledTimes(3);
+    expect(renderer.root.findAllByProps({ testID: 'epic-run-target' })).toHaveLength(0);
+  });
+
   it('lists Cloud and the person’s machines and sets one', async () => {
     getEpicRunTarget.mockResolvedValue({
       target: { kind: 'cloud' },

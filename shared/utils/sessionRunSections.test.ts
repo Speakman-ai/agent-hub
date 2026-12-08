@@ -90,6 +90,36 @@ describe('sessionRunSections', () => {
     expect(sections[1].blockedReason).toContain('not connected');
   });
 
+  it("never adds a section for another person's machine", () => {
+    // As the Hub sends them to a viewer who does not own the machine.
+    const theirSession = {
+      id: 'theirs',
+      runner_kind: 'desktop',
+      runner_machine_id: null,
+      runner_machine_name: "another person's computer",
+      runner_machine_other_person: true,
+      runner_online: false,
+    };
+    const theirEpic = {
+      id: 'their-epic',
+      name: 'Theirs',
+      run_target_machine_id: null,
+      run_target_machine_name: "another person's computer",
+      run_target_other_person: true,
+    };
+    const sections = sessionRunSections({
+      sessions: [cloud, theirSession],
+      epics: [theirEpic],
+      runners: [machine],
+    });
+    expect(sections.map((s) => s.key)).toEqual(['cloud', 'machine:mac']);
+    expect(sections[0].sessions).toEqual([cloud, theirSession]);
+    expect(sections[0].epics).toEqual([theirEpic]);
+    expect(sections[0].blockedReason).toBeNull();
+    expect(sections[1].sessions).toEqual([]);
+    expect(sections[1].epics).toEqual([]);
+  });
+
   it('fails closed when the runner listing fails even if session status is stale online', () => {
     const sections = sessionRunSections({
       sessions: [{ ...local, runner_online: true }],

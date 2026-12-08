@@ -28,7 +28,9 @@ describe('project desktop runners', () => {
       expect(
         (await request(app).get('/api/projects/p/desktop-runners').set('x-test-user', 'alice'))
           .body,
-      ).toEqual({ runners: [{ machineId: 'mac', machineName: 'Mac', linked: true }] });
+      ).toEqual({
+        runners: [{ machineId: 'mac', machineName: 'Mac', userId: 'alice', linked: true }],
+      });
       expect(
         (await request(app).get('/api/projects/other/desktop-runners').set('x-test-user', 'alice'))
           .body.runners[0].linked,

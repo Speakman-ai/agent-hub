@@ -96,8 +96,10 @@ const OrchestrateLaunchResponse = z.object({
       z.object({ kind: z.literal('local') }),
       z.object({
         kind: z.literal('desktop'),
-        machineId: z.string(),
+        machineId: z.string().nullable(),
         machineName: z.string().nullable(),
+        userId: z.string().optional(),
+        otherPerson: z.boolean().optional(),
       }),
     ])
     .nullable()
@@ -205,7 +207,13 @@ export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRou
     const target = epicRunTarget(epic);
     return {
       epicRunTarget: target
-        ? { kind: 'desktop' as const, machineId: target.machineId, machineName: target.machineName }
+        ? {
+            kind: 'desktop' as const,
+            machineId: target.machineId,
+            machineName: target.machineName,
+            // Whose machine it is, for the per-viewer machine redaction.
+            userId: target.userId,
+          }
         : { kind: 'cloud' as const },
     };
   };

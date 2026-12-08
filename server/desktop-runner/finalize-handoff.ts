@@ -746,6 +746,7 @@ export async function runDesktopFinalizeHandoff(
       // press. Kept until here so a failed hand-off leaves the worker's
       // reminder and its released machine slot as they were.
       stmts.setKanbanCardMachineWait?.run(null, null, args.card.id);
+      stmts.setKanbanCardMachineWaitOwner?.run(null, null, null, args.card.id);
     })();
     adopted = true;
     if (args.card.machine_wait) deps.broadcast({ type: 'kanban_update', projectId: project.id });

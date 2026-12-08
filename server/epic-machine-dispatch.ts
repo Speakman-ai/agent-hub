@@ -45,7 +45,8 @@ export type EpicMachineStmts = Pick<
   | 'setKanbanCardMachineWait'
   | 'clearKanbanCardMachineWaitsForEpic'
   | 'listActiveDesktopWorkersOnMachine'
->;
+> &
+  Partial<Pick<Stmts, 'setKanbanCardMachineWaitOwner'>>;
 
 /**
  * Whether a turn is the worker's own work, which takes, frees and marks its
@@ -120,13 +121,38 @@ export function machineDispatchGate(
  * cards that would have started. True when the epic's reason changed.
  */
 export function recordEpicMachineWait(
-  stmts: Pick<EpicMachineStmts, 'setEpicRunTargetWait' | 'setKanbanCardMachineWait'>,
+  stmts: Pick<EpicMachineStmts, 'setEpicRunTargetWait' | 'setKanbanCardMachineWait'> &
+    Partial<Pick<Stmts, 'setKanbanCardMachineWaitOwner'>>,
   epicId: string,
   cardIds: string[],
   reason: string,
+  machine: MachineWaitOwner | null = null,
 ): boolean {
-  for (const cardId of cardIds) stmts.setKanbanCardMachineWait.run(reason, 'dispatch', cardId);
+  for (const cardId of cardIds) {
+    stmts.setKanbanCardMachineWait.run(reason, 'dispatch', cardId);
+    recordCardMachineWaitOwner(stmts, cardId, machine);
+  }
   return stmts.setEpicRunTargetWait.run(reason, epicId, reason).changes > 0;
+}
+
+/** The machine a card's wait names and its owner. */
+export interface MachineWaitOwner {
+  userId: string | null;
+  machineId: string;
+  machineName: string | null;
+}
+
+function recordCardMachineWaitOwner(
+  stmts: Partial<Pick<Stmts, 'setKanbanCardMachineWaitOwner'>>,
+  cardId: string,
+  machine: MachineWaitOwner | null,
+): void {
+  stmts.setKanbanCardMachineWaitOwner?.run(
+    machine?.userId ?? null,
+    machine?.machineId ?? null,
+    machine?.machineName ?? null,
+    cardId,
+  );
 }
 
 /** Dispatch to the machine is moving again: drop the epic's and waiting cards' reasons. */
@@ -158,7 +184,7 @@ export function noteDesktopWorkerTurnEnded(
     'getSession' | 'getKanbanCard' | 'getKanbanColumns' | 'setKanbanCardMachineWait'
   > &
     Pick<Stmts, 'getKanbanCardBySession'> &
-    Partial<Pick<Stmts, 'getKanbanEpic'>>,
+    Partial<Pick<Stmts, 'getKanbanEpic' | 'setKanbanCardMachineWaitOwner'>>,
   sessionId: string,
   outcome: DesktopWorkerTurnOutcome,
   source: DesktopTurnSourceKind | null,
@@ -195,6 +221,17 @@ export function noteDesktopWorkerTurnEnded(
   }
   if (outcome.status === 'cancelled' && card.machine_wait == null) return null;
   stmts.setKanbanCardMachineWait.run(wait, kind, card.id);
+  recordCardMachineWaitOwner(
+    stmts,
+    card.id,
+    wait
+      ? {
+          userId: session.owner_user_id ?? null,
+          machineId: target.machineId,
+          machineName: target.machineName ?? null,
+        }
+      : null,
+  );
   return { card, wait };
 }
 
@@ -233,13 +270,24 @@ export function noteDesktopWorkerTurnStarting(
   if (!card || card.session_id !== sessionId || card.machine_wait == null) return none;
   const refusal = desktopWorkerResumeRefusal(deps, sessionId, source);
   if (refusal) return { ok: false, reason: refusal };
-  stmts.setKanbanCardMachineWait.run(null, null, card.id);
+  clearCardMachineWait(stmts, card.id);
   const released = card.machine_wait_kind === 'finalize';
   const restore = released
     ? () => {
         const now = stmts.getKanbanCard.get(card.id) as KanbanCardRow | undefined;
         if (!now || now.session_id !== sessionId || now.machine_wait != null) return;
         stmts.setKanbanCardMachineWait.run(card.machine_wait, card.machine_wait_kind, card.id);
+        recordCardMachineWaitOwner(
+          stmts,
+          card.id,
+          card.machine_wait_machine_id
+            ? {
+                userId: card.machine_wait_user_id ?? null,
+                machineId: card.machine_wait_machine_id,
+                machineName: card.machine_wait_machine_name ?? null,
+              }
+            : null,
+        );
       }
     : null;
   return { ok: true, card, restore };
@@ -281,8 +329,10 @@ export function desktopWorkerResumeRefusal(
 
 /** Drop a card's machine wait (its worker started, or Finalize took the work over). */
 export function clearCardMachineWait(
-  stmts: Pick<EpicMachineStmts, 'setKanbanCardMachineWait'>,
+  stmts: Pick<EpicMachineStmts, 'setKanbanCardMachineWait'> &
+    Partial<Pick<Stmts, 'setKanbanCardMachineWaitOwner'>>,
   cardId: string,
 ): void {
   stmts.setKanbanCardMachineWait.run(null, null, cardId);
+  recordCardMachineWaitOwner(stmts, cardId, null);
 }

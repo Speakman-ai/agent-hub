@@ -235,6 +235,8 @@ export class EpicManager implements EpicManagerPort {
   private readonly wakes = new Map<string, WakeTimer>();
   /** Epics whose manager waits for its offline machine, with the machine's name. */
   private readonly machineWaits = new Map<string, string>();
+  /** Whose machine each wait is for, so other viewers are not told its name. */
+  private readonly machineWaitOwners = new Map<string, string | null>();
   /** A restart begins a fresh quiet period; persisted outcome wakes still resume immediately. */
   private readonly lastActivity = new Map<string, number>();
   private readonly now: () => number;
@@ -803,6 +805,7 @@ export class EpicManager implements EpicManagerPort {
   private discardQueued(epicId: string): void {
     this.lastActivity.delete(epicId);
     this.machineWaits.delete(epicId);
+    this.machineWaitOwners.delete(epicId);
     this.deps.db.prepare('DELETE FROM epic_manager_wake_queue WHERE epic_id = ?').run(epicId);
     // Offers that will now never reach the manager would otherwise stay live.
     this.deps.db
@@ -975,6 +978,11 @@ export class EpicManager implements EpicManagerPort {
     return this.machineWaits.get(epicId) ?? null;
   }
 
+  /** The owner of the machine `machineWaitFor` names. */
+  machineWaitOwner(epicId: string): string | null {
+    return this.machineWaitOwners.get(epicId) ?? null;
+  }
+
   /** A desktop machine connected: deliver what its managers were waiting on. */
   machineConnected(): void {
     for (const epicId of this.machineWaits.keys()) this.schedule(epicId, 0);
@@ -985,6 +993,7 @@ export class EpicManager implements EpicManagerPort {
     this.noteActivity(epic.id);
     if (this.machineWaits.get(epic.id) === machine) return;
     this.machineWaits.set(epic.id, machine);
+    this.machineWaitOwners.set(epic.id, manager.owner_user_id ?? null);
     try {
       this.deps.persistSystemMessage(
         manager.id,
@@ -998,6 +1007,7 @@ export class EpicManager implements EpicManagerPort {
   }
 
   private endMachineWait(epic: KanbanEpicRow): void {
+    this.machineWaitOwners.delete(epic.id);
     if (!this.machineWaits.delete(epic.id)) return;
     this.broadcastEpicChange(epic);
   }

@@ -181,6 +181,7 @@ describe('orchestrate launch routes', () => {
       kind: 'desktop',
       machineId: 'mac-1',
       machineName: 'Ana Mac',
+      userId: expect.any(String),
     });
   });
 });

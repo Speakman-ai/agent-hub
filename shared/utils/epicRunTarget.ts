@@ -4,15 +4,19 @@
  * (`run_target_machine_id` / `run_target_machine_name`) and writes the wait
  * reasons (`run_target_wait` on the epic, `machine_wait` on a card).
  */
+import { OTHER_PERSONS_COMPUTER } from './desktopRunSession';
 
 export interface EpicRunTargetFields {
   run_target_machine_id?: string | null;
   run_target_machine_name?: string | null;
   run_target_wait?: string | null;
+  /** The target is another person's machine; the Hub withholds its id and name. */
+  run_target_other_person?: boolean | null;
 }
 
 /** "Workers run on <machine>" for an epic with a machine target, else null (cloud). */
 export function epicRunTargetLabel(epic: EpicRunTargetFields | null | undefined): string | null {
+  if (epic?.run_target_other_person) return `Workers run on ${OTHER_PERSONS_COMPUTER}`;
   const id = epic?.run_target_machine_id?.trim();
   if (!id) return null;
   return `Workers run on ${epic?.run_target_machine_name?.trim() || id}`;

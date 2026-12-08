@@ -73,6 +73,7 @@ import {
   type PushEventType,
 } from '../shared/utils/notificationCategories.js';
 import type { BroadcastFn } from './types.js';
+import { NO_VIEWER, redactForeignMachines } from './desktop-runner/machine-privacy.js';
 import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
 import { AUTO_MERGE_BLOCKED_EVENT } from './finalize/pr-merge-intent.js';
 
@@ -823,6 +824,20 @@ export function resolveRecipientUserIds(
   return [...new Set(addressed.filter((u) => !!u && authorized.has(u)))];
 }
 
+/**
+ * A notification's push text for one recipient, as their inbox shows it:
+ * another person's machine is withheld (machine-privacy.ts). A device with
+ * no user (null) is nobody's, so every machine is withheld from it.
+ */
+export function pushTextFor(
+  intent: Pick<NotificationIntent, 'title' | 'body' | 'data'>,
+  userId: string | null,
+  localBundled: boolean,
+): { title: string; body: string; data: NotificationIntent['data'] } {
+  const text = { title: intent.title, body: intent.body, data: intent.data };
+  return localBundled ? text : redactForeignMachines(text, userId ?? NO_VIEWER);
+}
+
 /** Should this device get the push, given its owner's prefs? */
 export function tokenWantsPush(
   token: DeviceTokenRowWithPrefs,
@@ -986,16 +1001,25 @@ export async function handleBroadcastForNotifications(
   );
   let pushed = 0;
   if (tokens.length) {
-    pushed = await sendExpoPush(
-      buildMessages(tokens, {
-        title: intent.title,
-        body: intent.body,
+    // Each recipient's push reads as their inbox does: another person's
+    // machine is withheld (machine-privacy.ts). A device with no user is
+    // nobody's, so every machine is withheld from it.
+    const byUser = new Map<string, DeviceTokenRowWithPrefs[]>();
+    for (const t of tokens) {
+      const key = t.user_id ?? '';
+      byUser.set(key, [...(byUser.get(key) ?? []), t]);
+    }
+    const messages = [...byUser].flatMap(([userId, group]) => {
+      const text = pushTextFor(intent, userId || null, localBundled);
+      return buildMessages(group, {
+        title: text.title,
+        body: text.body,
         // The category lets mobile gate foreground banners on the right pref.
-        data: { ...intent.data, category: intent.category },
+        data: { ...text.data, category: intent.category },
         categoryId: pushCategoryIdFor(intent.category),
-      }),
-      deps,
-    );
+      });
+    });
+    pushed = await sendExpoPush(messages, deps);
   }
   return { recipients: userIds, inserted, pushed };
 }
