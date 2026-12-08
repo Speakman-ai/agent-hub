@@ -61,6 +61,15 @@ describe('api support ticket helpers', () => {
   });
 });
 
+describe('api.getSecurityFindings', () => {
+  it('asks only for dependency findings, which is all the Security screen renders', async () => {
+    await api.getSecurityFindings('agent-hub', 'open');
+    expect(lastCall()[0]).toBe(
+      'https://example.test/api/projects/agent-hub/security-audit/findings?category=dependency&status=open',
+    );
+  });
+});
+
 describe('mobile CLI browser auth helpers', () => {
   it('sends the Claude code in a POST body bound to the login attempt', async () => {
     await api.submitMyClaudeBrowserCode('attempt-id', 'code#state');
