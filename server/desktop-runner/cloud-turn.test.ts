@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { DesktopRunnerRegistry, type RunnerRegistration } from './registry.js';
 import {
   desktopTurnNeverRan,
+  desktopTurnNoReplyMessage,
   runDesktopRunnerTurn,
   withAutomation,
   type DesktopTurnArgs,
@@ -159,6 +160,87 @@ describe('runDesktopRunnerTurn', () => {
     });
     t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
     expect(await run).toEqual({ status: 'failed', disconnected: false, delivered: true });
+  });
+
+  it('says so in the session when the machine ends a turn with no reply or error', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const { turnId } = t.sent.find((f) => f.type === 'turn') as { turnId: string };
+    // The local echo of the user message is all the machine sent.
+    t.reg!.handleFrame({
+      type: 'event',
+      turnId,
+      sessionId: 's1',
+      event: {
+        type: 'message',
+        sessionId: 's1',
+        message: { id: 'u', role: 'user', content: 'hi' },
+      },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    expect(await run).toEqual({ status: 'completed' });
+    expect(t.messages).toHaveLength(1);
+    expect(t.messages[0]![2]).toBe('system');
+    expect(t.messages[0]![3]).toBe(desktopTurnNoReplyMessage(target));
+    expect(t.messages[0]![3]).toMatch(/^Alice Mac ended the turn without a reply/);
+    const note = t.broadcasts.find((b) => b.type === 'message');
+    expect((note?.message as { role: string }).role).toBe('system');
+  });
+
+  it('adds no note when the turn only streamed', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const { turnId } = t.sent.find((f) => f.type === 'turn') as { turnId: string };
+    t.reg!.handleFrame({
+      type: 'event',
+      turnId,
+      sessionId: 's1',
+      event: { type: 'stream', sessionId: 's1', messageId: 'a1', chunk: 'partial' },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    await run;
+    expect(t.messages.some((m) => m[2] === 'system')).toBe(false);
+  });
+
+  it('still adds the note when the only stream event carried no text', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const { turnId } = t.sent.find((f) => f.type === 'turn') as { turnId: string };
+    t.reg!.handleFrame({
+      type: 'event',
+      turnId,
+      sessionId: 's1',
+      event: { type: 'stream', sessionId: 's1', messageId: 'a1', chunk: '', content: '' },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    expect(await run).toEqual({ status: 'completed' });
+    expect(t.messages).toHaveLength(1);
+    expect(t.messages[0]![2]).toBe('system');
+    expect(t.messages[0]![3]).toBe(desktopTurnNoReplyMessage(target));
+  });
+
+  it('still adds the note when the machine sent only an empty assistant message', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, t.args);
+    await tick();
+    const { turnId } = t.sent.find((f) => f.type === 'turn') as { turnId: string };
+    t.reg!.handleFrame({
+      type: 'event',
+      turnId,
+      sessionId: 's1',
+      event: {
+        type: 'done',
+        sessionId: 's1',
+        message: { id: 'a1', role: 'assistant', content: '' },
+      },
+    });
+    t.reg!.handleFrame({ type: 'turn-done', turnId, sessionId: 's1' });
+    expect(await run).toEqual({ status: 'completed' });
+    expect(t.messages.map((m) => m[2])).toEqual(['assistant', 'system']);
+    expect(t.messages[1]![3]).toBe(desktopTurnNoReplyMessage(target));
   });
 
   it('maps Stop to the turn cancel', async () => {
