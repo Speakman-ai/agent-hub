@@ -13,7 +13,7 @@
  *    the machine id; an owner that cannot be found counts as someone else.
  * 2. Prose about one session, only there: a response under a session path
  *    (`SESSION_PATHS`: the session, its messages' events, its tasks, its
- *    Finalize runs), a session row (`id` with its agent and owner), an
+ *    Finalize runs and starting Finalize), a session row (`id` with its agent and owner), an
  *    event carrying a `sessionId`, a row carrying a `session_id` (a
  *    message, a Finalize run), or an object whose nested
  *    objects name one session (a notification's `data.sessionId`) is about
@@ -712,6 +712,12 @@ const SESSION_PATHS: ReadonlyArray<{ re: RegExp; lookup: string | null }> = [
   {
     re: /^\/api\/(?:finalize-runs|projects\/[^/]+\/finalize)\/([^/]+)/,
     lookup: 'SELECT session_id FROM finalize_runs WHERE id = ?',
+  },
+  // Starting Finalize: its refusals say where the session runs.
+  { re: /^\/api\/projects\/[^/]+\/sessions\/([^/]+)\/finalize\/?$/, lookup: null },
+  {
+    re: /^\/api\/projects\/[^/]+\/cards\/([^/]+)\/finalize\/?$/,
+    lookup: 'SELECT session_id FROM kanban_cards WHERE id = ?',
   },
 ];
 
