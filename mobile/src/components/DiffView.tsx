@@ -1,4 +1,4 @@
-import React, { memo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
 import { colors } from '../theme/colors';
 import {
@@ -7,14 +7,34 @@ import {
   diffHasDisplayableLines,
   isExplicitEmptyWrite,
 } from '../utils/diff';
+import SyntaxTokens from './SyntaxTokens';
+import { useHighlightedBlocks } from '../utils/codeHighlight';
+import { languageForPath, type SyntaxToken } from '@shared/codeLanguage';
 const DIFF_PREVIEW_LINES = 5;
+/** One diff line's text: highlighted runs on a neutral base, or the plain red/green text. */
+function LineText({ line, tokens, style }: { line: string; tokens?: SyntaxToken[]; style: any }) {
+  if (!tokens) return <Text style={style}>{line || ' '}</Text>;
+  return (
+    <Text style={[style, { color: colors.gray200 }]}>
+      {tokens.length ? <SyntaxTokens tokens={tokens} /> : ' '}
+    </Text>
+  );
+}
 /**
  * DiffView — React Native twin of the web DiffView in SessionTail.jsx.
  * Preview mode shows a few lines + tap to expand full diff.
  */
 function DiffView({ tool, input }: any) {
-  const { filePath, action, removals, additions } = parseDiffLines(tool, input);
+  const { filePath, action, removals, additions } = useMemo(
+    () => parseDiffLines(tool, input),
+    [tool, input],
+  );
   const [expanded, setExpanded] = useState(false);
+  const language = languageForPath(filePath);
+  const blocks = useMemo(() => [removals.join('\n'), additions.join('\n')], [removals, additions]);
+  const colored = useHighlightedBlocks(language, blocks);
+  const removalTokens = colored?.[0];
+  const additionTokens = colored?.[1];
   const hasLines = diffHasDisplayableLines(tool, input);
   const addedCount = additions.filter((l: any) => l && l.trim()).length;
   const removedCount = removals.filter((l: any) => l && l.trim()).length;
@@ -41,13 +61,13 @@ function DiffView({ tool, input }: any) {
           {removals.map((line: any, i: any) => (
             <View key={`r${i}`} style={styles.removalRow}>
               <Text style={styles.removalGutter}>-</Text>
-              <Text style={styles.removalText}>{line || ' '}</Text>
+              <LineText line={line} tokens={removalTokens?.[i]} style={styles.removalText} />
             </View>
           ))}
           {additions.map((line: any, i: any) => (
             <View key={`a${i}`} style={styles.additionRow}>
               <Text style={styles.additionGutter}>+</Text>
-              <Text style={styles.additionText}>{line || ' '}</Text>
+              <LineText line={line} tokens={additionTokens?.[i]} style={styles.additionText} />
             </View>
           ))}
         </View>
@@ -65,9 +85,11 @@ function DiffView({ tool, input }: any) {
               <Text style={previewKind === 'add' ? styles.additionGutter : styles.removalGutter}>
                 {previewKind === 'add' ? '+' : '-'}
               </Text>
-              <Text style={previewKind === 'add' ? styles.additionText : styles.removalText}>
-                {line || ' '}
-              </Text>
+              <LineText
+                line={line}
+                tokens={(previewKind === 'add' ? additionTokens : removalTokens)?.[i]}
+                style={previewKind === 'add' ? styles.additionText : styles.removalText}
+              />
             </View>
           ))}
         </View>

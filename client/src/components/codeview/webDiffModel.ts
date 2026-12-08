@@ -3,6 +3,7 @@
  * from, what the diff pane renders for an answer (a diff or a placeholder),
  * whether a selection can be edited, and how a save answer reads. No React.
  */
+import { languageForPath } from '@shared/codeLanguage';
 import type { ChangeSelection, ChangesSummary } from './changesTreeModel';
 
 /** `/changes/diff` and `/changes/commits/:sha/diff` answers. */
@@ -42,10 +43,16 @@ export function folderPathFor(sessionId: string, path: string): string {
   return `/sessions/${encodeURIComponent(sessionId)}/files${qs}`;
 }
 
+/** One side of a diff; `fileLang` is a highlight.js language, `plaintext` when unknown. */
+export interface DiffSide {
+  fileName: string;
+  fileLang: string;
+}
+
 export type DiffRender =
   | {
       kind: 'diff';
-      data: { oldFile: { fileName: string }; newFile: { fileName: string }; hunks: string[] };
+      data: { oldFile: DiffSide; newFile: DiffSide; hunks: string[] };
     }
   | { kind: 'binary' }
   | { kind: 'tooLarge' }
@@ -59,8 +66,11 @@ export function diffRenderFor(selection: ChangeSelection, body: FileDiffBody): D
   return {
     kind: 'diff',
     data: {
-      oldFile: { fileName: selection.oldPath ?? selection.path },
-      newFile: { fileName: selection.path },
+      oldFile: {
+        fileName: selection.oldPath ?? selection.path,
+        fileLang: languageForPath(selection.oldPath ?? selection.path),
+      },
+      newFile: { fileName: selection.path, fileLang: languageForPath(selection.path) },
       hunks: [body.unifiedDiff],
     },
   };

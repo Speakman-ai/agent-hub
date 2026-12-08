@@ -2595,6 +2595,9 @@ export const api = {
   /** Reset the session worktree to its base and clear `changes_ready`. */
   discardSessionChanges: (sessionId: any) =>
     fetchJSON(`/sessions/${sessionId}/discard-changes`, { method: 'POST' }),
+  /** Syntax-highlight code blocks on the Hub; the app ships no grammars. */
+  highlightCode: (language: string, blocks: string[]) =>
+    fetchJSON('/highlight', { method: 'POST', body: JSON.stringify({ language, blocks }) }),
   getSessionChangesDiff: (sessionId: any, file: any) =>
     fetchJSON(`/sessions/${sessionId}/changes/diff?file=${encodeURIComponent(file)}`),
   /** Commits on the session branch since its base: `{ commits, truncated }`. */

@@ -33,6 +33,9 @@ import {
   type ChangesSummary,
 } from './changesTreeModel';
 import { useSessionChanges } from './useSessionChanges';
+import { CodeEditor } from './CodeEditor';
+import { languageForPath } from '@shared/codeLanguage';
+import { scopedHighlightJsCss } from '@shared/syntaxHighlight';
 import { clearDraft, openFileFor, readDraft, setOpenFile, writeDraft } from './webCodeDrafts';
 import {
   canEdit,
@@ -71,6 +74,15 @@ async function requestJson(
   }
   return { status: res.status, body };
 }
+
+/**
+ * The diff viewer brings its own GitHub-dark highlight.js theme; this puts the
+ * app's syntax colors over it so a diff colors code the way chat and the
+ * editor do. One class more specific than the library's rules.
+ */
+const DIFF_SYNTAX_CSS = scopedHighlightJsCss(
+  '.web-diff-syntax .diff-tailwindcss-wrapper[data-theme="dark"] .diff-line-syntax-raw',
+);
 
 const MODE_KEY = 'changesPaneMode';
 const SECTIONS_KEY = 'code-view:web-sections';
@@ -346,7 +358,8 @@ function DiffPane({
   }
   if (render.kind === 'empty') return <Placeholder>No text changes in this file.</Placeholder>;
   return (
-    <div className="min-h-0 flex-1 overflow-auto" data-testid="web-diff-body">
+    <div className="web-diff-syntax min-h-0 flex-1 overflow-auto" data-testid="web-diff-body">
+      <style>{DIFF_SYNTAX_CSS}</style>
       <DiffView
         data={render.data}
         diffViewMode={mode}
@@ -400,6 +413,7 @@ export function FileEditor({
   onClose(): void;
 }) {
   const [state, setState] = useState<EditorState>({ phase: 'loading' });
+  const language = languageForPath(path);
   const stateRef = useRef(state);
   stateRef.current = state;
   // Reads supersede reads. Only a foreground load (which resets the editor)
@@ -678,17 +692,14 @@ export function FileEditor({
         </Placeholder>
       )}
       {state.phase === 'ready' && (
-        <textarea
-          aria-label={`Edit ${path}`}
+        <CodeEditor
+          ariaLabel={`Edit ${path}`}
+          language={language}
           value={state.text}
-          spellCheck={false}
-          wrap="off"
-          onChange={(e) => {
-            const text = e.target.value;
-            setState((prev) => (prev.phase === 'ready' ? { ...prev, text, saved: false } : prev));
-          }}
+          onChange={(text) =>
+            setState((prev) => (prev.phase === 'ready' ? { ...prev, text, saved: false } : prev))
+          }
           onKeyDown={onKeyDown}
-          className="min-h-0 flex-1 resize-none bg-gh-canvas p-3 font-mono text-[12px] leading-5 text-gh-fg outline-none"
         />
       )}
     </div>

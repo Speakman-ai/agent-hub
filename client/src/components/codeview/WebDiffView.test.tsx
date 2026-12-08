@@ -5,7 +5,8 @@ vi.mock('../../utils/connection', () => ({
   getApiBase: () => '/api',
   getAuthHeaders: () => ({}),
 }));
-vi.mock('@git-diff-view/react', () => ({
+vi.mock('@git-diff-view/react', async (importActual) => ({
+  highlighter: (await importActual<typeof import('@git-diff-view/react')>()).highlighter,
   DiffView: ({ data, diffViewMode }: { data: { hunks: string[] }; diffViewMode: number }) => (
     <div data-testid="diff-view" data-mode={diffViewMode}>
       {data.hunks[0]}
@@ -129,6 +130,25 @@ it('saves with the version it read', async () => {
   await waitFor(() => expect(onSaved).toHaveBeenCalled());
   expect(puts).toEqual([{ path: 'src/a.ts', content: 'b\n', version: 'v1' }]);
   expect(screen.getByRole('status').textContent).toBe('Saved');
+});
+
+it('colors the file being edited by its language and recolors as it is typed', async () => {
+  route = editorRoute(() => ({ body: {} }));
+  render(
+    <FileEditor
+      sessionId="s1"
+      path="src/a.ts"
+      reloadToken={0}
+      onSaved={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  const box = (await screen.findByLabelText('Edit src/a.ts')) as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: 'const x = "hi";\n' } });
+  const colored = screen.getByTestId('code-editor-highlight');
+  expect(colored.querySelector('.hljs-keyword')?.textContent).toBe('const');
+  expect(colored.querySelector('.hljs-string')?.textContent).toBe('"hi"');
+  expect(colored.textContent).toBe('const x = "hi";\n\n');
 });
 
 it('explains a save refused for a running background shell and keeps the edits', async () => {

@@ -28,6 +28,9 @@ import { createFocusScroller, type FocusScroller } from '../utils/focusScroll';
 import { focusStep, type FocusRequest } from '../utils/focusRequest';
 import { useFinalizeRunPoll } from '../hooks/useFinalizeRunPoll';
 import FinalizeChecksCard from '../components/FinalizeChecksCard';
+import SyntaxTokens from '../components/SyntaxTokens';
+import { useHighlightedBlocks } from '../utils/codeHighlight';
+import { applyDiffHighlight, diffHighlightPlan, languageForPath } from '@shared/codeLanguage';
 import { readTestSelection } from '@shared/utils/testSelectionDisplay';
 import ReviewerThreadsCard from '../components/ReviewerThreadsCard';
 // Same monospace handling as code blocks elsewhere in the app: Android's
@@ -62,7 +65,11 @@ function DiffNotice({ children, tone }: any) {
 }
 /** Unified diff body — vertical line stack inside a horizontal scroller so
  * long lines pan instead of wrapping. */
-export function DiffBody({ body }: any) {
+export function DiffBody({ body, path }: { body: any; path: string }) {
+  const language = languageForPath(path);
+  const plan = body.kind === 'diff' ? diffHighlightPlan(body.lines) : null;
+  const colored = useHighlightedBlocks(language, plan ? plan.blocks : null);
+  const syntax = plan && colored ? applyDiffHighlight(body.lines.length, plan, colored) : null;
   if (body.kind === 'loading') {
     return (
       <View style={styles.diffLoading}>
@@ -85,18 +92,30 @@ export function DiffBody({ body }: any) {
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator style={styles.diffScroll}>
       <View>
-        {body.lines.map((line: any, i: any) => (
-          <Text
-            key={i}
-            style={[
-              styles.diffLine,
-              { color: LINE_COLORS[line.type] || colors.gray300 },
-              LINE_BACKGROUNDS[line.type] && { backgroundColor: LINE_BACKGROUNDS[line.type] },
-            ]}
-          >
-            {line.text || ' '}
-          </Text>
-        ))}
+        {body.lines.map((line: any, i: any) => {
+          const tokens = syntax?.[i];
+          return (
+            <Text
+              key={i}
+              style={[
+                styles.diffLine,
+                { color: tokens ? colors.gray200 : LINE_COLORS[line.type] || colors.gray300 },
+                LINE_BACKGROUNDS[line.type] && { backgroundColor: LINE_BACKGROUNDS[line.type] },
+              ]}
+            >
+              {tokens ? (
+                <>
+                  <Text style={{ color: LINE_COLORS[line.type] || colors.gray500 }}>
+                    {line.text.charAt(0) || ' '}
+                  </Text>
+                  <SyntaxTokens tokens={tokens} />
+                </>
+              ) : (
+                line.text || ' '
+              )}
+            </Text>
+          );
+        })}
         {body.hiddenLines > 0 && (
           <Text style={styles.diffHiddenNote}>… {body.hiddenLines} more lines not shown</Text>
         )}
@@ -319,7 +338,10 @@ export default function SessionChangesScreen({ navigation, route }: any) {
         </TouchableOpacity>
         {isOpen && (
           <View style={styles.diffContainer}>
-            <DiffBody body={describeDiff(diffLoading[item.path] ? null : diffs[item.path])} />
+            <DiffBody
+              body={describeDiff(diffLoading[item.path] ? null : diffs[item.path])}
+              path={item.path}
+            />
           </View>
         )}
       </View>

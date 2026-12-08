@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   getSessionChanges: vi.fn(),
   getSessionWorktreeChanges: vi.fn(),
   getSessionChangesDiff: vi.fn(),
+  highlightCode: vi.fn(),
 }));
 
 vi.mock('react-native', async () => {
@@ -52,7 +53,10 @@ vi.mock('../hooks/useFinalizeRunPoll', () => ({
   useFinalizeRunPoll: () => ({ steps: [], run: null }),
 }));
 
-const { default: SessionChangesScreen } = await import('./SessionChangesScreen');
+const { default: SessionChangesScreen, DiffBody } = await import('./SessionChangesScreen');
+const { describeDiff } = await import('../utils/sessionChangesView');
+const { syntax } = await import('@shared/designTokens');
+const { fakeHighlightCode } = await import('../utils/fakeHighlight');
 
 const file = (path: string) => ({ path, status: 'modified', additions: 1, deletions: 0 });
 const summary = (paths: string[]) => ({
@@ -65,6 +69,7 @@ const summary = (paths: string[]) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   api.getSessionWorktreeChanges.mockResolvedValue(null);
+  api.highlightCode.mockImplementation(fakeHighlightCode);
   api.getSessionChangesDiff.mockImplementation(async (_id: string, path: string) => ({
     unifiedDiff: `@@ -1 +1 @@\n-old\n+new ${path}\n`,
   }));
@@ -158,7 +163,37 @@ it('refetches the diff of an open file after a reload instead of leaving it on L
     tree.update(render('a.ts'));
   });
   await flush();
-  const texts = JSON.stringify(tree.toJSON());
-  expect(texts).toContain('+new a.ts');
+  // A highlighted line is split into runs; read the screen's text as a person would.
+  const texts: string[] = [];
+  const walk = (node: any) => {
+    if (typeof node === 'string') texts.push(node);
+    else if (Array.isArray(node)) node.forEach(walk);
+    else if (node?.children) node.children.forEach(walk);
+  };
+  walk(tree.toJSON());
+  expect(texts.join('')).toContain('+new a.ts');
   expect(api.getSessionChanges).toHaveBeenCalledTimes(2);
+});
+
+it("colors a diff by the file language with the Hub's answer, and leaves unknown files plain", async () => {
+  const diff = { unifiedDiff: '@@ -1 +1 @@\n-const a = 1;\n+const b = "x";\n' };
+  const colorsOf = async (path: string) => {
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = TestRenderer.create(<DiffBody body={describeDiff(diff)} path={path} />);
+    });
+    // Colors come from the Hub; wait for that answer and the re-render.
+    await flush();
+    return tree.root
+      .findAll((n: any) => n.type === 'Text' && typeof n.props.children === 'string')
+      .map((n: any) => [n.props.children, [n.props.style].flat(3).filter(Boolean).at(-1)?.color]);
+  };
+  const ts = await colorsOf('src/a.ts');
+  expect(ts).toContainEqual(['const', syntax.keyword]);
+  expect(ts).toContainEqual(['"x"', syntax.string]);
+  const plain = await colorsOf('notes.unknownext');
+  expect(api.highlightCode).toHaveBeenCalledTimes(1);
+  expect(api.highlightCode).toHaveBeenCalledWith('typescript', ['const a = 1;', 'const b = "x";']);
+  expect(plain.some(([text]) => text === 'const')).toBe(false);
+  expect(plain.map(([text]) => text)).toContain('+const b = "x";');
 });

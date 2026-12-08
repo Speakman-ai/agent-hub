@@ -37,11 +37,18 @@ describe('diff rendering model', () => {
     expect(diffRenderFor(rename, body())).toEqual({
       kind: 'diff',
       data: {
-        oldFile: { fileName: 'src/a.ts' },
-        newFile: { fileName: 'src/b.ts' },
+        oldFile: { fileName: 'src/a.ts', fileLang: 'typescript' },
+        newFile: { fileName: 'src/b.ts', fileLang: 'typescript' },
         hunks: [body().unifiedDiff],
       },
     });
+  });
+
+  it('passes each side its language, so a rename across languages colors both', () => {
+    const moved: ChangeSelection = { ...rename, path: 'lib/run.py', oldPath: 'bin/run' };
+    const render = diffRenderFor(moved, body());
+    expect(render.kind === 'diff' && render.data.oldFile.fileLang).toBe('plaintext');
+    expect(render.kind === 'diff' && render.data.newFile.fileLang).toBe('python');
   });
 
   it('shows placeholders for binary, oversized and empty diffs instead of rendering', () => {
