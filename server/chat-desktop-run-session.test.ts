@@ -22,6 +22,7 @@ import {
   setDesktopHeldTurnStore,
 } from './desktop-runner/held-turns.js';
 import { queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
+import { desktopTurnNoReplyMessage } from './desktop-runner/cloud-turn.js';
 import { cancelQueuedMessage, parseDesktopSentFrom } from './desktop-runner/queued-messages.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
 import type { MessageQueueRow } from './types.js';
@@ -169,7 +170,18 @@ describe('handleChat on a desktop-run session', () => {
     expect(t.getClaudeBin).not.toHaveBeenCalled();
     expect(t.activeProcesses.has(t.sessionId)).toBe(false);
     const stored = t.stmts.getMessages.all(t.sessionId) as MessageRow[];
-    expect(stored.map((m) => [m.role, m.content])).toEqual([['user', 'fix the build']]);
+    // The fake machine sent no reply, so the session says the turn ended empty.
+    expect(stored.map((m) => [m.role, m.content])).toEqual([
+      ['user', 'fix the build'],
+      [
+        'system',
+        desktopTurnNoReplyMessage({
+          kind: 'desktop',
+          machineId: 'mac-1',
+          machineName: 'Alice Mac',
+        }),
+      ],
+    ]);
   }, 20_000);
 
   it('refuses another user and stores nothing', async () => {
@@ -394,7 +406,9 @@ describe('handleChat on a desktop-run session', () => {
     registration!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: t.sessionId });
     await run;
     const stored = t.stmts.getMessages.all(t.sessionId) as MessageRow[];
-    expect(stored.map((m) => [m.role, m.content])).toEqual([['user', 'are you there']]);
+    expect(stored.filter((m) => m.role !== 'system').map((m) => [m.role, m.content])).toEqual([
+      ['user', 'are you there'],
+    ]);
   }, 20_000);
 
   it("refuses the owner's recovery key, an agent key bound to no session", async () => {

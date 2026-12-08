@@ -196,6 +196,11 @@ function errorText(err: unknown, machine: string): string {
  * `delivered` is false when the machine never got the turn (refused before
  * sending, or the send itself failed), true when it failed while running.
  */
+/** Shown when the machine finished a turn with no reply, stream or error. */
+export function desktopTurnNoReplyMessage(target: DesktopRunnerTarget): string {
+  return `${machineLabel(target)} ended the turn without a reply or an error, so the agent may not have run. The Agent Hub desktop app's server.log on that machine has the reason; on a Mac it is in ~/Library/Application Support/Agent Hub/data.`;
+}
+
 /** Event a desktop app sends on a turn's stream once it has dropped its conversation id. */
 export const CONVERSATION_RESET_EVENT = 'conversation_reset';
 
@@ -220,6 +225,9 @@ export async function runDesktopRunnerTurn(
   const { sessionId, target } = args;
   const logger = deps.logger ?? { warn: (m: string) => console.warn(m) };
   const stored = new Set<string>();
+  // Set only by text the machine sent, stored or streamed: an empty message or
+  // stream event is not a reply, so a turn that ends empty is told apart.
+  let replied = false;
 
   const storeMessage = (row: Record<string, unknown>) => {
     const id = str(row.id);
@@ -227,6 +235,7 @@ export async function runDesktopRunnerTurn(
     // The runner echoes the user turn it was given; the cloud already has it.
     if (!id || !role || role === 'user' || stored.has(id)) return;
     stored.add(id);
+    if (str(row.content)) replied = true;
     const metadata = withAutomation(row.metadata, args.automation ?? null);
     try {
       deps.stmts.addMessage.run(
@@ -282,6 +291,8 @@ export async function runDesktopRunnerTurn(
       return;
     }
     if (type === 'stream') {
+      // An empty stream event is not output; only text counts as a reply.
+      if (str(event.content) || str(event.chunk)) replied = true;
       const messageId = str(event.messageId);
       if (messageId) {
         const so = partials.get(messageId) ?? '';
@@ -450,6 +461,25 @@ export async function runDesktopRunnerTurn(
       outcome = { status: 'cancelled' };
       deps.broadcast({ type: 'interrupted', sessionId });
     } else if (errored) outcome = { status: 'failed', disconnected: false, delivered: true };
+    else if (!replied) {
+      // The machine's local chat can stop before the agent runs without
+      // reporting why (an older app drops those refusals); without this line
+      // the session just sits after the person's message.
+      const id = uuidv4();
+      const content = desktopTurnNoReplyMessage(target);
+      logger.warn(`[desktop-runner] turn ${turn.turnId} for ${sessionId} ended without a reply`);
+      storeMessage({ id, role: 'system', content });
+      deps.broadcast({
+        type: 'message',
+        message: {
+          id,
+          session_id: sessionId,
+          role: 'system',
+          content,
+          created_at: new Date().toISOString(),
+        },
+      });
+    }
   } catch (err) {
     storePartials();
     const disconnected =

@@ -3174,6 +3174,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       persistReported = true;
       persistHook(accepted);
     };
+    // A refusal before the turn starts goes to the socket that sent it. A turn
+    // the desktop runner is running for a Hub session has no socket: broadcast
+    // it, so the runner relays it and the Hub session shows why nothing ran.
+    const refuseTurn = (error: string) => {
+      if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
+      else if (desktopRunnerSystemPromptFor(sessionId) !== undefined) {
+        broadcast({ type: 'error', sessionId, messageId: uuidv4(), error });
+      }
+    };
 
     // Reserve admission before scheduling, not when the callback runs. This
     // keeps Link's idle barrier held through ReAct gaps and retry backoff.
@@ -3226,9 +3235,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       const found = findAgent(agentId);
       if (!found) {
-        if (ws) {
-          ws.send(JSON.stringify({ type: 'error', sessionId, error: `Unknown agent: ${agentId}` }));
-        }
+        refuseTurn(`Unknown agent: ${agentId}`);
         return;
       }
       const { project, agent } = found;
@@ -3240,7 +3247,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (!releaseProjectTurn || releaseProjectTurn.projectId !== project.id) {
           const error =
             'Local work is paused while this project transfers to its Hub, or belongs to its read-only archive.';
-          if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error }));
+          refuseTurn(error);
           reportUserMessagePersisted(false);
           return;
         }
@@ -3268,7 +3275,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       const slashResult = resolveSlashSkill(agent, content, project);
       if (slashResult?.error) {
-        if (ws) ws.send(JSON.stringify({ type: 'error', sessionId, error: slashResult.error }));
+        refuseTurn(slashResult.error);
         return;
       }
 
