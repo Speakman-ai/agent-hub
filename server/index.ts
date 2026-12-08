@@ -413,7 +413,11 @@ import {
   setDesktopRunnerWorktree,
 } from './desktop-runner/turn-context.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
-import { folderHasActiveWriter, sessionWorkFolder } from './session-code-files.js';
+import {
+  folderHasActiveWriter,
+  folderHasRunningShell,
+  sessionWorkFolder,
+} from './session-code-files.js';
 import { provisionLinkedProjectFolder } from './linked-project-workspace.js';
 import {
   collectLocalReviewDiff,
@@ -3822,6 +3826,8 @@ const localRunnerHost = attachLocalRunnerHostIpc(
           return running ? sessionWorkFolder(running, findAgent(running.agent_id)?.project) : null;
         }),
       ),
+    hasRunningShellIn: (folder) =>
+      folderHasRunningShell(folder, backgroundShellRuntime.listRunningAgentShells()),
     addBroadcastTap,
     setSystemPrompt: setDesktopRunnerSystemPrompt,
     clearSystemPrompt: clearDesktopRunnerSystemPrompt,

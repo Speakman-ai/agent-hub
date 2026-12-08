@@ -131,6 +131,8 @@ import { parseCommitSha, resolveWorktreeRelativePath } from '../session-changes.
 import {
   CODE_FILES_FAILURE,
   folderHasActiveWriter,
+  folderHasRunningShell,
+  type ActiveWriter,
   runCodeFilesOp,
   sessionWorkFolder,
   type CodeFilesOpRequest,
@@ -1614,16 +1616,23 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     // Any running session in the same folder, not only this one: in-place
     // sessions share their project folder.
     const folder = target.io.hostPath;
-    const writerActive = () =>
-      folderHasActiveWriter(
-        folder,
-        [...activeProcesses.keys()].map((id) => {
-          const running = stmts.getSession.get(id) as SessionRow | undefined;
-          return running && !desktopRunnerTarget(running)
-            ? sessionWorkFolder(running, findAgent(running.agent_id)?.project)
-            : null;
-        }),
-      );
+    const writerActive = (): ActiveWriter | null => {
+      if (
+        folderHasActiveWriter(
+          folder,
+          [...activeProcesses.keys()].map((id) => {
+            const running = stmts.getSession.get(id) as SessionRow | undefined;
+            return running && !desktopRunnerTarget(running)
+              ? sessionWorkFolder(running, findAgent(running.agent_id)?.project)
+              : null;
+          }),
+        )
+      ) {
+        return 'agent';
+      }
+      const shells = deps.getBackgroundShellRuntime?.()?.listRunningAgentShells?.() ?? [];
+      return folderHasRunningShell(folder, shells) ? 'background_shell' : null;
+    };
     return await runCodeFilesOp(
       target.kind === 'worktree'
         ? { io: target.io, mode: 'branch', baseBranch: target.baseBranch, writerActive }

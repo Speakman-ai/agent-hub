@@ -11,15 +11,37 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BackgroundShellRuntime } from './background-shells/background-shell-runtime.js';
 import { HostWorktreeIo } from './session-env/worktree-io.js';
 import {
   folderHasActiveWriter,
+  folderHasRunningShell,
+  startWhenNoSaveReplacing,
   contentVersion,
   MAX_EDITABLE_FILE_BYTES,
   runCodeFilesOp,
   type CodeFilesTarget,
 } from './session-code-files.js';
+
+// Lets a test hold a save's rename open; every other rename passes through.
+const renameGate = vi.hoisted(() => ({ hold: null as Promise<void> | null, reached: () => {} }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    rename: async (from: string, to: string) => {
+      if (renameGate.hold) {
+        renameGate.reached();
+        await renameGate.hold;
+      }
+      return actual.rename(from, to);
+    },
+  };
+});
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -141,6 +163,111 @@ describe('runCodeFilesOp read and write', () => {
     expect(checks).toBe(2);
     expect(readFileSync(path.join(repo, 'src/a.ts'), 'utf8')).toBe('export const a = 1;\n');
     expect(readdirSync(path.join(repo, 'src'))).toEqual(['a.ts']);
+  });
+
+  it('refuses a save while a background shell runs in the folder, and keeps what it wrote', async () => {
+    // A real shell registry with a fake process: no child is ever spawned.
+    const children: Array<EventEmitter & { exitCode: number | null }> = [];
+    const runtime = new BackgroundShellRuntime({
+      db: new Database(':memory:'),
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          pid: 4000 + children.length,
+          exitCode: null as number | null,
+          signalCode: null,
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+        });
+        children.push(child);
+        return child as unknown as ChildProcess;
+      },
+      logSink: { open: () => ({ path: null, append: () => {} }), read: () => [] },
+      probeGroupAlive: () => false,
+      kill: () => {},
+    });
+    // The local preview's dev server is a service shell: saves do not wait for it.
+    runtime.start({ sessionId: 's1', projectId: 'p1', command: 'vite', cwd: repo, service: true });
+    const startShell = () =>
+      runtime.start({ sessionId: 's1', projectId: 'p1', command: 'npm run watch', cwd: repo });
+    const shellCheck = () =>
+      folderHasRunningShell(repo, runtime.listRunningAgentShells())
+        ? ('background_shell' as const)
+        : null;
+    const file = path.join(repo, 'src/a.ts');
+    const save = (version: string, writerActive = shellCheck) =>
+      runCodeFilesOp(
+        { ...target, writerActive },
+        { op: 'write', path: 'src/a.ts', content: 'mine\n', version },
+      );
+    const read = await runCodeFilesOp(target, { op: 'read', path: 'src/a.ts' });
+    const version = read.body.version as string;
+
+    // The shell starts after the first check and writes after the save's
+    // last version check, right at the rename boundary.
+    let checks = 0;
+    const boundary = await save(version, () => {
+      if (++checks === 2) {
+        startShell();
+        writeFileSync(file, 'from the shell\n');
+      }
+      return shellCheck();
+    });
+    expect(boundary).toMatchObject({ status: 409, body: { error: 'background_shell_running' } });
+    expect(String(boundary.body.message)).toMatch(/Background shells panel/);
+    expect(readFileSync(file, 'utf8')).toBe('from the shell\n');
+    expect(readdirSync(path.join(repo, 'src'))).toEqual(['a.ts']);
+
+    // Still running: refused up front, nothing written.
+    const current = contentVersion('from the shell\n');
+    expect(await save(current)).toMatchObject({
+      status: 409,
+      body: { error: 'background_shell_running' },
+    });
+    expect(readFileSync(file, 'utf8')).toBe('from the shell\n');
+
+    // Once it exits the same save goes through.
+    children[1].exitCode = 0;
+    children[1].emit('exit', 0, null);
+    await vi.waitFor(() => expect(runtime.listRunningAgentShells()).toEqual([]));
+    expect(runtime.listRunning()).toHaveLength(1);
+    expect((await save(current)).status).toBe(200);
+    expect(readFileSync(file, 'utf8')).toBe('mine\n');
+  });
+
+  it('holds a shell start until a save already past its checks has renamed', async () => {
+    const file = path.join(repo, 'src/a.ts');
+    const read = await runCodeFilesOp(target, { op: 'read', path: 'src/a.ts' });
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => (renameGate.reached = resolve));
+    renameGate.hold = new Promise<void>((resolve) => (release = resolve));
+    let shellStarted = false;
+    try {
+      const saving = runCodeFilesOp(
+        { ...target, writerActive: () => (shellStarted ? 'background_shell' : null) },
+        { op: 'write', path: 'src/a.ts', content: 'mine\n', version: read.body.version as string },
+      );
+      // The save passed its final guard and its rename is pending.
+      await reached;
+      const starting = startWhenNoSaveReplacing(path.join(repo, 'src'), () => {
+        shellStarted = true;
+        writeFileSync(file, 'from the shell\n');
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(shellStarted).toBe(false);
+
+      release();
+      expect((await saving).status).toBe(200);
+      await starting;
+      expect(shellStarted).toBe(true);
+      expect(readFileSync(file, 'utf8')).toBe('from the shell\n');
+    } finally {
+      renameGate.hold = null;
+      release();
+    }
+    // A folder with no save in flight starts at once.
+    let ran = false;
+    await startWhenNoSaveReplacing(root + '-elsewhere', () => (ran = true));
+    expect(ran).toBe(true);
   });
 
   it('refuses a save to a file deleted since it was read', async () => {
@@ -270,5 +397,18 @@ describe('folderHasActiveWriter', () => {
     expect(folderHasActiveWriter(repo, [null, alias])).toBe(true);
     expect(folderHasActiveWriter(repo, [path.join(repo, 'src'), root])).toBe(false);
     expect(folderHasActiveWriter(repo, [])).toBe(false);
+  });
+});
+
+describe('folderHasRunningShell', () => {
+  it('matches a running shell in the folder, inside it, or above it', () => {
+    const alias = path.join(root, 'alias');
+    symlinkSync(repo, alias);
+    expect(folderHasRunningShell(repo, [{ cwd: alias, status: 'running' }])).toBe(true);
+    expect(folderHasRunningShell(repo, [{ cwd: path.join(repo, 'src') }])).toBe(true);
+    expect(folderHasRunningShell(path.join(repo, 'src'), [{ cwd: repo }])).toBe(true);
+    expect(folderHasRunningShell(repo, [{ cwd: repo, status: 'exited' }])).toBe(false);
+    expect(folderHasRunningShell(repo, [{ cwd: `${repo}-other` }, { cwd: null }])).toBe(false);
+    expect(folderHasRunningShell(repo, [])).toBe(false);
   });
 });

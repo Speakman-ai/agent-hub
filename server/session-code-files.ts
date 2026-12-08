@@ -76,13 +76,18 @@ export interface CodeFilesTarget {
   mode: 'branch' | 'working-tree';
   baseBranch: string | null;
   /**
-   * True while something that writes the folder without asking (the
-   * session's agent turn) can run. Saves are refused then: the filesystem
-   * has no compare-and-swap, so a browser save is only safe while no other
-   * writer is active.
+   * What writes the folder without asking right now, if anything: an agent
+   * turn (`true` or `'agent'`), or a Hub background shell the agent started
+   * and left running (`'background_shell'`). Saves are refused then: the
+   * filesystem has no compare-and-swap, so a browser save is only safe while
+   * no other writer is active. Must be synchronous; it is called again right
+   * before the rename.
    */
-  writerActive?: () => boolean;
+  writerActive?: () => ActiveWriter | boolean | null;
 }
+
+/** A writer the Hub knows about and a save waits for. */
+export type ActiveWriter = 'agent' | 'background_shell';
 
 /** An HTTP status and JSON body, so the Hub can answer with a machine's reply as is. */
 export interface CodeFilesReply {
@@ -227,10 +232,26 @@ const agentRunningReply: CodeFilesReply = {
   },
 };
 
+const backgroundShellReply: CodeFilesReply = {
+  status: 409,
+  body: {
+    error: 'background_shell_running',
+    message:
+      'A background shell the agent started is still running in this folder and may be writing files. Stop it in the Background shells panel or wait for it to finish, then save again.',
+  },
+};
+
+/** The refusal for the writer `check` reports, or null when none is active. */
+function activeWriterReply(check: () => ActiveWriter | boolean | null): CodeFilesReply | null {
+  const writer = check();
+  if (!writer) return null;
+  return writer === 'background_shell' ? backgroundShellReply : agentRunningReply;
+}
+
 async function writeOp(
   io: SessionWorktreeIo,
   req: CodeFilesOpRequest,
-  writerActive: () => boolean,
+  writerActive: () => ActiveWriter | boolean | null,
 ): Promise<CodeFilesReply> {
   const rel = editablePath(req.path);
   if (!rel) return fail(400, 'invalid_path', 'invalid file path');
@@ -249,9 +270,10 @@ async function writeOp(
   }
   const content = req.content;
   const version = req.version;
-  if (writerActive()) return agentRunningReply;
+  const busy = activeWriterReply(writerActive);
+  if (busy) return busy;
   return withFileLock(target.abs, () =>
-    compareAndWrite(target.abs, rel, content, version, writerActive),
+    compareAndWrite(io.hostPath, target.abs, rel, content, version, writerActive),
   );
 }
 
@@ -280,15 +302,23 @@ async function versionOnDisk(file: string): Promise<string | null> {
  * Saves run one at a time per file, so two saves of the same version cannot
  * both pass the check. The new bytes go to a temp file beside the target and
  * replace it with a rename only after the version is checked once more, so
- * the target is never half written. The agent, the writer the Hub does not
- * control, only writes during its turn, and a save is refused while one runs.
+ * the target is never half written. The writers the Hub does not control
+ * are the agent, which only writes during its turn, and the background
+ * shells it starts, which only write while they run; a save is refused while
+ * either runs. The rename is still pending after the last check, so the
+ * save stays registered in its folder until the rename settles, and a shell
+ * start waits for it ({@link startWhenNoSaveReplacing}). A process the Hub
+ * did not start (a `nohup` or `setsid` child that escaped its shell, an
+ * editor or watcher the person runs) is not seen, and can still lose a write
+ * that lands between the last check and the rename.
  */
 async function compareAndWrite(
+  folder: string,
   target: string,
   rel: string,
   content: string,
   version: string,
-  writerActive: () => boolean,
+  writerActive: () => ActiveWriter | boolean | null,
 ): Promise<CodeFilesReply> {
   const before = await versionOnDisk(target);
   if (before !== version) return staleReply(before);
@@ -305,13 +335,21 @@ async function compareAndWrite(
       await rm(temp, { force: true });
       return staleReply(now);
     }
-    // Checked last, with nothing awaited before the rename: a turn that
-    // starts after this spawns its CLI before it can write anything.
-    if (writerActive()) {
+    // Checked last and registered in the same synchronous step: a shell start
+    // either landed before this check (and refuses the save) or waits until
+    // the rename settles. A turn that starts after this only writes once its
+    // CLI has booted.
+    const busy = activeWriterReply(writerActive);
+    if (busy) {
       await rm(temp, { force: true });
-      return agentRunningReply;
+      return busy;
     }
-    await rename(temp, target);
+    const release = registerReplacement(folder);
+    try {
+      await rename(temp, target);
+    } finally {
+      release();
+    }
   } catch (err) {
     await rm(temp, { force: true });
     throw err;
@@ -320,6 +358,49 @@ async function compareAndWrite(
     status: 200,
     body: { path: rel, version: contentVersion(content), size: Buffer.byteLength(content, 'utf8') },
   };
+}
+
+interface PendingReplacement {
+  folder: string;
+  done: Promise<void>;
+}
+
+/** Saves between their last writer check and the end of their rename. */
+const pendingReplacements = new Set<PendingReplacement>();
+
+function registerReplacement(folder: string): () => void {
+  let settle!: () => void;
+  const entry: PendingReplacement = {
+    folder: canonicalFolder(folder),
+    done: new Promise<void>((resolve) => (settle = resolve)),
+  };
+  pendingReplacements.add(entry);
+  return () => {
+    pendingReplacements.delete(entry);
+    settle();
+  };
+}
+
+/**
+ * Run `start` (a background shell start) once no save is replacing a file in
+ * a folder that overlaps `cwd`. The check and `start` run in one synchronous
+ * step, so a save's last writer check sees the shell or the shell starts
+ * after that save's rename has landed; its writes are never overwritten by
+ * a save that was already past its checks.
+ */
+export async function startWhenNoSaveReplacing<T>(cwd: string, start: () => T): Promise<T> {
+  const folder = canonicalFolder(cwd);
+  for (;;) {
+    let waitFor: Promise<void> | null = null;
+    for (const entry of pendingReplacements) {
+      if (foldersOverlap(entry.folder, folder)) {
+        waitFor = entry.done;
+        break;
+      }
+    }
+    if (!waitFor) return start();
+    await waitFor;
+  }
 }
 
 const fileLocks = new Map<string, Promise<void>>();
@@ -485,6 +566,30 @@ export function folderHasActiveWriter(
     if (other && canonicalFolder(other) === target) return true;
   }
   return false;
+}
+
+/**
+ * Whether a running background shell works in `folder`: its cwd is the
+ * folder, inside it, or a parent of it (a shell at a project root writes
+ * into a nested worktree). Synchronous, like {@link folderHasActiveWriter}.
+ */
+export function folderHasRunningShell(
+  folder: string,
+  runningShells: Iterable<{ cwd?: string | null; status?: string }>,
+): boolean {
+  const target = canonicalFolder(folder);
+  for (const shell of runningShells) {
+    if (!shell.cwd || (shell.status !== undefined && shell.status !== 'running')) continue;
+    if (foldersOverlap(canonicalFolder(shell.cwd), target)) return true;
+  }
+  return false;
+}
+
+/** Whether one canonical folder is the other or inside it. */
+function foldersOverlap(a: string, b: string): boolean {
+  const within = (inner: string, outer: string) =>
+    inner === outer || inner.startsWith(outer.endsWith(path.sep) ? outer : outer + path.sep);
+  return within(a, b) || within(b, a);
 }
 
 /** The folder a Hub or local-server session writes in: its worktree, or its project folder in place. */

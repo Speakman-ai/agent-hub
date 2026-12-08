@@ -19,6 +19,7 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { userOwnsSession } from '../session-ownership.js';
 import type { BackgroundShellRuntime } from '../background-shells/background-shell-runtime.js';
 import { desktopRunnerWorktreeFor } from '../desktop-runner/turn-context.js';
+import { startWhenNoSaveReplacing } from '../session-code-files.js';
 
 export interface BackgroundShellRouteDeps extends RouteDeps {
   getBackgroundShellRuntime?: () => BackgroundShellRuntime | null;
@@ -77,7 +78,7 @@ export default function createBackgroundShellRoutes(deps: BackgroundShellRouteDe
   });
 
   // Start
-  router.post('/api/sessions/:sessionId/background-shells', (req: Request, res: Response) => {
+  router.post('/api/sessions/:sessionId/background-shells', async (req: Request, res: Response) => {
     const session = requireOwnedSession(req, res);
     if (!session) return;
     const runtime = runtimeOr503(res);
@@ -119,15 +120,19 @@ export default function createBackgroundShellRoutes(deps: BackgroundShellRouteDe
         .json({ error: 'Session has no accessible worktree or project directory to run in' });
     }
 
-    const shell = runtime.start({
-      sessionId: session.id,
-      projectId: project?.id ?? 'unknown',
-      command,
-      cwd,
-      label,
-      watch,
-      timeoutMs,
-    });
+    // A browser save already past its last writer check finishes its rename
+    // first, so it cannot overwrite what this shell writes.
+    const shell = await startWhenNoSaveReplacing(cwd, () =>
+      runtime.start({
+        sessionId: session.id,
+        projectId: project?.id ?? 'unknown',
+        command,
+        cwd,
+        label,
+        watch,
+        timeoutMs,
+      }),
+    );
     res.status(201).json({ shell });
   });
 

@@ -5373,7 +5373,17 @@ export interface RouteDeps {
      * Every currently-running shell. Finalize kickoff waits on the subset
      * belonging to the session so leftover pytest cannot race CI.
      */
-    listRunning?: () => Array<{ id: string; session_id: string; status: string }>;
+    listRunning?: () => Array<{
+      id: string;
+      session_id: string;
+      status: string;
+    }>;
+    /**
+     * Running shells other than Hub service shells (the local preview's dev
+     * server). Browser Code view saves are refused while one runs in the
+     * folder.
+     */
+    listRunningAgentShells?: () => Array<{ id: string; status: string; cwd: string | null }>;
     /**
      * Clear `watch` on every armed shell for the session so a completion
      * cannot wake a new agent process. Does not kill the process.

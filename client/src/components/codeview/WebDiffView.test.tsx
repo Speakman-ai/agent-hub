@@ -131,6 +131,37 @@ it('saves with the version it read', async () => {
   expect(screen.getByRole('status').textContent).toBe('Saved');
 });
 
+it('explains a save refused for a running background shell and keeps the edits', async () => {
+  route = (url, init) =>
+    init?.method === 'PUT'
+      ? {
+          status: 409,
+          body: {
+            error: 'background_shell_running',
+            message:
+              'A background shell the agent started is still running in this folder and may be writing files.',
+          },
+        }
+      : editorRoute(() => ({ body: {} }))(url, init);
+  const onSaved = vi.fn();
+  render(
+    <FileEditor
+      sessionId="s1"
+      path="src/a.ts"
+      reloadToken={0}
+      onSaved={onSaved}
+      onClose={() => {}}
+    />,
+  );
+  const box = (await screen.findByLabelText('Edit src/a.ts')) as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: 'mine\n' } });
+  fireEvent.click(screen.getByTestId('web-file-save'));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toMatch(/Not saved: A background shell the agent started/);
+  expect(onSaved).not.toHaveBeenCalled();
+  expect((screen.getByLabelText('Edit src/a.ts') as HTMLTextAreaElement).value).toBe('mine\n');
+});
+
 it('refuses a stale save, keeps the edits, and reloads only when asked', async () => {
   const disk = 'agent\n';
   route = (url, init) => {

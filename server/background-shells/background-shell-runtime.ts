@@ -125,6 +125,12 @@ export interface StartBackgroundShellInput {
    * Optional deadline in ms. Zero or omitted means no automatic deadline.
    */
   timeoutMs?: number;
+  /**
+   * A shell the Hub runs as a service (the local preview's dev server) rather
+   * than one the agent asked for. Browser Code view saves do not wait for
+   * service shells ({@link listRunningAgentShells}).
+   */
+  service?: boolean;
 }
 
 /**
@@ -303,6 +309,9 @@ export class BackgroundShellRuntime {
 
   /** Live handles keyed by shell id. Populated on start, pruned on terminal status. */
   private readonly handles = new Map<string, ShellHandle>();
+
+  /** Ids of running service shells; a restart reaps them all anyway. */
+  private readonly serviceShellIds = new Set<string>();
 
   /** Terminal-status subscribers (the watch coordinator). */
   private readonly finalizeListeners = new Set<BackgroundShellFinalizeListener>();
@@ -498,6 +507,7 @@ export class BackgroundShellRuntime {
       armDeadline(timeoutMs);
     }
 
+    if (input.service) this.serviceShellIds.add(id);
     const row = this.getById(id)!;
     this.emit(row);
     return row;
@@ -563,6 +573,15 @@ export class BackgroundShellRuntime {
    * a reconnecting client can rebuild its per-session view from scratch instead
    * of trusting whatever partial state it had before the socket dropped.
    */
+  /**
+   * Running shells other than service shells: the ones the agent (or a
+   * person, through `bg.sh` or the panel) started and that may write the
+   * folder they run in.
+   */
+  listRunningAgentShells(): BackgroundShellRow[] {
+    return this.listRunning().filter((row) => !this.serviceShellIds.has(row.id));
+  }
+
   listRunning(): BackgroundShellRow[] {
     return this.db
       .prepare(
@@ -912,6 +931,7 @@ export class BackgroundShellRuntime {
       this.notifyFinalize(row);
     }
     this.handles.delete(handle.id);
+    this.serviceShellIds.delete(handle.id);
   }
 
   /**

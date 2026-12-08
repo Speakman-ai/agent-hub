@@ -276,6 +276,11 @@ export interface LocalRunnerHostDeps {
    * host's own turns are known.
    */
   isFolderBusy?(folder: string): boolean;
+  /**
+   * Whether a background shell this computer's server started (`bg.sh`) is
+   * running in `folder`. Absent: no shells are known.
+   */
+  hasRunningShellIn?(folder: string): boolean;
   addBroadcastTap(tap: (data: Record<string, unknown>) => void): () => void;
   /**
    * Use the Hub's prompt and workspace access for this session's spawns,
@@ -1453,10 +1458,16 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
           io: new HostWorktreeIo(folder),
           mode: 'branch',
           baseBranch: frame.baseBranch ?? null,
-          writerActive: () =>
-            deps.isSessionBusy(sessionId) ||
-            deps.isFolderBusy?.(folder) === true ||
-            folderHasActiveWriter(folder, [...busySessions].map(runningFolder)),
+          writerActive: () => {
+            if (
+              deps.isSessionBusy(sessionId) ||
+              deps.isFolderBusy?.(folder) === true ||
+              folderHasActiveWriter(folder, [...busySessions].map(runningFolder))
+            ) {
+              return 'agent';
+            }
+            return deps.hasRunningShellIn?.(folder) === true ? 'background_shell' : null;
+          },
         },
         frame,
       );
