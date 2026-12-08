@@ -364,6 +364,85 @@ describe("another person's machine named in text", () => {
     expect(send({ userId: 'bob' })).toContain("Waiting for another person's computer");
     expect(send({ userId: 'alice' })).toContain(MACHINE_NAME);
   });
+
+  it('is withheld from the Finalize start responses, Finalize notes and phase broadcasts', async () => {
+    const { getDb } = await import('../db.js');
+    const { createCard } = await import('./helpers.js');
+    const { viewerSerializer } = await import('../websocket.js');
+    const created = await request
+      .post(`/api/agents/${agentId}/sessions`)
+      .set(as('alice'))
+      .send({ runner: { kind: 'desktop', machineId: MACHINE_ID } })
+      .expect(200);
+    const sessionId = created.body.id as string;
+    const card = await createCard(projectId, { title: 'Finalize privacy' });
+    getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(sessionId, card.id);
+
+    // Starting Finalize from someone else's device is refused with a message
+    // that names where the session runs.
+    for (const path of [
+      `/api/projects/${projectId}/sessions/${sessionId}/finalize`,
+      `/api/projects/${projectId}/cards/${card.id as string}/finalize`,
+    ]) {
+      const theirs = await request.post(path).set(as('bob')).send({});
+      expect(theirs.status, path).toBeGreaterThanOrEqual(400);
+      expect(leaks(theirs.body), path).toBe(false);
+      const own = await request.post(path).set(as('alice')).send({ machineId: 'elsewhere' });
+      expect(own.status, path).toBe(409);
+      expect(own.body.message, path).toContain(MACHINE_NAME);
+    }
+
+    // The session's Finalize notes, kept after a hand-off clears where it runs.
+    const notes = [
+      `**Finalize stopped on ${MACHINE_NAME}.** It is offline. The session still runs on ${MACHINE_NAME}; nothing was pushed.`,
+      `**Forwarded to the Hub from ${MACHINE_NAME}.** Branch \`b\` now runs on the Hub.`,
+    ];
+    notes.forEach((text, i) =>
+      stmts.addMessage.run(
+        `note-${i}-${sessionId}`,
+        sessionId,
+        'system',
+        text,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      ),
+    );
+    getDb()
+      .prepare(
+        "UPDATE sessions SET runner_kind = 'hub', runner_machine_id = NULL, runner_machine_name = NULL WHERE id = ?",
+      )
+      .run(sessionId);
+    const theirMessages = await request
+      .get(`/api/sessions/${sessionId}/messages`)
+      .set(as('bob'))
+      .expect(200);
+    expect(leaks(theirMessages.body)).toBe(false);
+    expect(JSON.stringify(theirMessages.body)).toContain(
+      "Forwarded to the Hub from another person's computer",
+    );
+    const ownMessages = await request
+      .get(`/api/sessions/${sessionId}/messages`)
+      .set(as('alice'))
+      .expect(200);
+    expect(JSON.stringify(ownMessages.body)).toContain(`Finalize stopped on ${MACHINE_NAME}`);
+
+    const phase = {
+      type: 'finalize_run_phase_changed',
+      run_id: 'run-x',
+      session_id: sessionId,
+      phase: 'rebase',
+      status: 'running',
+      phase_detail: { kind: 'machine_wait', machine: MACHINE_NAME, until: null },
+    };
+    const send = viewerSerializer(phase, JSON.stringify(phase), () => false);
+    expect(send({ userId: 'bob' })).not.toContain(MACHINE_NAME);
+    expect(send({ userId: 'alice' })).toContain(MACHINE_NAME);
+  });
 });
 
 describe('short and value-like machine names', () => {
