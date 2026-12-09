@@ -5,6 +5,7 @@
  * following the mobile precedent of hand-mirrored copies rather than shared
  * re-exports. Keep the two in step.
  */
+import { isEpicDone } from '@shared/utils/epicPicker';
 import { colors } from '../theme/colors';
 import { parseDate } from './time';
 
@@ -542,7 +543,7 @@ export function toEpicOptions(raw: unknown): QaEpicOption[] {
       : [];
   return list
     .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object')
-    .filter((e) => typeof e.id === 'string' && typeof e.name === 'string')
+    .filter((e) => typeof e.id === 'string' && typeof e.name === 'string' && !isEpicDone(e))
     .map((e) => ({ id: e.id as string, name: e.name as string }));
 }
 

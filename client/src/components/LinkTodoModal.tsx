@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, Loader2, X } from 'lucide-react';
@@ -91,7 +92,7 @@ export default function LinkTodoModal({
       .then((board: any) => {
         if (cancelled) return;
         setCards(normalizeLinkOptions(board?.cards, ['title', 'name']));
-        setEpics(normalizeLinkOptions(board?.epics, ['name', 'title']));
+        setEpics(normalizeLinkOptions(pickableEpics(board?.epics), ['name', 'title']));
       })
       .catch((err: any) => {
         if (!cancelled) setError(err?.message || 'Failed to load board');

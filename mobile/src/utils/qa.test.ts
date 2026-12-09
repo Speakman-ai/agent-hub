@@ -10,6 +10,7 @@ import {
   filterCardOptions,
   groupPlansByStatus,
   latestRunLabel,
+  toEpicOptions,
   moveCaseIds,
   orderRunResults,
   parseMaxIterations,
@@ -208,6 +209,16 @@ describe('New QA plan form', () => {
     expect(
       validateQaPlanDraft({ ...draft, title: 'Login', targetUrl: 'https://a.example' }),
     ).toEqual({});
+  });
+
+  it('offers only epics that are not Done', () => {
+    const raw = {
+      epics: [
+        { id: 'e1', name: 'Live', state: 'in_progress' },
+        { id: 'e2', name: 'Shipped', state: 'done' },
+      ],
+    };
+    expect(toEpicOptions(raw)).toEqual([{ id: 'e1', name: 'Live' }]);
   });
 
   it('filters card options by epic, title, and #number, newest first', () => {

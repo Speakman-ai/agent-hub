@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -141,7 +142,7 @@ export default function CardContextMenu({
             checked: !card.epic_id,
             onSelect: () => onLinkEpic(null),
           },
-          ...epics.map((e: any) => ({
+          ...pickableEpics(epics, card.epic_id).map((e: any) => ({
             key: `epic-${e.id}`,
             label: e.name,
             checked: card.epic_id === e.id,

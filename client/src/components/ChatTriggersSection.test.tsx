@@ -188,6 +188,23 @@ describe('ChatTriggersSection project switches', () => {
     expect(screen.getByRole('button', { name: /Add trigger/ })).not.toBeDisabled();
   });
 
+  it('names a Done epic on an existing trigger but does not offer it', async () => {
+    getEpics.mockResolvedValue([
+      { id: 'epic-live', name: 'Live epic', state: 'in_progress' },
+      { id: 'epic-done', name: 'Shipped epic', state: 'done' },
+    ] as any);
+    list.mockResolvedValue({
+      triggers: [{ ...trigger, filter: { epicId: 'epic-done' } }],
+      defaultChannelName: 'web-activity',
+    } as any);
+    render(<ChatTriggersSection projectId="web" />);
+
+    expect(await screen.findByTestId('chat-trigger')).toHaveTextContent('epic: Shipped epic');
+    fireEvent.change(screen.getByLabelText('Event'), { target: { value: 'card_moved' } });
+    await screen.findByRole('option', { name: 'Live epic' });
+    expect(screen.queryByRole('option', { name: 'Shipped epic' })).toBeNull();
+  });
+
   it('drops filter selections from the previous project before the next create', async () => {
     getEpics.mockImplementation(((pid: string) =>
       Promise.resolve(

@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Hash, Loader2, Plus, Trash2, Zap } from 'lucide-react';
 import { api } from '../utils/api';
@@ -99,7 +100,7 @@ export default function ChatTriggersSection({
   const [triggers, setTriggers] = useState<TriggerWire[]>([]);
   const [defaultChannelName, setDefaultChannelName] = useState('');
   const [channels, setChannels] = useState<ChannelOption[]>([]);
-  const [epics, setEpics] = useState<{ id: string; name: string }[]>([]);
+  const [epics, setEpics] = useState<{ id: string; name: string; state?: string }[]>([]);
   const [googleSpaces, setGoogleSpaces] = useState<GoogleSpaceOption[]>([]);
   const [googleSpaceId, setGoogleSpaceId] = useState('');
   const [loading, setLoading] = useState(false);
@@ -162,9 +163,13 @@ export default function ChatTriggersSection({
         ? epicList
         : ((epicList as { epics?: unknown[] })?.epics ?? []);
       setEpics(
-        (epicRows as { id?: unknown; name?: unknown }[])
+        (epicRows as { id?: unknown; name?: unknown; state?: unknown }[])
           .filter((e) => typeof e.id === 'string')
-          .map((e) => ({ id: e.id as string, name: String(e.name ?? e.id) })),
+          .map((e) => ({
+            id: e.id as string,
+            name: String(e.name ?? e.id),
+            ...(typeof e.state === 'string' ? { state: e.state } : {}),
+          })),
       );
     } catch (err: any) {
       if (live()) setError(err?.message || 'Chat triggers are unavailable.');
@@ -199,6 +204,7 @@ export default function ChatTriggersSection({
 
   const info = CHAT_TRIGGER_EVENT_INFO[event];
   const uses = (f: keyof ChatTriggerFilter) => info.filters.includes(f);
+  const epicOptions = useMemo(() => pickableEpics(epics), [epics]);
   const epicNames = useMemo(() => new Map(epics.map((e) => [e.id, e.name])), [epics]);
   const agentNames = useMemo(() => new Map(agents.map((a) => [a.id, a.name || a.id])), [agents]);
   const googleSpaceNames = useMemo(
@@ -218,7 +224,8 @@ export default function ChatTriggersSection({
     const filter: ChatTriggerFilter = {};
     if (uses('columns') && splitList(columns).length) filter.columns = splitList(columns);
     if (uses('labels') && splitList(labels).length) filter.labels = splitList(labels);
-    if (uses('epicId') && epicId && epics.some((e) => e.id === epicId)) filter.epicId = epicId;
+    if (uses('epicId') && epicId && epicOptions.some((e) => e.id === epicId))
+      filter.epicId = epicId;
     if (uses('outcome') && outcome) filter.outcome = outcome as ChatTriggerFilter['outcome'];
     if (uses('agentIds') && agentId && agents.some((a) => a.id === agentId)) {
       filter.agentIds = [agentId];
@@ -480,7 +487,7 @@ export default function ChatTriggersSection({
                 />
               </label>
             )}
-            {uses('epicId') && epics.length > 0 && (
+            {uses('epicId') && epicOptions.length > 0 && (
               <label className="text-xs text-gray-400">
                 Epic
                 <select
@@ -490,7 +497,7 @@ export default function ChatTriggersSection({
                   onChange={(e) => setEpicId(e.target.value)}
                 >
                   <option value="">Any epic</option>
-                  {epics.map((e) => (
+                  {epicOptions.map((e) => (
                     <option key={e.id} value={e.id}>
                       {e.name}
                     </option>

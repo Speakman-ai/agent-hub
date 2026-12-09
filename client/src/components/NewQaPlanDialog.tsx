@@ -1,3 +1,4 @@
+import { isEpicDone } from '@shared/utils/epicPicker';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
@@ -101,7 +102,7 @@ function toEpicOptions(raw: unknown): EpicOption[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object')
-    .filter((e) => typeof e.id === 'string' && typeof e.name === 'string')
+    .filter((e) => typeof e.id === 'string' && typeof e.name === 'string' && !isEpicDone(e))
     .map((e) => ({ id: e.id as string, name: e.name as string }));
 }
 

@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -149,7 +150,7 @@ function TemplateDialog({
                   None
                 </Text>
               </TouchableOpacity>
-              {epics.map((epic) => (
+              {pickableEpics(epics, form.epicId).map((epic) => (
                 <TouchableOpacity
                   key={epic.id}
                   style={[styles.choice, form.epicId === epic.id && styles.choiceSelected]}

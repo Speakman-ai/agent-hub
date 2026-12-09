@@ -94,6 +94,13 @@ describe('buildCardActions', () => {
     const checked = epic.options.find((o: any) => o.checked);
     expect(checked.action).toEqual({ type: 'linkEpic', epicId: 'e2' });
   });
+  it('leaves Done epics out unless the card is already linked to one', () => {
+    const ctx = { ...baseCtx, epics: [...epics, { id: 'e3', name: 'Old', state: 'done' }] };
+    const keys = (card: any) =>
+      group(buildCardActions(card, ctx), 'epic').options.map((o: any) => o.key);
+    expect(keys({ id: 'c1' })).not.toContain('epic-e3');
+    expect(keys({ id: 'c1', epic_id: 'e3' })).toContain('epic-e3');
+  });
   it('checks "No epic" when the card has no epic', () => {
     const epic = group(buildCardActions({ id: 'c1' }, baseCtx), 'epic');
     expect(epic.options[0].checked).toBe(true);

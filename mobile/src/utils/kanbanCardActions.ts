@@ -9,6 +9,7 @@
  * `buildCardActions` maps a card + board metadata into a serialisable model.
  * Each option carries an `action` descriptor the screen's dispatcher executes.
  */
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { PRIORITIES, priorityMeta, cardLabelList, cardMetaModel, cardShareUrl } from './kanbanCard';
 const cap = (s: any) => (s ? `${s[0].toUpperCase()}${s.slice(1)}` : s);
 
@@ -121,7 +122,7 @@ export function buildCardActions(
           checked: !card?.epic_id,
           action: { type: 'linkEpic', epicId: null },
         },
-        ...epics.map((e: any) => ({
+        ...pickableEpics(epics, card?.epic_id).map((e: any) => ({
           key: `epic-${e.id}`,
           label: e.name,
           color: e.color,
