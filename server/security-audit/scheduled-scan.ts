@@ -1,6 +1,6 @@
 /**
- * Periodic dependency security re-scan for Hub-hosted
- * projects, modelled on stale-pr-check.ts.
+ * Periodic security re-scan (every enabled category, cloud included) for
+ * Hub-hosted projects, modelled on stale-pr-check.ts.
  *
  * Enrollment per project via `Project.securityScan.schedule` (`daily` |
  * `weekly` | `off`). When the field is UNSET, a Hub-hosted project falls back
@@ -8,11 +8,12 @@
  * page populates on its own without an operator toggling anything; an explicit
  * `off` opts the project out. A single low-frequency ticker wakes every
  * {@link SCHEDULED_SCAN_TICK_MS} and, for each enrolled project whose last
- * scheduled scan is older than its cadence, runs `runSecurityScan` against the
- * default-branch tip.
+ * scheduled scan is older than its cadence, runs run-all against the
+ * default-branch tip. A project whose scan is already running (manual or
+ * push) is skipped this tick and retried on the next one.
  *
- * Suppressions are respected by the store, and runSecurityScan opens a kanban
- * card ONLY when the scan surfaces new/reopened findings — so a quiet project
+ * Suppressions are respected by the stores, and kanban cards open ONLY when
+ * the scan surfaces new/reopened findings — so a quiet project
  * re-scanned daily produces no churn. Each scan is best-effort: a failure
  * (empty repo, OSV blip) is logged and the sweep continues to the next project.
  *
@@ -25,7 +26,11 @@
 import type { BroadcastFn, Project, Stmts } from '../types.js';
 import type { AdvisorySource } from './types.js';
 import { OsvAdvisorySource } from './osv.js';
-import { runSecurityScan } from './run.js';
+import {
+  enabledSecurityCategories,
+  runAllSecurityScans,
+  SecurityScanBusyError,
+} from './run-all.js';
 import {
   maybeAutofixAfterUnattendedScan,
   maybeDispatchAutofixAfterScan,
@@ -85,8 +90,8 @@ export interface ScheduledSecurityScanDeps {
   getProjects: () => Project[];
   /** Advisory source. Defaults to OSV over the network. */
   advisorySource?: AdvisorySource;
-  /** Test seam — defaults to {@link runSecurityScan}. */
-  runScan?: typeof runSecurityScan;
+  /** Test seam — defaults to {@link runAllSecurityScans}. */
+  runAll?: typeof runAllSecurityScans;
   /** Clock seam (tests). */
   now?: () => number;
   /** Last-run state. Defaults to a shared module-level map. */
@@ -122,7 +127,7 @@ function normalizeSchedule(value: unknown): Exclude<SecurityScanSchedule, 'off'>
 export async function runScheduledSecurityScans(deps: ScheduledSecurityScanDeps): Promise<number> {
   const now = deps.now ? deps.now() : Date.now();
   const lastRunAt = deps.lastRunAt ?? moduleLastRunAt;
-  const runScan = deps.runScan ?? runSecurityScan;
+  const runAll = deps.runAll ?? runAllSecurityScans;
   const log = deps.log ?? ((msg: string) => console.log(msg));
 
   let projects: Project[];
@@ -152,41 +157,57 @@ export async function runScheduledSecurityScans(deps: ScheduledSecurityScanDeps)
     const last = lastRunAt.get(project.id);
     if (last !== undefined && now - last < cadence) continue;
 
+    const categories = enabledSecurityCategories(project, 'schedule');
+    if (categories.length === 0) continue;
+
     // Claim the slot BEFORE awaiting so two overlapping ticks can't double-fire
-    // the same project (the scan itself is also serialized per project inside
-    // runSecurityScan). A transient failure simply waits one cadence to retry.
+    // the same project (run-all also holds a per-project lock). A transient
+    // failure simply waits one cadence to retry.
     lastRunAt.set(project.id, now);
     try {
-      const result = await runScan(
+      const all = await runAll(
         {
           stmts: deps.stmts,
           broadcast: deps.broadcast,
           advisorySource,
           dataDir: deps.dataDir,
+          log,
         },
-        { project, generateCard: true, createdBy: null },
+        { project, categories, trigger: 'schedule', generateCard: true, createdBy: null },
       );
       dispatched += 1;
+      const result = all.dependency;
       if (
+        result &&
         !result.dryRun &&
         result.summary.newFindings.length + result.summary.reopenedFindings.length > 0
       ) {
         log(
           `[security-schedule] ${project.id} (${schedule}): ${result.summary.newFindings.length} new, ` +
             `${result.summary.reopenedFindings.length} reopened${
-              result.cardId ? ` → card ${result.cardId}` : ''
+              all.cardId ? ` → card ${all.cardId}` : ''
             }`,
         );
       }
-      maybeAutofixAfterUnattendedScan({
-        project,
-        result,
-        autofix: deps.autofix,
-        dispatchAutofix: deps.dispatchAutofix,
-        log,
-        tag: 'security-schedule',
-      });
+      if (result) {
+        maybeAutofixAfterUnattendedScan({
+          project,
+          result,
+          autofix: deps.autofix,
+          dispatchAutofix: deps.dispatchAutofix,
+          log,
+          tag: 'security-schedule',
+        });
+      }
     } catch (err: unknown) {
+      if (err instanceof SecurityScanBusyError) {
+        // A manual or push scan is running; release the slot so the next tick
+        // tries again instead of waiting a whole cadence.
+        if (last === undefined) lastRunAt.delete(project.id);
+        else lastRunAt.set(project.id, last);
+        log(`[security-schedule] ${project.id}: a scan is already running, retrying next tick`);
+        continue;
+      }
       log(
         `[security-schedule] scan failed for ${project.id}: ${
           err instanceof Error ? err.message : String(err)

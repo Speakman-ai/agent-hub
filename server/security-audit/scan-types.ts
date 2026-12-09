@@ -12,6 +12,17 @@ export type ScanCategory = 'secret' | 'code' | 'iac' | 'cloud';
 
 export const SCAN_CATEGORIES: readonly ScanCategory[] = ['secret', 'code', 'iac', 'cloud'];
 
+/**
+ * Every category a full scan covers: the OSV dependency audit plus the
+ * scanner categories. Runs of all of them land in `security_scan_runs`.
+ */
+export type SecurityRunCategory = 'dependency' | ScanCategory;
+
+export const SECURITY_RUN_CATEGORIES: readonly SecurityRunCategory[] = [
+  'dependency',
+  ...SCAN_CATEGORIES,
+];
+
 /** One finding as a scanner reports it, before persistence. */
 export interface ScanFindingInput {
   /** Engine rule id, e.g. `aws-access-token` or `s3-bucket-public-read`. */

@@ -1230,9 +1230,10 @@ app.use(
     onPush: (project, refs, ctx) => {
       recordRecentPush(project.id, refs); // feeds the "Create pull request" banner
       handleHostedRepoPush(project, refs, { stmts: stmts!, broadcast });
-      // Opt-in dependency security re-scan when the default branch moved.
-      // Fire-and-forget — the module gates on `securityScan.onPush`, serializes
-      // per project, and swallows failures so it never breaks the push path.
+      // Opt-in security re-scan (every enabled category but cloud) when the
+      // default branch moved. Fire-and-forget: the module gates on
+      // `securityScan.onPush`, serializes per project, and swallows failures
+      // so it never breaks the push path.
       void maybeRunPushSecurityScan(project, refs, {
         stmts: stmts!,
         broadcast,
@@ -4624,9 +4625,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         getProject: (id) => findProject(id) ?? null,
       });
 
-      // Periodic dependency security re-scan for projects that opted into a
-      // daily/weekly cadence (Project.securityScan.schedule). Opens a kanban
-      // card only when a scan surfaces new/reopened findings.
+      // Periodic security re-scan of every enabled category on the project's
+      // daily/weekly cadence (Project.securityScan.schedule). Opens kanban
+      // cards only when a scan surfaces new/reopened findings.
       startScheduledSecurityScanner({
         stmts: stmts!,
         broadcast,

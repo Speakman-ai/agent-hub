@@ -248,8 +248,116 @@ export const ScanRequestSchema = z
           'when the project has not set securityAutoPr.enabled. An explicit Autofix click ' +
           'is its own opt-in. Requires gitHost: agenthub; ignored otherwise.',
       }),
+    categories: z
+      .array(FindingCategorySchema)
+      .min(1)
+      .optional()
+      .openapi({
+        description:
+          'Run a full scan of these categories in the background and answer 202 with a run group id. ' +
+          'Requested categories run even when the project turned them off. Omit for the synchronous ' +
+          'dependency-only scan (200 with the scan summary). Cannot be combined with `ref`: the ' +
+          'scanners only read the default-branch tip.',
+      }),
   })
   .strict();
+
+export const ScanStartedSchema = registerComponent(
+  'SecurityScanStarted',
+  z.object({
+    runGroupId: z.string().openapi({
+      description: 'Id of this scan. Sent again on the `security_scan_update` websocket events.',
+    }),
+    startedAt: z.number(),
+    categories: z.array(FindingCategorySchema),
+  }),
+);
+
+export const ScanInProgressSchema = z.object({
+  runGroupId: z.string(),
+  startedAt: z.number(),
+  trigger: z.enum(['manual', 'schedule', 'push']),
+  categories: z.array(FindingCategorySchema),
+});
+
+export const ScanBusySchema = z.object({
+  error: z.string(),
+  inProgress: ScanInProgressSchema.optional().openapi({
+    description: 'The scan that is running, when the conflict is a running scan.',
+  }),
+});
+
+export const SecurityScanRunSchema = registerComponent(
+  'SecurityScanRun',
+  z.object({
+    id: z.string(),
+    category: FindingCategorySchema,
+    scanner: z.string().openapi({
+      description: 'Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, aws.',
+    }),
+    status: z.enum(['succeeded', 'failed', 'unavailable']),
+    ref: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Commit or branch scanned; `aws` for cloud runs.' }),
+    started_at: z.number(),
+    finished_at: z.number(),
+    duration_ms: z.number(),
+    finding_count: z.number().openapi({ description: 'Findings the run reported.' }),
+    new_count: z.number(),
+    reopened_count: z.number(),
+    fixed_count: z.number(),
+    tool_version: z.string().nullable(),
+    error: z.string().nullable().openapi({ description: 'Why the run failed (status failed).' }),
+    unavailable_reason: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Why the engine could not run here (status unavailable).' }),
+    not_evaluated: z
+      .array(z.object({ ruleId: z.string(), reason: z.string() }))
+      .openapi({ description: 'Rules the run could not evaluate (e.g. a denied AWS call).' }),
+  }),
+);
+
+const CategoryRunsSchema = z.object({
+  enabled: z.boolean().openapi({
+    description:
+      'Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).',
+  }),
+  latest: z
+    .array(SecurityScanRunSchema)
+    .openapi({ description: 'Latest run of each scanner in this category.' }),
+});
+
+export const SecurityRunsResponseSchema = registerComponent(
+  'SecurityScanRuns',
+  z.object({
+    inProgress: ScanInProgressSchema.nullable().openapi({
+      description: 'The scan running for the project now, or null.',
+    }),
+    categories: z.object({
+      dependency: CategoryRunsSchema,
+      secret: CategoryRunsSchema,
+      code: CategoryRunsSchema,
+      iac: CategoryRunsSchema,
+      cloud: CategoryRunsSchema,
+    }),
+    tools: z
+      .array(
+        z.object({
+          engine: z.string(),
+          categories: z.array(FindingCategorySchema),
+          available: z.boolean(),
+          version: z.string().nullable(),
+          reason: z.string().nullable(),
+        }),
+      )
+      .openapi({
+        description:
+          'Engine availability on this Hub: scanner binaries present, and for aws an AWS monitoring profile configured.',
+      }),
+  }),
+);
 
 registerPath({
   method: 'get',
@@ -273,9 +381,9 @@ registerPath({
   method: 'post',
   path: '/api/projects/{projectId}/security-audit/scan',
   tags: ['Projects'],
-  summary: 'Run a dependency security scan now',
+  summary: 'Run a security scan now',
   description:
-    'Scans the Hub-hosted repo (default branch unless `ref` is given): parses npm lockfiles (`package-lock.json`, `npm-shrinkwrap.json`) and Python/PyPI lockfiles (`requirements.txt` plus common `*requirements*.txt` variants, `poetry.lock`, `Pipfile.lock`), queries the OSV advisory database, persists findings with de-dupe, and opens a kanban card for genuinely new findings. Persistence is restricted to the default-branch tip — scanning any other `ref` is a read-only dry run (`dryRun: true`, nothing written). Requires gitHost: agenthub and the Admin role.',
+    'Without `categories`: the synchronous dependency scan. Scans the Hub-hosted repo (default branch unless `ref` is given): parses npm lockfiles (`package-lock.json`, `npm-shrinkwrap.json`) and Python/PyPI lockfiles (`requirements.txt` plus common `*requirements*.txt` variants, `poetry.lock`, `Pipfile.lock`), queries the OSV advisory database, persists findings with de-dupe, and opens a kanban card for genuinely new findings. Persistence is restricted to the default-branch tip: scanning any other `ref` is a read-only dry run (`dryRun: true`, nothing written).\n\nWith `categories`: starts a full scan of those categories (dependency, secret, code, iac, cloud) in the background and answers 202. The secret, code and IaC scanners share one export of the default-branch tip; each scanner records a run (see `GET .../security-audit/runs`), and one card opens per scan for its new or reopened dependency findings and high/critical scanner findings (the dependency scan opens no separate card here). A `security_scan_update` websocket event (`state`: started, finished) is sent with the run group id.\n\nOne scan runs per project at a time across manual, scheduled and push triggers: 409 while one runs. Requires gitHost: agenthub (a cloud-only scan does not) and the Admin role.',
   request: {
     params: z.object({ projectId: z.string() }),
     body: {
@@ -284,7 +392,8 @@ registerPath({
     },
   },
   responses: {
-    200: { description: 'Scan summary.', content: jsonContent(ScanResultSchema) },
+    200: { description: 'Dependency scan summary.', content: jsonContent(ScanResultSchema) },
+    202: { description: 'Full scan started.', content: jsonContent(ScanStartedSchema) },
     400: {
       description: 'Invalid request body, or the requested ref does not resolve.',
       content: jsonContent(ErrorResponse),
@@ -292,10 +401,28 @@ registerPath({
     403: { description: 'Caller lacks the Admin role.', content: jsonContent(ErrorResponse) },
     404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
     409: {
-      description: 'Project is not Hub-hosted or repo is empty.',
-      content: jsonContent(ErrorResponse),
+      description:
+        'A scan is already running, the project is not Hub-hosted, or the repo is empty.',
+      content: jsonContent(ScanBusySchema),
     },
     500: { description: 'Scan failed.', content: jsonContent(ErrorResponse) },
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/security-audit/runs',
+  tags: ['Projects'],
+  summary: 'Latest security scan runs and engine availability',
+  description:
+    'For each category (dependency, secret, code, iac, cloud): whether automatic scans include it and the latest run of each of its scanners (status, timing, counts, tool version, error or unavailable reason, rules not evaluated). Also the scan in progress, if any, and which engines can run on this Hub.',
+  request: { params: z.object({ projectId: z.string() }) },
+  responses: {
+    200: {
+      description: 'Runs and availability.',
+      content: jsonContent(SecurityRunsResponseSchema),
+    },
+    404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
   },
 });
 

@@ -9,6 +9,32 @@ import {
 } from './scheduled-scan.js';
 import type { Project } from '../types.js';
 import type { RunSecurityScanResult } from './run.js';
+import type { runAllSecurityScans } from './run-all.js';
+
+type RunAll = typeof runAllSecurityScans;
+
+/**
+ * Adapt a fake dependency scan into the run-all seam: the dependency result is
+ * what these trigger tests assert on.
+ */
+function runAllFrom(runScan: (...a: never[]) => unknown): RunAll {
+  return (async (deps: Parameters<RunAll>[0], args: Parameters<RunAll>[1]) => ({
+    runGroupId: 'g',
+    trigger: args.trigger,
+    categories: args.categories ?? [],
+    startedAt: 0,
+    finishedAt: 0,
+    commit: null,
+    dependency: (await (runScan as (...a: unknown[]) => Promise<RunSecurityScanResult>)(
+      deps,
+      args,
+    )) as RunSecurityScanResult,
+    dependencyError: null,
+    runs: [],
+    newFindings: [],
+    cardId: null,
+  })) as RunAll;
+}
 
 function fakeProject(over: Partial<Project> = {}): Project {
   return {
@@ -39,14 +65,14 @@ function fakeResult(over: Partial<RunSecurityScanResult> = {}): RunSecurityScanR
 
 function baseDeps(
   projects: Project[],
-  runScan: ScheduledSecurityScanDeps['runScan'],
+  runScan: (...a: never[]) => unknown,
   over: Partial<ScheduledSecurityScanDeps> = {},
 ): ScheduledSecurityScanDeps {
   return {
     stmts: {} as ScheduledSecurityScanDeps['stmts'],
     broadcast: vi.fn(),
     getProjects: () => projects,
-    runScan,
+    runAll: runAllFrom(runScan),
     now: () => 1_000_000,
     lastRunAt: new Map(),
     // Pin the unset-project fallback to 'off' by default so explicit-schedule
@@ -296,5 +322,60 @@ describe('runScheduledSecurityScans — autofix', () => {
       }),
     );
     expect(dispatchAutofix).not.toHaveBeenCalled();
+  });
+});
+
+describe('runScheduledSecurityScans categories', () => {
+  it('includes cloud when the project has an AWS monitoring profile', async () => {
+    const runScan = vi.fn().mockResolvedValue(fakeResult());
+    const projects = [
+      fakeProject({
+        id: 'a',
+        securityScan: { schedule: 'daily' },
+        awsMonitoringProfile: 'monitor',
+      } as Partial<Project>),
+      fakeProject({ id: 'b', securityScan: { schedule: 'daily' } }),
+    ];
+    await runScheduledSecurityScans(baseDeps(projects, runScan));
+    expect(runScan.mock.calls[0]?.[1]).toMatchObject({
+      trigger: 'schedule',
+      categories: ['dependency', 'secret', 'code', 'iac', 'cloud'],
+    });
+    expect(runScan.mock.calls[1]?.[1]).toMatchObject({
+      categories: ['dependency', 'secret', 'code', 'iac'],
+    });
+  });
+
+  it('skips a project with every category off', async () => {
+    const runScan = vi.fn().mockResolvedValue(fakeResult());
+    const projects = [
+      fakeProject({
+        securityScan: {
+          schedule: 'daily',
+          categories: { dependency: false, secret: false, code: false, iac: false },
+        },
+      }),
+    ];
+    expect(await runScheduledSecurityScans(baseDeps(projects, runScan))).toBe(0);
+    expect(runScan).not.toHaveBeenCalled();
+  });
+
+  it('releases the slot when another scan is running, so the next tick retries', async () => {
+    const { SecurityScanBusyError } = await import('./run-all.js');
+    const runAll = vi.fn().mockRejectedValue(
+      new SecurityScanBusyError({
+        runGroupId: 'g',
+        startedAt: 0,
+        trigger: 'manual',
+        categories: ['dependency'],
+      }),
+    );
+    const lastRunAt = new Map<string, number>();
+    const projects = [fakeProject({ securityScan: { schedule: 'daily' } })];
+    const dispatched = await runScheduledSecurityScans(
+      baseDeps(projects, vi.fn(), { runAll: runAll as never, lastRunAt }),
+    );
+    expect(dispatched).toBe(0);
+    expect(lastRunAt.has('proj')).toBe(false);
   });
 });

@@ -15,6 +15,12 @@ import {
   type ScanFindingsStore,
 } from '../security-audit/scan-findings-store.js';
 import { SecurityScanError } from '../security-audit/run.js';
+import {
+  __resetSecurityScanLocks,
+  securityScanInProgress,
+  whenSecurityScanIdle,
+} from '../security-audit/run-all.js';
+import type { Scanner } from '../security-audit/scan-types.js';
 import type { RouteDeps, Project } from '../types.js';
 
 // NonNullable: the 2nd param is optional (has a default), so Parameters<>[1]
@@ -27,6 +33,9 @@ function makeApp(opts: {
   scanStore?: ScanFindingsStore;
   runScan?: RouteOpts['runScan'];
   dispatchFixSession?: RouteOpts['dispatchFixSession'];
+  runAllDeps?: RouteOpts['runAllDeps'];
+  checkTools?: RouteOpts['checkTools'];
+  broadcast?: ReturnType<typeof vi.fn>;
   findProject?: (id: string) => Project | null;
   /** Wire a native PR service into the route deps (kept for scan-path parity). */
   nativePr?: unknown;
@@ -42,7 +51,7 @@ function makeApp(opts: {
   } as unknown as Project;
   const deps = {
     stmts: {} as RouteDeps['stmts'],
-    broadcast: vi.fn(),
+    broadcast: opts.broadcast ?? vi.fn(),
     findProject: opts.findProject ?? ((id: string) => (id === 'p1' ? project : null)),
     nativePr: opts.nativePr,
     config: {} as RouteDeps['config'],
@@ -65,6 +74,8 @@ function makeApp(opts: {
       scanStore: opts.scanStore ?? scanStore,
       runScan: opts.runScan,
       dispatchFixSession: opts.dispatchFixSession,
+      runAllDeps: opts.runAllDeps,
+      checkTools: opts.checkTools,
     }),
   );
   return app;
@@ -1087,5 +1098,196 @@ describe('POST /security-audit/findings/:id/dismiss (scanner findings)', () => {
       .send({})
       .expect(403);
     expect(scanStore.getFinding('p1', secret.id)?.status).toBe('open');
+  });
+});
+
+describe('full scans: POST /security-audit/scan with categories, GET /security-audit/runs', () => {
+  beforeEach(() => __resetSecurityScanLocks());
+
+  const depResult = {
+    ref: 'main',
+    dryRun: false,
+    scannedManifests: [],
+    presentManifests: [],
+    failedManifests: [],
+    truncated: false,
+    dependencyCount: 1,
+    vulnerableFindings: 0,
+    summary: { newFindings: [], reopenedFindings: [], updated: 0, fixed: 0, suppressed: 0 },
+    cardId: null,
+    autoPr: null,
+  };
+
+  function fullScanApp(scanners: Scanner[], over: Parameters<typeof makeApp>[0] = {}) {
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    const app = makeApp({
+      store,
+      runScan: vi.fn().mockResolvedValue(depResult),
+      runAllDeps: {
+        scanners,
+        exportRepo: async () => ({ dir: '/tmp/x', commit: 'abc123', cleanup }),
+        defaultBranch: async () => 'main',
+        branchTip: async () => 'abc123',
+        isHosted: () => true,
+        cardGenerator: vi.fn().mockReturnValue({ card: null, created: false }),
+        log: () => {},
+      },
+      checkTools: async () => [
+        { engine: 'gitleaks', categories: ['secret'], available: true, version: '8', reason: null },
+      ],
+      ...over,
+    });
+    return { app, cleanup };
+  }
+
+  it('starts a background scan with 202 and records a run per scanner', async () => {
+    const broadcast = vi.fn();
+    const secret: Scanner = {
+      category: 'secret',
+      scanner: 'gitleaks',
+      run: async () => ({ findings: [], toolVersion: '8.28.0' }),
+    };
+    const { app, cleanup } = fullScanApp([secret], { broadcast });
+    const res = await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['secret', 'dependency'] })
+      .expect(202);
+    expect(res.body).toMatchObject({ categories: ['dependency', 'secret'] });
+    expect(typeof res.body.runGroupId).toBe('string');
+    await whenSecurityScanIdle('p1');
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'security_scan_update',
+        state: 'finished',
+        runGroupId: res.body.runGroupId,
+      }),
+    );
+
+    const runs = await request(app).get('/api/projects/p1/security-audit/runs').expect(200);
+    expect(runs.body.inProgress).toBeNull();
+    expect(runs.body.categories.secret).toMatchObject({ enabled: true });
+    expect(runs.body.categories.secret.latest[0]).toMatchObject({
+      scanner: 'gitleaks',
+      status: 'succeeded',
+      ref: 'abc123',
+      tool_version: '8.28.0',
+      error: null,
+      unavailable_reason: null,
+      not_evaluated: [],
+    });
+    expect(runs.body.categories.secret.latest[0].duration_ms).toBeGreaterThanOrEqual(0);
+    expect(runs.body.categories.dependency.latest[0]).toMatchObject({
+      scanner: 'osv',
+      status: 'succeeded',
+    });
+    expect(runs.body.categories.cloud).toEqual({ enabled: false, latest: [] });
+    expect(runs.body.tools[0]).toMatchObject({ engine: 'gitleaks', available: true });
+  });
+
+  it('answers 409 while a scan runs, for full and dependency-only requests alike', async () => {
+    let release!: () => void;
+    const slow: Scanner = {
+      category: 'code',
+      scanner: 'opengrep',
+      run: () => new Promise((resolve) => (release = () => resolve({ findings: [] }))),
+    };
+    const { app } = fullScanApp([slow]);
+    const first = await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['code'] })
+      .expect(202);
+    const again = await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['secret'] })
+      .expect(409);
+    expect(again.body.inProgress).toMatchObject({
+      runGroupId: first.body.runGroupId,
+      trigger: 'manual',
+      categories: ['code'],
+    });
+    await request(app).post('/api/projects/p1/security-audit/scan').send({}).expect(409);
+
+    const runs = await request(app).get('/api/projects/p1/security-audit/runs').expect(200);
+    expect(runs.body.inProgress).toMatchObject({ runGroupId: first.body.runGroupId });
+
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    release();
+    await whenSecurityScanIdle('p1');
+    expect(securityScanInProgress('p1')).toBeNull();
+  });
+
+  it('reports a failed and an unavailable scanner on the runs API', async () => {
+    const failing: Scanner = {
+      category: 'code',
+      scanner: 'opengrep',
+      run: async () => {
+        throw new Error('opengrep timed out after 600000 ms');
+      },
+    };
+    const missing: Scanner = {
+      category: 'iac',
+      scanner: 'trivy',
+      run: async () => ({ findings: [], unavailable: 'trivy not installed' }),
+    };
+    const { app } = fullScanApp([failing, missing]);
+    await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['code', 'iac'] })
+      .expect(202);
+    await whenSecurityScanIdle('p1');
+    const runs = await request(app).get('/api/projects/p1/security-audit/runs').expect(200);
+    expect(runs.body.categories.code.latest[0]).toMatchObject({
+      status: 'failed',
+      error: 'opengrep timed out after 600000 ms',
+      unavailable_reason: null,
+    });
+    expect(runs.body.categories.iac.latest[0]).toMatchObject({
+      status: 'unavailable',
+      error: null,
+      unavailable_reason: 'trivy not installed',
+    });
+  });
+
+  it('records the dependency-only scan as a run', async () => {
+    const { app } = fullScanApp([]);
+    await request(app).post('/api/projects/p1/security-audit/scan').send({}).expect(200);
+    expect(securityScanInProgress('p1')).toBeNull();
+    const runs = await request(app).get('/api/projects/p1/security-audit/runs').expect(200);
+    expect(runs.body.categories.dependency.latest[0]).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('rejects ref with categories, unknown categories, and repo scans of unhosted projects', async () => {
+    const { app } = fullScanApp([]);
+    await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['secret'], ref: 'feature' })
+      .expect(400);
+    await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['bogus'] })
+      .expect(400);
+    await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: [] })
+      .expect(400);
+    const { app: github } = fullScanApp([], { gitHost: 'github' });
+    await request(github)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['secret'] })
+      .expect(409);
+  });
+
+  it('requires the Admin role to start a full scan', async () => {
+    const { app } = fullScanApp([], { role: 'User' });
+    await request(app)
+      .post('/api/projects/p1/security-audit/scan')
+      .send({ categories: ['secret'] })
+      .expect(403);
+  });
+
+  it('404s the runs API for an unknown project', async () => {
+    const { app } = fullScanApp([]);
+    await request(app).get('/api/projects/nope/security-audit/runs').expect(404);
   });
 });

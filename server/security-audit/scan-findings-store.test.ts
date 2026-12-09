@@ -360,3 +360,48 @@ describe('covered scopes', () => {
     expect(() => legacy.prepare('SELECT scope FROM security_scan_findings').get()).not.toThrow();
   });
 });
+
+describe('card queue', () => {
+  it('queues high/critical new findings with the run and clears them only on delivery', () => {
+    store.recordRun({
+      projectId: 'p1',
+      scanner: 'opengrep',
+      category: 'code',
+      startedAt: 1,
+      finishedAt: 2,
+      queueCard: true,
+      result: {
+        findings: [
+          finding({ fingerprint: 'hi', severity: 'high' }),
+          finding({ fingerprint: 'med', severity: 'medium' }),
+        ],
+      },
+    });
+    store.queueCardFindings('p1', 'dependency', ['dep-1']);
+    const high = store.listFindings('p1').find((f) => f.fingerprint === 'hi')!;
+
+    expect(() =>
+      store.deliverPendingCard('p1', () => {
+        throw new Error('card failed');
+      }),
+    ).toThrow('card failed');
+    const seen = store.deliverPendingCard('p1', (pending) => pending);
+    expect(seen).toEqual({ dependency: ['dep-1'], scan: [high.id] });
+    expect(store.deliverPendingCard('p1', (pending) => pending)).toEqual({
+      dependency: [],
+      scan: [],
+    });
+  });
+
+  it('queues nothing without queueCard', () => {
+    store.recordRun({
+      projectId: 'p1',
+      scanner: 'opengrep',
+      category: 'code',
+      startedAt: 1,
+      finishedAt: 2,
+      result: { findings: [finding({ severity: 'critical' })] },
+    });
+    expect(store.deliverPendingCard('p1', (p) => p)).toEqual({ dependency: [], scan: [] });
+  });
+});

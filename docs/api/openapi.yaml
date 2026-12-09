@@ -20497,6 +20497,258 @@ components:
         - triage
         - first_seen_at
         - last_seen_at
+    SecurityScanStarted:
+      type: object
+      properties:
+        runGroupId:
+          type: string
+          description: Id of this scan. Sent again on the `security_scan_update` websocket events.
+        startedAt:
+          type: number
+        categories:
+          type: array
+          items:
+            type: string
+            enum:
+              - dependency
+              - secret
+              - code
+              - iac
+              - cloud
+      required:
+        - runGroupId
+        - startedAt
+        - categories
+    SecurityScanRun:
+      type: object
+      properties:
+        id:
+          type: string
+        category:
+          type: string
+          enum:
+            - dependency
+            - secret
+            - code
+            - iac
+            - cloud
+        scanner:
+          type: string
+          description: "Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, aws."
+        status:
+          type: string
+          enum:
+            - succeeded
+            - failed
+            - unavailable
+        ref:
+          type: string
+          nullable: true
+          description: Commit or branch scanned; `aws` for cloud runs.
+        started_at:
+          type: number
+        finished_at:
+          type: number
+        duration_ms:
+          type: number
+        finding_count:
+          type: number
+          description: Findings the run reported.
+        new_count:
+          type: number
+        reopened_count:
+          type: number
+        fixed_count:
+          type: number
+        tool_version:
+          type: string
+          nullable: true
+        error:
+          type: string
+          nullable: true
+          description: Why the run failed (status failed).
+        unavailable_reason:
+          type: string
+          nullable: true
+          description: Why the engine could not run here (status unavailable).
+        not_evaluated:
+          type: array
+          items:
+            type: object
+            properties:
+              ruleId:
+                type: string
+              reason:
+                type: string
+            required:
+              - ruleId
+              - reason
+          description: Rules the run could not evaluate (e.g. a denied AWS call).
+      required:
+        - id
+        - category
+        - scanner
+        - status
+        - ref
+        - started_at
+        - finished_at
+        - duration_ms
+        - finding_count
+        - new_count
+        - reopened_count
+        - fixed_count
+        - tool_version
+        - error
+        - unavailable_reason
+        - not_evaluated
+    SecurityScanRuns:
+      type: object
+      properties:
+        inProgress:
+          type: object
+          nullable: true
+          properties:
+            runGroupId:
+              type: string
+            startedAt:
+              type: number
+            trigger:
+              type: string
+              enum:
+                - manual
+                - schedule
+                - push
+            categories:
+              type: array
+              items:
+                type: string
+                enum:
+                  - dependency
+                  - secret
+                  - code
+                  - iac
+                  - cloud
+          required:
+            - runGroupId
+            - startedAt
+            - trigger
+            - categories
+          description: The scan running for the project now, or null.
+        categories:
+          type: object
+          properties:
+            dependency:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                latest:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SecurityScanRun"
+                  description: Latest run of each scanner in this category.
+              required:
+                - enabled
+                - latest
+            secret:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                latest:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SecurityScanRun"
+                  description: Latest run of each scanner in this category.
+              required:
+                - enabled
+                - latest
+            code:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                latest:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SecurityScanRun"
+                  description: Latest run of each scanner in this category.
+              required:
+                - enabled
+                - latest
+            iac:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                latest:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SecurityScanRun"
+                  description: Latest run of each scanner in this category.
+              required:
+                - enabled
+                - latest
+            cloud:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                latest:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SecurityScanRun"
+                  description: Latest run of each scanner in this category.
+              required:
+                - enabled
+                - latest
+          required:
+            - dependency
+            - secret
+            - code
+            - iac
+            - cloud
+        tools:
+          type: array
+          items:
+            type: object
+            properties:
+              engine:
+                type: string
+              categories:
+                type: array
+                items:
+                  type: string
+                  enum:
+                    - dependency
+                    - secret
+                    - code
+                    - iac
+                    - cloud
+              available:
+                type: boolean
+              version:
+                type: string
+                nullable: true
+              reason:
+                type: string
+                nullable: true
+            required:
+              - engine
+              - categories
+              - available
+              - version
+              - reason
+          description: "Engine availability on this Hub: scanner binaries present, and for aws an AWS monitoring profile configured."
+      required:
+        - inProgress
+        - categories
+        - tools
     SessionContextUsageErrorResponse:
       type: object
       properties:
@@ -74508,8 +74760,13 @@ paths:
     post:
       tags:
         - Projects
-      summary: Run a dependency security scan now
-      description: "Scans the Hub-hosted repo (default branch unless `ref` is given): parses npm lockfiles (`package-lock.json`, `npm-shrinkwrap.json`) and Python/PyPI lockfiles (`requirements.txt` plus common `*requirements*.txt` variants, `poetry.lock`, `Pipfile.lock`), queries the OSV advisory database, persists findings with de-dupe, and opens a kanban card for genuinely new findings. Persistence is restricted to the default-branch tip — scanning any other `ref` is a read-only dry run (`dryRun: true`, nothing written). Requires gitHost: agenthub and the Admin role."
+      summary: Run a security scan now
+      description: |-
+        Without `categories`: the synchronous dependency scan. Scans the Hub-hosted repo (default branch unless `ref` is given): parses npm lockfiles (`package-lock.json`, `npm-shrinkwrap.json`) and Python/PyPI lockfiles (`requirements.txt` plus common `*requirements*.txt` variants, `poetry.lock`, `Pipfile.lock`), queries the OSV advisory database, persists findings with de-dupe, and opens a kanban card for genuinely new findings. Persistence is restricted to the default-branch tip: scanning any other `ref` is a read-only dry run (`dryRun: true`, nothing written).
+
+        With `categories`: starts a full scan of those categories (dependency, secret, code, iac, cloud) in the background and answers 202. The secret, code and IaC scanners share one export of the default-branch tip; each scanner records a run (see `GET .../security-audit/runs`), and one card opens per scan for its new or reopened dependency findings and high/critical scanner findings (the dependency scan opens no separate card here). A `security_scan_update` websocket event (`state`: started, finished) is sent with the run group id.
+
+        One scan runs per project at a time across manual, scheduled and push triggers: 409 while one runs. Requires gitHost: agenthub (a cloud-only scan does not) and the Admin role.
       parameters:
         - schema:
             type: string
@@ -74533,10 +74790,22 @@ paths:
                 autoPr:
                   type: boolean
                   description: "Dispatch an agent session to resolve fixable findings after the scan, even when the project has not set securityAutoPr.enabled. An explicit Autofix click is its own opt-in. Requires gitHost: agenthub; ignored otherwise."
+                categories:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - dependency
+                      - secret
+                      - code
+                      - iac
+                      - cloud
+                  minItems: 1
+                  description: "Run a full scan of these categories in the background and answer 202 with a run group id. Requested categories run even when the project turned them off. Omit for the synchronous dependency-only scan (200 with the scan summary). Cannot be combined with `ref`: the scanners only read the default-branch tip."
               additionalProperties: false
       responses:
         "200":
-          description: Scan summary.
+          description: Dependency scan summary.
           content:
             application/json:
               schema:
@@ -74617,6 +74886,12 @@ paths:
                   - cardId
                   - fixSession
                   - fixSessionError
+        "202":
+          description: Full scan started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityScanStarted"
         "400":
           description: Invalid request body, or the requested ref does not resolve.
           content:
@@ -74651,7 +74926,47 @@ paths:
                 required:
                   - error
         "409":
-          description: Project is not Hub-hosted or repo is empty.
+          description: A scan is already running, the project is not Hub-hosted, or the repo is empty.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  inProgress:
+                    type: object
+                    properties:
+                      runGroupId:
+                        type: string
+                      startedAt:
+                        type: number
+                      trigger:
+                        type: string
+                        enum:
+                          - manual
+                          - schedule
+                          - push
+                      categories:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - dependency
+                            - secret
+                            - code
+                            - iac
+                            - cloud
+                    required:
+                      - runGroupId
+                      - startedAt
+                      - trigger
+                      - categories
+                    description: The scan that is running, when the conflict is a running scan.
+                required:
+                  - error
+        "500":
+          description: Scan failed.
           content:
             application/json:
               schema:
@@ -74661,8 +74976,27 @@ paths:
                     type: string
                 required:
                   - error
-        "500":
-          description: Scan failed.
+  /api/projects/{projectId}/security-audit/runs:
+    get:
+      tags:
+        - Projects
+      summary: Latest security scan runs and engine availability
+      description: "For each category (dependency, secret, code, iac, cloud): whether automatic scans include it and the latest run of each of its scanners (status, timing, counts, tool version, error or unavailable reason, rules not evaluated). Also the scan in progress, if any, and which engines can run on this Hub."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Runs and availability.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityScanRuns"
+        "404":
+          description: Unknown project.
           content:
             application/json:
               schema:
