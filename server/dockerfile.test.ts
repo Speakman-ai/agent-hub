@@ -306,13 +306,14 @@ describe('server/Dockerfile — chromedriver for Playwright Chromium', () => {
 
   it('installs the security scanners at pinned, checksummed versions', () => {
     const dockerfile = readFileSync(dockerfilePath, 'utf8');
-    for (const tool of ['GITLEAKS', 'OPENGREP', 'TRIVY']) {
+    for (const tool of ['GITLEAKS', 'OPENGREP', 'TRIVY', 'ZIZMOR']) {
       expect(dockerfile).toMatch(new RegExp(`ARG ${tool}_VERSION=\\d+\\.\\d+\\.\\d+\\n`));
       for (const arch of ['AMD64', 'ARM64']) {
         expect(dockerfile).toMatch(new RegExp(`ARG ${tool}_SHA256_${arch}=[0-9a-f]{64}\\n`));
       }
     }
-    expect(dockerfile.match(/sha256sum -c -/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(dockerfile.match(/sha256sum -c -/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+    expect(dockerfile).toContain('zizmor --version');
     const trivy = dockerfile.match(/ARG TRIVY_VERSION=(\S+)/)?.[1];
     // GHSA-69fq-xp46-6x23: these Trivy releases were compromised.
     expect(['0.69.4', '0.69.5', '0.69.6']).not.toContain(trivy);

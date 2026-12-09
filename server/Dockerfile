@@ -229,7 +229,7 @@ RUN npm install -g @google/gemini-cli
 # bump invalidates Docker's cached install layer.
 RUN npm install -g @openai/codex@0.156.1
 
-# Security scanner engines (secrets, SAST, IaC). Exact versions, each checked
+# Security scanner engines (secrets, SAST, IaC, GitHub Actions workflows). Exact versions, each checked
 # against the sha256 published on its GitHub release; never `latest`, never an
 # install script. Trivy 0.69.4-0.69.6 were compromised (GHSA-69fq-xp46-6x23),
 # so stay off that range when bumping.
@@ -242,6 +242,11 @@ ARG OPENGREP_SHA256_ARM64=3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca0
 ARG TRIVY_VERSION=0.76.2
 ARG TRIVY_SHA256_AMD64=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 ARG TRIVY_SHA256_ARM64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+# GitHub Actions workflow auditor (MIT). No static musl build is published;
+# the gnu builds need only libc, libm and libgcc_s from the base image.
+ARG ZIZMOR_VERSION=1.33.1
+ARG ZIZMOR_SHA256_AMD64=3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+ARG ZIZMOR_SHA256_ARM64=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
 # Trivy's misconfiguration checks bundle, pinned by OCI digest and baked into
 # TRIVY_CACHE_DIR so IaC scans run with --skip-check-update and no network.
 ARG TRIVY_CHECKS_BUNDLE=mirror.gcr.io/aquasec/trivy-checks@sha256:b591e9190cff4aa4e385b1a25bccfd9ecf178d3c77fd194e1410b7ce7e1df058
@@ -249,8 +254,8 @@ ENV TRIVY_CACHE_DIR=/opt/trivy-cache
 RUN set -eu \
  && arch="$(dpkg --print-architecture)" \
  && case "$arch" in \
-      amd64) gl_arch=x64; gl_sha="$GITLEAKS_SHA256_AMD64"; og_asset=opengrep_linux_x86; og_sha="$OPENGREP_SHA256_AMD64"; tv_arch=64bit; tv_sha="$TRIVY_SHA256_AMD64" ;; \
-      arm64) gl_arch=arm64; gl_sha="$GITLEAKS_SHA256_ARM64"; og_asset=opengrep_linux_aarch64; og_sha="$OPENGREP_SHA256_ARM64"; tv_arch=ARM64; tv_sha="$TRIVY_SHA256_ARM64" ;; \
+      amd64) gl_arch=x64; gl_sha="$GITLEAKS_SHA256_AMD64"; og_asset=opengrep_linux_x86; og_sha="$OPENGREP_SHA256_AMD64"; tv_arch=64bit; tv_sha="$TRIVY_SHA256_AMD64"; zz_arch=x86_64; zz_sha="$ZIZMOR_SHA256_AMD64" ;; \
+      arm64) gl_arch=arm64; gl_sha="$GITLEAKS_SHA256_ARM64"; og_asset=opengrep_linux_aarch64; og_sha="$OPENGREP_SHA256_ARM64"; tv_arch=ARM64; tv_sha="$TRIVY_SHA256_ARM64"; zz_arch=aarch64; zz_sha="$ZIZMOR_SHA256_ARM64" ;; \
       *) echo "security scanners: unsupported architecture: $arch" >&2; exit 1 ;; \
     esac \
  && tmp="$(mktemp -d)" \
@@ -265,13 +270,17 @@ RUN set -eu \
  && echo "${tv_sha}  $tmp/trivy.tar.gz" | sha256sum -c - \
  && tar -xzf "$tmp/trivy.tar.gz" -C "$tmp" trivy \
  && install -m 0755 "$tmp/trivy" /usr/local/bin/trivy \
+ && curl -fsSL "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-${zz_arch}-unknown-linux-gnu.tar.gz" -o "$tmp/zizmor.tar.gz" \
+ && echo "${zz_sha}  $tmp/zizmor.tar.gz" | sha256sum -c - \
+ && tar -xzf "$tmp/zizmor.tar.gz" -C "$tmp" zizmor \
+ && install -m 0755 "$tmp/zizmor" /usr/local/bin/zizmor \
  && mkdir -p "$tmp/empty" "$TRIVY_CACHE_DIR" \
  && trivy config --quiet --skip-version-check --disable-telemetry \
       --cache-dir "$TRIVY_CACHE_DIR" --checks-bundle-repository "$TRIVY_CHECKS_BUNDLE" "$tmp/empty" \
  && test -f "$TRIVY_CACHE_DIR/policy/metadata.json" \
  && chmod -R a+rX "$TRIVY_CACHE_DIR" \
  && rm -rf "$tmp" \
- && gitleaks --version && opengrep --version && trivy --version
+ && gitleaks --version && opengrep --version && trivy --version && zizmor --version
 
 WORKDIR /app
 

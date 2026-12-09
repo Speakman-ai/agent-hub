@@ -67,7 +67,9 @@ export const SecurityScanFindingSchema = registerComponent(
     id: z.string(),
     project_id: z.string(),
     category: ScanCategorySchema,
-    scanner: z.string().openapi({ description: 'Engine, e.g. gitleaks, opengrep, trivy, aws.' }),
+    scanner: z.string().openapi({
+      description: 'Engine, e.g. gitleaks, opengrep, opengrep-compose, trivy, zizmor, aws.',
+    }),
     rule_id: z.string(),
     severity: SeveritySchema,
     title: z.string(),
@@ -306,7 +308,8 @@ export const SecurityScanRunSchema = registerComponent(
     id: z.string(),
     category: FindingCategorySchema,
     scanner: z.string().openapi({
-      description: 'Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, aws.',
+      description:
+        'Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, zizmor, opengrep-compose, aws.',
     }),
     status: z.enum(['succeeded', 'failed', 'unavailable']),
     ref: z
@@ -367,7 +370,7 @@ export const SecurityRunsResponseSchema = registerComponent(
       )
       .openapi({
         description:
-          'Engine availability on this Hub: scanner binaries present, and for aws an AWS monitoring profile configured.',
+          'Engine availability on this Hub: scanner binaries present, and for aws an AWS monitoring profile configured. A category with several engines (iac: trivy, zizmor, opengrep) lists each.',
       }),
   }),
 );

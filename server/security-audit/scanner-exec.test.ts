@@ -21,7 +21,7 @@ vi.mock('child_process', async (importOriginal) => {
 });
 
 import { spawn } from 'child_process';
-import { isInside, runScanner, trivyOfflineArgs } from './scanner-exec.js';
+import { isInside, runScanner, trivyOfflineArgs, zizmorArgs } from './scanner-exec.js';
 
 const spawnMock = vi.mocked(spawn);
 
@@ -301,6 +301,49 @@ describe('runScanner: trivy', () => {
       'trivy:ignore:DS-0001',
     );
     expect(existsSync(tree)).toBe(false);
+  });
+});
+
+describe('runScanner: zizmor', () => {
+  it('runs offline with no config, ignores or GitHub token, on a workflows-only copy', async () => {
+    const target = mkdtempSync(path.join(os.tmpdir(), 'scan-target-gha-'));
+    mkdirSync(path.join(target, '.github', 'workflows'), { recursive: true });
+    writeFileSync(
+      path.join(target, '.github', 'workflows', 'ci.yml'),
+      'on: pull_request_target\njobs: {} # zizmor: ignore[dangerous-triggers]\n',
+    );
+    writeFileSync(path.join(target, '.github', 'zizmor.yml'), 'rules: {}\n');
+    const prev = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+    process.env.GH_TOKEN = 'ghp_should_not_leak';
+    process.env.GITHUB_TOKEN = 'ghs_should_not_leak';
+    try {
+      const seen = nextRun('[]', 0, (_args, cwd) => [
+        path.join(cwd, '.github', 'workflows', 'ci.yml'),
+      ]);
+      await expect(runScanner({ engine: 'zizmor', bin: 'zizmor', target })).resolves.toMatchObject({
+        ok: true,
+        json: [],
+      });
+      expect(seen.args).toEqual(zizmorArgs('.'));
+      for (const flag of ['--offline', '--no-config', '--no-ignores', '--no-exit-codes'])
+        expect(seen.args).toContain(flag);
+      expect(after(seen.args, '--format')).toBe('json-v1');
+      expect(after(seen.args, '--collect')).toBe('workflows');
+      expect(seen.args.some((a) => a.startsWith('--gh-token'))).toBe(false);
+      for (const [key, value] of Object.entries(seen.env)) {
+        expect(key).not.toMatch(/GH_|GITHUB|ZIZMOR/);
+        expect(value).not.toContain('should_not_leak');
+      }
+      expect(seen.files[path.join(seen.cwd, '.github', 'workflows', 'ci.yml')]).not.toMatch(
+        /zizmor:\s*ignore/,
+      );
+      expect(seen.cwd.startsWith(target)).toBe(false);
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });
 

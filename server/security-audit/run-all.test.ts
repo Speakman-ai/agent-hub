@@ -10,6 +10,7 @@ import {
   __resetSecurityScanLocks,
   beginSecurityScan,
   checkSecurityTools,
+  defaultScanners,
   enabledSecurityCategories,
   runAllSecurityScans,
   SecurityScanBusyError,
@@ -757,6 +758,17 @@ describe('enabledSecurityCategories', () => {
   });
 });
 
+describe('defaultScanners', () => {
+  it('runs Trivy, zizmor and the compose pack under iac, each as its own scanner', () => {
+    const iac = defaultScanners()
+      .filter((s) => s.category === 'iac')
+      .map((s) => s.scanner);
+    expect(iac).toEqual(['trivy', 'zizmor', 'opengrep-compose']);
+    const ids = defaultScanners().map((s) => `${s.category}/${s.scanner}`);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
 describe('checkSecurityTools', () => {
   it('reports binaries by their version probe and cloud by the AWS profile', async () => {
     const version = vi.fn(async (bin: string) => (bin.includes('trivy') ? null : `${bin} 1.0`));
@@ -765,6 +777,13 @@ describe('checkSecurityTools', () => {
     expect(byEngine.osv).toMatchObject({ available: true });
     expect(byEngine.gitleaks).toMatchObject({ available: true, reason: null });
     expect(byEngine.trivy).toMatchObject({ available: false, reason: 'trivy not installed' });
+    expect(byEngine.zizmor).toMatchObject({
+      categories: ['iac'],
+      available: true,
+      version: expect.stringContaining('zizmor'),
+    });
+    // Opengrep runs the compose pack too, so it counts for iac.
+    expect(byEngine.opengrep!.categories).toEqual(['code', 'iac']);
     expect(byEngine.aws).toMatchObject({
       available: false,
       reason: 'no AWS profile; connect AWS in Infrastructure',

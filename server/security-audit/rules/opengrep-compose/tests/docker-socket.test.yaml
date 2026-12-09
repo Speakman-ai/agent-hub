@@ -1,0 +1,25 @@
+services:
+  ci:
+    image: runner
+    volumes:
+      # ruleid: compose-docker-socket-mount
+      - /var/run/docker.sock:/var/run/docker.sock
+      # ruleid: compose-docker-socket-mount
+      - '/run/docker.sock:/var/run/docker.sock:ro'
+      # ok: compose-docker-socket-mount
+      - ./data:/data
+  watcher:
+    image: watcher
+    volumes:
+      - type: bind
+        # ruleid: compose-docker-socket-mount
+        source: /var/run/docker.sock
+        # ok: compose-docker-socket-mount
+        target: /var/run/docker.sock
+  app:
+    image: app
+    volumes:
+      # ok: compose-docker-socket-mount
+      - app-data:/var/lib/app
+volumes:
+  app-data: {}

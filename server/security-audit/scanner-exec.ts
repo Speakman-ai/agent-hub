@@ -1,5 +1,5 @@
 /**
- * Runs one scanner engine (gitleaks, Opengrep, Trivy) over an exported repo
+ * Runs one scanner engine (gitleaks, Opengrep, Trivy, zizmor) over an exported repo
  * tree and parses its JSON report. The tree is the repo's own content, so
  * nothing in it may configure the scan or reach the network:
  *
@@ -28,7 +28,7 @@ import {
   type ToolFailureReason,
 } from './tool-runner.js';
 
-export type ScannerEngine = 'gitleaks' | 'opengrep' | 'trivy';
+export type ScannerEngine = 'gitleaks' | 'opengrep' | 'trivy' | 'zizmor';
 
 export interface RunScannerOptions extends Pick<
   RunToolOptions,
@@ -44,6 +44,11 @@ export interface RunScannerOptions extends Pick<
    * `--skip-dirs <glob>` (relative to the scan root, e.g. `**\/node_modules`).
    */
   excludes?: string[];
+  /**
+   * Opengrep only: file patterns to scan, `--include=<pattern>` (matched
+   * against the file name at any depth, e.g. `compose*.yml`). Default: all.
+   */
+  includes?: string[];
   /** Trivy only: severities to report, passed as `--severity`. Default: all. */
   severities?: string[];
   /** gitleaks only: trusted config outside `target`. Default: gitleaks' built-in rules. */
@@ -98,11 +103,39 @@ const GITLEAKS_DEFAULT_CONFIG = '[extend]\nuseDefault = true\n';
 export const TRIVY_MISCONFIG_SCANNERS =
   'azure-arm,cloudformation,dockerfile,helm,kubernetes,terraform,terraformplan-json';
 
+/**
+ * zizmor flags: offline (no GitHub API, no online audits, no remote inputs),
+ * no config file and no ignore comments, workflows only, the auditor persona
+ * (it reports `write-all` permissions the regular one leaves out), and the
+ * versioned JSON format.
+ */
+export function zizmorArgs(scanTarget: string): string[] {
+  return [
+    '--offline',
+    '--no-config',
+    '--no-ignores',
+    '--no-exit-codes',
+    '--no-progress',
+    '--color',
+    'never',
+    '--persona',
+    'auditor',
+    '--min-severity',
+    'medium',
+    '--collect',
+    'workflows',
+    '--format',
+    'json-v1',
+    scanTarget,
+  ];
+}
+
 class Rejected extends Error {}
 
 function scannerBin(engine: ScannerEngine): string {
   if (engine === 'gitleaks') return config.gitleaksBin;
   if (engine === 'opengrep') return config.opengrepBin;
+  if (engine === 'zizmor') return config.zizmorBin;
   return config.trivyBin;
 }
 
@@ -142,7 +175,15 @@ async function gitleaksReportArgs(template: string | undefined, targetReal: stri
 const TRIVY_SEVERITIES = new Set(['UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 
 function checkedExcludes(engine: ScannerEngine, excludes: string[] | undefined): string[] {
-  for (const pattern of excludes ?? []) {
+  return checkedPatterns(engine, 'exclude', excludes);
+}
+
+function checkedPatterns(
+  engine: ScannerEngine,
+  kind: 'exclude' | 'include',
+  patterns: string[] | undefined,
+): string[] {
+  for (const pattern of patterns ?? []) {
     // A pattern is one argv value; a leading `-` would read as a flag, and a
     // comma would split it into two patterns for Trivy.
     if (
@@ -151,10 +192,10 @@ function checkedExcludes(engine: ScannerEngine, excludes: string[] | undefined):
       /[\0\r\n]/.test(pattern) ||
       (engine === 'trivy' && pattern.includes(','))
     ) {
-      throw new Rejected(`${engine} exclude pattern is not allowed: ${JSON.stringify(pattern)}`);
+      throw new Rejected(`${engine} ${kind} pattern is not allowed: ${JSON.stringify(pattern)}`);
     }
   }
-  return excludes ?? [];
+  return patterns ?? [];
 }
 
 /** Full argv for one engine. `workDir` is the private per-run dir. */
@@ -165,6 +206,7 @@ export async function buildScannerArgs(
     | 'target'
     | 'rulesPaths'
     | 'excludes'
+    | 'includes'
     | 'severities'
     | 'gitleaksConfigPath'
     | 'gitleaksReportTemplate'
@@ -173,6 +215,10 @@ export async function buildScannerArgs(
   scanTarget: string,
 ): Promise<string[]> {
   const targetReal = await realpath(opts.target);
+  if (opts.includes?.length && opts.engine !== 'opengrep') {
+    throw new Rejected(`${opts.engine} does not take include patterns`);
+  }
+  if (opts.engine === 'zizmor') return zizmorArgs(scanTarget);
   if (opts.engine === 'gitleaks') {
     let cfg: string;
     if (opts.gitleaksConfigPath) {
@@ -207,9 +253,11 @@ export async function buildScannerArgs(
     const trusted: string[] = [];
     for (const rule of rules) trusted.push(await trustedPath('opengrep rules', rule, targetReal));
     const excludes = checkedExcludes('opengrep', opts.excludes);
+    const includes = checkedPatterns('opengrep', 'include', opts.includes);
     return [
       'scan',
       ...trusted.flatMap((r) => ['--config', r]),
+      ...includes.map((pattern) => `--include=${pattern}`),
       ...excludes.map((pattern) => `--exclude=${pattern}`),
       '--json',
       '--quiet',

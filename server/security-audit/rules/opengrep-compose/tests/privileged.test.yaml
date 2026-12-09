@@ -1,0 +1,16 @@
+services:
+  web:
+    image: nginx
+    # ruleid: compose-privileged
+    privileged: true
+  legacy:
+    image: busybox
+    # ruleid: compose-privileged
+    privileged: yes
+  db:
+    image: postgres
+    # ok: compose-privileged
+    privileged: false
+x-defaults:
+  # ok: compose-privileged
+  privileged: true

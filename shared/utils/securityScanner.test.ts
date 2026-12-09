@@ -120,6 +120,71 @@ describe('openCountsByTab', () => {
 });
 
 describe('categoryRunState', () => {
+  it('is not installed for iac only when every iac engine is missing', () => {
+    const tool = (engine: string, available: boolean) => ({
+      engine,
+      categories: engine === 'opengrep' ? ['code', 'iac'] : ['iac'],
+      available,
+      version: null,
+      reason: available ? null : `${engine} not installed`,
+    });
+    const iacRuns = (tools: any[]) => ({
+      inProgress: null,
+      categories: {
+        iac: {
+          enabled: true,
+          latest: [
+            run({ category: 'iac', scanner: 'trivy' }),
+            run({
+              category: 'iac',
+              scanner: 'zizmor',
+              status: 'unavailable',
+              tool_version: null,
+              unavailable_reason: 'zizmor not installed',
+            }),
+          ],
+        },
+      },
+      tools,
+    });
+    const someMissing = categoryRunState(
+      iacRuns([tool('trivy', true), tool('zizmor', false), tool('opengrep', true)]),
+      'iac',
+    );
+    expect(someMissing.status).toBe('partial');
+    expect(someMissing.missingEngines).toEqual(['zizmor not installed']);
+    expect(someMissing.errors).toEqual([]);
+    expect(runStatusText(someMissing)).toBe('Some scanners not installed on this Hub');
+    expect(runSummaryLabel(someMissing, () => 'now')).toBe('partly scanned');
+
+    // zizmor ran fine last time but is gone now: the current tool list wins.
+    const gone = iacRuns([tool('trivy', true), tool('zizmor', false), tool('opengrep', true)]);
+    gone.categories.iac.latest[1] = run({ category: 'iac', scanner: 'zizmor' });
+    expect(categoryRunState(gone, 'iac')).toMatchObject({
+      status: 'partial',
+      missingEngines: ['zizmor not installed'],
+    });
+
+    // Every engine present: no missing engines, plain success.
+    const allThere = iacRuns([tool('trivy', true), tool('zizmor', true), tool('opengrep', true)]);
+    allThere.categories.iac.latest[1] = run({ category: 'iac', scanner: 'zizmor' });
+    expect(categoryRunState(allThere, 'iac')).toMatchObject({
+      status: 'succeeded',
+      missingEngines: [],
+    });
+
+    const allMissing = categoryRunState(
+      iacRuns([tool('opengrep', false), tool('trivy', false), tool('zizmor', false)]),
+      'iac',
+    );
+    expect(allMissing.status).toBe('unavailable');
+    expect(allMissing.unavailableReason).toBe(
+      'opengrep not installed; trivy not installed; zizmor not installed',
+    );
+    expect(runStatusText(allMissing)).toBe('Scanner not installed on this Hub');
+    expect(allMissing.missingEngines).toEqual([]);
+  });
+
   it('reports last run, tool version and success', () => {
     const state = categoryRunState(
       runsWith({ secret: { enabled: true, latest: [run()] } }),
@@ -364,7 +429,7 @@ describe('runSummaryLabel / notEvaluatedLabel', () => {
   it('names the state shortly for the All summary', () => {
     expect(runSummaryLabel({ ...base, status: 'running' }, fmt)).toBe('scanning');
     expect(runSummaryLabel({ ...base, status: 'unavailable' }, fmt)).toBe('unavailable');
-    expect(runSummaryLabel({ ...base, status: 'partial' }, fmt)).toBe('failed');
+    expect(runSummaryLabel({ ...base, status: 'partial', errors: ['x'] }, fmt)).toBe('failed');
     expect(runSummaryLabel({ ...base, status: 'failed' }, fmt)).toBe('failed');
     expect(runSummaryLabel({ ...base, status: 'never' }, fmt)).toBe('not scanned');
     expect(runSummaryLabel({ ...base, status: 'succeeded', lastRunAt: 1 }, fmt)).toBe('5m ago');

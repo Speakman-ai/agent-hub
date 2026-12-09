@@ -1,0 +1,296 @@
+{
+ "version": "2.1.0",
+ "results": [
+  {
+   "check_id": "tmp.rules.opengrep-compose.compose-privileged",
+   "path": "docker-compose.yml",
+   "start": {
+    "line": 1,
+    "col": 30,
+    "offset": 29
+   },
+   "end": {
+    "line": 1,
+    "col": 46,
+    "offset": 45
+   },
+   "extra": {
+    "metavars": {
+     "$1": {
+      "start": {
+       "line": 1,
+       "col": 1,
+       "offset": 0
+      },
+      "end": {
+       "line": 1,
+       "col": 5,
+       "offset": 4
+      },
+      "abstract_content": "true"
+     },
+     "$V": {
+      "start": {
+       "line": 1,
+       "col": 42,
+       "offset": 41
+      },
+      "end": {
+       "line": 1,
+       "col": 46,
+       "offset": 45
+      },
+      "abstract_content": "true"
+     }
+    },
+    "message": "A compose service runs privileged. The container gets every kernel capability and the host's devices, so code in it can take over the host.",
+    "metadata": {
+     "title": "Privileged container",
+     "cwe": "CWE-250",
+     "severity": "critical",
+     "controls": [
+      "CIS-DOCKER-5.4",
+      "SOC2-CC8.1"
+     ],
+     "fix": "Remove privileged: true and grant only the capabilities or devices the service needs (cap_add, devices)."
+    },
+    "severity": "ERROR",
+    "fingerprint": "ba2dc94452c97491af3408fe8f5ccd6100b80eaecffc9444aa4c242d86e25c737fc9a0f8e09d1623161869c8e252323f2abea5c5f9451afa9912bd77a9e1675c_0",
+    "lines": "services: { app: { image: x, privileged: true, environment: { DB_PASSWORD: literal-secret }, cap_add: [ALL], volumes: [\"/var/run/docker.sock:/var/run/docker.sock\"] } }",
+    "is_ignored": false,
+    "validation_state": "NO_VALIDATOR",
+    "engine_kind": "Opengrep"
+   }
+  },
+  {
+   "check_id": "tmp.rules.opengrep-compose.compose-environment-secret",
+   "path": "docker-compose.yml",
+   "start": {
+    "line": 1,
+    "col": 63,
+    "offset": 62
+   },
+   "end": {
+    "line": 1,
+    "col": 90,
+    "offset": 89
+   },
+   "extra": {
+    "metavars": {
+     "$1": {
+      "start": {
+       "line": 1,
+       "col": 4,
+       "offset": 3
+      },
+      "end": {
+       "line": 1,
+       "col": 12,
+       "offset": 11
+      },
+      "abstract_content": "PASSWORD"
+     },
+     "$2": {
+      "start": {
+       "line": 1,
+       "col": 9,
+       "offset": 8
+      },
+      "end": {
+       "line": 1,
+       "col": 11,
+       "offset": 10
+      },
+      "abstract_content": "OR"
+     },
+     "$K": {
+      "start": {
+       "line": 1,
+       "col": 63,
+       "offset": 62
+      },
+      "end": {
+       "line": 1,
+       "col": 74,
+       "offset": 73
+      },
+      "abstract_content": "DB_PASSWORD"
+     },
+     "$V": {
+      "start": {
+       "line": 1,
+       "col": 76,
+       "offset": 75
+      },
+      "end": {
+       "line": 1,
+       "col": 90,
+       "offset": 89
+      },
+      "abstract_content": "literal-secret"
+     }
+    },
+    "message": "A compose service sets a password, secret, token or key as a literal in its environment. It is in the repo and in every clone of it.",
+    "metadata": {
+     "title": "Secret in compose environment",
+     "cwe": "CWE-798",
+     "severity": "high",
+     "controls": [
+      "SOC2-CC6.1",
+      "SOC2-CC8.1"
+     ],
+     "fix": "Use variable interpolation (${VAR}) from an untracked .env file, or compose secrets, and rotate the value."
+    },
+    "severity": "ERROR",
+    "fingerprint": "24f17a8c48f945b2741487d2a17679167cd0c9c069150aa47ed6d366e9808c27cddb082f7b82543e6a242be2f7779ca15315320049a2926f85d1ddb83bd9508f_0",
+    "lines": "services: { app: { image: x, privileged: true, environment: { DB_PASSWORD: literal-secret }, cap_add: [ALL], volumes: [\"/var/run/docker.sock:/var/run/docker.sock\"] } }",
+    "is_ignored": false,
+    "validation_state": "NO_VALIDATOR",
+    "engine_kind": "Opengrep"
+   }
+  },
+  {
+   "check_id": "tmp.rules.opengrep-compose.compose-dangerous-capability",
+   "path": "docker-compose.yml",
+   "start": {
+    "line": 1,
+    "col": 104,
+    "offset": 103
+   },
+   "end": {
+    "line": 1,
+    "col": 107,
+    "offset": 106
+   },
+   "extra": {
+    "metavars": {
+     "$2": {
+      "start": {
+       "line": 1,
+       "col": 1,
+       "offset": 0
+      },
+      "end": {
+       "line": 1,
+       "col": 4,
+       "offset": 3
+      },
+      "abstract_content": "ALL"
+     },
+     "$V": {
+      "start": {
+       "line": 1,
+       "col": 104,
+       "offset": 103
+      },
+      "end": {
+       "line": 1,
+       "col": 107,
+       "offset": 106
+      },
+      "abstract_content": "ALL"
+     }
+    },
+    "message": "A compose service adds a kernel capability (ALL, SYS_ADMIN, NET_ADMIN) that lets code in the container escape it or take over host networking.",
+    "metadata": {
+     "title": "Dangerous capability added",
+     "cwe": "CWE-250",
+     "severity": "high",
+     "controls": [
+      "CIS-DOCKER-5.3",
+      "SOC2-CC8.1"
+     ],
+     "fix": "Drop the capability from cap_add and add only narrow ones the service needs."
+    },
+    "severity": "ERROR",
+    "fingerprint": "93b6ccd9970b5126b14a5e7bad5ca2a0e6d9dd9379aa22c2719379b5d141662f8e3b7f08aa3668385be86e5a34f1bdd24087137240039ba1befa473a7fbf9cd0_0",
+    "lines": "services: { app: { image: x, privileged: true, environment: { DB_PASSWORD: literal-secret }, cap_add: [ALL], volumes: [\"/var/run/docker.sock:/var/run/docker.sock\"] } }",
+    "is_ignored": false,
+    "validation_state": "NO_VALIDATOR",
+    "engine_kind": "Opengrep"
+   }
+  },
+  {
+   "check_id": "tmp.rules.opengrep-compose.compose-docker-socket-mount",
+   "path": "docker-compose.yml",
+   "start": {
+    "line": 1,
+    "col": 120,
+    "offset": 119
+   },
+   "end": {
+    "line": 1,
+    "col": 163,
+    "offset": 162
+   },
+   "extra": {
+    "metavars": {
+     "$1": {
+      "start": {
+       "line": 1,
+       "col": 3,
+       "offset": 2
+      },
+      "end": {
+       "line": 1,
+       "col": 7,
+       "offset": 6
+      },
+      "abstract_content": "var/"
+     },
+     "$2": {
+      "start": {
+       "line": 1,
+       "col": 22,
+       "offset": 21
+      },
+      "end": {
+       "line": 1,
+       "col": 44,
+       "offset": 43
+      },
+      "abstract_content": ":/var/run/docker.sock\""
+     },
+     "$V": {
+      "start": {
+       "line": 1,
+       "col": 120,
+       "offset": 119
+      },
+      "end": {
+       "line": 1,
+       "col": 163,
+       "offset": 162
+      },
+      "abstract_content": "\"/var/run/docker.sock:/var/run/docker.sock\""
+     }
+    },
+    "message": "A compose service mounts the Docker socket. Anything in the container can start a privileged container and so control the host.",
+    "metadata": {
+     "title": "Docker socket mounted",
+     "cwe": "CWE-250",
+     "severity": "critical",
+     "controls": [
+      "CIS-DOCKER-5.31",
+      "SOC2-CC8.1"
+     ],
+     "fix": "Do not mount the Docker socket; if the service must talk to Docker, put a filtering socket proxy in between."
+    },
+    "severity": "ERROR",
+    "fingerprint": "db294dbdd26d47b67c2848301a4bb020db237e4233791e09daf0bf7adddcc96704f39a41b543c877ae3ba130acd867265c7fdd683b54bc3ca8f337eb21c2dd15_0",
+    "lines": "services: { app: { image: x, privileged: true, environment: { DB_PASSWORD: literal-secret }, cap_add: [ALL], volumes: [\"/var/run/docker.sock:/var/run/docker.sock\"] } }",
+    "is_ignored": false,
+    "validation_state": "NO_VALIDATOR",
+    "engine_kind": "Opengrep"
+   }
+  }
+ ],
+ "errors": [],
+ "paths": {
+  "scanned": [
+   "docker-compose.yml"
+  ]
+ },
+ "interfile_languages_used": [],
+ "skipped_rules": []
+}

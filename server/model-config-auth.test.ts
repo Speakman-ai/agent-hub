@@ -17,6 +17,7 @@ function makeConfig(): AppConfig {
     gitleaksBin: '/usr/local/bin/gitleaks',
     opengrepBin: '/usr/local/bin/opengrep',
     trivyBin: '/usr/local/bin/trivy',
+    zizmorBin: '/usr/local/bin/zizmor',
     trivyCacheDir: '/opt/trivy-cache',
     defaultCwd: '/tmp',
     dataDir: '/tmp',

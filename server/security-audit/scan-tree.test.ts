@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import {
   DISABLED_MODULE_SOURCE,
   ScanTreeError,
   buildScanTree,
+  isWorkflowPath,
   neutralizeTerraformJsonSources,
   neutralizeTerraformSources,
   type ScanTreeEngine,
@@ -92,6 +94,57 @@ describe('buildScanTree', () => {
     expect(read(src, 'infra/main.tf')).toContain('git::http://127.0.0.1:1/r.git');
     expect(read(src, '.gitleaksignore')).toContain('generic-api-key');
     expect(statSync(path.join(dest, 'app.py')).ino).toBe(statSync(path.join(src, 'app.py')).ino);
+  });
+});
+
+describe('buildScanTree: zizmor', () => {
+  function actionsExport(): string {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'scan-tree-gha-'));
+    mkdirSync(path.join(dir, '.github', 'workflows', 'sub'), { recursive: true });
+    const wf =
+      'on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo ${{ github.event.issue.title }} # zizmor: ignore[template-injection]\n';
+    writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), wf);
+    writeFileSync(path.join(dir, '.github', 'workflows', 'rel.yaml'), 'on: push # ZIZMOR:ignore\n');
+    writeFileSync(path.join(dir, '.github', 'workflows', 'sub', 'x.yml'), 'on: push\n');
+    writeFileSync(
+      path.join(dir, '.github', 'zizmor.yml'),
+      'rules:\n  unpinned-uses:\n    disable: true\n',
+    );
+    writeFileSync(path.join(dir, 'zizmor.yml'), 'rules: {}\n');
+    writeFileSync(path.join(dir, '.gitignore'), '.github/\n');
+    writeFileSync(path.join(dir, '.ignore'), '*\n');
+    writeFileSync(path.join(dir, 'compose.yml'), 'services: {}\n');
+    symlinkSync('ci.yml', path.join(dir, '.github', 'workflows', 'alias.yml'));
+    return dir;
+  }
+
+  it('holds only workflow files: no zizmor config, ignore files or other YAML', async () => {
+    const src = actionsExport();
+    const dest = await build('zizmor', src);
+    const listing = (rel: string) => readdirSync(path.join(dest, rel)).sort();
+    expect(listing('.')).toEqual(['.github']);
+    expect(listing('.github')).toEqual(['workflows']);
+    expect(listing('.github/workflows')).toEqual(['ci.yml', 'rel.yaml']);
+  });
+
+  it('rewrites zizmor ignore comments without moving any offset', async () => {
+    const src = actionsExport();
+    const dest = await build('zizmor', src);
+    const ci = read(dest, '.github/workflows/ci.yml');
+    expect(ci).not.toMatch(/zizmor:\s*ignore/i);
+    expect(ci).toContain('# zizmor_ ignore[template-injection]');
+    expect(ci.length).toBe(read(src, '.github/workflows/ci.yml').length);
+    expect(read(dest, '.github/workflows/rel.yaml')).toBe('on: push # ZIZMOR_ignore\n');
+    expect(read(src, '.github/workflows/ci.yml')).toContain('zizmor: ignore');
+  });
+
+  it('matches only top-level .yml/.yaml files in .github/workflows', () => {
+    expect(isWorkflowPath('.github/workflows/ci.yml')).toBe(true);
+    expect(isWorkflowPath('.github/workflows/ci.YAML')).toBe(true);
+    expect(isWorkflowPath('.github/workflows/sub/ci.yml')).toBe(false);
+    expect(isWorkflowPath('.github/workflows/README.md')).toBe(false);
+    expect(isWorkflowPath('ci/.github/workflows/ci.yml')).toBe(false);
+    expect(isWorkflowPath('.github/dependabot.yml')).toBe(false);
   });
 });
 

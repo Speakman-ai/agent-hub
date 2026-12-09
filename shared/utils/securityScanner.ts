@@ -132,23 +132,34 @@ export interface CategoryRunState {
   errors: string[];
   /** Why the engine cannot run here (binary missing, no AWS profile). */
   unavailableReason: string | null;
+  /**
+   * Engines of the category that cannot run here while another can (iac
+   * without zizmor): what they cover went unscanned. Empty otherwise.
+   */
+  missingEngines: string[];
   notEvaluated: Array<{ ruleId: string; reason: string }>;
 }
 
-function toolFor(runs: any, category: SecurityCategory): any {
+/** Every engine the server lists for a category (iac has trivy, zizmor and opengrep). */
+function toolsFor(runs: any, category: SecurityCategory): any[] {
   const tools = Array.isArray(runs?.tools) ? runs.tools : [];
-  return tools.find((t: any) => Array.isArray(t?.categories) && t.categories.includes(category));
+  return tools.filter((t: any) => Array.isArray(t?.categories) && t.categories.includes(category));
+}
+
+function toolFor(runs: any, category: SecurityCategory): any {
+  return toolsFor(runs, category)[0];
 }
 
 /**
  * Collapse the latest run of each scanner in a category into one state. A
  * category with several scanners (secrets: built-in rules and repo rules) is
- * `partial` when one failed and another succeeded, `failed` when none did.
+ * `partial` when one failed and another succeeded, or when one ran and
+ * another is not installed (`missingEngines`), and `failed` when none did.
  */
 export function categoryRunState(runs: any, category: SecurityCategory): CategoryRunState {
   const entry = runs?.categories?.[category];
   const latest: ScanRunDto[] = Array.isArray(entry?.latest) ? entry.latest : [];
-  const tool = toolFor(runs, category);
+  const tools = toolsFor(runs, category);
   const running =
     Array.isArray(runs?.inProgress?.categories) && runs.inProgress.categories.includes(category);
 
@@ -174,13 +185,41 @@ export function categoryRunState(runs: any, category: SecurityCategory): Categor
   );
 
   // Current availability wins over history: a scanner removed after a good
-  // run must say so now, with the old run time still shown.
-  const toolMissing = !!tool && tool.available === false;
+  // run must say so now, with the old run time still shown. A category with
+  // several engines is unavailable only when none of them can run.
+  const toolMissing = tools.length > 0 && tools.every((t) => t?.available === false);
+  const toolReason =
+    Array.from(
+      new Set(tools.map((t) => t?.reason).filter((r): r is string => typeof r === 'string' && !!r)),
+    ).join('; ') || null;
+  // Some engines missing while others run: the current tool list wins (an
+  // engine removed after a good run counts); without one, the runs say.
+  const missingEngines = toolMissing
+    ? []
+    : tools.length > 0
+      ? Array.from(
+          new Set(
+            tools
+              .filter((t) => t?.available === false)
+              .map((t) =>
+                typeof t?.reason === 'string' && t.reason
+                  ? t.reason
+                  : `${String(t?.engine ?? 'scanner')} not installed`,
+              ),
+          ),
+        )
+      : succeeded.length + failed.length > 0
+        ? Array.from(
+            new Set(unavailable.map((r) => r.unavailable_reason || `${r.scanner} not installed`)),
+          )
+        : [];
   let status: CategoryRunStatus;
   if (running) status = 'running';
   else if (toolMissing) status = 'unavailable';
   else if (latest.length === 0) status = 'never';
   else if (succeeded.length > 0 && failed.length > 0) status = 'partial';
+  else if (succeeded.length > 0 && failed.length === 0 && missingEngines.length > 0)
+    status = 'partial';
   else if (failed.length > 0) status = 'failed';
   else if (succeeded.length > 0) status = 'succeeded';
   else status = 'unavailable';
@@ -189,7 +228,7 @@ export function categoryRunState(runs: any, category: SecurityCategory): Categor
   const unavailableReason =
     status === 'unavailable' || (status === 'running' && toolMissing)
       ? toolMissing
-        ? (tool?.reason ?? runReason)
+        ? (toolReason ?? runReason)
         : runReason
       : null;
 
@@ -202,6 +241,7 @@ export function categoryRunState(runs: any, category: SecurityCategory): Categor
     toolVersions,
     errors,
     unavailableReason,
+    missingEngines,
     notEvaluated,
   };
 }
@@ -340,7 +380,9 @@ export function runStatusText(state: CategoryRunState): string {
     case 'succeeded':
       return 'Last scan succeeded';
     case 'partial':
-      return 'Some scanners failed';
+      return state.errors.length > 0
+        ? 'Some scanners failed'
+        : 'Some scanners not installed on this Hub';
     case 'failed':
       return state.errors.length === 1 ? `Scan failed: ${state.errors[0]}` : 'Scan failed';
     case 'unavailable':
@@ -364,8 +406,9 @@ export function runSummaryLabel(
     case 'unavailable':
       return 'unavailable';
     case 'failed':
-    case 'partial':
       return 'failed';
+    case 'partial':
+      return state.errors.length > 0 ? 'failed' : 'partly scanned';
     default:
       return state.lastRunAt ? formatTime(state.lastRunAt) : 'not scanned';
   }

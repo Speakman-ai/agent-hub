@@ -88,6 +88,11 @@ export function CategoryRunHeader({
           {state.unavailableReason}. Findings already recorded stay as they are.
         </Text>
       ) : null}
+      {state.status !== 'unavailable' && state.missingEngines.length > 0 ? (
+        <Text style={styles.meta} testID="security-run-missing-engines">
+          {state.missingEngines.join('; ')}. Files only those scanners check were not scanned.
+        </Text>
+      ) : null}
       {state.status === 'partial' || (state.status === 'failed' && state.errors.length > 1)
         ? state.errors.map((e, i) => (
             <Text key={i} style={styles.error} testID="security-run-error">
