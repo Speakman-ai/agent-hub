@@ -4,6 +4,7 @@ import {
   REMOTE_HUB_BRIDGE_REQUEST,
   REMOTE_HUB_BRIDGE_RESPONSE,
   REMOTE_HUB_NETWORK_OP_TIMEOUT_MS,
+  REMOTE_HUB_PERSON_OP_TIMEOUT_MS,
   RemoteHubBridgeError,
   createRemoteHubBridge,
   getRunnerMachine,
@@ -113,6 +114,27 @@ describe('bridge deadlines', () => {
       const addAssertion = expect(add).rejects.toMatchObject({ code: 'timeout' });
       await vi.advanceTimersByTimeAsync(500);
       await addAssertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for a Hub login page sign-in as long as for a person, past the network deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const bridge = createRemoteHubBridge(fakeParent(), {
+        isLocal: () => true,
+        timeoutMs: 50,
+        networkTimeoutMs: 500,
+      });
+      let settled = false;
+      const login = bridge.request('addLogin', { url: 'https://hub.example.com' });
+      login.catch(() => {}).finally(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(settled).toBe(false);
+      const assertion = expect(login).rejects.toMatchObject({ code: 'timeout' });
+      await vi.advanceTimersByTimeAsync(REMOTE_HUB_PERSON_OP_TIMEOUT_MS);
+      await assertion;
     } finally {
       vi.useRealTimers();
     }

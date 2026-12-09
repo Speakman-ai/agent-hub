@@ -23,9 +23,13 @@ export const REMOTE_HUB_BRIDGE_RESPONSE = 'agenthub:remote-hubs:response';
 /** Bridge deadline for ops where Electron main calls the remote Hub. */
 export const REMOTE_HUB_NETWORK_OP_TIMEOUT_MS = 120_000;
 const NETWORK_OPS = new Set(['addManual', 'addReuse', 'verify', 'remove']);
-/** Ops that wait for the person to answer a dialog in the desktop app. */
+/**
+ * Ops that wait for the person in the desktop app: a dialog, or signing in on
+ * the Hub's login page. Main gives up on the login window before this, so it
+ * never stores a key after we stopped waiting.
+ */
 export const REMOTE_HUB_PERSON_OP_TIMEOUT_MS = 10 * 60_000;
-const PERSON_OPS = new Set(['confirmDevServerCommand']);
+const PERSON_OPS = new Set(['confirmDevServerCommand', 'addLogin']);
 
 export type RemoteHubStatus = 'ok' | 'signed_out' | 'unreachable';
 

@@ -3,7 +3,10 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { readdirSync } from 'node:fs';
 import { createRemoteHubKeystore, type KeyCipher } from './remote-hub-keystore.js';
+import { createHubLoginWindows } from './hub-login-window.js';
+import { fakeLoginDeps } from './test/fake-login-window.js';
 import {
   REMOTE_HUB_BRIDGE_REQUEST,
   REMOTE_HUB_BRIDGE_RESPONSE,
@@ -267,6 +270,125 @@ describe('remote hub service', () => {
     const { svc } = service(fakeHub(new Set([PERSONAL])));
     await svc.addManual({ url: HUB, apiKey: PERSONAL });
     expect(svc.markSignedOut({ url: `${HUB}/` }).status).toBe('signed_out');
+  });
+});
+
+describe('sign in through the Hub login page', () => {
+  function loginService(fetchImpl: ReturnType<typeof fakeHub>) {
+    const fake = fakeLoginDeps();
+    const logins = createHubLoginWindows(fake.deps);
+    const keystore = createRemoteHubKeystore(dir, cipher);
+    const svc = createRemoteHubService({
+      keystore,
+      reuseSources: () => sources,
+      hostname: () => 'laptop',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openLogin: (url) => logins.signIn(url),
+    });
+    /** The Hub UI in the window saves its JWT, as setToken does after login. */
+    const hubSavesToken = async (token: string) => {
+      await vi.waitFor(() => expect(fake.windows.length).toBeGreaterThan(0));
+      const win = fake.windows[fake.windows.length - 1];
+      return logins.receiveToken(
+        { sender: { id: win.webContents.id }, senderFrame: { origin: HUB, parent: null } },
+        { token, expiresAt: null, user: { id: 'u1' } },
+      );
+    };
+    return { svc, keystore, fake, hubSavesToken };
+  }
+
+  function filesInDataDir(): string {
+    return readdirSync(dir)
+      .map((f) => readFileSync(path.join(dir, f), 'utf8'))
+      .join('\n');
+  }
+
+  it('mints a key with the captured JWT, stores it and never writes the JWT', async () => {
+    const fetchImpl = fakeHub(new Set());
+    const { svc, keystore, fake, hubSavesToken } = loginService(fetchImpl);
+    const pending = svc.addLogin({ url: `${HUB}/` });
+    expect(await hubSavesToken('jwt-1')).toBe(true);
+    const { hub, replacedKeyRevoke } = await pending;
+
+    const mint = fetchImpl.mock.calls.find(([u]) => String(u).endsWith('/api/auth/keys'));
+    expect((mint?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer jwt-1');
+    expect(hub).toMatchObject({ url: HUB, status: 'ok', mintedByUs: true, keyId: 'key-1' });
+    expect(JSON.stringify(hub)).not.toContain(MINTED);
+    expect(replacedKeyRevoke).toEqual({ status: 'skipped' });
+    expect(keystore.getKey(hub.id)).toBe(MINTED);
+    expect(fake.windows[0].closed).toBe(true);
+    expect(filesInDataDir()).not.toContain('jwt-1');
+    expect(filesInDataDir()).not.toContain(Buffer.from('jwt-1').toString('hex'));
+  });
+
+  it('closing the window reports cancelled and stores nothing', async () => {
+    const fetchImpl = fakeHub(new Set());
+    const { svc, keystore, fake } = loginService(fetchImpl);
+    const pending = svc.addLogin({ url: HUB });
+    await vi.waitFor(() => expect(fake.windows).toHaveLength(1));
+    fake.windows[0].close();
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    expect(keystore.list()).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('signing in again replaces the key, revokes the old minted one and is ok again', async () => {
+    const valid = new Set<string>();
+    const fetchImpl = fakeHub(valid);
+    const { svc, keystore, hubSavesToken } = loginService(fetchImpl);
+    const first = svc.addLogin({ url: HUB });
+    await hubSavesToken('jwt-1');
+    const old = (await first).hub;
+    keystore.setStatus(old.id, 'signed_out', { message: 'revoked' });
+
+    // The Hub hands out a different key the second time.
+    const SECOND = 'ahub_secondkey00000000000000';
+    fetchImpl.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (url.endsWith('/api/auth/keys') && init?.method === 'POST') {
+        valid.add(SECOND);
+        return json({ id: 'key-2', token: SECOND }, 201);
+      }
+      if (url.endsWith('/api/health')) return json({ authRequired: true });
+      if (url.endsWith('/api/agents')) return json([], valid.has(headers['X-API-Key']) ? 200 : 401);
+      if (url.endsWith('/api/auth/me')) return json({ user: { id: 'u1' } });
+      if (url.endsWith('/api/auth/keys/key-1') && init?.method === 'DELETE') {
+        expect(headers['X-API-Key']).toBe(MINTED);
+        return json({ ok: true });
+      }
+      return json({}, 404);
+    });
+    const second = svc.addLogin({ url: HUB });
+    await hubSavesToken('jwt-2');
+    const { hub, replacedKeyRevoke } = await second;
+    expect(replacedKeyRevoke).toEqual({ status: 'revoked' });
+    expect(hub).toMatchObject({ status: 'ok', keyId: 'key-2' });
+    expect(svc.getKey({ url: HUB }).key).toBe(SECOND);
+    expect(keystore.list()).toHaveLength(1);
+  });
+
+  it('reports an unavailable login window without touching the Hub', async () => {
+    const fetchImpl = fakeHub(new Set());
+    const keystore = createRemoteHubKeystore(dir, cipher);
+    const svc = createRemoteHubService({
+      keystore,
+      reuseSources: () => sources,
+      hostname: () => 'laptop',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    await expect(svc.addLogin({ url: HUB })).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(svc.addLogin({ url: 'nope' })).rejects.toMatchObject({ code: 'invalid_url' });
+  });
+
+  it('is reachable over the IPC bridge', async () => {
+    const { svc, hubSavesToken } = loginService(fakeHub(new Set()));
+    const res = handleRemoteHubBridgeMessage(
+      { type: REMOTE_HUB_BRIDGE_REQUEST, id: 'r1', op: 'addLogin', args: { url: HUB } },
+      svc,
+    );
+    await hubSavesToken('jwt-1');
+    expect(await res).toMatchObject({ ok: true, result: { hub: { url: HUB } } });
   });
 });
 

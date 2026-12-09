@@ -53500,8 +53500,8 @@ paths:
     post:
       tags:
         - Local
-      summary: Add a remote Hub by personal API key or by reusing a saved sign-in
-      description: The key is checked with the connection probe and `/api/auth/me` on the Hub, then stored encrypted by the desktop app. `reuse` with a saved sign-in mints a dedicated key named `Agent Hub desktop (<hostname>)`. Adding a URL that is already stored replaces it.
+      summary: Add a remote Hub by signing in on its login page, by personal API key, or by reusing a saved sign-in
+      description: The key is checked with the connection probe and `/api/auth/me` on the Hub, then stored encrypted by the desktop app. `login` opens the Hub's login page in a desktop app window and, once the person signs in, mints a dedicated key named `Agent Hub desktop (<hostname>)` with the JWT, which is never stored. `reuse` with a saved sign-in mints the same kind of key. Adding a URL that is already stored replaces it and revokes a key this app minted for it. `login` answers 400 `cancelled` when the window is closed without signing in, 409 `busy` when a sign-in window for that Hub is already open, and 504 `timeout` when the window stayed open too long.
       requestBody:
         content:
           application/json:
@@ -53542,6 +53542,22 @@ paths:
                   required:
                     - source
                     - url
+                - type: object
+                  properties:
+                    source:
+                      type: string
+                      enum:
+                        - login
+                    url:
+                      type: string
+                      minLength: 1
+                    label:
+                      type: string
+                      maxLength: 100
+                  required:
+                    - source
+                    - url
+                  description: Open the Hub's own login page in a desktop app window. The JWT it issues mints a personal key and is then discarded; the request waits until the person signs in or closes the window.
               description: Body for POST /api/local/remote-hubs.
       responses:
         "201":

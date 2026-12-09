@@ -79,6 +79,7 @@ export default function AddProjectDialog({
   const [candidates, setCandidates] = useState<RemoteHubReuseCandidateWire[]>([]);
   const [hubUrl, setHubUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [useApiKey, setUseApiKey] = useState(false);
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [hub, setHub] = useState<RemoteHubWire | null>(null);
 
@@ -211,11 +212,16 @@ export default function AddProjectDialog({
       await showProjects(res.hub, stale);
     } catch (err) {
       if (stale()) return;
-      const rejected = (err as { code?: string })?.code === 'signed_out';
+      const code = (err as { code?: string })?.code;
+      // Closing the Hub's sign-in window is the person's own choice.
+      if (code === 'cancelled') return;
+      const rejected = code === 'signed_out';
       if (rejected) setNeedsSignIn(true);
       setError(
         rejected
-          ? 'The Hub rejected this sign-in. Check the key and try again.'
+          ? body.source === 'manual'
+            ? 'The Hub rejected this sign-in. Check the key and try again.'
+            : 'The Hub rejected this sign-in. Try again.'
           : errorMessage(err, 'Could not sign in to the Hub'),
       );
     } finally {
@@ -474,49 +480,81 @@ export default function AddProjectDialog({
             )}
             {needsSignIn && (
               <div className="space-y-3 rounded-lg border border-gray-800 p-3">
-                {reuseCandidate && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={busy !== null}
-                    onClick={() => void signIn({ source: 'reuse', url: reuseCandidate.url })}
-                    className={SECONDARY}
+                    onClick={() =>
+                      void signIn({
+                        source: 'login',
+                        url: normalizeHubUrl(hubUrl) ?? hubUrl.trim(),
+                      })
+                    }
+                    className={PRIMARY}
+                    data-testid="add-project-sign-in-hub"
                   >
                     {busy === 'sign-in' && <Loader2 size={14} className="animate-spin" />}
-                    Use my existing sign-in
+                    Sign in
                   </button>
+                  {reuseCandidate && (
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void signIn({ source: 'reuse', url: reuseCandidate.url })}
+                      className={SECONDARY}
+                    >
+                      Use my existing sign-in
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-gray-500">
+                  {busy === 'sign-in'
+                    ? "Finish signing in in the Hub's window."
+                    : "Opens the Hub's sign-in page. This computer keeps a key for the Hub in its keychain, shared by every project from it."}
+                </p>
+                {!useApiKey ? (
+                  <button
+                    type="button"
+                    onClick={() => setUseApiKey(true)}
+                    className="text-xs text-blue-300 hover:underline"
+                    data-testid="add-project-use-api-key"
+                  >
+                    Use an API key instead
+                  </button>
+                ) : (
+                  <>
+                    <label className="block text-xs text-gray-400">
+                      Personal API key
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.target.value)}
+                        placeholder="ahub_..."
+                        className={`${INPUT} font-mono`}
+                        data-testid="add-project-api-key"
+                      />
+                      <span className="mt-1 block text-gray-500">
+                        Create one on the Hub under Settings, Account, API keys.
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy !== null || !apiKey.trim()}
+                      onClick={() =>
+                        void signIn({
+                          source: 'manual',
+                          url: normalizeHubUrl(hubUrl) ?? hubUrl.trim(),
+                          apiKey: apiKey.trim(),
+                        })
+                      }
+                      className={SECONDARY}
+                      data-testid="add-project-sign-in"
+                    >
+                      Sign in with key
+                    </button>
+                  </>
                 )}
-                <label className="block text-xs text-gray-400">
-                  {reuseCandidate ? 'Or a personal API key' : 'Personal API key'}
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="ahub_..."
-                    className={`${INPUT} font-mono`}
-                    data-testid="add-project-api-key"
-                  />
-                  <span className="mt-1 block text-gray-500">
-                    Create one on the Hub under Settings, Account, API keys. It is stored in this
-                    computer&apos;s keychain and shared by every project from this Hub.
-                  </span>
-                </label>
-                <button
-                  type="button"
-                  disabled={busy !== null || !apiKey.trim()}
-                  onClick={() =>
-                    void signIn({
-                      source: 'manual',
-                      url: normalizeHubUrl(hubUrl) ?? hubUrl.trim(),
-                      apiKey: apiKey.trim(),
-                    })
-                  }
-                  className={PRIMARY}
-                  data-testid="add-project-sign-in"
-                >
-                  {busy === 'sign-in' && <Loader2 size={14} className="animate-spin" />}
-                  Sign in
-                </button>
               </div>
             )}
             {!needsSignIn && (

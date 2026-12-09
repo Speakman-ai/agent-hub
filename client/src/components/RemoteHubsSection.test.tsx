@@ -284,15 +284,49 @@ describe('RemoteHubsSection', () => {
     render(<RemoteHubsSection />);
     fireEvent.click(await screen.findByTestId('remote-hub-sign-in-again-h1'));
     expect(screen.getByLabelText('Hub URL')).toHaveValue('https://hub.example.com');
-    fireEvent.change(screen.getByLabelText(/Personal API key/), { target: { value: 'ahub_new' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() =>
       expect(mocked.addRemoteHub).toHaveBeenCalledWith({
-        source: 'manual',
+        source: 'login',
         url: 'https://hub.example.com',
-        apiKey: 'ahub_new',
       }),
     );
+  });
+
+  it("signs in through the Hub's page by default, with the API key behind a link", async () => {
+    mocked.listRemoteHubs.mockResolvedValue({ available: true, hubs: [], reuseCandidates: [] });
+    mocked.addRemoteHub.mockResolvedValue({ hub: hub(), replacedKeyRevoke: { status: 'skipped' } });
+    render(<RemoteHubsSection />);
+    fireEvent.click(await screen.findByText('Sign in to a Hub'));
+    expect(screen.queryByLabelText(/Personal API key/)).toBeNull();
+    expect(screen.getByTestId('remote-hub-sign-in')).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Hub URL'), {
+      target: { value: 'https://hub.example.com' },
+    });
+    fireEvent.click(screen.getByTestId('remote-hub-sign-in'));
+    await waitFor(() =>
+      expect(mocked.addRemoteHub).toHaveBeenCalledWith({
+        source: 'login',
+        url: 'https://hub.example.com',
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId('remote-hub-add')).toBeNull());
+  });
+
+  it('says nothing when the sign-in window is closed without signing in', async () => {
+    mocked.listRemoteHubs.mockResolvedValue({ available: true, hubs: [], reuseCandidates: [] });
+    mocked.addRemoteHub.mockRejectedValue(
+      Object.assign(new Error('The sign-in window was closed.'), { code: 'cancelled' }),
+    );
+    render(<RemoteHubsSection />);
+    fireEvent.click(await screen.findByText('Sign in to a Hub'));
+    fireEvent.change(screen.getByLabelText('Hub URL'), {
+      target: { value: 'https://hub.example.com' },
+    });
+    fireEvent.click(screen.getByTestId('remote-hub-sign-in'));
+    await waitFor(() => expect(screen.getByTestId('remote-hub-sign-in')).toBeEnabled());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('remote-hub-add')).toBeInTheDocument();
   });
 
   it('has no Sign in again for a Hub that is signed in', async () => {
@@ -327,10 +361,11 @@ describe('RemoteHubsSection', () => {
     fireEvent.change(screen.getByLabelText('Hub URL'), {
       target: { value: 'https://hub.example.com' },
     });
+    fireEvent.click(screen.getByText('Use an API key instead'));
     fireEvent.change(screen.getByLabelText(/Personal API key/), {
       target: { value: 'ahub_secret' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with key' }));
     await waitFor(() =>
       expect(mocked.addRemoteHub).toHaveBeenCalledWith({
         source: 'manual',

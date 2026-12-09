@@ -24,8 +24,11 @@ const STATUS_BY_CODE: Record<string, number> = {
   // Not 401: the web client treats a 401 from its own server as a dead session.
   signed_out: 422,
   unknown_hub: 404,
-  // Another add, re-verify or remove on the same Hub is still running.
+  // Another add, re-verify or remove on the same Hub is still running, or
+  // its sign-in window is already open.
   busy: 409,
+  // The person closed the sign-in window without signing in.
+  cancelled: 400,
   unreachable: 502,
   mint_failed: 502,
   keystore_unavailable: 503,
@@ -43,6 +46,8 @@ function sendBridgeError(res: Response, err: unknown) {
 
 export interface LocalRemoteHubsDeps {
   broadcast?: (data: Record<string, unknown>) => void;
+  /** A Hub's key changed: let the gateway retry a signed-out Hub right away. */
+  onKeyChanged?: () => void;
 }
 
 /** What main returns for an add: the stored Hub and the fate of a key it replaced. */
@@ -113,18 +118,22 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
     }
     const body = parsed.data;
     try {
+      const bridge = getRemoteHubBridge();
       const result =
         body.source === 'manual'
-          ? await getRemoteHubBridge().request<AddResult>('addManual', {
+          ? await bridge.request<AddResult>('addManual', {
               url: body.url,
               apiKey: body.apiKey,
               label: body.label,
             })
-          : await getRemoteHubBridge().request<AddResult>('addReuse', {
+          : await bridge.request<AddResult>(body.source === 'login' ? 'addLogin' : 'addReuse', {
               url: body.url,
               label: body.label,
             });
       changed();
+      try {
+        deps.onKeyChanged?.();
+      } catch {}
       res.status(201).json({ hub: result.hub, replacedKeyRevoke: result.replacedKeyRevoke });
     } catch (err) {
       sendBridgeError(res, err);

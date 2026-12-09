@@ -105,6 +105,16 @@ export const AddRemoteHubBody = z
       url: z.string().min(1, 'url is required'),
       label: z.string().max(100).optional(),
     }),
+    z
+      .object({
+        source: z.literal('login'),
+        url: z.string().min(1, 'url is required'),
+        label: z.string().max(100).optional(),
+      })
+      .openapi({
+        description:
+          "Open the Hub's own login page in a desktop app window. The JWT it issues mints a personal key and is then discarded; the request waits until the person signs in or closes the window.",
+      }),
   ])
   .openapi({ description: 'Body for POST /api/local/remote-hubs.' });
 
@@ -208,9 +218,10 @@ registerPath({
   method: 'post',
   path: '/api/local/remote-hubs',
   tags: ['Local'],
-  summary: 'Add a remote Hub by personal API key or by reusing a saved sign-in',
+  summary:
+    'Add a remote Hub by signing in on its login page, by personal API key, or by reusing a saved sign-in',
   description:
-    'The key is checked with the connection probe and `/api/auth/me` on the Hub, then stored encrypted by the desktop app. `reuse` with a saved sign-in mints a dedicated key named `Agent Hub desktop (<hostname>)`. Adding a URL that is already stored replaces it.',
+    "The key is checked with the connection probe and `/api/auth/me` on the Hub, then stored encrypted by the desktop app. `login` opens the Hub's login page in a desktop app window and, once the person signs in, mints a dedicated key named `Agent Hub desktop (<hostname>)` with the JWT, which is never stored. `reuse` with a saved sign-in mints the same kind of key. Adding a URL that is already stored replaces it and revokes a key this app minted for it. `login` answers 400 `cancelled` when the window is closed without signing in, 409 `busy` when a sign-in window for that Hub is already open, and 504 `timeout` when the window stayed open too long.",
   request: { body: { content: { 'application/json': { schema: AddRemoteHubBody } } } },
   responses: {
     201: {

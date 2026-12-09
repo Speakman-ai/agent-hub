@@ -3204,7 +3204,13 @@ app.use(createSessionFolderRoutes(routeDeps));
 app.use(createProjectGroupRoutes(routeDeps));
 app.use(createMeBrowserProfilesRoutes(routeDeps));
 app.use(createApprovalsRoutes(routeDeps));
-app.use(createLocalRemoteHubsRoutes({ broadcast }));
+app.use(
+  createLocalRemoteHubsRoutes({
+    broadcast,
+    // Read at request time: the gateway is created further down.
+    onKeyChanged: () => hubGatewayWs?.sync(),
+  }),
+);
 app.use(createDesktopRunnersRoutes());
 app.use(
   createChromeExtensionRoutes({

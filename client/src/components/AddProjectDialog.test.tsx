@@ -109,6 +109,7 @@ describe('AddProjectDialog', () => {
     await enterHub('https://hub.example.com');
     expect(screen.queryByTestId('add-project-signed-in')).toBeNull();
     fireEvent.click(screen.getByTestId('add-project-hub-continue'));
+    fireEvent.click(screen.getByTestId('add-project-use-api-key'));
     fireEvent.change(screen.getByTestId('add-project-api-key'), { target: { value: 'ahub_x' } });
     fireEvent.click(screen.getByTestId('add-project-sign-in'));
     expect(await screen.findByTestId('add-project-hub-project-acme')).toBeInTheDocument();
@@ -117,6 +118,40 @@ describe('AddProjectDialog', () => {
       url: 'https://hub.example.com',
       apiKey: 'ahub_x',
     });
+  });
+
+  it("signs in through the Hub's page, lists the projects and defaults to No folder", async () => {
+    mocked.listRemoteHubs.mockResolvedValue({ available: true, hubs: [], reuseCandidates: [] });
+    mocked.addRemoteHub.mockResolvedValue({ hub: HUB, replacedKeyRevoke: { status: 'skipped' } });
+    renderDialog();
+    await waitFor(() => expect(mocked.listRemoteHubs).toHaveBeenCalled());
+    await enterHub('hub.example.com');
+    fireEvent.click(screen.getByTestId('add-project-hub-continue'));
+    // The API key is a fallback behind a link.
+    expect(screen.queryByTestId('add-project-api-key')).toBeNull();
+    fireEvent.click(screen.getByTestId('add-project-sign-in-hub'));
+    expect(await screen.findByTestId('add-project-hub-project-acme')).toBeInTheDocument();
+    expect(mocked.addRemoteHub).toHaveBeenCalledWith({
+      source: 'login',
+      url: 'https://hub.example.com',
+    });
+    fireEvent.click(screen.getByTestId('add-project-hub-project-beta'));
+    expect(screen.getByRole('radio', { name: /No folder/ })).toBeChecked();
+  });
+
+  it('stays on the sign-in step quietly when the sign-in window is closed', async () => {
+    mocked.listRemoteHubs.mockResolvedValue({ available: true, hubs: [], reuseCandidates: [] });
+    mocked.addRemoteHub.mockRejectedValue(
+      Object.assign(new Error('The sign-in window was closed.'), { code: 'cancelled' }),
+    );
+    renderDialog();
+    await waitFor(() => expect(mocked.listRemoteHubs).toHaveBeenCalled());
+    await enterHub('https://hub.example.com');
+    fireEvent.click(screen.getByTestId('add-project-hub-continue'));
+    fireEvent.click(screen.getByTestId('add-project-sign-in-hub'));
+    await waitFor(() => expect(screen.getByTestId('add-project-sign-in-hub')).toBeEnabled());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocked.listRemoteHubProjects).not.toHaveBeenCalled();
   });
 
   it('offers to add the git remote when the checkout has none', async () => {
@@ -272,9 +307,10 @@ describe('AddProjectDialog', () => {
     expect(await screen.findByTestId('add-project-signed-in')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('add-project-hub-continue'));
     // The cached "signed in" is gone and the sign-in controls are back.
-    expect(await screen.findByTestId('add-project-api-key')).toBeInTheDocument();
+    expect(await screen.findByTestId('add-project-sign-in-hub')).toBeInTheDocument();
     expect(screen.queryByTestId('add-project-signed-in')).toBeNull();
     expect(screen.getByRole('alert')).toHaveTextContent('no longer works');
+    fireEvent.click(screen.getByTestId('add-project-use-api-key'));
     fireEvent.change(screen.getByTestId('add-project-api-key'), { target: { value: 'ahub_new' } });
     fireEvent.click(screen.getByTestId('add-project-sign-in'));
     expect(await screen.findByTestId('add-project-hub-project-beta')).toBeInTheDocument();
@@ -305,7 +341,7 @@ describe('AddProjectDialog', () => {
     fireEvent.click(screen.getByTestId('add-project-hub-continue'));
     fireEvent.click(await screen.findByTestId('add-project-hub-project-beta'));
     fireEvent.click(screen.getByTestId('add-project-submit'));
-    expect(await screen.findByTestId('add-project-api-key')).toBeInTheDocument();
+    expect(await screen.findByTestId('add-project-sign-in-hub')).toBeInTheDocument();
     expect(screen.getByTestId('add-project-hub-url')).toHaveValue('https://hub.example.com');
     expect(onAdded).not.toHaveBeenCalled();
   });
