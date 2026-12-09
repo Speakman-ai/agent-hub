@@ -1,0 +1,107 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": { "Version": "0.76.2" },
+  "ArtifactName": ".",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "infra/Dockerfile",
+      "Class": "config",
+      "Type": "dockerfile",
+      "MisconfSummary": { "Successes": 19, "Failures": 2 },
+      "Misconfigurations": [
+        {
+          "Type": "Dockerfile Security Check",
+          "ID": "DS-0002",
+          "Title": "Image user should not be 'root'",
+          "Description": "Running containers with 'root' user can lead to a container escape situation.",
+          "Message": "Specify at least 1 USER command in Dockerfile with non-root user as argument",
+          "Namespace": "builtin.dockerfile.DS002",
+          "Resolution": "Add 'USER <non root user name>' line to the Dockerfile",
+          "Severity": "HIGH",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0002",
+          "Status": "FAIL",
+          "CauseMetadata": { "Provider": "Dockerfile", "Service": "general" }
+        },
+        {
+          "Type": "Dockerfile Security Check",
+          "ID": "DS-0026",
+          "Title": "No HEALTHCHECK defined",
+          "Description": "You should add HEALTHCHECK instruction in your docker container images.",
+          "Message": "Add HEALTHCHECK instruction in your Dockerfile",
+          "Resolution": "Add HEALTHCHECK instruction in Dockerfile",
+          "Severity": "LOW",
+          "Status": "FAIL",
+          "CauseMetadata": { "Provider": "Dockerfile", "Service": "general" }
+        }
+      ]
+    },
+    {
+      "Target": "infra/main.tf",
+      "Class": "config",
+      "Type": "terraform",
+      "MisconfSummary": { "Successes": 40, "Failures": 2 },
+      "Misconfigurations": [
+        {
+          "Type": "Terraform Security Check",
+          "ID": "AWS-0086",
+          "Title": "S3 Access block should block public ACL.",
+          "Description": "S3 buckets should block public ACLs on buckets and any objects they contain.",
+          "Message": "No public access block so not blocking public acls",
+          "Resolution": "Enable blocking any PUT calls with a public ACL specified",
+          "Severity": "HIGH",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/aws-0086",
+          "Status": "FAIL",
+          "CauseMetadata": {
+            "Resource": "aws_s3_bucket.public",
+            "Provider": "AWS",
+            "Service": "s3",
+            "StartLine": 12,
+            "EndLine": 15,
+            "Code": {
+              "Lines": [
+                { "Number": 12, "Content": "resource \"aws_s3_bucket\" \"public\" {", "IsCause": true, "Truncated": false },
+                { "Number": 13, "Content": "  bucket = \"acme-public\"", "IsCause": true, "Truncated": false },
+                { "Number": 14, "Content": "  acl    = \"public-read\"", "IsCause": true, "Truncated": false },
+                { "Number": 15, "Content": "}", "IsCause": true, "Truncated": false }
+              ]
+            }
+          }
+        },
+        {
+          "Type": "Terraform Security Check",
+          "ID": "AWS-0089",
+          "Title": "S3 Bucket Logging",
+          "Description": "Ensures S3 bucket logging is enabled.",
+          "Message": "Bucket has logging disabled",
+          "Resolution": "Add a logging block to the resource",
+          "Severity": "MEDIUM",
+          "Status": "FAIL",
+          "CauseMetadata": {
+            "Resource": "aws_s3_bucket.public",
+            "Provider": "AWS",
+            "Service": "s3",
+            "StartLine": 12,
+            "EndLine": 15
+          }
+        },
+        {
+          "Type": "Terraform Security Check",
+          "ID": "AWS-0092",
+          "Title": "S3 Buckets not publicly accessible through ACL.",
+          "Description": "Buckets should not have ACLs that allow public access.",
+          "Message": "Bucket does not have a public ACL",
+          "Severity": "HIGH",
+          "Status": "PASS",
+          "CauseMetadata": { "Resource": "aws_s3_bucket.private", "StartLine": 20, "EndLine": 22 }
+        }
+      ]
+    },
+    {
+      "Target": "k8s/deploy.yaml",
+      "Class": "config",
+      "Type": "kubernetes",
+      "MisconfSummary": { "Successes": 30, "Failures": 0 }
+    }
+  ]
+}
