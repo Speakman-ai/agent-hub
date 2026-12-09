@@ -21,6 +21,7 @@ const STATE_COLOR: Record<EvidenceItemState, string> = {
   failed: colors.red400,
   stale: colors.amber400,
   unverified: colors.amber400,
+  unverifiable: colors.gray400,
 };
 
 const TONE_COLOR: Record<string, string> = {

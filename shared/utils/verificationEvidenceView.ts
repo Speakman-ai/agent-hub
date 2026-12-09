@@ -5,14 +5,14 @@
  * one place.
  */
 
-export type EvidenceItemState = 'passed' | 'failed' | 'stale' | 'unverified';
+export type EvidenceItemState = 'passed' | 'failed' | 'stale' | 'unverified' | 'unverifiable';
 
 export interface EvidenceRecord {
   id: string;
   featureId: string;
   featureName: string;
   proof: string[];
-  result: 'pass' | 'fail';
+  result: 'pass' | 'fail' | 'unverifiable';
   commitSha: string | null;
   note: string | null;
   artifactId: string | null;
@@ -25,7 +25,7 @@ export interface FeatureVerificationRecord {
   featureName: string;
   proof: string[];
   changedPaths: string[];
-  state: 'missing' | 'stale' | 'failed' | 'passed';
+  state: 'missing' | 'stale' | 'failed' | 'passed' | 'unverifiable';
   latest: EvidenceRecord | null;
 }
 
@@ -66,6 +66,7 @@ export const EVIDENCE_STATE_LABELS: Record<EvidenceItemState, string> = {
   failed: 'Failed',
   stale: 'Stale: files changed since capture',
   unverified: 'Unverified',
+  unverifiable: 'Not verifiable here',
 };
 
 const FEATURE_STATE: Record<FeatureVerificationRecord['state'], EvidenceItemState> = {
@@ -73,6 +74,13 @@ const FEATURE_STATE: Record<FeatureVerificationRecord['state'], EvidenceItemStat
   stale: 'stale',
   failed: 'failed',
   passed: 'passed',
+  unverifiable: 'unverifiable',
+};
+
+const RESULT_STATE: Record<EvidenceRecord['result'], EvidenceItemState> = {
+  pass: 'passed',
+  fail: 'failed',
+  unverifiable: 'unverifiable',
 };
 
 function strings(v: unknown): string[] {
@@ -125,7 +133,7 @@ export function buildEvidenceView(
     // No changed-feature mapping to judge freshness against; show what was recorded.
     skipLine = gate.message || 'Verification skipped.';
     items = newestPerFeature(evidence).map((ev) =>
-      item(ev.featureId, ev.featureName, ev.result === 'pass' ? 'passed' : 'failed', [], ev),
+      item(ev.featureId, ev.featureName, RESULT_STATE[ev.result] ?? 'failed', [], ev),
     );
   } else {
     items = (Array.isArray(gate.features) ? gate.features : []).map((f) =>
@@ -144,6 +152,7 @@ export function buildEvidenceView(
   const failed = count('failed');
   const stale = count('stale');
   const passed = count('passed');
+  const unverifiable = count('unverifiable');
 
   let headline: string;
   let tone: EvidenceView['tone'];
@@ -162,8 +171,14 @@ export function buildEvidenceView(
   } else if (stale > 0) {
     headline = `${stale} stale`;
     tone = 'warn';
+  } else if (passed === 0) {
+    headline = `${unverifiable} not verifiable here`;
+    tone = 'muted';
   } else {
-    headline = `${passed} passed`;
+    headline =
+      unverifiable > 0
+        ? `${passed} passed, ${unverifiable} not verifiable here`
+        : `${passed} passed`;
     tone = 'ok';
   }
 

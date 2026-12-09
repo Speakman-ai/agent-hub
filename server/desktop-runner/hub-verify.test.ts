@@ -136,6 +136,59 @@ describe('answerVerifyFrame', () => {
   });
 });
 
+describe('answerVerifyFrame: unverifiable needs a note', () => {
+  it.each([null, '   '])(
+    'persists nothing for an unverifiable frame with note %j',
+    async (note) => {
+      const evidence = evidenceStore();
+      const store = vi.fn((input: Parameters<typeof storeVerificationEvidence>[1]) =>
+        storeVerificationEvidence(evidence.deps, input),
+      );
+      const r = await answerVerifyFrame(
+        {
+          getSession: (id: string) => runnerSession(id),
+          ownerOf: () => OWNER,
+          store,
+          list: () => [],
+        } as never,
+        OWNER,
+        MACHINE,
+        {
+          type: 'verify-record',
+          requestId: 'r1',
+          sessionId: 's1',
+          featureId: 'kanban-board',
+          featureName: 'Kanban board',
+          proof: [],
+          result: 'unverifiable',
+          headSha: null,
+          fingerprint: 'f',
+          note,
+          screenshot: null,
+          features: [{ featureId: 'kanban-board', fingerprint: 'f' }],
+        },
+      );
+      expect(r).toMatchObject({ ok: false });
+      expect(evidence.rows).toHaveLength(0);
+    },
+  );
+
+  it('the storage boundary itself refuses an unverifiable row without a note', async () => {
+    const evidence = evidenceStore();
+    await expect(
+      storeVerificationEvidence(evidence.deps, {
+        sessionId: 's1',
+        feature: { id: 'f', name: 'F', proof: [] },
+        result: 'unverifiable',
+        headSha: null,
+        fingerprint: 'fp',
+        note: ' ',
+      }),
+    ).rejects.toThrow(/note/);
+    expect(evidence.rows).toHaveLength(0);
+  });
+});
+
 describe('evidenceForGate', () => {
   const row = (id: string, featureId: string, fingerprint: string): VerificationEvidence =>
     ({ id, featureId, fingerprint }) as VerificationEvidence;

@@ -65,6 +65,8 @@ import {
 import { clipUtf8StringToMaxBytes } from '../utf8-clip.js';
 import {
   formatVerificationGateMarkdown,
+  parseVerifyAction,
+  verifyRecordedHeader,
   type RecordVerificationOutcome,
   type VerificationGate,
   type VerificationResult,
@@ -330,6 +332,44 @@ export function __resetPreviewDocumentGuardsForTests(): void {
 const VERIFICATION_UNAVAILABLE_MARKDOWN =
   '## Preview tool\nVerification evidence is not available on this server, so `verify` / `verify_status` cannot run.';
 
+async function recordVerifyOutcome(
+  verification: PreviewVerificationDeps,
+  feature: string,
+  result: VerificationResult,
+  note: string | undefined,
+  screenshot: { body: Buffer; contentType: string } | null,
+  trailer: string[],
+): Promise<BrowserReActStepOutcome> {
+  let rec: RecordVerificationOutcome;
+  try {
+    rec = await verification.record({ feature, result, note, screenshot });
+  } catch (e) {
+    rec = { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  if (!rec.ok) {
+    return outcome(
+      `## Preview: verify\nEvidence not recorded: ${rec.error}`,
+      1,
+      'verify_failed',
+      'Verification not recorded',
+      { errorLine: rec.error },
+    );
+  }
+  return outcome(
+    [
+      '## Preview: verify',
+      '',
+      verifyRecordedHeader(result, rec.evidence.featureName),
+      '',
+      formatVerificationGateMarkdown(rec.gate),
+      ...trailer,
+    ].join('\n'),
+    result === 'fail' ? 1 : 0,
+    `verify:${rec.evidence.featureId}:${result}`,
+    `Verification ${result}: ${rec.evidence.featureName}`,
+  );
+}
+
 function outcome(
   markdown: string,
   hostExit: number,
@@ -492,10 +532,10 @@ async function runPreviewReActStepInner(
     );
   }
   if (op === 'verify') {
-    const result = (input.result ?? '').trim().toLowerCase();
-    if (!input.feature?.trim() || (result !== 'pass' && result !== 'fail')) {
+    const parsed = parseVerifyAction(input);
+    if (!parsed.ok) {
       return outcome(
-        '## Preview tool error\n`verify` requires `feature` (id, name or alias) and `result` ("pass" or "fail").',
+        `## Preview tool error\n${parsed.error}`,
         1,
         'bad_verify',
         'Invalid verify action',
@@ -507,6 +547,18 @@ async function runPreviewReActStepInner(
         2,
         'verify_unwired',
         'Verification unavailable',
+      );
+    }
+    // Nothing on screen proves an unverifiable feature, and the usual reason
+    // is that the preview cannot show it, so it records without a capture.
+    if (parsed.result === 'unverifiable') {
+      return recordVerifyOutcome(
+        deps.verification,
+        parsed.feature,
+        parsed.result,
+        input.note,
+        null,
+        [],
       );
     }
   }
@@ -960,43 +1012,22 @@ async function runPreviewReActStepInner(
           { errorLine: r.error },
         );
       }
-      const result = (input.result ?? '').trim().toLowerCase() as VerificationResult;
-      let rec: RecordVerificationOutcome;
-      try {
-        rec = await deps.verification!.record({
-          feature: input.feature!.trim(),
-          result,
-          note: input.note,
-          screenshot,
-        });
-      } catch (e) {
-        rec = { ok: false, error: e instanceof Error ? e.message : String(e) };
-      }
-      if (!rec.ok) {
+      const parsed = parseVerifyAction(input);
+      if (!parsed.ok) {
         return outcome(
-          `## Preview: verify\nEvidence not recorded: ${rec.error}`,
+          `## Preview tool error\n${parsed.error}`,
           1,
-          'verify_failed',
-          'Verification not recorded',
-          { errorLine: rec.error },
+          'bad_verify',
+          'Invalid verify action',
         );
       }
-      const header =
-        result === 'fail'
-          ? `Recorded **fail** for ${rec.evidence.featureName}. Fix the code before committing, then re-run the steps and record \`verify\` again.`
-          : `Recorded **pass** for ${rec.evidence.featureName} (screenshot saved as verification evidence).`;
-      return outcome(
-        [
-          '## Preview: verify',
-          '',
-          header,
-          '',
-          formatVerificationGateMarkdown(rec.gate),
-          ...surfaceObservationLines('preview', currentPageUrl(host), origin),
-        ].join('\n'),
-        result === 'fail' ? 1 : 0,
-        `verify:${rec.evidence.featureId}:${result}`,
-        `Verification ${result}: ${rec.evidence.featureName}`,
+      return recordVerifyOutcome(
+        deps.verification!,
+        parsed.feature,
+        parsed.result,
+        input.note,
+        screenshot,
+        surfaceObservationLines('preview', currentPageUrl(host), origin),
       );
     }
     default: {

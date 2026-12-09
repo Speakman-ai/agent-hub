@@ -565,6 +565,14 @@ describe('screencast and verify frames', () => {
       }).ok,
     ).toBe(false);
     expect(parseRunnerToHubFrame({ ...record, result: 'maybe' }).ok).toBe(false);
+    expect(
+      parseRunnerToHubFrame({
+        ...record,
+        result: 'unverifiable',
+        note: 'desktop only',
+        screenshot: null,
+      }),
+    ).toMatchObject({ ok: true, frame: { result: 'unverifiable', screenshot: null } });
     expect(parseRunnerToHubFrame({ ...record, features: undefined }).ok).toBe(false);
     expect(
       parseRunnerToHubFrame({

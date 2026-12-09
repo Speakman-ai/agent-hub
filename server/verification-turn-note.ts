@@ -111,9 +111,28 @@ function postNote(sessionId: string, gate: VerificationGate, deps: VerificationT
   });
 }
 
-/** Reminder to lead the next turn with, while the last gate is unverified or failed. */
-export function pendingVerificationNotice(sessionId: string): string | null {
-  const gate = pendingGate.get(sessionId);
-  if (!gate) return null;
+/**
+ * Reminder to lead the next turn with, while the last gate is unverified or
+ * failed. The gate is computed again first: between turns Finalize may have
+ * shipped the commit, or evidence may have been recorded, and a reminder
+ * about either sends the agent back to the preview for nothing.
+ */
+export async function pendingVerificationNotice(
+  sessionId: string,
+  deps: VerificationDeps,
+): Promise<string | null> {
+  if (!pendingGate.has(sessionId)) return null;
+  let gate: VerificationGate | null;
+  try {
+    gate = await getSessionVerificationGate(deps, sessionId);
+  } catch (err) {
+    console.warn('[verification] turn-start gate failed:', (err as Error).message);
+    gate = null;
+  }
+  if (!gate || (gate.status !== 'failed' && gate.status !== 'needs_verification')) {
+    pendingGate.delete(sessionId);
+    return null;
+  }
+  pendingGate.set(sessionId, gate);
   return `[Agent Hub] ${gate.message} Check with {"tool":"preview","op":"verify_status"}.`;
 }

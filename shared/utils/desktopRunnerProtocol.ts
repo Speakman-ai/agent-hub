@@ -699,6 +699,10 @@ export interface HubScreencastNavigateFrame {
 
 // Preview verify: the machine has the code, the Hub keeps the evidence.
 
+/** `unverifiable`: the preview cannot exercise the feature; the note says why. */
+export const VERIFY_RESULTS = ['pass', 'fail', 'unverifiable'] as const;
+export type VerifyResult = (typeof VERIFY_RESULTS)[number];
+
 export interface RunnerVerifyRecordFrame {
   type: 'verify-record';
   requestId: string;
@@ -706,7 +710,7 @@ export interface RunnerVerifyRecordFrame {
   featureId: string;
   featureName: string;
   proof: string[];
-  result: 'pass' | 'fail';
+  result: VerifyResult;
   headSha: string | null;
   fingerprint: string;
   note: string | null;
@@ -729,7 +733,7 @@ export interface VerifyEvidenceEntry {
   featureId: string;
   featureName: string;
   proof: string[];
-  result: 'pass' | 'fail';
+  result: VerifyResult;
   commitSha: string | null;
   fingerprint: string | null;
   note: string | null;
@@ -2243,7 +2247,7 @@ function evidenceEntry(raw: unknown): VerifyEvidenceEntry {
     featureId: text(e, 'featureId', 128),
     featureName: text(e, 'featureName', 256),
     proof: stringList(e, 'proof', 50, 1000),
-    result: oneOf(e, 'result', ['pass', 'fail'] as const),
+    result: oneOf(e, 'result', VERIFY_RESULTS),
     commitSha: optText(e, 'commitSha', 64),
     fingerprint: optText(e, 'fingerprint', 128),
     note: optText(e, 'note', 2000),
@@ -2498,7 +2502,7 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         featureId: text(o, 'featureId', 128),
         featureName: text(o, 'featureName', 256),
         proof: stringList(o, 'proof', 50, 1000),
-        result: oneOf(o, 'result', ['pass', 'fail'] as const),
+        result: oneOf(o, 'result', VERIFY_RESULTS),
         headSha: optText(o, 'headSha', 64),
         fingerprint: text(o, 'fingerprint', 128),
         note: optText(o, 'note', 2000),

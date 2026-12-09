@@ -12,7 +12,10 @@ const EvidenceComponent = registerComponent(
       featureId: z.string(),
       featureName: z.string(),
       proof: z.array(z.string()).openapi({ description: 'Proof statements from the feature map.' }),
-      result: z.enum(['pass', 'fail']),
+      result: z.enum(['pass', 'fail', 'unverifiable']).openapi({
+        description:
+          '`unverifiable`: this preview cannot exercise the feature (the note says why). It does not block the gate and is not a failure.',
+      }),
       commitSha: z.string().nullable().openapi({ description: 'Worktree HEAD at capture.' }),
       fingerprint: z.string().nullable().openapi({
         description: 'Hash of the feature’s changed files at capture; a mismatch means stale.',
@@ -39,7 +42,7 @@ const FeatureVerificationComponent = registerComponent(
     proof: z.array(z.string()),
     changedPaths: z.array(z.string()),
     fingerprint: z.string(),
-    state: z.enum(['missing', 'stale', 'failed', 'passed']),
+    state: z.enum(['missing', 'stale', 'failed', 'passed', 'unverifiable']),
     latest: EvidenceComponent.nullable(),
   }),
 );
@@ -57,7 +60,12 @@ const VerificationGateComponent = registerComponent(
           'feature_map_invalid',
           'base_unresolved',
           'no_mapped_changes',
+          'shipped',
         ])
+        .openapi({
+          description:
+            '`shipped`: the worktree is at a commit Finalize pushed (or a merged PR head of the session branch) with nothing on top.',
+        })
         .nullable(),
       message: z.string(),
       headSha: z.string().nullable(),
@@ -73,7 +81,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Verification evidence for a session’s changed features',
   description:
-    'Maps the session worktree’s changed files (against the merge base with origin/main, plus untracked files) to features in `.agent-hub/features.yaml` and reports, per feature, whether the dev agent recorded current preview evidence and whether it passed. Evidence is current when the feature’s changed files are unchanged since capture. Returns `skipped` with a reason when the project has no preview or feature map, or no changed file maps to a feature. Advisory only; it never blocks Finalize.',
+    'Maps the session worktree’s changed files (against the merge base with origin/main, plus untracked files) to features in `.agent-hub/features.yaml` and reports, per feature, whether the dev agent recorded current preview evidence and whether it passed. Evidence is current when the feature’s changed files are unchanged since capture. Returns `skipped` with a reason when the project has no preview or feature map, no changed file maps to a feature, or the worktree is at a commit that already shipped through Finalize. A feature recorded `unverifiable` (the preview cannot reach it) does not block the gate. Advisory only; it never blocks Finalize.',
   request: {
     params: z.object({ sessionId: z.string().openapi({ description: 'Session ID.' }) }),
   },

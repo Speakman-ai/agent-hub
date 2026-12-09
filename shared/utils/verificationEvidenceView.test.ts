@@ -1,7 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { buildEvidenceView, type VerificationGateRecord } from './verificationEvidenceView';
 
-const ev = (featureId: string, result: 'pass' | 'fail', id = `ev-${featureId}`) => ({
+const ev = (
+  featureId: string,
+  result: 'pass' | 'fail' | 'unverifiable',
+  id = `ev-${featureId}`,
+) => ({
   id,
   featureId,
   featureName: featureId.toUpperCase(),
@@ -72,5 +76,36 @@ describe('buildEvidenceView', () => {
     expect(view.items).toHaveLength(1);
     expect(view.items[0].state).toBe('failed');
     expect(view.unverifiedCount).toBe(0);
+  });
+
+  it('shows unverifiable features as not verifiable, never failed', () => {
+    const feature = (featureId: string, state: 'passed' | 'unverifiable') => ({
+      featureId,
+      featureName: featureId.toUpperCase(),
+      proof: [],
+      changedPaths: [],
+      state,
+      latest: ev(featureId, state === 'passed' ? 'pass' : 'unverifiable'),
+    });
+    const mixed = buildEvidenceView({
+      status: 'passed',
+      skipReason: null,
+      message: '',
+      evidence: [],
+      features: [feature('a', 'passed'), feature('b', 'unverifiable')],
+    })!;
+    expect(mixed.items.map((i) => i.stateLabel)).toEqual(['Passed', 'Not verifiable here']);
+    expect(mixed.headline).toBe('1 passed, 1 not verifiable here');
+    expect(mixed.tone).toBe('ok');
+    const only = buildEvidenceView({
+      status: 'skipped',
+      skipReason: 'shipped',
+      message: 'Verification skipped: this commit already shipped through Finalize.',
+      evidence: [ev('b', 'unverifiable')],
+      features: [],
+    })!;
+    expect(only.items[0].state).toBe('unverifiable');
+    expect(only.headline).toBe('1 not verifiable here');
+    expect(only.tone).toBe('muted');
   });
 });

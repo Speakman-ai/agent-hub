@@ -47,6 +47,7 @@ import {
   localPreviewPort,
   VERIFY_FEATURES_MAX,
   VERIFY_SCREENSHOT_MAX_BASE64,
+  type RunnerVerifyRecordFrame,
   type VerifyEvidenceEntry,
   type VerifyFeatureRef,
 } from '../../shared/utils/desktopRunnerProtocol.js';
@@ -54,13 +55,16 @@ import { HostWorktreeIo } from '../session-env/worktree-io.js';
 import {
   evaluateVerificationGate,
   formatVerificationGateMarkdown,
+  parseVerifyAction,
   resolveVerificationTarget,
   skippedGate,
   touchedFeaturesInWorktree,
   type TouchedFeature,
   type VerificationGate,
   type VerificationEvidence,
+  type VerificationResult,
   type VerificationWorktreeIo,
+  verifyRecordedHeader,
 } from '../verification-evidence.js';
 import type { LocalVerifyClient } from './local-host.js';
 
@@ -269,10 +273,10 @@ export async function runLocalPreviewReActStep(
   }
 
   if (op === 'verify') {
-    const result = (input.result ?? '').trim().toLowerCase();
-    if (!input.feature?.trim() || (result !== 'pass' && result !== 'fail')) {
+    const parsed = parseVerifyAction(input);
+    if (!parsed.ok) {
       return outcome(
-        '## Preview tool error\n`verify` requires `feature` (id, name or alias) and `result` ("pass" or "fail").',
+        `## Preview tool error\n${parsed.error}`,
         1,
         'bad_verify',
         'Invalid verify action',
@@ -288,7 +292,7 @@ export async function runLocalPreviewReActStep(
         'Verification unavailable on the desktop',
       );
     }
-    return runLocalVerify(sessionId, input, result, v, folder, deps);
+    return runLocalVerify(sessionId, input, parsed.result, v, folder, deps);
   }
 
   if (op === 'start') {
@@ -527,7 +531,7 @@ function offOriginError(url: string, origin: string): string | null {
 async function runLocalVerify(
   sessionId: string,
   input: PreviewReActActionInput,
-  result: 'pass' | 'fail',
+  result: VerificationResult,
   verification: LocalVerifyClient,
   folder: string,
   deps: LocalPreviewReActDeps,
@@ -543,31 +547,39 @@ async function runLocalVerify(
       { errorLine: target.error },
     );
   }
-  const snap = await deps.manager.refresh(sessionId);
-  const port = snap ? primaryLocalPort(snap) : null;
-  if (port === null)
-    return outcome(NO_LOCAL_PREVIEW_MARKDOWN, 2, 'no_preview', 'No preview running');
-  const origin = localPreviewOrigin(port);
+  // An unverifiable feature records without a capture: the usual reason is
+  // that the preview cannot show it, or is not running at all.
+  let screenshot: RunnerVerifyRecordFrame['screenshot'] = null;
+  let trailer: string[] = [];
+  if (result !== 'unverifiable') {
+    const snap = await deps.manager.refresh(sessionId);
+    const port = snap ? primaryLocalPort(snap) : null;
+    if (port === null)
+      return outcome(NO_LOCAL_PREVIEW_MARKDOWN, 2, 'no_preview', 'No preview running');
+    const origin = localPreviewOrigin(port);
 
-  // Capture what the preview shows right now; that image is the evidence.
-  const r = await deps.drive({ sessionId, origin, op: 'screenshot', args: {} });
-  const escaped = r.ok && r.url ? offOriginError(r.url, origin) : null;
-  if (escaped) void deps.drive({ sessionId, origin, op: 'navigate', args: { route: '/' } });
-  let error = escaped ?? (r.ok && r.imageBase64 ? null : (r.error ?? 'screenshot failed'));
-  if (!error && r.imageBase64!.length > VERIFY_SCREENSHOT_MAX_BASE64) {
-    error = 'the screenshot is too large to send to the Hub';
+    // Capture what the preview shows right now; that image is the evidence.
+    const r = await deps.drive({ sessionId, origin, op: 'screenshot', args: {} });
+    const escaped = r.ok && r.url ? offOriginError(r.url, origin) : null;
+    if (escaped) void deps.drive({ sessionId, origin, op: 'navigate', args: { route: '/' } });
+    let error = escaped ?? (r.ok && r.imageBase64 ? null : (r.error ?? 'screenshot failed'));
+    if (!error && r.imageBase64!.length > VERIFY_SCREENSHOT_MAX_BASE64) {
+      error = 'the screenshot is too large to send to the Hub';
+    }
+    if (error) {
+      return outcome(
+        `## Preview: verify\nCould not capture the preview, so nothing was recorded: ${error}`,
+        1,
+        r.error ?? 'verify_screenshot_failed',
+        'Verification screenshot failed',
+        { errorLine: error },
+      );
+    }
+    const mime =
+      (r.data as { mime?: string } | undefined)?.mime === 'image/png' ? 'image/png' : 'image/jpeg';
+    screenshot = { mime, data: r.imageBase64! };
+    trailer = surfaceObservationLines('preview', r.url ?? null, origin);
   }
-  if (error) {
-    return outcome(
-      `## Preview: verify\nCould not capture the preview, so nothing was recorded: ${error}`,
-      1,
-      r.error ?? 'verify_screenshot_failed',
-      'Verification screenshot failed',
-      { errorLine: error },
-    );
-  }
-  const mime =
-    (r.data as { mime?: string } | undefined)?.mime === 'image/png' ? 'image/png' : 'image/jpeg';
   const reply = await verification.record(sessionId, {
     // The gate's evidence is read back below, in batches, for the whole scope.
     features: [{ featureId: target.feature.id, fingerprint: target.fingerprint }],
@@ -578,7 +590,7 @@ async function runLocalVerify(
     headSha: target.headSha,
     fingerprint: target.fingerprint,
     note: input.note?.trim().slice(0, 2000) || null,
-    screenshot: { mime, data: r.imageBase64! },
+    screenshot,
   });
   if (!reply.ok) {
     return outcome(
@@ -611,18 +623,14 @@ async function runLocalVerify(
       headSha: scope.headSha,
     });
   }
-  const header =
-    result === 'fail'
-      ? `Recorded **fail** for ${name}. Fix the code before committing, then re-run the steps and record \`verify\` again.`
-      : `Recorded **pass** for ${name} (screenshot saved as verification evidence).`;
   return outcome(
     [
       '## Preview: verify',
       '',
-      header,
+      verifyRecordedHeader(result, name),
       '',
       formatVerificationGateMarkdown(gate),
-      ...surfaceObservationLines('preview', r.url ?? null, origin),
+      ...trailer,
     ].join('\n'),
     result === 'fail' ? 1 : 0,
     `verify:${target.feature.id}:${result}`,

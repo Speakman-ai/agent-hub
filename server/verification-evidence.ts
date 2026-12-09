@@ -32,9 +32,21 @@ import {
   type SaveSessionArtifactDeps,
 } from './artifacts/save-session-artifact.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
-import type { AgentLookup, Project, SessionRow, Stmts } from './types.js';
+import type {
+  AgentLookup,
+  FinalizeRunRow,
+  Project,
+  PullRequestRow,
+  SessionRow,
+  Stmts,
+} from './types.js';
 
-export type VerificationResult = 'pass' | 'fail';
+/**
+ * `unverifiable` means the preview cannot exercise the feature (a desktop-only
+ * feature in a hosted preview, a preview with no data to load it). It needs a
+ * note saying why, does not block the gate and is never a failure.
+ */
+export type VerificationResult = 'pass' | 'fail' | 'unverifiable';
 
 export interface VerificationEvidenceRow {
   id: string;
@@ -293,11 +305,12 @@ export type VerificationSkipReason =
   | 'no_feature_map'
   | 'feature_map_invalid'
   | 'base_unresolved'
-  | 'no_mapped_changes';
+  | 'no_mapped_changes'
+  | 'shipped';
 
 export type VerificationGateStatus = 'skipped' | 'needs_verification' | 'failed' | 'passed';
 
-export type FeatureVerificationState = 'missing' | 'stale' | 'failed' | 'passed';
+export type FeatureVerificationState = 'missing' | 'stale' | 'failed' | 'passed' | 'unverifiable';
 
 export interface FeatureVerification {
   featureId: string;
@@ -330,6 +343,7 @@ const SKIP_MESSAGES: Record<VerificationSkipReason, string> = {
   base_unresolved:
     'Verification skipped: could not list this session’s changes, so changed features are unknown.',
   no_mapped_changes: 'Verification skipped: no changed file maps to a feature in the feature map.',
+  shipped: 'Verification skipped: this commit already shipped through Finalize.',
 };
 
 export function skippedGate(
@@ -364,6 +378,12 @@ export function featuresTouchedBy(
   return [...out.values()];
 }
 
+const FRESH_STATE: Record<VerificationResult, FeatureVerificationState> = {
+  pass: 'passed',
+  fail: 'failed',
+  unverifiable: 'unverifiable',
+};
+
 /**
  * Pure: decide the gate from touched features (with current fingerprints)
  * and recorded evidence (newest first).
@@ -380,7 +400,7 @@ export function evaluateVerificationGate(input: {
     const latest = forFeature[0] ?? null;
     const fresh = forFeature.find((e) => e.fingerprint === fingerprint) ?? null;
     let state: FeatureVerificationState;
-    if (fresh) state = fresh.result === 'pass' ? 'passed' : 'failed';
+    if (fresh) state = FRESH_STATE[fresh.result];
     else state = latest ? 'stale' : 'missing';
     return {
       featureId: feature.id,
@@ -407,7 +427,12 @@ export function evaluateVerificationGate(input: {
     message = `Verify before committing: ${names(pending)} changed and ${pending.length === 1 ? 'has' : 'have'} no current evidence. Start the preview, follow the steps, then record the result with the preview verify op.`;
   } else {
     status = 'passed';
-    message = `Verified in the preview: ${names(features)}.`;
+    const passed = features.filter((f) => f.state === 'passed');
+    const unverifiable = features.filter((f) => f.state === 'unverifiable');
+    const parts: string[] = [];
+    if (passed.length > 0) parts.push(`Verified in the preview: ${names(passed)}.`);
+    if (unverifiable.length > 0) parts.push(`Not verifiable here: ${names(unverifiable)}.`);
+    message = parts.join(' ');
   }
   return { status, skipReason: null, message, headSha, features, evidence };
 }
@@ -415,7 +440,13 @@ export function evaluateVerificationGate(input: {
 // Session-level gate
 
 export interface VerificationDeps {
-  stmts: Pick<Stmts, 'getSession' | 'getVerificationEvidenceBySession'>;
+  stmts: Pick<
+    Stmts,
+    | 'getSession'
+    | 'getVerificationEvidenceBySession'
+    | 'getPushedFinalizeRunForSession'
+    | 'listPullRequestsForBranch'
+  >;
   findAgent: (agentId: string) => AgentLookup | null;
   /** Test seam; defaults to the process-wide worktree resolver. */
   worktreeIoFor?: (sessionId: string, hostPath: string) => Promise<VerificationWorktreeIo>;
@@ -452,10 +483,64 @@ export async function getSessionVerificationGate(
   if (!ctx) return null;
   const evidence = listVerificationEvidence(deps.stmts, sessionId);
   if (!ctx.io) return skippedGate('no_worktree', evidence);
+  const shipped = await shippedHead(deps.stmts, ctx.session, ctx.project, ctx.io);
+  if (shipped) return skippedGate('shipped', evidence, shipped);
   if (!isDevServerConfigured(ctx.project?.prEnv?.devServer)) {
     return skippedGate('no_preview', evidence);
   }
   return gateForWorktree(ctx.io, evidence, deps.baseRef);
+}
+
+/** Commits this session shipped: what Finalize pushed, and merged PR heads of its branch. */
+function shippedShas(
+  stmts: VerificationDeps['stmts'],
+  session: SessionRow,
+  project: Project | null,
+): Set<string> {
+  const shas = new Set<string>();
+  const run = stmts.getPushedFinalizeRunForSession.get(session.id) as FinalizeRunRow | undefined;
+  if (run?.status === 'pushed') {
+    // Ordered fallbacks: head_sha is the trigger-time head, which a Finalize
+    // rebase may have replaced, so it counts only on rows that recorded
+    // neither of the later ones.
+    const sha = run.pushed_head_sha || run.validated_head_sha || run.head_sha;
+    if (sha) shas.add(sha);
+  }
+  const branch = session.worktree_branch;
+  if (project && branch) {
+    const pulls = stmts.listPullRequestsForBranch.all(
+      project.id,
+      branch,
+      branch,
+    ) as PullRequestRow[];
+    for (const pr of pulls) {
+      if (pr.head_branch === branch && pr.status === 'merged' && pr.head_sha) shas.add(pr.head_sha);
+    }
+  }
+  return shas;
+}
+
+/**
+ * HEAD, when it is a commit the session already shipped and the worktree has
+ * nothing on top of it. A squash merge leaves the session commits outside the
+ * base branch, so the merge-base diff keeps listing them; this stops the gate
+ * from asking to verify work that already landed. New commits or edits after
+ * the push make the gate apply again.
+ */
+async function shippedHead(
+  stmts: VerificationDeps['stmts'],
+  session: SessionRow,
+  project: Project | null,
+  io: VerificationWorktreeIo,
+): Promise<string | null> {
+  const shas = shippedShas(stmts, session, project);
+  if (shas.size === 0) return null;
+  const head = await io.git(['rev-parse', 'HEAD']);
+  const headSha = head.exitCode === 0 ? head.stdout.trim() : '';
+  if (!headSha || !shas.has(headSha)) return null;
+  const status = await io.git(['status', '--porcelain', '-z']);
+  if (status.exitCode !== 0 || status.stdout.length > 0) return null;
+  return headSha;
 }
 
 export type TouchedFeature = { feature: FeatureEntry; files: ChangedFile[]; fingerprint: string };
@@ -596,11 +681,19 @@ export interface StoreVerificationInput {
   screenshot?: { body: Buffer; contentType: string } | null;
 }
 
+export const UNVERIFIABLE_NOTE_REQUIRED =
+  'An unverifiable result needs a note saying why this preview cannot check the feature.';
+
 /** Save the screenshot artifact and write the evidence row; returns the row id. */
 export async function storeVerificationEvidence(
   deps: RecordVerificationDeps,
   input: StoreVerificationInput,
 ): Promise<string> {
+  // Desktop-run sessions store through here directly, so the note rule lives
+  // at this boundary and not only in recordVerificationEvidence.
+  if (input.result === 'unverifiable' && !input.note?.trim()) {
+    throw new Error(UNVERIFIABLE_NOTE_REQUIRED);
+  }
   let artifactId: string | null = null;
   if (input.screenshot && input.screenshot.body.length > 0) {
     const save = deps.saveArtifact ?? saveSessionArtifact;
@@ -635,6 +728,9 @@ export async function recordVerificationEvidence(
   deps: RecordVerificationDeps,
   input: RecordVerificationInput,
 ): Promise<RecordVerificationOutcome> {
+  if (input.result === 'unverifiable' && !input.note?.trim()) {
+    return { ok: false, error: UNVERIFIABLE_NOTE_REQUIRED };
+  }
   const ctx = await sessionContext(deps, input.sessionId);
   if (!ctx) return { ok: false, error: 'Session not found.' };
   if (!ctx.io) return { ok: false, error: 'This session has no worktree to verify.' };
@@ -659,6 +755,37 @@ export async function recordVerificationEvidence(
 
 // Agent-facing text
 
+export const VERIFY_ACTION_USAGE =
+  '`verify` requires `feature` (id, name or alias) and `result`: "pass", "fail", or "unverifiable" with a `note` saying why this preview cannot check the feature.';
+
+/** Validate the preview tool's `verify` operands. */
+export function parseVerifyAction(input: {
+  feature?: string;
+  result?: string;
+  note?: string;
+}): { ok: true; feature: string; result: VerificationResult } | { ok: false; error: string } {
+  const feature = input.feature?.trim() ?? '';
+  const result = (input.result ?? '').trim().toLowerCase();
+  if (!feature || !(['pass', 'fail', 'unverifiable'] as string[]).includes(result)) {
+    return { ok: false, error: VERIFY_ACTION_USAGE };
+  }
+  if (result === 'unverifiable' && !input.note?.trim()) {
+    return { ok: false, error: UNVERIFIABLE_NOTE_REQUIRED };
+  }
+  return { ok: true, feature, result: result as VerificationResult };
+}
+
+/** First line of a recorded `verify` observation. */
+export function verifyRecordedHeader(result: VerificationResult, featureName: string): string {
+  if (result === 'fail') {
+    return `Recorded **fail** for ${featureName}. Fix the code before committing, then re-run the steps and record \`verify\` again.`;
+  }
+  if (result === 'unverifiable') {
+    return `Recorded ${featureName} as **not verifiable** in this preview. It does not block the change; the note tells the reviewer why.`;
+  }
+  return `Recorded **pass** for ${featureName} (screenshot saved as verification evidence).`;
+}
+
 export function formatVerificationGateMarkdown(gate: VerificationGate): string {
   const lines = ['## Verification status', '', `**${gate.status}**: ${gate.message}`];
   for (const f of gate.features) {
@@ -672,7 +799,7 @@ export function formatVerificationGateMarkdown(gate: VerificationGate): string {
   if (gate.status === 'needs_verification' || gate.status === 'failed') {
     lines.push(
       '',
-      'Record each result with `{"tool":"preview","op":"verify","feature":"<id>","result":"pass|fail","note":"what you saw"}` while the preview shows the proof.',
+      'Record each result with `{"tool":"preview","op":"verify","feature":"<id>","result":"pass|fail","note":"what you saw"}` while the preview shows the proof. When this preview cannot reach the feature at all (desktop-only, no data to load it), record `"result":"unverifiable"` with a note saying why instead of fail.',
     );
   }
   return lines.join('\n');

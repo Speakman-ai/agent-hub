@@ -7,6 +7,10 @@ import { normalizeKanbanTitle } from './kanban-title.js';
 import { ensureProjectTransferTables } from './project-transfer-schema.js';
 import { assertSafeTestDataDir } from './db-safety.js';
 import { registerCheckpointDb } from './db-checkpoint.js';
+import {
+  VERIFICATION_EVIDENCE_TABLE_SQL,
+  migrateVerificationEvidenceResultCheck,
+} from './verification-evidence-schema.js';
 import { WORKFLOWS_SCHEMA, WORKFLOWS_WEBHOOK_PATH_INDEX_SQL } from './workflows-schema.js';
 import { JOBS_SCHEMA } from './jobs/schema.js';
 import {
@@ -596,22 +600,7 @@ function initDb(dataDir: string): void {
     -- is an ordinary artifact (artifact_id). fingerprint hashes the feature's
     -- changed files at capture, so a later edit makes the evidence stale while
     -- committing the same tree does not. See server/verification-evidence.ts.
-    CREATE TABLE IF NOT EXISTS verification_evidence (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      artifact_id TEXT,
-      feature_id TEXT NOT NULL,
-      feature_name TEXT NOT NULL,
-      proof TEXT NOT NULL,
-      result TEXT NOT NULL CHECK (result IN ('pass', 'fail')),
-      commit_sha TEXT,
-      fingerprint TEXT,
-      note TEXT,
-      created_by TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE INDEX IF NOT EXISTS idx_verification_evidence_session
-      ON verification_evidence(session_id, created_at DESC);
+    ${VERIFICATION_EVIDENCE_TABLE_SQL}
 
     -- session_replays: metadata index for record-on-error rrweb session
     -- replays. The rrweb event array is gzipped and stored as a blob via the
@@ -2123,6 +2112,7 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_seq INTEGER');
   }
+  migrateVerificationEvidenceResultCheck(db);
   // pushed_head_sha: the commit this run is about to publish, written before
   // the push so the PR head is never on the remote without a recorded owner.
   // An automated merge lands a head only when the session that pushed it is
