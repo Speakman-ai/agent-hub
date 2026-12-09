@@ -30,6 +30,12 @@ import {
   getProjectS3Client,
   getProjectServiceQuotasClient,
   getProjectCostExplorerClient,
+  getProjectIamClient,
+  getProjectStsClient,
+  getProjectCloudTrailClient,
+  getProjectGuardDutyClient,
+  getProjectKmsClient,
+  getProjectS3ControlClient,
   COST_EXPLORER_REGION,
   destroyProjectAwsClients,
   invalidateProjectAwsAccess,
@@ -86,6 +92,12 @@ vi.mock('@aws-sdk/client-rds', () => mockServiceClient('RDSClient'));
 vi.mock('@aws-sdk/client-s3', () => mockServiceClient('S3Client'));
 vi.mock('@aws-sdk/client-cost-explorer', () => mockServiceClient('CostExplorerClient'));
 vi.mock('@aws-sdk/client-service-quotas', () => mockServiceClient('ServiceQuotasClient'));
+vi.mock('@aws-sdk/client-iam', () => mockServiceClient('IAMClient'));
+vi.mock('@aws-sdk/client-sts', () => mockServiceClient('STSClient'));
+vi.mock('@aws-sdk/client-cloudtrail', () => mockServiceClient('CloudTrailClient'));
+vi.mock('@aws-sdk/client-guardduty', () => mockServiceClient('GuardDutyClient'));
+vi.mock('@aws-sdk/client-kms', () => mockServiceClient('KMSClient'));
+vi.mock('@aws-sdk/client-s3-control', () => mockServiceClient('S3ControlClient'));
 
 vi.mock('../project-model.js', () => ({ findProject: vi.fn() }));
 
@@ -181,6 +193,14 @@ const SERVICE_CLIENT_GETTERS = [
   // one region's limit while collecting another's usage would compute headroom
   // against the wrong number. Hence it belongs here and not beside Cost Explorer.
   ['ServiceQuotas', getProjectServiceQuotasClient],
+  // Security posture scan clients. IAM, STS and S3 Control are account-level
+  // but still built for the region they are asked for.
+  ['IAM', getProjectIamClient],
+  ['STS', getProjectStsClient],
+  ['CloudTrail', getProjectCloudTrailClient],
+  ['GuardDuty', getProjectGuardDutyClient],
+  ['KMS', getProjectKmsClient],
+  ['S3Control', getProjectS3ControlClient],
 ] as const;
 
 /** Regional getters plus the global ones, for the teardown invariant. */

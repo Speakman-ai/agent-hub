@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   SECURITY_SCAN_SCHEMA,
   createScanFindingsStore,
+  migrateSecurityScanSchema,
   redactSecretSnippet,
   type ScanFindingsStore,
 } from './scan-findings-store.js';
@@ -269,5 +270,93 @@ describe('scan findings store', () => {
     run([], 2000, { error: 'boom', result: undefined });
     const runs = store.listRuns('p1', { scanner: 'opengrep' });
     expect(runs.map((r) => r.status)).toEqual(['failed', 'succeeded']);
+  });
+});
+
+describe('not evaluated rules', () => {
+  const cloud = (ruleId: string, fp: string): ScanFindingInput =>
+    finding({ ruleId, fingerprint: fp, filePath: undefined, line: undefined, resource: fp });
+  const cloudRun = (findings: ScanFindingInput[], at: number, notEvaluated?: object[]) =>
+    store.recordRun({
+      projectId: 'p1',
+      scanner: 'aws',
+      category: 'cloud',
+      startedAt: at,
+      finishedAt: at,
+      result: { findings, notEvaluated } as never,
+    });
+
+  it('keeps open findings of a rule the run could not evaluate, and sweeps the rest', () => {
+    cloudRun(
+      [cloud('aws.iam.user-mfa', 'u1'), cloud('aws.ec2.ebs-default-encryption', 'r1')],
+      1000,
+    );
+    const second = cloudRun([], 2000, [
+      { ruleId: 'aws.iam.user-mfa', reason: 'access denied: iam:GetCredentialReport' },
+    ]);
+    expect(second.fixed).toBe(1);
+    const byRule = Object.fromEntries(store.listFindings('p1').map((f) => [f.rule_id, f.status]));
+    expect(byRule).toEqual({
+      'aws.iam.user-mfa': 'open',
+      'aws.ec2.ebs-default-encryption': 'fixed',
+    });
+    expect(second.run.not_evaluated).toEqual([
+      { ruleId: 'aws.iam.user-mfa', reason: 'access denied: iam:GetCredentialReport' },
+    ]);
+    expect(store.listRuns('p1', { scanner: 'aws' })[0].not_evaluated).toEqual(
+      second.run.not_evaluated,
+    );
+  });
+
+  it('records null when every rule ran', () => {
+    const r = cloudRun([], 1000);
+    expect(r.run.not_evaluated).toBeNull();
+  });
+
+  it('adds the not_evaluated column to a runs table that predates it', () => {
+    const legacy = new Database(':memory:');
+    legacy.exec(SECURITY_SCAN_SCHEMA.replace(',\n    not_evaluated TEXT', ''));
+    expect(() => legacy.prepare('SELECT not_evaluated FROM security_scan_runs').get()).toThrow();
+    migrateSecurityScanSchema(legacy);
+    migrateSecurityScanSchema(legacy);
+    expect(() =>
+      legacy.prepare('SELECT not_evaluated FROM security_scan_runs').get(),
+    ).not.toThrow();
+  });
+});
+
+describe('covered scopes', () => {
+  const scoped = (fp: string, scope: string): ScanFindingInput =>
+    finding({ ruleId: 'r', fingerprint: fp, filePath: undefined, line: undefined, scope });
+  const rec = (findings: ScanFindingInput[], at: number, coveredScopes?: string[]) =>
+    store.recordRun({
+      projectId: 'p1',
+      scanner: 'aws',
+      category: 'cloud',
+      startedAt: at,
+      finishedAt: at,
+      result: { findings, coveredScopes },
+    });
+
+  it('sweeps only findings whose scope the run covered', () => {
+    rec([scoped('a', 'acct/eu-west-1'), scoped('b', 'acct/us-east-1')], 1000);
+    expect(store.listFindings('p1')[0].scope).toMatch(/^acct\//);
+    const r = rec([], 2000, ['acct/us-east-1']);
+    expect(r.fixed).toBe(1);
+    const status = Object.fromEntries(store.listFindings('p1').map((f) => [f.scope, f.status]));
+    expect(status).toEqual({ 'acct/eu-west-1': 'open', 'acct/us-east-1': 'fixed' });
+  });
+
+  it('leaves unscoped rows alone when the run reports coverage', () => {
+    rec([finding({ ruleId: 'r', fingerprint: 'old' })], 1000);
+    expect(rec([], 2000, ['acct/global']).fixed).toBe(0);
+  });
+
+  it('adds the scope column to a findings table that predates it', () => {
+    const legacy = new Database(':memory:');
+    legacy.exec(SECURITY_SCAN_SCHEMA.replace('\n    scope TEXT,', ''));
+    expect(() => legacy.prepare('SELECT scope FROM security_scan_findings').get()).toThrow();
+    migrateSecurityScanSchema(legacy);
+    expect(() => legacy.prepare('SELECT scope FROM security_scan_findings').get()).not.toThrow();
   });
 });

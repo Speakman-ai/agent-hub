@@ -27,7 +27,7 @@
  */
 
 /** Bumped whenever the published policy document changes. */
-export const INFRA_IAM_POLICY_VERSION = 3;
+export const INFRA_IAM_POLICY_VERSION = 4;
 
 /**
  * Statement `Sid` per capability in the published policy. Every capability gets
@@ -45,6 +45,7 @@ export const INFRA_IAM_STATEMENT_SIDS: Record<InfraIamCapability, string> = {
   quotas: 'AgentHubQuotaRead',
   cost: 'AgentHubCostExplorerRead',
   health: 'AgentHubHealthRead',
+  security: 'AgentHubSecurityPostureRead',
 };
 
 /** Capabilities in published-policy statement order. */
@@ -57,6 +58,7 @@ export const INFRA_IAM_CAPABILITIES: readonly InfraIamCapability[] = [
   'quotas',
   'cost',
   'health',
+  'security',
 ];
 
 /**
@@ -72,7 +74,8 @@ export type InfraIamCapability =
   | 'tags'
   | 'quotas'
   | 'cost'
-  | 'health';
+  | 'health'
+  | 'security';
 
 export interface InfraIamAction {
   /** IAM action in `service:Action` form, cased as the service authorization reference spells it. */
@@ -293,6 +296,165 @@ export const INFRA_IAM_ACTIONS: readonly InfraIamAction[] = [
     optIn: true,
     why: 'Which of the account resources a Health event actually touches.',
   },
+
+  // Security posture scan (opt-in): every call the cloud security scanner in
+  // `server/security-audit/cloud/` makes, including its bootstrap call.
+  {
+    action: 'sts:GetCallerIdentity',
+    capability: 'security',
+    optIn: true,
+    why: 'Resolve the account id the scan runs against, which S3 Control reads and finding fingerprints need. AWS allows this call for every identity without a grant, so listing it here documents the call rather than widening anything; it is also in the identity statement.',
+  },
+  {
+    action: 'iam:GenerateCredentialReport',
+    capability: 'security',
+    optIn: true,
+    why: 'Ask IAM to build the account credential report. It only creates the report AWS keeps for four hours; it reads no secret and changes no identity.',
+  },
+  {
+    action: 'iam:GetCredentialReport',
+    capability: 'security',
+    optIn: true,
+    why: 'Read the credential report: root MFA and root keys, which console users lack MFA, and access key age and last use, all from one call.',
+  },
+  {
+    action: 'iam:GetAccountPasswordPolicy',
+    capability: 'security',
+    optIn: true,
+    why: 'Check the password policy for minimum length 14 and reuse prevention.',
+  },
+  {
+    action: 's3:GetAccountPublicAccessBlock',
+    capability: 'security',
+    optIn: true,
+    why: 'Account-level S3 Block Public Access. Without it every bucket check has to assume nothing is blocked account-wide.',
+  },
+  {
+    action: 's3:ListAllMyBuckets',
+    capability: 'security',
+    optIn: true,
+    why: 'List buckets for the public-bucket check. Also in the inventory statement; repeated so this block works on its own.',
+  },
+  {
+    action: 's3:GetBucketLocation',
+    capability: 'security',
+    optIn: true,
+    why: 'Region of a bucket whose listing did not carry one, so its reads are signed for the right region. Also in the inventory statement.',
+  },
+  {
+    action: 's3:GetBucketPublicAccessBlock',
+    capability: 'security',
+    optIn: true,
+    why: 'Bucket-level Block Public Access, which decides whether a public policy or ACL actually takes effect.',
+  },
+  {
+    action: 's3:GetBucketPolicyStatus',
+    capability: 'security',
+    optIn: true,
+    why: "AWS's own verdict on whether a bucket policy is public. Returns a boolean, never the policy text.",
+  },
+  {
+    action: 's3:GetBucketAcl',
+    capability: 'security',
+    optIn: true,
+    why: 'Find ACL grants to AllUsers or AuthenticatedUsers. Reads the ACL, never object data.',
+  },
+  {
+    action: 'ec2:DescribeSecurityGroups',
+    capability: 'security',
+    optIn: true,
+    why: 'Find ingress rules open to 0.0.0.0/0 or ::/0 on SSH, RDP, database ports or all ports.',
+  },
+  {
+    action: 'ec2:GetEbsEncryptionByDefault',
+    capability: 'security',
+    optIn: true,
+    why: 'Whether new EBS volumes in a region are encrypted by default.',
+  },
+  {
+    action: 'ec2:DescribeSnapshots',
+    capability: 'security',
+    optIn: true,
+    why: "List this account's EBS snapshots that anyone can restore (RestorableByUserIds=all).",
+  },
+  {
+    action: 'ec2:DescribeInstances',
+    capability: 'security',
+    optIn: true,
+    why: "Read each instance's metadata options to find ones that still accept IMDSv1. Also in the inventory statement; repeated so this block works on its own.",
+  },
+  {
+    action: 'cloudtrail:DescribeTrails',
+    capability: 'security',
+    optIn: true,
+    why: 'Find multi-region trails and whether log file validation is on.',
+  },
+  {
+    action: 'cloudtrail:GetTrailStatus',
+    capability: 'security',
+    optIn: true,
+    why: 'Whether a multi-region trail is actually logging, since a stopped trail still describes as configured.',
+  },
+  {
+    action: 'guardduty:ListDetectors',
+    capability: 'security',
+    optIn: true,
+    why: 'Whether a GuardDuty detector exists in each scoped region.',
+  },
+  {
+    action: 'guardduty:GetDetector',
+    capability: 'security',
+    optIn: true,
+    why: 'Whether that detector is enabled or suspended.',
+  },
+  {
+    action: 'rds:DescribeDBInstances',
+    capability: 'security',
+    optIn: true,
+    why: 'PubliclyAccessible and StorageEncrypted per instance. Also in the inventory statement; repeated so this block works on its own.',
+  },
+  {
+    action: 'rds:DescribeDBSnapshots',
+    capability: 'security',
+    optIn: true,
+    why: 'List manual DB snapshots to check which are shared publicly.',
+  },
+  {
+    action: 'rds:DescribeDBSnapshotAttributes',
+    capability: 'security',
+    optIn: true,
+    why: 'The restore attribute of a DB snapshot; restore=all means any AWS account can copy the database.',
+  },
+  {
+    action: 'rds:DescribeDBClusterSnapshots',
+    capability: 'security',
+    optIn: true,
+    why: 'List manual Aurora cluster snapshots to check which are shared publicly.',
+  },
+  {
+    action: 'rds:DescribeDBClusterSnapshotAttributes',
+    capability: 'security',
+    optIn: true,
+    why: 'The restore attribute of a cluster snapshot, same meaning as for DB snapshots.',
+  },
+  {
+    action: 'kms:ListKeys',
+    capability: 'security',
+    optIn: true,
+    why: 'Enumerate KMS keys per scoped region for the rotation check. Lists key ids only.',
+  },
+  {
+    action: 'kms:DescribeKey',
+    capability: 'security',
+    optIn: true,
+    why: 'Key manager, state, spec and origin, so only enabled customer-managed symmetric keys are judged. Metadata only; kms:Decrypt stays forbidden.',
+  },
+  {
+    action: 'kms:GetKeyRotationStatus',
+    capability: 'security',
+    optIn: true,
+    why: 'Whether automatic rotation is on for a customer-managed key.',
+  },
 ];
 
 /**
@@ -346,7 +508,10 @@ export function infraIamActionsFor(
   return INFRA_IAM_ACTIONS.filter((a) => wanted.has(a.capability));
 }
 
-/** Every action the collectors call, including opt-in capabilities. */
+/**
+ * Every action the collectors call, including opt-in capabilities. Deduped:
+ * the security statement repeats a few inventory actions so it stands alone.
+ */
 export function allInfraIamActions(): string[] {
-  return INFRA_IAM_ACTIONS.map((a) => a.action);
+  return [...new Set(INFRA_IAM_ACTIONS.map((a) => a.action))];
 }

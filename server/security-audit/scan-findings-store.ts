@@ -14,7 +14,11 @@
  * The fixed sweep uses the run id stamped in `last_scan_id`, scoped to the
  * scanner that ran, and only after a successful run: a failed or unavailable
  * run records itself and touches no finding. Findings in files the run could
- * not fully read (`incompletePaths`) are not swept either.
+ * not fully read (`incompletePaths`) are not swept either, nor findings in a
+ * scope the run did not cover (`coveredScopes`: another account or a region
+ * no longer scanned), and neither are
+ * findings of a rule the run could not evaluate (`notEvaluated`, e.g. a cloud
+ * check that hit AccessDenied): losing a permission must not read as a fix.
  */
 
 import type Database from 'better-sqlite3';
@@ -24,6 +28,7 @@ import {
   SCAN_CATEGORIES,
   type ScanCategory,
   type ScanFindingInput,
+  type ScanNotEvaluated,
   type ScanRunResult,
 } from './scan-types.js';
 
@@ -43,6 +48,7 @@ export const SECURITY_SCAN_SCHEMA = `
     fingerprint TEXT NOT NULL,
     controls TEXT NOT NULL DEFAULT '[]',
     snippet TEXT,
+    scope TEXT,
     status TEXT NOT NULL DEFAULT 'open',
     dismiss_reason TEXT,
     dismissed_by TEXT,
@@ -71,11 +77,31 @@ export const SECURITY_SCAN_SCHEMA = `
     reopened_count INTEGER NOT NULL DEFAULT 0,
     fixed_count INTEGER NOT NULL DEFAULT 0,
     tool_version TEXT,
-    error TEXT
+    error TEXT,
+    not_evaluated TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_security_scan_runs_project
     ON security_scan_runs(project_id, scanner, finished_at);
 `;
+
+/**
+ * Heal installs whose tables predate security_scan_runs.not_evaluated or
+ * security_scan_findings.scope. CREATE TABLE IF NOT EXISTS never adds a
+ * column, so a probe per column decides. Idempotent; call after exec'ing
+ * {@link SECURITY_SCAN_SCHEMA}.
+ */
+export function migrateSecurityScanSchema(db: Database.Database): void {
+  try {
+    db.prepare('SELECT not_evaluated FROM security_scan_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE security_scan_runs ADD COLUMN not_evaluated TEXT');
+  }
+  try {
+    db.prepare('SELECT scope FROM security_scan_findings LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE security_scan_findings ADD COLUMN scope TEXT');
+  }
+}
 
 export type ScanFindingStatus = 'open' | 'fixed' | 'dismissed';
 export type ScanRunStatus = 'succeeded' | 'failed' | 'unavailable';
@@ -100,6 +126,8 @@ export interface ScanFinding {
   file_path: string | null;
   line: number | null;
   resource: string | null;
+  /** Sweep scope (cloud: `<account>/<region>`), null for repo scanners. */
+  scope: string | null;
   fingerprint: string;
   controls: string[];
   snippet: string | null;
@@ -133,6 +161,12 @@ export interface ScanRun {
   fixed_count: number;
   tool_version: string | null;
   error: string | null;
+  /** Rules this run could not evaluate, with why. Null when every rule ran. */
+  not_evaluated: ScanNotEvaluated[] | null;
+}
+
+interface ScanRunRow extends Omit<ScanRun, 'not_evaluated'> {
+  not_evaluated: string | null;
 }
 
 export interface RecordRunSummary {
@@ -251,11 +285,11 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
   const insertFinding = db.prepare(`
     INSERT INTO security_scan_findings
       (id, project_id, category, scanner, rule_id, severity, title, description,
-       file_path, line, resource, fingerprint, controls, snippet, status,
+       file_path, line, resource, scope, fingerprint, controls, snippet, status,
        first_seen_at, last_seen_at, last_scan_id)
     VALUES
       (@id, @project_id, @category, @scanner, @rule_id, @severity, @title, @description,
-       @file_path, @line, @resource, @fingerprint, @controls, @snippet, 'open',
+       @file_path, @line, @resource, @scope, @fingerprint, @controls, @snippet, 'open',
        @now, @now, @last_scan_id)
   `);
   // Dismissed stays dismissed; open and fixed both become open (a fixed
@@ -269,6 +303,7 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
            file_path = @file_path,
            line = @line,
            resource = @resource,
+           scope = @scope,
            controls = @controls,
            snippet = @snippet,
            last_seen_at = @now,
@@ -283,7 +318,7 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
        AND (last_scan_id IS NULL OR last_scan_id <> ?)
   `);
   const sweepCandidates = db.prepare(`
-    SELECT id, file_path FROM security_scan_findings
+    SELECT id, file_path, rule_id, scope FROM security_scan_findings
      WHERE project_id = ? AND scanner = ? AND status = 'open'
        AND (last_scan_id IS NULL OR last_scan_id <> ?)
   `);
@@ -291,10 +326,12 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
   const insertRun = db.prepare(`
     INSERT INTO security_scan_runs
       (id, project_id, category, scanner, status, ref, started_at, finished_at,
-       finding_count, new_count, reopened_count, fixed_count, tool_version, error)
+       finding_count, new_count, reopened_count, fixed_count, tool_version, error,
+       not_evaluated)
     VALUES
       (@id, @project_id, @category, @scanner, @status, @ref, @started_at, @finished_at,
-       @finding_count, @new_count, @reopened_count, @fixed_count, @tool_version, @error)
+       @finding_count, @new_count, @reopened_count, @fixed_count, @tool_version, @error,
+       @not_evaluated)
   `);
   const selectRun = db.prepare(`SELECT * FROM security_scan_runs WHERE id = ?`);
   const setDismissed = db.prepare(`
@@ -353,15 +390,23 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
           }
         }
         const incomplete = new Set(result.incompletePaths ?? []);
-        if (incomplete.size === 0) {
+        const skippedRules = new Set((result.notEvaluated ?? []).map((n) => n.ruleId));
+        const covered = result.coveredScopes ? new Set(result.coveredScopes) : null;
+        if (incomplete.size === 0 && skippedRules.size === 0 && covered === null) {
           fixed = sweepFixed.run(projectId, scanner, runId).changes;
         } else {
           const candidates = sweepCandidates.all(projectId, scanner, runId) as Array<{
             id: string;
             file_path: string | null;
+            rule_id: string;
+            scope: string | null;
           }>;
           for (const c of candidates) {
             if (c.file_path !== null && incomplete.has(c.file_path)) continue;
+            if (skippedRules.has(c.rule_id)) continue;
+            // A scope the run did not inspect (an unscoped region, another
+            // account, or a row written before scopes existed) proves nothing.
+            if (covered !== null && (c.scope === null || !covered.has(c.scope))) continue;
             fixed += markFixed.run(c.id).changes;
           }
         }
@@ -382,8 +427,12 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
         fixed_count: fixed,
         tool_version: result?.toolVersion ?? null,
         error: error ?? result?.unavailable ?? null,
+        not_evaluated:
+          status === 'succeeded' && result?.notEvaluated?.length
+            ? JSON.stringify(result.notEvaluated)
+            : null,
       });
-      const run = selectRun.get(runId) as ScanRun;
+      const run = runFromRow(selectRun.get(runId) as ScanRunRow);
       return { run, newFindings, reopenedFindings, updated, fixed };
     })();
   };
@@ -437,22 +486,36 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
     },
     listRuns(projectId, opts) {
       const limit = Math.max(1, Math.min(opts?.limit ?? 50, 500));
-      if (opts?.scanner) {
-        return db
-          .prepare(
-            `SELECT * FROM security_scan_runs WHERE project_id = ? AND scanner = ?
-              ORDER BY finished_at DESC, id LIMIT ?`,
-          )
-          .all(projectId, opts.scanner, limit) as ScanRun[];
-      }
-      return db
-        .prepare(
-          `SELECT * FROM security_scan_runs WHERE project_id = ?
-            ORDER BY finished_at DESC, id LIMIT ?`,
-        )
-        .all(projectId, limit) as ScanRun[];
+      const rows = opts?.scanner
+        ? (db
+            .prepare(
+              `SELECT * FROM security_scan_runs WHERE project_id = ? AND scanner = ?
+                ORDER BY finished_at DESC, id LIMIT ?`,
+            )
+            .all(projectId, opts.scanner, limit) as ScanRunRow[])
+        : (db
+            .prepare(
+              `SELECT * FROM security_scan_runs WHERE project_id = ?
+                ORDER BY finished_at DESC, id LIMIT ?`,
+            )
+            .all(projectId, limit) as ScanRunRow[]);
+      return rows.map(runFromRow);
     },
   };
+}
+
+function runFromRow(row: ScanRunRow): ScanRun {
+  const parsed = parseJson<unknown>(row.not_evaluated, null);
+  const notEvaluated = Array.isArray(parsed)
+    ? parsed.filter(
+        (n): n is ScanNotEvaluated =>
+          typeof n === 'object' &&
+          n !== null &&
+          typeof (n as ScanNotEvaluated).ruleId === 'string' &&
+          typeof (n as ScanNotEvaluated).reason === 'string',
+      )
+    : null;
+  return { ...row, not_evaluated: notEvaluated };
 }
 
 function toParams(f: ScanFindingInput, category: ScanCategory, now: number, runId: string) {
@@ -465,6 +528,7 @@ function toParams(f: ScanFindingInput, category: ScanCategory, now: number, runI
     file_path: f.filePath ?? null,
     line: typeof f.line === 'number' && Number.isFinite(f.line) ? Math.trunc(f.line) : null,
     resource: f.resource ?? null,
+    scope: f.scope ?? null,
     fingerprint: f.fingerprint,
     controls: JSON.stringify(Array.isArray(f.controls) ? f.controls : []),
     snippet: storedSnippet(category, f.snippet),

@@ -82,7 +82,10 @@ import {
   SECURITY_AUDIT_SCHEMA,
   migrateSecurityFindingsAddLastScanId,
 } from './security-audit/findings-store.js';
-import { SECURITY_SCAN_SCHEMA } from './security-audit/scan-findings-store.js';
+import {
+  SECURITY_SCAN_SCHEMA,
+  migrateSecurityScanSchema,
+} from './security-audit/scan-findings-store.js';
 import { collapseReviewColumn } from './migrations/collapse-review-column.js';
 import { backfillPhaseAutonomousDefaults } from './migrations/backfill-phase-autonomous-defaults.js';
 import { backfillEpicStates } from './migrations/backfill-epic-states.js';
@@ -1540,6 +1543,7 @@ function initDb(dataDir: string): void {
   // Secret, code, IaC and cloud scanner findings plus per-scanner run outcomes.
   // See `server/security-audit/scan-findings-store.ts`.
   db.exec(SECURITY_SCAN_SCHEMA);
+  migrateSecurityScanSchema(db);
 
   // Per-project release notification settings. Stores only operator guidance;
   // release digest generation remains bounded by the fixed server template.

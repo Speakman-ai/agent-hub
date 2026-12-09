@@ -114,6 +114,36 @@ Resources:
               - health:DescribeEventDetails
               - health:DescribeAffectedEntities
             Resource: '*'
+          - Sid: AgentHubSecurityPostureRead
+            Effect: Allow
+            Action:
+              - sts:GetCallerIdentity
+              - iam:GenerateCredentialReport
+              - iam:GetCredentialReport
+              - iam:GetAccountPasswordPolicy
+              - s3:GetAccountPublicAccessBlock
+              - s3:ListAllMyBuckets
+              - s3:GetBucketLocation
+              - s3:GetBucketPublicAccessBlock
+              - s3:GetBucketPolicyStatus
+              - s3:GetBucketAcl
+              - ec2:DescribeSecurityGroups
+              - ec2:GetEbsEncryptionByDefault
+              - ec2:DescribeSnapshots
+              - ec2:DescribeInstances
+              - cloudtrail:DescribeTrails
+              - cloudtrail:GetTrailStatus
+              - guardduty:ListDetectors
+              - guardduty:GetDetector
+              - rds:DescribeDBInstances
+              - rds:DescribeDBSnapshots
+              - rds:DescribeDBSnapshotAttributes
+              - rds:DescribeDBClusterSnapshots
+              - rds:DescribeDBClusterSnapshotAttributes
+              - kms:ListKeys
+              - kms:DescribeKey
+              - kms:GetKeyRotationStatus
+            Resource: '*'
 
   AgentHubMonitoringRole:
     Type: AWS::IAM::Role

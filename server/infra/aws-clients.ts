@@ -24,15 +24,21 @@
  * and a region is baked into the client at construction.
  */
 
+import { CloudTrailClient } from '@aws-sdk/client-cloudtrail';
 import { CloudWatchClient, DescribeAlarmsCommand } from '@aws-sdk/client-cloudwatch';
 import { CostExplorerClient } from '@aws-sdk/client-cost-explorer';
 import { EC2Client } from '@aws-sdk/client-ec2';
 import { ECSClient } from '@aws-sdk/client-ecs';
 import { ElasticLoadBalancingV2Client } from '@aws-sdk/client-elastic-load-balancing-v2';
+import { GuardDutyClient } from '@aws-sdk/client-guardduty';
+import { IAMClient } from '@aws-sdk/client-iam';
+import { KMSClient } from '@aws-sdk/client-kms';
 import { LambdaClient } from '@aws-sdk/client-lambda';
 import { RDSClient } from '@aws-sdk/client-rds';
 import { S3Client } from '@aws-sdk/client-s3';
+import { S3ControlClient } from '@aws-sdk/client-s3-control';
 import { ServiceQuotasClient } from '@aws-sdk/client-service-quotas';
+import { STSClient } from '@aws-sdk/client-sts';
 import { findProject } from '../project-model.js';
 import { getProjectAwsMonitoringProfile, getProjectAwsSsoProfiles } from '../project-aws-spawn.js';
 import {
@@ -110,6 +116,12 @@ const lambdaClients = new Map<string, LambdaClient>();
 const s3Clients = new Map<string, S3Client>();
 const costExplorerClients = new Map<string, CostExplorerClient>();
 const serviceQuotasClients = new Map<string, ServiceQuotasClient>();
+const iamClients = new Map<string, IAMClient>();
+const stsClients = new Map<string, STSClient>();
+const cloudTrailClients = new Map<string, CloudTrailClient>();
+const guardDutyClients = new Map<string, GuardDutyClient>();
+const kmsClients = new Map<string, KMSClient>();
+const s3ControlClients = new Map<string, S3ControlClient>();
 
 /**
  * Every client cache, so adding a service means adding one map here rather than
@@ -127,6 +139,12 @@ const clientCaches: Array<Map<string, DestroyableClient>> = [
   s3Clients,
   costExplorerClients,
   serviceQuotasClients,
+  iamClients,
+  stsClients,
+  cloudTrailClients,
+  guardDutyClients,
+  kmsClients,
+  s3ControlClients,
 ];
 
 /**
@@ -374,6 +392,76 @@ export function getProjectS3Client(projectId: string, opts: ProjectAwsClientOpts
   });
   s3Clients.set(key, client);
   return client;
+}
+
+/** Anything constructed from a region and a credential provider. */
+type RegionalClientCtor<C> = new (config: {
+  region: string;
+  credentials: ReturnType<typeof resolveProjectAwsCredentials>;
+}) => C;
+
+function cachedClient<C>(
+  cache: Map<string, C>,
+  Ctor: RegionalClientCtor<C>,
+  projectId: string,
+  opts: ProjectAwsClientOpts,
+): C {
+  const { profileName, region, use } = resolveTarget(projectId, opts);
+  const key = clientKey(projectId, profileName, region, use);
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const client = new Ctor({
+    region,
+    credentials: resolveProjectAwsCredentials(projectId, profileName, { use }),
+  });
+  cache.set(key, client);
+  return client;
+}
+
+/**
+ * An IAM client bound to one project profile. IAM is global: one client per
+ * profile region is enough, and the security posture scan queries it once per
+ * run rather than per scope region.
+ */
+export function getProjectIamClient(projectId: string, opts: ProjectAwsClientOpts = {}): IAMClient {
+  return cachedClient(iamClients, IAMClient, projectId, opts);
+}
+
+/** An STS client, used for `GetCallerIdentity` (the account id behind a profile). */
+export function getProjectStsClient(projectId: string, opts: ProjectAwsClientOpts = {}): STSClient {
+  return cachedClient(stsClients, STSClient, projectId, opts);
+}
+
+/** A CloudTrail client bound to one project profile and region. */
+export function getProjectCloudTrailClient(
+  projectId: string,
+  opts: ProjectAwsClientOpts = {},
+): CloudTrailClient {
+  return cachedClient(cloudTrailClients, CloudTrailClient, projectId, opts);
+}
+
+/** A GuardDuty client bound to one project profile and region. */
+export function getProjectGuardDutyClient(
+  projectId: string,
+  opts: ProjectAwsClientOpts = {},
+): GuardDutyClient {
+  return cachedClient(guardDutyClients, GuardDutyClient, projectId, opts);
+}
+
+/** A KMS client bound to one project profile and region. Metadata reads only. */
+export function getProjectKmsClient(projectId: string, opts: ProjectAwsClientOpts = {}): KMSClient {
+  return cachedClient(kmsClients, KMSClient, projectId, opts);
+}
+
+/**
+ * An S3 Control client bound to one project profile. Used for the
+ * account-level Block Public Access setting, which is one value per account.
+ */
+export function getProjectS3ControlClient(
+  projectId: string,
+  opts: ProjectAwsClientOpts = {},
+): S3ControlClient {
+  return cachedClient(s3ControlClients, S3ControlClient, projectId, opts);
 }
 
 /**
