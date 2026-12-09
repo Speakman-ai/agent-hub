@@ -13,6 +13,13 @@
  * reported total minus the Hub prompt minus the first user message.
  */
 import type Database from 'better-sqlite3';
+import type {
+  ContextRuleIndexed,
+  ContextRuleLoaded,
+  ContextRulesReport,
+} from '../shared/utils/contextUsage.js';
+import type { ProjectRuleSource } from '../shared/utils/projectRules.js';
+import type { ResolvedSessionRules } from './rules-resolver.js';
 
 export const CONTEXT_CATEGORY_KEYS = [
   'system',
@@ -221,6 +228,84 @@ export interface ContextRulesUsage {
   alwaysBytes: number;
   /** Budget warnings, e.g. always-on rules over 12 KB. */
   warnings: string[];
+  /** Rules whose text the prompt inlined, with why. */
+  inline?: ContextRuleLoaded[];
+  indexed?: ContextRuleIndexed[];
+  nativeSkipped?: string[];
+  /** Rules the agent loaded with the `rule` action during this user turn. */
+  requested?: ContextRuleLoaded[];
+}
+
+/** The usage record of what the resolver put in a turn's prompt. */
+export function rulesUsageFromResolved(resolved: ResolvedSessionRules): ContextRulesUsage {
+  return {
+    alwaysBytes: resolved.alwaysBytes,
+    warnings: [...resolved.warnings],
+    inline: resolved.inline.map(({ rule, reason }) => {
+      const glob = reason.startsWith('glob:');
+      return {
+        name: rule.name,
+        source: rule.source,
+        path: rule.path,
+        reason: glob ? 'glob' : (reason as 'always' | 'manual' | 'listed'),
+        file: glob ? reason.slice('glob:'.length) : null,
+        bytes: rule.bytes,
+      };
+    }),
+    indexed: resolved.index.map((e) => ({
+      name: e.name,
+      source: e.source,
+      mode: e.globs.length > 0 ? 'auto' : 'agent',
+      globs: [...e.globs],
+    })),
+    nativeSkipped: [...resolved.nativeSkipped],
+  };
+}
+
+/**
+ * Note a rule the agent loaded with the `rule` action. It stays on the
+ * snapshot through the turn's ReAct continuations; a new user turn clears it.
+ * Paged reads of one rule add up.
+ */
+export function recordRuleRequested(
+  db: Database.Database,
+  sessionId: string,
+  rule: { name: string; source: ProjectRuleSource; path: string; bytes: number },
+): void {
+  const snap = readSnapshot(db, sessionId);
+  if (!snap) return;
+  const rules: ContextRulesUsage = snap.rules ?? { alwaysBytes: 0, warnings: [] };
+  const requested = rules.requested ?? [];
+  const existing = requested.find((r) => r.name === rule.name && r.source === rule.source);
+  if (existing) existing.bytes += rule.bytes;
+  else
+    requested.push({
+      name: rule.name,
+      source: rule.source,
+      path: rule.path,
+      reason: 'requested',
+      file: null,
+      bytes: rule.bytes,
+    });
+  rules.requested = requested;
+  snap.rules = rules;
+  writeSnapshot(db, sessionId, snap);
+}
+
+/** The rules part of the REST report. */
+export function buildContextRulesReport(rules: ContextRulesUsage): ContextRulesReport {
+  const inline = rules.inline ?? [];
+  const inlined = new Set(inline.map((r) => `${r.source}\0${r.name}`));
+  const requested = (rules.requested ?? []).filter((r) => !inlined.has(`${r.source}\0${r.name}`));
+  const loadedKeys = new Set(requested.map((r) => `${r.source}\0${r.name}`));
+  return {
+    alwaysBytes: rules.alwaysBytes,
+    warnings: rules.warnings,
+    loaded: [...inline, ...requested],
+    // A rule the agent loaded is no longer index-only.
+    indexed: (rules.indexed ?? []).filter((r) => !loadedKeys.has(`${r.source}\0${r.name}`)),
+    nativeSkipped: rules.nativeSkipped ?? [],
+  };
 }
 
 function readSnapshot(db: Database.Database, sessionId: string): ContextUsageSnapshot | null {
@@ -263,6 +348,11 @@ export function recordContextTurn(
     freshEngineSession: boolean;
     /** From the rules resolver; null or absent when rules were not resolved. */
     rules?: ContextRulesUsage | null;
+    /**
+     * True for a ReAct auto-continuation of the same user turn: rules the
+     * agent loaded earlier in the turn are kept.
+     */
+    continuation?: boolean;
     now?: Date;
   },
 ): ContextUsageSnapshot {
@@ -288,7 +378,7 @@ export function recordContextTurn(
     contextWindow: sameModel ? (prev?.contextWindow ?? null) : null,
     stepTokensTotal: prev?.stepTokensTotal ?? 0,
     lastStepId: prev?.lastStepId ?? null,
-    rules: input.rules ?? null,
+    rules: carryRequestedRules(input.rules ?? null, input.continuation ? prev : null),
     updatedAt: (input.now ?? new Date()).toISOString(),
   };
   // A resumed session whose baseline was never derived can't recover it
@@ -296,6 +386,15 @@ export function recordContextTurn(
   if (!input.freshEngineSession && prev?.engineTokens == null) snap.awaitingBaseline = false;
   writeSnapshot(db, sessionId, snap);
   return snap;
+}
+
+function carryRequestedRules(
+  rules: ContextRulesUsage | null,
+  prev: ContextUsageSnapshot | null,
+): ContextRulesUsage | null {
+  const requested = prev?.rules?.requested;
+  if (!requested?.length) return rules;
+  return { ...(rules ?? { alwaysBytes: 0, warnings: [] }), requested };
 }
 
 function promptTotal(snap: ContextUsageSnapshot): number {
@@ -444,6 +543,8 @@ export interface ContextUsageReport {
   percent: number | null;
   categories: ContextUsageCategory[];
   updatedAt: string | null;
+  /** Rules behind the latest turn; null when it did not resolve rules. */
+  rules: ContextRulesReport | null;
 }
 
 /** Scale category tokens down in place so they sum to exactly `total`. */
@@ -534,5 +635,6 @@ export function buildContextUsageReport(input: {
     percent,
     categories,
     updatedAt: snapshot?.updatedAt ?? null,
+    rules: snapshot?.rules ? buildContextRulesReport(snapshot.rules) : null,
   };
 }

@@ -1,5 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { contextBarSegments, formatTokenCount, startLatestOnlyPolling } from './contextUsage';
+import {
+  contextBarSegments,
+  formatRuleBytes,
+  formatTokenCount,
+  ruleReasonLabel,
+  ruleSourceLabel,
+  startLatestOnlyPolling,
+} from './contextUsage';
 
 describe('formatTokenCount', () => {
   it('formats like the engine context meters', () => {
@@ -77,5 +84,21 @@ describe('startLatestOnlyPolling', () => {
     d.resolve('late');
     await Promise.resolve();
     expect(onData).not.toHaveBeenCalled();
+  });
+});
+
+describe('rule labels', () => {
+  it('names each reason in plain words', () => {
+    expect(ruleReasonLabel({ reason: 'always', file: null })).toBe('Always applies');
+    expect(ruleReasonLabel({ reason: 'glob', file: 'server/a.ts' })).toBe('Matched server/a.ts');
+    expect(ruleReasonLabel({ reason: 'manual', file: null })).toBe('Requested with @');
+    expect(ruleReasonLabel({ reason: 'requested', file: null })).toBe('Requested by agent');
+  });
+
+  it('labels sources and formats sizes', () => {
+    expect(ruleSourceLabel('cursor')).toBe('.cursor/rules');
+    expect(ruleSourceLabel('personal')).toBe('Personal');
+    expect(formatRuleBytes(900)).toBe('900 B');
+    expect(formatRuleBytes(12_800)).toBe('12.5 KB');
   });
 });

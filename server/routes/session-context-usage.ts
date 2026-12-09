@@ -15,6 +15,51 @@ const ErrorResponse = registerComponent(
   z.object({ error: z.string() }),
 );
 
+const RuleSourceSchema = z.enum([
+  'agent-hub',
+  'cursor',
+  'claude',
+  'claude-md',
+  'agents-md',
+  'personal',
+]);
+
+const ContextRulesSchema = registerComponent(
+  'SessionContextUsageRules',
+  z
+    .object({
+      alwaysBytes: z.number().int().nonnegative(),
+      warnings: z.array(z.string()).openapi({
+        description: 'Budget warnings, e.g. always-on rules over 12 KB.',
+      }),
+      loaded: z.array(
+        z.object({
+          name: z.string(),
+          source: RuleSourceSchema,
+          path: z.string().openapi({ description: "Repo-relative file; '' for a personal rule." }),
+          reason: z.enum(['always', 'glob', 'manual', 'listed', 'requested']).openapi({
+            description:
+              '`always`: alwaysApply. `glob`: a glob matched `file`. `manual`: named with @. `listed`: inlined because the turn cannot load rules on demand. `requested`: loaded by the agent with the rule action.',
+          }),
+          file: z.string().nullable(),
+          bytes: z.number().int().nonnegative(),
+        }),
+      ),
+      indexed: z.array(
+        z.object({
+          name: z.string(),
+          source: RuleSourceSchema,
+          mode: z.enum(['auto', 'agent']),
+          globs: z.array(z.string()),
+        }),
+      ),
+      nativeSkipped: z.array(z.string()).openapi({
+        description: 'Rules left out because the engine reads them from the checkout itself.',
+      }),
+    })
+    .openapi({ description: 'Project and personal rules behind the latest turn.' }),
+);
+
 export const ContextUsageResponseSchema = registerComponent(
   'SessionContextUsage',
   z
@@ -42,6 +87,7 @@ export const ContextUsageResponseSchema = registerComponent(
         }),
       ),
       updatedAt: z.string().nullable(),
+      rules: ContextRulesSchema.nullable(),
     })
     .openapi({
       description:

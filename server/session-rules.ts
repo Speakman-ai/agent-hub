@@ -340,6 +340,8 @@ export interface RuleReactResult {
   markdown: string;
   hostExit: number;
   hostDetail: string;
+  /** The rule loaded and the body bytes this step returned; absent when nothing loaded. */
+  loaded?: { name: string; source: ProjectRule['source']; path: string; bytes: number };
 }
 
 /**
@@ -407,6 +409,7 @@ export async function runRuleReactStep(input: RuleReactInput): Promise<RuleReact
     markdown: `## Rule: ${rule.name}${where}${globs}${part}\n${text}${more}`,
     hostExit: 0,
     hostDetail: end < body.length ? `${rule.name} (partial)` : rule.name,
+    loaded: { name: rule.name, source: rule.source, path: rule.path, bytes: end - offset },
   };
 }
 
