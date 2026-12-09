@@ -44,6 +44,7 @@ import React, {
   useRef,
 } from 'react';
 import { Alert } from 'react-native';
+import { mergeProjectFields } from '../utils/projectRecord';
 import { api } from '../utils/api';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { extractSubmittedAskIds } from '../utils/askAnswers';
@@ -278,6 +279,9 @@ export function AppProvider({ children }: any) {
   // Drives the Security drawer badge (open critical + high). Seeded from the
   // server on load and refreshed on kanban_update (a scan's only WS signal).
   const [securityOpenCounts, setSecurityOpenCounts] = useState<any>({});
+  // Last security_scan_update event ({ projectId, state, bump }): a full scan
+  // started or finished. SecurityScreen refetches runs and findings on it.
+  const [lastSecurityScanEvent, setLastSecurityScanEvent] = useState<any>(null);
   // Open pull request counts keyed by projectId, used by the Pulls drawer badge.
   const [openPullCounts, setOpenPullCounts] = useState<any>({});
   // Last `finalize_wizard_*` WS event for the Settings → Finalize panel.
@@ -1096,6 +1100,17 @@ export function AppProvider({ children }: any) {
           // affected project's open-severity counts so the drawer badge stays live.
           if (data.projectId) refreshSecurityOpenCountsRef.current?.(data.projectId);
           break;
+        case 'security_scan_update':
+          if (data.projectId) {
+            setLastSecurityScanEvent({
+              projectId: data.projectId,
+              state: data.state,
+              // A start and finish can carry the same payload; bump so effects re-run.
+              bump: Date.now(),
+            });
+            if (data.state === 'finished') refreshSecurityOpenCountsRef.current?.(data.projectId);
+          }
+          break;
         case 'native_pr_update':
           if (data.projectId) refreshOpenPullCountRef.current?.(data.projectId);
           // A merge decides whether a session's "Run QA Tests" is a checkbox or a button.
@@ -1690,6 +1705,14 @@ export function AppProvider({ children }: any) {
       .then(setProjects)
       .catch(() => setProjects([]));
   }, []);
+  // Fold a project settings save into the project list, so screens that read
+  // the project from context see what was saved (see utils/projectRecord.ts).
+  const applyProjectUpdate = useCallback(
+    (projectId: string, updated: unknown, keys: readonly string[]) => {
+      setProjects((prev: any[]) => mergeProjectFields(prev, projectId, updated, keys));
+    },
+    [],
+  );
   // Load connection config on mount, then signal readiness
   useEffect(() => {
     (async () => {
@@ -3165,6 +3188,7 @@ export function AppProvider({ children }: any) {
     handleSwitchOrg,
     refreshAgents,
     refreshProjects,
+    applyProjectUpdate,
     skills,
     sessionAgents,
     sessionRoundProcessing,
@@ -3240,6 +3264,7 @@ export function AppProvider({ children }: any) {
     // Security audit drawer badge + screen seed
     securityOpenCounts,
     refreshSecurityOpenCounts,
+    lastSecurityScanEvent,
     // Push notification state (Settings screen surfaces these)
     pushToken,
     pushPermissionStatus,

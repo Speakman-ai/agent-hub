@@ -30,13 +30,16 @@ import {
   type SecurityAutofixConfig,
 } from '../utils/securityAutofix';
 import {
-  cloudNeedsInfraProfile,
   filterFindingsByTab,
   findingCategory,
   openCountsByTab,
-  scanCategoriesForTab,
   scanInProgress,
+  scanNowControl,
+  SECURITY_EMPTY_HINT,
   tabLabel,
+  tabShowsAiTriage,
+  tabShowsDependencyActions,
+  withCategoryEnabled,
   type SecurityCategory,
   type SecurityTab,
 } from '../utils/securityScanner';
@@ -321,15 +324,6 @@ function ScheduleControl({ projectId, onNotify }: any) {
   );
 }
 
-const EMPTY_HINT: Record<SecurityTab, string> = {
-  all: 'Vulnerable dependencies, leaked secrets, risky code, IaC misconfigurations and cloud issues appear here, most severe first.',
-  dependency: 'Vulnerable dependencies appear here, most severe first.',
-  secret: 'Hardcoded keys, tokens and passwords in the repository appear here.',
-  code: 'Injection, command execution, SSRF and similar code issues appear here.',
-  iac: 'Terraform, Dockerfile, Kubernetes, compose and workflow misconfigurations appear here.',
-  cloud: 'AWS posture issues from the project monitoring profile appear here.',
-};
-
 // Per-project Security view. Lists dependency and scanner findings (secrets,
 // code, IaC, cloud) by category tab, with each category's last scan state.
 // Re-fetches when `refreshNonce` changes: App bumps it on kanban_update and on
@@ -577,22 +571,17 @@ function SecurityPageForProject({
     }
   };
 
-  const cloudMissingProfile = cloudNeedsInfraProfile(runs);
+  const scanControl = scanNowControl(tab, runs);
+  const cloudMissingProfile = scanControl.cloudMissingProfile;
   const scanning = scanStarting || scanInProgress(runs);
-  // On All the categories come from the project's saved toggles, so the scan
-  // waits until /runs has answered for this project.
-  const settingsUnknown = tab === 'all' && !runs?.categories;
-  const noEnabledCategories =
-    tab === 'all' && !settingsUnknown && scanCategoriesForTab('all', runs).length === 0;
-  const scanBlocked =
-    (tab === 'cloud' && cloudMissingProfile) || settingsUnknown || noEnabledCategories;
+  const scanBlocked = scanControl.blocked;
 
   // Scan the current tab's category, or every enabled category on All. The
   // request returns at once; the security_scan_update event refreshes the page
   // when it finishes.
   const scanNow = async () => {
     if (scanning || scanMode || scanBlocked) return;
-    const categories = scanCategoriesForTab(tab, runs);
+    const categories = scanControl.categories;
     setScanStarting(true);
     try {
       await api.startSecurityScan(projectId, categories);
@@ -630,17 +619,7 @@ function SecurityPageForProject({
     // Optimistic: the runs response carries `enabled`, so flip it there. Older
     // /runs requests in flight must not undo the flip.
     runsGenRef.current += 1;
-    setRuns((prev: any) =>
-      prev?.categories?.[category]
-        ? {
-            ...prev,
-            categories: {
-              ...prev.categories,
-              [category]: { ...prev.categories[category], enabled },
-            },
-          }
-        : prev,
-    );
+    setRuns((prev: any) => withCategoryEnabled(prev, category, enabled));
     await persistProjectSetting(
       buildSecurityCategoryPatch(category, enabled),
       'Failed to update scan categories',
@@ -673,10 +652,9 @@ function SecurityPageForProject({
     severityFilter === 'all' ? inTab : inTab.filter((f: any) => f.severity === severityFilter);
   const totalCriticalHigh = openCriticalHigh(tabCounts.all);
   const severityCounts = countBySeverity(inTab);
-  const showDependencyActions = tab === 'all' || tab === 'dependency';
+  const showDependencyActions = tabShowsDependencyActions(tab);
   const showCloudConnect = tab === 'cloud' && cloudMissingProfile;
-  const showTriageToggle =
-    !!project && (tab === 'all' || tab === 'secret' || tab === 'code' || tab === 'iac');
+  const showTriageToggle = !!project && tabShowsAiTriage(tab);
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -726,19 +704,11 @@ function SecurityPageForProject({
             onClick={scanNow}
             disabled={scanning || !!scanMode || scanBlocked}
             data-testid="security-scan-now"
-            title={
-              settingsUnknown
-                ? 'Scan settings have not loaded yet. Reload the page if this persists.'
-                : noEnabledCategories
-                  ? 'No categories are enabled. Turn one on in its tab, or scan a single category from its tab.'
-                  : tab === 'all'
-                    ? 'Scan every enabled category now'
-                    : `Scan ${tabLabel(tab)} now`
-            }
+            title={scanControl.hint}
             className="flex items-center gap-1 text-[11px] px-2 py-1 rounded border border-gray-700 text-gray-200 hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             <Radar size={12} className={scanning ? 'animate-pulse' : ''} />
-            {scanning ? 'Scanning...' : tab === 'all' ? 'Scan now' : `Scan ${tabLabel(tab)}`}
+            {scanning ? 'Scanning...' : scanControl.label}
           </button>
           <span className="w-px h-4 bg-gray-700 mx-1" />
           {STATUS_FILTERS.map((f: any) => (
@@ -829,7 +799,7 @@ function SecurityPageForProject({
           >
             <ShieldCheck size={36} className="mb-3 text-gray-700" />
             <p className="text-sm">No security findings</p>
-            <p className="text-xs text-gray-700 mt-1 max-w-md">{EMPTY_HINT[tab]}</p>
+            <p className="text-xs text-gray-700 mt-1 max-w-md">{SECURITY_EMPTY_HINT[tab]}</p>
           </div>
         ) : (
           <div className="p-3 space-y-2 max-w-5xl mx-auto">

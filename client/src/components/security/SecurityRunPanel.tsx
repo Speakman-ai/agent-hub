@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import {
   categoryRunState,
+  notEvaluatedLabel,
   runStatusText,
+  runSummaryLabel,
   SECURITY_CATEGORIES,
   tabLabel,
   type CategoryRunState,
@@ -49,7 +51,7 @@ function NotEvaluated({ items }: { items: CategoryRunState['notEvaluated'] }) {
         className="inline-flex items-center gap-1 text-[11px] text-amber-300 hover:text-amber-200"
       >
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        {items.length} check{items.length === 1 ? '' : 's'} not evaluated
+        {notEvaluatedLabel(items.length)}
       </button>
       {open ? (
         <ul className="mt-1 ml-4 space-y-0.5 text-[11px]">
@@ -168,17 +170,7 @@ export function AllCategoriesRunSummary({
           >
             <StatusIcon state={state} />
             <span className="text-gray-300">{tabLabel(c)}</span>
-            <span>
-              {state.status === 'running'
-                ? 'scanning'
-                : state.status === 'unavailable'
-                  ? 'unavailable'
-                  : state.status === 'failed' || state.status === 'partial'
-                    ? 'failed'
-                    : state.lastRunAt
-                      ? relativeTime(state.lastRunAt)
-                      : 'not scanned'}
-            </span>
+            <span>{runSummaryLabel(state, relativeTime)}</span>
             {!state.enabled ? <span>(off)</span> : null}
           </button>
         );
