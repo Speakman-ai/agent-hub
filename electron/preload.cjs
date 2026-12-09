@@ -14,6 +14,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
 
   /**
+   * Import existing project on a Hub page: pick a folder on this computer and
+   * switch this window to the local server, whose import wizard opens with
+   * it. Resolves { ok: true, path } or { ok: false, cancelled?, error }.
+   */
+  openLocalFolder: () => ipcRenderer.invoke('local-folder:open'),
+
+  /** The local UI: a folder waiting to be imported after that switch, or null. */
+  takePendingLocalFolder: () => ipcRenderer.invoke('local-folder:take-pending'),
+
+  /**
    * Add project, From a Hub: ask where to clone a saved Hub's project and
    * clone it. Resolves { ok: true, path } or { ok: false, cancelled?, error }.
    */

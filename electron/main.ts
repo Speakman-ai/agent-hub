@@ -28,6 +28,7 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 import os from 'os';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile, fork, spawn, type ChildProcess } from 'child_process';
@@ -202,6 +203,13 @@ import {
   createRemoteHubsSettingsOpener,
   type SettingsWindowLike,
 } from './remote-hubs-settings-opener.js';
+import {
+  createLocalFolderOpener,
+  keepHubListed,
+  OPEN_LOCAL_FOLDER_CHANNEL,
+  TAKE_PENDING_LOCAL_FOLDER_CHANNEL,
+  type SavedServer,
+} from './local-folder-opener.js';
 import {
   CODE_MODE_FOCUS_LAST_CHANNEL,
   CODE_MODE_MENU_CHANNEL,
@@ -1709,6 +1717,65 @@ function openRecentFolder(folder: string): void {
   mainWindow.focus();
   mainWindow.webContents.send(OPEN_RECENT_FOLDER_CHANNEL, folder);
 }
+
+// Import existing project on a Hub page, "This Computer": the folder is a
+// project of the local server, so the window switches to it and the local
+// UI reopens the import wizard with the folder filled in.
+const localFolderOpener = createLocalFolderOpener({
+  localUiUrl: () => (isDev ? 'http://localhost:3050' : `http://localhost:${localServerPort()}`),
+  switchToLocal: async () => {
+    const config = readConnectionConfig();
+    if (config.mode === 'remote' && config.remoteUrl) {
+      serverConnections.saveServers(
+        keepHubListed(
+          serverConnections.readServers() as SavedServer[],
+          { remoteUrl: config.remoteUrl, apiKey: config.apiKey },
+          () => randomUUID().slice(0, 8),
+        ),
+      );
+    }
+    // The active server is the Hub; with none set the UI picks a local one.
+    const activeId = serverConnections.readActiveId();
+    if (activeId && serverConnections.readServers().some((s) => s.id === activeId)) {
+      serverConnections.saveActiveId('');
+    }
+    writeConnectionConfig({ mode: 'local', remoteUrl: '', apiKey: '' });
+    try {
+      await session.defaultSession.clearCache();
+    } catch {}
+  },
+  pickFolder: async () => {
+    const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
+    const opts = {
+      properties: ['openDirectory' as const],
+      title: 'Select Project Folder',
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, opts)
+      : await dialog.showOpenDialog(opts);
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  },
+  localServerUnavailable: () => localServerUnavailable(),
+});
+
+ipcMain.handle(OPEN_LOCAL_FOLDER_CHANNEL, (event) => {
+  const allowed = isAllowedBridgeOrigin(event.senderFrame?.origin, {
+    remoteBases: configuredRemoteBases(),
+    localOrigins: localUiOrigins(),
+  });
+  if (!allowed) return { ok: false, error: 'Not allowed from this page.' };
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return { ok: false, error: 'The Agent Hub window is closed.' };
+  return localFolderOpener.pickAndOpen({
+    id: event.sender.id,
+    isDestroyed: () => win.isDestroyed(),
+    loadURL: (url) => win.loadURL(url),
+  });
+});
+
+ipcMain.handle(TAKE_PENDING_LOCAL_FOLDER_CHANNEL, (event): string | null =>
+  senderIsLocalUi(event) ? localFolderOpener.takePending(event.sender.id) : null,
+);
 
 // Native directory picker — called from the OpenProjectWizard
 ipcMain.handle('select-directory', async () => {

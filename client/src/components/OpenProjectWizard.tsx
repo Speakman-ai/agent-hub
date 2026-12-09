@@ -144,6 +144,7 @@ export default function OpenProjectWizard({
   onClose,
   onProjectCreated,
   onOpenFolder,
+  initialPath = null,
   layout = 'modal',
   modelConfig = null,
 }: any) {
@@ -229,10 +230,26 @@ export default function OpenProjectWizard({
   const analyzeIdRef = useRef<any>(null);
   const terminalRef = useRef<any>(null);
   const hasRestoredDraftRef = useRef(false);
+  const initialPathAtMountRef = useRef(initialPath);
 
   // Determine if we're in remote mode (server browser needed)
   const isRemote = getConnectionConfig().mode === 'remote';
   const isElectronLocal = window.electronAPI?.isElectron && !isRemote;
+  // A Hub page in the desktop app: folders on this computer open as local
+  // projects of the app's own server, since the Hub cannot reach them.
+  const canOpenOnThisComputer =
+    !isElectronLocal && typeof window.electronAPI?.openLocalFolder === 'function';
+  const [thisComputerError, setThisComputerError] = useState<string | null>(null);
+  const openOnThisComputer = useCallback(async () => {
+    setThisComputerError(null);
+    try {
+      const result = await window.electronAPI?.openLocalFolder?.();
+      if (result?.ok) onClose?.();
+      else if (result && !result.cancelled) setThisComputerError(result.error);
+    } catch (err: any) {
+      setThisComputerError(err?.message || 'Could not open the folder');
+    }
+  }, [onClose]);
 
   const analysisEngineOptions = useMemo(() => {
     const validModels = modelConfig?.engineValidModels || {};
@@ -808,6 +825,16 @@ export default function OpenProjectWizard({
   useEffect(() => {
     if (hasRestoredDraftRef.current) return;
     hasRestoredDraftRef.current = true;
+    // A folder handed in starts a new import: an unfinished draft belongs to
+    // another project (its repo, agents, preview choice), so drop it.
+    if (initialPathAtMountRef.current) {
+      try {
+        sessionStorage.removeItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     try {
       const raw = sessionStorage.getItem(NEW_PROJECT_WIZARD_DRAFT_KEY);
       if (!raw) return;
@@ -851,6 +878,17 @@ export default function OpenProjectWizard({
       /* ignore */
     }
   }, []);
+
+  // A folder handed in (This Computer on a Hub page) is imported from the
+  // local source; the draft restore above skipped any saved draft for it.
+  useEffect(() => {
+    if (!initialPath) return;
+    setStep(1);
+    setSourceMode('local');
+    setNameManuallyEdited(false);
+    setIdManuallyEdited(false);
+    setPath(initialPath);
+  }, [initialPath]);
 
   useEffect(() => {
     const t = setTimeout(() => persistDraftSync(), 400);
@@ -1083,7 +1121,29 @@ export default function OpenProjectWizard({
                       Browse{isRemote ? ' Server' : ''}
                     </button>
                   )}
+                  {canOpenOnThisComputer && (
+                    <button
+                      onClick={openOnThisComputer}
+                      data-testid="open-on-this-computer"
+                      className="px-3 py-2 bg-gray-700 hover:bg-gray-600 border border-gray-600 rounded-lg text-sm text-gray-200 transition-colors flex-shrink-0"
+                      title="Open a folder on this computer as a local project"
+                    >
+                      This Computer
+                    </button>
+                  )}
                 </div>
+                {canOpenOnThisComputer && (
+                  <p className="mt-1 text-xs text-gray-500">
+                    Browse Server picks a folder on the Hub. This Computer picks a folder on your
+                    machine and continues the import on the local server in the desktop app; switch
+                    back to the Hub from Settings, Servers.
+                  </p>
+                )}
+                {thisComputerError && (
+                  <p className="mt-1 text-xs text-red-400" role="alert">
+                    {thisComputerError}
+                  </p>
+                )}
               </div>
             )}
 
