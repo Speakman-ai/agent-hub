@@ -208,7 +208,14 @@ export async function runSecurityScan(
     // findings model is project-wide, so a non-default ref (feature branch, old
     // commit) must never rewrite it; default to a safe dry-run when the
     // relationship can't be confirmed.
-    const defaultTip = defaultBranch ? await revParse(repoPath, defaultBranch) : null;
+    // The default branch's NAME is read again too: an admin can switch it
+    // mid-scan, and the old branch is then not authoritative even if its tip
+    // did not move.
+    const currentDefault = await hostedRepoDefaultBranch(project.id, dataDir);
+    const defaultTip =
+      defaultBranch && currentDefault === defaultBranch
+        ? await revParse(repoPath, defaultBranch)
+        : null;
     const dryRun = !defaultTip || scanRef !== defaultTip;
 
     // Dry run: the scan ran for visibility, but persist nothing — no findings,

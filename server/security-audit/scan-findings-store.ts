@@ -30,6 +30,7 @@ import {
   type ScanFindingInput,
   type ScanNotEvaluated,
   type ScanRunResult,
+  type SecurityRunCategory,
 } from './scan-types.js';
 
 export const SECURITY_SCAN_SCHEMA = `
@@ -82,6 +83,14 @@ export const SECURITY_SCAN_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_security_scan_runs_project
     ON security_scan_runs(project_id, scanner, finished_at);
+
+  CREATE TABLE IF NOT EXISTS security_scan_card_pending (
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, kind, finding_id)
+  );
 `;
 
 /**
@@ -149,7 +158,8 @@ interface ScanFindingRow extends Omit<ScanFinding, 'controls' | 'triage'> {
 export interface ScanRun {
   id: string;
   project_id: string;
-  category: ScanCategory;
+  /** `dependency` rows come from {@link ScanFindingsStore.recordDependencyRun}. */
+  category: SecurityRunCategory;
   scanner: string;
   status: ScanRunStatus;
   ref: string | null;
@@ -248,10 +258,50 @@ export interface RecordRunArgs {
   result?: ScanRunResult;
   /** Set when the run threw or timed out. Recorded as a failed run. */
   error?: string;
+  /**
+   * Queue this run's new and reopened high/critical findings for the scan
+   * card, in the same transaction that persists them (see
+   * {@link ScanFindingsStore.deliverPendingCard}).
+   */
+  queueCard?: boolean;
+}
+
+/** Which table a finding owed a card lives in. */
+export type PendingCardKind = 'dependency' | 'scan';
+
+/** Findings persisted by a scan whose card has not been created yet. */
+export interface PendingCardFindings {
+  dependency: string[];
+  scan: string[];
+}
+
+const CARD_QUEUE_SEVERITIES: ReadonlySet<string> = new Set(['critical', 'high']);
+
+/** Scanner name the dependency (OSV) audit's runs are recorded under. */
+export const DEPENDENCY_SCANNER = 'osv';
+
+/**
+ * Outcome of one dependency (OSV) scan, recorded next to the scanner runs so
+ * every category's latest run reads from one table. Findings stay in
+ * `security_findings`; this writes the run row only.
+ */
+export interface RecordDependencyRunArgs {
+  projectId: string;
+  status: ScanRunStatus;
+  ref?: string | null;
+  startedAt: number;
+  finishedAt: number;
+  findingCount?: number;
+  newCount?: number;
+  reopenedCount?: number;
+  fixedCount?: number;
+  /** Failure message (failed) or why the scan could not run (unavailable). */
+  error?: string | null;
 }
 
 export interface ScanFindingsStore {
   recordRun(args: RecordRunArgs): RecordRunSummary;
+  recordDependencyRun(args: RecordDependencyRunArgs): ScanRun;
   listFindings(
     projectId: string,
     opts?: { status?: ScanFindingStatus; category?: ScanCategory },
@@ -268,6 +318,20 @@ export interface ScanFindingsStore {
   }): ScanFinding | null;
   setTriage(projectId: string, id: string, triage: ScanFindingTriage | null): ScanFinding | null;
   listRuns(projectId: string, opts?: { scanner?: string; limit?: number }): ScanRun[];
+  /** The most recent run of every scanner that has run for the project. */
+  latestRuns(projectId: string): ScanRun[];
+  /**
+   * Remember findings that are owed a card. Call it inside the transaction
+   * that persists them, so a finding is never stored without either a card
+   * or a queued one.
+   */
+  queueCardFindings(projectId: string, kind: PendingCardKind, ids: string[], now?: number): void;
+  /**
+   * Hand every queued finding to `deliver` inside one transaction. The queue
+   * is cleared only when `deliver` returns normally; when it throws, the
+   * transaction rolls back and the findings stay queued for the next scan.
+   */
+  deliverPendingCard<T>(projectId: string, deliver: (pending: PendingCardFindings) => T): T;
 }
 
 /**
@@ -348,6 +412,24 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
      GROUP BY category, severity
   `);
 
+  const insertPending = db.prepare(`
+    INSERT OR IGNORE INTO security_scan_card_pending (project_id, kind, finding_id, created_at)
+    VALUES (?, ?, ?, ?)
+  `);
+  const selectPending = db.prepare(
+    `SELECT kind, finding_id FROM security_scan_card_pending WHERE project_id = ?
+      ORDER BY created_at, finding_id`,
+  );
+  const clearPending = db.prepare(`DELETE FROM security_scan_card_pending WHERE project_id = ?`);
+  const queueCard = (
+    projectId: string,
+    kind: PendingCardKind,
+    ids: string[],
+    now: number = Date.now(),
+  ): void => {
+    for (const id of ids) insertPending.run(projectId, kind, id, now);
+  };
+
   const get = (projectId: string, id: string): ScanFinding | null => {
     const row = selectFinding.get(projectId, id) as ScanFindingRow | undefined;
     return row ? fromRow(row) : null;
@@ -388,6 +470,16 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
             insertFinding.run({ ...params, id, project_id: projectId, scanner });
             newFindings.push(get(projectId, id) as ScanFinding);
           }
+        }
+        if (args.queueCard) {
+          queueCard(
+            projectId,
+            'scan',
+            [...newFindings, ...reopenedFindings]
+              .filter((f) => CARD_QUEUE_SEVERITIES.has(f.severity))
+              .map((f) => f.id),
+            finishedAt,
+          );
         }
         const incomplete = new Set(result.incompletePaths ?? []);
         const skippedRules = new Set((result.notEvaluated ?? []).map((n) => n.ruleId));
@@ -437,8 +529,59 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
     })();
   };
 
+  const latestRunsStmt = db.prepare(`
+    SELECT * FROM (
+      SELECT r.*, ROW_NUMBER() OVER (
+        PARTITION BY scanner ORDER BY finished_at DESC, started_at DESC, id
+      ) AS rn
+      FROM security_scan_runs r WHERE project_id = ?
+    ) WHERE rn = 1 ORDER BY category, scanner
+  `);
+
   return {
     recordRun,
+    queueCardFindings: queueCard,
+    deliverPendingCard(projectId, deliver) {
+      return db.transaction(() => {
+        const rows = selectPending.all(projectId) as Array<{ kind: string; finding_id: string }>;
+        const pending: PendingCardFindings = { dependency: [], scan: [] };
+        for (const r of rows) {
+          if (r.kind === 'dependency') pending.dependency.push(r.finding_id);
+          else if (r.kind === 'scan') pending.scan.push(r.finding_id);
+        }
+        const out = deliver(pending);
+        clearPending.run(projectId);
+        return out;
+      })();
+    },
+    recordDependencyRun(args) {
+      const id = uuidv4();
+      insertRun.run({
+        id,
+        project_id: args.projectId,
+        category: 'dependency',
+        scanner: DEPENDENCY_SCANNER,
+        status: args.status,
+        ref: args.ref ?? null,
+        started_at: args.startedAt,
+        finished_at: args.finishedAt,
+        finding_count: args.findingCount ?? 0,
+        new_count: args.newCount ?? 0,
+        reopened_count: args.reopenedCount ?? 0,
+        fixed_count: args.fixedCount ?? 0,
+        tool_version: null,
+        error: args.error ?? null,
+        not_evaluated: null,
+      });
+      return runFromRow(selectRun.get(id) as ScanRunRow);
+    },
+    latestRuns(projectId) {
+      const rows = latestRunsStmt.all(projectId) as Array<ScanRunRow & { rn?: number }>;
+      return rows.map((row) => {
+        delete row.rn;
+        return runFromRow(row);
+      });
+    },
     listFindings(projectId, opts) {
       const where = ['project_id = ?'];
       const params: unknown[] = [projectId];

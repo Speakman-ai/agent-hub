@@ -90,6 +90,8 @@ import { archiveHostedRepo, refreshBranchProtection } from '../git-host/repo-sto
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
+
+const SECURITY_SCAN_CATEGORY_KEYS: ReadonlySet<string> = new Set(SECURITY_RUN_CATEGORIES);
 import type {
   RouteDeps,
   Agent,
@@ -111,6 +113,7 @@ import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { parseBaseDriftPatch } from '../finalize/base-drift-policy.js';
 import { parsePrePushHookPatch } from '../finalize/pre-push-hook.js';
 import { isAgentCaller } from './approvals.js';
+import { SECURITY_RUN_CATEGORIES } from '../security-audit/scan-types.js';
 
 const ANALYZE_SYSTEM_PROMPT = `You are a project analyzer for Agent Hub, an AI-powered workspace manager. Analyze the code repository at your current working directory and return structured JSON.
 
@@ -3050,10 +3053,36 @@ This workspace has no git repo and no PR automation — your job is planning, or
             .status(400)
             .json({ error: 'securityScan.schedule must be "off", "daily", or "weekly"' });
         }
+        const categories = (rawScan as Record<string, unknown>).categories;
+        if (categories !== undefined) {
+          if (typeof categories !== 'object' || categories === null || Array.isArray(categories)) {
+            return res.status(400).json({ error: 'securityScan.categories must be an object' });
+          }
+          for (const [key, value] of Object.entries(categories)) {
+            if (!SECURITY_SCAN_CATEGORY_KEYS.has(key)) {
+              return res.status(400).json({
+                error: `securityScan.categories.${key} is not a category (dependency, secret, code, iac, cloud)`,
+              });
+            }
+            if (typeof value !== 'boolean') {
+              return res
+                .status(400)
+                .json({ error: `securityScan.categories.${key} must be a boolean` });
+            }
+          }
+        }
         (project as Record<string, unknown>).securityScan = {
           ...(project.securityScan ?? {}),
           ...(onPush !== undefined ? { onPush } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
+          ...(categories !== undefined
+            ? {
+                categories: {
+                  ...(project.securityScan?.categories ?? {}),
+                  ...(categories as Record<string, boolean>),
+                },
+              }
+            : {}),
         };
       }
     }

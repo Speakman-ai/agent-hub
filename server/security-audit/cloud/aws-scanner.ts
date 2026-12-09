@@ -83,10 +83,13 @@ export function scopeRegionsFor(projectId: string, profileName: string): string[
   return [...new Set(regions)].sort();
 }
 
+// Imported functions are read at call time, not when this module loads, so
+// importing the scanner never touches the AWS client module's exports (a test
+// that mocks that module partially can still import anything that reaches here).
 const defaultDeps: AwsScannerDeps = {
-  resolveProfile: requireProjectMonitoringProfile,
-  scopeRegions: scopeRegionsFor,
-  profileRegion: getProjectAwsProfileRegion,
+  resolveProfile: (projectId) => requireProjectMonitoringProfile(projectId),
+  scopeRegions: (projectId, profileName) => scopeRegionsFor(projectId, profileName),
+  profileRegion: (projectId, profileName) => getProjectAwsProfileRegion(projectId, profileName),
   async identity(projectId, profileName, region) {
     // The one call outside the checks; see CLOUD_SCANNER_BOOTSTRAP_ACTIONS.
     const out = await getProjectStsClient(projectId, { profileName, region }).send(

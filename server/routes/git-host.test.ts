@@ -147,6 +147,34 @@ describe('git-host lifecycle routes', () => {
     const cleared = (after.body as Array<Record<string, unknown>>).find((p) => p.id === id);
     expect(cleared?.securityScan).toBeUndefined();
   });
+
+  it('projects PATCH validates and merges securityScan.categories', async () => {
+    const id = await freshProject();
+    for (const categories of [[], 'all', { dast: true }, { cloud: 'yes' }]) {
+      await request.patch(`/api/projects/${id}`).send({ securityScan: { categories } }).expect(400);
+    }
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { schedule: 'daily', categories: { cloud: true, code: false } } })
+      .expect(200);
+    // A later patch from the schedule picker keeps the categories, and a
+    // categories patch merges per key.
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { onPush: true, schedule: 'weekly' } })
+      .expect(200);
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { categories: { code: true } } })
+      .expect(200);
+    const projects = await request.get('/api/projects').expect(200);
+    const project = (projects.body as Array<Record<string, unknown>>).find((p) => p.id === id);
+    expect(project?.securityScan).toEqual({
+      onPush: true,
+      schedule: 'weekly',
+      categories: { cloud: true, code: true },
+    });
+  });
 });
 
 describe('git-host repository browsing routes', () => {

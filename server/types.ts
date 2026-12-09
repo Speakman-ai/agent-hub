@@ -4101,17 +4101,25 @@ export interface Project {
    */
   backgroundAgents?: BackgroundAgentsConfig;
   /**
-   * Automatic triggers for the dependency security audit (Agent Hub-hosted
-   * projects only). Both default off — the audit otherwise only runs from the
-   * manual `POST /security-audit/scan` endpoint.
+   * Automatic triggers for the security scan (Agent Hub-hosted projects only).
+   * Both drive every enabled category (`server/security-audit/run-all.ts`).
    * - `onPush`: re-scan when the default branch moves (smart-HTTP push or
-   *   native PR merge). See `server/security-audit/on-push.ts`.
-   * - `schedule`: periodic re-scan cadence (`daily` | `weekly`; `off`/unset =
-   *   no scheduled scan). See `server/security-audit/scheduled-scan.ts`.
-   * Both respect suppressions and open a kanban card only when the scan
-   * surfaces new/reopened findings.
+   *   native PR merge); never includes `cloud`, a push does not change AWS.
+   *   See `server/security-audit/on-push.ts`. Default off.
+   * - `schedule`: periodic re-scan cadence (`daily` | `weekly` | `off`; unset
+   *   falls back to the Hub default, weekly). See
+   *   `server/security-audit/scheduled-scan.ts`.
+   * - `categories`: per-category on/off. A missing key means on, except
+   *   `cloud`, which is on only when the project has an AWS monitoring
+   *   profile designated in Infrastructure.
+   * Scans respect suppressions and open a kanban card only when they surface
+   * new/reopened findings.
    */
-  securityScan?: { onPush?: boolean; schedule?: 'off' | 'daily' | 'weekly' };
+  securityScan?: {
+    onPush?: boolean;
+    schedule?: 'off' | 'daily' | 'weekly';
+    categories?: Partial<Record<'dependency' | 'secret' | 'code' | 'iac' | 'cloud', boolean>>;
+  };
   /**
    * Operator-configured extra redaction for customer log ingest (decision
    * LOG-TRUST). Folded onto the built-in secret key/value patterns before a

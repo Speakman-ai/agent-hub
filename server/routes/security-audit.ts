@@ -3,7 +3,8 @@
  * security audit of Hub-hosted repos.
  *
  *   GET  /api/projects/:id/security-audit/findings        dependency + scanner findings, counts
- *   POST /api/projects/:id/security-audit/scan            scan now (OSV) + card
+ *   POST /api/projects/:id/security-audit/scan            scan now: OSV (sync) or every category (202)
+ *   GET  /api/projects/:id/security-audit/runs            latest run per scanner + engine availability
  *   POST /api/projects/:id/security-audit/findings/:fid/dismiss   dismiss either kind
  *
  * The advisory source, store, and scan orchestrator are injectable so the
@@ -27,7 +28,18 @@ import {
   emptySeverityCounts,
   type ScanFinding,
   type ScanFindingsStore,
+  type ScanRun,
 } from '../security-audit/scan-findings-store.js';
+import {
+  beginSecurityScan,
+  checkSecurityTools,
+  runDependencyScanRecorded,
+  securityCategoryEnabled,
+  securityScanInProgress,
+  tryWithSecurityScanLock,
+  type RunAllDeps,
+} from '../security-audit/run-all.js';
+import { SECURITY_RUN_CATEGORIES, type SecurityRunCategory } from '../security-audit/scan-types.js';
 import { OsvAdvisorySource } from '../security-audit/osv.js';
 import type { AdvisorySource, Severity } from '../security-audit/types.js';
 import { runSecurityScan, SecurityScanError } from '../security-audit/run.js';
@@ -81,6 +93,47 @@ export function toScanFindingDto(f: ScanFinding): ScanFindingDto {
   };
 }
 
+/** Public run shape: timing, counts, and the error split by status. */
+export interface ScanRunDto {
+  id: string;
+  category: SecurityRunCategory;
+  scanner: string;
+  status: ScanRun['status'];
+  ref: string | null;
+  started_at: number;
+  finished_at: number;
+  duration_ms: number;
+  finding_count: number;
+  new_count: number;
+  reopened_count: number;
+  fixed_count: number;
+  tool_version: string | null;
+  error: string | null;
+  unavailable_reason: string | null;
+  not_evaluated: Array<{ ruleId: string; reason: string }>;
+}
+
+export function toScanRunDto(run: ScanRun): ScanRunDto {
+  return {
+    id: run.id,
+    category: run.category,
+    scanner: run.scanner,
+    status: run.status,
+    ref: run.ref,
+    started_at: run.started_at,
+    finished_at: run.finished_at,
+    duration_ms: Math.max(0, run.finished_at - run.started_at),
+    finding_count: run.finding_count,
+    new_count: run.new_count,
+    reopened_count: run.reopened_count,
+    fixed_count: run.fixed_count,
+    tool_version: run.tool_version,
+    error: run.status === 'failed' ? run.error : null,
+    unavailable_reason: run.status === 'unavailable' ? run.error : null,
+    not_evaluated: run.not_evaluated ?? [],
+  };
+}
+
 /**
  * Map a persisted finding row to its public DTO, stripping internal persistence
  * markers (`last_scan_id`) so an implementation detail never leaks into the API
@@ -121,6 +174,10 @@ export interface SecurityAuditRouteOptions {
   runScan?: typeof runSecurityScan;
   /** Override session dispatch (tests). Defaults to {@link dispatchSecurityFixSession}. */
   dispatchFixSession?: typeof dispatchSecurityFixSession;
+  /** Overrides for full scans (tests): scanners, export, card, clock. */
+  runAllDeps?: Partial<RunAllDeps>;
+  /** Engine availability override (tests). Defaults to {@link checkSecurityTools}. */
+  checkTools?: typeof checkSecurityTools;
 }
 
 export default function createSecurityAuditRoutes(
@@ -143,6 +200,7 @@ export default function createSecurityAuditRoutes(
   const advisorySource: AdvisorySource = opts.advisorySource ?? new OsvAdvisorySource();
   const runScan = opts.runScan ?? runSecurityScan;
   const dispatchFixSession = opts.dispatchFixSession ?? dispatchSecurityFixSession;
+  const checkTools = opts.checkTools ?? checkSecurityTools;
 
   // Dispatch collaborators, shared by the per-finding Fix route, the batch
   // "fix all by severity" route, and the scan-path Autofix so all three
@@ -246,17 +304,16 @@ export default function createSecurityAuditRoutes(
       // in security-audit/autofix.ts so the scheduled and on-push scans behave
       // identically.
       const explicitAutofix = parsed.data.autoPr === true;
-      try {
-        const result = await runScan(
-          {
-            stmts: deps.stmts,
-            broadcast: deps.broadcast,
-            advisorySource,
-            store: store(),
-          },
-          { project, ref, generateCard, createdBy },
-        );
-        const autofix = maybeDispatchAutofixAfterScan(
+      const busy = () =>
+        res.status(409).json({
+          error: 'A security scan is already running for this project.',
+          inProgress: securityScanInProgress(project.id) ?? undefined,
+        });
+      const autofixAfter = (result: {
+        dryRun: boolean;
+        summary: { newFindings: unknown[]; reopenedFindings: unknown[] };
+      }) =>
+        maybeDispatchAutofixAfterScan(
           { ...dispatchDeps(), store: store(), dispatch: dispatchFixSession },
           {
             project,
@@ -269,6 +326,70 @@ export default function createSecurityAuditRoutes(
             ownerUserId: createdBy,
           },
         );
+
+      if (parsed.data.categories) {
+        if (ref !== undefined) {
+          return res.status(400).json({
+            error: 'ref cannot be combined with categories; full scans read the default branch.',
+          });
+        }
+        const categories = parsed.data.categories as SecurityRunCategory[];
+        if (project.gitHost !== 'agenthub' && categories.some((c) => c !== 'cloud')) {
+          return res.status(409).json({ error: 'Project is not Agent Hub-hosted.' });
+        }
+        const started = beginSecurityScan(
+          {
+            stmts: deps.stmts,
+            broadcast: deps.broadcast,
+            advisorySource,
+            store: store(),
+            scanStore: scanStore(),
+            runDependencyScan: runScan,
+            ...opts.runAllDeps,
+          },
+          { project, categories, trigger: 'manual', generateCard, createdBy },
+        );
+        if (!started) return busy();
+        void started.done
+          .then((all) => {
+            if (all.dependency) autofixAfter(all.dependency);
+          })
+          .catch((err: unknown) => {
+            console.error(
+              `[security-audit] scan of ${project.id} failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+        return res.status(202).json({
+          runGroupId: started.lock.runGroupId,
+          startedAt: started.lock.startedAt,
+          categories: started.lock.categories,
+        });
+      }
+
+      // Dependency-only, synchronous: the contract the web and mobile Rescan /
+      // Autofix buttons use. It holds the same per-project lock as full scans.
+      const locked = tryWithSecurityScanLock(
+        { projectId: project.id, trigger: 'manual' },
+        ['dependency'],
+        () =>
+          runDependencyScanRecorded(
+            {
+              scanDeps: {
+                stmts: deps.stmts,
+                broadcast: deps.broadcast,
+                advisorySource,
+                store: store(),
+              },
+              scanStore: scanStore(),
+              runScan,
+            },
+            { project, ref, generateCard, createdBy },
+          ),
+      );
+      if (!locked) return busy();
+      try {
+        const result = await locked.done;
+        const autofix = autofixAfter(result);
         const fixSession = autofix.session;
         const fixSessionError = autofix.error;
         res.json({
@@ -297,6 +418,31 @@ export default function createSecurityAuditRoutes(
         }
         const msg = err instanceof Error ? err.message : String(err);
         res.status(500).json({ error: `Scan failed: ${msg.split('\n')[0]}` });
+      }
+    },
+  );
+
+  router.get(
+    '/api/projects/:projectId/security-audit/runs',
+    async (req: Request, res: Response) => {
+      const project = findProjectOr404(req, res);
+      if (!project) return;
+      try {
+        const latest = scanStore().latestRuns(project.id).map(toScanRunDto);
+        const categories = Object.fromEntries(
+          SECURITY_RUN_CATEGORIES.map((c) => [
+            c,
+            {
+              enabled: securityCategoryEnabled(project, c),
+              latest: latest.filter((r) => r.category === c),
+            },
+          ]),
+        );
+        const tools = await checkTools(project);
+        res.json({ inProgress: securityScanInProgress(project.id), categories, tools });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(500).json({ error: `Could not read scan runs: ${msg.split('\n')[0]}` });
       }
     },
   );

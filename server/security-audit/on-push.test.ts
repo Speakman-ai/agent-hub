@@ -13,6 +13,32 @@ const { maybeRunPushSecurityScan, securityScanOnPushEnabled, __clearPushSecurity
   await import('./on-push.js');
 import type { Project } from '../types.js';
 import type { RunSecurityScanResult } from './run.js';
+import type { runAllSecurityScans } from './run-all.js';
+
+type RunAll = typeof runAllSecurityScans;
+
+/**
+ * Adapt a fake dependency scan into the run-all seam: the dependency result is
+ * what these trigger tests assert on.
+ */
+function runAllFrom(runScan: (...a: never[]) => unknown): RunAll {
+  return (async (deps: Parameters<RunAll>[0], args: Parameters<RunAll>[1]) => ({
+    runGroupId: 'g',
+    trigger: args.trigger,
+    categories: args.categories ?? [],
+    startedAt: 0,
+    finishedAt: 0,
+    commit: null,
+    dependency: (await (runScan as (...a: unknown[]) => Promise<RunSecurityScanResult>)(
+      deps,
+      args,
+    )) as RunSecurityScanResult,
+    dependencyError: null,
+    runs: [],
+    newFindings: [],
+    cardId: null,
+  })) as RunAll;
+}
 
 function fakeProject(over: Partial<Project> = {}): Project {
   return {
@@ -45,7 +71,7 @@ function deps(runScan: ReturnType<typeof vi.fn>) {
   return {
     stmts: {} as never,
     broadcast: vi.fn(),
-    runScan: runScan as never,
+    runAll: runAllFrom(runScan as never),
     dataDir: '/tmp/data',
     log: () => {},
   };
@@ -201,5 +227,103 @@ describe('maybeRunPushSecurityScan — autofix', () => {
       { ...deps(runScan), autofix: autofixDeps, dispatchAutofix: dispatchAutofix as never },
     );
     expect(dispatchAutofix).not.toHaveBeenCalled();
+  });
+});
+
+describe('maybeRunPushSecurityScan categories', () => {
+  it('scans every enabled category except cloud', async () => {
+    const runScan = vi.fn().mockResolvedValue(fakeResult());
+    await maybeRunPushSecurityScan(
+      fakeProject({
+        securityScan: { onPush: true, categories: { cloud: true, iac: false } },
+      }),
+      ['refs/heads/main'],
+      deps(runScan),
+    );
+    expect(runScan.mock.calls[0]?.[1]).toMatchObject({
+      trigger: 'push',
+      categories: ['dependency', 'secret', 'code'],
+    });
+  });
+
+  it('does not scan when every push category is off', async () => {
+    const runScan = vi.fn().mockResolvedValue(fakeResult());
+    await maybeRunPushSecurityScan(
+      fakeProject({
+        securityScan: {
+          onPush: true,
+          categories: { dependency: false, secret: false, code: false, iac: false, cloud: true },
+        },
+      }),
+      ['refs/heads/main'],
+      deps(runScan),
+    );
+    expect(runScan).not.toHaveBeenCalled();
+  });
+
+  it('waits for a narrower competing scan and retries when it loses the lock again', async () => {
+    const { SecurityScanBusyError, tryWithSecurityScanLock, __resetSecurityScanLocks } =
+      await import('./run-all.js');
+    __resetSecurityScanLocks();
+    // A manual dependency-only scan holds the lock when the push arrives.
+    let release!: () => void;
+    const held = tryWithSecurityScanLock(
+      { projectId: 'proj', trigger: 'manual' },
+      ['dependency'],
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    expect(held).not.toBeNull();
+    const busyError = new SecurityScanBusyError({
+      runGroupId: 'g',
+      startedAt: 0,
+      trigger: 'manual',
+      categories: ['cloud'],
+    });
+    const wrapped = runAllFrom(vi.fn().mockResolvedValue(fakeResult()) as never);
+    // The first start loses to another narrow scan; the second one runs.
+    const runAll = vi
+      .fn()
+      .mockRejectedValueOnce(busyError)
+      .mockImplementation(wrapped as never);
+    const pushed = maybeRunPushSecurityScan(
+      fakeProject({ securityScan: { onPush: true } }),
+      ['refs/heads/main'],
+      { ...deps(vi.fn()), runAll: runAll as never },
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(runAll).not.toHaveBeenCalled();
+    release();
+    await held!.done;
+    await pushed;
+    expect(runAll).toHaveBeenCalledTimes(2);
+    expect(runAll.mock.calls[1]?.[1]).toMatchObject({
+      trigger: 'push',
+      categories: ['dependency', 'secret', 'code', 'iac'],
+    });
+  });
+
+  it('gives up after repeated losses and logs it', async () => {
+    const { SecurityScanBusyError, PUSH_SCAN_ATTEMPTS } = await Promise.all([
+      import('./run-all.js'),
+      import('./on-push.js'),
+    ]).then(([a, b]) => ({ ...a, ...b }));
+    const log = vi.fn();
+    const busy = vi.fn().mockRejectedValue(
+      new SecurityScanBusyError({
+        runGroupId: 'g',
+        startedAt: 0,
+        trigger: 'schedule',
+        categories: ['dependency'],
+      }),
+    );
+    await maybeRunPushSecurityScan(
+      fakeProject({ securityScan: { onPush: true } }),
+      ['refs/heads/main'],
+      { ...deps(vi.fn()), runAll: busy as never, log },
+    );
+    expect(busy).toHaveBeenCalledTimes(PUSH_SCAN_ATTEMPTS);
+    expect(log).toHaveBeenCalledWith(
+      `[security-on-push] proj: other scans kept the lock for ${PUSH_SCAN_ATTEMPTS} attempts, skipped`,
+    );
   });
 });
