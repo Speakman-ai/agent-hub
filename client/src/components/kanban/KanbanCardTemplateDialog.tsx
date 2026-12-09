@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
@@ -163,7 +164,7 @@ export default function KanbanCardTemplateDialog({
               className="mt-1.5 w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-gray-500"
             >
               <option value="">None</option>
-              {epics.map((epic) => (
+              {pickableEpics(epics, form.epicId).map((epic) => (
                 <option key={epic.id} value={epic.id}>
                   {epic.name}
                 </option>

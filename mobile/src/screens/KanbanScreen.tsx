@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import React, { useState, useEffect, useCallback, useContext, useRef, useMemo } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
@@ -1872,7 +1873,7 @@ export default function KanbanScreen({ route, navigation }: any) {
                   <View style={[styles.modalOptionDot, { backgroundColor: colors.gray600 }]} />
                   <Text style={styles.modalOptionText}>None</Text>
                 </TouchableOpacity>
-                {epics.map((epic: any) => (
+                {pickableEpics(epics, selectedCard?.epic_id).map((epic: any) => (
                   <TouchableOpacity
                     key={epic.id}
                     style={styles.modalOption}

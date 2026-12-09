@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GitBranch, GripVertical, ExternalLink } from 'lucide-react';
 import { api } from '../utils/api';
@@ -456,7 +457,7 @@ export default function SessionScopingModePane({
           data-testid="scoping-epic-select"
         >
           <option value="">Select epic…</option>
-          {epics.map((item: any) => (
+          {pickableEpics(epics, linkedEpicId).map((item: any) => (
             <option key={item.id} value={item.id}>
               {item.name}
             </option>

@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -286,7 +287,7 @@ export default function PromoteTodoModal({
         const cols = normalizePromoteOptions(board?.columns);
         setColumns(cols);
         setColumnId(defaultPromoteOptionId(cols));
-        setEpics(normalizePromoteOptions(board?.epics));
+        setEpics(normalizePromoteOptions(pickableEpics(board?.epics)));
       })
       .catch((err: any) => {
         if (!cancelled) setError(err?.message || 'Failed to load board');

@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Check, Loader2, X } from 'lucide-react';
@@ -88,7 +89,7 @@ export default function PromoteTodoModal({
         setColumns(cols);
         // Default to the leftmost / "To Do" lane, matching the promote endpoint.
         setColumnId(defaultPromoteOptionId(cols));
-        setEpics(normalizePromoteOptions(board?.epics));
+        setEpics(normalizePromoteOptions(pickableEpics(board?.epics)));
       })
       .catch((err: any) => {
         if (!cancelled) setError(err?.message || 'Failed to load board');

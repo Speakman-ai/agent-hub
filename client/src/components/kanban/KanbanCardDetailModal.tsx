@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import {
   X,
@@ -864,7 +865,7 @@ export default function KanbanCardDetailModal({
                       className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-gray-500"
                     >
                       <option value="">None</option>
-                      {epics.map((e: any) => (
+                      {pickableEpics(epics, detailForm.epic_id).map((e: any) => (
                         <option key={e.id} value={e.id}>
                           {e.name}
                         </option>

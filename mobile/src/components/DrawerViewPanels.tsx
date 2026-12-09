@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { api } from '../utils/api';
@@ -152,7 +153,7 @@ export function DrawerBoardPanel({ navigation, project }: { navigation: any; pro
         active={filters.epicId === NO_EPIC_FILTER_ID}
         onPress={() => pickEpic(NO_EPIC_FILTER_ID)}
       />
-      {epics.map((epic: any) => (
+      {pickableEpics(epics, filters.epicId).map((epic: any) => (
         <Row
           key={epic.id}
           testID={`drawer-board-epic-${epic.id}`}

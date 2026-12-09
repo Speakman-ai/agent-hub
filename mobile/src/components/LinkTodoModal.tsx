@@ -1,3 +1,4 @@
+import { pickableEpics } from '@shared/utils/epicPicker';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -329,7 +330,7 @@ export default function LinkTodoModal({
         .then((board: any) => {
           if (cancelled) return;
           setCards(normalizeLinkOptions(board?.cards, ['title', 'name']));
-          setEpics(normalizeLinkOptions(board?.epics, ['name', 'title']));
+          setEpics(normalizeLinkOptions(pickableEpics(board?.epics), ['name', 'title']));
         })
         .catch((err: any) => {
           if (!cancelled) setError(err?.message || 'Failed to load board');
