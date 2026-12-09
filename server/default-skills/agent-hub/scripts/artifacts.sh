@@ -98,9 +98,9 @@ cmd_put() {
   body_file="$(mktemp)"
   http_code="$(
     curl -sS -X POST \
-      "${auth_args[@]}" \
-      "${agent_args[@]}" \
-      "${presentation_args[@]}" \
+      ${auth_args[@]+"${auth_args[@]}"} \
+      ${agent_args[@]+"${agent_args[@]}"} \
+      ${presentation_args[@]+"${presentation_args[@]}"} \
       -H "Content-Type: $ctype" \
       -H "x-filename: $name" \
       --data-binary @"$file" \
@@ -135,10 +135,10 @@ cmd_get() {
   [[ -n "$key" ]] && auth_args+=(-H "x-api-key: $key")
   local url="${AGENT_HUB_URL}/api/sessions/${AGENT_HUB_SESSION_ID}/artifacts/${id}/content?download=1"
   if [[ -n "$out" ]]; then
-    curl -fsSL "${auth_args[@]}" -o "$out" "$url"
+    curl -fsSL ${auth_args[@]+"${auth_args[@]}"} -o "$out" "$url"
     echo "saved $id -> $out" >&2
   else
-    curl -fsSL "${auth_args[@]}" "$url"
+    curl -fsSL ${auth_args[@]+"${auth_args[@]}"} "$url"
   fi
 }
 

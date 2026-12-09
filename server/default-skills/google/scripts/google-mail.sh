@@ -44,7 +44,7 @@ cmd_threads() {
   [[ -n "$max" ]] && { qs+="${sep}maxResults=$(urlenc "$max")"; sep="&"; }
   [[ -n "$spam" ]] && { qs+="${sep}includeSpamTrash=true"; sep="&"; }
   local l
-  for l in "${labels[@]}"; do qs+="${sep}labelIds=$(urlenc "$l")"; sep="&"; done
+  for l in ${labels[@]+"${labels[@]}"}; do qs+="${sep}labelIds=$(urlenc "$l")"; sep="&"; done
   local path="/api/google/gmail/threads"
   [[ -n "$qs" ]] && path+="?${qs}"
   google_api GET "$path"
@@ -87,9 +87,9 @@ cmd_send() {
   [[ -n "$text" || -n "$html" ]] || google_usage_die "google-mail send: one of --text or --html is required."
 
   local body
-  body="$(printf '%s\n' "${to[@]}" | jq -R . | jq -s '{to:.}')"
-  [[ ${#cc[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' "${cc[@]}" | jq -R . | jq -s '.')" '. + {cc:$v}' <<<"$body")"
-  [[ ${#bcc[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' "${bcc[@]}" | jq -R . | jq -s '.')" '. + {bcc:$v}' <<<"$body")"
+  body="$(printf '%s\n' ${to[@]+"${to[@]}"} | jq -R . | jq -s '{to:.}')"
+  [[ ${#cc[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' ${cc[@]+"${cc[@]}"} | jq -R . | jq -s '.')" '. + {cc:$v}' <<<"$body")"
+  [[ ${#bcc[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' ${bcc[@]+"${bcc[@]}"} | jq -R . | jq -s '.')" '. + {bcc:$v}' <<<"$body")"
   [[ -n "$subject" ]] && body="$(jq --arg v "$subject" '. + {subject:$v}' <<<"$body")"
   [[ -n "$text" ]] && body="$(jq --arg v "$text" '. + {text:$v}' <<<"$body")"
   [[ -n "$html" ]] && body="$(jq --arg v "$html" '. + {html:$v}' <<<"$body")"
@@ -115,8 +115,8 @@ cmd_modify() {
     google_usage_die "google-mail modify: provide at least one --add-label or --remove-label."
   local body
   body="$(jq -n '{}')"
-  [[ ${#add[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' "${add[@]}" | jq -R . | jq -s '.')" '. + {addLabelIds:$v}' <<<"$body")"
-  [[ ${#remove[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' "${remove[@]}" | jq -R . | jq -s '.')" '. + {removeLabelIds:$v}' <<<"$body")"
+  [[ ${#add[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' ${add[@]+"${add[@]}"} | jq -R . | jq -s '.')" '. + {addLabelIds:$v}' <<<"$body")"
+  [[ ${#remove[@]} -gt 0 ]] && body="$(jq --argjson v "$(printf '%s\n' ${remove[@]+"${remove[@]}"} | jq -R . | jq -s '.')" '. + {removeLabelIds:$v}' <<<"$body")"
   google_api POST "/api/google/gmail/messages/$(urlenc "$message_id")/modify" -d "$body"
 }
 

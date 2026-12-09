@@ -47,7 +47,7 @@ encode_segment() {
 
 encoded=""
 IFS='/' read -ra parts <<<"$filepath"
-for part in "${parts[@]}"; do
+for part in ${parts[@]+"${parts[@]}"}; do
   [[ -z "$part" ]] && continue
   encoded+="/$(encode_segment "$part")"
 done
@@ -56,4 +56,4 @@ key="$(ah_resolve_key)"
 auth_args=()
 [[ -n "$key" ]] && auth_args+=(-H "x-api-key: $key")
 
-curl -fsS "${auth_args[@]}" "${AGENT_HUB_URL}/design-files/${id}${encoded}"
+curl -fsS ${auth_args[@]+"${auth_args[@]}"} "${AGENT_HUB_URL}/design-files/${id}${encoded}"

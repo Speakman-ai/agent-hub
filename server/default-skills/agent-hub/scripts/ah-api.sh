@@ -60,7 +60,7 @@ ah_resolve_key() {
     fi
     creds_candidates+=("$HOME/.agent-hub/data/spawn-creds/${AGENT_HUB_SESSION_ID}.token")
     local cfile
-    for cfile in "${creds_candidates[@]}"; do
+    for cfile in ${creds_candidates[@]+"${creds_candidates[@]}"}; do
       [[ -r "$cfile" ]] || continue
       # The file holds the raw token, written 0600 by the server.
       # tr trims any stray newline a careless writer might leave.
@@ -81,7 +81,7 @@ ah_resolve_key() {
   candidates+=("$HOME/.agent-hub/data/config.json")
 
   local cfg
-  for cfg in "${candidates[@]}"; do
+  for cfg in ${candidates[@]+"${candidates[@]}"}; do
     [[ -r "$cfg" ]] || continue
     local key=""
     if command -v jq >/dev/null 2>&1; then
@@ -189,7 +189,7 @@ ah_api() {
   local http_code
   http_code="$(
     curl -sS -X "$method" \
-      "${auth_args[@]}" \
+      ${auth_args[@]+"${auth_args[@]}"} \
       -H 'Content-Type: application/json' \
       -H 'Accept: application/json' \
       -o "$body_file" \

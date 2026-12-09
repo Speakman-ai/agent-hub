@@ -89,7 +89,7 @@ build_event_json() {
   [[ -n "${EV_END:-}" ]] && ev="$(jq --argjson v "$(dt_json "$EV_END" "${EV_TZ:-}")" '. + {end:$v}' <<<"$ev")"
   if [[ ${#EV_ATTENDEES[@]} -gt 0 ]]; then
     local arr
-    arr="$(printf '%s\n' "${EV_ATTENDEES[@]}" | jq -R '{email:.}' | jq -s '.')"
+    arr="$(printf '%s\n' ${EV_ATTENDEES[@]+"${EV_ATTENDEES[@]}"} | jq -R '{email:.}' | jq -s '.')"
     ev="$(jq --argjson v "$arr" '. + {attendees:$v}' <<<"$ev")"
   fi
   printf '%s' "$ev"

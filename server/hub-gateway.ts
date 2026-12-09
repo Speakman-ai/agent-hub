@@ -29,6 +29,10 @@ import { HUB_LEVEL_API_PATH_RE } from '../shared/utils/hubLevelSurfaces.js';
  *   in `X-Agent-Hub-Project`, when that project is a gateway project. With a
  *   local project or none the local server answers. Agent callers never are.
  *
+ * - `finalize.sh` reads from a desktop-run session (`agentFinalizeReadRoute`):
+ *   the session's own latest Finalize run and step output, from the Hub
+ *   whose review loop runs it.
+ *
  * Project ids are rewritten local to remote in the path, query and JSON body,
  * and remote to local in JSON responses (`projectId`, `project_id`, and URLs
  * under `/api/projects/`). Agent callers (spawn keys, the global key, the
@@ -68,6 +72,8 @@ export interface HubGatewayDeps {
   hasLocalSession: (sessionId: string) => boolean;
   /** Whether the id is a message in the local DB. */
   hasLocalMessage: (messageId: string) => boolean;
+  /** The local project of a local session, for an agent's Finalize reads. */
+  sessionProjectId?: (sessionId: string) => string | null;
 }
 
 // ── link lookup ────────────────────────────────────────────────────────────
@@ -695,6 +701,52 @@ export function agentProjectRoute(
   return {
     target,
     path: `/api/projects/${encodeURIComponent(link.projectId)}/${remoteSegments(match[2], target)}`,
+  };
+}
+
+const FINALIZE_LATEST_RE = /^\/api\/sessions\/([^/]+)\/finalize-runs\/latest$/;
+const FINALIZE_STEP_OUTPUT_RE = /^finalize\/[^/]+\/steps\/\d+\/output$/;
+
+/**
+ * Route for `finalize.sh` in a desktop-run session. Its Finalize run lives on
+ * the Hub that owns the session (review runs there and only the turns run on
+ * this machine), so the local server has no run to report. The session's own
+ * latest run, and step output under its linked project, are read from that
+ * Hub. Every other caller, and every other session, stays local.
+ */
+export function agentFinalizeReadRoute(
+  deps: Pick<HubGatewayDeps, 'findProject' | 'sessionProjectId'>,
+  method: string,
+  pathname: string,
+  callerSessionId: string | null,
+): GatewayRoute | null {
+  if (!isLocalBundledServer() || method.toUpperCase() !== 'GET') return null;
+  if (!callerSessionId || !isCloudRunLocalSession(callerSessionId)) return null;
+  const linkedTarget = (localId: string | null | undefined): GatewayTarget | null => {
+    const project = localId ? deps.findProject(localId) : null;
+    const link = project?.remoteLink;
+    return project && link?.hubUrl && link.projectId ? { project, link } : null;
+  };
+  const latest = FINALIZE_LATEST_RE.exec(pathname);
+  if (latest) {
+    if (latest[1] !== encodeURIComponent(callerSessionId)) return null;
+    const target = linkedTarget(deps.sessionProjectId?.(callerSessionId));
+    return target ? { target, path: pathname } : null;
+  }
+  const project = PROJECT_ROUTE_RE.exec(pathname);
+  if (!project || !FINALIZE_STEP_OUTPUT_RE.test(project[2])) return null;
+  if (!project[2].split('/').every(SEGMENT_OK)) return null;
+  let localId: string;
+  try {
+    localId = decodeURIComponent(project[1]);
+  } catch {
+    return null;
+  }
+  const target = linkedTarget(localId);
+  if (!target) return null;
+  return {
+    target,
+    path: `/api/projects/${encodeURIComponent(target.link.projectId)}/${project[2]}`,
   };
 }
 
@@ -1612,9 +1664,13 @@ export function createHubGatewayMiddleware(
     const q = url.indexOf('?');
     const pathname = q >= 0 ? url.slice(0, q) : url;
     const query = new URLSearchParams(q >= 0 ? url.slice(q + 1) : '');
+    const agentFinalize = isAgentCaller(req)
+      ? agentFinalizeReadRoute(deps, req.method, pathname, agentCallerSessionId(req))
+      : null;
     // Agents reach a linked project's board and wiki here; every other path
     // they call stays local.
-    const agentRest = isAgentCaller(req) ? (PROJECT_ROUTE_RE.exec(pathname)?.[2] ?? '') : null;
+    const agentRest =
+      isAgentCaller(req) && !agentFinalize ? (PROJECT_ROUTE_RE.exec(pathname)?.[2] ?? '') : null;
     // That includes Hub-level surfaces: an agent's are the machine's it runs on.
     if (agentRest !== null && !isAgentGatewayPath(agentRest, req.method)) return next();
     if (
@@ -1633,8 +1689,9 @@ export function createHubGatewayMiddleware(
     const deadlineAt = Date.now() + timeoutMs;
     let route: GatewayRoute | null;
     try {
-      route =
-        agentRest !== null
+      route = agentFinalize
+        ? agentFinalize
+        : agentRest !== null
           ? agentProjectRoute(deps, pathname, req.method)
           : await resolveRoute(
               deps,

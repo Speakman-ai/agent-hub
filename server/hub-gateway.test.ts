@@ -24,6 +24,10 @@ import {
   toRemoteIds,
 } from './hub-gateway.js';
 import { upstreamRequestHeaders } from './preview/preview-proxy.js';
+import {
+  clearDesktopRunnerSystemPrompt,
+  setDesktopRunnerSystemPrompt,
+} from './desktop-runner/turn-context.js';
 import type { IncomingMessage } from 'node:http';
 import createHubGatewayRoutes from './routes/hub-gateway.js';
 import { setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
@@ -60,6 +64,7 @@ function linked(id: string, hubUrl: string, remote: string, gateway = true): Pro
 let projects: Project[];
 let localLists: { projects: unknown[]; agents: unknown[] } | null;
 let localSessions: Set<string>;
+let sessionProjects: Map<string, string>;
 let db: Database.Database;
 let prevBridge: RemoteHubBridge;
 let prevMode: string | undefined;
@@ -130,6 +135,7 @@ function makeApp(opts: { agentCaller?: boolean; timeoutMs?: number } = {}) {
         getProjects: () => projects,
         hasLocalSession: (id) => localSessions.has(id),
         hasLocalMessage: () => false,
+        sessionProjectId: (id) => sessionProjects.get(id) ?? null,
       },
       { timeoutMs: opts.timeoutMs },
     ),
@@ -153,6 +159,7 @@ beforeEach(() => {
     { id: 'plain', name: 'plain', cwd: '/tmp/plain', agents: [] } as unknown as Project,
   ];
   localSessions = new Set();
+  sessionProjects = new Map();
   bridgeSignedOut = new Set();
   db = new Database(':memory:');
   setHubGatewayDb(db);
@@ -475,6 +482,75 @@ describe('project routes', () => {
     const res = await request(makeApp()).get('/api/projects/local-a/board');
     expect(res.body.local).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('finalize.sh in a desktop-run session', () => {
+    const SID = 'cloud-sess-1';
+    beforeEach(() => {
+      localSessions.add(SID);
+      sessionProjects.set(SID, 'local-a');
+    });
+    afterEach(() => clearDesktopRunnerSystemPrompt(SID));
+
+    it("reads the session's latest run and step output from its Hub", async () => {
+      setDesktopRunnerSystemPrompt(SID, 'SYSTEM');
+      fakeHubs({
+        [HUB_A]: {
+          [`GET /api/sessions/${SID}/finalize-runs/latest`]: () =>
+            json({ run: { id: 'run-9', project_id: 'acme', phase: 'review' }, steps: [] }),
+          'GET /api/projects/acme/finalize/run-9/steps/2/output': () =>
+            json({ lines: [{ stream: 'stdout', text: 'ok' }] }),
+        },
+      });
+      const app = makeApp({ agentCaller: true });
+      const latest = await request(app)
+        .get(`/api/sessions/${SID}/finalize-runs/latest`)
+        .set('x-agent-hub-session-id', SID);
+      expect(latest.body).toEqual({
+        run: { id: 'run-9', project_id: 'local-a', phase: 'review' },
+        steps: [],
+      });
+      const output = await request(app)
+        .get('/api/projects/local-a/finalize/run-9/steps/2/output')
+        .set('x-agent-hub-session-id', SID);
+      expect(output.body).toEqual({ lines: [{ stream: 'stdout', text: 'ok' }] });
+      expect(calls().map((c) => new URL(c.url).pathname)).toEqual([
+        `/api/sessions/${SID}/finalize-runs/latest`,
+        '/api/projects/acme/finalize/run-9/steps/2/output',
+      ]);
+      expect(calls()[0].headers.get('x-api-key')).toBe(KEYS[HUB_A]);
+    });
+
+    it('keeps a session this app never ran a Hub turn for local', async () => {
+      // Once a Hub turn ran, the id stays marked, so this test uses its own.
+      const local = 'plain-local-sess';
+      localSessions.add(local);
+      sessionProjects.set(local, 'local-a');
+      const app = makeApp({ agentCaller: true });
+      const res = await request(app)
+        .get(`/api/sessions/${local}/finalize-runs/latest`)
+        .set('x-agent-hub-session-id', local);
+      expect(res.body).toEqual({
+        local: true,
+        path: `/api/sessions/${local}/finalize-runs/latest`,
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps another session's run, and writes, local", async () => {
+      setDesktopRunnerSystemPrompt(SID, 'SYSTEM');
+      const app = makeApp({ agentCaller: true });
+      const other = await request(app)
+        .get('/api/sessions/someone-else/finalize-runs/latest')
+        .set('x-agent-hub-session-id', SID);
+      expect(other.body).toMatchObject({ local: true });
+      const write = await request(app)
+        .post('/api/projects/local-a/finalize/run-9/steps/2/output')
+        .set('x-agent-hub-session-id', SID)
+        .send({});
+      expect(write.body).toMatchObject({ local: true });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('agent callers (wrappers in a Local session)', () => {

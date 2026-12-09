@@ -79,7 +79,7 @@ if [[ "${FIRST_ARG}" == "gsutil" ]]; then
   echo "" >&2
 
   EXIT_CODE=0
-  OUTPUT="$(gsutil "${REST_ARGS[@]}" 2>&1)" || EXIT_CODE=$?
+  OUTPUT="$(gsutil ${REST_ARGS[@]+"${REST_ARGS[@]}"} 2>&1)" || EXIT_CODE=$?
   SAFE_OUTPUT="$(mask_secrets "${OUTPUT}")"
   printf '%s\n' "${SAFE_OUTPUT}"
   exit "${EXIT_CODE}"
@@ -92,7 +92,7 @@ if [[ "${FIRST_ARG}" == "bq" ]]; then
   echo "" >&2
 
   EXIT_CODE=0
-  OUTPUT="$(bq "${REST_ARGS[@]}" 2>&1)" || EXIT_CODE=$?
+  OUTPUT="$(bq ${REST_ARGS[@]+"${REST_ARGS[@]}"} 2>&1)" || EXIT_CODE=$?
   SAFE_OUTPUT="$(mask_secrets "${OUTPUT}")"
   printf '%s\n' "${SAFE_OUTPUT}"
   exit "${EXIT_CODE}"
@@ -104,7 +104,7 @@ echo "" >&2
 
 # Run the command; capture output for masking without letting set -e abort on failure.
 EXIT_CODE=0
-OUTPUT="$(gcloud_cmd "${REMAINING_ARGS[@]}" 2>&1)" || EXIT_CODE=$?
+OUTPUT="$(gcloud_cmd ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"} 2>&1)" || EXIT_CODE=$?
 
 # Mask any accidental credential material in both success and error output.
 SAFE_OUTPUT="$(mask_secrets "${OUTPUT}")"

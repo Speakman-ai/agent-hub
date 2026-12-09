@@ -2951,6 +2951,8 @@ app.use(
     getProjects,
     hasLocalSession: (id) => !!stmts!.getSession.get(id),
     hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
+    sessionProjectId: (id) =>
+      (stmts!.getSession.get(id) as { project_id?: string | null } | undefined)?.project_id ?? null,
   }),
 );
 if (LOCAL_MODE) app.use(createLinkTransferBarrier({ findProject, findAgent }));

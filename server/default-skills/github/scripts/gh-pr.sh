@@ -145,7 +145,7 @@ cmd_create() {
   # gh pr create does not support --json/--jq; capture the URL it prints and
   # follow up with a view call for structured output.
   local pr_url
-  pr_url=$(gh "${args[@]}")
+  pr_url=$(gh ${args[@]+"${args[@]}"})
   gh pr view "$pr_url" --json number,url,title,state \
     --jq '"PR #\(.number): \(.title)\nURL: \(.url)\nState: \(.state)"'
 }
@@ -171,7 +171,7 @@ cmd_list() {
     --jq '.[] | "#\(.number)\t\(.state)\t\(.author.login)\t\(.headRefName)\t\(.title)"')
   [[ -n "$repo" ]] && args+=(--repo "$repo")
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------
@@ -342,7 +342,7 @@ cmd_merge() {
   [[ "$auto" == true ]]          && args+=(--auto)
   [[ "$delete_branch" == true ]] && args+=(--delete-branch)
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 
   if [[ "$auto" == true ]]; then
     echo "PR #$number queued for auto-merge"
