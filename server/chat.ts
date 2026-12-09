@@ -102,6 +102,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { getDb, stmts as _stmts } from './db.js';
 import {
   recordContextTurn,
+  recordRuleRequested,
+  rulesUsageFromResolved,
   recordReportedContext,
   recordReportedContextWindow,
 } from './session-context-usage.js';
@@ -5591,10 +5593,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // Assigned inside fillSessionRules, which TS flow analysis cannot see.
           rules: (() => {
             const r = sessionRules as SessionRules | null;
-            return r
-              ? { alwaysBytes: r.resolved.alwaysBytes, warnings: r.resolved.warnings }
-              : null;
+            return r ? rulesUsageFromResolved(r.resolved) : null;
           })(),
+          continuation: isAutoContinuation,
         });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
@@ -8606,6 +8607,16 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 assistantContextToAppend = assistantContextToAppend
                   ? `${assistantContextToAppend}\n\n${r.markdown.trim()}`
                   : r.markdown.trim();
+                if (r.loaded) {
+                  try {
+                    recordRuleRequested(getDb(), sessionId, r.loaded);
+                  } catch (err: unknown) {
+                    console.warn(
+                      '[chat] Failed to record requested rule:',
+                      err instanceof Error ? err.message : String(err),
+                    );
+                  }
+                }
                 reactObservations.push(
                   `- rule(${action.name ?? ''}) host step finished (exit ${r.hostExit}).`,
                 );

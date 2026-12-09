@@ -277,6 +277,12 @@ describe('runRuleReactStep', () => {
     expect(r.markdown).toContain('## Rule: db');
     expect(r.markdown).toContain('DB BODY');
     expect(r.markdown).toContain('`server/db/**`');
+    expect(r.loaded).toEqual({
+      name: 'db',
+      source: 'agent-hub',
+      path: '.agent-hub/rules/db.md',
+      bytes: Buffer.byteLength('DB BODY'),
+    });
   });
 
   it('reads personal rules for the owner only and lists what exists on a miss', async () => {
@@ -313,6 +319,7 @@ describe('runRuleReactStep', () => {
     });
     expect(listPersonal).toHaveBeenCalledTimes(1);
     expect(miss.hostExit).toBe(2);
+    expect(miss.loaded).toBeUndefined();
     expect(miss.markdown).not.toContain('MINE');
   });
 });

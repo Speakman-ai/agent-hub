@@ -20922,6 +20922,100 @@ components:
           type: string
       required:
         - error
+    SessionContextUsageRules:
+      type: object
+      properties:
+        alwaysBytes:
+          type: integer
+          minimum: 0
+        warnings:
+          type: array
+          items:
+            type: string
+          description: Budget warnings, e.g. always-on rules over 12 KB.
+        loaded:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              source:
+                type: string
+                enum:
+                  - agent-hub
+                  - cursor
+                  - claude
+                  - claude-md
+                  - agents-md
+                  - personal
+              path:
+                type: string
+                description: Repo-relative file; '' for a personal rule.
+              reason:
+                type: string
+                enum:
+                  - always
+                  - glob
+                  - manual
+                  - listed
+                  - requested
+                description: "`always`: alwaysApply. `glob`: a glob matched `file`. `manual`: named with @. `listed`: inlined because the turn cannot load rules on demand. `requested`: loaded by the agent with the rule action."
+              file:
+                type: string
+                nullable: true
+              bytes:
+                type: integer
+                minimum: 0
+            required:
+              - name
+              - source
+              - path
+              - reason
+              - file
+              - bytes
+        indexed:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              source:
+                type: string
+                enum:
+                  - agent-hub
+                  - cursor
+                  - claude
+                  - claude-md
+                  - agents-md
+                  - personal
+              mode:
+                type: string
+                enum:
+                  - auto
+                  - agent
+              globs:
+                type: array
+                items:
+                  type: string
+            required:
+              - name
+              - source
+              - mode
+              - globs
+        nativeSkipped:
+          type: array
+          items:
+            type: string
+          description: Rules left out because the engine reads them from the checkout itself.
+      required:
+        - alwaysBytes
+        - warnings
+        - loaded
+        - indexed
+        - nativeSkipped
+      description: Project and personal rules behind the latest turn.
     SessionContextUsage:
       type: object
       properties:
@@ -20980,6 +21074,10 @@ components:
         updatedAt:
           type: string
           nullable: true
+        rules:
+          allOf:
+            - $ref: "#/components/schemas/SessionContextUsageRules"
+            - nullable: true
       required:
         - sessionId
         - engine
@@ -20990,6 +21088,7 @@ components:
         - percent
         - categories
         - updatedAt
+        - rules
       description: Context-window usage for the session's latest turn, split by source. Hub prompt sections are estimated from their size; the engine and conversation shares are derived from the engine-reported total when available.
     SessionDiscardErrorResponse:
       type: object
