@@ -225,6 +225,8 @@ import { warmCursorAuthForSpawn } from './cursor-auth-warm.js';
 import { probeAllEngineAvailability, type SupportedEngine } from './engine-availability.js';
 import { sessionHasActiveUserPreview } from './preview/preview-worktree-sync.js';
 import { syncPreviewAfterWorktreeTurnIfDirty } from './code-change-tracker.js';
+import { followCheckedOutBranch, takeBranchFollowNotice } from './session-branch-follow.js';
+import { beginTurnTail, endTurnTail, isTurnTailPending } from './session-turn-tail.js';
 import {
   getSessionVerificationGate,
   recordVerificationEvidence,
@@ -1621,13 +1623,13 @@ This is a local desktop project. You work directly in \`${project.cwd}\`, the fo
    Include \`session_id: "$AGENT_HUB_SESSION_ID"\` when creating the card — this links it to your session and **auto-renames the sidebar** to the card title.
    Move to "In Progress" when you begin.`;
       const lifecycleBranchStep = promptWorktree
-        ? `2. **Branch**: Stay on this session's current branch${options.sessionWorktreeBranch ? ` (\`${options.sessionWorktreeBranch}\`)` : ''}; the session refuses creating or switching branches.`
+        ? `2. **Branch**: Use this session's branch${options.sessionWorktreeBranch ? ` (\`${options.sessionWorktreeBranch}\`)` : ''} or \`git switch\`; the session follows it (never the base branch).`
         : `2. **Branch**: \`git checkout ${lifecycleBaseBranch} && git pull && git checkout -b feature/<name>\``;
       const existingPrReadFailures = repoHostedOnHub
         ? '`ah-api.sh GET "/api/projects/$PROJECT_ID/pulls/<n>"` (this repo is hosted on Agent Hub — do not use `gh pr checks` for Hub PR status; `gh` is still fine for GitHub Actions logs)'
         : '`gh pr checks`';
       const existingPrCheckout = promptWorktree
-        ? 'Stay on this session branch'
+        ? 'Switch this worktree to the PR branch (`git switch <head-branch>`)'
         : 'Check out branch';
       prompt += `\n\n## Development Lifecycle — GitHub-Connected Project
 This project is connected to GitHub. Follow this lifecycle for changes:
@@ -3594,7 +3596,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         !msg._multiAgentInternal &&
         !finalizeLockOwned &&
         !turnStartLockHeld;
+      // The previous turn's tail (auto-commit, installs, sibling rebase) is
+      // still working in the checkout: a turn from outside waits in the queue,
+      // and the tail drains it when it ends. Turns the tail or Finalize start
+      // themselves, and turns already coming from the queue, go ahead.
+      const previousTurnFinishing =
+        isTurnTailPending(sessionId) &&
+        !msg._finalizeInternal &&
+        !msg._multiAgentInternal &&
+        !msg._autoContinuation &&
+        !msg._fromQueue;
       const sessionBusy =
+        previousTurnFinishing ||
         isSessionChatBusy(sessionId, activeProcesses, existingTask) ||
         activeMultiAgentRounds.has(sessionId) ||
         worktreeTurnStartBlocked;
@@ -5227,6 +5240,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       );
       if (ephemeralBashNotice) {
         cliContent = `${ephemeralBashNotice}\n\n${cliContent}`;
+      }
+      const branchNotice = takeBranchFollowNotice(sessionId);
+      if (branchNotice) {
+        cliContent = `${branchNotice}\n\n${cliContent}`;
       }
       const verificationNotice = pendingVerificationNotice(sessionId);
       if (verificationNotice) {
@@ -8778,7 +8795,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (!flushScheduledPreviewRefresh(sessionId, previewSyncDeps)) {
           void syncPreviewAfterWorktreeTurnIfDirty(sessionId, effectiveCwd, previewSyncDeps);
         }
+        // Until the tail below finishes, queue drains from elsewhere (a lock
+        // release among them) leave the next turn queued; the tail drains it.
+        beginTurnTail(sessionId);
         if (effectiveCwd !== project.cwd) {
+          // Takes the session worktree lock synchronously, so the next queued
+          // turn and any branch switch wait until HEAD is read and recorded.
+          void followCheckedOutBranch(sessionId, {
+            stmts,
+            broadcast,
+            broadcastSession: (row) =>
+              broadcast({ type: 'session-updated', session: enrichSessionForClient(row, stmts) }),
+          });
           void noteVerificationGateAtTurnEnd(sessionId, {
             ...verificationDeps(),
             addMessage: stmts.addMessage,
@@ -8831,6 +8859,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           }
           // A sibling card in this epic merged while the turn ran.
           await runPendingEpicSiblingRebase(sessionId);
+          endTurnTail(sessionId);
           drainQueue(sessionId);
         };
 

@@ -4058,8 +4058,8 @@ export type SessionWorkspaceBranchSwitchResult =
   | { kind: 'error'; message: string };
 
 /**
- * Move a clean, already-provisioned session worktree onto an existing remote
- * branch. Callers must guard against active turns and dirty worktrees before
+ * Move a session worktree with no uncommitted changes onto an existing local
+ * branch, or an existing remote branch (fetched and tracked). Callers must guard against active turns and dirty worktrees before
  * invoking this helper; the Git operation itself remains centralized here so
  * hosted-repo remotes and per-user credentials follow the normal workspace
  * path.
@@ -4085,6 +4085,24 @@ export async function switchSessionWorkspaceBranch(
       kind: 'default',
       message: `Cannot switch a session worktree onto the repository default branch '${defaultBranch}'`,
     };
+  }
+
+  // A local branch (the session's own earlier branch, or one the agent made)
+  // is checked out as it is: resetting it to origin would drop its unpushed
+  // commits, and it may not exist on origin at all.
+  const hasLocal = await runGit(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], {
+    cwd: worktreePath,
+  }).then(
+    () => true,
+    () => false,
+  );
+  if (hasLocal) {
+    try {
+      await runGit(['checkout', branch], { cwd: worktreePath });
+      return { kind: 'switched', worktreePath, branch };
+    } catch (err: unknown) {
+      return { kind: 'error', message: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   const tokenOwnerId = await resolveWorktreeTokenOwnerId(

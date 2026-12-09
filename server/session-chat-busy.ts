@@ -1,3 +1,4 @@
+import { isTurnTailPending } from './session-turn-tail.js';
 import type { ActiveTaskRow, Stmts } from './types.js';
 
 /**
@@ -33,6 +34,20 @@ export function isSessionChatBusy(
   if (activeTask.status && activeTask.status !== 'running') return false;
   if (activeTask.pid != null) return isPidAlive(activeTask.pid);
   return true;
+}
+
+/**
+ * Is a turn still working in the session's checkout? True while the agent
+ * runs, and after it exits until the turn's tail (auto-commit, installs, the
+ * sibling rebase) finishes. Anything that moves or ships the checkout (a
+ * person's push, a branch switch, a retarget) waits for both.
+ */
+export function sessionWorkInProgress(
+  sessionId: string,
+  activeProcesses: ReadonlyMap<string, unknown>,
+  activeTask?: ActiveTaskRow | undefined,
+): boolean {
+  return isTurnTailPending(sessionId) || isSessionChatBusy(sessionId, activeProcesses, activeTask);
 }
 
 export type QueueDrainPollEvent = 'attempt' | 'skipped_busy';

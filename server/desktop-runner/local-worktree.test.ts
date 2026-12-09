@@ -280,10 +280,12 @@ describe('desktop-run worktrees have no branch guard', () => {
     sh(`git switch -q ${r.branch}`, env);
     expect(await currentBranch(r.path)).toBe(r.branch);
 
-    // The same command under a Hub worktree's guard is refused.
+    // A Hub worktree's guard allows branch work too, and refuses only a second worktree.
     const hubEnv: NodeJS.ProcessEnv = { ...base };
     applySessionGitGuards(hubEnv, r.path, { noGuardrails: true });
-    expect(() => sh('git checkout -q -b blocked', hubEnv)).toThrow(/exactly one branch/);
+    sh('git checkout -q -b hub-feature', hubEnv);
+    expect(await currentBranch(r.path)).toBe('hub-feature');
+    expect(() => sh('git worktree add -q ../second', hubEnv)).toThrow(/works in one worktree/);
   });
 
   it('reports a detached HEAD as no branch', async () => {

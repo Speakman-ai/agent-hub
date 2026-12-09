@@ -81,7 +81,7 @@ describe('session-branch git guard is neutralized in tests', () => {
     expect(branch).toBe('feature/guarded');
   });
 
-  it('still blocks `git checkout -b` when the override is removed (guard is real)', () => {
+  it('still blocks `git worktree add` when the override is removed (guard is real)', () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       AGENT_HUB_PROTECT_SESSION_BRANCH: '1',
@@ -89,21 +89,29 @@ describe('session-branch git guard is neutralized in tests', () => {
     };
     delete env.AGENT_HUB_ALLOW_BRANCH_OPS;
 
+    // Branch work is allowed (the session follows the checked-out branch);
+    // a second worktree is what the guard refuses.
     expect(() =>
-      execFileSync(GUARD_GIT, ['checkout', '-b', 'feature/blocked'], {
+      execFileSync(GUARD_GIT, ['worktree', 'add', '-b', 'feature/blocked', '../second'], {
         cwd: repo,
         stdio: 'pipe',
         env,
       }),
     ).toThrow();
 
-    // The branch must NOT have been created.
-    const branch = execFileSync(realGit, ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    const worktrees = execFileSync(realGit, ['worktree', 'list', '--porcelain'], {
       cwd: repo,
       stdio: 'pipe',
     })
       .toString()
-      .trim();
-    expect(branch).toBe('main');
+      .split('\n')
+      .filter((l) => l.startsWith('worktree '));
+    expect(worktrees).toHaveLength(1);
+    expect(() =>
+      execFileSync(realGit, ['rev-parse', '--verify', 'refs/heads/feature/blocked'], {
+        cwd: repo,
+        stdio: 'pipe',
+      }),
+    ).toThrow();
   });
 });

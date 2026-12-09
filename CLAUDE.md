@@ -179,7 +179,7 @@ Each session with a worktree is a dedicated checkout under
 in this session worktree.** The shared project checkout under
 `~/projects/<project>` (or `/app`) is a _different_ working copy — commits
 there do not enable Finalize on the session. Never `cd` out of the worktree to
-commit. See "Git Workflow — One Session, One Branch" below.
+commit. See "Git Workflow — One Session, One Worktree" below.
 
 ### Self-reporting
 
@@ -188,9 +188,9 @@ Create a kanban card when picking up significant work (pass
 update the project wiki rather than duplicating pages. When a tool failure
 blocks you, append a one-line record with `log-tool-error.sh`.
 
-## Git Workflow — One Session, One Branch
+## Git Workflow — One Session, One Worktree
 
-Commit to the session branch you are on, then stop: rebase on `origin/main`, commit, and let **Finalize Code Changes** push, open the PR and merge. The session git guard (`server/finalize/spawn-guards/git`) refuses branch creation and switching, `git push`, and `git commit --no-verify`, each with an error that says what to do. Never merge your own PR.
+Commit in the session worktree, then stop: rebase on `origin/main`, commit, and let **Finalize Code Changes** push, open the PR and merge. The session follows whatever branch its worktree has checked out (`server/session-branch-follow.ts` records HEAD at each turn end), so `git switch <pr-branch>` to change an existing PR and `git switch -c <name>` for new work both ship through Finalize, which updates an open PR for that branch in place. It never follows the base branch, and Finalize refuses to push it. The session git guard (`server/finalize/spawn-guards/git`) refuses `git worktree add`, `git push`, and `git commit --no-verify`, each with an error that says what to do. In a Manual session a human can push the checked-out branch from the session's Push button without running Finalize. Never merge your own PR.
 
 ### This repo's git is hosted on Agent Hub, not GitHub
 

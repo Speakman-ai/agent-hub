@@ -33,6 +33,11 @@ export function finalizeAutomationFromSession(session: any) {
   return parseFinalizeAutomation(session?.finalize_automation);
 }
 
+/** Pushing before Finalize passed is only offered in Build (manual) sessions. */
+export function sessionAllowsUngatedPush(session: any): boolean {
+  return finalizeAutomationFromSession(session) === 'manual';
+}
+
 export function finalizeAutomationLabel(value: any) {
   return FINALIZE_AUTOMATION_OPTIONS.find((o: any) => o.value === value)?.label ?? 'Build';
 }

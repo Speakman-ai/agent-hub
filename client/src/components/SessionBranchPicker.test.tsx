@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 (vi as any).mock('../utils/api', () => ({
   api: {
     getProjectBranches: vi.fn(),
+    getSessionGitBranch: vi.fn(),
     setSessionWorktreeBranch: vi.fn(),
     setSessionTargetBranch: vi.fn(),
   },
@@ -45,10 +46,21 @@ describe('SessionBranchPicker', () => {
       ],
     });
     (api.setSessionWorktreeBranch as any).mockResolvedValue({ ...baseSession });
+    (api.getSessionGitBranch as any).mockResolvedValue(null);
   });
 
   it('renders nothing when the session does not use a worktree', () => {
     const { container } = renderPicker({ ...baseSession, use_worktree: 0 });
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('renders nothing for a desktop-run session (its worktree is on its machine)', () => {
+    const { container } = renderPicker({
+      ...baseSession,
+      runner_kind: 'desktop',
+      runner_machine_id: 'machine-1',
+      runner_branch: 'feature/local',
+    });
     expect(container.firstChild).toBeNull();
   });
 
@@ -76,7 +88,14 @@ describe('SessionBranchPicker', () => {
     await waitFor(() => expect(api.setSessionWorktreeBranch).toHaveBeenCalledWith('sess-1', null));
   });
 
-  it('hides the working-branch list after code changes but keeps the target list', async () => {
+  it('switches after code changes, listing local branches first, with ahead/behind', async () => {
+    (api.getSessionGitBranch as any).mockResolvedValue({
+      branch: 'agent-hub/x/session-1',
+      upstream: 'origin/agent-hub/x/session-1',
+      ahead: 2,
+      behind: 1,
+      localBranches: ['agent-hub/x/session-1', 'my-spike', 'main', 'feature/foo'],
+    });
     renderPicker({
       ...baseSession,
       worktree_path: '/tmp/w',
@@ -85,10 +104,140 @@ describe('SessionBranchPicker', () => {
     });
     const btn = screen.getByTestId('session-branch-picker');
     expect(btn).toHaveTextContent('agent-hub/x/session-1');
+    await waitFor(() =>
+      expect(screen.getByTestId('session-branch-picker-sync')).toHaveTextContent('↑2 ↓1'),
+    );
+
     fireEvent.click(btn);
-    await screen.findByTestId('session-branch-picker-target-list');
-    expect(screen.queryByTestId('session-branch-picker-head-list')).toBeNull();
-    expect(screen.queryByText(/Switch session to/)).toBeNull();
+    const head = await screen.findByTestId('session-branch-picker-head-list');
+    await within(head).findByText('feature/bar');
+    const names = within(head)
+      .getAllByRole('button')
+      .map((el) => el.textContent);
+    expect(names).toEqual(['my-spikelocal', 'feature/foolocal', 'feature/bar']);
+
+    fireEvent.click(within(head).getByText('my-spike'));
+    await waitFor(() =>
+      expect(api.setSessionWorktreeBranch).toHaveBeenCalledWith('sess-1', 'my-spike'),
+    );
+  });
+
+  it('names the actual checkout, keeps the followed branch visible, and offers switching back', async () => {
+    (api.getSessionGitBranch as any).mockResolvedValue({
+      branch: 'main',
+      upstream: 'origin/main',
+      ahead: 0,
+      behind: 0,
+      localBranches: ['main', 'agent-hub/x/session-1'],
+    });
+    renderPicker({
+      ...baseSession,
+      worktree_path: '/tmp/w',
+      worktree_branch: 'agent-hub/x/session-1',
+    });
+    const btn = screen.getByTestId('session-branch-picker');
+    await waitFor(() => expect(btn).toHaveTextContent('main'));
+    expect(screen.getByTestId('session-branch-picker-shipping')).toHaveTextContent(
+      'ships agent-hub/x/session-1',
+    );
+
+    fireEvent.click(btn);
+    const head = await screen.findByTestId('session-branch-picker-head-list');
+    await within(head).findByText('agent-hub/x/session-1');
+  });
+
+  it('labels a detached HEAD', async () => {
+    (api.getSessionGitBranch as any).mockResolvedValue({
+      branch: null,
+      upstream: null,
+      ahead: null,
+      behind: null,
+      localBranches: ['agent-hub/x/session-1'],
+    });
+    renderPicker({
+      ...baseSession,
+      worktree_path: '/tmp/w',
+      worktree_branch: 'agent-hub/x/session-1',
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('session-branch-picker')).toHaveTextContent('Detached HEAD'),
+    );
+  });
+
+  it('refreshes the checkout and counts when a turn ends', async () => {
+    const provisionedSession = {
+      ...baseSession,
+      worktree_path: '/tmp/w',
+      worktree_branch: 'agent-hub/x/session-1',
+      code_changed_at: '2026-07-15T16:00:00.000Z',
+    };
+    const status = (over: any) => ({
+      branch: 'agent-hub/x/session-1',
+      upstream: null,
+      ahead: 1,
+      behind: null,
+      localBranches: ['agent-hub/x/session-1', 'main'],
+      ...over,
+    });
+    (api.getSessionGitBranch as any).mockResolvedValue(status({}));
+    const view = render(
+      <SessionBranchPicker sessionId="sess-1" session={provisionedSession} projectId="proj-1" />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('session-branch-picker-sync')).toHaveTextContent('↑1'),
+    );
+
+    // A second commit on the same branch: code_changed_at does not move.
+    (api.getSessionGitBranch as any).mockResolvedValue(status({ ahead: 2 }));
+    view.rerender(
+      <SessionBranchPicker
+        sessionId="sess-1"
+        session={provisionedSession}
+        projectId="proj-1"
+        turnActive
+      />,
+    );
+    view.rerender(
+      <SessionBranchPicker
+        sessionId="sess-1"
+        session={provisionedSession}
+        projectId="proj-1"
+        turnActive={false}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('session-branch-picker-sync')).toHaveTextContent('↑2'),
+    );
+
+    // A refused checkout (the base branch) leaves worktree_branch alone.
+    (api.getSessionGitBranch as any).mockResolvedValue(status({ branch: 'main', ahead: 0 }));
+    view.rerender(
+      <SessionBranchPicker
+        sessionId="sess-1"
+        session={provisionedSession}
+        projectId="proj-1"
+        turnActive
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('session-branch-picker')).toHaveTextContent('main'),
+    );
+    expect(screen.getByTestId('session-branch-picker-shipping')).toHaveTextContent(
+      'ships agent-hub/x/session-1',
+    );
+
+    (api.getSessionGitBranch as any).mockResolvedValue(status({ branch: null, ahead: null }));
+    view.rerender(
+      <SessionBranchPicker
+        sessionId="sess-1"
+        session={provisionedSession}
+        projectId="proj-1"
+        turnActive={false}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('session-branch-picker')).toHaveTextContent('Detached HEAD'),
+    );
   });
 
   it('allows a clean provisioned session to choose another existing branch', async () => {

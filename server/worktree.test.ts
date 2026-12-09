@@ -532,6 +532,37 @@ describe('ensureSessionWorkspace — fetch on reuse', () => {
     expect(git(clonePath, 'rev-parse HEAD')).toBe(targetTip);
   });
 
+  it('switches back to a local branch without resetting its unpushed commits', async () => {
+    const persist = vi.fn();
+    git(sourceRepo, 'checkout -b feature/switch-away');
+    writeFileSync(path.join(sourceRepo, 'away.txt'), 'away\n');
+    git(sourceRepo, 'add away.txt');
+    git(sourceRepo, 'commit -m "away"');
+    git(sourceRepo, 'push -u origin feature/switch-away');
+    git(sourceRepo, 'checkout main');
+
+    const clonePath = await ensureSessionWorkspace(
+      makeSession(null),
+      sourceRepo,
+      'test-agent',
+      persist,
+    );
+    createdWorkspace = clonePath;
+    const sessionBranch = git(clonePath, 'rev-parse --abbrev-ref HEAD');
+    writeFileSync(path.join(clonePath, 'local.txt'), 'local only\n');
+    git(clonePath, 'add local.txt');
+    git(clonePath, '-c user.name=t -c user.email=t@example.com commit -m "local only"');
+    const localTip = git(clonePath, 'rev-parse HEAD');
+
+    const away = await switchSessionWorkspaceBranch(makeSession(clonePath), 'feature/switch-away');
+    expect(away).toMatchObject({ kind: 'switched', branch: 'feature/switch-away' });
+
+    // The session's own branch never reached origin; switching back keeps its commit.
+    const back = await switchSessionWorkspaceBranch(makeSession(clonePath), sessionBranch);
+    expect(back).toMatchObject({ kind: 'switched', branch: sessionBranch });
+    expect(git(clonePath, 'rev-parse HEAD')).toBe(localTip);
+  });
+
   it('falls back to the default session branch when the PR head branch is missing on origin', async () => {
     const persist = vi.fn();
 

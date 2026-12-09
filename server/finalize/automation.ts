@@ -51,6 +51,18 @@ export function shouldAutoPushAfterReady(level: FinalizeAutomationLevel): boolea
   return level === 'push' || level === 'merge';
 }
 
+/**
+ * May a person push without Finalize having passed (the "push anyway" path)?
+ * Only in Build (`manual`) sessions: the other levels exist to run review and
+ * checks before anything ships.
+ */
+export function allowsUngatedHumanPush(level: FinalizeAutomationLevel): boolean {
+  return level === 'manual';
+}
+
+export const UNGATED_PUSH_REQUIRES_MANUAL_MESSAGE =
+  'Pushing without Finalize is only available in Build sessions. Run Finalize, or switch this session to Build to push anyway.';
+
 export function shouldEnableAutoMergeForAutomation(level: FinalizeAutomationLevel): boolean {
   return level === 'merge';
 }

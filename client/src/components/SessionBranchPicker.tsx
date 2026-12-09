@@ -1,8 +1,10 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState } from 'react';
-import { GitBranch, GitMerge, Loader2, Check, Lock, RefreshCw } from 'lucide-react';
+import { GitBranch, GitMerge, Loader2, Check, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
+import { describeCheckout, switchableBranches, syncLabel } from '@shared/utils/sessionBranch';
 import { isSessionWorktreeEnabled } from '../utils/sessionDerivedState';
+import { isDesktopRunSession } from '@shared/utils/desktopRunSession';
 import {
   sessionActionControlClass,
   sessionActionSubmenuClass,
@@ -17,9 +19,13 @@ import {
  *   session pushes; on a provisioned worktree the server rebases the session
  *   commits onto the new target, or hands the agent the conflicts.
  * - **Working branch** (`PUT /api/sessions/:id/worktree-branch`): position the
- *   worktree on an EXISTING remote branch. Before provisioning it picks the
- *   initial clone; after, only while the session is clean and has no code
- *   changes. Once work begins that section is hidden and the chip shows a lock.
+ *   worktree on an existing branch. Before provisioning it picks the initial
+ *   clone; after, it switches the worktree to any local or remote branch, as
+ *   an editor's branch switcher does. The session follows the checked-out
+ *   branch, so the agent switching branches moves the chip too.
+ *
+ * The chip shows the checked-out branch with ahead/behind counts against its
+ * upstream (`GET /api/sessions/:id/git-branch`).
  *
  * The server broadcasts `session-updated`, so the `session` prop refreshes
  * over WebSocket and the label follows without a manual refetch.
@@ -32,6 +38,7 @@ export default function SessionBranchPicker({
   onError,
   onNotice,
   variant = 'toolbar',
+  turnActive = false,
 }: {
   variant?: SessionActionControlVariant;
   [key: string]: any;
@@ -43,13 +50,38 @@ export default function SessionBranchPicker({
   const [loadError, setLoadError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const worktreeEnabled = isSessionWorktreeEnabled(session);
+  // A desktop-run session's worktree lives on its machine: it follows the
+  // branch checked out there (the header shows it), and the Hub cannot switch
+  // that checkout, so the picker is not offered.
+  const worktreeEnabled = isSessionWorktreeEnabled(session) && !isDesktopRunSession(session);
+  const [gitStatus, setGitStatus] = useState<any>(null);
   const provisioned = !!session?.worktree_path;
-  const canSwitchProvisioned = provisioned && !session?.code_changed_at;
   const chosen = session?.worktree_checkout_branch || null;
-  const lockedBranch = session?.worktree_branch || null;
+  const currentBranch = session?.worktree_branch || null;
   const target = session?.pr_base_branch || null;
-  const headLocked = provisioned && !canSwitchProvisioned;
+
+  // Refresh the checkout and ahead/behind when a turn ends, the followed
+  // branch moves, or the picker opens.
+  useEffect(() => {
+    if (!provisioned || !sessionId) {
+      setGitStatus(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getSessionGitBranch(sessionId)
+      .then((res: any) => {
+        if (!cancelled) setGitStatus(res ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setGitStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // `turnActive` flips at the start and end of every turn, so commits and
+    // checkouts made during a turn show once it finishes.
+  }, [provisioned, sessionId, currentBranch, open, turnActive]);
 
   // Close the popover on outside click / Escape.
   useEffect(() => {
@@ -116,21 +148,27 @@ export default function SessionBranchPicker({
     }
   }
 
-  // Label: locked branch after provisioning, else the chosen branch, else a prompt.
-  const label = provisioned ? lockedBranch || 'Branch' : chosen || 'Branch';
-  const headTitle =
-    provisioned && canSwitchProvisioned
-      ? 'Switch this clean session to an existing branch'
-      : provisioned
-        ? `Worktree is on ${lockedBranch || 'its branch'} - locked after code changes`
-        : chosen
-          ? `Session will start on existing branch ${chosen}`
-          : 'Start this session on an existing branch';
+  // The chip names the worktree's actual checkout; the followed branch Finalize
+  // ships is shown separately when the two differ.
+  const checkout = describeCheckout(gitStatus, currentBranch);
+  const label = provisioned ? checkout.label : chosen || 'Branch';
+  const shipping = provisioned ? checkout.shipping : null;
+  const sync = syncLabel(gitStatus);
+  const headTitle = provisioned
+    ? `${checkout.detached ? 'Detached HEAD' : `On ${checkout.label}`}${gitStatus?.upstream ? `, tracking ${gitStatus.upstream}` : ''}${shipping ? `. Finalize ships ${shipping}` : ''}. Switch to another branch`
+    : chosen
+      ? `Session will start on existing branch ${chosen}`
+      : 'Start this session on an existing branch';
   const title = `${headTitle}. Target: ${target || 'default'}`;
 
-  // Branches that can be checked out onto (exclude the default — Finalize can't
-  // push to it — and the session's own default branch pattern is never listed).
-  const selectable = branches.filter((b: any) => !b.isDefault);
+  const selectable = provisioned
+    ? switchableBranches({
+        remote: branches,
+        local: gitStatus?.localBranches ?? [],
+        current: checkout.checkedOut,
+        target,
+      })
+    : branches.filter((b: any) => !b.isDefault);
 
   const isMenu = variant === 'menu';
 
@@ -147,26 +185,35 @@ export default function SessionBranchPicker({
         className={sessionActionControlClass(
           variant,
           `${
-            headLocked
+            provisioned
               ? isMenu
-                ? 'text-gray-400 cursor-default'
-                : 'bg-gray-900/60 text-gray-400 border-gray-800 cursor-default'
-              : provisioned
+                ? ''
+                : 'bg-gray-800/70 hover:bg-gray-700/70 text-gray-200 border-gray-700'
+              : chosen
                 ? isMenu
+                  ? 'text-emerald-200'
+                  : 'bg-emerald-800/60 text-emerald-50 border-emerald-600 hover:bg-emerald-700/60'
+                : isMenu
                   ? ''
                   : 'bg-gray-800/70 hover:bg-gray-700/70 text-gray-200 border-gray-700'
-                : chosen
-                  ? isMenu
-                    ? 'text-emerald-200'
-                    : 'bg-emerald-800/60 text-emerald-50 border-emerald-600 hover:bg-emerald-700/60'
-                  : isMenu
-                    ? ''
-                    : 'bg-gray-800/70 hover:bg-gray-700/70 text-gray-200 border-gray-700'
           } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`,
         )}
       >
-        {headLocked ? <Lock size={12} /> : <GitBranch size={13} />}
+        <GitBranch size={13} />
         <span className="truncate max-w-[120px]">{label}</span>
+        {sync && (
+          <span data-testid="session-branch-picker-sync" className="shrink-0 text-gray-400">
+            {sync}
+          </span>
+        )}
+        {shipping && (
+          <span
+            data-testid="session-branch-picker-shipping"
+            className="truncate max-w-[110px] text-amber-300"
+          >
+            ships {shipping}
+          </span>
+        )}
         {target && (
           <span
             data-testid="session-branch-picker-target"
@@ -238,53 +285,52 @@ export default function SessionBranchPicker({
             </div>
           )}
 
-          {!headLocked && (
-            <div data-testid="session-branch-picker-head-list">
-              <div className="my-1 border-t border-gray-800" />
-              <div className="px-2 py-1.5 text-[11px] uppercase tracking-wide text-gray-500">
-                {provisioned ? 'Switch session to…' : 'Start session on…'}
-              </div>
+          <div data-testid="session-branch-picker-head-list">
+            <div className="my-1 border-t border-gray-800" />
+            <div className="px-2 py-1.5 text-[11px] uppercase tracking-wide text-gray-500">
+              {provisioned ? 'Switch session to…' : 'Start session on…'}
+            </div>
 
-              {!provisioned && (
+            {!provisioned && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void choose(null)}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-gray-800 text-left text-gray-200"
+              >
+                <span className="w-3">
+                  {!chosen && <Check size={12} className="text-emerald-400" />}
+                </span>
+                <span>
+                  New branch <span className="text-gray-500">(off the target)</span>
+                </span>
+              </button>
+            )}
+
+            {!loading && !loadError && selectable.length === 0 && (
+              <div className="px-2 py-2 text-gray-500">No other branches.</div>
+            )}
+            {!loading &&
+              !loadError &&
+              selectable.map((b: any) => (
                 <button
+                  key={b.name}
                   type="button"
                   disabled={saving}
-                  onClick={() => void choose(null)}
+                  onClick={() => void choose(b.name)}
                   className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-gray-800 text-left text-gray-200"
                 >
                   <span className="w-3">
-                    {!chosen && <Check size={12} className="text-emerald-400" />}
+                    {(provisioned ? checkout.checkedOut : chosen) === b.name && (
+                      <Check size={12} className="text-emerald-400" />
+                    )}
                   </span>
-                  <span>
-                    New branch <span className="text-gray-500">(off the target)</span>
-                  </span>
+                  <GitBranch size={12} className="text-gray-500 shrink-0" />
+                  <span className="truncate">{b.name}</span>
+                  {b.local && <span className="text-gray-500 shrink-0">local</span>}
                 </button>
-              )}
-
-              {!loading && !loadError && selectable.length === 0 && (
-                <div className="px-2 py-2 text-gray-500">No other branches on origin.</div>
-              )}
-              {!loading &&
-                !loadError &&
-                selectable.map((b: any) => (
-                  <button
-                    key={b.name}
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void choose(b.name)}
-                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-gray-800 text-left text-gray-200"
-                  >
-                    <span className="w-3">
-                      {(provisioned ? lockedBranch : chosen) === b.name && (
-                        <Check size={12} className="text-emerald-400" />
-                      )}
-                    </span>
-                    <GitBranch size={12} className="text-gray-500 shrink-0" />
-                    <span className="truncate">{b.name}</span>
-                  </button>
-                ))}
-            </div>
-          )}
+              ))}
+          </div>
         </div>
       )}
     </div>

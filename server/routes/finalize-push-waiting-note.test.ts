@@ -165,3 +165,59 @@ describe('POST /api/projects/:projectId/finalize/:runId/push waiting note', () =
     expect(notes(s)).toEqual([PERSON_PUSH]);
   });
 });
+
+describe('push anyway is limited to Build (manual) sessions', () => {
+  it.each(['review', 'push', 'merge'])(
+    'refuses a forced run push in a %s session before Finalize passed',
+    async (level) => {
+      const s = makeSession(level);
+      const runId = makeRun(s, 'failed');
+
+      const res = await supertest(app())
+        .post(`/api/projects/${PROJECT.id}/finalize/${runId}/push`)
+        .send({ force: true });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('finalize_required');
+      expect(runFinalizePush).not.toHaveBeenCalled();
+    },
+  );
+
+  it('pushes a passed run in an automated session without honoring force', async () => {
+    const s = makeSession('review');
+    const runId = makeRun(s, 'ready_to_push');
+    personPushes(s, runId);
+
+    const res = await supertest(app())
+      .post(`/api/projects/${PROJECT.id}/finalize/${runId}/push`)
+      .send({ force: true });
+
+    expect(res.status).toBe(200);
+    expect(runFinalizePush).toHaveBeenCalledOnce();
+    // force would skip the HEAD freshness and review gates for a commit made after the pass.
+    expect(runFinalizePush.mock.calls[0][0]).toMatchObject({ force: false });
+  });
+
+  it('honors force in a Build session', async () => {
+    const s = makeSession('manual');
+    const runId = makeRun(s, 'ready_to_push');
+    personPushes(s, runId);
+
+    await supertest(app())
+      .post(`/api/projects/${PROJECT.id}/finalize/${runId}/push`)
+      .send({ force: true });
+
+    expect(runFinalizePush.mock.calls[0][0]).toMatchObject({ force: true });
+  });
+
+  it('refuses a forced session push in an automated session with no run', async () => {
+    const s = makeSession('merge');
+
+    const res = await supertest(app())
+      .post(`/api/projects/${PROJECT.id}/sessions/${s}/push-to-github`)
+      .send({ force: true });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('finalize_required');
+  });
+});

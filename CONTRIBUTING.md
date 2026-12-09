@@ -174,8 +174,8 @@ freshness drift.
 ## AI-Agent Development
 
 Agent Hub is often developed with AI agents running inside the platform itself.
-The agent-specific conventions (session worktrees, the one-session-one-branch
-invariant, control blocks, self-reporting) live in
+The agent-specific conventions (session worktrees, sessions following the checked-out
+branch, control blocks, self-reporting) live in
 [`CLAUDE.md`](CLAUDE.md). Human contributors do not need it, but it is the
 source of truth for how in-hub agents work.
 

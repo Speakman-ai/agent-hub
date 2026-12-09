@@ -578,12 +578,12 @@ export const PutSessionTargetBranchResponseSchema = z.object({
 });
 
 /**
- * PUT /api/sessions/:sessionId/worktree-branch — choose (or clear) the existing
- * remote branch this session's worktree is checked out onto. `branch: null`
- * clears the choice back to the default fresh session branch before the
- * worktree is provisioned. After provisioning, a clean and idle session may
- * switch to an existing non-default branch; code changes, active turns, and
- * Finalize lock the branch.
+ * PUT /api/sessions/:sessionId/worktree-branch: choose (or clear) the existing
+ * branch this session's worktree is checked out onto. `branch: null` clears
+ * the choice back to the default fresh session branch before the worktree is
+ * provisioned. After provisioning, an idle session with no uncommitted changes
+ * may switch to any existing local or remote branch except the base branch or
+ * one another session holds.
  */
 export const PutSessionWorktreeBranchRequestSchema = z.object({
   branch: z
@@ -597,7 +597,7 @@ export const PutSessionWorktreeBranchRequestSchema = z.object({
     .nullable()
     .openapi({
       description:
-        'Existing remote branch to position the session worktree on, or null to clear the choice before provisioning (revert to the default fresh session branch). After provisioning, only a clean and idle session may switch to an existing non-default branch.',
+        'Existing local or remote branch to position the session worktree on, or null to clear the choice before provisioning (revert to the default fresh session branch). After provisioning, an idle session with no uncommitted changes may switch to any existing branch except the base branch or one another session holds.',
     }),
 });
 
@@ -1207,6 +1207,45 @@ registerPath({
   },
 });
 
+export const SessionGitBranchResponseSchema = z
+  .object({
+    branch: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Checked-out branch; null on a detached HEAD.' }),
+    upstream: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Upstream ref, e.g. `origin/feature/x`; null when none is set.' }),
+    ahead: z.number().int().nullable().openapi({
+      description:
+        'Commits on HEAD missing from the upstream, or from the default branch when there is no upstream.',
+    }),
+    behind: z.number().int().nullable().openapi({
+      description: 'Commits on the upstream missing from HEAD; null without an upstream.',
+    }),
+    localBranches: z
+      .array(z.string())
+      .openapi({ description: 'Local branches in the worktree, current first.' }),
+  })
+  .openapi('SessionGitBranch');
+
+// GET /api/sessions/:sessionId/git-branch
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/git-branch',
+  tags: ['Sessions'],
+  summary: "Read the session worktree's branch, upstream and ahead/behind counts",
+  description:
+    'The branch the session worktree has checked out (which the session follows), its upstream and how far apart they are as of the last fetch, and the local branches it could switch to. A session without a worktree reports its stored branch and nulls.',
+  request: { params: sessionIdParams },
+  responses: {
+    200: { description: 'Branch status.', content: jsonContent(SessionGitBranchResponseSchema) },
+    404: errorResponse('Session not found.'),
+    500: errorResponse('The worktree could not be read.'),
+  },
+});
+
 // PUT /api/sessions/:sessionId/worktree-branch
 registerPath({
   method: 'put',
@@ -1214,7 +1253,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Choose (or clear) the existing branch a session worktree checks out onto',
   description:
-    'Before provisioning, sets `worktree_checkout_branch` so the session worktree starts directly on the chosen existing remote branch. After provisioning, switches a clean and idle worktree onto the chosen existing non-default branch. Commits then land there and Finalize pushes or updates its PR. Pass `branch: null` only before provisioning to clear the choice and revert to the default fresh `agent-hub/<agent>/session-<id>` branch. Code changes, active turns, Finalize runs, dirty worktrees, and the repository default branch are rejected.',
+    'Before provisioning, sets `worktree_checkout_branch` so the session worktree starts directly on the chosen existing remote branch. After provisioning, switches the worktree onto the chosen existing branch: a local branch is checked out as it is, a remote one is fetched and tracked. Commits then land there and Finalize pushes it or updates its open PR. Commits left on the previous branch stay there and are named in a timeline note. Pass `branch: null` only before provisioning to clear the choice and revert to the default fresh `agent-hub/<agent>/session-<id>` branch. Active turns, Finalize runs, uncommitted changes, the repository default or session target branch, a branch another live session holds (`heldBySessionId`), and desktop-run sessions (their worktree is on their machine) are rejected.',
   request: {
     params: sessionIdParams,
     body: { content: jsonContent(PutSessionWorktreeBranchRequestSchema) },
