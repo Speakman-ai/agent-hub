@@ -363,6 +363,7 @@ import createMeNotificationPreferencesRoutes from './routes/me-notification-pref
 import createSessionFolderRoutes from './routes/session-folders.js';
 import createProjectGroupRoutes from './routes/project-groups.js';
 import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
+import createUserRulesRoutes from './routes/user-rules.js';
 import createApprovalsRoutes from './routes/approvals.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
 import createDesktopSetupRoutes from './routes/desktop-setup.js';
@@ -3205,6 +3206,7 @@ app.use(createMeNotificationPreferencesRoutes(routeDeps));
 app.use(createSessionFolderRoutes(routeDeps));
 app.use(createProjectGroupRoutes(routeDeps));
 app.use(createMeBrowserProfilesRoutes(routeDeps));
+app.use(createUserRulesRoutes(routeDeps));
 app.use(createApprovalsRoutes(routeDeps));
 app.use(
   createLocalRemoteHubsRoutes({
