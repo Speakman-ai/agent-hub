@@ -38,6 +38,7 @@ import { parseRawReviewVerdictContent } from '../utils/reviewVerdictContent';
 import HandoffCard from './HandoffCard';
 import WikiConsultedChip from './WikiConsultedChip';
 import { renderTimelineSystemMessage } from './FinalizeTimelineBlocks';
+import { palette, withAlpha } from '@shared/designTokens';
 // Built once — overrides the Markdown library's default text/code rules so
 // every leaf <Text> is `selectable`, enabling browser-like drag-select copy
 // inside assistant bubbles.
@@ -449,7 +450,7 @@ const prStyles = StyleSheet.create({
     fontWeight: '600',
   },
   shaPill: {
-    backgroundColor: 'rgba(17, 24, 39, 0.6)',
+    backgroundColor: withAlpha(palette.gray900, 0.6),
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,

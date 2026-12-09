@@ -2,6 +2,7 @@ import { memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ArrowRight, Send, ExternalLink, AlertTriangle } from 'lucide-react';
+import { palette } from '@shared/designTokens';
 
 /**
  * Renders a `<handoff>` block as a compact, human-readable card instead of
@@ -36,9 +37,9 @@ function HandoffCard({ note, toAgentId, fromAgent, agents, handoff, onOpenSessio
   const resolvedToAgentId = handoff?.to_agent_id || toAgentId;
   const toAgent = resolveAgent(resolvedToAgentId, agents);
   const fromName = fromAgent?.name ?? null;
-  const fromColor = fromAgent?.color ?? '#6b7280';
+  const fromColor = fromAgent?.color ?? palette.gray500;
   const toName = toAgent?.name ?? resolvedToAgentId;
-  const toColor = toAgent?.color ?? '#6b7280';
+  const toColor = toAgent?.color ?? palette.gray500;
   const toSessionId = handoff?.to_session_id ?? null;
   const status = handoff?.status ?? null;
   const errorText = handoff?.error ?? null;

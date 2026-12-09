@@ -25,11 +25,11 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #374151;
+  background: rgb(var(--ah-gray-700));
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4b5563;
+  background: rgb(var(--ah-gray-600));
 }
 
 /* Code block styling */
@@ -236,17 +236,17 @@ a,
 /* Kanban board — column scroll + card elevation */
 .kanban-column-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgb(55 65 81 / 0.6) transparent;
+  scrollbar-color: rgb(var(--ah-gray-700) / 0.6) transparent;
 }
 .kanban-column-scroll::-webkit-scrollbar {
   width: 4px;
 }
 .kanban-column-scroll::-webkit-scrollbar-thumb {
-  background: rgb(55 65 81 / 0.6);
+  background: rgb(var(--ah-gray-700) / 0.6);
   border-radius: 9999px;
 }
 .kanban-column-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgb(75 85 99 / 0.8);
+  background: rgb(var(--ah-gray-600) / 0.8);
 }
 
 /* Repo / pulls / PR pages — GitHub-like layout, Hub palette */
@@ -279,7 +279,7 @@ a,
 }
 .gh-underline-nav-item:hover {
   color: theme(colors.gray.100);
-  background: rgb(31 41 55 / 0.55);
+  background: rgb(var(--ah-gray-800) / 0.55);
 }
 .gh-underline-nav-item.is-active {
   color: theme(colors.gray.100);
@@ -294,7 +294,7 @@ a,
   font-weight: 500;
   line-height: 1.25rem;
   color: theme(colors.gray.200);
-  background: rgb(55 65 81 / 0.85);
+  background: rgb(var(--ah-gray-700) / 0.85);
   border-radius: 0.375rem;
   justify-content: center;
 }
@@ -355,7 +355,7 @@ a,
   border: 1px solid rgb(248 113 113 / 0.35);
 }
 .gh-state-draft {
-  background: rgb(75 85 99 / 0.4);
+  background: rgb(var(--ah-gray-600) / 0.4);
   color: theme(colors.gray.300);
   border: 1px solid theme(colors.gray.600);
 }

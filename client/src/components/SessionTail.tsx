@@ -212,7 +212,7 @@ function SessionTail({
       <div className="flex justify-start mb-4 min-w-0">
         <div
           className="max-w-[95%] sm:max-w-[90%] w-full min-w-0 pl-3 border-l-2"
-          style={{ borderColor: agentColor || '#374151' }}
+          style={{ borderColor: agentColor || 'rgb(var(--ah-gray-700))' }}
         >
           <Header
             agentColor={agentColor}
@@ -298,7 +298,7 @@ function SessionTail({
       <div className="flex justify-start mb-4 min-w-0">
         <div
           className="max-w-[95%] sm:max-w-[90%] w-full min-w-0 pl-3 border-l-2"
-          style={{ borderColor: agentColor || '#374151' }}
+          style={{ borderColor: agentColor || 'rgb(var(--ah-gray-700))' }}
         >
           <Header
             agentColor={agentColor}
@@ -381,7 +381,7 @@ function SessionTail({
           agent dot, engine/model badges, and timestamp. */}
       <div
         className="max-w-[95%] sm:max-w-[90%] w-full min-w-0 pl-3 border-l-2"
-        style={{ borderColor: agentColor || '#374151' }}
+        style={{ borderColor: agentColor || 'rgb(var(--ah-gray-700))' }}
       >
         <Header
           agentColor={agentColor}

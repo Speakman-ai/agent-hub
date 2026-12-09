@@ -7,7 +7,7 @@ export const colors = {
   gray950: palette.gray950,
   gray900: palette.gray900,
   gray800: palette.gray800,
-  gray750: '#283444',
+  gray750: '#292929',
   gray700: palette.gray700,
   gray600: palette.gray600,
   gray500: palette.gray500,
@@ -71,6 +71,6 @@ export const colors = {
   // Gray (dark backgrounds)
   gray700_40: withAlpha(palette.gray700, 0.4),
   // Transparent
-  black50: 'rgba(0, 0, 0, 0.5)',
-  black60: 'rgba(0, 0, 0, 0.6)',
+  black50: withAlpha(palette.black, 0.5),
+  black60: withAlpha(palette.black, 0.6),
 };

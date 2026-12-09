@@ -2,6 +2,7 @@ import { useState, memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Loader2, GitFork, AlertTriangle, Timer } from 'lucide-react';
+import { palette } from '@shared/designTokens';
 
 /**
  * DelegationPanel — shows inline below a lead agent's message when
@@ -97,7 +98,7 @@ function DelegationPanel({ delegations, onCancel, sessionId, throttled }: any) {
               >
                 <span
                   className="w-2 h-2 rounded-full flex-shrink-0"
-                  style={{ backgroundColor: d.agentColor || '#6b7280' }}
+                  style={{ backgroundColor: d.agentColor || palette.gray500 }}
                 />
                 <span className="text-sm font-medium text-gray-300 flex-1 truncate">
                   {d.agentName}

@@ -79,9 +79,9 @@ describe('design tokens', () => {
   });
 
   it('flags a literal that duplicates a token, in any notation', () => {
-    expect(coveredLiterals("bg: '#030712'")).toHaveLength(1);
+    expect(coveredLiterals("bg: '#0f0f0f'")).toHaveLength(1);
     expect(coveredLiterals("bg: '#FFF'")).toHaveLength(1);
-    expect(coveredLiterals('bg: rgba(17, 24, 39, 0.5)')).toHaveLength(1);
+    expect(coveredLiterals('bg: rgba(15, 15, 15, 0.5)')).toHaveLength(1);
     expect(coveredLiterals('&#215; #283444 #00000000')).toEqual([]);
   });
 });

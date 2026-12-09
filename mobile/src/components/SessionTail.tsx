@@ -30,6 +30,7 @@ import CredentialRequestPrompt from './CredentialRequestPrompt';
 import SessionPollerCard from './SessionPollerCard';
 import BrowserActivityPanel from './BrowserActivityPanel';
 import { serverAssetSource } from '../utils/config';
+import { palette, withAlpha } from '@shared/designTokens';
 /** Inline thumbnails for images returned in a tool_result (e.g. reading a PNG). */
 function ToolResultImages({ images }: any) {
   const srcs = Array.isArray(images)
@@ -920,7 +921,7 @@ const exploredStyles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.gray800,
     borderRadius: 8,
-    backgroundColor: 'rgba(17, 24, 39, 0.35)',
+    backgroundColor: withAlpha(palette.gray900, 0.35),
     overflow: 'hidden',
   },
   header: {
@@ -948,9 +949,9 @@ const exploredStyles = StyleSheet.create({
 const todoStyles = StyleSheet.create({
   card: {
     borderWidth: 1,
-    borderColor: 'rgba(55, 65, 81, 0.85)',
+    borderColor: withAlpha(palette.gray700, 0.85),
     borderRadius: 8,
-    backgroundColor: 'rgba(17, 24, 39, 0.45)',
+    backgroundColor: withAlpha(palette.gray900, 0.45),
     overflow: 'hidden',
   },
   header: {
@@ -1248,7 +1249,7 @@ const styles = StyleSheet.create({
   systemRow: {
     paddingHorizontal: 12,
     paddingVertical: 4,
-    backgroundColor: 'rgba(17, 24, 39, 0.6)',
+    backgroundColor: withAlpha(palette.gray900, 0.6),
     borderBottomWidth: 1,
     borderBottomColor: colors.gray800,
   },
@@ -1274,7 +1275,7 @@ const styles = StyleSheet.create({
   unknownRow: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    backgroundColor: 'rgba(17, 24, 39, 0.45)',
+    backgroundColor: withAlpha(palette.gray900, 0.45),
     borderBottomWidth: 1,
     borderBottomColor: colors.gray800,
   },

@@ -50,6 +50,7 @@ import ServerLogsSection from '../components/settings/ServerLogsSection';
 import SmtpSettingsSection from '../components/settings/SmtpSettingsSection';
 import BrowserProfilesSection from '../components/settings/BrowserProfilesSection';
 import ApprovalRulesSection from '../components/settings/ApprovalRulesSection';
+import { palette, withAlpha } from '@shared/designTokens';
 // Servers (saved connections) tab
 function OrganizationsSection() {
   const { handleSwitchOrg, syncPushRegistrations, forgetPushServer, signOutOfServer } = useApp();
@@ -2006,7 +2007,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
-    backgroundColor: 'rgba(75, 85, 99, 0.4)',
+    backgroundColor: withAlpha(palette.gray600, 0.4),
   },
   nextRunBadgeOverdue: {
     backgroundColor: 'rgba(120, 53, 15, 0.4)',

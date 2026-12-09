@@ -32,6 +32,7 @@ import ReflectorEvidence from '../components/ReflectorEvidence';
 import PendingMemoryChanges from '../components/PendingMemoryChanges';
 import LessonEvalEvidence from '../components/LessonEvalEvidence';
 import SkillEvalHistory from '../components/SkillEvalHistory';
+import { palette, withAlpha } from '@shared/designTokens';
 
 /**
  * Ref that always holds the latest rendered `value` (set during render). Root-
@@ -1707,7 +1708,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
     borderWidth: 1,
     borderColor: colors.gray700,
-    backgroundColor: 'rgba(17, 24, 39, 0.35)',
+    backgroundColor: withAlpha(palette.gray900, 0.35),
     borderRadius: 10,
     padding: 12,
   },
@@ -1852,7 +1853,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
     borderWidth: 1,
     borderColor: colors.gray700,
-    backgroundColor: 'rgba(17, 24, 39, 0.35)',
+    backgroundColor: withAlpha(palette.gray900, 0.35),
     borderRadius: 10,
     padding: 12,
   },

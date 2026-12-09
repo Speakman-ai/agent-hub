@@ -1,6 +1,7 @@
 import { workbenchOverlay } from '../codeview/workbenchOverlay';
 import { useEffect, useState } from 'react';
 import { X, Trash2, ChevronLeft, ChevronRight, AlertTriangle, Lock } from 'lucide-react';
+import { palette } from '@shared/designTokens';
 
 export const COLUMN_COLOR_PRESETS = [
   '#3B82F6',
@@ -8,7 +9,7 @@ export const COLUMN_COLOR_PRESETS = [
   '#10B981',
   '#8B5CF6',
   '#EC4899',
-  '#6B7280',
+  palette.gray500,
 ];
 
 type ColumnLike = {

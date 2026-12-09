@@ -1,6 +1,7 @@
 import * as LucideIcons from 'lucide-react';
 import { User } from 'lucide-react';
 import { isIconAvatar, parseIconAvatar, resolveAvatarImageSrc } from '../utils/avatar';
+import { palette } from '@shared/designTokens';
 
 /**
  * Render an agent avatar, which may be:
@@ -20,7 +21,7 @@ import { isIconAvatar, parseIconAvatar, resolveAvatarImageSrc } from '../utils/a
  */
 function AgentAvatar({
   avatar,
-  color = '#6b7280',
+  color = palette.gray500,
   size = 20,
   className = '',
   apiBase = '',

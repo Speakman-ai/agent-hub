@@ -5,6 +5,7 @@ import AuthGate from './components/AuthGate';
 import LegalPage, { getLegalPageForPath } from './components/LegalPages';
 import { NoteRecordingProvider } from './components/NoteRecordingProvider';
 import { initSessionReplay } from './utils/sessionReplay';
+import { watchTheme } from './theme/themePreference';
 import './index.css';
 
 // Session replay records by default (sample rate 1) and only stops when an
@@ -12,6 +13,8 @@ import './index.css';
 // via the localStorage override. Fire-and-forget — a failure here must never
 // block app render.
 initSessionReplay().catch(() => {});
+
+watchTheme();
 
 const rootEl = document.getElementById('root');
 const legalPage = getLegalPageForPath(window.location.pathname);

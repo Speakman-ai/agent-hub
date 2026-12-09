@@ -1,4 +1,5 @@
 import { deriveSessionState } from './deriveSessionState';
+import { palette } from '@shared/designTokens';
 
 /**
  * System agents that have their own jobs and never host a chat: the docs
@@ -488,7 +489,7 @@ export function buildSimpleContacts(input: {
       name: agent.name?.trim() || 'Agent',
       projectId: agent.projectId?.trim() || agent.id,
       projectName,
-      color: agent.color || '#6b7280',
+      color: agent.color || palette.gray500,
       avatar: agent.avatar ?? null,
       preview: simpleContactPreview(status, session, projectName),
       status,

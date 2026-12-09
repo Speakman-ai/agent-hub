@@ -2,7 +2,7 @@
    shared/designTokens.ts; do not edit. The editor theme uses the same colors. */
 
 .hljs {
-  color: #f3f4f6;
+  color: #f5f5f5;
 }
 
 pre code.hljs {
@@ -13,7 +13,7 @@ pre code.hljs {
 .hljs-comment,
 .hljs-quote,
 .hljs-formula {
-  color: #6b7280;
+  color: #737373;
   font-style: italic;
 }
 
@@ -67,7 +67,7 @@ pre code.hljs {
 .hljs-variable,
 .hljs-template-variable,
 .hljs-subst {
-  color: #f3f4f6;
+  color: #f5f5f5;
 }
 
 .hljs-property {
@@ -75,7 +75,7 @@ pre code.hljs {
 }
 
 .hljs-params {
-  color: #e5e7eb;
+  color: #e5e5e5;
 }
 
 .hljs-name,
@@ -99,7 +99,7 @@ pre code.hljs {
 
 .hljs-punctuation,
 .hljs-tag {
-  color: #9ca3af;
+  color: #a3a3a3;
 }
 
 .hljs-section {

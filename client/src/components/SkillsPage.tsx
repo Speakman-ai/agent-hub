@@ -37,6 +37,7 @@ import ReflectorEvidence from './ReflectorEvidence';
 import PendingMemoryChanges from './PendingMemoryChanges';
 import LessonEvalEvidence from './LessonEvalEvidence';
 import SkillEvalHistory from './SkillEvalHistory';
+import { palette } from '@shared/designTokens';
 
 /**
  * Returns a ref that always holds the latest rendered `value` (updated during
@@ -1635,7 +1636,7 @@ export default function SkillsPage({
                       >
                         <span
                           className="inline-block w-2 h-2 rounded-full"
-                          style={{ backgroundColor: agent.color || '#6b7280' }}
+                          style={{ backgroundColor: agent.color || palette.gray500 }}
                         />
                         {agent.name}
                       </button>

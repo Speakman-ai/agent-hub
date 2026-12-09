@@ -14,6 +14,7 @@ import {
 } from '@shared/utils/browserActivityTimeline';
 import { colors } from '../theme/colors';
 import { serverAssetSource } from '../utils/config';
+import { palette, withAlpha } from '@shared/designTokens';
 function runningGlyph(row: any, streaming: any) {
   const pending = !!streaming && row.phase === 'running';
   if (pending) return { char: '\u2022', color: colors.blue400 };
@@ -155,7 +156,7 @@ const styles = StyleSheet.create({
   },
   extract: {
     marginTop: 4,
-    backgroundColor: 'rgba(3, 7, 18, 0.72)',
+    backgroundColor: withAlpha(palette.gray950, 0.72),
     color: colors.gray500,
     padding: 8,
     borderRadius: 4,

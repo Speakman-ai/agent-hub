@@ -117,7 +117,7 @@ export default function ScheduleAutoMergeButton({
             min={toLocalDateTimeValue(new Date())}
             onChange={(e) => setValue(e.target.value)}
             data-testid="pr-auto-merge-schedule-input"
-            className="w-full rounded border border-gray-700 bg-gray-800 px-2 py-1 text-sm text-gray-100 [color-scheme:dark]"
+            className="w-full rounded border border-gray-700 bg-gray-800 px-2 py-1 text-sm text-gray-100"
           />
           <p className="mt-2 text-xs text-gray-500">
             At this time Agent Hub arms auto-merge. If checks or reviews are still pending, it

@@ -161,7 +161,7 @@ export function workbenchColors(): Record<string, string> {
     'editorWarning.foreground': c.attention,
     'editorInfo.foreground': c.accent,
     'editorHint.foreground': c.muted,
-    'editorUnnecessaryCode.opacity': '#000000aa',
+    'editorUnnecessaryCode.opacity': `${palette.black}aa`,
     'editorGutter.background': c.canvas,
     'editorGutter.addedBackground': c.success,
     'editorGutter.modifiedBackground': c.accent,
