@@ -9,7 +9,7 @@ import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
 import DesktopUpdateCard, { type DesktopUpdateInfo } from './DesktopUpdateCard';
 import AppUpdatesCard from './AppUpdatesCard';
-import { useState, useEffect, useRef, useMemo, Component } from 'react';
+import { useState, useEffect, useRef, useMemo, Component, type ReactNode } from 'react';
 import ProjectWorkInPlaceToggle from './ProjectWorkInPlaceToggle';
 import ProjectRemoteLinkSection from './ProjectRemoteLinkSection';
 import ProjectAskBeforeCommandsToggle from './ProjectAskBeforeCommandsToggle';
@@ -4743,6 +4743,27 @@ function ServerLogsSection({ wsRef }: any) {
 }
 
 /**
+ * Shown for a This computer tab whose settings live on the desktop app's own
+ * server while the window is pointed at a remote server.
+ */
+function LocalServerOnlyNotice({
+  title,
+  testId,
+  children,
+}: {
+  title: string;
+  testId: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="space-y-2" data-testid={testId}>
+      <h3 className="text-lg font-semibold">{title}</h3>
+      <p className="text-sm text-gray-400">{children}</p>
+    </div>
+  );
+}
+
+/**
  * Settings tabs for the left sidebar (flat list — no section groupings).
  */
 const SETTINGS_TABS = [
@@ -5086,12 +5107,31 @@ export default function SettingsPage({
                   {tab === 'notifications' && <NotificationPreferencesSection />}
                   {tab === 'browser-profiles' && <BrowserProfilesSection />}
                   {tab === 'approvals' && <ApprovalRulesSection />}
-                  {tab === 'remote-hubs' && electronShell && isLocalBundledDeployment() && (
-                    <RemoteHubsSection wsRef={wsRef} />
-                  )}
-                  {tab === 'network-access' && electronShell && isLocalBundledDeployment() && (
-                    <NetworkAccessSection />
-                  )}
+                  {tab === 'remote-hubs' &&
+                    electronShell &&
+                    (isLocalBundledDeployment() ? (
+                      <RemoteHubsSection wsRef={wsRef} />
+                    ) : (
+                      <LocalServerOnlyNotice title="Remote Hubs" testId="remote-hubs-remote-mode">
+                        This window is connected to a remote server, which has no saved Hub sign-ins
+                        of its own. Switch to the server that runs on this computer to sign in to
+                        other Hubs.
+                      </LocalServerOnlyNotice>
+                    ))}
+                  {tab === 'network-access' &&
+                    electronShell &&
+                    (isLocalBundledDeployment() ? (
+                      <NetworkAccessSection />
+                    ) : (
+                      <LocalServerOnlyNotice
+                        title="Network access"
+                        testId="network-access-remote-mode"
+                      >
+                        This window is connected to a remote server, so there is no local server
+                        here to open to other devices. Switch to the server that runs on this
+                        computer to change network access.
+                      </LocalServerOnlyNotice>
+                    ))}
                   {tab === 'ai-providers' && aiProvidersBridge() && <AiProvidersSection />}
                   {tab === 'organization' && isAdminPlus && <OrganizationSection />}
                   {tab === 'claude-auth' && isAdminPlus && (

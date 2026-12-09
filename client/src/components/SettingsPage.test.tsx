@@ -661,6 +661,25 @@ describe('SettingsPage — sidebar navigation', () => {
     });
   });
 
+  it('explains This computer tabs instead of rendering blank when connected to a remote server', async () => {
+    const { isLocalBundledDeployment } = await import('../utils/auth.js');
+    const previous = vi.mocked(isLocalBundledDeployment).getMockImplementation();
+    vi.mocked(isLocalBundledDeployment).mockImplementation(() => false);
+    (window as any).electronAPI = { isElectron: true };
+    try {
+      const view = render(<SettingsPage projects={[]} agents={[]} />);
+      fireEvent.click(view.getByRole('button', { name: 'Remote Hubs' }));
+      expect(view.getByTestId('remote-hubs-remote-mode').textContent).toMatch(
+        /connected to a remote server/,
+      );
+      fireEvent.click(view.getByRole('button', { name: 'Network access' }));
+      expect(view.getByTestId('network-access-remote-mode')).toBeTruthy();
+    } finally {
+      delete (window as any).electronAPI;
+      if (previous) vi.mocked(isLocalBundledDeployment).mockImplementation(previous);
+    }
+  });
+
   it('exposes a mobile menu trigger labelled "Open settings navigation"', () => {
     const { getByLabelText } = render(<SettingsPage projects={[]} agents={[]} />);
     expect(getByLabelText('Open settings navigation')).toBeTruthy();
