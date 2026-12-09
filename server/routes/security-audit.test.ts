@@ -33,6 +33,7 @@ function makeApp(opts: {
   scanStore?: ScanFindingsStore;
   runScan?: RouteOpts['runScan'];
   dispatchFixSession?: RouteOpts['dispatchFixSession'];
+  dispatchScanFixSession?: RouteOpts['dispatchScanFixSession'];
   runAllDeps?: RouteOpts['runAllDeps'];
   checkTools?: RouteOpts['checkTools'];
   broadcast?: ReturnType<typeof vi.fn>;
@@ -74,6 +75,7 @@ function makeApp(opts: {
       scanStore: opts.scanStore ?? scanStore,
       runScan: opts.runScan,
       dispatchFixSession: opts.dispatchFixSession,
+      dispatchScanFixSession: opts.dispatchScanFixSession,
       runAllDeps: opts.runAllDeps,
       checkTools: opts.checkTools,
     }),
@@ -1289,5 +1291,134 @@ describe('full scans: POST /security-audit/scan with categories, GET /security-a
   it('404s the runs API for an unknown project', async () => {
     const { app } = fullScanApp([]);
     await request(app).get('/api/projects/nope/security-audit/runs').expect(404);
+  });
+});
+
+describe('POST /security-audit/findings/:id/fix (scanner findings)', () => {
+  function fakeScanDispatch(opts: { noAgent?: boolean } = {}) {
+    const calls: Array<{ finding: { id: string; category: string }; ownerUserId: unknown }> = [];
+    const dispatchScanFixSession = vi.fn(
+      (
+        _deps: unknown,
+        args: { finding: { id: string; category: string }; ownerUserId?: unknown },
+      ) => {
+        calls.push({ finding: args.finding, ownerUserId: args.ownerUserId ?? null });
+        if (opts.noAgent) return null;
+        return {
+          sessionId: 'scan-sess',
+          agentId: 'dev-1',
+          findingCount: 1,
+          reused: false,
+          session: { id: 'scan-sess' },
+          cardId: 'card-9',
+        };
+      },
+    ) as unknown as RouteOpts['dispatchScanFixSession'];
+    return { dispatchScanFixSession, calls };
+  }
+
+  it('starts a session for a secret finding and returns sessionId and cardId', async () => {
+    const { secret } = seedScan();
+    const { dispatchScanFixSession, calls } = fakeScanDispatch();
+    const { dispatchFixSession, calls: depCalls } = fakeDispatch();
+    const app = makeApp({ store, dispatchScanFixSession, dispatchFixSession });
+    const res = await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/fix`)
+      .send()
+      .expect(201);
+    expect(res.body).toMatchObject({
+      sessionId: 'scan-sess',
+      agentId: 'dev-1',
+      findingCount: 1,
+      reused: false,
+      cardId: 'card-9',
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].finding.id).toBe(secret.id);
+    expect(calls[0].ownerUserId).toBe('u1');
+    expect(depCalls).toHaveLength(0);
+  });
+
+  it('refuses a cloud finding with 409 and AWS guidance, starting no session', async () => {
+    const { cloud } = seedScan();
+    const { dispatchScanFixSession, calls } = fakeScanDispatch();
+    const app = makeApp({ store, dispatchScanFixSession });
+    const res = await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${cloud.id}/fix`)
+      .send()
+      .expect(409);
+    expect(res.body.error).toMatch(/fixed in AWS/);
+    expect(res.body.guidance).toContain('arn:aws:s3:::logs');
+    expect(res.body.guidance).toContain('Block Public Access is off.');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('409s a dismissed scanner finding', async () => {
+    const { secret } = seedScan();
+    scanStore.dismissFinding({ projectId: 'p1', id: secret.id, reason: 'test', dismissedBy: 'u1' });
+    const { dispatchScanFixSession, calls } = fakeScanDispatch();
+    const app = makeApp({ store, dispatchScanFixSession });
+    const res = await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/fix`)
+      .send()
+      .expect(409);
+    expect(res.body.error).toMatch(/dismissed/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('409s when no agent is eligible', async () => {
+    const { secret } = seedScan();
+    const { dispatchScanFixSession } = fakeScanDispatch({ noAgent: true });
+    const app = makeApp({ store, dispatchScanFixSession });
+    await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/fix`)
+      .send()
+      .expect(409);
+  });
+
+  it('409s a scanner finding on a project that is not Hub-hosted', async () => {
+    const { secret } = seedScan();
+    const { dispatchScanFixSession, calls } = fakeScanDispatch();
+    const app = makeApp({ store, dispatchScanFixSession, gitHost: 'github' });
+    await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/fix`)
+      .send()
+      .expect(409);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('409s a workflow project without starting a session', async () => {
+    const { secret } = seedScan();
+    const { dispatchScanFixSession, calls } = fakeScanDispatch();
+    const project = {
+      id: 'p1',
+      name: 'P1',
+      gitHost: 'agenthub',
+      mode: 'workflow',
+    } as unknown as Project;
+    const app = makeApp({
+      store,
+      dispatchScanFixSession,
+      findProject: (id) => (id === 'p1' ? project : null),
+    });
+    const res = await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/fix`)
+      .send()
+      .expect(409);
+    expect(res.body.error).toMatch(/Workflow projects/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('requires Admin', async () => {
+    const { secret } = seedScan();
+    const app = makeApp({
+      store,
+      dispatchScanFixSession: fakeScanDispatch().dispatchScanFixSession,
+      role: 'User',
+    });
+    await request(app)
+      .post(`/api/projects/p1/security-audit/findings/${secret.id}/fix`)
+      .send()
+      .expect(403);
   });
 });
