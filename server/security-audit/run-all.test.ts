@@ -621,6 +621,57 @@ describe('AI triage', () => {
     expect(last[0]?.triage).toBeNull();
   });
 
+  it('triages open findings that predate turning triage on, only in scanned categories', async () => {
+    const runner = vi.fn(async () => ({ output: verdict, model: 'm' }));
+    await runAllSecurityScans(deps({ scanners: triageScanners() }), {
+      ...triageArgs(),
+      project: project(),
+    });
+    expect(scanStore.listFindings('p1').some((f) => f.triage)).toBe(false);
+
+    // Same findings, nothing new: the existing high/critical ones still get a verdict.
+    await runAllSecurityScans(
+      deps({ scanners: triageScanners(), triageRunner: () => ({ runner }) }),
+      { ...triageArgs(), categories: ['code' as const] },
+    );
+    expect(runner).toHaveBeenCalledTimes(1);
+    const triaged = scanStore.listFindings('p1').filter((f) => f.triage);
+    expect(triaged.map((f) => f.fingerprint)).toEqual(['c1']);
+  });
+
+  it('gives a new high finding the slot ahead of an older untriaged critical one', async () => {
+    let findings = [finding({ fingerprint: 'old', severity: 'critical' })];
+    const code = scanner('code', 'opengrep', async () => ({ findings }));
+    const a = { ...triageArgs({ aiTriageMaxPerRun: 1 }), categories: ['code' as const] };
+    await runAllSecurityScans(deps({ scanners: [code] }), { ...a, project: project() });
+
+    findings = [...findings, finding({ fingerprint: 'new', severity: 'high' })];
+    const runner = vi.fn(async () => ({ output: verdict, model: 'm' }));
+    await runAllSecurityScans(deps({ scanners: [code], triageRunner: () => ({ runner }) }), a);
+
+    expect(runner).toHaveBeenCalledTimes(1);
+    const triaged = scanStore.listFindings('p1').filter((f) => f.triage);
+    expect(triaged.map((f) => f.fingerprint)).toEqual(['new']);
+  });
+
+  it('retries a finding whose triage turn failed on the next scan', async () => {
+    const code = scanner('code', 'opengrep', async () => ({
+      findings: [finding({ fingerprint: 'c1' })],
+    }));
+    const runner = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('timed out'))
+      .mockResolvedValueOnce({ output: verdict, model: 'm' });
+    const d = deps({ scanners: [code], triageRunner: () => ({ runner }) });
+    const a = { ...triageArgs(), categories: ['code' as const] };
+
+    await runAllSecurityScans(d, a);
+    expect(scanStore.listFindings('p1')[0]?.triage).toBeNull();
+    await runAllSecurityScans(d, a);
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(scanStore.listFindings('p1')[0]?.triage?.verdict).toBe('likely_false_positive');
+  });
+
   it('honours aiTriageMaxPerRun', async () => {
     const runner = vi.fn(async () => ({ output: verdict, model: 'm' }));
     await runAllSecurityScans(

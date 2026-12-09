@@ -17,7 +17,8 @@
  *   and `coveredScopes`. A scanner that throws is recorded as failed with its
  *   error and clears nothing.
  * - With AI triage on, new or reopened high and critical secret, code and
- *   IaC findings get an advisory verdict (`ai-triage.ts`) after the repo
+ *   IaC findings, then open ones still without a verdict in the scanned
+ *   categories, get an advisory verdict (`ai-triage.ts`) after the repo
  *   scanners, while the export still exists and before the card opens, so
  *   the card shows each verdict. Triage failing never fails the scan.
  * - One kanban card per scan for new or reopened high and critical scanner
@@ -558,7 +559,21 @@ async function executeScan(
   };
 
   const triage = async (exportDir: string): Promise<void> => {
-    if (!aiTriageEnabled(project) || result.newFindings.length === 0) return;
+    if (!aiTriageEnabled(project)) return;
+    // Open findings with no verdict yet in the categories this scan just read
+    // also qualify: otherwise findings that predate turning triage on, or
+    // whose turn failed, would never get one. New findings stay first.
+    const scannedCategories = new Set(
+      result.runs.flatMap((r) =>
+        r.status === 'succeeded' && r.category !== 'dependency' ? [r.category] : [],
+      ),
+    );
+    const untriaged = [...scannedCategories].flatMap((category) =>
+      scanStore
+        .listFindings(project.id, { status: 'open', category })
+        .filter((f) => f.triage === null),
+    );
+    if (result.newFindings.length === 0 && untriaged.length === 0) return;
     try {
       const userId = args.createdBy ?? project.ownerUserId ?? null;
       const made = deps.triageRunner
@@ -580,6 +595,7 @@ async function executeScan(
         {
           projectId: project.id,
           findings: result.newFindings,
+          untriaged,
           exportDir,
           max: aiTriageMaxPerRun(project),
         },
