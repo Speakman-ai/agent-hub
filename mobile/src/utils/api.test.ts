@@ -62,11 +62,36 @@ describe('api support ticket helpers', () => {
 });
 
 describe('api.getSecurityFindings', () => {
-  it('asks only for dependency findings, which is all the Security screen renders', async () => {
+  it('asks only for dependency findings, which the drawer badge counts', async () => {
     await api.getSecurityFindings('agent-hub', 'open');
     expect(lastCall()[0]).toBe(
       'https://example.test/api/projects/agent-hub/security-audit/findings?category=dependency&status=open',
     );
+  });
+});
+
+describe('api security scanner helpers', () => {
+  it('lists every category, with the status filter when given', async () => {
+    await api.listSecurityFindings('agent-hub', 'open');
+    expect(lastCall()[0]).toBe(
+      'https://example.test/api/projects/agent-hub/security-audit/findings?status=open',
+    );
+  });
+  it('lists every status without a filter', async () => {
+    await api.listSecurityFindings('agent-hub');
+    expect(lastCall()[0]).toBe(
+      'https://example.test/api/projects/agent-hub/security-audit/findings',
+    );
+  });
+  it('reads the runs and starts a categorized scan', async () => {
+    await api.getSecurityScanRuns('agent-hub');
+    expect(lastCall()[0]).toBe('https://example.test/api/projects/agent-hub/security-audit/runs');
+    mockFetch.mockClear();
+    await api.startSecurityScan('agent-hub', ['code', 'iac']);
+    const [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/projects/agent-hub/security-audit/scan');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ categories: ['code', 'iac'] });
   });
 });
 

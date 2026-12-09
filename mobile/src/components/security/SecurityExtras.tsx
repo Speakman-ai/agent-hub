@@ -1,0 +1,102 @@
+import React from 'react';
+import { Switch, Text, TouchableOpacity, View, StyleSheet } from 'react-native';
+import { colors } from '../../theme/colors';
+
+/**
+ * Cloud chip when the project has no AWS monitoring profile: the cloud scan
+ * reuses the Infrastructure profile, so that is where the user connects AWS.
+ */
+export function ConnectAwsEmptyState({
+  onOpenInfrastructure,
+}: {
+  onOpenInfrastructure?: () => void;
+}) {
+  return (
+    <View style={styles.connect} testID="security-cloud-connect">
+      <Text style={styles.connectTitle}>Connect AWS in Infrastructure</Text>
+      <Text style={styles.connectDesc}>
+        Cloud checks use the project&apos;s AWS monitoring profile and its regions. Designate a
+        profile on the Infrastructure page, then scan Cloud here.
+      </Text>
+      {onOpenInfrastructure ? (
+        <TouchableOpacity
+          testID="security-cloud-connect-link"
+          onPress={onOpenInfrastructure}
+          style={styles.connectButton}
+        >
+          <Text style={styles.connectButtonText}>Open Infrastructure</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
+/** AI triage switch with what it does spelled out, since it sends code to an agent. */
+export function AiTriageToggle({
+  enabled,
+  saving,
+  onChange,
+}: {
+  enabled: boolean;
+  saving: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <View style={styles.triage} testID="security-ai-triage">
+      <View style={styles.triageRow}>
+        <Text style={styles.triageLabel}>✦ AI triage</Text>
+        <View style={styles.badge} testID="security-ai-triage-status">
+          <Text style={styles.badgeText}>Not active yet</Text>
+        </View>
+        <Switch
+          testID="security-ai-triage-toggle"
+          value={enabled}
+          disabled={saving}
+          onValueChange={onChange}
+          trackColor={{ false: colors.gray700, true: colors.purple500 }}
+          style={styles.switch}
+        />
+      </View>
+      <Text style={styles.triageDesc}>
+        When AI triage is added to scans, it will send high and critical code, secret and IaC
+        findings with the nearby code to this project&apos;s agent for an advisory verdict and
+        explanation, and never dismiss a finding. Scans do not use this setting yet, so nothing is
+        sent while it is on.
+      </Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  connect: { alignItems: 'center', justifyContent: 'center', padding: 32 },
+  connectTitle: { fontSize: 15, fontWeight: '600', color: colors.gray300, marginBottom: 6 },
+  connectDesc: { fontSize: 13, color: colors.gray500, textAlign: 'center', lineHeight: 18 },
+  connectButton: {
+    marginTop: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: colors.blue700,
+  },
+  connectButtonText: { fontSize: 12, color: colors.blue300, fontWeight: '600' },
+  triage: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.gray800,
+    gap: 4,
+  },
+  triageRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  triageLabel: { fontSize: 12, color: colors.gray300, fontWeight: '600' },
+  badge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: colors.gray700,
+  },
+  badgeText: { fontSize: 10, color: colors.gray400 },
+  switch: { marginLeft: 'auto' },
+  triageDesc: { fontSize: 11, color: colors.gray500, lineHeight: 15 },
+});

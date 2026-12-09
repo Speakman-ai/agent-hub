@@ -1521,7 +1521,7 @@ features:
   - id: security
     name: Security
     aliases: [security scanner, security audit, secrets scan, sast, iac scan, cloud posture, dependency audit, vulnerabilities]
-    description: Per-project security findings in one list with category tabs (All, Dependencies, Secrets, Code, IaC, Cloud), each with open counts by severity. Each category shows its last scan time, status and tool version, and says plainly when a scanner is not installed on this Hub, when a scan failed, and which cloud checks were not evaluated. Scan now runs every enabled category (or the current tab's), with progress from the security_scan_update event. A finding expands into rule, CWE, CIS and SOC 2 control chips, a file:line link into the Repository view or the AWS resource and region, the fix hint, and the AI triage verdict when present, with Dismiss (with a reason) and Fix with agent (not for cloud). Per-category "Include in automatic scans" toggles and the AI triage switch (off by default, marked Not active yet until scans read it) save to the project's securityScan config. Dependency findings keep Rescan, Autofix, Fix all and per-row Fix.
+    description: Per-project security findings in one list with category tabs (All, Dependencies, Secrets, Code, IaC, Cloud), each with open counts by severity. Each category shows its last scan time, status and tool version, and says plainly when a scanner is not installed on this Hub, when a scan failed, and which cloud checks were not evaluated. Scan now runs every enabled category (or the current tab's), with progress from the security_scan_update event. A finding expands into rule, CWE, CIS and SOC 2 control chips, a file:line link into the Repository view or the AWS resource and region, the fix hint, and the AI triage verdict when present, with Dismiss (with a reason) and Fix with agent (not for cloud). Per-category "Include in automatic scans" toggles and the AI triage switch (off by default, marked Not active yet until scans read it) save to the project's securityScan config. Dependency findings keep Rescan, Autofix, Fix all and per-row Fix. The mobile Security screen has the same category chips, run states, toggles and Scan now; a scanner finding opens a detail sheet, and Fix with agent offers to open the new session. Both clients share their rules through shared/utils/securityScanner.ts.
     route: /#/security/agent-hub
     steps:
       - In the sidebar, open the project's Support group and click Security (not listed for workflow projects)
@@ -1541,6 +1541,10 @@ features:
       - client/src/components/SecurityPage.tsx
       - client/src/components/security/**
       - client/src/utils/security*.ts
+      - shared/utils/securityScanner*.ts
+      - mobile/src/screens/SecurityScreen.tsx
+      - mobile/src/components/security/**
+      - mobile/src/utils/security*.ts
       - server/security-audit/**
       - server/routes/security-audit*.ts
 
