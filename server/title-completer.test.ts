@@ -1,16 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import config from './config.js';
+import { DEFAULT_TITLE_ANTHROPIC_MODEL } from './session-title.js';
 import { createCliTitleCompleter } from './title-completer.js';
 import type { AppConfig } from './types.js';
 
 vi.mock('./per-user-cli-spawn.js', () => ({ resolveSessionCliSpawnEnv: vi.fn(() => ({})) }));
 
 const cfg = {} as AppConfig;
-const resolveEngine = vi.fn(async () => ({ engine: 'claude-code', model: 'claude-haiku-4-6' }));
+const resolveEngine = vi.fn(async () => ({ engine: 'claude-code', model: 'claude-haiku-5-5' }));
 
 function outcome(output: string, code: number | null = 0, timedOut = false) {
   return {
     engine: 'claude-code',
-    model: 'claude-haiku-4-6',
+    model: 'claude-haiku-5-5',
     output,
     failovers: [],
     detailed: { stdout: output, stderr: '', code, timedOut },
@@ -55,5 +57,62 @@ describe('createCliTitleCompleter', () => {
       runFailover: vi.fn() as never,
     });
     await expect(complete!({ system: 's', content: 'c' })).resolves.toBeNull();
+  });
+
+  it('retries once on the engine default model when the title model run fails', async () => {
+    const resolve = vi.fn(async (_cfg: unknown, input: { preferredModel?: string }) => ({
+      engine: 'claude-code',
+      model: input.preferredModel ?? 'claude-opus-5-5',
+      availability: {},
+    }));
+    const runFailover = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...outcome('', 1),
+        detailed: { stdout: '', stderr: 'model not found', code: 1, timedOut: false },
+      })
+      .mockResolvedValueOnce(outcome('Project rules without commits'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const complete = createCliTitleCompleter(cfg, 'user-1', {
+      resolveEngine: resolve as never,
+      runFailover: runFailover as never,
+    });
+    await expect(complete!({ system: 's', content: 'c' })).resolves.toBe(
+      'Project rules without commits',
+    );
+    expect(runFailover).toHaveBeenCalledTimes(2);
+    expect((runFailover.mock.calls[0][0] as { model: string }).model).toBe(
+      DEFAULT_TITLE_ANTHROPIC_MODEL,
+    );
+    expect((runFailover.mock.calls[1][0] as { model: string }).model).toBe('claude-opus-5-5');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('model not found'));
+    warn.mockRestore();
+  });
+
+  it('uses a title model the claude-code engine accepts', () => {
+    expect(config.engineValidModels['claude-code']).toContain(DEFAULT_TITLE_ANTHROPIC_MODEL);
+  });
+
+  it('retries on the engine default model when the title model run rejects', async () => {
+    const resolve = vi.fn(async (_cfg: unknown, input: { preferredModel?: string }) => ({
+      engine: 'claude-code',
+      model: input.preferredModel ?? 'claude-opus-5-5',
+      availability: {},
+    }));
+    const runFailover = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('title: every engine in the failover chain failed'))
+      .mockResolvedValueOnce(outcome('Project rules without commits'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const complete = createCliTitleCompleter(cfg, 'user-1', {
+      resolveEngine: resolve as never,
+      runFailover: runFailover as never,
+    });
+    await expect(complete!({ system: 's', content: 'c' })).resolves.toBe(
+      'Project rules without commits',
+    );
+    expect((runFailover.mock.calls[1][0] as { model: string }).model).toBe('claude-opus-5-5');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('every engine'));
+    warn.mockRestore();
   });
 });

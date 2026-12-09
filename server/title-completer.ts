@@ -60,30 +60,67 @@ export function createCliTitleCompleter(
         preferredModel: DEFAULT_TITLE_ANTHROPIC_MODEL,
       });
       scratch = mkdtempSync(path.join(os.tmpdir(), 'title-'));
-      const outcome = await runFailover(
-        {
-          engine: resolved.engine,
-          model: resolved.model,
-          prompt: content,
-          systemPrompt: `${system}\n${UNTRUSTED_INPUT_RULE}`,
-          cwd: scratch,
-          timeoutMs: TITLE_CLI_TIMEOUT_MS,
-          userId,
-          agentId: HUB_ASSISTANT_AGENT_ID,
-          buildEnv: (engine) =>
-            resolveSessionCliSpawnEnv({ cfg, ownerId: userId, credsOwnerId: userId, engine }),
-          scope: 'title',
-          claudePermissionMode: 'default',
-          detailed: true,
-        },
-        cfg,
+      const cwd = scratch;
+      const run = async (engine: string, model: string): Promise<string | null> => {
+        let outcome: OneShotFailoverOutcome;
+        try {
+          outcome = await runFailover(
+            {
+              engine: engine as typeof resolved.engine,
+              model,
+              prompt: content,
+              systemPrompt: `${system}\n${UNTRUSTED_INPUT_RULE}`,
+              cwd,
+              timeoutMs: TITLE_CLI_TIMEOUT_MS,
+              userId,
+              agentId: HUB_ASSISTANT_AGENT_ID,
+              buildEnv: (e) =>
+                resolveSessionCliSpawnEnv({
+                  cfg,
+                  ownerId: userId,
+                  credsOwnerId: userId,
+                  engine: e,
+                }),
+              scope: 'title',
+              claudePermissionMode: 'default',
+              detailed: true,
+            },
+            cfg,
+          );
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          console.warn(`[title] ${engine}/${model} failed: ${reason.slice(0, 300)}`);
+          return null;
+        }
+        const { detailed } = outcome;
+        if (detailed.timedOut || (detailed.code !== 0 && detailed.code !== null)) {
+          const reason = detailed.timedOut
+            ? 'timed out'
+            : (detailed.stderr || detailed.stdout || `exit ${detailed.code}`).slice(0, 300);
+          console.warn(`[title] ${outcome.engine}/${outcome.model} failed: ${reason}`);
+          return null;
+        }
+        return (outcome.output ?? '').trim() || null;
+      };
+
+      const text = await run(resolved.engine, resolved.model);
+      if (text) return text;
+      // The pinned title model can be one the account or CLI does not offer.
+      // The user's own default model on the same engine is known to work, so
+      // try that once before giving up.
+      if (resolved.model !== DEFAULT_TITLE_ANTHROPIC_MODEL) return null;
+      const fallback = await resolveEngine(cfg, {
+        userId,
+        agentId: HUB_ASSISTANT_AGENT_ID,
+        preferred: resolved.engine,
+        availability: resolved.availability,
+      });
+      if (fallback.model === resolved.model) return null;
+      return await run(fallback.engine, fallback.model);
+    } catch (err) {
+      console.warn(
+        `[title] completion failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      const { detailed } = outcome;
-      if (detailed.timedOut) return null;
-      if (detailed.code !== 0 && detailed.code !== null) return null;
-      const text = (outcome.output ?? '').trim();
-      return text || null;
-    } catch {
       return null;
     } finally {
       if (scratch) rmSync(scratch, { recursive: true, force: true });
