@@ -19,6 +19,8 @@ import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_PUSH,
   type HubTurnFrame,
+  RUNNER_FRAME_MAX_CHARS,
+  parseRunnerToHubFrame,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 
 const HUB = 'https://hub.example.com';
@@ -204,6 +206,100 @@ describe('local desktop runner host', () => {
     ]);
     expect(t.sent.every((m) => m.hubUrl === HUB)).toBe(true);
     expect(t.taps.size).toBe(0);
+  });
+
+  it("sends a tool result image inline to a Hub that stores them, since the Hub cannot serve this machine's file", async () => {
+    const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-uploads-'));
+    try {
+      fs.writeFileSync(path.join(uploadsDir, 'tool-image-abc.png'), 'png-bytes');
+      const image = { mediaType: 'image/png', url: '/uploads/tool-image-abc.png' };
+      const t = makeDeps({ uploadsDir });
+      t.deps.handleChat = vi.fn(async (msg) => {
+        for (const tap of t.taps)
+          tap({
+            type: 'session-event',
+            sessionId: msg.sessionId,
+            messageId: 'm1',
+            seq: 1,
+            event: {
+              type: 'tool_result',
+              toolUseId: 'u1',
+              output: '',
+              isError: false,
+              images: [image],
+            },
+          });
+      });
+      const host = createLocalRunnerHost(t.deps);
+      const relayedImages = () =>
+        t.sent
+          .map((m) => m.frame)
+          .filter((f) => f.type === 'event')
+          .map(
+            (f) => (f as unknown as { event: { event: { images: unknown } } }).event.event.images,
+          );
+
+      host.handleMessage(inbound(turn({ toolImages: true })));
+      await settle(t.sent);
+      expect(relayedImages()).toEqual([
+        [{ mediaType: 'image/png', dataBase64: Buffer.from('png-bytes').toString('base64') }],
+      ]);
+
+      // An older Hub would store the bytes in its event row; it keeps the URL.
+      t.sent.length = 0;
+      host.handleMessage(inbound(turn({ turnId: 't2' })));
+      await settle(t.sent, 't2');
+      expect(relayedImages()).toEqual([[image]]);
+    } finally {
+      fs.rmSync(uploadsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the URL of an image too large for a frame the Hub accepts, and inlines one that just fits', async () => {
+    const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-uploads-'));
+    try {
+      // A 6 MiB image is 8 MiB of base64, past the frame limit on its own.
+      fs.writeFileSync(path.join(uploadsDir, 'tool-image-big.png'), Buffer.alloc(6 * 1024 * 1024));
+      // Close to the limit once encoded, with the envelope still fitting.
+      const fits = Math.floor(((RUNNER_FRAME_MAX_CHARS - 8192) / 4) * 3);
+      fs.writeFileSync(path.join(uploadsDir, 'tool-image-fits.png'), Buffer.alloc(fits));
+      const urls = ['/uploads/tool-image-big.png', '/uploads/tool-image-fits.png'];
+      const t = makeDeps({ uploadsDir });
+      t.deps.handleChat = vi.fn(async (msg) => {
+        urls.forEach((url, i) => {
+          for (const tap of t.taps)
+            tap({
+              type: 'session-event',
+              sessionId: msg.sessionId,
+              messageId: 'm1',
+              seq: i + 1,
+              event: {
+                type: 'tool_result',
+                toolUseId: `u${i}`,
+                output: 'x'.repeat(1000),
+                isError: false,
+                images: [{ mediaType: 'image/png', url }],
+              },
+            });
+        });
+      });
+      const host = createLocalRunnerHost(t.deps);
+      host.handleMessage(inbound(turn({ toolImages: true })));
+      await settle(t.sent);
+      const events = t.sent.map((m) => m.frame).filter((f) => f.type === 'event');
+      expect(events).toHaveLength(2);
+      const parsed = events.map((f) => parseRunnerToHubFrame(JSON.stringify(f)));
+      expect(parsed.every((p) => p.ok)).toBe(true);
+      const images = events.map(
+        (f) =>
+          (f as unknown as { event: { event: { images: Array<Record<string, unknown>> } } }).event
+            .event.images[0]!,
+      );
+      expect(images[0]).toEqual({ mediaType: 'image/png', url: urls[0] });
+      expect(images[1]!.dataBase64).toBeTypeOf('string');
+    } finally {
+      fs.rmSync(uploadsDir, { recursive: true, force: true });
+    }
   });
 
   it('uses the Hub prompt only while the remote turn runs, then a local chat gets its own', async () => {

@@ -17,7 +17,7 @@ import {
 import type { ActiveChatProcess } from '../active-chat-process.js';
 import { SESSION_RULES_PLACEHOLDER } from '../rules-resolver.js';
 import { buildSessionRules } from '../session-rules.js';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, readdirSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 
@@ -160,6 +160,57 @@ describe('runDesktopRunnerTurn', () => {
     expect(JSON.parse(payload as string)).toMatchObject({ cardId: 'card-1' });
     // Clients still get the live event.
     expect(t.broadcasts.some((b) => b.type === 'session-event')).toBe(true);
+  });
+
+  it("stores an image read on the machine in the Hub's uploads and serves it from there", async () => {
+    const uploadsDir = mkdtempSync(path.join(tmpdir(), 'hub-uploads-'));
+    try {
+      const t = setup();
+      const run = runDesktopRunnerTurn({ ...t.deps, uploadsDir }, t.args);
+      await tick();
+      const turn = t.sent.find((f) => f.type === 'turn') as {
+        turnId: string;
+        toolImages?: boolean;
+      };
+      expect(turn.toolImages).toBe(true);
+      expect(parseHubToRunnerFrame(JSON.stringify(turn))).toMatchObject({
+        ok: true,
+        frame: { toolImages: true },
+      });
+      const dataBase64 = Buffer.from('fake-png-bytes').toString('base64');
+      t.reg!.handleFrame({
+        type: 'event',
+        turnId: turn.turnId,
+        sessionId: 's1',
+        event: {
+          type: 'session-event',
+          sessionId: 's1',
+          messageId: 'a1',
+          seq: 2,
+          event: {
+            type: 'tool_result',
+            toolUseId: 'tu1',
+            output: '',
+            isError: false,
+            images: [{ mediaType: 'image/png', dataBase64 }],
+          },
+        },
+      });
+      t.reg!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: 's1' });
+      await run;
+
+      const files = readdirSync(uploadsDir);
+      expect(files).toHaveLength(1);
+      const served = { mediaType: 'image/png', url: `/uploads/${files[0]}` };
+      const stored = JSON.parse(t.sessionEvents[0]![4] as string);
+      expect(stored.images).toEqual([served]);
+      const live = t.broadcasts.find((b) => b.type === 'session-event') as {
+        event: { images: unknown[] };
+      };
+      expect(live.event.images).toEqual([served]);
+    } finally {
+      rmSync(uploadsDir, { recursive: true, force: true });
+    }
   });
 
   it("sends the turn's access to an app that applies it", async () => {

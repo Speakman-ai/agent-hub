@@ -4889,6 +4889,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             activeProcesses,
             recomputeState: (id) => recomputeSessionState(stmts, id, { agentId, broadcast }),
             drainQueue,
+            uploadsDir,
           },
           {
             sessionId,

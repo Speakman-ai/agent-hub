@@ -26,7 +26,7 @@ import {
   consumeSessionTermination,
   peekSessionTermination,
 } from '../process-termination.js';
-import type { BroadcastFn } from '../types.js';
+import type { BroadcastFn, ToolResultEvent } from '../types.js';
 import {
   turnRulesFitTransport,
   type DesktopTurnAccess,
@@ -53,6 +53,7 @@ import {
 } from './session-runner.js';
 import { runPendingEpicSiblingRebase } from '../epic-sibling-rebase.js';
 import { clampPayload } from '../session-events-store.js';
+import { offloadToolResultImages } from '../tool-result-images.js';
 
 interface RunStmt {
   run(...args: unknown[]): unknown;
@@ -73,6 +74,11 @@ export interface DesktopTurnDeps {
   /** Persist the session's state cache and push `session_state`. */
   recomputeState(sessionId: string): void;
   drainQueue(sessionId: string): void;
+  /**
+   * Where tool result images the machine sends inline are written, so the
+   * page loads them from this Hub. Absent: the machine keeps its own URLs.
+   */
+  uploadsDir?: string;
   logger?: { warn: (m: string) => void };
 }
 
@@ -284,6 +290,18 @@ export async function runDesktopRunnerTurn(
   // them. Hub readers of a turn's cards (epic worker dispatch, auto start,
   // needs-input, a reloaded transcript) read these rows, as for a local turn.
   const storedEvents = new Set<string>();
+  // An image read on the machine arrives inline; it is written here and
+  // replaced by this Hub's URL before the event is stored or broadcast.
+  const offloadImages = (event: Record<string, unknown>): Record<string, unknown> => {
+    const inner = event.event as Record<string, unknown> | undefined;
+    if (!deps.uploadsDir || !inner || inner.type !== 'tool_result') return event;
+    const images = inner.images;
+    if (!Array.isArray(images) || !images.some((img) => img && img.dataBase64)) return event;
+    return {
+      ...event,
+      event: offloadToolResultImages(inner as unknown as ToolResultEvent, deps.uploadsDir),
+    };
+  };
   const storeSessionEvent = (event: Record<string, unknown>) => {
     const messageId = str(event.messageId);
     const seq = typeof event.seq === 'number' && Number.isInteger(event.seq) ? event.seq : null;
@@ -336,8 +354,9 @@ export async function runDesktopRunnerTurn(
     partials.clear();
   };
 
-  const onEvent = (event: Record<string, unknown>) => {
-    const type = str(event.type);
+  const onEvent = (relayed: Record<string, unknown>) => {
+    const type = str(relayed.type);
+    const event = type === 'session-event' ? offloadImages(relayed) : relayed;
     if (!type || event.sessionId !== sessionId || LOCAL_STATE_EVENTS.has(type)) return;
     if (type === CONVERSATION_RESET_EVENT) {
       args.onConversationReset?.();
@@ -450,6 +469,7 @@ export async function runDesktopRunnerTurn(
       ...(args.sentFrom && !args.automation ? { sentFrom: args.sentFrom } : {}),
       ...(skillPaths?.skillFiles.length ? { skillFiles: skillPaths.skillFiles } : {}),
       ...(rulesOnMachine && args.rules ? { rules: args.rules.context } : {}),
+      ...(deps.uploadsDir ? { toolImages: true } : {}),
     });
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';
