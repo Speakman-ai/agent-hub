@@ -1,3 +1,4 @@
+import { isHubAssistantAgentId } from '@shared/utils/hub';
 import { useSyncExternalStore } from 'react';
 
 /** The testid on the assistant transcript's scroll container. */
@@ -98,4 +99,20 @@ export function shouldReplaceMissingActiveSession(
   if (!activeSessionId) return false;
   if (hubSessionId && activeSessionId === hubSessionId) return false;
   return !listedIds.includes(activeSessionId);
+}
+
+/**
+ * The Server Agent's agent or session is still the active one, which it stays
+ * after Hub is left. It belongs to no project, so the top bar must not treat
+ * it as the project's selected session.
+ */
+export function hubAssistantStillActive(opts: {
+  activeAgentId: string | null | undefined;
+  activeSessionId: string | null | undefined;
+  hubAgentId: string | null | undefined;
+  hubSessionId: string | null | undefined;
+}): boolean {
+  if (isHubAssistantAgentId(opts.activeAgentId)) return true;
+  if (opts.hubAgentId && opts.activeAgentId === opts.hubAgentId) return true;
+  return isHubAssistantSessionActive(opts.activeSessionId, opts.hubSessionId);
 }

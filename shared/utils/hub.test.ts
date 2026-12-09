@@ -7,6 +7,7 @@ import {
   isHubAssistantAgentId,
   isHubAssistantRole,
   isHubProjectId,
+  isHubRoute,
   isHubSystemProject,
   isInternalSystemProject,
   isOrganizationSystemProject,
@@ -52,6 +53,13 @@ describe('hub constants', () => {
     // The org-wide support overview is now a Hub tab, not a standalone section.
     expect(hubPaneFromLegacyView('support-overview')).toBe('support');
     expect(hubPaneFromLegacyView('chat')).toBeNull();
+  });
+  it('treats the hub view and retired hub views as Hub routes', () => {
+    expect(isHubRoute('hub')).toBe(true);
+    expect(isHubRoute('gmail')).toBe(true);
+    expect(isHubRoute('chat')).toBe(false);
+    expect(isHubRoute('kanban:p1')).toBe(false);
+    expect(isHubRoute(null)).toBe(false);
   });
   it('classifies organization workspaces separately from the Hub singleton on every client', () => {
     const project = {

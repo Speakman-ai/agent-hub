@@ -43,16 +43,18 @@ const ctl = vi.hoisted(() => ({
   getServerBase: () => 'http://localhost:3051',
 }));
 
+// The open pull count badges Pulls in the sidebar's project pages.
 (vi as any).mock('./components/Sidebar.jsx', () => ({
-  default: function MockSidebar() {
-    return <div data-testid="sidebar" />;
+  default: function MockSidebar({ projectPages }: any) {
+    return (
+      <div data-testid="open-pull-count">{projectPages?.badge?.({ key: 'pulls' })?.count}</div>
+    );
   },
 }));
 
-// The open pull count badges Pulls in the top bar's More menu.
 (vi as any).mock('./components/AppTopBar.jsx', () => ({
-  default: function MockAppTopBar({ destinationBadge }: any) {
-    return <div data-testid="open-pull-count">{destinationBadge({ key: 'pulls' })?.count}</div>;
+  default: function MockAppTopBar() {
+    return <div data-testid="topbar" />;
   },
 }));
 

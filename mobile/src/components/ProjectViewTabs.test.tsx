@@ -79,21 +79,21 @@ describe('projectViewTarget', () => {
 });
 
 describe('ProjectViewTabs', () => {
-  it('shows Chat, Code, Board, Epics and More with the active one selected', () => {
+  it('shows Hub, Chat, Code, Board and Epics with the active one selected', () => {
     const { tree } = mount({}, 'board');
     const tabs = tree.root.findAll((n: any) => n.props.accessibilityRole === 'tab');
     expect(tabs.map((t: any) => t.props.testID)).toEqual([
+      'project-view-tab-hub',
       'project-view-tab-chat',
       'project-view-tab-code',
       'project-view-tab-board',
       'project-view-tab-epics',
-      'project-view-tab-more',
     ]);
     expect(tabs.map((t: any) => t.props.accessibilityState.selected)).toEqual([
       false,
       false,
-      true,
       false,
+      true,
       false,
     ]);
   });
@@ -109,20 +109,17 @@ describe('ProjectViewTabs', () => {
     expect(navigation.navigate).toHaveBeenLastCalledWith('Kanban', { projectId: 'p1', project });
   });
 
-  it('holds every other project page in More', () => {
-    const { tree, press, navigation } = mount({});
-    press('project-view-tab-more');
-    const entries = tree.root
-      .findAll((n: any) => String(n.props.testID || '').startsWith('project-view-more-'))
-      .filter((n: any) => n.props.testID !== 'project-view-more-sheet')
-      .map((n: any) => n.props.testID.slice('project-view-more-'.length));
-    expect(entries).toContain('wiki');
-    expect(entries).toContain('qa');
-    expect(entries).toContain('repo');
-    expect(entries).not.toContain('board');
-    expect(entries).not.toContain('epics');
-    press('project-view-more-wiki');
-    expect(navigation.navigate).toHaveBeenLastCalledWith('Wiki', { projectId: 'p1', project });
+  it('opens Hub from its tab', () => {
+    const { press, navigation } = mount({});
+    press('project-view-tab-hub');
+    expect(navigation.navigate).toHaveBeenLastCalledWith('Hub');
+  });
+
+  it('has no More tab; project pages live in the drawer', () => {
+    const { tree } = mount({});
+    expect(tree.root.findAll((n: any) => n.props.testID === 'project-view-tab-more')).toHaveLength(
+      0,
+    );
   });
 
   it("opens the displayed project's chat, not the active agent's in another project", () => {

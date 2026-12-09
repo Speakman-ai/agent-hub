@@ -1,20 +1,10 @@
-import React, { useContext, useState } from 'react';
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import React, { useContext } from 'react';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { PROJECT_VIEWS, type ProjectView } from '@shared/utils/projectDestinations';
 import { useApp } from '../context/AppContext';
 import { SidebarContext } from '../context/SidebarContext';
 import { colors } from '../theme/colors';
-import { projectNavGroups } from '../utils/projectMenu';
 import { activateProjectChat } from '../utils/projectViewNav';
-import HubIcon from './HubIcon';
 import AppIcon from './AppIcon';
 
 /** Params SessionChanges needs to show one session's changes. */
@@ -48,8 +38,8 @@ export function projectViewTarget(
 }
 
 /**
- * Chat | Code | Board | Epics | More for the project on screen. More lists every other
- * project page, under the same rules as the web top bar.
+ * Hub | Chat | Code | Board | Epics for the project on screen, as on the web
+ * top bar. Every other project page is in the drawer.
  */
 export default function ProjectViewTabs({
   navigation,
@@ -66,17 +56,14 @@ export default function ProjectViewTabs({
 }) {
   const app = useApp();
   const { openSidebar } = useContext(SidebarContext);
-  const { projects, agents, activeAgent, sessions, activeSessionId } = app;
-  const [moreOpen, setMoreOpen] = useState(false);
+  const { projects, activeAgent, sessions, activeSessionId } = app;
   const project =
     (projects || []).find((p: any) => p.id === (projectId ?? activeAgent?.projectId)) ?? null;
   if (!project) return null;
-  const projectAgents = (agents || []).filter((a: any) => a.projectId === project.id);
   const session =
     activeAgent?.projectId === project.id
       ? ((sessions || []).find((s: any) => s.id === activeSessionId) ?? null)
       : null;
-  const groups = projectNavGroups(project, projectAgents, { omit: ['board', 'epics'] });
   const open = (view: ProjectView) => {
     // Chat opens this project's conversation, not the active agent's in another
     // project. Without an agent to chat with, its Agents page, as on the web.
@@ -100,6 +87,15 @@ export default function ProjectViewTabs({
           <AppIcon name="menu" size={20} color={colors.gray400} />
         </TouchableOpacity>
       )}
+      <TouchableOpacity
+        testID="project-view-tab-hub"
+        accessibilityRole="tab"
+        accessibilityState={{ selected: false }}
+        style={styles.tab}
+        onPress={() => navigation.navigate('Hub')}
+      >
+        <Text style={styles.tabText}>Hub</Text>
+      </TouchableOpacity>
       {PROJECT_VIEWS.map(({ id, label }) => (
         <TouchableOpacity
           key={id}
@@ -112,50 +108,6 @@ export default function ProjectViewTabs({
           <Text style={[styles.tabText, active === id && styles.tabTextActive]}>{label}</Text>
         </TouchableOpacity>
       ))}
-      <TouchableOpacity
-        testID="project-view-tab-more"
-        accessibilityRole="tab"
-        accessibilityState={{ selected: active === null }}
-        style={[styles.tab, active === null && styles.tabActive]}
-        onPress={() => setMoreOpen(true)}
-      >
-        <Text style={[styles.tabText, active === null && styles.tabTextActive]}>More</Text>
-      </TouchableOpacity>
-      <Modal
-        visible={moreOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMoreOpen(false)}
-      >
-        <Pressable style={styles.backdrop} onPress={() => setMoreOpen(false)}>
-          <Pressable style={styles.sheet} testID="project-view-more-sheet">
-            <Text style={styles.sheetTitle} numberOfLines={1}>
-              {project.name}
-            </Text>
-            <ScrollView>
-              {groups.map((group: any) => (
-                <View key={group.key}>
-                  <Text style={styles.groupLabel}>{group.label}</Text>
-                  {group.entries.map((entry: any) => (
-                    <TouchableOpacity
-                      key={entry.key}
-                      testID={`project-view-more-${entry.key}`}
-                      style={styles.entry}
-                      onPress={() => {
-                        setMoreOpen(false);
-                        navigation.navigate(entry.screen, { projectId: project.id, project });
-                      }}
-                    >
-                      <HubIcon name={entry.icon} size={15} color={colors.gray400} />
-                      <Text style={styles.entryText}>{entry.label}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              ))}
-            </ScrollView>
-          </Pressable>
-        </Pressable>
-      </Modal>
     </View>
   );
 }
@@ -178,37 +130,4 @@ const styles = StyleSheet.create({
   tabActive: { borderBottomColor: colors.sky300 },
   tabText: { fontSize: 13, color: colors.gray400 },
   tabTextActive: { color: colors.white, fontWeight: '600' },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
-  sheet: {
-    maxHeight: '75%',
-    backgroundColor: colors.gray900,
-    borderTopLeftRadius: 12,
-    borderTopRightRadius: 12,
-    paddingTop: 12,
-    paddingBottom: 24,
-  },
-  sheetTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: colors.white,
-    paddingHorizontal: 16,
-    paddingBottom: 6,
-  },
-  groupLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: colors.gray500,
-    textTransform: 'uppercase',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 2,
-  },
-  entry: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  entryText: { fontSize: 14, color: colors.gray200 },
 });

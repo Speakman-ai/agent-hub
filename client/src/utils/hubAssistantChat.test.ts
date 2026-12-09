@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { HUB_ASSISTANT_AGENT_ID } from '@shared/utils/hub';
 import {
+  hubAssistantStillActive,
   getHubAssistantUnread,
   isHubAssistantTranscriptVisible,
   noteHubAssistantTurnDone,
@@ -96,5 +98,23 @@ describe('hub assistant session isolation', () => {
     expect(shouldReplaceMissingActiveSession('gone', ['project-1'], 'hub-1')).toBe(true);
     expect(shouldReplaceMissingActiveSession('project-1', ['project-1'], 'hub-1')).toBe(false);
     expect(shouldReplaceMissingActiveSession(null, ['project-1'], 'hub-1')).toBe(false);
+  });
+});
+
+describe('hubAssistantStillActive', () => {
+  const base = {
+    activeAgentId: 'a1',
+    activeSessionId: 's1',
+    hubAgentId: 'hub-a',
+    hubSessionId: 'hub-s',
+  };
+  it('is true while the Server Agent agent or session is still active', () => {
+    expect(hubAssistantStillActive({ ...base, activeAgentId: 'hub-a' })).toBe(true);
+    expect(hubAssistantStillActive({ ...base, activeSessionId: 'hub-s' })).toBe(true);
+    expect(hubAssistantStillActive({ ...base, activeAgentId: HUB_ASSISTANT_AGENT_ID })).toBe(true);
+  });
+  it('is false for a project agent and session', () => {
+    expect(hubAssistantStillActive(base)).toBe(false);
+    expect(hubAssistantStillActive({ ...base, hubAgentId: null, hubSessionId: null })).toBe(false);
   });
 });

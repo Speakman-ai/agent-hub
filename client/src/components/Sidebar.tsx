@@ -6,7 +6,6 @@ import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Settings,
   Trash2,
   GitFork,
   Radio,
@@ -17,7 +16,6 @@ import {
   CalendarDays,
   ListTodo,
   Mail,
-  Plus,
   Archive,
   RotateCcw,
   Loader2,
@@ -27,7 +25,6 @@ import {
   MessagesSquare,
   MessageCircle,
   FolderInput,
-  FolderOpen,
   Pin,
   PinOff,
   MessageSquarePlus,
@@ -66,6 +63,7 @@ import Tooltip from './Tooltip';
 import NotificationBell from './NotificationBell';
 import BrandLogo from './BrandLogo';
 import KanbanSidebarEpicsPanel from './KanbanSidebarEpicsPanel';
+import SidebarProjectPages, { type SidebarProjectPagesModel } from './SidebarProjectPages';
 import {
   readCollapsedSessionFolders,
   writeCollapsedSessionFolders,
@@ -86,9 +84,6 @@ import type { OrganizationChatTarget } from './OrganizationAgentsPanel';
 import { hubSidebarSessions } from '../utils/shellMode';
 import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
 
-const FOOTER_LINK_CLASS =
-  'w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 text-sm transition-colors text-gray-400 hover:bg-gray-800/50 hover:text-gray-200';
-
 const SESSION_ACTION_BTN =
   'inline-flex w-6 h-6 items-center justify-center rounded text-gray-600 hover:bg-gray-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed';
 
@@ -97,6 +92,8 @@ export default function Sidebar({
   isLoading = false,
   /** What the body shows; follows the top bar's Chat | Code | Board | Epics switch. */
   content = 'sessions' as SidebarContent,
+  /** The top bar project's pages (QA, Notes, Wiki, …), listed in the sessions sidebar. */
+  projectPages = null as SidebarProjectPagesModel | null,
   /** Desktop Code view: the editor bridge's Changes, Commits and All files. */
   codeFiles = null,
   /** Web Code view: the diff viewer renders its Changes rail into this element. */
@@ -163,9 +160,6 @@ export default function Sidebar({
    * from `activeTaskSessionIds` (which is "working", rendered subdued).
    */
   awaitingInputBySession = {},
-  onOpenProject,
-  onImportProject,
-  onOpenFolder,
   /**
    * Open the in-app PR detail view: `(projectId, prNumber) => void`. Used for
    * Agent Hub-native PR links, which are client routes rather than external
@@ -697,26 +691,17 @@ export default function Sidebar({
           Pick a session from the top bar to see its changes.
         </p>
       )}
-      {/* Work for the selected organization, plus the personal Hub destinations. */}
-      {content === 'sessions' && (
-        <div className="sidebar-scroll flex-1 overflow-y-auto min-h-0 relative overscroll-y-contain">
-          {isLoading && (
-            <div
-              className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-gray-900/85 backdrop-blur-[1px] pointer-events-none"
-              data-testid="sidebar-loading"
-              aria-busy="true"
-              aria-label="Loading sidebar"
-            >
-              <Loader2 className="animate-spin text-indigo-400" size={22} />
-              <span className="text-xs text-gray-500">Loading workspace…</span>
-            </div>
-          )}
+      {content === 'hub' && (
+        <div
+          className="sidebar-scroll flex-1 overflow-y-auto min-h-0 relative overscroll-y-contain"
+          data-testid="sidebar-hub-panel"
+        >
           <div className="p-3">
             <div
               data-testid="sidebar-home-heading"
               className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
             >
-              Home
+              Hub
             </div>
             {homeLinks.map((item) => {
               const Icon = item.icon;
@@ -760,7 +745,24 @@ export default function Sidebar({
                 </button>
               );
             })}
-
+          </div>
+        </div>
+      )}
+      {/* Work for the selected organization and project. */}
+      {content === 'sessions' && (
+        <div className="sidebar-scroll flex-1 overflow-y-auto min-h-0 relative overscroll-y-contain">
+          {isLoading && (
+            <div
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-gray-900/85 backdrop-blur-[1px] pointer-events-none"
+              data-testid="sidebar-loading"
+              aria-busy="true"
+              aria-label="Loading sidebar"
+            >
+              <Loader2 className="animate-spin text-indigo-400" size={22} />
+              <span className="text-xs text-gray-500">Loading workspace…</span>
+            </div>
+          )}
+          <div className="p-3">
             {activeOrgSection && activeOrgSection.id !== 'independent' && (
               <div
                 data-testid="sidebar-org-agents-heading"
@@ -1562,6 +1564,11 @@ export default function Sidebar({
                 </div>
               );
             })()}
+            {projectPages && projectPages.groups.length > 0 && (
+              <div className="mt-2 border-t border-gray-800 pt-1">
+                <SidebarProjectPages pages={projectPages} />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1575,52 +1582,6 @@ export default function Sidebar({
             onDismiss={onDismissDesktopUpdateHint}
           />
         )}
-        {onOpenFolder && (
-          <button
-            type="button"
-            data-testid="sidebar-open-folder-cta"
-            onClick={onOpenFolder}
-            className={FOOTER_LINK_CLASS}
-          >
-            <FolderOpen size={16} className="shrink-0" aria-hidden />
-            <span>Add Project</span>
-          </button>
-        )}
-        {onOpenProject && (
-          <button
-            type="button"
-            data-testid="sidebar-new-project-cta"
-            onClick={onOpenProject}
-            className={FOOTER_LINK_CLASS}
-          >
-            <Plus size={16} className="shrink-0" aria-hidden />
-            <span>New Project</span>
-          </button>
-        )}
-        {onImportProject && (
-          <button
-            type="button"
-            data-testid="sidebar-import-project-cta"
-            onClick={onImportProject}
-            className={FOOTER_LINK_CLASS}
-          >
-            <FolderInput size={16} className="shrink-0" aria-hidden />
-            <span>Import existing project</span>
-          </button>
-        )}
-        <button
-          onClick={() => onNavigate('settings')}
-          className={`w-full text-left px-3 py-3 md:py-2 rounded-lg flex items-center gap-2 text-sm transition-colors min-h-[44px] ${
-            currentView === 'settings'
-              ? 'bg-gray-800 text-white'
-              : 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200'
-          }`}
-        >
-          <span className="flex items-center gap-2">
-            <Settings size={16} />
-            <span>Settings</span>
-          </span>
-        </button>
         {/* Version display.
             In a browser, the React bundle is served by the same Hub that
             answers /api/health — client and server versions are always

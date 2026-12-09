@@ -119,9 +119,6 @@ describe('app top bar browser layout in the desktop app', () => {
           onSelectSession={vi.fn()}
           view="chat"
           onViewChange={vi.fn()}
-          moreGroups={[]}
-          isDestinationActive={() => false}
-          onOpenDestination={vi.fn()}
           onOpenSettings={vi.fn()}
         />,
       );

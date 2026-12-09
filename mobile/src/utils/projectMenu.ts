@@ -1,5 +1,5 @@
 /**
- * Per-project page groups for the drawer and the More sheet. The model lives in
+ * Per-project page groups for the drawer. The model lives in
  * `shared/utils/projectDestinations.ts` so web and mobile list the same pages
  * under the same rules.
  */

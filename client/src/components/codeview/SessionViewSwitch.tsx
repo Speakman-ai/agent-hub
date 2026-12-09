@@ -3,7 +3,8 @@ import { formatShortcut } from '../../utils/shortcuts';
 import type { SessionView } from './sessionViews';
 
 /**
- * Chat | Code | Board | Epics for the selected project and session. Code is disabled
+ * Hub | Chat | Code | Board | Epics. Hub opens the personal destinations; the
+ * rest act on the selected project and session (shown only with a project). Code is disabled
  * only when this window cannot show the session's code (a desktop session on
  * another machine, an app too old to host it); with no session selected it
  * opens the pick-a-session page.
@@ -13,12 +14,23 @@ export default function SessionViewSwitch({
   onChange,
   codeOffered = true,
   codeDisabledReason = null,
+  hasProject = true,
+  hubActive = false,
+  onOpenHub,
 }: {
   view: ProjectView | SessionView | null;
   onChange: (view: ProjectView) => void;
   codeOffered?: boolean;
   codeDisabledReason?: string | null;
+  hasProject?: boolean;
+  /** A Hub pane is on screen; no project view is marked then. */
+  hubActive?: boolean;
+  onOpenHub?: () => void;
 }) {
+  const btn = (active: boolean) =>
+    `rounded px-2 py-0.5 sm:px-2.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+      active ? 'bg-gh-overlay text-gh-fg' : 'text-gh-muted hover:text-gh-fg'
+    }`;
   return (
     <div
       role="group"
@@ -26,13 +38,26 @@ export default function SessionViewSwitch({
       className="inline-flex flex-shrink-0 items-center rounded-md border border-gh-border bg-gh-subtle p-0.5 text-[12px]"
       data-testid="code-view-toggle"
     >
-      {PROJECT_VIEWS.map(({ id, label }, index) => {
+      {onOpenHub && (
+        <button
+          type="button"
+          aria-pressed={hubActive}
+          title="Hub"
+          onClick={onOpenHub}
+          className={btn(hubActive)}
+          data-testid="code-view-toggle-hub"
+        >
+          Hub
+        </button>
+      )}
+      {(hasProject ? PROJECT_VIEWS : []).map(({ id, label }, index) => {
         const disabled = id === 'code' && !codeOffered;
+        const active = !hubActive && view === id;
         return (
           <button
             key={id}
             type="button"
-            aria-pressed={view === id}
+            aria-pressed={active}
             disabled={disabled}
             title={
               disabled
@@ -40,9 +65,7 @@ export default function SessionViewSwitch({
                 : `${label} (${formatShortcut(`Mod+${index + 1}`)})`
             }
             onClick={() => onChange(id)}
-            className={`rounded px-2 py-0.5 sm:px-2.5 disabled:cursor-not-allowed disabled:opacity-50 ${
-              view === id ? 'bg-gh-overlay text-gh-fg' : 'text-gh-muted hover:text-gh-fg'
-            }`}
+            className={btn(active)}
             data-testid={`code-view-toggle-${id}`}
           >
             {label}

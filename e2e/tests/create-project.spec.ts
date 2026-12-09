@@ -43,7 +43,9 @@ test.describe('Create project — happy path', () => {
     await page.waitForLoadState('networkidle');
 
     // Act I: open the adaptive wizard
-    await page.getByTestId('sidebar-new-project-cta').click();
+    await page.getByTestId('topbar-project-switcher').getByTestId('project-switcher').click();
+    await page.getByTestId('project-switcher-add').click();
+    await page.getByTestId('add-project-new').click();
     await expect(page.getByTestId('new-project-adaptive-mount')).toBeVisible();
     await expect(page.getByTestId('adaptive-questionnaire')).toBeVisible();
 

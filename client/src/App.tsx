@@ -67,7 +67,8 @@ import {
   codePickView,
   projectViewForRoute,
 } from './components/codeview/sessionViews';
-import AppTopBar, { type DestinationBadge } from './components/AppTopBar';
+import AppTopBar from './components/AppTopBar';
+import type { DestinationBadge, SidebarProjectPagesModel } from './components/SidebarProjectPages';
 import type { PickerSession } from './components/SessionPicker';
 import {
   projectDestinationGroups,
@@ -219,6 +220,7 @@ import HubClearChatButton from './components/HubClearChatButton';
 import {
   parseHubPane,
   hubPaneFromLegacyView,
+  isHubRoute,
   isHubWorkspacePane,
   HUB_ASSISTANT_AGENT_ID,
   type HubWorkspacePane,
@@ -240,6 +242,7 @@ import {
   clearHubAssistantUnread,
   getHubAssistantUnread,
   hubAssistantSessionToRestore,
+  hubAssistantStillActive,
   isHubAssistantSessionActive,
   isHubAssistantTranscriptVisible,
   noteHubAssistantTurnDone,
@@ -7955,8 +7958,19 @@ function HubApp({
   const topBarProjectId: string | null = currentProjectId;
   const topBarProject = projects.find((p: any) => p.id === topBarProjectId) ?? null;
   const topBarAgents = (topBarProject?.agents || []).filter((a: any) => a.active !== false);
+  // The Server Agent's session belongs to no project, even while it stays
+  // active after Hub is left.
+  const hubSessionActive = hubAssistantStillActive({
+    activeAgentId,
+    activeSessionId,
+    hubAgentId: hubAgent?.id,
+    hubSessionId,
+  });
   const sessionInTopBarProject =
-    !!activeSessionId && !!topBarProjectId && activeChatProject?.id === topBarProjectId;
+    !!activeSessionId &&
+    !!topBarProjectId &&
+    !hubSessionActive &&
+    activeChatProject?.id === topBarProjectId;
   const topBarSessions: PickerSession[] = topBarAgents.flatMap((agent: any) => {
     const live = loadedSessionsAgentId === agent.id ? sessions : [];
     return [...live, ...(sessionsByAgentId[agent.id] || [])]
@@ -7977,9 +7991,11 @@ function HubApp({
     hasSession: sessionInTopBarProject,
     sessionView: codeView.view,
   });
+  const hubOnScreen = isHubRoute(currentView);
   const sidebarContent = sidebarContentFor({
     view: topBarView,
     hasCodeSession: codeView.onScreen || codeView.changesOnScreen,
+    hubActive: hubOnScreen,
   });
   // The bar's project comes from the route, else from the active agent. Every
   // project choice must therefore land on an agent of that project or on a
@@ -7993,7 +8009,8 @@ function HubApp({
       setCurrentView(`project-agents:${projectId}`);
       return;
     }
-    if (agent.id !== activeAgentId) {
+    // The Server Agent's session stays active after Hub; never show it here.
+    if (agent.id !== activeAgentId || hubSessionActive) {
       pendingSessionIdRef.current = null;
       setActiveSessionId(null);
       setActiveAgentId(agent.id);
@@ -8060,6 +8077,25 @@ function HubApp({
     }
     return null;
   };
+  // Every project page outside the view switch, for the top bar's project.
+  const projectPages: SidebarProjectPagesModel | null = topBarProjectId
+    ? {
+        projectId: topBarProjectId,
+        groups: projectDestinationGroups(topBarProject, topBarProject?.agents, {
+          omit: ['board', 'epics'],
+        }),
+        isActive: (entry) =>
+          webDestinationActive(entry, topBarProjectId, currentView, scopedProjectIds),
+        badge: destinationBadge,
+        onOpen: (entry) => {
+          navigateTo(
+            webDestinationView(entry, topBarProjectId),
+            entry.web.scoped ? topBarProjectId : undefined,
+          );
+          setSidebarOpen(false);
+        },
+      }
+    : null;
   const appTopBar = (
     <AppTopBar
       desktop={isElectron}
@@ -8078,24 +8114,14 @@ function HubApp({
       onViewChange={switchProjectView}
       codeOffered={!sessionInTopBarProject || !!codeView.codeKind}
       codeDisabledReason={sessionInTopBarProject ? codeView.codeDisabledReason : null}
-      moreGroups={projectDestinationGroups(topBarProject, topBarProject?.agents, {
-        omit: ['board', 'epics'],
-      })}
-      isDestinationActive={(entry) =>
-        !!topBarProjectId &&
-        webDestinationActive(entry, topBarProjectId, currentView, scopedProjectIds)
-      }
-      destinationBadge={destinationBadge}
-      onOpenDestination={(entry) => {
-        if (!topBarProjectId) return;
-        navigateTo(
-          webDestinationView(entry, topBarProjectId),
-          entry.web.scoped ? topBarProjectId : undefined,
-        );
-      }}
       onOpenSettings={() => navigateTo('settings')}
       settingsActive={currentView.startsWith('settings')}
       onToggleSidebar={() => setSidebarOpen((prev: any) => !prev)}
+      onOpenHub={() => {
+        navigateTo('hub', 'agent');
+        setSidebarOpen(false);
+      }}
+      hubActive={hubOnScreen}
     />
   );
 
@@ -8450,6 +8476,7 @@ function HubApp({
             <>
               <Sidebar
                 content={sidebarContent}
+                projectPages={projectPages}
                 codeRailRef={setCodeRailTarget}
                 codeFiles={
                   codeView.onScreen && codeView.api?.files && codeView.session
@@ -8552,9 +8579,6 @@ function HubApp({
                 changesReadyBySession={changesReady}
                 finalizeStatusBySession={finalizeStatusBySession}
                 needsInputBySession={needsInputBySession}
-                onOpenProject={openAdaptiveProjectWizard}
-                onImportProject={openImportProjectWizard}
-                onOpenFolder={openFolderAvailable ? openAddProject : undefined}
                 selectedProjectId={currentProjectId}
                 googleCalendarNavVisible={googleCalendarNavVisible}
                 googleGmailNavVisible={googleGmailNavVisible}

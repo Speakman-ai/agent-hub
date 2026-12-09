@@ -361,29 +361,44 @@ describe('mobile DrawerContent — web sidebar order', () => {
     expect(collectText(renderer.toJSON())).toContain('AGENTS');
   });
 
-  it('puts Home destinations above the agents and keeps Chat out of the footer', async () => {
-    const renderer = await renderDrawer(navigation());
+  const hubNav = () => ({
+    ...navigation(),
+    getCurrentRoute: () => ({ name: 'Hub', params: { pane: 'agent' } }),
+  });
+
+  it('lists the Hub destinations on the Hub screen, without the agents', async () => {
+    const renderer = await renderDrawer(hubNav());
     const texts = collectText(renderer.toJSON());
-    const homeAt = texts.indexOf('HOME');
+    const hubAt = texts.indexOf('HUB');
     const chatAt = texts.indexOf('Chat');
     const calendarAt = texts.indexOf('Calendar');
     const mailAt = texts.indexOf('Mail');
     const serverAt = texts.indexOf('Server');
-    const projectsAt = texts.indexOf('AGENTS');
-    const newProjectAt = texts.indexOf('New Project');
-    const importAt = texts.indexOf('Import existing project');
     const settingsAt = texts.indexOf('Settings');
-    expect(homeAt).toBeGreaterThanOrEqual(0);
-    expect(chatAt).toBeGreaterThan(homeAt);
+    expect(hubAt).toBeGreaterThanOrEqual(0);
+    expect(chatAt).toBeGreaterThan(hubAt);
     expect(calendarAt).toBeGreaterThan(chatAt);
     expect(mailAt).toBeGreaterThan(calendarAt);
     expect(serverAt).toBeGreaterThan(mailAt);
-    expect(projectsAt).toBeGreaterThan(serverAt);
-    expect(newProjectAt).toBeGreaterThan(projectsAt);
-    expect(importAt).toBeGreaterThan(newProjectAt);
-    expect(settingsAt).toBeGreaterThan(importAt);
+    expect(settingsAt).toBeGreaterThan(serverAt);
     expect(texts.indexOf('Chat', settingsAt)).toBe(-1);
+    expect(texts).not.toContain('AGENTS');
     expect(texts).not.toContain('Support');
+  });
+
+  it('lists the agents elsewhere, without the Hub destinations', async () => {
+    const renderer = await renderDrawer(navigation());
+    const texts = collectText(renderer.toJSON());
+    const projectsAt = texts.indexOf('AGENTS');
+    const settingsAt = texts.indexOf('Settings');
+    expect(projectsAt).toBeGreaterThanOrEqual(0);
+    expect(settingsAt).toBeGreaterThan(projectsAt);
+    // Adding a project is the switcher's Add project.
+    expect(texts).not.toContain('New Project');
+    expect(texts).not.toContain('Import existing project');
+    expect(texts).not.toContain('HUB');
+    expect(texts).not.toContain('Calendar');
+    expect(texts).not.toContain('Chat');
     expect(texts).not.toContain("What's new");
     expect(texts.filter((text) => text === 'Skills')).toHaveLength(0);
   });
@@ -397,7 +412,7 @@ describe('mobile DrawerContent — web sidebar order', () => {
 
   it('lists Google Chat right after Chat and opens it as its own Hub pane', async () => {
     testState.api.getGoogleStatus.mockResolvedValue({ connected: true, chatRead: true });
-    const nav = navigation();
+    const nav = hubNav();
     const renderer = await renderDrawer(nav);
     await TestRenderer.act(async () => {});
     const texts = collectText(renderer.toJSON());

@@ -1,10 +1,11 @@
 /**
- * App integration: the primary "+ New Project" CTA must route to the
- * adaptive (prompt-first) wizard, not the legacy folder-picker wizard.
+ * App integration: New project, chosen from the top bar's Add project dialog,
+ * must route to the adaptive (prompt-first) wizard, not the legacy
+ * folder-picker wizard.
  *
- * This test mocks Sidebar and NewProjectAdaptiveFlow so we can assert the
- * view-switch through the CTA callback, and that the flow unmounts when
- * `onClose` fires.
+ * This test mocks the top bar, the dialog, Sidebar and NewProjectAdaptiveFlow
+ * so it can drive the choice through App's callbacks, and assert that the flow
+ * unmounts when `onClose` fires.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, act, waitFor, cleanup, screen } from '@testing-library/react';
@@ -25,25 +26,45 @@ import { render, act, waitFor, cleanup, screen } from '@testing-library/react';
   getServerBase: () => 'http://localhost:3051',
 }));
 
-// Capture the CTA handler so the test can trigger it directly, and
-// surface current view via a data attribute so assertions stay
+// Surface the current view via a data attribute so assertions stay
 // deterministic.
 (vi as any).mock('./components/Sidebar.jsx', () => ({
   default: function MockSidebar(p: any) {
-    if (typeof globalThis !== 'undefined' && p.onOpenProject) {
-      (globalThis as any).__ahNewProjectCTA = p.onOpenProject;
-    }
     return (
       <div
         data-testid="sidebar-mock"
         data-current-view={p.currentView || ''}
         data-active-session-id={p.activeSessionId || ''}
         data-active-agent-id={p.activeAgentId || ''}
-        data-has-cta={p.onOpenProject ? 'true' : 'false'}
       />
     );
   },
 }));
+
+// The top bar's Add project opens the dialog; the dialog mock picks New
+// project the way its button does.
+(vi as any).mock('./components/AppTopBar.jsx', () => ({
+  default: function MockAppTopBar(p: any) {
+    if (typeof globalThis !== 'undefined' && p.onAddProject) {
+      (globalThis as any).__ahNewProjectCTA = p.onAddProject;
+    }
+    return <div data-testid="topbar-mock" />;
+  },
+}));
+(vi as any).mock('./components/AddProjectDialog.jsx', async (importOriginal: any) => {
+  const React = await import('react');
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    default: function MockAddProjectDialog(p: any) {
+      React.useEffect(() => {
+        p.onNewProject?.();
+        p.onClose?.();
+      }, []);
+      return null;
+    },
+  };
+});
 
 // Intercept NewProjectAdaptiveFlow so we can (a) assert it mounts when
 // the adaptive view is active, (b) trigger `onClose` to verify the
@@ -158,7 +179,7 @@ describe('App — "+ New Project" CTA routes to adaptive flow', () => {
   it('mounts NewProjectAdaptiveFlow when the CTA fires, and unmounts on onClose', async () => {
     render(<App />);
 
-    // Wait for Sidebar mock to have received the onOpenProject callback
+    // Wait for the top bar mock to have received the Add project callback
     await waitFor(
       () => {
         expect(typeof (globalThis as any).__ahNewProjectCTA).toBe('function');
@@ -171,7 +192,7 @@ describe('App — "+ New Project" CTA routes to adaptive flow', () => {
     expect(screen.queryByTestId('adaptive-flow-mock')).not.toBeInTheDocument();
     expect(screen.queryByTestId('legacy-wizard-mock')).not.toBeInTheDocument();
 
-    // Simulate the sidebar CTA click.
+    // Add project, then New project.
     await act(async () => {
       (globalThis as any).__ahNewProjectCTA();
     });
