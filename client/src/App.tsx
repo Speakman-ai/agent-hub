@@ -8,7 +8,7 @@ import {
 } from './utils/hubScopedSnapshot';
 import HubGatewayOfflineBanner from './components/HubGatewayOfflineBanner';
 import { applyHubGatewayStatus, noteRemoteHubsUpdated } from './utils/hubGatewayStatus';
-import { currentHubUrl } from './components/LocalSessionAction';
+import { currentHubUrl } from './utils/currentHubUrl';
 import StatusBar from './components/codeview/StatusBar';
 import { workbenchOverlay } from './components/codeview/workbenchOverlay';
 import {
@@ -171,11 +171,11 @@ import ProgressPanel, { mergeProgressEvent } from './components/ProgressPanel';
 import ReactLoopObservabilityPanel from './components/ReactLoopObservabilityPanel';
 import OrchestrationTimelinePanel from './components/OrchestrationTimelinePanel';
 import OpenProjectWizard from './components/OpenProjectWizard';
-import { startupView, takePendingLocalFolder } from './utils/pendingLocalFolder';
+import { isStartupLandingView, startupView } from './utils/startupNavigation';
+import { useStartupProject } from './hooks/useStartupProject';
 import OpenFolderStartAction from './components/OpenFolderStartAction';
 import AddProjectDialog, { addProjectDialogChoices } from './components/AddProjectDialog';
 import { useOpenFolder } from './hooks/useOpenFolder';
-import { localSessionBridge, useLocalSessionLauncher } from './components/LocalSessionAction';
 import { isOpenFolderAvailable, lastOpenFolderSession } from './utils/openFolderProject';
 import NewProjectAdaptiveFlow from './components/NewProjectAdaptiveFlow';
 import SetupWizard from './components/SetupWizard';
@@ -1039,11 +1039,6 @@ function HubApp({
     newProjectWizardReturnRef.current = isWizardView(cur) ? 'chat' : cur;
     setCurrentView('import-project-wizard');
   }, []);
-  // A folder picked with This Computer on a Hub page; startup navigation
-  // opens the import wizard with it.
-  const [importWizardPath, setImportWizardPath] = useState<string | null>(null);
-  // The same folder when owner setup has to run first.
-  const importAfterSetupRef = useRef<string | null>(null);
   const handleSetupComplete = useCallback(async () => {
     await api.completeSetup();
     setSetupStatus((status: any) => ({
@@ -1052,12 +1047,6 @@ function HubApp({
       onboardingComplete: true,
     }));
     setShowSetup(false);
-    const folder = importAfterSetupRef.current;
-    importAfterSetupRef.current = null;
-    if (folder) {
-      setImportWizardPath(folder);
-      openImportProjectWizard();
-    }
     try {
       const response = await fetch(`${getApiBase()}/setup/status`, {
         headers: getAuthHeaders(),
@@ -1067,7 +1056,7 @@ function HubApp({
     } catch {
       /* The app remains usable if the credential probe is unavailable. */
     }
-  }, [openImportProjectWizard]);
+  }, []);
   const { showAiSignInGuide, dismissAiSignInGuide } = useAiSignInGuide({
     server: getApiBase(),
     user: getAuthRecord()?.user,
@@ -2194,20 +2183,41 @@ function HubApp({
   }, [activeSessionId]);
 
   const refreshAgents = useCallback(() => {
-    api.getProjects().then((data: any) => {
-      setProjects(data);
-      const flat = data.flatMap((p: any) =>
-        p.agents.map((a: any) => ({
-          ...a,
-          projectId: p.id,
-          projectName: p.name,
-          cwd: p.cwd,
-          ahw: p.ahw,
-        })),
-      );
-      setAgents(flat);
-    });
+    api
+      .getProjects()
+      .then((data: any) => {
+        setProjects(data);
+        const flat = data.flatMap((p: any) =>
+          p.agents.map((a: any) => ({
+            ...a,
+            projectId: p.id,
+            projectName: p.name,
+            cwd: p.cwd,
+            ahw: p.ahw,
+          })),
+        );
+        setAgents(flat);
+      })
+      .catch(() => {});
   }, []);
+
+  // After the desktop app turned its saved remote connection into Hub
+  // projects: open the chat of the project that was active there, once its
+  // agents are loaded. Startup navigation checks the ref so it cannot
+  // replace it. Owner setup, when the local server still needs it, stays on
+  // top until done.
+  const applyStartupProject = useCallback(
+    (agentId: string) => {
+      setActiveAgentId(agentId);
+      if (isStartupLandingView(currentViewRef.current)) setCurrentView('chat');
+    },
+    [setActiveAgentId],
+  );
+  const startupProjectAppliedRef = useStartupProject({
+    projects,
+    apply: applyStartupProject,
+    refresh: refreshAgents,
+  });
 
   const projectDataReadyRef = useRef(projectDataReady);
   projectDataReadyRef.current = projectDataReady;
@@ -4624,12 +4634,6 @@ function HubApp({
         } catch {} // server may not support it yet
       }
 
-      const pendingFolder = await takePendingLocalFolder();
-      const openPendingFolderImport = () => {
-        setImportWizardPath(pendingFolder);
-        openImportProjectWizard();
-      };
-
       // Only creating the first Hub owner blocks entry into the app.
       try {
         const statusRes = await fetch(`${getApiBase()}/setup/status`, {
@@ -4642,8 +4646,6 @@ function HubApp({
         if (status.authConfigured === false) {
           setShowSetup(true);
           setCurrentView('chat');
-          // Owner setup first; the import resumes when it completes.
-          importAfterSetupRef.current = pendingFolder;
         } else {
           if (
             status.onboardingComplete === false &&
@@ -4660,13 +4662,12 @@ function HubApp({
               dismissed: isDesktopSetupDismissed(),
             });
           const view = startupView({
-            pendingFolder,
             desktopSetupFirst,
             firstRun: !!status.firstRun,
             hasAnyAiCredentials: status.hasAnyAiCredentials,
           });
-          if (view === 'import-folder') {
-            openPendingFolderImport();
+          if (startupProjectAppliedRef.current) {
+            // The migrated project is already open; setup is not needed.
           } else if (view === 'desktop-setup') {
             setCurrentView('desktop-setup');
           } else if (view === 'adaptive-wizard') {
@@ -4675,7 +4676,6 @@ function HubApp({
         }
       } catch {
         // Leave navigation available when the setup probe is unavailable.
-        if (pendingFolder) openPendingFolderImport();
       }
 
       // Main chrome (chat + sidebar frame) can render; sidebar shows loading until
@@ -4699,7 +4699,9 @@ function HubApp({
         setAgents(flat);
         const storedId = localStorage.getItem('activeAgentId');
         const storedAgentExists = storedId && flat.some((a: any) => a.id === storedId);
-        if (storedAgentExists) {
+        if (startupProjectAppliedRef.current) {
+          // The migrated start project was already selected.
+        } else if (storedAgentExists) {
           setActiveAgentId(storedId);
         } else if (flat.length > 0) {
           setActiveAgentId(flat[0].id);
@@ -6021,15 +6023,6 @@ function HubApp({
       }),
     [],
   );
-  const openNewLocalRunnerSession = async (agentId: string, machineId: string) => {
-    const session = await handleNewSession(agentId, {
-      runner: { kind: 'desktop', machineId },
-      openInChat: false,
-    });
-    if (!session?.id) return;
-    // The selected session's Code view shows download/start progress.
-    void openLocalSessionHere(agentId, session, { created: true });
-  };
   const retryCodeModeFallback = async () => {
     const fallback = codeModeFallback;
     if (!fallback) return;
@@ -6073,9 +6066,6 @@ function HubApp({
     setAddProjectHubUrl(hubUrl);
     setAddProjectOpen(true);
   }, []);
-  const localSessionLauncher = useLocalSessionLauncher(localSessionBridge(), {
-    openRunnerSession: openNewLocalRunnerSession,
-  });
 
   const openServerAgentInSimpleView = useCallback(() => {
     bumpNavGeneration();
@@ -8693,8 +8683,6 @@ function HubApp({
                 onRenameSessionFolder={sessionFolders.renameFolder}
                 onDeleteSessionFolder={sessionFolders.deleteFolder}
                 onMoveSessionToFolder={sessionFolders.moveSession}
-                renderLocalSessionAction={localSessionLauncher?.renderAction}
-                renderLocalSessionFeedback={localSessionLauncher?.renderFeedback}
                 onOpenOrganizationChat={handleOpenOrganizationChat}
                 hubPane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
                 onNavigate={navigateTo}
@@ -10980,13 +10968,10 @@ function HubApp({
             layout="fullscreen"
             modelConfig={modelConfig}
             onOpenFolder={openFolder}
-            initialPath={importWizardPath}
             onClose={() => {
-              setImportWizardPath(null);
               setCurrentView(newProjectWizardReturnRef.current);
             }}
             onProjectCreated={() => {
-              setImportWizardPath(null);
               setCurrentView(newProjectWizardReturnRef.current);
               refreshAgents();
             }}

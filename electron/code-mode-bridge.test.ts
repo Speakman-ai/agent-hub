@@ -235,26 +235,22 @@ describe('createCodeModeFolderClient', () => {
 });
 
 describe('preload wiring', () => {
-  it('exposes Code mode only inside the gated local-session block, on the channels main handles', () => {
+  it('exposes Code mode only to the local UI, on the channels main handles', () => {
     const preload = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
     const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
-    const gated = preload.slice(preload.indexOf("sendSync('local-session:allowed')"));
+    expect(preload).not.toContain("'local-session:allowed'");
+    const localUi = preload.slice(preload.indexOf(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`));
+    expect(preload).toContain(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`);
     for (const channel of [
       CODE_MODE_OPEN_CHANNEL,
       CODE_MODE_FOCUS_LAST_CHANNEL,
       CODE_MODE_MENU_CHANNEL,
     ]) {
-      expect(gated).toContain(`'${channel}'`);
+      expect(localUi).toContain(`'${channel}'`);
     }
-    expect(preload.indexOf("'code-mode:open'")).toBeGreaterThan(
-      preload.indexOf("sendSync('local-session:allowed')"),
-    );
+    expect(localUi).toContain('codeModeLocalUi: true');
     expect(main).toMatch(/ipcMain\.handle\(CODE_MODE_OPEN_CHANNEL/);
     expect(main).toMatch(/ipcMain\.on\(CODE_MODE_LOCAL_UI_CHANNEL/);
-    const localUi = preload.slice(preload.indexOf(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`));
-    expect(preload).toContain(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`);
-    expect(localUi).toContain('codeModeLocalUi: true');
-    expect(localUi.slice(0, localUi.indexOf(': {})'))).not.toContain('prepareLocalSession');
     expect(main).toMatch(/ipcMain\.handle\(CODE_MODE_FOCUS_LAST_CHANNEL/);
     expect(main).toMatch(/webContents\.send\(CODE_MODE_MENU_CHANNEL\)/);
   });

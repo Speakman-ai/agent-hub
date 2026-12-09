@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCodeView, type UseCodeViewParams } from './useCodeView';
 import { readSessionView, sessionViewKey } from './sessionViewStorage';
 
-vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.test' }));
+vi.mock('../../utils/currentHubUrl', () => ({ currentHubUrl: () => 'https://hub.test' }));
 afterEach(() => {
   cleanup();
   localStorage.clear();

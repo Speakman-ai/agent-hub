@@ -2,7 +2,6 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import AuthGate from './components/AuthGate';
-import ConnectFirstScreen from './components/ConnectFirstScreen';
 import LegalPage, { getLegalPageForPath } from './components/LegalPages';
 import { NoteRecordingProvider } from './components/NoteRecordingProvider';
 import { initSessionReplay } from './utils/sessionReplay';
@@ -26,11 +25,9 @@ if (rootEl && legalPage) {
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
       <AuthGate>
-        <ConnectFirstScreen>
-          <NoteRecordingProvider>
-            <App />
-          </NoteRecordingProvider>
-        </ConnectFirstScreen>
+        <NoteRecordingProvider>
+          <App />
+        </NoteRecordingProvider>
       </AuthGate>
     </React.StrictMode>,
   );

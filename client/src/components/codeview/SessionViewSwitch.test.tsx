@@ -6,7 +6,7 @@ import { sessionViewKey, writeSessionView } from './sessionViewStorage';
 import { sessionCodeViewChoice } from './sessionViews';
 import { codeViewOffered, type CodeViewApi } from './codeViewModel';
 
-vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => window.location.origin }));
+vi.mock('../../utils/currentHubUrl', () => ({ currentHubUrl: () => window.location.origin }));
 const original = window.electronAPI;
 afterEach(() => {
   window.electronAPI = original;

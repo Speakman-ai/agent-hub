@@ -142,6 +142,31 @@ export function createRemoteHubKeystore(
     return { hub, replaced };
   }
 
+  /**
+   * List a Hub as signed out with no key, so the person can sign in to it.
+   * Leaves an existing entry for the same url untouched.
+   */
+  function addSignedOut(input: { url: string; label?: string; message: string }): RemoteHubRecord {
+    const hubs = readIndex();
+    const existing = hubs.find((h) => h.url === input.url);
+    if (existing) return existing;
+    const hub: RemoteHubRecord = {
+      id: randomUUID(),
+      url: input.url,
+      label: input.label?.trim() || new URL(input.url).host,
+      keyId: null,
+      keyPrefix: '',
+      mintedByUs: false,
+      user: null,
+      addedAt: now().toISOString(),
+      lastVerifiedAt: null,
+      status: 'signed_out',
+      statusMessage: input.message,
+    };
+    writeIndex([...hubs, hub]);
+    return hub;
+  }
+
   /** Decrypted key for a hub, or null when the hub is unknown. */
   function getKey(idOrUrl: string): string | null {
     const hub = find(idOrUrl);
@@ -178,7 +203,7 @@ export function createRemoteHubKeystore(
     return hub;
   }
 
-  return { list, find, add, getKey, setStatus, remove, indexPath, keysPath };
+  return { list, find, add, addSignedOut, getKey, setStatus, remove, indexPath, keysPath };
 }
 
 export type RemoteHubKeystore = ReturnType<typeof createRemoteHubKeystore>;

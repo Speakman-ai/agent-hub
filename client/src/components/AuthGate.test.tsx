@@ -196,9 +196,8 @@ describe('AuthGate — remote unreachable', () => {
     });
   });
 
-  it('"Edit connection" navigates via Electron when available', async () => {
+  it('"Edit connection" clears remote config and checks again', async () => {
     (getAuthStatus as any).mockRejectedValue(new Error('timeout'));
-    window.electronAPI = { navigateToOrg: vi.fn() };
 
     render(
       <AuthGate>
@@ -208,6 +207,7 @@ describe('AuthGate — remote unreachable', () => {
     await waitFor(() => {
       expect(screen.getByTestId('remote-unreachable-screen')).toBeInTheDocument();
     });
+    const calls = (getAuthStatus as any).mock.calls.length;
 
     fireEvent.click(screen.getByRole('button', { name: /edit connection/i } as any) as any);
 
@@ -216,7 +216,7 @@ describe('AuthGate — remote unreachable', () => {
       remoteUrl: '',
       apiKey: '',
     });
-    expect(window.electronAPI.navigateToOrg).toHaveBeenCalled();
+    await waitFor(() => expect((getAuthStatus as any).mock.calls.length).toBeGreaterThan(calls));
   });
 });
 

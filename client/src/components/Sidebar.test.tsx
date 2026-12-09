@@ -307,38 +307,10 @@ describe('Sidebar — session action icon row', () => {
     await waitFor(() => expect(onClearAllSessions).toHaveBeenCalledWith(AGENT_ID));
   });
 
-  it('keeps a fixed slot after New session and renders the optional action into it', () => {
-    const { unmount } = render(<Sidebar {...buildProps()} />);
-    const empty = screen.getByTestId(`session-action-slot-${AGENT_ID}`);
-    expect(empty).toBeEmptyDOMElement();
-    expect(empty.className).toMatch(/w-6/);
-    unmount();
-
-    const renderLocalSessionAction = vi.fn((agentId: string) => (
-      <button type="button" aria-label="New local session" data-agent={agentId} />
-    ));
-    render(<Sidebar {...buildProps({ renderLocalSessionAction })} />);
-    const slot = screen.getByTestId(`session-action-slot-${AGENT_ID}`);
-    expect(slot.className).toBe(empty.className);
-    expect(slot.previousElementSibling).toBe(screen.getByTestId(`session-new-${AGENT_ID}`));
-    expect(within(slot).getByRole('button', { name: 'New local session' })).toHaveAttribute(
-      'data-agent',
-      AGENT_ID,
-    );
-  });
-
-  it('passes the project to the action and renders feedback under the actions row', () => {
-    const renderLocalSessionAction = vi.fn(() => null);
-    const renderLocalSessionFeedback = vi.fn((agentId: string) =>
-      agentId === AGENT_ID ? <div role="alert">Could not start</div> : null,
-    );
-    render(<Sidebar {...buildProps({ renderLocalSessionAction, renderLocalSessionFeedback })} />);
-    expect(renderLocalSessionAction).toHaveBeenCalledWith(
-      AGENT_ID,
-      expect.objectContaining({ id: PROJECT_ID }),
-    );
-    const alert = screen.getByRole('alert');
-    expect(screen.getByTestId(`session-actions-${AGENT_ID}`).nextElementSibling).toBe(alert);
+  it('has no New local session button next to New session', () => {
+    render(<Sidebar {...buildProps()} />);
+    expect(screen.queryByTestId(`session-action-slot-${AGENT_ID}`)).toBeNull();
+    expect(screen.queryByRole('button', { name: /New local session/ })).toBeNull();
   });
 });
 

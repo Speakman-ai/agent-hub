@@ -6,7 +6,7 @@ vi.mock('../../utils/codeMode', () => ({
   codeModeAvailable: () => true,
   codeModeElsewhereReason: () => null,
 }));
-vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.example.com' }));
+vi.mock('../../utils/currentHubUrl', () => ({ currentHubUrl: () => 'https://hub.example.com' }));
 vi.mock('../EpicView', () => ({
   default: ({ epicId }: { epicId: string }) => <div data-testid="epic-view">{epicId}</div>,
 }));

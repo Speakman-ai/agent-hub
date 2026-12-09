@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { codeModeAvailable } from '../utils/codeMode';
-import { currentHubUrl } from '../components/LocalSessionAction';
+import { currentHubUrl } from '../utils/currentHubUrl';
 
 type Target = { hubUrl: string; projectId: string; sessionId: string };
 type Session = NonNullable<Parameters<typeof codeModeAvailable>[0]> & { agent_id?: string };

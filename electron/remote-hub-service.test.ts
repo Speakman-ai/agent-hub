@@ -163,6 +163,24 @@ describe('remote hub service', () => {
     expect(svc.getKey({ url: HUB }).key).toBe(PERSONAL);
   });
 
+  it('falls back to a saved personal key when the Hub refuses the saved JWT', async () => {
+    // The JWT is unexpired locally but was revoked on the Hub (mint answers 401).
+    sources.authRecord = { token: 'revoked-jwt', origin: HUB };
+    sources.savedServers = [{ remote_url: HUB, api_key: PERSONAL }];
+    const { svc, keystore } = service(fakeHub(new Set([PERSONAL])));
+    expect(listReuseCandidates(sources)).toEqual([{ url: HUB, kind: 'session' }]);
+    const { hub } = await svc.addReuse({ url: HUB });
+    expect(hub.status).toBe('ok');
+    expect(keystore.getKey(hub.id)).toBe(PERSONAL);
+  });
+
+  it('still reports the refusal when every saved credential is refused', async () => {
+    sources.authRecord = { token: 'revoked-jwt', origin: HUB };
+    sources.savedServers = [{ remote_url: HUB, api_key: PERSONAL }];
+    const { svc } = service(fakeHub(new Set()));
+    await expect(svc.addReuse({ url: HUB })).rejects.toMatchObject({ code: 'signed_out' });
+  });
+
   it('remove revokes a key this app minted, and skips pasted keys', async () => {
     sources.authRecord = { token: 'jwt-1', origin: HUB };
     const fetchImpl = fakeHub(new Set([PERSONAL]));

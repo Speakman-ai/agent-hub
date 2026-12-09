@@ -25,16 +25,11 @@ describe('Saved server connections', () => {
       'agent-hub-connection',
       JSON.stringify({ mode: 'remote', remoteUrl: 'https://a.test', apiKey: 'a-key' }),
     );
-    // Electron uses this bridge to load the selected origin; browser reloads
-    // remount the same application and re-read the same persisted keys.
-    const navigateToOrg = vi.fn();
-    window.electronAPI = { navigateToOrg } as any;
+    // Browser reloads remount the same application and re-read the same persisted keys.
     const orgs = await import('./orgs');
     await orgs.fetchOrgs();
     const connection = await import('./connection');
     await orgs.switchOrg('old-b');
-    connection.reloadForOrgSwitch();
-    expect(navigateToOrg).toHaveBeenCalledOnce();
     expect(localStorage.getItem('agent-hub-active-org')).toBe('old-b');
     expect(connection.getApiBase()).toBe('https://b.test/api');
     expect(connection.getAuthHeaders()).toEqual({ 'X-API-Key': 'b-key' });
@@ -49,6 +44,5 @@ describe('Saved server connections', () => {
     expect(auth.getToken()).toBeNull();
     expect(refreshed.getActiveOrg()?.id).toBe('old-b');
     expect(JSON.parse(localStorage.getItem('agent-hub-remote-orgs')!)).toEqual(servers);
-    delete window.electronAPI;
   });
 });

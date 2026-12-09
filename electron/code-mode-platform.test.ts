@@ -70,19 +70,26 @@ function loadPreload(answers: Record<string, unknown>) {
 }
 
 describe('preload hides Code mode where the editor cannot run', () => {
-  it('identifies this machine on the trusted local UI without exposing the folder preparation bridge', () => {
+  it('identifies this machine on the trusted local UI only', () => {
     const answers = { 'local-session:machine-id': 'this-mac' };
     const local = loadPreload({ ...answers, 'code-mode:local-ui': true });
     expect(local.desktopRunnerMachineId).toBe('this-mac');
     expect(local.prepareLocalSession).toBeUndefined();
     expect(loadPreload(answers).desktopRunnerMachineId).toBeUndefined();
-    expect(loadPreload({ ...answers, 'local-session:allowed': true }).desktopRunnerMachineId).toBe(
-      'this-mac',
-    );
   });
-  it('offers openCodeMode to the local UI and Hub pages when supported', () => {
+
+  it('never exposes the remote Hub page bridge, which only the retired remote mode used', () => {
+    const page = loadPreload({ 'local-session:allowed': true, 'local-session:machine-id': 'm' });
+    expect(page.prepareLocalSession).toBeUndefined();
+    expect(page.localSessionStatus).toBeUndefined();
+    expect(page.openCodeMode).toBeUndefined();
+    expect(page.getConnectionConfig).toBeUndefined();
+    expect(page.navigateToOrg).toBeUndefined();
+    expect(page.openLocalFolder).toBeUndefined();
+  });
+
+  it('offers openCodeMode to the local UI when supported', () => {
     expect(typeof loadPreload({ 'code-mode:local-ui': true }).openCodeMode).toBe('function');
-    expect(typeof loadPreload({ 'local-session:allowed': true }).openCodeMode).toBe('function');
   });
 
   it('leaves openCodeMode out when main says the editor cannot run', () => {
@@ -90,8 +97,16 @@ describe('preload hides Code mode where the editor cannot run', () => {
     expect(local.openCodeMode).toBeUndefined();
     // Everything else on the local UI stays.
     expect(local.codeModeLocalUi).toBe(true);
-    const hub = loadPreload({ 'local-session:allowed': true, 'code-mode:supported': false });
-    expect(hub.openCodeMode).toBeUndefined();
-    expect(typeof hub.prepareLocalSession).toBe('function');
+  });
+
+  it('hands the local UI the start project from the remote-mode migration', () => {
+    const local = loadPreload({
+      'code-mode:local-ui': true,
+      'remote-mode-migration:peek-startup-project': 'web',
+    });
+    expect(local.peekStartupProjectId()).toBe('web');
+    expect(local.peekStartupProjectId()).toBe('web');
+    expect(typeof local.acknowledgeStartupProjectId).toBe('function');
+    expect(typeof local.onStartupProjectReady).toBe('function');
   });
 });

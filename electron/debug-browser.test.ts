@@ -498,10 +498,9 @@ describe('the browser profile', () => {
     expect(granted).toHaveBeenCalledWith(true);
   });
 
-  it('main applies the Hub credential injector to the default session only', () => {
+  it('main injects no Hub credentials into any browser session', () => {
     const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
-    const injectors = main.match(/[\w.]+\.webRequest\.onBeforeSendHeaders/g) ?? [];
-    expect(injectors).toEqual(['session.defaultSession.webRequest.onBeforeSendHeaders']);
+    expect(main.match(/[\w.]+\.webRequest\.onBeforeSendHeaders/g) ?? []).toEqual([]);
     expect(main).toContain('session.fromPartition(DEBUG_BROWSER_PARTITION)');
   });
 });
