@@ -53,13 +53,17 @@ function lines(out: string): string[] {
 
 async function readState(folder: string, runGit: RunGit, env: NodeJS.ProcessEnv) {
   const opts = { cwd: folder, timeoutMs: GIT_TIMEOUT_MS, env };
-  const head = (await runGit(['rev-parse', 'HEAD'], opts)).stdout.trim();
   let branch: string | null = null;
   try {
     branch = (await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], opts)).stdout.trim();
   } catch {
     branch = null;
   }
+  // Read the commit from the branch's own ref so branch and commit are a pair
+  // even if the checkout moves between the two reads.
+  const head = (
+    await runGit(['rev-parse', '--verify', branch ? `refs/heads/${branch}` : 'HEAD'], opts)
+  ).stdout.trim();
   const porcelain = (await runGit(['status', '--porcelain', '--untracked-files=no'], opts)).stdout;
   const dirtyFiles = lines(porcelain)
     .map((l) => l.slice(3))

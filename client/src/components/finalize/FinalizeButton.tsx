@@ -51,6 +51,9 @@ function phasePassed(summary: any) {
  * to an existing pull request (their worktree is pinned to the PR head branch),
  * so the wording must not promise a brand-new PR.
  */
+export const PUSH_NEEDS_FINALIZE_HINT =
+  'Run Finalize first. Pushing before it passes is only available in Build sessions.';
+
 export function pushConfirmMessage(isResolveSession: any) {
   return isResolveSession
     ? 'Review and checks have not both passed. Push to the existing pull request anyway?'
@@ -89,6 +92,11 @@ export default function FinalizeButton({
    * and `machineId` is this client's machine, sent for the Hub to check.
    */
   desktopRun = null,
+  /**
+   * False outside Build (manual) sessions: pushing before Finalize passed is
+   * refused there, so the Push button waits for a passing run.
+   */
+  ungatedPushAllowed = true,
 }: any) {
   const { run, steps, phases, status, phase, activeSeconds } = useFinalizeRun({
     sessionId,
@@ -252,6 +260,7 @@ export default function FinalizeButton({
     // Push is only meaningful when there's something to push — uncommitted or
     // unpushed work. A clean, fully-pushed branch leaves the button disabled.
     if (!projectId || !sessionId || pushPending || !hasCommittableChanges) return;
+    if (!fullyValidated && !ungatedPushAllowed) return;
 
     // Only a fully-validated branch unlocks a confirm-free push. Anything else
     // warns first — the test+reviewer gate has not been satisfied.
@@ -286,6 +295,7 @@ export default function FinalizeButton({
     onError,
     isResolveSession,
     hosted,
+    ungatedPushAllowed,
   ]);
 
   // Stop an in-flight phase. The server trips the orchestrator's cancel
@@ -357,6 +367,7 @@ export default function FinalizeButton({
   // Hub-hosted projects push via the Hub API (no GitHub OAuth required).
   // GitHub-backed projects still need a connected GitHub account.
   const showPush = !!sessionId && (hosted || githubConnected);
+  const pushNeedsFinalize = !fullyValidated && !ungatedPushAllowed;
 
   // The machine review could not start the reviewer's engine: offer the ones
   // that can, here as well as in the timeline.
@@ -424,15 +435,17 @@ export default function FinalizeButton({
         <button
           type="button"
           onClick={handlePush}
-          disabled={pushPending || !hasCommittableChanges}
+          disabled={pushPending || !hasCommittableChanges || pushNeedsFinalize}
           title={
             compact && !titleBar
               ? undefined
               : !hasCommittableChanges
                 ? noChangesHint
-                : fullyValidated
-                  ? `Review and checks passed — push branch and open PR on ${hosted ? 'Agent Hub' : 'GitHub'}`
-                  : 'Push anyway (review and checks have not both passed)'
+                : pushNeedsFinalize
+                  ? PUSH_NEEDS_FINALIZE_HINT
+                  : fullyValidated
+                    ? `Review and checks passed. Push the branch and open PR on ${hosted ? 'Agent Hub' : 'GitHub'}`
+                    : 'Push anyway (review and checks have not both passed)'
           }
           aria-label="Push changes"
           aria-busy={pushPending}

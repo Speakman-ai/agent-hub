@@ -1162,7 +1162,7 @@ registerPath({
     },
     404: errorResponse('Project, run, or session not found.'),
     409: errorResponse(
-      'Run is not ready_to_push (unless force=true), HEAD moved since checks passed, or the session is a spike (`spike_session`).',
+      'Run is not ready_to_push (unless force=true, which only a Build session may send: `finalize_required` otherwise), HEAD moved since checks passed, the worktree is on the repository default or PR base branch (`push_base_branch`) or on a branch another session in the repository holds (`push_branch_held`), Finalize is running for the session (`finalize_active`), another push of the session is in progress (`push_in_flight`), or an agent turn is running (`session_busy`), or the session is a spike (`spike_session`).',
     ),
     502: errorResponse('GitHub push or PR creation failed.'),
   },
@@ -1209,7 +1209,7 @@ registerPath({
     },
     404: errorResponse('Project or session not found.'),
     409: errorResponse(
-      'Finalize checks have not passed (confirm with force=true), or the session is a spike (`spike_session`).',
+      'Finalize checks have not passed (confirm with force=true), `force` was sent from a session that is not Build (`finalize_required`), the worktree is on the repository default or PR base branch (`push_base_branch`) or on a branch another session in the repository holds (`push_branch_held`), Finalize is running for the session (`finalize_active`), another push of the session is in progress (`push_in_flight`), or an agent turn is running (`session_busy`), or the session is a spike (`spike_session`).',
     ),
     502: errorResponse('GitHub push or PR creation failed.'),
   },

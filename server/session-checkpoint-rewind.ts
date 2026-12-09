@@ -231,6 +231,11 @@ export function setSessionProjectResolver(fn: SessionProjectResolver | null): vo
   projectForSessionResolver = fn;
 }
 
+/** The session's owning project through the installed resolver, or null. */
+export function resolveSessionProject(row: SessionRow): Project | null {
+  return projectForSessionResolver?.(row) ?? null;
+}
+
 export function enrichSessionForClient(
   row: SessionRow,
   stmts?: Stmts,

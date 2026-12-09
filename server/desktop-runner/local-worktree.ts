@@ -198,7 +198,9 @@ export async function handoffReadiness(dir: string): Promise<HandoffReadiness> {
   if (changed > 0) return { kind: 'dirty', changed };
   const branch = await currentBranch(dir);
   if (!branch) return { kind: 'detached' };
-  const headSha = await git(dir, ['rev-parse', 'HEAD']);
+  // The commit comes from the branch's own ref, not HEAD, so the pair stays
+  // true even if the checkout moves between the two reads.
+  const headSha = await git(dir, ['rev-parse', '--verify', `refs/heads/${branch}`]);
   return { kind: 'ready', branch, headSha };
 }
 

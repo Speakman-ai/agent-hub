@@ -1,5 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolvePushGateBaseline, runFinalizePush, runSessionPushToGithub } from './push-run.js';
+import { beginTurnTail, endTurnTail } from '../session-turn-tail.js';
+import {
+  releaseSessionWorktreeLock,
+  setSessionWorktreeLockReleasedHook,
+  tryAcquireSessionWorktreeLock,
+} from '../session-worktree-lock.js';
 import { resolveNativePrAuthorUserId } from '../native-pr/author-user.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
 import type { FinalizeRunRow, KanbanCardRow, Project, SessionRow } from '../types.js';
@@ -587,6 +593,153 @@ describe('runFinalizePush branch resolution', () => {
     expect(outcome.ok).toBe(true);
     expect(pushAndCreatePr).toHaveBeenCalledOnce();
     expect(pushAndCreatePr.mock.calls[0][0]).toMatchObject({ branch: 'feature/actual-work' });
+  });
+
+  it('refuses to push when the worktree is on the base branch', async () => {
+    const { deps } = makeDeps();
+    const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/3' });
+
+    const outcome = await runFinalizePush({
+      deps: deps as never,
+      project,
+      run: baseRun(),
+      card: { ...card, pr_base_branch: 'release/2.0' },
+      session,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      resolveCurrentBranch: vi.fn().mockResolvedValue('release/2.0'),
+      pushAndCreatePr,
+    });
+
+    expect(outcome).toMatchObject({ ok: false, httpStatus: 409, error: 'push_base_branch' });
+    expect(pushAndCreatePr).not.toHaveBeenCalled();
+  });
+
+  it('refuses the repository default even when the PR targets another branch', async () => {
+    const { deps } = makeDeps();
+    const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/4' });
+
+    const outcome = await runFinalizePush({
+      deps: deps as never,
+      project,
+      run: baseRun(),
+      card: { ...card, pr_base_branch: 'release/2.0' },
+      session,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      resolveCurrentBranch: vi.fn().mockResolvedValue('main'),
+      resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+      pushAndCreatePr,
+    });
+
+    expect(outcome).toMatchObject({ ok: false, httpStatus: 409, error: 'push_base_branch' });
+    expect(pushAndCreatePr).not.toHaveBeenCalled();
+  });
+
+  it('refuses a checked-out branch another live session holds, on both push paths', async () => {
+    const other = { id: 'sess-2', worktree_branch: 'feature/theirs', deleted_at: null };
+    const withHolder = () => {
+      const made = makeDeps();
+      Object.assign(made.deps.stmts, {
+        getSessionIdsByWorktreeBranch: {
+          all: vi.fn((b: string) => (b === 'feature/theirs' ? [{ id: 'sess-2' }] : [])),
+        },
+        getSession: {
+          get: vi.fn((id: string) => (id === 'sess-2' ? other : { ...session, deleted_at: null })),
+        },
+      });
+      return made.deps;
+    };
+    const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/5' });
+
+    const viaRun = await runFinalizePush({
+      deps: withHolder() as never,
+      project,
+      run: baseRun(),
+      card,
+      session,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      resolveCurrentBranch: vi.fn().mockResolvedValue('feature/theirs'),
+      resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+      pushAndCreatePr,
+    });
+    expect(viaRun).toMatchObject({ ok: false, httpStatus: 409, error: 'push_branch_held' });
+
+    const viaSession = await runSessionPushToGithub({
+      deps: withHolder() as never,
+      project,
+      session,
+      card,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      resolveCurrentBranch: vi.fn().mockResolvedValue('feature/theirs'),
+      resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+      pushAndCreatePr,
+    });
+    expect(viaSession).toMatchObject({ ok: false, httpStatus: 409, error: 'push_branch_held' });
+    expect(pushAndCreatePr).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the repository default', 'main', 'push_base_branch'],
+    ['a branch another session holds', 'feature/theirs', 'push_branch_held'],
+  ])(
+    'a refused push from %s leaves the run unclaimed, and a retry on a safe branch pushes',
+    async (_label, branch, error) => {
+      const { deps } = makeDeps();
+      Object.assign(deps.stmts, {
+        getSessionIdsByWorktreeBranch: {
+          all: vi.fn((b: string) => (b === 'feature/theirs' ? [{ id: 'sess-2' }] : [])),
+        },
+        getSession: {
+          get: vi.fn((id: string) =>
+            id === 'sess-2'
+              ? { id, worktree_branch: 'feature/theirs', deleted_at: null }
+              : { ...session, deleted_at: null },
+          ),
+        },
+      });
+      const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/6' });
+      const attempt = (current: string) =>
+        runFinalizePush({
+          deps: deps as never,
+          project,
+          run: baseRun(),
+          card,
+          session,
+          force: true,
+          resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+          resolveCurrentBranch: vi.fn().mockResolvedValue(current),
+          resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+          pushAndCreatePr,
+        });
+
+      expect(await attempt(branch)).toMatchObject({ ok: false, httpStatus: 409, error });
+      expect(deps.stmts.claimFinalizeRunPush.run).not.toHaveBeenCalled();
+      expect(deps.stmts.updateFinalizeRunPhase.run).not.toHaveBeenCalled();
+      expect(deps.stmts.failFinalizeRun.run).not.toHaveBeenCalled();
+
+      expect(await attempt('feature/x')).toMatchObject({ ok: true });
+      expect(deps.stmts.claimFinalizeRunPush.run).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('ends a claimed run when the push returns no PR URL', async () => {
+    const { deps } = makeDeps();
+    const outcome = await runFinalizePush({
+      deps: deps as never,
+      project,
+      run: baseRun(),
+      card,
+      session,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+      resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+      pushAndCreatePr: vi.fn().mockResolvedValue({ prUrl: '' }),
+    });
+    expect(outcome).toMatchObject({ ok: false, error: 'github_push_5xx' });
+    expect(deps.stmts.failFinalizeRun.run).toHaveBeenCalledWith(
+      'infra_error',
+      'github_push_5xx',
+      'run-1',
+    );
   });
 
   it('falls back to stored worktree_branch when the worktree is detached (resolver returns null)', async () => {
@@ -1263,5 +1416,287 @@ describe('push refuses spike sessions', () => {
     });
     expect(outcome).toMatchObject({ ok: false, httpStatus: 409, error: 'spike_session' });
     expect(pushAndCreatePr).not.toHaveBeenCalled();
+  });
+});
+
+describe('push and branch switching share the session worktree lock', () => {
+  const sessionArgs = (deps: unknown, overrides: Record<string, unknown> = {}) => ({
+    deps: deps as never,
+    project,
+    session,
+    card,
+    resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+    resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+    pushAndCreatePr: vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/7' }),
+    ...overrides,
+  });
+
+  it('refuses a branch switch while a Manual push reads HEAD and the branch', async () => {
+    const { deps } = makeDeps();
+    let releaseHead!: (sha: string) => void;
+    const push = runSessionPushToGithub(
+      sessionArgs(deps, {
+        resolveHeadSha: vi.fn(
+          () =>
+            new Promise<string>((r) => {
+              releaseHead = r;
+            }),
+        ),
+      }),
+    );
+    await vi.waitFor(() => expect(releaseHead).toBeTypeOf('function'));
+    expect(tryAcquireSessionWorktreeLock('sess-1', 'branch-switch')).toBe(false);
+
+    releaseHead('abc123');
+    await push;
+    expect(tryAcquireSessionWorktreeLock('sess-1', 'branch-switch')).toBe(true);
+    releaseSessionWorktreeLock('sess-1', 'branch-switch');
+  });
+
+  it('waits for an in-flight branch switch before reading HEAD', async () => {
+    const { deps } = makeDeps();
+    expect(tryAcquireSessionWorktreeLock('sess-1', 'branch-switch')).toBe(true);
+    const resolveHeadSha = vi.fn().mockResolvedValue('abc123');
+    const push = runSessionPushToGithub(sessionArgs(deps, { resolveHeadSha }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(resolveHeadSha).not.toHaveBeenCalled();
+
+    releaseSessionWorktreeLock('sess-1', 'branch-switch');
+    await push;
+    expect(resolveHeadSha).toHaveBeenCalledOnce();
+  });
+
+  const runArgs = (deps: unknown, overrides: Record<string, unknown> = {}) => ({
+    deps: deps as never,
+    project,
+    run: baseRun(),
+    card,
+    session,
+    resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+    resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+    resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+    pushAndCreatePr: vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/8' }),
+    ...overrides,
+  });
+
+  it("refuses a person's push while Finalize holds the session lock", async () => {
+    const { deps } = makeDeps();
+    expect(tryAcquireSessionWorktreeLock('sess-1', 'finalize')).toBe(true);
+    try {
+      const pushAndCreatePr = vi.fn();
+      const viaRun = await runFinalizePush({ ...runArgs(deps, { pushAndCreatePr }), force: true });
+      expect(viaRun).toMatchObject({ ok: false, httpStatus: 409, error: 'finalize_active' });
+      const viaSession = await runSessionPushToGithub(sessionArgs(deps, { pushAndCreatePr }));
+      expect(viaSession).toMatchObject({ ok: false, httpStatus: 409, error: 'finalize_active' });
+      expect(pushAndCreatePr).not.toHaveBeenCalled();
+    } finally {
+      releaseSessionWorktreeLock('sess-1', 'finalize');
+    }
+  });
+
+  it('makes an automated push wait for Finalize to settle before reading HEAD', async () => {
+    const { deps } = makeDeps();
+    expect(tryAcquireSessionWorktreeLock('sess-1', 'finalize')).toBe(true);
+    const resolveHeadSha = vi.fn().mockResolvedValue('abc123');
+    const push = runFinalizePush({ ...runArgs(deps, { resolveHeadSha }), automated: true });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(resolveHeadSha).not.toHaveBeenCalled();
+
+    releaseSessionWorktreeLock('sess-1', 'finalize');
+    expect((await push).ok).toBe(true);
+    expect(resolveHeadSha).toHaveBeenCalledOnce();
+  });
+});
+
+describe('the pushed commit is read from the pushed branch', () => {
+  const A = 'a'.repeat(40);
+  const B = 'b'.repeat(40);
+  // HEAD still reports branch A's commit, but by the time the branch name is
+  // read a running turn has switched the worktree to feature/b.
+  const resolveHeadSha = vi.fn(async (_path: string, ref = 'HEAD') =>
+    ref === 'refs/heads/feature/b' ? B : A,
+  );
+
+  it.each([
+    [
+      'a Manual session push',
+      (deps: unknown, pushAndCreatePr: unknown) =>
+        runSessionPushToGithub({
+          deps: deps as never,
+          project,
+          session,
+          card,
+          resolveHeadSha,
+          resolveCurrentBranch: vi.fn().mockResolvedValue('feature/b'),
+          resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+          pushAndCreatePr: pushAndCreatePr as never,
+        }),
+    ],
+    [
+      'an automated Finalize push',
+      (deps: unknown, pushAndCreatePr: unknown) =>
+        runFinalizePush({
+          deps: deps as never,
+          project,
+          run: baseRun(),
+          card,
+          session,
+          automated: true,
+          force: true,
+          resolveHeadSha,
+          resolveCurrentBranch: vi.fn().mockResolvedValue('feature/b'),
+          resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+          pushAndCreatePr: pushAndCreatePr as never,
+        }),
+    ],
+  ])('%s never pairs another branch commit with the pushed name', async (_label, push) => {
+    const { deps } = makeDeps();
+    const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/9' });
+    await push(deps, pushAndCreatePr);
+    expect(pushAndCreatePr).toHaveBeenCalledOnce();
+    expect(pushAndCreatePr.mock.calls[0][0]).toMatchObject({ branch: 'feature/b', headSha: B });
+    expect(resolveHeadSha).not.toHaveBeenCalledWith(expect.anything(), 'HEAD');
+    expect(resolveHeadSha.mock.calls.every(([, ref]) => ref === 'refs/heads/feature/b')).toBe(true);
+  });
+
+  it("refuses a person's push while an agent turn runs, before reading the source", async () => {
+    const { deps } = makeDeps();
+    Object.assign(deps, { activeProcesses: new Map([['sess-1', {}]]) });
+    const readHead = vi.fn();
+    const pushAndCreatePr = vi.fn();
+    const outcome = await runSessionPushToGithub({
+      deps: deps as never,
+      project,
+      session,
+      card,
+      resolveHeadSha: readHead,
+      resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+      pushAndCreatePr,
+    });
+    expect(outcome).toMatchObject({ ok: false, httpStatus: 409, error: 'session_busy' });
+    expect(readHead).not.toHaveBeenCalled();
+    expect(pushAndCreatePr).not.toHaveBeenCalled();
+
+    const viaRun = await runFinalizePush({
+      deps: deps as never,
+      project,
+      run: baseRun(),
+      card,
+      session,
+      force: true,
+      resolveHeadSha: readHead,
+      resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+      pushAndCreatePr,
+    });
+    expect(viaRun).toMatchObject({ ok: false, httpStatus: 409, error: 'session_busy' });
+  });
+});
+
+describe('a message queued during a push', () => {
+  afterEach(() => setSessionWorktreeLockReleasedHook(null));
+
+  it('is drained once the push releases the session lock, pushed or refused', async () => {
+    const drain = vi.fn();
+    setSessionWorktreeLockReleasedHook(drain);
+    const { deps } = makeDeps();
+    let releaseHead!: (sha: string) => void;
+    const push = runSessionPushToGithub({
+      deps: deps as never,
+      project,
+      session,
+      card,
+      resolveHeadSha: vi.fn(
+        () =>
+          new Promise<string>((r) => {
+            releaseHead = r;
+          }),
+      ),
+      resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+      resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+      pushAndCreatePr: vi.fn().mockRejectedValue(new Error('remote refused')),
+    });
+    await vi.waitFor(() => expect(releaseHead).toBeTypeOf('function'));
+    // A message sent now cannot take the turn-start lock and is queued.
+    expect(tryAcquireSessionWorktreeLock('sess-1', 'turn-start')).toBe(false);
+
+    releaseHead('abc123');
+    expect((await push).ok).toBe(false);
+    await new Promise((r) => setImmediate(r));
+    expect(drain).toHaveBeenCalledWith('sess-1');
+  });
+});
+
+describe('a session Finalize already pushed does not own its branch', () => {
+  it('lets another session push the PR branch the pushed session left behind', async () => {
+    const { deps } = makeDeps();
+    Object.assign(deps.stmts, {
+      getSessionIdsByWorktreeBranch: {
+        all: vi.fn((b: string) => (b === 'feature/pr' ? [{ id: 'sess-pushed' }] : [])),
+      },
+      getSession: {
+        get: vi.fn((id: string) =>
+          id === 'sess-pushed'
+            ? { id, worktree_branch: 'feature/pr', deleted_at: null }
+            : { ...session, deleted_at: null },
+        ),
+      },
+      getPushedFinalizeRunForSession: {
+        get: vi.fn((id: string) => (id === 'sess-pushed' ? { status: 'pushed' } : undefined)),
+      },
+    });
+    const pushAndCreatePr = vi
+      .fn()
+      .mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/3772' });
+    const outcome = await runSessionPushToGithub({
+      deps: deps as never,
+      project,
+      session,
+      card,
+      resolveHeadSha: vi.fn().mockResolvedValue('c'.repeat(40)),
+      resolveCurrentBranch: vi.fn().mockResolvedValue('feature/pr'),
+      resolveDefaultBranch: vi.fn().mockResolvedValue('main'),
+      pushAndCreatePr,
+    });
+    expect(outcome.ok).toBe(true);
+    expect(pushAndCreatePr.mock.calls[0][0]).toMatchObject({ branch: 'feature/pr' });
+  });
+});
+
+describe("a person's push during the previous turn's tail", () => {
+  it('is refused after branch following released its lock but before the tail ended', async () => {
+    const { deps } = makeDeps();
+    beginTurnTail('sess-1');
+    expect(tryAcquireSessionWorktreeLock('sess-1', 'branch-follow')).toBe(true);
+    releaseSessionWorktreeLock('sess-1', 'branch-follow');
+    try {
+      const readHead = vi.fn();
+      const pushAndCreatePr = vi.fn();
+      const viaSession = await runSessionPushToGithub({
+        deps: deps as never,
+        project,
+        session,
+        card,
+        resolveHeadSha: readHead,
+        resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+        pushAndCreatePr,
+      });
+      expect(viaSession).toMatchObject({ ok: false, httpStatus: 409, error: 'session_busy' });
+      const viaRun = await runFinalizePush({
+        deps: deps as never,
+        project,
+        run: baseRun(),
+        card,
+        session,
+        force: true,
+        resolveHeadSha: readHead,
+        resolveCurrentBranch: vi.fn().mockResolvedValue('feature/x'),
+        pushAndCreatePr,
+      });
+      expect(viaRun).toMatchObject({ ok: false, httpStatus: 409, error: 'session_busy' });
+      expect(readHead).not.toHaveBeenCalled();
+      expect(pushAndCreatePr).not.toHaveBeenCalled();
+    } finally {
+      endTurnTail('sess-1');
+    }
   });
 });

@@ -29,7 +29,7 @@ vi.stubGlobal('fetch', fetchMock);
   };
 });
 
-import FinalizeButton, { pushConfirmMessage } from './FinalizeButton';
+import FinalizeButton, { pushConfirmMessage, PUSH_NEEDS_FINALIZE_HINT } from './FinalizeButton';
 import { api } from '../../utils/api';
 import { useFinalizeRun } from '../../hooks/useFinalizeRun';
 import { useCodeViewHeld } from '../codeview/useWorkbenchRect';
@@ -430,6 +430,17 @@ describe('FinalizeButton', () => {
     render(<FinalizeButton {...baseProps} />);
     const pushBtn = await screen.findByTestId('finalize-push-to-github-button');
     expect(pushBtn).toHaveTextContent('Push changes');
+  });
+
+  it('disables push anyway outside Build sessions until Finalize passes', async () => {
+    window.confirm = vi.fn(() => true);
+    render(<FinalizeButton {...baseProps} ungatedPushAllowed={false} />);
+    const pushBtn = await screen.findByTestId('finalize-push-to-github-button');
+    await waitFor(() => expect(pushBtn).toBeDisabled());
+    expect(pushBtn).toHaveAttribute('title', PUSH_NEEDS_FINALIZE_HINT);
+    fireEvent.click(pushBtn as any);
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(api.pushSessionToGithub).not.toHaveBeenCalled();
   });
 
   it('shows Push changes for hosted projects even without GitHub OAuth', async () => {

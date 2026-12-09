@@ -3701,6 +3701,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ branch: branch ?? null }),
     }),
+  getSessionGitBranch: (sessionId: any) => fetchJSON(`/sessions/${sessionId}/git-branch`),
   setSessionWorktreeBranch: (sessionId: any, branch: any) =>
     fetchJSON(`/sessions/${sessionId}/worktree-branch`, {
       method: 'PUT',

@@ -1145,7 +1145,7 @@ describe('buildEnrichedPrompt — first-turn contradiction cut', () => {
     return prompt.slice(start, end === -1 ? undefined : end);
   };
 
-  it('tells worktree sessions to stay on the current branch instead of checkout -b', () => {
+  it('tells worktree sessions the session follows the checked-out branch', () => {
     const prompt = buildEnrichedPrompt(makeProject({ githubRepo: 'owner/repo' }), makeAgent(), {
       isFirstMessage: true,
       useWorktree: true,
@@ -1153,8 +1153,10 @@ describe('buildEnrichedPrompt — first-turn contradiction cut', () => {
       sessionWorktreeBranch: 'agent-hub/hub-frontend/session-abc',
     });
     const lifecycle = section(prompt, '## Development Lifecycle');
-    expect(lifecycle).toContain('Stay on this session');
-    expect(lifecycle).toContain('the session refuses creating or switching branches');
+    expect(lifecycle).toContain("Use this session's branch");
+    expect(lifecycle).toContain('`git switch`; the session follows it');
+    expect(lifecycle).toContain('never the base branch');
+    expect(lifecycle).toContain('Switch this worktree to the PR branch');
     expect(lifecycle).toContain('agent-hub/hub-frontend/session-abc');
     expect(lifecycle).not.toMatch(/git checkout -b feature/);
     expect(lifecycle).not.toContain('safe to branch here');

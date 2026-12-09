@@ -24117,6 +24117,36 @@ components:
         - merged_at
         - closed_at
         - relation
+    SessionGitBranch:
+      type: object
+      properties:
+        branch:
+          type: string
+          nullable: true
+          description: Checked-out branch; null on a detached HEAD.
+        upstream:
+          type: string
+          nullable: true
+          description: Upstream ref, e.g. `origin/feature/x`; null when none is set.
+        ahead:
+          type: integer
+          nullable: true
+          description: Commits on HEAD missing from the upstream, or from the default branch when there is no upstream.
+        behind:
+          type: integer
+          nullable: true
+          description: Commits on the upstream missing from HEAD; null without an upstream.
+        localBranches:
+          type: array
+          items:
+            type: string
+          description: Local branches in the worktree, current first.
+      required:
+        - branch
+        - upstream
+        - ahead
+        - behind
+        - localBranches
     SessionRetargetOutcome:
       type: object
       properties:
@@ -29010,7 +29040,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/FinalizeErrorResponse"
         "409":
-          description: Run is not ready_to_push (unless force=true), HEAD moved since checks passed, or the session is a spike (`spike_session`).
+          description: "Run is not ready_to_push (unless force=true, which only a Build session may send: `finalize_required` otherwise), HEAD moved since checks passed, the worktree is on the repository default or PR base branch (`push_base_branch`) or on a branch another session in the repository holds (`push_branch_held`), Finalize is running for the session (`finalize_active`), another push of the session is in progress (`push_in_flight`), or an agent turn is running (`session_busy`), or the session is a spike (`spike_session`)."
           content:
             application/json:
               schema:
@@ -29093,7 +29123,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/FinalizeErrorResponse"
         "409":
-          description: Finalize checks have not passed (confirm with force=true), or the session is a spike (`spike_session`).
+          description: Finalize checks have not passed (confirm with force=true), `force` was sent from a session that is not Build (`finalize_required`), the worktree is on the repository default or PR base branch (`push_base_branch`) or on a branch another session in the repository holds (`push_branch_held`), Finalize is running for the session (`finalize_active`), another push of the session is in progress (`push_in_flight`), or an agent turn is running (`session_busy`), or the session is a spike (`spike_session`).
           content:
             application/json:
               schema:
@@ -32649,12 +32679,45 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/git-branch:
+    get:
+      tags:
+        - Sessions
+      summary: Read the session worktree's branch, upstream and ahead/behind counts
+      description: The branch the session worktree has checked out (which the session follows), its upstream and how far apart they are as of the last fetch, and the local branches it could switch to. A session without a worktree reports its stored branch and nulls.
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Branch status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionGitBranch"
+        "404":
+          description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: The worktree could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
   /api/sessions/{sessionId}/worktree-branch:
     put:
       tags:
         - Sessions
       summary: Choose (or clear) the existing branch a session worktree checks out onto
-      description: "Before provisioning, sets `worktree_checkout_branch` so the session worktree starts directly on the chosen existing remote branch. After provisioning, switches a clean and idle worktree onto the chosen existing non-default branch. Commits then land there and Finalize pushes or updates its PR. Pass `branch: null` only before provisioning to clear the choice and revert to the default fresh `agent-hub/<agent>/session-<id>` branch. Code changes, active turns, Finalize runs, dirty worktrees, and the repository default branch are rejected."
+      description: "Before provisioning, sets `worktree_checkout_branch` so the session worktree starts directly on the chosen existing remote branch. After provisioning, switches the worktree onto the chosen existing branch: a local branch is checked out as it is, a remote one is fetched and tracked. Commits then land there and Finalize pushes it or updates its open PR. Commits left on the previous branch stay there and are named in a timeline note. Pass `branch: null` only before provisioning to clear the choice and revert to the default fresh `agent-hub/<agent>/session-<id>` branch. Active turns, Finalize runs, uncommitted changes, the repository default or session target branch, a branch another live session holds (`heldBySessionId`), and desktop-run sessions (their worktree is on their machine) are rejected."
       parameters:
         - schema:
             type: string
@@ -32675,7 +32738,7 @@ paths:
                   minLength: 1
                   maxLength: 255
                   pattern: ^(?!-)(?!.*\.\.)[A-Za-z0-9._][A-Za-z0-9._/-]*$
-                  description: Existing remote branch to position the session worktree on, or null to clear the choice before provisioning (revert to the default fresh session branch). After provisioning, only a clean and idle session may switch to an existing non-default branch.
+                  description: Existing local or remote branch to position the session worktree on, or null to clear the choice before provisioning (revert to the default fresh session branch). After provisioning, an idle session with no uncommitted changes may switch to any existing branch except the base branch or one another session holds.
               required:
                 - branch
       responses:

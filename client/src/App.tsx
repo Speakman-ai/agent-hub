@@ -126,6 +126,7 @@ import { sendCommandToTerminal } from './utils/terminalCommandBus';
 import LinkDesignModal from './components/LinkDesignModal';
 import SessionPreviewStartButton from './components/SessionPreviewStartButton';
 import SessionBranchPicker from './components/SessionBranchPicker';
+import { sessionAllowsUngatedPush } from './utils/finalizeAutomation';
 import AwsSsoLoginMenu from './components/AwsSsoLoginMenu';
 import SessionActionsMenu from './components/SessionActionsMenu';
 import useMediaQuery, { NARROW_VIEWPORT_QUERY } from './hooks/useMediaQuery';
@@ -8117,6 +8118,7 @@ function HubApp({
             onError={(msg: any) => showToast(msg, 'error', 8000)}
             hosted={activeChatProject?.gitHost === 'agenthub'}
             isResolveSession={isResolvePrSessionTitle(activeSession?.name)}
+            ungatedPushAllowed={sessionAllowsUngatedPush(activeSession)}
             desktopRun={
               activeRunsOnDesktop
                 ? {
@@ -8155,6 +8157,7 @@ function HubApp({
           sessionId={activeSessionId}
           session={activeSession}
           projectId={activeChatProject?.id}
+          turnActive={isProcessing}
           disabled={!connected || !activeChatProject}
           onError={(msg: any) => showToast(msg, 'error', 8000)}
           onNotice={(msg: string, level: any) => showToast(msg, level, 8000)}

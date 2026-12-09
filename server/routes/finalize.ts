@@ -58,6 +58,11 @@ import type {
 } from '../types.js';
 import { type OrchestratorOutcome } from '../finalize/orchestrator.js';
 import { ensureKanbanCardForSession } from '../finalize/ensure-kanban-card.js';
+import {
+  allowsUngatedHumanPush,
+  resolveSessionFinalizeAutomation,
+  UNGATED_PUSH_REQUIRES_MANUAL_MESSAGE,
+} from '../finalize/automation.js';
 import { triggerFinalizeRun } from '../finalize/trigger-run.js';
 import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
 import { startDesktopFinalizeHandoff } from '../desktop-runner/finalize-handoff.js';
@@ -738,7 +743,18 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
           message: `This session runs on ${run.runner_machine_name ?? 'its machine'}. Press Finalize to hand it to the Hub for checks and push.`,
         });
       }
-      const force = req.body?.force === true;
+      // `force` skips the HEAD freshness and review gates, so outside Build
+      // sessions it is never honored: a passed run still goes through the
+      // validated push, which refuses a HEAD that moved since checks passed.
+      const forceAllowed = allowsUngatedHumanPush(resolveSessionFinalizeAutomation(session));
+      const forceRequested = req.body?.force === true;
+      if (forceRequested && !forceAllowed && run.status !== 'ready_to_push') {
+        return res.status(409).json({
+          error: 'finalize_required',
+          message: UNGATED_PUSH_REQUIRES_MANUAL_MESSAGE,
+        });
+      }
+      const force = forceRequested && forceAllowed;
       const outcome = await runFinalizePush({ deps, project, run, card, session, force });
       if (!outcome.ok) {
         return res.status(outcome.httpStatus).json({
@@ -849,6 +865,19 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
       if (!session) return res.status(404).json({ error: 'Session not found' });
 
+      const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as FinalizeRunRow | undefined;
+      const gatesPassed = run?.status === 'ready_to_push';
+      if (
+        force &&
+        !gatesPassed &&
+        !allowsUngatedHumanPush(resolveSessionFinalizeAutomation(session))
+      ) {
+        return res.status(409).json({
+          error: 'finalize_required',
+          message: UNGATED_PUSH_REQUIRES_MANUAL_MESSAGE,
+        });
+      }
+
       const { card } = ensureKanbanCardForSession(
         { stmts, broadcast: deps.broadcast, findAgent: deps.findAgent },
         {
@@ -858,7 +887,6 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
         },
       );
 
-      const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as FinalizeRunRow | undefined;
       if (run) {
         if (run.status === 'ready_to_push') {
           const outcome = await runFinalizePush({ deps, project, run, card, session });

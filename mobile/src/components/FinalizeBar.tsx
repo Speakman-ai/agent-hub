@@ -55,6 +55,9 @@ import {
 } from '@shared/utils/testSelectionDisplay';
 const PURPLE = '#7C3AED';
 
+export const PUSH_NEEDS_FINALIZE_MESSAGE =
+  'Run Finalize first. Pushing before it passes is only available in Build sessions.';
+
 function resolveSessionModeFromRow(session: any) {
   const m = session?.session_mode;
   if (
@@ -143,7 +146,9 @@ export default function FinalizeBar({
   const selectedLabel = !btn.inFlight && runPassed ? selectedRunLabel(run) : null;
   const forcedFull =
     !btn.inFlight && runPassed && !selectedLabel ? forcedFullLabel(readTestSelection(run)) : null;
-  const pushEnabled = canPush({ status, hasChanges }) && !!run?.id;
+  // Without a Finalize run a Build session still pushes directly through the
+  // session endpoint, as on the web; other levels are refused in handlePush.
+  const pushEnabled = canPush({ status, hasChanges });
   // The machine review could not start the reviewer's engine: offer the ones that can.
   const engineOffer = btn.inFlight ? null : finalizeReviewEngineOffer(run?.phase_detail, status);
   const pushLabel = 'Push changes';
@@ -228,10 +233,10 @@ export default function FinalizeBar({
   ]);
   const doPush = useCallback(
     async (force: any) => {
-      if (!run?.id) return;
       setPushing(true);
       try {
-        await api.pushFinalizeRun(projectId, run.id, { force });
+        if (run?.id) await api.pushFinalizeRun(projectId, run.id, { force });
+        else await api.pushSessionToGithub(projectId, sessionId, { force: true });
         await onChanged?.();
       } catch (err: any) {
         reportError(err?.message || 'Failed to push');
@@ -239,12 +244,15 @@ export default function FinalizeBar({
         setPushing(false);
       }
     },
-    [run?.id, projectId, onChanged, reportError],
+    [run?.id, projectId, sessionId, onChanged, reportError],
   );
   const handlePush = useCallback(() => {
     if (!pushEnabled || pushing) return;
     if (fullyValidated) {
       doPush(false);
+    } else if (automation !== 'manual') {
+      // Pushing before Finalize passed is only offered in Build sessions.
+      Alert.alert(pushLabel, PUSH_NEEDS_FINALIZE_MESSAGE);
     } else {
       Alert.alert(
         pushLabel,
@@ -255,7 +263,7 @@ export default function FinalizeBar({
         ],
       );
     }
-  }, [pushEnabled, pushing, fullyValidated, pushLabel, doPush]);
+  }, [pushEnabled, pushing, fullyValidated, automation, pushLabel, doPush]);
   const statusLines =
     showFinalize &&
     ((!workflowProject && !shipControlsHidden && btn.inFlight) ||

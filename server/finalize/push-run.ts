@@ -17,6 +17,7 @@ import { execFile } from 'child_process';
 import { access } from 'fs/promises';
 import { promisify } from 'util';
 import type {
+  ActiveTaskRow,
   FinalizeRunRow,
   KanbanCardRow,
   KanbanEpicRow,
@@ -34,6 +35,14 @@ import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
 import { createPushAndCreatePr } from './push-and-create-pr.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
 import { sessionWorktreeIoFor } from '../session-worktree-io.js';
+import { resolveDefaultBranchIn } from '../git-default-branch.js';
+import { sessionWorkInProgress } from '../session-chat-busy.js';
+import {
+  acquireSessionWorktreeLock,
+  getSessionWorktreeLockOwner,
+  releaseSessionWorktreeLock,
+} from '../session-worktree-lock.js';
+import { sessionHoldingBranch } from '../session-branch-follow.js';
 import { acquireFinalizeSource } from './session-source.js';
 import type { FinalizeSource } from './session-source.js';
 import {
@@ -120,9 +129,14 @@ async function ensurePushSourcePath(args: {
   }
 }
 
-export type FinalizePushOutcome =
-  | { ok: true; prUrl: string | null }
-  | { ok: false; httpStatus: number; error: string; message: string };
+export type FinalizePushRefusal = {
+  ok: false;
+  httpStatus: number;
+  error: string;
+  message: string;
+};
+
+export type FinalizePushOutcome = { ok: true; prUrl: string | null } | FinalizePushRefusal;
 
 /** Baseline SHA for the §9 push gate at human push time. */
 export function resolvePushGateBaseline(run: FinalizeRunRow, currentHead: string): string {
@@ -166,8 +180,8 @@ function resolveSessionPushGateSignals(args: {
   };
 }
 
-async function defaultResolveHeadSha(worktreePath: string): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+async function defaultResolveHeadSha(worktreePath: string, ref = 'HEAD'): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['rev-parse', '--verify', ref], {
     cwd: worktreePath,
     timeout: 30_000,
     maxBuffer: 1 * 1024 * 1024,
@@ -175,6 +189,65 @@ async function defaultResolveHeadSha(worktreePath: string): Promise<string> {
   const sha = stdout.trim();
   if (!sha) throw new Error('empty rev-parse output');
   return sha;
+}
+
+/**
+ * The branch to push and the commit to push to it, read as one pair: the
+ * branch first, then that branch's own tip (`refs/heads/<branch>`), never
+ * `HEAD`. The worktree can change between any two reads (an agent turn
+ * switching branches, a person in the terminal), and the push sends
+ * `<sha>:refs/heads/<branch>`, so a commit read from HEAD and a name read
+ * separately could put one branch's commits onto another. Reading the
+ * commit from the named branch makes the pair agree whatever moves.
+ */
+async function resolvePushSource(args: {
+  sourcePath: string;
+  storedBranch: string;
+  label: string;
+  resolveCurrentBranch: (worktreePath: string) => Promise<string | null>;
+  resolveHeadSha: (worktreePath: string, ref?: string) => Promise<string>;
+}): Promise<{ ok: true; branch: string; headSha: string } | FinalizePushRefusal> {
+  const branch = await resolvePushBranch(
+    args.sourcePath,
+    args.storedBranch,
+    args.label,
+    args.resolveCurrentBranch,
+  );
+  try {
+    const headSha = await args.resolveHeadSha(args.sourcePath, `refs/heads/${branch}`);
+    return { ok: true, branch, headSha };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      httpStatus: 400,
+      error: 'no_head_sha',
+      message: `Could not resolve the tip of '${branch}': ${msg}`,
+    };
+  }
+}
+
+/**
+ * A person's push while an agent turn runs, or while its tail still commits
+ * and rebases, is refused: either can change the checkout under the push. The
+ * turn-start lock is released once the CLI is spawned, so the session lock
+ * alone does not exclude a turn.
+ */
+function refuseWhileTurnRuns(
+  deps: RouteDeps,
+  sessionId: string,
+  automated: boolean,
+): FinalizePushRefusal | null {
+  if (automated) return null;
+  const activeTask = deps.stmts.getActiveTask?.get(sessionId) as ActiveTaskRow | undefined;
+  if (!sessionWorkInProgress(sessionId, deps.activeProcesses ?? new Map(), activeTask)) return null;
+  return {
+    ok: false,
+    httpStatus: 409,
+    error: 'session_busy',
+    message:
+      'The agent is running a turn in this session. Push when it finishes, or stop it first.',
+  };
 }
 
 /**
@@ -225,6 +298,66 @@ async function resolvePushBranch(
     );
   }
   return current ?? storedBranch;
+}
+
+/**
+ * Refuse a push the session must not make. A session follows whatever branch
+ * its worktree has checked out, so an agent that switched to `main`, or to a
+ * branch another session owns, would otherwise have Finalize push it. The
+ * repository default and the effective PR base are both refused, whichever
+ * the target is, and so is a branch another live session in the same
+ * repository holds.
+ */
+async function refuseUnsafePushBranch(args: {
+  stmts: RouteDeps['stmts'];
+  card: KanbanCardRow;
+  session: SessionRow;
+  sourcePath: string;
+  pushBranch: string;
+  resolveDefaultBranch?: (worktreePath: string) => Promise<string | null>;
+}): Promise<FinalizePushOutcome | null> {
+  const { stmts, session, sourcePath, pushBranch } = args;
+  const protectedBranches = new Set<string>();
+  try {
+    const base = await resolveFinalizeBaseBranchForCard({
+      card: args.card,
+      session,
+      worktreePath: sourcePath,
+      getEpic: (epicId) => stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined,
+    });
+    if (base) protectedBranches.add(base);
+  } catch {
+    /* the default below still protects */
+  }
+  try {
+    const resolveDefault =
+      args.resolveDefaultBranch ??
+      (async (cwd: string) => resolveDefaultBranchIn(await sessionWorktreeIoFor(session.id, cwd)));
+    const def = await resolveDefault(sourcePath);
+    if (def) protectedBranches.add(def);
+  } catch {
+    /* unresolvable default: the PR base alone protects */
+  }
+  if (protectedBranches.has(pushBranch)) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      error: 'push_base_branch',
+      message: `The worktree is on '${pushBranch}', a base branch. Switch to the session's own branch, or create one with 'git switch -c <name>', then push again.`,
+    };
+  }
+  const heldBy = stmts.getSessionIdsByWorktreeBranch
+    ? sessionHoldingBranch(stmts, session.id, pushBranch)
+    : null;
+  if (heldBy) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      error: 'push_branch_held',
+      message: `The worktree is on '${pushBranch}', which another session (${heldBy.slice(0, 8)}) owns. Switch back to this session's branch, or create one with 'git switch -c <name>', then push again.`,
+    };
+  }
+  return null;
 }
 
 /** The directory holding the commits this run validated. */
@@ -302,9 +435,12 @@ export interface RunFinalizePushArgs {
   run: FinalizeRunRow;
   card: KanbanCardRow;
   session: SessionRow;
-  resolveHeadSha?: (worktreePath: string) => Promise<string>;
+  /** Resolve a commit in the worktree (`ref` defaults to HEAD; injectable for tests). */
+  resolveHeadSha?: (worktreePath: string, ref?: string) => Promise<string>;
   /** Resolve the worktree's checked-out branch (injectable for tests). */
   resolveCurrentBranch?: (worktreePath: string) => Promise<string | null>;
+  /** Resolve the repository default branch (injectable for tests). */
+  resolveDefaultBranch?: (worktreePath: string) => Promise<string | null>;
   pushAndCreatePr?: PushAndCreatePrFn;
   /** Test seam: production builds the lifecycle from route deps. */
   cardLifecycle?: CardLifecycle;
@@ -454,6 +590,18 @@ async function executePush(args: {
     console.error(
       `[finalize-push] github_push_5xx run=${run.id} branch=${pushBranch} project=${project.id}: push step returned no PR URL`,
     );
+    // The run was claimed (status pushing); end it so Finalize is not left active.
+    try {
+      stmts.failFinalizeRun.run('infra_error', 'github_push_5xx', run.id);
+    } catch {
+      /* best-effort */
+    }
+    broadcast({
+      type: 'finalize_run_completed',
+      run_id: run.id,
+      session_id: session.id,
+      status: 'infra_error',
+    });
     return {
       ok: false,
       httpStatus: 502,
@@ -564,11 +712,58 @@ export function isFinalizeRunPushInProgress(runId: string): boolean {
   return (pushesInProgress.get(runId) ?? 0) > 0;
 }
 
+/**
+ * Run a push holding the session worktree lock, the one the branch picker,
+ * turn-end branch following, turn start and Finalize take. The push reads
+ * HEAD and then the checked-out branch in separate steps; a branch switch
+ * or a Finalize rebase or fix turn between them would pair one checkout's
+ * commit with another's name, so no push runs without the lock.
+ *
+ * - Another push of this session is shipping: refused as in flight.
+ * - Finalize holds it: a person's push is refused (`finalize_active`);
+ *   automation's push waits for the run to settle. Automation pushes are
+ *   started fire-and-forget, so Finalize never waits on one, and Finalize
+ *   never takes the landing lock an automated push holds while it waits.
+ * - Anything else (a branch switch, turn start, branch follow) is short and
+ *   is waited for.
+ */
+async function withSessionPushLock(
+  sessionId: string,
+  automated: boolean,
+  fn: () => Promise<FinalizePushOutcome>,
+): Promise<FinalizePushOutcome> {
+  const owner = getSessionWorktreeLockOwner(sessionId);
+  if (owner === 'push') {
+    return {
+      ok: false,
+      httpStatus: 409,
+      error: 'push_in_flight',
+      message: 'Another push for this session is in progress.',
+    };
+  }
+  if (owner === 'finalize' && !automated) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      error: 'finalize_active',
+      message: 'Finalize is running for this session. Push when it finishes, or stop it first.',
+    };
+  }
+  await acquireSessionWorktreeLock(sessionId, 'push');
+  try {
+    return await fn();
+  } finally {
+    releaseSessionWorktreeLock(sessionId, 'push');
+  }
+}
+
 export async function runFinalizePush(args: RunFinalizePushArgs): Promise<FinalizePushOutcome> {
   const id = args.run.id;
   pushesInProgress.set(id, (pushesInProgress.get(id) ?? 0) + 1);
   try {
-    return await runFinalizePushInner(args);
+    return await withSessionPushLock(args.session.id, args.automated === true, () =>
+      runFinalizePushInner(args),
+    );
   } finally {
     const left = (pushesInProgress.get(id) ?? 1) - 1;
     if (left > 0) pushesInProgress.set(id, left);
@@ -681,18 +876,18 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
   }
   const sourcePath = ensured.path;
 
-  let currentHead: string;
-  try {
-    currentHead = await resolveHead(sourcePath);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      httpStatus: 400,
-      error: 'no_head_sha',
-      message: `Could not resolve HEAD: ${msg}`,
-    };
-  }
+  const busy = refuseWhileTurnRuns(deps, session.id, args.automated === true);
+  if (busy) return busy;
+  const source = await resolvePushSource({
+    sourcePath,
+    storedBranch: session.worktree_branch,
+    label: `run=${run.id}`,
+    resolveCurrentBranch: args.resolveCurrentBranch ?? defaultResolveCurrentBranch,
+    resolveHeadSha: resolveHead,
+  });
+  if (!source.ok) return source;
+  const pushBranch = source.branch;
+  const currentHead = source.headSha;
 
   if (!force) {
     const moveCheck = sessionMoveCheck(session, sourcePath);
@@ -727,6 +922,18 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
     worktreePath: sourcePath,
     getEpic: (epicId) => deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined,
   });
+  // Refuse an unsafe branch before the run is claimed: every refusal from
+  // here on must leave the run as it found it.
+  const branchRefusal = await refuseUnsafePushBranch({
+    stmts: deps.stmts,
+    card,
+    session,
+    sourcePath,
+    pushBranch,
+    resolveDefaultBranch: args.resolveDefaultBranch,
+  });
+  if (branchRefusal) return branchRefusal;
+
   const lock = await acquirePushLock({
     stmts: deps.stmts as PushLockStmts,
     projectId: project.id,
@@ -903,13 +1110,6 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
       }
     }
 
-    const pushBranch = await resolvePushBranch(
-      sourcePath,
-      session.worktree_branch,
-      `run=${run.id}`,
-      args.resolveCurrentBranch ?? defaultResolveCurrentBranch,
-    );
-
     return await executePush({
       deps,
       project,
@@ -938,9 +1138,12 @@ export interface RunSessionPushArgs {
   card: KanbanCardRow;
   pushAndCreatePr?: PushAndCreatePrFn;
   /** Resolve the worktree HEAD SHA (injectable for tests). */
-  resolveHeadSha?: (worktreePath: string) => Promise<string>;
+  /** Resolve a commit in the worktree (`ref` defaults to HEAD; injectable for tests). */
+  resolveHeadSha?: (worktreePath: string, ref?: string) => Promise<string>;
   /** Resolve the worktree's checked-out branch (injectable for tests). */
   resolveCurrentBranch?: (worktreePath: string) => Promise<string | null>;
+  /** Resolve the repository default branch (injectable for tests). */
+  resolveDefaultBranch?: (worktreePath: string) => Promise<string | null>;
 }
 
 /**
@@ -950,6 +1153,10 @@ export interface RunSessionPushArgs {
 export async function runSessionPushToGithub(
   args: RunSessionPushArgs,
 ): Promise<FinalizePushOutcome> {
+  return withSessionPushLock(args.session.id, false, () => runSessionPushToGithubInner(args));
+}
+
+async function runSessionPushToGithubInner(args: RunSessionPushArgs): Promise<FinalizePushOutcome> {
   const { deps, project, session, card } = args;
   const resolveHead = args.resolveHeadSha ?? defaultResolveHeadSha;
   if (isSpikeSession(deps.stmts as Stmts, session, card)) {
@@ -1024,25 +1231,27 @@ export async function runSessionPushToGithub(
   }
   const sourcePath = source.path;
 
-  let currentHead: string;
-  try {
-    currentHead = await resolveHead(sourcePath);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      httpStatus: 400,
-      error: 'no_head_sha',
-      message: `Could not resolve HEAD: ${msg}`,
-    };
-  }
-
-  const pushBranch = await resolvePushBranch(
+  const busy = refuseWhileTurnRuns(deps, session.id, false);
+  if (busy) return busy;
+  const pushSource = await resolvePushSource({
     sourcePath,
-    session.worktree_branch,
-    `session=${session.id}`,
-    args.resolveCurrentBranch ?? defaultResolveCurrentBranch,
-  );
+    storedBranch: session.worktree_branch,
+    label: `session=${session.id}`,
+    resolveCurrentBranch: args.resolveCurrentBranch ?? defaultResolveCurrentBranch,
+    resolveHeadSha: resolveHead,
+  });
+  if (!pushSource.ok) return pushSource;
+  const pushBranch = pushSource.branch;
+  const currentHead = pushSource.headSha;
+  const baseRefusal = await refuseUnsafePushBranch({
+    stmts: deps.stmts,
+    card,
+    session,
+    sourcePath,
+    pushBranch,
+    resolveDefaultBranch: args.resolveDefaultBranch,
+  });
+  if (baseRefusal) return baseRefusal;
 
   const pushFn =
     args.pushAndCreatePr ??

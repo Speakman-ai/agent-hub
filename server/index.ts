@@ -147,7 +147,12 @@ import { getUserById, migrateAuthRecordIfNeeded } from './users-store.js';
 import { maybeAutoProvisionOwner } from './auth-bootstrap.js';
 import { getProjectMode, sessionUsesWorktree } from './project-mode.js';
 import { resolveSessionWorktreePath } from './session-env/workflow-session-env.js';
-import { isSessionWorktreeLocked } from './session-worktree-lock.js';
+import {
+  isSessionWorktreeLocked,
+  setSessionWorktreeLockReleasedHook,
+} from './session-worktree-lock.js';
+import { isTurnTailPending } from './session-turn-tail.js';
+import { reserveBranch } from './session-branch-follow.js';
 import { prepareLocalSessionWorktree } from './desktop-runner/local-code-mode-folder.js';
 import {
   ensureSessionWorkspace,
@@ -995,30 +1000,56 @@ async function ensureWorktree(
       });
     }
   }
-  const wsPath = await ensureSessionWorkspace(
-    session,
-    projectCwd,
-    agentId,
-    (wsPath: string, branch: string, sid: string) => {
-      stmts!.updateSessionWorktreePath.run(wsPath, branch, sid);
-    },
-    installCommand,
-    // Worktree creation failed — surface it loudly. `handleWorktreeFailure`
-    // clears `use_worktree`, posts a `role='system'` message into the session
-    // (so the agent's next-turn history + the chat UI both see it), comments
-    // on the linked kanban card when one exists, and broadcasts both a
-    // `message` and `worktree_failed` event. See `server/worktree-failure.ts`
-    // for the contract and `worktree-failure.test.ts` for the assertions.
-    (sid: string, errorMessage: string) => {
-      handleWorktreeFailure({ stmts: stmts!, broadcast }, sid, errorMessage);
-    },
-    prBaseBranch ?? null,
-    repoUrl ?? null,
-    projectId,
-    onBaseBranchAdvanced,
-    githubRepo ?? null,
-    hostedBarePath ?? null,
-  );
+  // A branch chosen in the picker before provisioning is claimed here, when
+  // the worktree is first put on it: checked against other sessions and
+  // reserved in one step, and held until the branch is recorded, as a switch
+  // on a provisioned worktree is. Resolve-PR heads are pinned by the PR flow.
+  const chosenBranch =
+    !session.worktree_path && !session.resolve_pr_head_branch?.trim()
+      ? session.worktree_checkout_branch?.trim() || null
+      : null;
+  let releaseChosenBranch: (() => void) | null = null;
+  if (chosenBranch) {
+    const reservation = reserveBranch(stmts!, session.id, chosenBranch);
+    if (!reservation.ok) {
+      handleWorktreeFailure(
+        { stmts: stmts!, broadcast },
+        session.id,
+        `Chosen branch '${chosenBranch}' belongs to another session (${reservation.heldBy.slice(0, 8)}). Choose another branch.`,
+      );
+      return projectCwd;
+    }
+    releaseChosenBranch = reservation.release;
+  }
+  let wsPath: string;
+  try {
+    wsPath = await ensureSessionWorkspace(
+      session,
+      projectCwd,
+      agentId,
+      (wsPath: string, branch: string, sid: string) => {
+        stmts!.updateSessionWorktreePath.run(wsPath, branch, sid);
+      },
+      installCommand,
+      // Worktree creation failed — surface it loudly. `handleWorktreeFailure`
+      // clears `use_worktree`, posts a `role='system'` message into the session
+      // (so the agent's next-turn history + the chat UI both see it), comments
+      // on the linked kanban card when one exists, and broadcasts both a
+      // `message` and `worktree_failed` event. See `server/worktree-failure.ts`
+      // for the contract and `worktree-failure.test.ts` for the assertions.
+      (sid: string, errorMessage: string) => {
+        handleWorktreeFailure({ stmts: stmts!, broadcast }, sid, errorMessage);
+      },
+      prBaseBranch ?? null,
+      repoUrl ?? null,
+      projectId,
+      onBaseBranchAdvanced,
+      githubRepo ?? null,
+      hostedBarePath ?? null,
+    );
+  } finally {
+    releaseChosenBranch?.();
+  }
   // Runs on every ensure (not only at clone time) so flipping the project
   // toggle takes effect on the next turn of an existing session.
   if (wsPath !== projectCwd) {
@@ -2352,6 +2383,9 @@ setSessionWorktreeIoResolver(resolveSessionWorktreeIo);
 // owning project here so client capability flags (can_design_mode) stay authoritative instead of assuming a non-workflow
 // project. See enrichSessionForClient.
 setSessionProjectResolver((row) => findAgent(row.agent_id)?.project ?? null);
+// A message queued while the session worktree lock was held starts once it is released.
+// Through routeDeps, the one drain entry point the routes use too.
+setSessionWorktreeLockReleasedHook((sessionId) => routeDeps.drainSessionQueue?.(sessionId));
 
 // One persistent terminal shell per Agent Hub session, in the session's own
 // environment. It does not depend on a dev server having been started.
@@ -4152,6 +4186,8 @@ function handleEditQueueItem(sessionId: string, messageId: string, content: stri
 function drainQueue(sessionId: string): void {
   if (activeProcesses.has(sessionId)) return;
   if (isSessionWorktreeLocked(sessionId)) return;
+  // The previous turn's tail still runs; it drains the queue when it finishes.
+  if (isTurnTailPending(sessionId)) return;
   if (drainingLock.has(sessionId)) return;
   // A desktop-run session's queue waits for its machine; it drains on connect.
   if (desktopRunnerOnline(stmts!.getSession.get(sessionId) as SessionRow | undefined) === false) {

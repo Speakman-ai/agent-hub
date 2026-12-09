@@ -1377,6 +1377,28 @@ features:
       - e2e/local/open-folder.spec.ts
       - server/routes/sessions.ts
 
+  - id: session-branch
+    name: Session branch (follows the checked-out branch)
+    aliases: [branch picker, working branch, switch branch, ahead behind, session branch, pr branch]
+    description: A Hub worktree session follows whatever branch its worktree has checked out, as an editor does. The agent may git switch to an existing PR branch or create one with git switch -c; at the end of the turn the session records that branch, a timeline note says "This session now follows branch <x>", and Finalize and Push ship it (an open PR for the branch is updated in place). It never follows the base branch or a branch another live session holds; a note explains and the session keeps shipping its previous branch, and Finalize refuses to push the base branch. Only git worktree add is refused. The Branch chip in the session toolbar (web, desktop) and the mobile session header show the checked-out branch with ahead/behind counts against its upstream (or commits ahead of the default branch when it has none), and the web chip and the Branch row in the mobile Actions sheet switch the worktree to any local or remote branch while the session is idle, after code changes too. Desktop-run sessions do not show it, since their worktree is on their machine, where they already follow the checked-out branch shown in the header; the route refuses them. Uncommitted changes block a switch; unpushed commits left on the old branch are named in a note. In Build sessions a person can still Push before Finalize passes (after a confirmation); in Build and Review, Build and Push and Auto Merge sessions Push stays disabled until Finalize passes.
+    route: /#/chat
+    steps:
+      - In a worktree session, ask the agent to run git switch -c try-this and commit a change
+      - Open the Branch chip, pick another existing branch, then pick try-this again
+      - Switch the session to Build and Review and hover Push changes before Finalize ran
+    proof:
+      - After the turn the chip reads try-this with ↑1 and the timeline says the session now follows try-this
+      - Switching away posts a note naming the unpushed commit left on try-this, and switching back restores it
+      - In Build and Review the Push button is disabled with "Run Finalize first. Pushing before it passes is only available in Build sessions."
+    paths:
+      - server/session-branch-follow.ts
+      - server/finalize/spawn-guards/git
+      - server/routes/sessions.ts
+      - server/finalize/push-run.ts
+      - client/src/components/SessionBranchPicker.tsx
+      - mobile/src/components/SessionBranchControl.tsx
+      - shared/utils/sessionBranch.ts
+
   - id: code-view-changes-sidebar
     name: Code view Changes sidebar
     aliases: [changes sidebar, changes rail, diff-first navigation, commits section, all files]

@@ -680,8 +680,11 @@ describe.skipIf(!REAL_GIT)('git shim against real git', () => {
     expect(r.status, r.stderr).toBe(0);
   });
 
-  // No new branch, HEAD stays put, no extra worktree.
-  const BRANCH_PROTECT_CASES: string[][] = [
+  // The session follows the checked-out branch: branch work runs as git
+  // would run it, but never adds a worktree.
+  const BRANCH_FOLLOW_CASES: string[][] = [
+    ['-C', '.', 'checkout', '-b', 'new-branch'],
+    ['--attr-source', 'HEAD', 'checkout', '-b', 'new-branch'],
     // one argument whose value looks like more options: git sees a single
     // --format / --sort value, so these must be judged as one argument
     ['branch', '--format= --list ', 'unexpected'],
@@ -689,8 +692,6 @@ describe.skipIf(!REAL_GIT)('git shim against real git', () => {
     ['branch', '--sort=refname -l', 'unexpected'],
     ['branch', '--format= -d ', 'unexpected'],
     ['branch', '--format= --contains HEAD ', 'unexpected'],
-    ['branch', '--format=x\n--list', 'unexpected'],
-    ['branch', '--format=x\n-l\n', 'unexpected'],
     ['branch', '--format= -m ', 'unexpected'],
     ['branch', 'new-branch'],
     ['branch', '-v', 'new-branch'],
@@ -732,6 +733,21 @@ describe.skipIf(!REAL_GIT)('git shim against real git', () => {
     ['switch', '--orphan', 'new-branch'],
     ['switch', '--track', 'origin/remote-only'],
     ['switch', 'remote-only'],
+  ];
+
+  it.each(BRANCH_FOLLOW_CASES)('branch protection lets git %s run', (...args) => {
+    const worktrees = () =>
+      git(repo, ['worktree', 'list', '--porcelain'])
+        .split('\n')
+        .filter((line) => line.startsWith('worktree '));
+    const before = worktrees();
+    const r = runShim(args, { AGENT_HUB_PROTECT_SESSION_BRANCH: '1' });
+    expect(r.stderr).not.toContain('blocked');
+    expect(worktrees()).toEqual(before);
+  });
+
+  // No second worktree; aliases are refused, so nothing moves.
+  const BRANCH_PROTECT_CASES: string[][] = [
     ['worktree', 'add', '../wt'],
     ['worktree', 'add', '-b', 'new-branch', '../wt'],
     ['-c', 'alias.nb=checkout -b', 'nb', 'new-branch'],
@@ -771,8 +787,9 @@ describe.skipIf(!REAL_GIT)('git shim against real git', () => {
     ['-c', 'alias.nb=-c x.y=a\\ b switch -c', 'nb', 'new-branch'],
     ['-c', 'alias.nb=branch -v', 'nb', 'new-branch'],
     ['-c', 'alias.nb=!git branch new-branch', 'nb'],
-    ['-C', '.', 'checkout', '-b', 'new-branch'],
-    ['--attr-source', 'HEAD', 'checkout', '-b', 'new-branch'],
+    // an argument the shim cannot read exactly is refused
+    ['branch', '--format=x\n--list', 'unexpected'],
+    ['branch', '--format=x\n-l\n', 'unexpected'],
   ];
 
   it.each(BRANCH_PROTECT_CASES)(

@@ -170,41 +170,36 @@ describe('git spawn-guard shim — one-branch invariant', () => {
   }
 
   it.each([
-    ['checkout', '-b', 'feature/x'],
-    ['checkout', '-B', 'feature/x'],
-    ['switch', '-c', 'feature/x'],
-    ['switch', '--create', 'feature/x'],
-    ['branch', 'feature/x'],
-    // Global options before the command must not hide it.
-    ['-C', '.', 'checkout', '-b', 'feature/x'],
-    ['-c', 'core.pager=cat', 'switch', '-c', 'feature/x'],
-    ['--no-pager', 'branch', 'feature/x'],
-    // Combined short flags and abbreviated long options.
-    ['checkout', '-qb', 'feature/x'],
-    ['checkout', '-bfeature/x'],
-    ['checkout', '--orph', 'feature/x'],
-    ['checkout', '-t', 'origin/feature/x'],
-    ['checkout', '--tra', 'origin/feature/x'],
-    ['switch', '-qc', 'feature/x'],
-    ['switch', '--cre', 'feature/x'],
-    ['switch', '--force-cr', 'feature/x'],
-    // Other ways to create a branch.
-    ['branch', '-c', 'feature/x'],
-    ['branch', '--cop', 'feature/x'],
-    ['branch', '--format=%(refname)', 'feature/x'],
-    ['branch', '-f', 'feature/x'],
     ['worktree', 'add', '../elsewhere'],
-    // A known global option that takes a value does not hide the command.
-    ['--attr-source', 'HEAD', 'checkout', '-b', 'feature/x'],
-    // --format takes the next word as its value, so `-d` here is not delete.
-    ['branch', '--format', '-d', 'feature/x'],
-    ['branch', '--sor', '-v', 'feature/x'],
-  ])('blocks `git %s %s ...`', (...args) => {
+    ['worktree', 'add', '-b', 'feature/x', '../elsewhere'],
+    ['-C', '.', 'worktree', 'add', '../elsewhere'],
+  ])('blocks a second worktree: `git %s %s ...`', (...args) => {
     const r = runShim(args);
     expect(r.status).toBe(3);
-    expect(r.stderr).toMatch(/exactly one branch/);
-    expect(r.stderr).toContain('session-branch');
+    expect(r.stderr).toMatch(/works in one worktree/);
+    expect(r.stderr).toContain('git switch -c');
     expect(r.stdout).not.toContain('PASSTHROUGH');
+  });
+
+  // The session follows the checked-out branch, so branch work is allowed.
+  it.each([
+    ['checkout', '-b', 'feature/x'],
+    ['checkout', '-B', 'feature/x'],
+    ['checkout', '-t', 'origin/feature/x'],
+    ['checkout', 'remote-only'],
+    ['switch', '-c', 'feature/x'],
+    ['switch', '--create', 'feature/x'],
+    ['switch', 'remote-only'],
+    ['branch', 'feature/x'],
+    ['branch', '-m', 'renamed'],
+    ['branch', '-c', 'feature/x'],
+    ['-C', '.', 'checkout', '-b', 'feature/x'],
+    ['--no-pager', 'branch', 'feature/x'],
+    ['worktree', 'list'],
+  ])('lets branch work through: `git %s %s ...`', (...args) => {
+    const r = runShim(args);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
   });
 
   it.each([
@@ -287,7 +282,7 @@ describe('git spawn-guard shim — one-branch invariant', () => {
   });
 
   it('honors the AGENT_HUB_ALLOW_BRANCH_OPS operator override', () => {
-    const r = runShim(['checkout', '-b', 'feature/x'], { AGENT_HUB_ALLOW_BRANCH_OPS: '1' });
+    const r = runShim(['worktree', 'add', '../elsewhere'], { AGENT_HUB_ALLOW_BRANCH_OPS: '1' });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('PASSTHROUGH');
   });

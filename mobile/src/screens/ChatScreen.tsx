@@ -42,6 +42,7 @@ import { mapRowsFromMessageEventsApi } from '../utils/sessionTailEventsLoad';
 import SessionAgentsPanel from '../components/SessionAgentsPanel';
 import SessionActionsMenuSheet from '../components/SessionActionsMenuSheet';
 import FinalizeBar from '../components/FinalizeBar';
+import SessionBranchControl from '../components/SessionBranchControl';
 import { OnDemandReviewAction, onDemandAskAgent } from '../components/OnDemandReview';
 import SpawnedSessionsSheet from '../components/SpawnedSessionsSheet';
 import SessionDesignFilesPanel from '../components/SessionDesignFilesPanel';
@@ -619,6 +620,16 @@ export default function ChatScreen({
       {!simple && activeSessionId && !hubSession ? (
         <FinalizeBar part="status" {...finalizeBarProps} />
       ) : null}
+      {!simple && activeSessionId && !hubSession && activeProject?.id ? (
+        // Always visible: the branch and how far it is from its upstream.
+        // Switching lives in the Actions sheet.
+        <SessionBranchControl
+          session={activeSession}
+          projectId={activeProject.id}
+          turnActive={isProcessing}
+          summaryOnly
+        />
+      ) : null}
       {!simple && activeSessionId && activeSession?.session_mode === 'design' ? (
         <SessionDesignFilesPanel
           sessionId={activeSessionId}
@@ -663,6 +674,14 @@ export default function ChatScreen({
           {showActions ? (
             <SessionActionsMenuSheet>
               {!simple && !hubSession ? <FinalizeBar part="actions" {...finalizeBarProps} /> : null}
+              {!simple && !hubSession && activeProject?.id ? (
+                <SessionBranchControl
+                  session={activeSession}
+                  projectId={activeProject.id}
+                  turnActive={isProcessing}
+                  onError={(message) => Alert.alert('Branch', message)}
+                />
+              ) : null}
               {!simple ? (
                 <TouchableOpacity
                   testID="toggle-mobile-timeline"

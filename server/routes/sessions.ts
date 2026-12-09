@@ -3,6 +3,14 @@ import { canReadOrganizationWorkspaceEvent } from '../business-organizations-acc
 import { organizationSessionIdentity } from '../organization-session-identity.js';
 import { canReadOrganizationSession } from '../organization-session-access.js';
 import { ownerComputerAllowed } from '../session-computer-access.js';
+import {
+  postBranchSwitchNote,
+  readSessionBranchStatus,
+  reserveBranch,
+  resolveSessionEffectiveBase,
+  sessionHoldingBranch,
+} from '../session-branch-follow.js';
+import { sessionWorkInProgress } from '../session-chat-busy.js';
 import { v4 as uuidv4 } from 'uuid';
 import { spawn } from 'child_process';
 import { Router, Request, Response } from 'express';
@@ -142,7 +150,7 @@ import { resolveSessionPrBaseBranch } from '../kanban-pr-base.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-io.js';
 import { closeBrowserSession } from '../browser.js';
 import { checkDesktopRunnerCreate } from '../desktop-runner/session-create.js';
-import { desktopRunnerTarget } from '../desktop-runner/session-runner.js';
+import { desktopRunnerTarget, isDesktopRunSession } from '../desktop-runner/session-runner.js';
 import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
 import { desktopRunModeChangeRefusal } from '../desktop-runner/turn-access.js';
 import {
@@ -1423,6 +1431,38 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
   });
 
   /**
+   * The worktree's checked-out branch, its upstream and ahead/behind counts,
+   * and the local branches it could switch to. Drives the session header's
+   * branch indicator and picker.
+   */
+  router.get('/api/sessions/:sessionId/git-branch', async (req: Request, res: Response) => {
+    const id = req.params.sessionId as string;
+    if (!userOwnsSession(req as AuthenticatedRequest, id)) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    const session = stmts.getSession.get(id) as SessionRow | undefined;
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+    const io = await sessionWorktreeIo(session).catch(() => null);
+    if (!io) {
+      return res.json({
+        branch: session.worktree_branch ?? null,
+        upstream: null,
+        ahead: null,
+        behind: null,
+        localBranches: [],
+      });
+    }
+    try {
+      return res.json(await readSessionBranchStatus(io));
+    } catch (err: unknown) {
+      return res.status(500).json({
+        error: 'Failed to read the worktree branch',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  /**
    * Live git status for Finalize / push affordances — uncommitted or unpushed
    * commits in the session worktree.
    */
@@ -2284,12 +2324,20 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (!sessionUsesWorktree(existing)) {
         return res.status(400).json({ error: 'Session does not use a worktree' });
       }
+      // Its worktree is on its machine; a saved choice would never be applied.
+      if (isDesktopRunSession(existing)) {
+        return res.status(409).json({
+          error:
+            'This session runs on its machine. Switch branches there (git switch in its terminal); the session follows the checked-out branch.',
+        });
+      }
       const branch = parsed.branch ?? null;
       if (!tryAcquireSessionWorktreeLock(sessionId, 'branch-switch')) {
         return res
           .status(409)
           .json({ error: 'The session is already starting or switching a turn' });
       }
+      let releaseReservation: (() => void) | null = null;
       try {
         const current = stmts.getSession.get(sessionId) as SessionRow | undefined;
         if (!current) return res.status(404).json({ error: 'Session not found' });
@@ -2297,6 +2345,15 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           return res.status(400).json({ error: 'Session does not use a worktree' });
         }
         if (!current.worktree_path) {
+          // Refused up front when another session owns it; provisioning claims
+          // it for real when the worktree is first put on the branch.
+          const heldBy = branch ? sessionHoldingBranch(stmts, sessionId, branch) : null;
+          if (heldBy) {
+            return res.status(409).json({
+              error: `Branch '${branch}' belongs to another session (${heldBy.slice(0, 8)})`,
+              heldBySessionId: heldBy,
+            });
+          }
           stmts.setSessionWorktreeCheckoutBranch.run(branch, sessionId);
         } else {
           if (!branch) {
@@ -2304,15 +2361,38 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
               error: 'Worktree already provisioned; choose an existing branch to switch it',
             });
           }
-          if (current.code_changed_at) {
+          // The effective PR base can come from the card or epic as well as
+          // the session's own target; Finalize never pushes any of them.
+          const effectiveBase = await resolveSessionEffectiveBase(stmts, current);
+          if (current.pr_base_branch?.trim() === branch || effectiveBase === branch) {
             return res.status(409).json({
-              error: 'The session already has code changes; its branch is locked',
+              error: `'${branch}' is this session's target branch; Finalize never pushes it`,
             });
           }
+          // Checked and reserved in one synchronous step, and held until the
+          // branch is recorded below, so a second session cannot take the same
+          // branch while this switch awaits git.
+          const reservation = reserveBranch(stmts, sessionId, branch);
+          if (!reservation.ok) {
+            return res.status(409).json({
+              error: `Branch '${branch}' belongs to another session (${reservation.heldBy.slice(0, 8)})`,
+              heldBySessionId: reservation.heldBy,
+            });
+          }
+          releaseReservation = reservation.release;
           const activeTask = stmts.getActiveTask.get(sessionId) as
             | { status?: string | null }
             | undefined;
-          if (activeProcesses.has(sessionId) || activeTask?.status === 'running') {
+          if (
+            sessionWorkInProgress(
+              sessionId,
+              activeProcesses,
+              activeTask as ActiveTaskRow | undefined,
+            ) ||
+            activeTask?.status === 'running'
+          ) {
+            // A turn's tail (auto-commit, installs, sibling rebase) still works
+            // in the checkout after the agent exits.
             return res
               .status(409)
               .json({ error: 'Cannot switch branches while the session is active' });
@@ -2341,21 +2421,34 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
               message: err instanceof Error ? err.message : String(err),
             });
           }
-          if (changes.hasUncommitted || changes.hasUnpushed) {
+          if (changes.hasUncommitted) {
             return res.status(409).json({
-              error: 'The session worktree has changes or commits that must be preserved first',
+              error: 'The session worktree has uncommitted changes. Commit or discard them first.',
             });
           }
 
+          const previous = changes.branch && changes.branch !== 'HEAD' ? changes.branch : null;
           const switched = await deps.switchSessionWorkspaceBranch(sessionId, branch);
           stmts.updateSessionWorktreePath.run(switched.worktreePath, switched.branch, sessionId);
           stmts.setSessionWorktreeCheckoutBranch.run(switched.branch, sessionId);
+          if (previous && previous !== switched.branch) {
+            const left =
+              changes.hasUnpushed && changes.commitsAhead
+                ? ` ${changes.commitsAhead} unpushed commit${changes.commitsAhead === 1 ? '' : 's'} stay on \`${previous}\`.`
+                : '';
+            postBranchSwitchNote(
+              sessionId,
+              `Switched this session to branch \`${switched.branch}\` (was \`${previous}\`). Finalize and push now ship \`${switched.branch}\`.${left}`,
+              { stmts, broadcast: deps.broadcast },
+            );
+          }
         }
       } catch (err: unknown) {
         return res.status(409).json({
           error: err instanceof Error ? err.message : String(err),
         });
       } finally {
+        releaseReservation?.();
         releaseSessionWorktreeLock(sessionId, 'branch-switch');
         setImmediate(() => deps.drainSessionQueue?.(sessionId));
       }
@@ -2410,7 +2503,14 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           const activeTask = stmts.getActiveTask.get(sessionId) as
             | { status?: string | null }
             | undefined;
-          if (activeProcesses.has(sessionId) || activeTask?.status === 'running') {
+          if (
+            sessionWorkInProgress(
+              sessionId,
+              activeProcesses,
+              activeTask as ActiveTaskRow | undefined,
+            ) ||
+            activeTask?.status === 'running'
+          ) {
             return res
               .status(409)
               .json({ error: 'Cannot change the target branch while the session is active' });

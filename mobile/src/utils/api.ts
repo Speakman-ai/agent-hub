@@ -570,6 +570,13 @@ export const api = {
       },
     ),
   getProjectBranches: (projectId: any) => fetchJSON(`/projects/${projectId}/branches`),
+  getSessionGitBranch: (sessionId: any) =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/git-branch`),
+  setSessionWorktreeBranch: (sessionId: any, branch: string | null) =>
+    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/worktree-branch`, {
+      method: 'PUT',
+      body: JSON.stringify({ branch }),
+    }),
   deleteProject: (projectId: any) =>
     fetch(`${getApiBaseUrl()}/projects/${projectId}`, {
       method: 'DELETE',
@@ -2301,6 +2308,11 @@ export const api = {
     }),
   // Push a finalized run's branch and open a PR (Push to Agent Hub / GitHub).
   // `force: true` pushes even when review + checks have not both passed.
+  pushSessionToGithub: (projectId: any, sessionId: any, { force = false }: any = {}) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/push-to-github`,
+      { method: 'POST', body: JSON.stringify({ force }) },
+    ),
   pushFinalizeRun: (projectId: any, runId: any, { force = false }: any = {}) =>
     fetchJSON(`/projects/${projectId}/finalize/${runId}/push`, {
       method: 'POST',

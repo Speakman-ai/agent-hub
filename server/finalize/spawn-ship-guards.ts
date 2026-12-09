@@ -22,14 +22,11 @@ function resolveRealBinary(binaryName: string, pathEnv: string, skipDir: string)
  * Install the PATH-shimmed `git` / `gh` wrappers for a spawned session
  * agent. The `git` shim enforces two things (see `spawn-guards/git`):
  *
- *   1. **One-session-one-branch invariant** — blocks `git checkout -b`,
- *      `git switch -c`, and `git branch <new>` inside the worktree. This
- *      applies to ANY worktree-backed session, regardless of whether the
- *      project has `.agent-hub/ci.yaml`: every session worktree is created
- *      on a single dedicated branch (`server/worktree.ts`) that the session
- *      record, Finalize, `changes_ready`, and push all key off. A second
- *      branch silently strands the agent's commits. Operator override:
- *      `AGENT_HUB_ALLOW_BRANCH_OPS=1`.
+ *   1. **One worktree per session**: blocks `git worktree add` inside a
+ *      worktree-backed session. Branch creation and switching are allowed:
+ *      the session follows the checked-out branch at each turn end
+ *      (`server/session-branch-follow.ts`), but a second worktree's commits
+ *      would never be seen. Operator override: `AGENT_HUB_ALLOW_BRANCH_OPS=1`.
  *   2. **Direct-ship gate**: applies to every session, including sessions
  *      without a worktree or CI config. Platform shipping uses its own env.
  *      Skipped only when `opts.noGuardrails` is set, i.e. the session is in
