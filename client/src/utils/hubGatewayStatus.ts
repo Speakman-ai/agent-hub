@@ -85,3 +85,16 @@ export function resetHubGatewayStatusesForTest(): void {
   liveVersion = 0;
   emit();
 }
+
+// The saved Hub sign-ins changed on the local server (`remote_hubs_updated`):
+// a sign-in was added or replaced, or a Hub rejected its key.
+const remoteHubsListeners = new Set<() => void>();
+
+export function subscribeRemoteHubsUpdated(listener: () => void): () => void {
+  remoteHubsListeners.add(listener);
+  return () => remoteHubsListeners.delete(listener);
+}
+
+export function noteRemoteHubsUpdated(): void {
+  for (const l of remoteHubsListeners) l();
+}

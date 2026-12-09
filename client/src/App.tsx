@@ -7,7 +7,7 @@ import {
   type SessionHubScopes,
 } from './utils/hubScopedSnapshot';
 import HubGatewayOfflineBanner from './components/HubGatewayOfflineBanner';
-import { applyHubGatewayStatus } from './utils/hubGatewayStatus';
+import { applyHubGatewayStatus, noteRemoteHubsUpdated } from './utils/hubGatewayStatus';
 import { currentHubUrl } from './components/LocalSessionAction';
 import StatusBar from './components/codeview/StatusBar';
 import { workbenchOverlay } from './components/codeview/workbenchOverlay';
@@ -3707,6 +3707,10 @@ function HubApp({
           applyHubGatewayStatus(data.projectId, data.status);
           break;
 
+        case 'remote_hubs_updated':
+          noteRemoteHubsUpdated();
+          break;
+
         case 'projects_updated':
           window.dispatchEvent(new CustomEvent('organizations_changed'));
           // Server added/changed an agent or project (e.g. GitHub App auto-setup
@@ -6060,7 +6064,15 @@ function HubApp({
   // Add project (desktop): Open a folder, or From a Hub. One opener, so every
   // place that adds a project shows the same dialog.
   const [addProjectOpen, setAddProjectOpen] = useState(false);
-  const openAddProject = useCallback(() => setAddProjectOpen(true), []);
+  const [addProjectHubUrl, setAddProjectHubUrl] = useState<string | null>(null);
+  const openAddProject = useCallback(() => {
+    setAddProjectHubUrl(null);
+    setAddProjectOpen(true);
+  }, []);
+  const openAddProjectFromHub = useCallback((hubUrl: string) => {
+    setAddProjectHubUrl(hubUrl);
+    setAddProjectOpen(true);
+  }, []);
   const localSessionLauncher = useLocalSessionLauncher(localSessionBridge(), {
     openRunnerSession: openNewLocalRunnerSession,
   });
@@ -8226,7 +8238,7 @@ function HubApp({
       activeProjectId={topBarProjectId}
       onSelectProject={switchTopBarProject}
       onAddProject={openAddProject}
-      onSignInAgain={() => navigateTo('settings:remote-hubs')}
+      onAddFromHub={openAddProjectFromHub}
       onReorderProjects={handleReorderProjects}
       sessions={topBarSessions}
       activeSessionId={sessionInTopBarProject ? activeSessionId : null}
@@ -10947,6 +10959,7 @@ function HubApp({
         {addProjectOpen && (
           <AddProjectDialog
             projects={projects}
+            initialHubUrl={addProjectHubUrl ?? undefined}
             {...addProjectDialogChoices({
               desktop: openFolderAvailable,
               openFolder: handleOpenFolder,

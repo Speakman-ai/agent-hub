@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProjectSwitcher from './ProjectSwitcher';
-import { api } from '../utils/api';
-import { applyHubGatewayStatus, resetHubGatewayStatusesForTest } from '../utils/hubGatewayStatus';
+import { api, type RemoteHubWire } from '../utils/api';
+import {
+  applyHubGatewayStatus,
+  noteRemoteHubsUpdated,
+  resetHubGatewayStatusesForTest,
+} from '../utils/hubGatewayStatus';
 
 const projects = [
   { id: 'local', name: 'Local App' },
@@ -24,6 +28,11 @@ beforeEach(() => {
   resetHubGatewayStatusesForTest();
   vi.spyOn(api, 'getMyProjectGroups').mockImplementation(async () => groups);
   vi.spyOn(api, 'listHubGatewayProjects').mockResolvedValue({ projects: [] });
+  vi.spyOn(api, 'listRemoteHubs').mockResolvedValue({
+    available: true,
+    hubs: [],
+    reuseCandidates: [],
+  });
   vi.spyOn(api, 'putMyProjectGroups').mockImplementation(async (body: any) => {
     if ('projectId' in body) {
       const next = { ...groups.projects };
@@ -54,8 +63,8 @@ function open(props: Partial<Parameters<typeof ProjectSwitcher>[0]> = {}) {
       projects={projects}
       activeProjectId="local"
       onSelect={onSelect}
-      desktopLocal
-      currentHost="localhost:3051"
+      desktopLocal={false}
+      currentHost="hub.acme.io"
       {...props}
     />,
   );
@@ -64,7 +73,7 @@ function open(props: Partial<Parameters<typeof ProjectSwitcher>[0]> = {}) {
 }
 
 describe('ProjectSwitcher', () => {
-  it('groups local and Hub projects by label with Ungrouped last', async () => {
+  it('groups projects by label with Ungrouped last', async () => {
     open();
     const client = await screen.findByTestId('project-switcher-group-Client');
     expect(within(client).getByText('Local App')).toBeInTheDocument();
@@ -75,10 +84,6 @@ describe('ProjectSwitcher', () => {
     expect(
       client.compareDocumentPosition(ungrouped) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.getByTestId('project-switcher-place-local')).toHaveTextContent('This computer');
-    expect(screen.getByTestId('project-switcher-place-linked')).toHaveTextContent(
-      'hub.example.com',
-    );
   });
 
   it('filters by search and switches to the chosen project', async () => {
@@ -101,36 +106,6 @@ describe('ProjectSwitcher', () => {
     open();
     fireEvent.change(screen.getByTestId('project-switcher-search'), { target: { value: 'zzz' } });
     expect(screen.getByTestId('project-switcher-no-match')).toBeInTheDocument();
-  });
-
-  it('greys offline and signed-out Hub projects and offers Sign in again', async () => {
-    const onSignInAgain = vi.fn();
-    open({ onSignInAgain });
-    await screen.findByTestId('project-switcher-group-Client');
-    applyHubGatewayStatus('linked', 'offline');
-    await waitFor(() =>
-      expect(screen.getByTestId('project-switcher-row-linked')).toHaveAttribute(
-        'data-unavailable',
-        'offline',
-      ),
-    );
-    expect(screen.getByTestId('project-switcher-place-linked')).toHaveTextContent(
-      'hub.example.com is offline',
-    );
-    expect(screen.getByTestId('project-switcher-sign-in-linked')).toHaveTextContent(
-      'Sign in again',
-    );
-
-    applyHubGatewayStatus('linked', 'signed_out');
-    await waitFor(() =>
-      expect(screen.getByTestId('project-switcher-row-linked')).toHaveAttribute(
-        'data-unavailable',
-        'signed_out',
-      ),
-    );
-    fireEvent.click(screen.getByTestId('project-switcher-sign-in-linked'));
-    expect(onSignInAgain).toHaveBeenCalledWith(expect.objectContaining({ id: 'linked' }));
-    expect(screen.queryByTestId('project-switcher-row-local')).not.toBeInTheDocument();
   });
 
   it('moves a project within its group from the row menu', async () => {
@@ -265,5 +240,212 @@ describe('ProjectSwitcher', () => {
     expect(screen.getByTestId('project-switcher-place-local')).toHaveTextContent('hub.acme.io');
     expect(screen.getByTestId('project-switcher-place-linked')).toHaveTextContent('hub.acme.io');
     expect(api.listHubGatewayProjects).not.toHaveBeenCalled();
+    expect(api.listRemoteHubs).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('project-switcher-section-local')).not.toBeInTheDocument();
+  });
+});
+
+const HUB = 'https://hub.acme-corp.dev';
+const OTHER = 'https://other-hub.io';
+
+function hubWire(id: string, url: string, status: RemoteHubWire['status']): RemoteHubWire {
+  return {
+    id,
+    url,
+    label: '',
+    keyId: null,
+    keyPrefix: '',
+    mintedByUs: true,
+    user: null,
+    addedAt: '2026-12-01T00:00:00Z',
+    lastVerifiedAt: null,
+    status,
+    statusMessage: null,
+  };
+}
+
+const desktopProjects = [
+  { id: 'my-scripts', name: 'my-scripts' },
+  { id: 'site-redo', name: 'site-redo' },
+  { id: 'agent-hub', name: 'agent-hub', remoteLink: { gateway: true, hubId: 'h1', hubUrl: HUB } },
+  { id: 'billing', name: 'billing', remoteLink: { gateway: true, hubId: 'h1', hubUrl: HUB } },
+  { id: 'infra', name: 'infra', remoteLink: { gateway: true, hubId: 'h2', hubUrl: OTHER } },
+];
+
+describe('ProjectSwitcher in the desktop app', () => {
+  let savedHubs: RemoteHubWire[];
+
+  beforeEach(() => {
+    groups = { labels: [], projects: {} };
+    savedHubs = [
+      hubWire('h1', HUB, 'ok'),
+      hubWire('h2', OTHER, 'signed_out'),
+      hubWire('h3', 'https://empty.io', 'ok'),
+    ];
+    vi.mocked(api.listRemoteHubs).mockImplementation(async () => ({
+      available: true,
+      hubs: savedHubs,
+      reuseCandidates: [],
+    }));
+  });
+
+  function openDesktop(props: Partial<Parameters<typeof ProjectSwitcher>[0]> = {}) {
+    return open({ projects: desktopProjects, desktopLocal: true, ...props });
+  }
+
+  it('lists Local first, then each Hub with its sign-in state', async () => {
+    openDesktop();
+    const signedOut = await screen.findByTestId(`project-switcher-hub-sign-in-${OTHER}`);
+    const sections = screen
+      .getAllByTestId(/^project-switcher-section-/)
+      .filter((el) => !el.dataset.testid?.includes('header'))
+      .map((el) => el.dataset.testid);
+    expect(sections).toEqual([
+      'project-switcher-section-local',
+      `project-switcher-section-${HUB}`,
+      `project-switcher-section-${OTHER}`,
+      'project-switcher-section-https://empty.io',
+    ]);
+    const local = screen.getByTestId('project-switcher-section-local');
+    expect(within(local).getByText('Local')).toBeInTheDocument();
+    expect(within(local).getByText('my-scripts')).toBeInTheDocument();
+    expect(within(local).getByText('site-redo')).toBeInTheDocument();
+
+    const hub = screen.getByTestId(`project-switcher-section-${HUB}`);
+    expect(within(hub).getByText('hub.acme-corp.dev')).toBeInTheDocument();
+    expect(screen.getByTestId(`project-switcher-hub-status-${HUB}`)).toHaveTextContent('Signed in');
+    expect(within(hub).getByText('billing')).toBeInTheDocument();
+    expect(screen.queryByTestId('project-switcher-marker-billing')).not.toBeInTheDocument();
+
+    // Signed-out Hub: Sign in on the header, its project still listed and marked.
+    expect(signedOut).toHaveTextContent('Sign in');
+    expect(screen.getByTestId('project-switcher-row-infra')).toHaveAttribute(
+      'data-unavailable',
+      'signed_out',
+    );
+    expect(screen.getByTestId('project-switcher-marker-infra')).toHaveTextContent('Needs login');
+  });
+
+  it('signs in from the Hub header and clears the needs-login marker', async () => {
+    let finish: (value: { hub: RemoteHubWire; replacedKeyRevoke: any }) => void = () => {};
+    vi.spyOn(api, 'addRemoteHub').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    openDesktop();
+    fireEvent.click(await screen.findByTestId(`project-switcher-hub-sign-in-${OTHER}`));
+    expect(api.addRemoteHub).toHaveBeenCalledWith({ source: 'login', url: OTHER });
+    expect(screen.getByTestId(`project-switcher-hub-sign-in-${OTHER}`)).toHaveTextContent(
+      'Signing in',
+    );
+
+    savedHubs = savedHubs.map((h) => (h.id === 'h2' ? { ...h, status: 'ok' } : h));
+    await act(async () => {
+      finish({ hub: savedHubs[1], replacedKeyRevoke: null });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId(`project-switcher-hub-status-${OTHER}`)).toHaveTextContent(
+        'Signed in',
+      ),
+    );
+    expect(screen.queryByTestId('project-switcher-marker-infra')).not.toBeInTheDocument();
+    expect(screen.getByTestId('project-switcher-row-infra')).not.toHaveAttribute(
+      'data-unavailable',
+    );
+  });
+
+  it('keeps the saved label and shows the new sign-in even when the refresh fails', async () => {
+    savedHubs = savedHubs.map((h) => (h.id === 'h2' ? { ...h, label: 'Infra Hub' } : h));
+    const fresh = { ...hubWire('h2-new', OTHER, 'ok'), label: 'Infra Hub' };
+    vi.spyOn(api, 'addRemoteHub').mockResolvedValue({ hub: fresh, replacedKeyRevoke: null as any });
+    openDesktop();
+    fireEvent.click(await screen.findByTestId(`project-switcher-hub-sign-in-${OTHER}`));
+    expect(api.addRemoteHub).toHaveBeenCalledWith({
+      source: 'login',
+      url: OTHER,
+      label: 'Infra Hub',
+    });
+    vi.mocked(api.listRemoteHubs).mockRejectedValue(new Error('offline'));
+    await waitFor(() =>
+      expect(screen.getByTestId(`project-switcher-hub-status-${OTHER}`)).toHaveTextContent(
+        'Signed in',
+      ),
+    );
+    expect(screen.queryByTestId('project-switcher-marker-infra')).not.toBeInTheDocument();
+    const section = screen.getByTestId(`project-switcher-section-${OTHER}`);
+    expect(within(section).getByText('Infra Hub')).toBeInTheDocument();
+    // The replaced record keeps its place, ahead of the empty Hub.
+    expect(
+      section.compareDocumentPosition(
+        screen.getByTestId('project-switcher-section-https://empty.io'),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('picks up a sign-in change the server announces', async () => {
+    openDesktop();
+    await screen.findByTestId('project-switcher-marker-infra');
+    savedHubs = savedHubs.map((h) => (h.id === 'h2' ? { ...h, status: 'ok' } : h));
+    act(() => noteRemoteHubsUpdated());
+    await waitFor(() =>
+      expect(screen.queryByTestId('project-switcher-marker-infra')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('marks projects of an offline Hub', async () => {
+    openDesktop();
+    await screen.findByTestId(`project-switcher-hub-status-${HUB}`);
+    act(() => {
+      applyHubGatewayStatus('agent-hub', 'offline');
+      applyHubGatewayStatus('billing', 'offline');
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId(`project-switcher-hub-status-${HUB}`)).toHaveTextContent('Offline'),
+    );
+    expect(screen.getByTestId('project-switcher-marker-billing')).toHaveTextContent('Offline');
+    expect(screen.getByTestId('project-switcher-row-agent-hub')).toHaveAttribute(
+      'data-unavailable',
+      'offline',
+    );
+  });
+
+  it('offers Add from this Hub on a signed-in Hub with no projects', async () => {
+    const onAddFromHub = vi.fn();
+    openDesktop({ onAddFromHub });
+    fireEvent.click(await screen.findByTestId('project-switcher-hub-add-https://empty.io'));
+    expect(onAddFromHub).toHaveBeenCalledWith('https://empty.io');
+    expect(screen.queryByTestId('project-switcher-menu')).not.toBeInTheDocument();
+  });
+
+  it('searches across sections', async () => {
+    openDesktop();
+    await screen.findByTestId('project-switcher-marker-infra');
+    fireEvent.change(screen.getByTestId('project-switcher-search'), { target: { value: 'in' } });
+    expect(screen.queryByTestId('project-switcher-section-local')).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`project-switcher-section-${HUB}`)).toBeInTheDocument();
+    expect(screen.getByText('billing')).toBeInTheDocument();
+    expect(screen.queryByText('agent-hub')).not.toBeInTheDocument();
+    expect(screen.getByText('infra')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('project-switcher-search'), { target: { value: 'zzz' } });
+    expect(screen.getByTestId('project-switcher-no-match')).toBeInTheDocument();
+  });
+
+  it('moves a project only within its section', async () => {
+    const onReorder = vi.fn();
+    openDesktop({ onReorder });
+    await screen.findByTestId(`project-switcher-hub-status-${HUB}`);
+    // site-redo is last in Local; agent-hub, the next project overall, is on a Hub.
+    fireEvent.click(screen.getByTestId('project-switcher-row-menu-site-redo'));
+    expect(screen.queryByTestId('project-switcher-move-down')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('project-switcher-move-up'));
+    expect(onReorder).toHaveBeenCalledWith([
+      'site-redo',
+      'my-scripts',
+      'agent-hub',
+      'billing',
+      'infra',
+    ]);
   });
 });

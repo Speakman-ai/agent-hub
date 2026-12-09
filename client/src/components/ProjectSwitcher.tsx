@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { ChevronDown, Cloud, Monitor, MoreHorizontal, Plus, Search } from 'lucide-react';
+import { ChevronDown, Cloud, Loader2, Monitor, MoreHorizontal, Plus, Search } from 'lucide-react';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import ProjectIcon from './ProjectIcon';
-import { api } from '../utils/api';
+import { api, type RemoteHubWire } from '../utils/api';
+import { sameHubUrl } from '../utils/addProjectFromHub';
 import { isDesktopLocalUi } from '../utils/codeMode';
 import {
   hubGatewaySeedToken,
   hubGatewayState,
   seedHubGatewayStatuses,
   subscribeHubGatewayStatus,
+  subscribeRemoteHubsUpdated,
 } from '../utils/hubGatewayStatus';
+import {
+  buildProjectHubSections,
+  labelGroupIdsOf,
+  type HubHeaderStatus,
+  type HubProjectMarker,
+  type HubSectionHub,
+} from '../utils/projectHubSections';
 import {
   EMPTY_PROJECT_GROUPS,
   UNGROUPED_LABEL,
@@ -29,23 +38,37 @@ export interface SwitcherProjectRow {
   name: string;
   color?: string | null;
   icon?: string | null;
-  remoteLink?: { hubUrl?: string | null; gateway?: boolean | null } | null;
+  remoteLink?: { hubId?: string | null; hubUrl?: string | null; gateway?: boolean | null } | null;
 }
+
+const MARKER_TEXT: Record<HubProjectMarker, string> = {
+  signed_out: 'Needs login',
+  offline: 'Offline',
+};
+
+const HUB_STATUS_TEXT: Record<Exclude<HubHeaderStatus, 'signed_out' | 'unknown'>, string> = {
+  signed_in: 'Signed in',
+  offline: 'Offline',
+};
+
+type HubSignIn = { key: string; busy: boolean; error: string | null };
 
 type GroupEdit = { projectId: string; kind: 'set' | 'rename'; from: string | null; value: string };
 
 /**
  * The one project switcher on web and desktop: search, the person's own group
  * labels (Ungrouped last), where each project lives, and a row menu to set,
- * rename or clear a project's group. Choosing a project only reports it, so the
- * caller switches in place without a reload.
+ * rename or clear a project's group. In the desktop app the list is sectioned
+ * by server: Local first, then each Hub with its sign-in state, labels nested
+ * inside each section. Choosing a project only reports it, so the caller
+ * switches in place without a reload.
  */
 export default function ProjectSwitcher({
   projects,
   activeProjectId,
   onSelect,
   onAddProject,
-  onSignInAgain,
+  onAddFromHub,
   onReorder,
   desktopLocal = isDesktopLocalUi(),
   currentHost = typeof window !== 'undefined' ? window.location.host : '',
@@ -54,7 +77,8 @@ export default function ProjectSwitcher({
   activeProjectId: string | null;
   onSelect: (projectId: string) => void;
   onAddProject?: () => void;
-  onSignInAgain?: (project: SwitcherProjectRow) => void;
+  /** Desktop: opens Add project on the From a Hub step for this Hub URL. */
+  onAddFromHub?: (hubUrl: string) => void;
   /** Saves a new project order (every project id); adds Move up / down to each row menu. */
   onReorder?: (projectIds: string[]) => void;
   desktopLocal?: boolean;
@@ -67,10 +91,38 @@ export default function ProjectSwitcher({
   const [edit, setEdit] = useState<GroupEdit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [, bump] = useReducer((n: number) => n + 1, 0);
+  const [savedHubs, setSavedHubs] = useState<RemoteHubWire[] | null>(null);
+  const [hubSignIn, setHubSignIn] = useState<HubSignIn | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const requestRef = useRef(0);
+  const hubsRequestRef = useRef(0);
 
   useEffect(() => subscribeHubGatewayStatus(bump), []);
+
+  const loadHubs = useCallback(async () => {
+    const ticket = ++hubsRequestRef.current;
+    try {
+      const body = await api.listRemoteHubs();
+      if (ticket !== hubsRequestRef.current) return;
+      setSavedHubs(body.available === false ? null : body.hubs);
+    } catch {
+      // Hub status then comes from the gateway alone.
+    }
+  }, []);
+
+  const seedGateway = useCallback(() => {
+    const token = hubGatewaySeedToken();
+    return api
+      .listHubGatewayProjects()
+      .then((body) => seedHubGatewayStatuses(body.projects ?? [], token))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!desktopLocal) return;
+    void loadHubs();
+    return subscribeRemoteHubsUpdated(() => void loadHubs());
+  }, [desktopLocal, loadHubs]);
 
   // One queue for every group edit (see createProjectGroupsWriter).
   const groupsRef = useRef<ProjectGroupsWire>(EMPTY_PROJECT_GROUPS);
@@ -111,18 +163,9 @@ export default function ProjectSwitcher({
     if (!open) return;
     void loadGroups();
     if (!desktopLocal) return;
-    let cancelled = false;
-    const token = hubGatewaySeedToken();
-    api
-      .listHubGatewayProjects()
-      .then((body) => {
-        if (!cancelled) seedHubGatewayStatuses(body.projects ?? [], token);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [open, desktopLocal, loadGroups]);
+    void loadHubs();
+    void seedGateway();
+  }, [open, desktopLocal, loadGroups, loadHubs, seedGateway]);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -160,18 +203,69 @@ export default function ProjectSwitcher({
     [projects, groups, query],
   );
   const hasLabels = sections.some((s) => s.label !== null);
+  // Not memoized: gateway states live outside React and `bump` re-renders on change.
+  const hubBuild = (q: string) =>
+    buildProjectHubSections({
+      projects,
+      hubs: savedHubs,
+      gateway: (id) => hubGatewayState(id),
+      groups,
+      query: q,
+    });
+  const hubSections = desktopLocal ? hubBuild(query) : null;
   // Reorder against the unfiltered sections so a search cannot hide a neighbour.
   const reorderTo = (projectId: string, direction: -1 | 1) => {
     if (!onReorder) return null;
-    const section = groupProjectsByLabel(projects, groups).find((s) =>
-      s.projects.some((p) => p.id === projectId),
-    );
+    const ids = desktopLocal
+      ? labelGroupIdsOf(hubBuild('').sections, projectId)
+      : (groupProjectsByLabel(projects, groups)
+          .find((s) => s.projects.some((p) => p.id === projectId))
+          ?.projects.map((p) => p.id) ?? []);
     return moveProjectInSection(
       projects.map((p) => p.id),
-      section?.projects.map((p) => p.id) ?? [],
+      ids,
       projectId,
       direction,
     );
+  };
+
+  const signInToHub = async (hub: HubSectionHub) => {
+    setHubSignIn({ key: hub.key, busy: true, error: null });
+    try {
+      // The keystore replaces the record for this URL; keep its saved label.
+      const savedLabel = savedHubs?.find((h) => h.id === hub.hubId)?.label?.trim();
+      const res = await api.addRemoteHub({
+        source: 'login',
+        url: hub.url,
+        ...(savedLabel ? { label: savedLabel } : {}),
+      });
+      // A new sign-in gets a new id and replaces any earlier one for the same
+      // Hub, as on the server; it takes the old record's place in the order.
+      setSavedHubs((prev) => {
+        const list = prev ?? [];
+        const replaces = (h: RemoteHubWire) =>
+          h.id === res.hub.id || sameHubUrl(h.url, res.hub.url);
+        const at = list.findIndex(replaces);
+        if (at < 0) return [...list, res.hub];
+        const next = list.filter((h) => !replaces(h));
+        next.splice(at, 0, res.hub);
+        return next;
+      });
+      setHubSignIn(null);
+      void loadHubs();
+      void seedGateway();
+    } catch (err) {
+      // Closing the Hub's sign-in window is the person's own choice.
+      if ((err as { code?: string })?.code === 'cancelled') {
+        setHubSignIn(null);
+        return;
+      }
+      setHubSignIn({
+        key: hub.key,
+        busy: false,
+        error: err instanceof Error && err.message ? err.message : 'Could not sign in to the Hub',
+      });
+    }
   };
   const active = projects.find((p) => p.id === activeProjectId) ?? null;
 
@@ -196,6 +290,254 @@ export default function ProjectSwitcher({
   const choose = (projectId: string) => {
     close();
     onSelect(projectId);
+  };
+
+  /**
+   * One project row. `sectioned` is the desktop list, where the section header
+   * already says where the project lives, so the row only carries a marker
+   * when its Hub cannot be used.
+   */
+  const renderRow = (
+    project: SwitcherProjectRow,
+    sectioned: { marker: HubProjectMarker | null } | null = null,
+  ) => {
+    const place = placeOf(project);
+    const unavailable = sectioned ? sectioned.marker : place.unavailable;
+    const label = groups.projects[project.id] ?? null;
+    const isActive = project.id === activeProjectId;
+    const editing = edit?.projectId === project.id ? edit : null;
+    return (
+      <div
+        key={project.id}
+        data-testid={`project-switcher-row-${project.id}`}
+        data-unavailable={unavailable ?? undefined}
+        className={`relative ${unavailable ? 'opacity-60' : ''}`}
+      >
+        <div className="flex items-center">
+          <button
+            type="button"
+            role="option"
+            aria-selected={isActive}
+            onClick={() => choose(project.id)}
+            data-testid={`project-switcher-option-${project.id}`}
+            className={`flex-1 min-w-0 flex items-center gap-2.5 px-3 py-1.5 text-sm text-left transition-colors ${
+              isActive
+                ? 'bg-gray-700/50 text-white'
+                : 'text-gray-300 hover:bg-gray-700/30 hover:text-white'
+            }`}
+          >
+            <ProjectIcon project={project} className="w-2.5 h-2.5 rounded-sm block flex-shrink-0" />
+            <span className="flex-1 min-w-0">
+              <span className="block truncate">{project.name}</span>
+              {sectioned ? (
+                sectioned.marker && (
+                  <span
+                    className={`block truncate text-[11px] ${
+                      sectioned.marker === 'signed_out' ? 'text-amber-400' : 'text-gray-500'
+                    }`}
+                    data-testid={`project-switcher-marker-${project.id}`}
+                  >
+                    {MARKER_TEXT[sectioned.marker]}
+                  </span>
+                )
+              ) : (
+                <span
+                  className="flex items-center gap-1 truncate text-[11px] text-gray-500"
+                  data-testid={`project-switcher-place-${project.id}`}
+                >
+                  {place.kind === 'computer' ? (
+                    <Monitor size={10} className="flex-shrink-0" />
+                  ) : (
+                    <Cloud size={10} className="flex-shrink-0" />
+                  )}
+                  <span className="truncate">{place.reason ?? place.label}</span>
+                </span>
+              )}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label={`Project options for ${project.name}`}
+            data-testid={`project-switcher-row-menu-${project.id}`}
+            onClick={() => {
+              setEdit(null);
+              setMenuFor(menuFor === project.id ? null : project.id);
+            }}
+            className="mr-2 flex-shrink-0 rounded p-1 text-gray-500 hover:bg-gray-700 hover:text-gray-200"
+          >
+            <MoreHorizontal size={14} />
+          </button>
+        </div>
+        {menuFor === project.id && (
+          <div
+            role="menu"
+            data-testid={`project-switcher-group-menu-${project.id}`}
+            className="mx-3 mb-1 rounded-lg border border-gray-700 bg-gray-900 py-1 text-xs"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="project-switcher-set-group"
+              onClick={() => {
+                setMenuFor(null);
+                setEdit({
+                  projectId: project.id,
+                  kind: 'set',
+                  from: label,
+                  value: label ?? '',
+                });
+              }}
+              className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
+            >
+              {label ? 'Move to group' : 'Add to group'}
+            </button>
+            {([-1, 1] as const).map((direction) => {
+              const next = reorderTo(project.id, direction);
+              if (!next || !onReorder) return null;
+              return (
+                <button
+                  key={direction}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`project-switcher-move-${direction < 0 ? 'up' : 'down'}`}
+                  onClick={() => {
+                    setMenuFor(null);
+                    onReorder(next);
+                  }}
+                  className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
+                >
+                  {direction < 0 ? 'Move up' : 'Move down'}
+                </button>
+              );
+            })}
+            {label && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="project-switcher-rename-group"
+                  onClick={() => {
+                    setMenuFor(null);
+                    setEdit({
+                      projectId: project.id,
+                      kind: 'rename',
+                      from: label,
+                      value: label,
+                    });
+                  }}
+                  className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
+                >
+                  Rename group &quot;{label}&quot;
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="project-switcher-clear-group"
+                  onClick={() => {
+                    setMenuFor(null);
+                    void apply(() => [{ projectId: project.id, label: null }]);
+                  }}
+                  className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
+                >
+                  Remove from group
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {editing && (
+          <form
+            className="mx-3 mb-1 flex items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveEdit();
+            }}
+          >
+            <input
+              autoFocus
+              value={editing.value}
+              list={editing.kind === 'set' ? 'project-switcher-labels' : undefined}
+              onChange={(e) => setEdit({ ...editing, value: e.target.value })}
+              aria-label={editing.kind === 'set' ? 'Group name' : 'New group name'}
+              placeholder="Group name"
+              data-testid="project-switcher-group-input"
+              className="min-w-0 flex-1 rounded-md border border-gray-600 bg-gray-900 px-2 py-1 text-xs text-gray-100 outline-none focus:border-blue-500"
+            />
+            <button
+              type="submit"
+              data-testid="project-switcher-group-save"
+              className="rounded-md bg-blue-600 px-2 py-1 text-xs text-white hover:bg-blue-500"
+            >
+              Save
+            </button>
+          </form>
+        )}
+      </div>
+    );
+  };
+
+  const noMatch = (
+    <div data-testid="project-switcher-no-match" className="px-3 py-3 text-xs text-gray-400">
+      No projects match.
+    </div>
+  );
+
+  const renderHubHeader = (hub: HubSectionHub, empty: boolean) => {
+    const signIn = hubSignIn?.key === hub.key ? hubSignIn : null;
+    const signedOut = hub.status === 'signed_out';
+    return (
+      <div data-testid={`project-switcher-hub-${hub.key}`} data-hub-status={hub.status}>
+        <div className="flex items-center gap-2 px-3 pt-2 pb-1">
+          <Cloud size={11} className="flex-shrink-0 text-gray-500" />
+          <span
+            className="min-w-0 flex-1 truncate text-[11px] font-semibold text-gray-400"
+            title={hub.url}
+          >
+            {hub.label}
+          </span>
+          {hub.status === 'signed_out' || signIn?.busy ? (
+            <button
+              type="button"
+              disabled={!!signIn?.busy}
+              onClick={() => void signInToHub(hub)}
+              data-testid={`project-switcher-hub-sign-in-${hub.key}`}
+              className="flex flex-shrink-0 items-center gap-1 rounded-md border border-blue-800 px-1.5 py-0.5 text-[11px] text-blue-300 hover:bg-blue-950/50 disabled:opacity-60"
+            >
+              {signIn?.busy && <Loader2 size={10} className="animate-spin" />}
+              {signIn?.busy ? 'Signing in' : 'Sign in'}
+            </button>
+          ) : hub.status !== 'unknown' ? (
+            <span
+              data-testid={`project-switcher-hub-status-${hub.key}`}
+              className={`flex-shrink-0 text-[11px] ${
+                hub.status === 'offline' ? 'text-amber-400' : 'text-gray-500'
+              }`}
+            >
+              {HUB_STATUS_TEXT[hub.status]}
+            </span>
+          ) : null}
+        </div>
+        {signIn?.error && (
+          <div role="alert" className="px-3 pb-1 text-[11px] text-red-300">
+            {signIn.error}
+          </div>
+        )}
+        {empty && !signedOut && onAddFromHub && (
+          <button
+            type="button"
+            data-testid={`project-switcher-hub-add-${hub.key}`}
+            onClick={() => {
+              close();
+              onAddFromHub(hub.url);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-400 hover:bg-gray-700/30 hover:text-white"
+          >
+            <Plus size={12} />
+            Add from this Hub
+          </button>
+        )}
+      </div>
+    );
   };
 
   const activePlace = active ? placeOf(active) : null;
@@ -253,17 +595,51 @@ export default function ProjectSwitcher({
             </div>
           )}
           <div className="max-h-80 overflow-y-auto py-1" role="listbox" aria-label="Projects">
-            {projects.length === 0 ? (
+            {projects.length === 0 && !hubSections?.sections.length ? (
               <div data-testid="project-switcher-empty" className="px-3 py-3 text-xs text-gray-400">
                 No projects yet.
               </div>
+            ) : hubSections ? (
+              hubSections.sections.length === 0 ? (
+                noMatch
+              ) : (
+                hubSections.sections.map((section) => {
+                  const showLabels = section.groups.some((g) => g.label !== null);
+                  return (
+                    <div key={section.key} data-testid={`project-switcher-section-${section.key}`}>
+                      {section.hub ? (
+                        renderHubHeader(section.hub, section.total === 0)
+                      ) : (
+                        <div
+                          data-testid="project-switcher-section-header-local"
+                          className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
+                        >
+                          Local
+                        </div>
+                      )}
+                      {section.groups.map((group) => (
+                        <div
+                          key={group.label ?? '__ungrouped__'}
+                          data-testid={`project-switcher-group-${group.label ?? 'ungrouped'}`}
+                        >
+                          {showLabels && (
+                            <div className="pl-5 pr-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-500">
+                              {group.label ?? UNGROUPED_LABEL}
+                            </div>
+                          )}
+                          {group.projects.map((project) =>
+                            renderRow(project, {
+                              marker: hubSections.markers[project.id] ?? null,
+                            }),
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })
+              )
             ) : sections.length === 0 ? (
-              <div
-                data-testid="project-switcher-no-match"
-                className="px-3 py-3 text-xs text-gray-400"
-              >
-                No projects match.
-              </div>
+              noMatch
             ) : (
               sections.map((section) => (
                 <div
@@ -275,183 +651,7 @@ export default function ProjectSwitcher({
                       {section.label ?? UNGROUPED_LABEL}
                     </div>
                   )}
-                  {section.projects.map((project) => {
-                    const place = placeOf(project);
-                    const label = groups.projects[project.id] ?? null;
-                    const isActive = project.id === activeProjectId;
-                    const editing = edit?.projectId === project.id ? edit : null;
-                    return (
-                      <div
-                        key={project.id}
-                        data-testid={`project-switcher-row-${project.id}`}
-                        data-unavailable={place.unavailable ?? undefined}
-                        className={`relative ${place.unavailable ? 'opacity-60' : ''}`}
-                      >
-                        <div className="flex items-center">
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={isActive}
-                            onClick={() => choose(project.id)}
-                            data-testid={`project-switcher-option-${project.id}`}
-                            className={`flex-1 min-w-0 flex items-center gap-2.5 px-3 py-1.5 text-sm text-left transition-colors ${
-                              isActive
-                                ? 'bg-gray-700/50 text-white'
-                                : 'text-gray-300 hover:bg-gray-700/30 hover:text-white'
-                            }`}
-                          >
-                            <ProjectIcon
-                              project={project}
-                              className="w-2.5 h-2.5 rounded-sm block flex-shrink-0"
-                            />
-                            <span className="flex-1 min-w-0">
-                              <span className="block truncate">{project.name}</span>
-                              <span
-                                className="flex items-center gap-1 truncate text-[11px] text-gray-500"
-                                data-testid={`project-switcher-place-${project.id}`}
-                              >
-                                {place.kind === 'computer' ? (
-                                  <Monitor size={10} className="flex-shrink-0" />
-                                ) : (
-                                  <Cloud size={10} className="flex-shrink-0" />
-                                )}
-                                <span className="truncate">{place.reason ?? place.label}</span>
-                              </span>
-                            </span>
-                          </button>
-                          {place.unavailable && onSignInAgain && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                close();
-                                onSignInAgain(project);
-                              }}
-                              data-testid={`project-switcher-sign-in-${project.id}`}
-                              className="mr-1 flex-shrink-0 rounded-md border border-blue-800 px-1.5 py-0.5 text-[11px] text-blue-300 hover:bg-blue-950/50"
-                            >
-                              Sign in again
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={`Project options for ${project.name}`}
-                            data-testid={`project-switcher-row-menu-${project.id}`}
-                            onClick={() => {
-                              setEdit(null);
-                              setMenuFor(menuFor === project.id ? null : project.id);
-                            }}
-                            className="mr-2 flex-shrink-0 rounded p-1 text-gray-500 hover:bg-gray-700 hover:text-gray-200"
-                          >
-                            <MoreHorizontal size={14} />
-                          </button>
-                        </div>
-                        {menuFor === project.id && (
-                          <div
-                            role="menu"
-                            data-testid={`project-switcher-group-menu-${project.id}`}
-                            className="mx-3 mb-1 rounded-lg border border-gray-700 bg-gray-900 py-1 text-xs"
-                          >
-                            <button
-                              type="button"
-                              role="menuitem"
-                              data-testid="project-switcher-set-group"
-                              onClick={() => {
-                                setMenuFor(null);
-                                setEdit({
-                                  projectId: project.id,
-                                  kind: 'set',
-                                  from: label,
-                                  value: label ?? '',
-                                });
-                              }}
-                              className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
-                            >
-                              {label ? 'Move to group' : 'Add to group'}
-                            </button>
-                            {([-1, 1] as const).map((direction) => {
-                              const next = reorderTo(project.id, direction);
-                              if (!next || !onReorder) return null;
-                              return (
-                                <button
-                                  key={direction}
-                                  type="button"
-                                  role="menuitem"
-                                  data-testid={`project-switcher-move-${direction < 0 ? 'up' : 'down'}`}
-                                  onClick={() => {
-                                    setMenuFor(null);
-                                    onReorder(next);
-                                  }}
-                                  className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
-                                >
-                                  {direction < 0 ? 'Move up' : 'Move down'}
-                                </button>
-                              );
-                            })}
-                            {label && (
-                              <>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  data-testid="project-switcher-rename-group"
-                                  onClick={() => {
-                                    setMenuFor(null);
-                                    setEdit({
-                                      projectId: project.id,
-                                      kind: 'rename',
-                                      from: label,
-                                      value: label,
-                                    });
-                                  }}
-                                  className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
-                                >
-                                  Rename group &quot;{label}&quot;
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  data-testid="project-switcher-clear-group"
-                                  onClick={() => {
-                                    setMenuFor(null);
-                                    void apply(() => [{ projectId: project.id, label: null }]);
-                                  }}
-                                  className="block w-full px-3 py-1.5 text-left text-gray-300 hover:bg-gray-800"
-                                >
-                                  Remove from group
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                        {editing && (
-                          <form
-                            className="mx-3 mb-1 flex items-center gap-1"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void saveEdit();
-                            }}
-                          >
-                            <input
-                              autoFocus
-                              value={editing.value}
-                              list={editing.kind === 'set' ? 'project-switcher-labels' : undefined}
-                              onChange={(e) => setEdit({ ...editing, value: e.target.value })}
-                              aria-label={editing.kind === 'set' ? 'Group name' : 'New group name'}
-                              placeholder="Group name"
-                              data-testid="project-switcher-group-input"
-                              className="min-w-0 flex-1 rounded-md border border-gray-600 bg-gray-900 px-2 py-1 text-xs text-gray-100 outline-none focus:border-blue-500"
-                            />
-                            <button
-                              type="submit"
-                              data-testid="project-switcher-group-save"
-                              className="rounded-md bg-blue-600 px-2 py-1 text-xs text-white hover:bg-blue-500"
-                            >
-                              Save
-                            </button>
-                          </form>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {section.projects.map((project) => renderRow(project))}
                 </div>
               ))
             )}

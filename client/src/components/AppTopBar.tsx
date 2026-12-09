@@ -23,7 +23,7 @@ export default function AppTopBar({
   activeProjectId,
   onSelectProject,
   onAddProject,
-  onSignInAgain,
+  onAddFromHub,
   onReorderProjects,
   sessions,
   activeSessionId,
@@ -45,7 +45,8 @@ export default function AppTopBar({
   activeProjectId: string | null;
   onSelectProject: (projectId: string) => void;
   onAddProject?: () => void;
-  onSignInAgain?: (project: SwitcherProjectRow) => void;
+  /** Desktop: Add project on the From a Hub step for this Hub URL. */
+  onAddFromHub?: (hubUrl: string) => void;
   onReorderProjects?: (projectIds: string[]) => void;
   sessions: PickerSession[];
   activeSessionId: string | null;
@@ -102,7 +103,7 @@ export default function AppTopBar({
             activeProjectId={activeProjectId}
             onSelect={onSelectProject}
             onAddProject={onAddProject}
-            onSignInAgain={onSignInAgain}
+            onAddFromHub={onAddFromHub}
             onReorder={onReorderProjects}
           />
         </div>

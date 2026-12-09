@@ -41,6 +41,12 @@ export interface AddProjectDialogProps {
   projects: LocalProjectLike[];
   /** From a Hub needs the desktop app (saved sign-ins, folder picker, clone). */
   fromHubAvailable: boolean;
+  /**
+   * Open on the From a Hub step with this Hub URL filled in (the picker's
+   * "Add from this Hub"). With a working saved sign-in the project list loads
+   * straight away.
+   */
+  initialHubUrl?: string;
   /** Overrides for tests. */
   electronAPI?: Window['electronAPI'];
 }
@@ -68,16 +74,18 @@ export default function AddProjectDialog({
   onImportProject,
   projects,
   fromHubAvailable,
+  initialHubUrl,
   electronAPI,
 }: AddProjectDialogProps) {
   const electron = electronAPI ?? (typeof window === 'undefined' ? undefined : window.electronAPI);
-  const [step, setStep] = useState<Step>('choose');
+  const startOnHub = fromHubAvailable && !!initialHubUrl;
+  const [step, setStep] = useState<Step>(startOnHub ? 'hub' : 'choose');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [savedHubs, setSavedHubs] = useState<RemoteHubWire[]>([]);
   const [candidates, setCandidates] = useState<RemoteHubReuseCandidateWire[]>([]);
-  const [hubUrl, setHubUrl] = useState('');
+  const [hubUrl, setHubUrl] = useState(startOnHub ? initialHubUrl : '');
   const [apiKey, setApiKey] = useState('');
   const [useApiKey, setUseApiKey] = useState(false);
   const [needsSignIn, setNeedsSignIn] = useState(false);
@@ -99,12 +107,13 @@ export default function AddProjectDialog({
         if (cancelled) return;
         setSavedHubs(data.hubs);
         setCandidates(data.reuseCandidates);
+        if (startOnHub) setAutoContinue(true);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [fromHubAvailable]);
+  }, [fromHubAvailable, startOnHub]);
 
   // Every async step (sign-in, project list, folder picker, clone, add) runs
   // as one operation. Starting another, going Back, changing the Hub URL, the
@@ -137,6 +146,15 @@ export default function AddProjectDialog({
   }
 
   const savedForUrl = findSavedSignIn(savedHubs, hubUrl);
+  // Once the saved sign-ins arrive, an opened-for-a-Hub dialog moves on by
+  // itself, as if the person had pressed Continue.
+  const [autoContinue, setAutoContinue] = useState(false);
+  useEffect(() => {
+    if (!autoContinue) return;
+    setAutoContinue(false);
+    if (step === 'hub' && busy === null) continueWithHub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoContinue]);
   const reuseCandidate = candidates.find((c) => sameHubUrl(c.url, hubUrl)) ?? null;
 
   /** The Hub and its project list are set together, from the same answer. */
