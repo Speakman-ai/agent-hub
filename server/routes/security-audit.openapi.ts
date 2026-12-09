@@ -57,6 +57,7 @@ export const ScanFindingTriageSchema = z.object({
   verdict: z.enum(['likely_real', 'likely_false_positive', 'needs_review']),
   explanation: z.string(),
   suggestedFix: z.string().optional(),
+  model: z.string().optional().openapi({ description: 'Model that produced the verdict.' }),
   triagedAt: z.number(),
 });
 

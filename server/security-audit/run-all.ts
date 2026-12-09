@@ -16,6 +16,10 @@
  *   whole result so the fixed sweep sees `incompletePaths`, `notEvaluated`
  *   and `coveredScopes`. A scanner that throws is recorded as failed with its
  *   error and clears nothing.
+ * - With AI triage on, new or reopened high and critical secret, code and
+ *   IaC findings get an advisory verdict (`ai-triage.ts`) after the repo
+ *   scanners, while the export still exists and before the card opens, so
+ *   the card shows each verdict. Triage failing never fails the scan.
  * - One kanban card per scan for new or reopened high and critical scanner
  *   findings, together with the scan's new or reopened dependency findings
  *   (the dependency scan opens no card of its own inside a full scan).
@@ -39,6 +43,13 @@ import {
 import { revParse } from '../native-pr/git-read.js';
 import { getProjectAwsMonitoringProfile } from '../project-aws-spawn.js';
 import type { BroadcastFn, Project, Stmts } from '../types.js';
+import {
+  aiTriageEnabled,
+  aiTriageMaxPerRun,
+  createDefaultTriageRunner,
+  runAiTriage,
+  type TriageRunnerResult,
+} from './ai-triage.js';
 import { generateScanFindingsCard } from './card-generation.js';
 import { createAwsCloudScanner, NO_AWS_PROFILE_MESSAGE } from './cloud/aws-scanner.js';
 import { OsvAdvisorySource } from './osv.js';
@@ -292,6 +303,11 @@ export interface RunAllDeps {
   isHosted?: (project: Project) => boolean;
   /** Card generation override (tests). */
   cardGenerator?: typeof generateScanFindingsCard;
+  /** AI triage runner seam (tests). Defaults to the project's agent, tool-less. */
+  triageRunner?: (project: Project, userId: string | null) => TriageRunnerResult;
+  /** AI triage time limits (tests). */
+  triageCallTimeoutMs?: number;
+  triageBudgetMs?: number;
   now?: () => number;
   dataDir?: string;
   log?: (msg: string) => void;
@@ -530,11 +546,48 @@ async function executeScan(
     }
   };
 
+  const triage = async (exportDir: string): Promise<void> => {
+    if (!aiTriageEnabled(project) || result.newFindings.length === 0) return;
+    try {
+      const userId = args.createdBy ?? project.ownerUserId ?? null;
+      const made = deps.triageRunner
+        ? deps.triageRunner(project, userId)
+        : createDefaultTriageRunner(config, project, userId);
+      if ('unavailable' in made) {
+        log(`[security-triage] ${project.id} skipped: ${made.unavailable}`);
+        return;
+      }
+      const out = await runAiTriage(
+        {
+          store: scanStore,
+          runner: made.runner,
+          now,
+          log,
+          callTimeoutMs: deps.triageCallTimeoutMs,
+          totalBudgetMs: deps.triageBudgetMs,
+        },
+        {
+          projectId: project.id,
+          findings: result.newFindings,
+          exportDir,
+          max: aiTriageMaxPerRun(project),
+        },
+      );
+      if (out.triaged.length || out.failed.length || out.skipped) {
+        log(
+          `[security-triage] ${project.id} triaged ${out.triaged.length}, failed ${out.failed.length}, skipped ${out.skipped}`,
+        );
+      }
+    } catch (err) {
+      log(`[security-triage] ${project.id} triage failed: ${runErrorMessage(err)}`);
+    }
+  };
+
   const repoScanners = scanners.filter(
     (s) => wanted.has(s.category) && REPO_CATEGORIES.has(s.category),
   );
   if (repoScanners.length > 0) {
-    await runRepoScanners(deps, project, dataDir, repoScanners, result, runOne, markAll);
+    await runRepoScanners(deps, project, dataDir, repoScanners, result, runOne, markAll, triage);
   }
 
   if (wanted.has('cloud')) {
@@ -615,6 +668,7 @@ async function runRepoScanners(
     ref: string | null,
     outcome: { error?: string; unavailable?: string },
   ) => void,
+  afterScan: (exportDir: string) => Promise<void>,
 ): Promise<void> {
   const log = deps.log ?? ((msg: string) => console.log(msg));
   const isHosted = deps.isHosted ?? ((p: Project) => defaultIsHosted(p, dataDir));
@@ -687,6 +741,8 @@ async function runRepoScanners(
       }
       await runOne(scanner, exported.commit, exported.dir, staleReason);
     }
+    // Needs the export for code excerpts, so it runs before the cleanup.
+    if (!movedReason) await afterScan(exported.dir);
   } finally {
     try {
       await exported.cleanup();

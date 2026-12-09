@@ -137,6 +137,22 @@ function scanRow(over: Partial<ScanFinding>): ScanFinding {
 }
 
 describe('buildScanFindingsCardContent', () => {
+  it('shows each AI triage verdict next to its finding and still lists false positives', () => {
+    const { description } = buildScanFindingsCardContent('p1', [
+      scanRow({
+        id: 'a',
+        triage: { verdict: 'likely_false_positive', explanation: 'Fixture.', triagedAt: 1 },
+      }),
+      scanRow({ id: 'b', title: 'Other', triage: null }),
+    ]);
+    expect(description).toContain(
+      'Shell command built from input in `server/run.ts:12` (opengrep `command-injection`) · AI triage (advisory): likely false positive',
+    );
+    expect(description).toMatch(
+      /\*\*HIGH\*\* Other in `server\/run.ts:12` \(opengrep `command-injection`\)$/m,
+    );
+  });
+
   it('groups findings by category with file:line or resource and links the Security page', () => {
     const { title, description, priority } = buildScanFindingsCardContent('my proj', [
       scanRow({ id: 'a', severity: 'high' }),
