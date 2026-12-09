@@ -54175,7 +54175,7 @@ paths:
       tags:
         - Local
       summary: List the caller projects on a remote Hub, using the stored key
-      description: Calls `/api/projects` on the Hub with the stored personal key. When the Hub rejects the key, the Hub is marked signed out and this answers 422 `signed_out`.
+      description: Calls `/api/projects` on the Hub with the stored personal key. When the Hub rejects the key, the Hub is marked signed out and this answers 422 `signed_out`. A Hub answer that is not a project list answers 502 `unreachable`.
       parameters:
         - schema:
             type: string
@@ -54199,9 +54199,15 @@ paths:
                           type: string
                         name:
                           type: string
+                        agentIds:
+                          type: array
+                          items:
+                            type: string
+                          description: Ids of the project agents on the Hub.
                       required:
                         - id
                         - name
+                        - agentIds
                 required:
                   - projects
         "400":

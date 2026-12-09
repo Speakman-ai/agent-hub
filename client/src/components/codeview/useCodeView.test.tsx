@@ -7,7 +7,7 @@ vi.mock('../../utils/codeMode', () => ({
   codeModeAvailable: () => true,
   codeModeElsewhereReason: () => null,
 }));
-vi.mock('../LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.test' }));
+vi.mock('../../utils/currentHubUrl', () => ({ currentHubUrl: () => 'https://hub.test' }));
 afterEach(() => {
   cleanup();
   localStorage.clear();

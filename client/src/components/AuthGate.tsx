@@ -160,21 +160,11 @@ export default function AuthGate({ children }: any) {
   if (status.state === 'unreachable') {
     const onSwitchToLocal = () => {
       saveConnectionConfig({ mode: 'local', remoteUrl: '', apiKey: '' });
-      if (window.electronAPI?.navigateToOrg) {
-        (window.electronAPI as any)?.navigateToOrg?.();
-      } else {
-        window.location.reload();
-      }
+      window.location.reload();
     };
     const onEditConnection = () => {
-      // Clearing remoteUrl drops us back into the ConnectFirstScreen
-      // chooser on the next mount, where the user can re-enter the URL.
       saveConnectionConfig({ mode: 'local', remoteUrl: '', apiKey: '' });
-      if (window.electronAPI?.navigateToOrg) {
-        (window.electronAPI as any)?.navigateToOrg?.();
-      } else {
-        setNonce((n: any) => n + 1);
-      }
+      setNonce((n: any) => n + 1);
     };
     return (
       <div

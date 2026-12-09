@@ -25,11 +25,9 @@ const DEFAULT_CONFIG = {
 
 /** Read the persisted connection config. */
 export function getConnectionConfig() {
-  // In Electron, check if the main process has a config override
-  if (window.electronAPI?.getConnectionConfig) {
-    const electronConfig = window.electronAPI.getConnectionConfig();
-    if (electronConfig) return { ...DEFAULT_CONFIG, ...electronConfig };
-  }
+  // The desktop app always talks to its own local server; it reaches remote
+  // Hubs through that server's Hub gateway.
+  if (window.electronAPI?.isElectron) return { ...DEFAULT_CONFIG };
 
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -50,12 +48,6 @@ export function saveConnectionConfig(config: any) {
     ...(cleanedKey !== undefined ? { apiKey: cleanedKey } : {}),
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-
-  // Also save to Electron if available
-  if (window.electronAPI?.saveConnectionConfig) {
-    window.electronAPI.saveConnectionConfig(merged);
-  }
-
   return merged;
 }
 
@@ -270,14 +262,9 @@ export function appendAuthToWsUrl(wsUrl: any) {
   return withPairingAlongsideJwt(`${wsUrl}${sep}${credParam}`, jwt);
 }
 
-/** Reload the app after an org switch. In Electron, navigates the window
- *  to the correct URL (local or remote). In the browser, just reloads. */
+/** Reload the app after an org switch. */
 export function reloadForOrgSwitch() {
-  if (window.electronAPI?.navigateToOrg) {
-    (window.electronAPI as any)?.navigateToOrg?.();
-  } else {
-    window.location.reload();
-  }
+  window.location.reload();
 }
 
 /** Get auth headers for browser UI requests.
@@ -300,111 +287,4 @@ export function getAuthHeaders(): Record<string, string> {
     return { 'X-API-Key': config.apiKey };
   }
   return {};
-}
-
-type ProbeResponse = { status: number; statusText: string };
-
-/** Raw HTTP facts from a Test Connection probe (same shape as the Electron IPC result). */
-export type RemoteProbeResult =
-  | { error: 'invalid-url' | 'timeout' | 'network'; message: string }
-  | { health: ProbeResponse & { data: any }; auth?: ProbeResponse };
-
-async function probeFromRenderer(base: string, apiKey: string): Promise<RemoteProbeResult> {
-  try {
-    const healthRes = await fetch(`${base}/api/health`, {
-      headers: apiKey ? { 'X-API-Key': apiKey } : {},
-      signal: AbortSignal.timeout(10000),
-    });
-    const data = healthRes.ok ? await healthRes.json() : null;
-    const health = { status: healthRes.status, statusText: healthRes.statusText, data };
-    if (!healthRes.ok || !data?.authRequired || !apiKey) return { health };
-    const authRes = await fetch(`${base}/api/agents`, {
-      headers: { 'X-API-Key': apiKey },
-      signal: AbortSignal.timeout(10000),
-    });
-    return { health, auth: { status: authRes.status, statusText: authRes.statusText } };
-  } catch (err: any) {
-    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-      return { error: 'timeout', message: 'timed out' };
-    }
-    return { error: 'network', message: err.message };
-  }
-}
-
-/**
- * Test connection to a remote server. Returns { ok, message, serverInfo? }.
- *
- * In Electron the probe runs in the main process: the renderer is served from
- * the embedded localhost server, so a renderer fetch to a remote hub is
- * cross-origin and the hub's CORS allowlist blocks it ("Failed to fetch").
- */
-export async function testConnection(url: any, apiKey: any) {
-  const base = String(url ?? '')
-    .trim()
-    .replace(/\/+$/, '');
-  const key = String(apiKey ?? '').trim();
-  const ipcProbe = typeof window !== 'undefined' ? window.electronAPI?.probeRemoteConnection : null;
-
-  let result: RemoteProbeResult;
-  try {
-    result = ipcProbe ? await ipcProbe(base, key) : await probeFromRenderer(base, key);
-  } catch (err: any) {
-    result = { error: 'network', message: err?.message || 'network error' };
-  }
-  return describeProbeResult(result, key);
-}
-
-export function describeProbeResult(result: RemoteProbeResult, apiKey: string) {
-  if ('error' in result) {
-    if (result.error === 'timeout') {
-      return { ok: false, message: 'Connection timed out after 10 seconds.' };
-    }
-    if (result.error === 'invalid-url') return { ok: false, message: result.message };
-    return { ok: false, message: `Connection failed: ${result.message}` };
-  }
-  const { health, auth } = result;
-  if (health.status < 200 || health.status >= 300) {
-    return {
-      ok: false,
-      message: `Server responded with ${health.status}: ${health.statusText}`,
-    };
-  }
-  const data = health.data;
-  if (!data || typeof data !== 'object') {
-    return {
-      ok: false,
-      message: 'Connection failed: server did not return Agent Hub health data.',
-    };
-  }
-  if (data.authRequired) {
-    if (!apiKey) {
-      // JWT hubs (the normal desktop case) sign the user in on the next
-      // screen. Blocking Test Connection here left Connect disabled, so a
-      // wiped connection could not be restored without an API key the user
-      // does not have. API-key-only hubs still need a key.
-      if (data.jwtAuthEnabled) {
-        return {
-          ok: true,
-          message: `Server reachable — sign in after connecting. ${data.agents || 0} agents, uptime ${Math.round((data.uptime || 0) / 60)}m`,
-          serverInfo: data,
-        };
-      }
-      return { ok: false, message: 'Server requires an API key. Enter one above.' };
-    }
-    if (!auth) return { ok: false, message: 'Auth check failed: no response' };
-    if (auth.status === 401 || auth.status === 403) {
-      return {
-        ok: false,
-        message: `Server reachable but API key is invalid (${auth.status}).`,
-      };
-    }
-    if (auth.status < 200 || auth.status >= 300) {
-      return { ok: false, message: `Auth check failed: ${auth.status} ${auth.statusText}` };
-    }
-  }
-  return {
-    ok: true,
-    message: `Connected — ${data.agents || 0} agents, uptime ${Math.round((data.uptime || 0) / 60)}m`,
-    serverInfo: data,
-  };
 }

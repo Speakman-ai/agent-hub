@@ -127,7 +127,6 @@ import { render, waitFor, cleanup, screen, fireEvent } from '@testing-library/re
 import App from './App';
 import { api } from './utils/api';
 import { setActiveOrgIsLocal, setToken } from './utils/auth';
-import { resetPendingLocalFolderForTests } from './utils/pendingLocalFolder';
 
 function mockFetchWithSetupStatus(status: any) {
   return vi.fn((url: any) => {
@@ -144,7 +143,6 @@ describe('App — first-run SetupWizard gating', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    resetPendingLocalFolderForTests();
     localStorage.clear();
     setActiveOrgIsLocal(false);
     delete (globalThis as any).__ahSetupWizardProps;
@@ -237,31 +235,44 @@ describe('App — first-run SetupWizard gating', () => {
     expect(screen.queryByTestId('setup-wizard-mock')).not.toBeInTheDocument();
   });
 
-  it('opens the import wizard with a folder picked on a Hub, even on an empty local server', async () => {
+  it('opens on the project that was active in the retired remote mode, once', async () => {
     (globalThis as any).fetch = mockFetchWithSetupStatus({
-      firstRun: true,
+      firstRun: false,
       authConfigured: true,
       onboardingComplete: true,
       hasAnyAiCredentials: true,
     });
-    const takePendingLocalFolder = vi.fn(async () => '/Users/me/app');
-    (globalThis.window as any).electronAPI = { takePendingLocalFolder };
+    localStorage.setItem('activeAgentId', 'local-dev');
+    vi.mocked(api.getProjects).mockResolvedValueOnce([
+      { id: 'local', name: 'Local', agents: [{ id: 'local-dev', name: 'Dev' }] },
+      { id: 'web', name: 'Web', agents: [{ id: 'web-dev', name: 'Web Dev' }] },
+    ] as any);
+    let pending: string | null = 'web';
+    const acknowledgeStartupProjectId = vi.fn((id: string) => {
+      pending = null;
+      return id === 'web';
+    });
+    (globalThis.window as any).electronAPI = {
+      peekStartupProjectId: () => pending,
+      acknowledgeStartupProjectId,
+    };
 
     render(<App />);
 
-    const wizard = await screen.findByTestId('legacy-wizard-mock');
-    expect(wizard).toHaveAttribute('data-initial-path', '/Users/me/app');
-    expect(screen.queryByTestId('adaptive-flow-mock')).not.toBeInTheDocument();
-    expect(takePendingLocalFolder).toHaveBeenCalledTimes(1);
+    // The project's chat is shown, not the default Server Agent page.
+    expect(await screen.findByText(/Talk to Web Dev/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('server-agent-page')).not.toBeInTheDocument();
+    expect(localStorage.getItem('activeAgentId')).toBe('web-dev');
+    expect(acknowledgeStartupProjectId).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a folder picked on a Hub through owner setup, then opens the import wizard with it', async () => {
+  it('keeps owner setup on an unconfigured local server, then shows the migrated project', async () => {
     const fetchMock = vi.fn((url: any, init?: any) => {
       const u = String(url);
       if (u.includes('/setup/status')) {
         return Promise.resolve(
           Response.json({
-            firstRun: true,
+            firstRun: false,
             authConfigured: false,
             localMode: true,
             hasAnyAiCredentials: true,
@@ -276,19 +287,99 @@ describe('App — first-run SetupWizard gating', () => {
       return Promise.resolve(Response.json({}));
     });
     globalThis.fetch = fetchMock as any;
-    const takePendingLocalFolder = vi.fn(async () => '/Users/me/app');
-    (globalThis.window as any).electronAPI = { takePendingLocalFolder };
+    vi.mocked(api.getProjects).mockResolvedValueOnce([
+      { id: 'web', name: 'Web', agents: [{ id: 'web-dev', name: 'Web Dev' }] },
+    ] as any);
+    (globalThis.window as any).electronAPI = {
+      peekStartupProjectId: () => 'web',
+      acknowledgeStartupProjectId: vi.fn(() => true),
+    };
 
     render(<App />);
 
     const input = await screen.findByTestId('local-username');
-    expect(screen.queryByTestId('legacy-wizard-mock')).not.toBeInTheDocument();
     fireEvent.change(input, { target: { value: 'ryan' } });
     fireEvent.click(screen.getByTestId('local-username-continue'));
 
-    const wizard = await screen.findByTestId('legacy-wizard-mock');
-    expect(wizard).toHaveAttribute('data-initial-path', '/Users/me/app');
-    expect(takePendingLocalFolder).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId('local-username')).not.toBeInTheDocument());
+    expect(await screen.findByText(/Talk to Web Dev/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('server-agent-page')).not.toBeInTheDocument();
+  });
+
+  it('opens on the remote-mode project when a slow migration finishes after launch', async () => {
+    (globalThis as any).fetch = mockFetchWithSetupStatus({
+      firstRun: false,
+      authConfigured: true,
+      onboardingComplete: true,
+      hasAnyAiCredentials: true,
+    });
+    localStorage.setItem('activeAgentId', 'local-dev');
+    const local = [{ id: 'local', name: 'Local', agents: [{ id: 'local-dev', name: 'Dev' }] }];
+    vi.mocked(api.getProjects)
+      .mockResolvedValueOnce(local as any)
+      .mockResolvedValueOnce([
+        ...local,
+        { id: 'web', name: 'Web', agents: [{ id: 'web-dev', name: 'Web Dev' }] },
+      ] as any);
+    let pending: string | null = null;
+    let ready = () => {};
+    (globalThis.window as any).electronAPI = {
+      peekStartupProjectId: () => pending,
+      acknowledgeStartupProjectId: vi.fn(() => {
+        pending = null;
+        return true;
+      }),
+      onStartupProjectReady: (cb: () => void) => {
+        ready = cb;
+        return () => {};
+      },
+    };
+
+    render(<App />);
+    await waitFor(() => expect(localStorage.getItem('activeAgentId')).toBe('local-dev'));
+    await waitFor(() => expect(api.getProjects).toHaveBeenCalledTimes(1));
+
+    pending = 'web';
+    ready();
+    await waitFor(() => expect(localStorage.getItem('activeAgentId')).toBe('web-dev'));
+  });
+
+  it('leaves the first-run wizard for the migrated project when a slow migration finishes', async () => {
+    (globalThis as any).fetch = mockFetchWithSetupStatus({
+      firstRun: true,
+      authConfigured: true,
+      onboardingComplete: true,
+      hasAnyAiCredentials: true,
+    });
+    vi.mocked(api.getProjects)
+      .mockResolvedValueOnce([] as any)
+      .mockResolvedValueOnce([
+        { id: 'web', name: 'Web', agents: [{ id: 'web-dev', name: 'Web Dev' }] },
+      ] as any);
+    let pending: string | null = null;
+    let ready = () => {};
+    (globalThis.window as any).electronAPI = {
+      peekStartupProjectId: () => pending,
+      acknowledgeStartupProjectId: vi.fn(() => {
+        pending = null;
+        return true;
+      }),
+      onStartupProjectReady: (cb: () => void) => {
+        ready = cb;
+        return () => {};
+      },
+    };
+
+    render(<App />);
+    await screen.findByTestId('adaptive-flow-mock');
+
+    pending = 'web';
+    ready();
+    await waitFor(() => {
+      expect(screen.queryByTestId('adaptive-flow-mock')).not.toBeInTheDocument();
+    });
+    expect(localStorage.getItem('activeAgentId')).toBe('web-dev');
+    expect(await screen.findByText(/Talk to Web Dev/i)).toBeInTheDocument();
   });
 
   it('opens project creation for an authenticated owner whose onboarding was interrupted', async () => {

@@ -28,22 +28,10 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 import os from 'os';
-import { randomUUID } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile, fork, spawn, type ChildProcess } from 'child_process';
-import {
-  mkdirSync,
-  createWriteStream,
-  type WriteStream,
-  readFileSync,
-  writeFileSync,
-  existsSync,
-  unlinkSync,
-  renameSync,
-  statSync,
-} from 'fs';
-import { createServerConnectionStore } from './server-connections.js';
+import { mkdirSync, createWriteStream, type WriteStream, readFileSync, statSync } from 'fs';
 import {
   createNotificationHandlers,
   showNotification,
@@ -63,12 +51,6 @@ import {
 } from './dev-server-command-dialog.js';
 import { mergeElectronServerPath } from './merge-server-path.js';
 import { resolveElectronDevUserDataDir } from './resolve-user-data-dir.js';
-import {
-  remoteAuthHeaders,
-  authRecordFromIpc,
-  type RemoteConnection,
-  type ScopedAuthRecord,
-} from './remote-auth-scope.js';
 import { resolveEffectiveArch } from './effective-arch.js';
 import {
   codeModeSupport,
@@ -76,7 +58,6 @@ import {
   resolveEditorDownloadBase,
 } from './code-server-release.js';
 import { probeInstallerUrl } from './release-asset-probe.js';
-import { probeRemoteConnection } from './remote-connection-probe.js';
 import {
   OPEN_FOLDER_CHANNEL,
   OPEN_RECENT_FOLDER_CHANNEL,
@@ -150,20 +131,24 @@ import {
   type RunnerSocket,
 } from './desktop-runner.js';
 import {
-  LOCAL_SESSION_ALLOWED_CHANNEL,
-  PREPARE_LOCAL_SESSION_CHANNEL,
   createLocalServerApi,
-  authorizeStartLocalSession,
-  authorizeLocalSessionStatus,
-  localSessionStatus,
-  LOCAL_SESSION_STATUS_CHANNEL,
-  type LocalSessionStatus,
   isAllowedBridgeOrigin,
-  prepareLocalSession,
-  LOCAL_SESSION_PROGRESS_CHANNEL,
   LOCAL_MACHINE_ID_CHANNEL,
-  type StartLocalSessionResult,
 } from './local-session-bridge.js';
+import {
+  awaitMigrationWithDeadline,
+  createMigrationLocalApi,
+  migrateRemoteMode,
+  STARTUP_PROJECT_READY_CHANNEL,
+  readLegacyReuseSources,
+  acknowledgeStartupProjectId,
+  peekStartupProjectId,
+} from './remote-mode-migration.js';
+import {
+  isAppNavigation,
+  mainWindowUrl,
+  shouldQuitWhenAllWindowsClosed,
+} from './main-window-url.js';
 import {
   closePreviewWindowsWhenUiGone,
   createPreviewDriver,
@@ -204,13 +189,6 @@ import {
   createRemoteHubsSettingsOpener,
   type SettingsWindowLike,
 } from './remote-hubs-settings-opener.js';
-import {
-  createLocalFolderOpener,
-  keepHubListed,
-  OPEN_LOCAL_FOLDER_CHANNEL,
-  TAKE_PENDING_LOCAL_FOLDER_CHANNEL,
-  type SavedServer,
-} from './local-folder-opener.js';
 import {
   CODE_MODE_FOCUS_LAST_CHANNEL,
   CODE_MODE_MENU_CHANNEL,
@@ -303,116 +281,13 @@ const USER_DATA = isDev
   ? resolveElectronDevUserDataDir()
   : path.join(app.getPath('userData'), 'data');
 
-type ConnectionConfig = RemoteConnection;
-type AuthTokenRecord = ScopedAuthRecord;
-
 let mainWindow: BrowserWindow | null = null;
 let serverProcess: ChildProcess | null = null;
 
-// Connection config (file-backed for Electron)
-
-const CONNECTION_CONFIG_PATH = path.join(USER_DATA, 'connection.json');
-const serverConnections = createServerConnectionStore(USER_DATA);
-// JWT bearer tokens are persisted alongside the legacy apiKey so the
-// webRequest interceptor can inject Authorization headers on the very
-// first request (before the React app boots).
-const AUTH_TOKEN_PATH = path.join(USER_DATA, 'auth-token.json');
-
-let cachedConnConfig: ConnectionConfig | null = null;
-let cachedAuthToken: AuthTokenRecord | null = null;
-
-function readConnectionConfig(): ConnectionConfig {
-  if (cachedConnConfig) return cachedConnConfig;
-  try {
-    if (existsSync(CONNECTION_CONFIG_PATH)) {
-      cachedConnConfig = JSON.parse(
-        readFileSync(CONNECTION_CONFIG_PATH, 'utf-8'),
-      ) as ConnectionConfig;
-      return cachedConnConfig;
-    }
-  } catch {}
-  cachedConnConfig = { mode: 'local', remoteUrl: '', apiKey: '' };
-  return cachedConnConfig;
-}
-
-function writeConnectionConfig(config: ConnectionConfig) {
-  mkdirSync(path.dirname(CONNECTION_CONFIG_PATH), { recursive: true });
-  writeFileSync(CONNECTION_CONFIG_PATH, JSON.stringify(config, null, 2) + '\n');
-  cachedConnConfig = config;
-}
-
-function readAuthToken(): AuthTokenRecord | null {
-  if (cachedAuthToken !== null) return cachedAuthToken;
-  try {
-    if (existsSync(AUTH_TOKEN_PATH)) {
-      const parsed = JSON.parse(readFileSync(AUTH_TOKEN_PATH, 'utf-8'));
-      if (parsed && typeof parsed.token === 'string') {
-        cachedAuthToken = parsed;
-        return cachedAuthToken;
-      }
-    }
-  } catch {}
-  cachedAuthToken = null;
-  return cachedAuthToken;
-}
-
-function writeAuthToken(record: AuthTokenRecord | null | undefined) {
-  mkdirSync(path.dirname(AUTH_TOKEN_PATH), { recursive: true });
-  if (record === null || record === undefined) {
-    // Prefer unlinking so "missing file = unauthenticated" is unambiguous.
-    // Fall back to overwriting with an empty file if unlink fails (e.g.
-    // locked on Windows) — readAuthToken recovers either way.
-    try {
-      if (existsSync(AUTH_TOKEN_PATH)) unlinkSync(AUTH_TOKEN_PATH);
-    } catch {
-      try {
-        writeFileSync(AUTH_TOKEN_PATH, '');
-      } catch {}
-    }
-    cachedAuthToken = null;
-    return;
-  }
-  // Atomic write: tmpfile + rename. An interrupted write can otherwise
-  // leave a corrupt JSON that blocks login until the user deletes it.
-  const tmpPath = `${AUTH_TOKEN_PATH}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmpPath, AUTH_TOKEN_PATH);
-  cachedAuthToken = record;
-}
-
-// Inject auth headers on every request to the remote host so the initial
-// page load (and all subsequent assets/fetches) is authenticated. The React
-// client also reads credentials from localStorage/IPC, but it can't run
-// until the HTML loads — and the HTML load itself needs the header.
-//
-// Precedence:
-//   1. Authorization: Bearer <jwt>, only when the JWT was issued by this origin
-//   2. X-API-Key: <apiKey>
-function installRemoteApiKeyInjector() {
-  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    Object.assign(
-      details.requestHeaders,
-      remoteAuthHeaders({
-        connection: readConnectionConfig(),
-        authRecord: readAuthToken(),
-        requestUrl: details.url,
-      }),
-    );
-    callback({ requestHeaders: details.requestHeaders });
-  });
-}
-
-/** Whether `url` is a page of the local UI, the configured remote Hub or a saved org server. */
+/** Whether `url` is a page of the local UI. */
 function isHubPageUrl(url: string): boolean {
   const origin = urlOrigin(url);
-  if (!origin) return false;
-  const hubUrls = [...localUiOrigins()];
-  const config = readConnectionConfig();
-  if (config.mode === 'remote' && config.remoteUrl) hubUrls.push(config.remoteUrl);
-  for (const org of serverConnections.readServers()) {
-    if (org.remote_url) hubUrls.push(org.remote_url);
-  }
-  return hubUrls.some((u) => urlOrigin(u) === origin);
+  return !!origin && localUiOrigins().some((u) => urlOrigin(u) === origin);
 }
 
 // A desktop-run session's preview pane frames http://localhost:<port> directly.
@@ -486,14 +361,12 @@ ipcMain.on(HUB_LOGIN_TOKEN_CHANNEL, (event, record) => {
 
 // Personal keys the local server uses to call remote Hubs. The server asks
 // for them over the fork IPC channel; it never reads these files.
+const remoteHubKeystore = createRemoteHubKeystore(USER_DATA, keyCipher);
 const remoteHubService = createRemoteHubService({
   openLogin: (url) => hubLoginWindows.signIn(url),
-  keystore: createRemoteHubKeystore(USER_DATA, keyCipher),
-  reuseSources: () => ({
-    connection: readConnectionConfig(),
-    authRecord: readAuthToken(),
-    savedServers: serverConnections.readServers(),
-  }),
+  keystore: remoteHubKeystore,
+  // Sign-ins saved by the retired remote mode, until the migration removes them.
+  reuseSources: () => readLegacyReuseSources(USER_DATA),
   hostname: () => os.hostname(),
 });
 
@@ -1206,11 +1079,6 @@ const previewDriver = createPreviewDriver({
     }),
 });
 
-function isRemoteMode() {
-  const config = readConnectionConfig();
-  return config.mode === 'remote' && !!config.remoteUrl;
-}
-
 // Server boot
 
 const DEFAULT_SERVER_PORT = Number(process.env.AGENT_HUB_PORT) || 3051;
@@ -1451,8 +1319,8 @@ function serverGone(proc: ChildProcess | null, how: string) {
 function onServerRestarted() {
   desktopRunner.sync();
   void desktopRunner.refreshFolders();
-  if (mainWindow && !mainWindow.isDestroyed() && !isDev && !isRemoteMode()) {
-    mainWindow.loadURL(`http://localhost:${localServerPort()}`);
+  if (mainWindow && !mainWindow.isDestroyed() && !isDev) {
+    mainWindow.loadURL(mainWindowUrl({ isDev, port: localServerPort() }));
   }
 }
 
@@ -1488,28 +1356,18 @@ function createWindow() {
   });
 
   const port = localServerPort();
-  const connConfig = readConnectionConfig();
 
   // Clear the renderer's HTTP cache before the first load so a packaged
   // rebuild-and-relaunch actually fetches the new index.html / asset bundle
   // instead of serving a stale cached copy from a previous install. We only
   // clear the HTTP cache — cookies and localStorage are preserved so the
-  // user's connection/org settings survive the restart.
+  // user's settings survive the restart.
   const loadAppUrl = () => {
     if (!mainWindow) return;
-    if (isDev) {
-      // In dev, always load the Vite dev server — it proxies /api to the
-      // local server, and the React app handles remote org connections itself.
-      mainWindow.loadURL('http://localhost:3050');
-      mainWindow.webContents.openDevTools({ mode: 'detach' });
-    } else if (connConfig.mode === 'remote' && connConfig.remoteUrl) {
-      // Remote mode — load the remote server's UI directly
-      mainWindow.loadURL(connConfig.remoteUrl.replace(/\/+$/, ''));
-      console.log('[electron] Loading remote URL:', connConfig.remoteUrl);
-    } else {
-      // In production, the Express server serves the built client
-      mainWindow.loadURL(`http://localhost:${port}`);
-    }
+    // In dev the Vite dev server proxies /api to the local server; in
+    // production the local server serves the built client.
+    mainWindow.loadURL(mainWindowUrl({ isDev, port }));
+    if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
   };
 
   session.defaultSession
@@ -1523,40 +1381,20 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  // Intercept navigation — markdown links use <a href> which triggers
-  // will-navigate rather than window.open. Allow localhost and any
-  // configured remote server origin; open everything else externally.
+  // Intercept navigation: markdown links use <a href> which triggers
+  // will-navigate rather than window.open. Only the local UI stays in the
+  // window; everything else opens in the default browser.
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const allowedOrigins = [
-      `http://localhost:${port}`,
-      isDev ? 'http://localhost:3050' : null,
-    ].filter((origin): origin is string => Boolean(origin));
-
-    // Allow the currently configured remote server
-    const config = readConnectionConfig();
-    if (config.mode === 'remote' && config.remoteUrl) {
-      allowedOrigins.push(config.remoteUrl.replace(/\/+$/, ''));
-    }
-
-    // Also allow any known remote org servers
-    for (const org of serverConnections.readServers()) {
-      if (org.remote_url) {
-        allowedOrigins.push(org.remote_url.replace(/\/+$/, ''));
-      }
-    }
-
-    const isAllowed = allowedOrigins.some((origin) => url.startsWith(origin));
-    if (!isAllowed) {
-      event.preventDefault();
-      shell.openExternal(url);
-      // Safety net: navigate back to the app root if the window is stuck
-      // on a non-app page (e.g. the GitHub App register page's form POST
-      // to github.com). Only reload when necessary to avoid disrupting
-      // the user's current state (scroll position, in-flight work, etc.).
-      const appUrl = isDev ? 'http://localhost:3050' : `http://localhost:${port}`;
-      if (mainWindow && !mainWindow.webContents.getURL().startsWith(appUrl)) {
-        mainWindow.loadURL(appUrl);
-      }
+    if (isAppNavigation(url, { isDev, port })) return;
+    event.preventDefault();
+    shell.openExternal(url);
+    // Safety net: navigate back to the app root if the window is stuck
+    // on a non-app page (e.g. the GitHub App register page's form POST
+    // to github.com). Only reload when necessary to avoid disrupting
+    // the user's current state (scroll position, in-flight work, etc.).
+    const appUrl = mainWindowUrl({ isDev, port });
+    if (mainWindow && !mainWindow.webContents.getURL().startsWith(appUrl)) {
+      mainWindow.loadURL(appUrl);
     }
   });
 
@@ -1624,71 +1462,14 @@ app.whenReady().then(() => {
 
 // IPC handlers
 
-// Connection config IPC — file-backed persistence for remote mode
-ipcMain.on('get-connection-config', (event) => {
-  event.returnValue = readConnectionConfig();
+// The project the window opens on once after the remote-mode migration.
+ipcMain.on('remote-mode-migration:peek-startup-project', (event) => {
+  event.returnValue = senderIsLocalUi(event) ? peekStartupProjectId(USER_DATA) : null;
 });
-
-ipcMain.on('save-connection-config', (event, config) => {
-  writeConnectionConfig(config);
-  event.returnValue = true;
-});
-
-// JWT auth token — mirrored from the React app so the webRequest
-// interceptor can inject `Authorization: Bearer` on the very first HTML
-// load. Passing `null` clears the token (logout).
-ipcMain.on('save-auth-token', (event, record) => {
-  writeAuthToken(authRecordFromIpc(event, record));
-  event.returnValue = true;
-});
-
-ipcMain.on('get-auth-token', (event) => {
-  event.returnValue = readAuthToken();
-});
-
-// Navigate the window to the correct URL based on current connection config.
-// Called after an org switch so Electron loads the right server.
-// Clears HTTP cache first to avoid serving stale JS bundles from the previous server.
-ipcMain.on('navigate-to-org', async () => {
-  if (!mainWindow) return;
-
-  // Clear HTTP cache so the new server's assets are fetched fresh
-  try {
-    await session.defaultSession.clearCache();
-  } catch {}
-
-  const config = readConnectionConfig();
-  const port = localServerPort();
-  if (isDev) {
-    mainWindow.loadURL('http://localhost:3050');
-  } else if (config.mode === 'remote' && config.remoteUrl) {
-    mainWindow.loadURL(config.remoteUrl.replace(/\/+$/, ''));
-  } else {
-    mainWindow.loadURL(`http://localhost:${port}`);
-  }
-});
-
-// Remote orgs — file-backed storage that survives origin changes.
-// localStorage is origin-scoped, so when Electron navigates from Server A to
-// Server B, the remote org bookmarks stored in Server A's localStorage vanish.
-// File-backed storage solves this.
-ipcMain.on('get-remote-orgs', (event) => {
-  event.returnValue = serverConnections.readServers();
-});
-
-ipcMain.on('save-remote-orgs', (event, orgs) => {
-  serverConnections.saveServers(orgs);
-  event.returnValue = true;
-});
-
-// Keep the legacy IPC channel names for existing renderer clients.
-ipcMain.on('get-active-org-id', (event) => {
-  event.returnValue = serverConnections.readActiveId();
-});
-
-ipcMain.on('save-active-org-id', (event, orgId) => {
-  serverConnections.saveActiveId(orgId);
-  event.returnValue = true;
+ipcMain.on('remote-mode-migration:ack-startup-project', (event, projectId: unknown) => {
+  event.returnValue = senderIsLocalUi(event)
+    ? acknowledgeStartupProjectId(USER_DATA, projectId)
+    : false;
 });
 
 // File > Open Recent: folders the local UI opened with Open Folder.
@@ -1750,65 +1531,6 @@ function openRecentFolder(folder: string): void {
   mainWindow.focus();
   mainWindow.webContents.send(OPEN_RECENT_FOLDER_CHANNEL, folder);
 }
-
-// Import existing project on a Hub page, "This Computer": the folder is a
-// project of the local server, so the window switches to it and the local
-// UI reopens the import wizard with the folder filled in.
-const localFolderOpener = createLocalFolderOpener({
-  localUiUrl: () => (isDev ? 'http://localhost:3050' : `http://localhost:${localServerPort()}`),
-  switchToLocal: async () => {
-    const config = readConnectionConfig();
-    if (config.mode === 'remote' && config.remoteUrl) {
-      serverConnections.saveServers(
-        keepHubListed(
-          serverConnections.readServers() as SavedServer[],
-          { remoteUrl: config.remoteUrl, apiKey: config.apiKey },
-          () => randomUUID().slice(0, 8),
-        ),
-      );
-    }
-    // The active server is the Hub; with none set the UI picks a local one.
-    const activeId = serverConnections.readActiveId();
-    if (activeId && serverConnections.readServers().some((s) => s.id === activeId)) {
-      serverConnections.saveActiveId('');
-    }
-    writeConnectionConfig({ mode: 'local', remoteUrl: '', apiKey: '' });
-    try {
-      await session.defaultSession.clearCache();
-    } catch {}
-  },
-  pickFolder: async () => {
-    const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
-    const opts = {
-      properties: ['openDirectory' as const],
-      title: 'Select Project Folder',
-    };
-    const result = parent
-      ? await dialog.showOpenDialog(parent, opts)
-      : await dialog.showOpenDialog(opts);
-    return result.canceled ? null : (result.filePaths[0] ?? null);
-  },
-  localServerUnavailable: () => localServerUnavailable(),
-});
-
-ipcMain.handle(OPEN_LOCAL_FOLDER_CHANNEL, (event) => {
-  const allowed = isAllowedBridgeOrigin(event.senderFrame?.origin, {
-    remoteBases: configuredRemoteBases(),
-    localOrigins: localUiOrigins(),
-  });
-  if (!allowed) return { ok: false, error: 'Not allowed from this page.' };
-  const win = BrowserWindow.fromWebContents(event.sender);
-  if (!win) return { ok: false, error: 'The Agent Hub window is closed.' };
-  return localFolderOpener.pickAndOpen({
-    id: event.sender.id,
-    isDestroyed: () => win.isDestroyed(),
-    loadURL: (url) => win.loadURL(url),
-  });
-});
-
-ipcMain.handle(TAKE_PENDING_LOCAL_FOLDER_CHANNEL, (event): string | null =>
-  senderIsLocalUi(event) ? localFolderOpener.takePending(event.sender.id) : null,
-);
 
 // Native directory picker — called from the OpenProjectWizard
 ipcMain.handle('select-directory', async () => {
@@ -2006,17 +1728,9 @@ function senderIsLocalUi(event: {
 }
 
 function configuredRemoteBases(): string[] {
-  const bases: string[] = [];
-  const config = readConnectionConfig();
-  if (config.mode === 'remote' && config.remoteUrl) bases.push(config.remoteUrl);
-  for (const org of serverConnections.readServers()) {
-    if (typeof org.remote_url === 'string' && org.remote_url) bases.push(org.remote_url);
-  }
-  for (const hub of remoteHubService.list()) bases.push(hub.url);
-  return bases;
+  return remoteHubService.list().map((hub) => hub.url);
 }
 
-let localSessionInFlight = false;
 let codeViewOpenReady = false;
 const chatLayoutMigration = createChatLayoutMigration(USER_DATA);
 ipcMain.on('code-view:legacy-chat-width', (event) => {
@@ -2300,16 +2014,6 @@ registerAiProviderIpc({
   usage: aiUsageStore,
 });
 
-// The preload exposes prepareLocalSession only when this answers true for the
-// page it runs in. The handler below still checks every call.
-ipcMain.on(LOCAL_SESSION_ALLOWED_CHANNEL, (event) => {
-  try {
-    event.returnValue = senderMayUseBridge(event);
-  } catch {
-    event.returnValue = false;
-  }
-});
-
 // Configured Hub pages and the trusted local UI can identify this machine's
 // sessions. The local UI also uses it for a linked project's Local section.
 ipcMain.on(LOCAL_MACHINE_ID_CHANNEL, (event) => {
@@ -2407,143 +2111,6 @@ ipcMain.handle(
   },
 );
 
-ipcMain.handle(
-  PREPARE_LOCAL_SESSION_CHANNEL,
-  async (event, payload): Promise<StartLocalSessionResult> => {
-    try {
-      const parsed = authorizeStartLocalSession(event.senderFrame?.origin, payload, {
-        remoteBases: configuredRemoteBases(),
-        localOrigins: localUiOrigins(),
-      });
-      if (!parsed.ok) return { ok: false, error: parsed.error };
-      const unavailable = localServerUnavailable();
-      if (unavailable) return { ok: false, error: unavailable };
-      if (localSessionInFlight) {
-        return { ok: false, error: 'A local session is already being started.' };
-      }
-      localSessionInFlight = true;
-      const parent = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
-      const projectId = parsed.value.projectId;
-      const progress = (message: string) => {
-        if (!event.sender.isDestroyed()) {
-          event.sender.send(LOCAL_SESSION_PROGRESS_CHANNEL, { projectId, message });
-        }
-      };
-      try {
-        return await prepareLocalSession(
-          {
-            api: createLocalServerApi(localServerApiBase()),
-            hubs: remoteHubService,
-            progress,
-            runner: {
-              machineId: () => desktopRunnerSettings.machineId(),
-              machineName: () => os.hostname(),
-              isAllowed: (hubUrl) => desktopRunner.status(hubUrl).allowed,
-              allow: (hubUrl) => desktopRunner.setAllowed(hubUrl, true),
-              refreshFolders: () => desktopRunner.refreshFolders(),
-            },
-            cloneRepo: (args) => cloneRemoteProjectRepo(parent, args),
-            dialogs: {
-              chooseFolderSource: async ({ projectName }) => {
-                const opts = {
-                  type: 'question' as const,
-                  buttons: ['Pick existing folder', 'Clone it', 'Cancel'],
-                  defaultId: 0,
-                  cancelId: 2,
-                  message: `Where is ${projectName} on this computer?`,
-                  detail:
-                    'Local sessions run in a checkout of the project. Pick a folder that ' +
-                    'already has it, or clone it into a folder you choose.',
-                };
-                const result = parent
-                  ? await dialog.showMessageBox(parent, opts)
-                  : await dialog.showMessageBox(opts);
-                return result.response === 0 ? 'pick' : result.response === 1 ? 'clone' : null;
-              },
-              pickFolder: async (title) => {
-                const opts = {
-                  properties: ['openDirectory' as const, 'createDirectory' as const],
-                  title,
-                  message: title,
-                };
-                const result = parent
-                  ? await dialog.showOpenDialog(parent, opts)
-                  : await dialog.showOpenDialog(opts);
-                return result.canceled ? null : (result.filePaths[0] ?? null);
-              },
-              confirmAddRemote: async ({ projectName, remoteName, url, folder }) => {
-                const opts = {
-                  type: 'question' as const,
-                  buttons: ['Add remote', 'Cancel'],
-                  defaultId: 0,
-                  cancelId: 1,
-                  message: `Add a git remote for ${projectName}?`,
-                  detail:
-                    `No git remote in ${folder} points at ${projectName} on the Hub. ` +
-                    `Agent Hub will add a remote named "${remoteName}" for ${url}, so ` +
-                    'Finalize can push this folder there. No other git settings change, ' +
-                    'and your API key is never written to the git config.',
-                };
-                const result = parent
-                  ? await dialog.showMessageBox(parent, opts)
-                  : await dialog.showMessageBox(opts);
-                return result.response === 0;
-              },
-              confirmAllowLocalSessions: async ({ hubHost }) => {
-                const opts = {
-                  type: 'question' as const,
-                  buttons: ['Allow', 'Cancel'],
-                  defaultId: 0,
-                  cancelId: 1,
-                  message: `Allow ${hubHost} to run sessions on this computer?`,
-                  detail:
-                    'Agent turns and terminals from this Hub will run in the project folders ' +
-                    'you link, with your own CLI logins. You can turn this off under ' +
-                    'Settings, Remote Hubs.',
-                };
-                const result = parent
-                  ? await dialog.showMessageBox(parent, opts)
-                  : await dialog.showMessageBox(opts);
-                return result.response === 0;
-              },
-            },
-          },
-          parsed.value,
-        );
-      } finally {
-        localSessionInFlight = false;
-      }
-    } catch (err) {
-      return {
-        ok: false,
-        error: (err as Error)?.message || 'Could not start the local session.',
-      };
-    }
-  },
-);
-
-ipcMain.handle(
-  LOCAL_SESSION_STATUS_CHANNEL,
-  async (event, payload): Promise<LocalSessionStatus> => {
-    try {
-      const parsed = authorizeLocalSessionStatus(event.senderFrame?.origin, payload, {
-        remoteBases: configuredRemoteBases(),
-        localOrigins: localUiOrigins(),
-      });
-      if (!parsed.ok) return { linked: false };
-      return await localSessionStatus(
-        {
-          api: createLocalServerApi(localServerApiBase(), fetch, 5_000),
-          hubs: remoteHubService,
-        },
-        parsed.value,
-      );
-    } catch {
-      return { linked: false };
-    }
-  },
-);
-
 /** Packaged app / electron-builder version (normalized DMG semver). */
 ipcMain.handle('get-app-version', () => app.getVersion());
 
@@ -2594,11 +2161,6 @@ ipcMain.handle('agenthub-fetch-health', async (_event, rawUrl) => {
 });
 
 ipcMain.handle('agenthub-probe-installer', (_event, rawUrl) => probeInstallerUrl(rawUrl));
-
-// Test Connection to a remote hub without renderer CORS (see remote-connection-probe.ts).
-ipcMain.handle('agenthub-probe-remote', (_event, rawUrl, rawApiKey) =>
-  probeRemoteConnection(rawUrl, rawApiKey),
-);
 
 // Closing a Code view, or quitting with some open, asks about unsaved
 // files first through the same editor check the update restart uses.
@@ -3075,22 +2637,87 @@ function buildMenu() {
 
 // Lifecycle
 
+// False until the first main window exists. Startup may open and close
+// hidden helper windows before that (the remote-mode migration reads a Hub
+// page's storage in one); closing the last of them must not quit the app.
+let mainWindowCreated = false;
+
+/** Longest the window waits for the remote-mode migration; the rest finishes in the background. */
+const REMOTE_MODE_MIGRATION_WAIT_MS = 20_000;
+
+/**
+ * Turn a connection saved by the retired remote mode into Hub sign-ins and
+ * Hub projects. Never blocks launch for longer than the wait above, and a
+ * failure only leaves Hubs signed out.
+ */
+async function runRemoteModeMigration(): Promise<void> {
+  const run = migrateRemoteMode({
+    dataDir: USER_DATA,
+    hubs: {
+      list: () => remoteHubService.list(),
+      addReuse: (args) => remoteHubService.addReuse(args),
+      addSignedOut: (args) => remoteHubKeystore.addSignedOut(args),
+    },
+    local: createMigrationLocalApi(localServerApiBase()),
+    readActiveAgentId: readRemoteActiveAgentId,
+    log: (message) => console.log(message),
+  }).catch((err) => {
+    console.warn('[remote-mode-migration] failed:', err instanceof Error ? err.message : err);
+  });
+  await awaitMigrationWithDeadline(run, {
+    waitMs: REMOTE_MODE_MIGRATION_WAIT_MS,
+    // The window loaded before the migration finished: tell its page, which
+    // takes the project once through the same IPC as at startup.
+    onLateStartupProject: () => {
+      const win = liveMainWindow();
+      if (win) win.webContents.send(STARTUP_PROJECT_READY_CHANNEL);
+    },
+  });
+}
+
+/**
+ * The agent remote mode last had open on a Hub: the Hub page kept it in its
+ * own localStorage, readable only from a page of that origin in the default
+ * session. A hidden window loads the Hub's health JSON and reads it. Null
+ * means nothing was open; a page that cannot be read rejects.
+ */
+async function readRemoteActiveAgentId(hubUrl: string): Promise<string | null> {
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  try {
+    await Promise.race([
+      win.loadURL(`${hubUrl.replace(/\/+$/, '')}/api/health`),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8_000)),
+    ]);
+    const value: unknown = await win.webContents.executeJavaScript(
+      "localStorage.getItem('activeAgentId')",
+    );
+    return typeof value === 'string' && value ? value : null;
+  } finally {
+    // A failed load or a timeout rejects: the migration retries it later.
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
 app.whenReady().then(async () => {
   buildMenu();
-  installRemoteApiKeyInjector();
   installPreviewFrameHeaders();
   installMediaPermissionHandler();
 
-  // Always start the local server — it's lightweight and ensures switching
-  // from a remote org to a local org works without an app restart.
+  // The window always shows the local server, so it starts first.
+  let serverUp = false;
   try {
     await startServer();
+    serverUp = true;
   } catch (err) {
     console.error(
       'Failed to start server, opening window anyway:',
       err instanceof Error ? err.message : err,
     );
   }
+  if (serverUp) await runRemoteModeMigration();
 
   desktopRunner.sync();
   automationIndicator?.refresh();
@@ -3100,6 +2727,7 @@ app.whenReady().then(async () => {
   }, DESKTOP_RUNNER_FOLDER_REFRESH_MS).unref();
 
   createWindow();
+  mainWindowCreated = true;
   void appUpdater.start();
 
   app.on('activate', () => {
@@ -3135,7 +2763,9 @@ app.on('browser-window-focus', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (shouldQuitWhenAllWindowsClosed({ platform: process.platform, mainWindowCreated })) {
+    app.quit();
+  }
 });
 
 // Unsaved files in Code mode editors are asked about before anything stops.

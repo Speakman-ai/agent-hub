@@ -306,15 +306,31 @@ describe('local remote hubs routes', () => {
       bridgeWithKey();
       const fetchMock = vi.fn(
         async () =>
-          new Response(JSON.stringify([{ id: 'p1', name: 'Proj', cwd: '/x' }]), { status: 200 }),
+          new Response(
+            JSON.stringify([
+              { id: 'p1', name: 'Proj', cwd: '/x', agents: [{ id: 'p1-dev' }, { name: 'x' }] },
+            ]),
+            { status: 200 },
+          ),
       );
       vi.stubGlobal('fetch', fetchMock);
       const res = await request(makeApp()).get('/api/local/remote-hubs/h1/projects');
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ projects: [{ id: 'p1', name: 'Proj' }] });
+      expect(res.body).toEqual({ projects: [{ id: 'p1', name: 'Proj', agentIds: ['p1-dev'] }] });
       expect(JSON.stringify(res.body)).not.toContain(SECRET);
       const [url] = fetchMock.mock.calls[0] as unknown as [string];
       expect(url).toBe('https://hub.example.com/api/projects');
+    });
+
+    it('answers 502 instead of an empty list when the Hub body is not a project list', async () => {
+      bridgeWithKey();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('{"projects":[', { status: 200 })),
+      );
+      const res = await request(makeApp()).get('/api/local/remote-hubs/h1/projects');
+      expect(res.status).toBe(502);
+      expect(res.body.code).toBe('unreachable');
     });
 
     it('marks the Hub signed out when the Hub rejects a revoked key', async () => {

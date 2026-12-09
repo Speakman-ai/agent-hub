@@ -262,7 +262,7 @@ registerPath({
   tags: ['Local'],
   summary: 'List the caller projects on a remote Hub, using the stored key',
   description:
-    'Calls `/api/projects` on the Hub with the stored personal key. When the Hub rejects the key, the Hub is marked signed out and this answers 422 `signed_out`.',
+    'Calls `/api/projects` on the Hub with the stored personal key. When the Hub rejects the key, the Hub is marked signed out and this answers 422 `signed_out`. A Hub answer that is not a project list answers 502 `unreachable`.',
   request: { params: HubIdParams },
   responses: {
     200: {
@@ -270,7 +270,13 @@ registerPath({
       content: {
         'application/json': {
           schema: z.object({
-            projects: z.array(z.object({ id: z.string(), name: z.string() })),
+            projects: z.array(
+              z.object({
+                id: z.string(),
+                name: z.string(),
+                agentIds: z.array(z.string()).describe('Ids of the project agents on the Hub.'),
+              }),
+            ),
           }),
         },
       },

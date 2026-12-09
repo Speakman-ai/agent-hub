@@ -29,20 +29,12 @@ let _localOrgs: any[] = []; // from server
 let _remoteOrgs: any[] = []; // from localStorage (browser) or file-backed (Electron)
 let _activeOrgId = _loadActiveOrgId();
 
-/** Load active org ID — prefer Electron file-backed storage (origin-independent). */
 function _loadActiveOrgId() {
-  if (window.electronAPI?.getActiveOrgId) {
-    return window.electronAPI.getActiveOrgId() || null;
-  }
   return localStorage.getItem('agent-hub-active-org') || null;
 }
 
-/** Persist active org ID to both localStorage and Electron file storage. */
 function _saveActiveOrgId(orgId: any) {
   localStorage.setItem('agent-hub-active-org', orgId);
-  if (window.electronAPI?.saveActiveOrgId) {
-    window.electronAPI.saveActiveOrgId(orgId);
-  }
 }
 
 /** Get the merged list of all orgs (local + remote). */
@@ -53,13 +45,12 @@ function allOrgs() {
 // Remote orgs (localStorage)
 
 function loadRemoteOrgs() {
-  // In Electron, use file-backed storage (survives origin changes when
-  // navigating between remote servers).
-  if (window.electronAPI?.getRemoteOrgs) {
-    _remoteOrgs = window.electronAPI.getRemoteOrgs() || [];
+  // The desktop app has no remote servers to switch to: it reaches Hubs
+  // through its local server (Settings, Remote Hubs).
+  if (window.electronAPI?.isElectron) {
+    _remoteOrgs = [];
     return;
   }
-  // Browser fallback — localStorage (origin-scoped)
   try {
     const raw = localStorage.getItem(REMOTE_ORGS_KEY);
     if (raw) {
@@ -71,12 +62,7 @@ function loadRemoteOrgs() {
 }
 
 function saveRemoteOrgs() {
-  // Always write to localStorage for browser compatibility
   localStorage.setItem(REMOTE_ORGS_KEY, JSON.stringify(_remoteOrgs));
-  // In Electron, also persist to file-backed storage
-  if (window.electronAPI?.saveRemoteOrgs) {
-    window.electronAPI.saveRemoteOrgs(_remoteOrgs);
-  }
 }
 
 // Public API

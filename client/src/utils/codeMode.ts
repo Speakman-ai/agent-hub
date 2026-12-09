@@ -1,6 +1,6 @@
 import { canOpenCodeModeHere, desktopRunMachineBoundReason } from '@shared/utils/desktopRunSession';
 import type { PanelTab } from '@shared/utils/editorNavigation';
-import { currentHubUrl } from '../components/LocalSessionAction';
+import { currentHubUrl } from './currentHubUrl';
 import { clientMachineId } from './clientMachine';
 
 interface CodeModeSession {

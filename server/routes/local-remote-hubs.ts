@@ -181,13 +181,27 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
           .json({ error: `The Hub answered HTTP ${remote.status}.`, code: 'unreachable' });
         return;
       }
-      const body = (await remote.json().catch(() => null)) as unknown;
-      const projects = (Array.isArray(body) ? body : [])
+      const body = (await remote.json().catch(() => undefined)) as unknown;
+      // A body that is not a project list (truncated, an HTML error page) is
+      // not "no projects": callers must be able to tell the two apart.
+      if (!Array.isArray(body)) {
+        res
+          .status(502)
+          .json({ error: 'The Hub did not answer with a project list.', code: 'unreachable' });
+        return;
+      }
+      const projects = body
         .filter(
-          (p): p is { id: string; name?: unknown } =>
+          (p): p is { id: string; name?: unknown; agents?: unknown } =>
             !!p && typeof (p as { id?: unknown }).id === 'string',
         )
-        .map((p) => ({ id: p.id, name: typeof p.name === 'string' ? p.name : p.id }));
+        .map((p) => ({
+          id: p.id,
+          name: typeof p.name === 'string' ? p.name : p.id,
+          agentIds: (Array.isArray(p.agents) ? p.agents : [])
+            .map((a) => (a as { id?: unknown } | null)?.id)
+            .filter((id): id is string => typeof id === 'string'),
+        }));
       res.json({ projects });
     } catch (err) {
       if (err instanceof RemoteHubBridgeError) {

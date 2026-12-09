@@ -37,6 +37,25 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('remote hub keystore', () => {
+  it('lists a Hub as signed out with no key, and a later sign-in replaces it', () => {
+    const store = createRemoteHubKeystore(dir, fakeCipher(false));
+    const placeholder = store.addSignedOut({
+      url: 'https://hub.example.com',
+      message: 'Sign in again.',
+    });
+    expect(placeholder).toMatchObject({ status: 'signed_out', statusMessage: 'Sign in again.' });
+    expect(store.getKey(placeholder.id)).toBeNull();
+    expect(store.addSignedOut({ url: 'https://hub.example.com', message: 'x' }).id).toBe(
+      placeholder.id,
+    );
+    const signedIn = createRemoteHubKeystore(dir, fakeCipher()).add({
+      url: 'https://hub.example.com',
+      key: KEY,
+      user,
+    });
+    expect(store.list()).toEqual([expect.objectContaining({ id: signedIn.hub.id, status: 'ok' })]);
+  });
+
   it('encrypts the key on write and decrypts it on read', () => {
     const cipher = fakeCipher();
     const store = createRemoteHubKeystore(dir, cipher);

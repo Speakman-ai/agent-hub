@@ -8,17 +8,9 @@ interface ElectronAPI {
   isElectron?: boolean;
   /** Windows native controls share the client title bar in this desktop build. */
   titleBarOverlay?: boolean;
-  getConnectionConfig?: (...args: any[]) => any;
-  saveConnectionConfig?: (...args: any[]) => any;
+  /** The Hub sign-in window only: hands the JWT of a finished login to main. */
   saveAuthToken?: (...args: any[]) => any;
-  navigateToOrg?: (...args: any[]) => any;
   selectDirectory?: (...args: any[]) => any;
-  /** Desktop only: pick a folder on this computer and import it on the local server. */
-  openLocalFolder?: () => Promise<
-    { ok: true; path: string } | { ok: false; cancelled?: boolean; error: string }
-  >;
-  /** Desktop local UI: a folder picked on a Hub page, waiting for the import wizard. */
-  takePendingLocalFolder?: () => Promise<string | null>;
   cloneHubProject?: (request: {
     hubId: string;
     remoteProjectId: string;
@@ -28,42 +20,16 @@ interface ElectronAPI {
   checkForDesktopUpdate?: (...args: any[]) => any;
   getDesktopUpdateHealth?: (...args: any[]) => any;
   showNotification?: (...args: any[]) => any;
-  probeRemoteConnection?: (
-    url: string,
-    apiKey: string,
-  ) => Promise<import('./utils/connection').RemoteProbeResult>;
-  /**
-   * Desktop only: make sure a project of the remote Hub this page is served by
-   * has a linked folder here, and return this machine's runner id.
-   */
-  /** This machine's desktop runner id (Hub pages and the local UI only). */
+  /** This machine's desktop runner id (the local UI only). */
   desktopRunnerMachineId?: string | null;
-  prepareLocalSession?: (payload: {
-    hubUrl: string;
-    projectId: string;
-    agentId?: string;
-    projectName?: string;
-  }) => Promise<
-    | { ok: true; machineId: string; machineName: string; folderName: string }
-    | { ok: false; error: string; cancelled?: boolean }
-  >;
-  /** Older desktop apps: open a local session in a window of its own. */
-  startLocalSession?: (payload: {
-    hubUrl: string;
-    projectId: string;
-    agentId?: string;
-    projectName?: string;
-  }) => Promise<
-    | { ok: true; sessionId: string; windowReused: boolean }
-    | { ok: false; error: string; cancelled?: boolean }
-  >;
-  /** Desktop only: whether a remote Hub project has a linked folder on this machine. */
-  localSessionStatus?: (payload: {
-    hubUrl: string;
-    projectId: string;
-  }) => Promise<{ linked: boolean; folderName?: string }>;
   /** Desktop only: this page is the app's local UI; Code mode opens its local-server sessions. */
   codeModeLocalUi?: boolean;
+  /** Desktop local UI only: the project to open on after the remote-mode migration, until acknowledged. */
+  peekStartupProjectId?: () => string | null;
+  /** Desktop local UI only: the window opened on this start project; true when it was pending. */
+  acknowledgeStartupProjectId?: (projectId: string) => boolean;
+  /** Desktop local UI only: a slow migration produced the start project after load. Returns an unsubscribe. */
+  onStartupProjectReady?: (callback: () => void) => () => void;
   /** Desktop only: select Code in the main window; older pages use a separate window. */
   openCodeMode?: (payload: {
     hubUrl: string;
@@ -102,10 +68,6 @@ interface ElectronAPI {
   onOpenRecentFolderRequest?: (callback: (folder: string) => void) => () => void;
   /** Desktop only: View > Code mode was picked. Returns an unsubscribe. */
   onCodeModeRequest?: (callback: () => void) => () => void;
-  /** Desktop only: progress while a local session starts (clone output). Returns an unsubscribe. */
-  onLocalSessionProgress?: (
-    callback: (data: { projectId: string; message: string }) => void,
-  ) => () => void;
   [key: string]: any;
 }
 

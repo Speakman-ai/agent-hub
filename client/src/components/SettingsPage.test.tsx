@@ -1,13 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, waitFor, fireEvent, within } from '@testing-library/react';
-import SettingsPage, {
-  GeneralSection,
-  OrganizationsSection,
-  ProjectsSection,
-  AgentConfigSection,
-} from './SettingsPage';
+import SettingsPage, { GeneralSection, ProjectsSection, AgentConfigSection } from './SettingsPage';
 import { api } from '../utils/api';
-import { fetchOrgs } from '../utils/orgs';
 
 (vi as any).mock('../utils/api.js', () => ({
   api: {
@@ -669,7 +663,7 @@ describe('SettingsPage — sidebar navigation', () => {
     });
   });
 
-  it('explains This computer tabs instead of rendering blank when connected to a remote server', async () => {
+  it('explains This computer tabs instead of rendering blank when the window is not on the local server', async () => {
     const { isLocalBundledDeployment } = await import('../utils/auth.js');
     const previous = vi.mocked(isLocalBundledDeployment).getMockImplementation();
     vi.mocked(isLocalBundledDeployment).mockImplementation(() => false);
@@ -678,8 +672,9 @@ describe('SettingsPage — sidebar navigation', () => {
       const view = render(<SettingsPage projects={[]} agents={[]} />);
       fireEvent.click(view.getByRole('button', { name: 'Remote Hubs' }));
       expect(view.getByTestId('remote-hubs-remote-mode').textContent).toMatch(
-        /connected to a remote server/,
+        /server that runs in the desktop app/,
       );
+      expect(view.queryByRole('button', { name: 'Servers' })).toBeNull();
       fireEvent.click(view.getByRole('button', { name: 'Network access' }));
       expect(view.getByTestId('network-access-remote-mode')).toBeTruthy();
     } finally {
@@ -895,59 +890,6 @@ describe('SettingsPage — sidebar navigation', () => {
  * These tests guard the hide-on-web behavior in both the per-org edit
  * form and the "Add Server" form.
  */
-describe('OrganizationsSection — Connection Mode toggle visibility', () => {
-  beforeEach(() => {
-    delete (window as any).electronAPI;
-  });
-
-  afterEach(() => {
-    delete (window as any).electronAPI;
-  });
-
-  it('hides the Connection Mode toggle on web (no electronAPI)', () => {
-    const { queryByText, getByText } = render(<OrganizationsSection />);
-    // The orgs heading still renders — we only dropped the toggle, not
-    // the section.
-    expect(getByText('Servers')).toBeTruthy();
-    // No Connection Mode label anywhere on the page.
-    expect(queryByText(/Connection Mode/i)).toBeNull();
-    // No Local / Remote toggle buttons under the Add-Organization form.
-    fireEvent.click(getByText(/Add Server/i as any));
-    expect(queryByText(/Connection Mode/i)).toBeNull();
-    expect(queryByText(/Server runs on this machine/i)).toBeNull();
-    expect(queryByText(/Connect to a remote server/i)).toBeNull();
-  });
-
-  it('renders the Connection Mode toggle on Electron (window.electronAPI.isElectron)', () => {
-    window.electronAPI = { isElectron: true };
-    const { getByText } = render(<OrganizationsSection />);
-    // Click "Add Server" to expand the new-org form, where the toggle
-    // is unconditionally rendered for the Electron build.
-    fireEvent.click(getByText(/Add Server/i as any));
-    expect(getByText(/Connection Mode/i)).toBeTruthy();
-    expect(getByText(/Server runs on this machine/i)).toBeTruthy();
-    expect(getByText(/Connect to a remote server/i)).toBeTruthy();
-  });
-
-  it('shows a saved remote URL stored only as remote_url', async () => {
-    (fetchOrgs as any).mockResolvedValueOnce({
-      orgs: [
-        {
-          id: 'st',
-          name: 'Acme Tracker',
-          mode: 'remote',
-          color: '#6366f1',
-          remote_url: 'https://saved-hub.example.com',
-        },
-      ],
-      activeOrgId: 'st',
-    });
-    const { findByText } = render(<OrganizationsSection />);
-    expect(await findByText('https://saved-hub.example.com')).toBeTruthy();
-    expect(await findByText('Acme Tracker')).toBeTruthy();
-  });
-});
-
 describe('ProjectsSection — retired visibility and mode editors', () => {
   beforeEach(() => {
     (api.getModelConfig as any).mockResolvedValue({

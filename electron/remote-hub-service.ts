@@ -74,8 +74,20 @@ interface ReuseSecret extends ReuseCandidate {
   secret: string;
 }
 
+/**
+ * Every saved credential, the unexpired JWT of a Hub first, then its saved
+ * personal keys. A Hub can have several: when the Hub rejects one (a JWT
+ * revoked on the server), the next is tried.
+ */
 function reuseSecrets(sources: ReuseSources, now: number): ReuseSecret[] {
-  const out = new Map<string, ReuseSecret>();
+  const out: ReuseSecret[] = [];
+  const seen = new Set<string>();
+  const push = (c: ReuseSecret) => {
+    const key = `${c.url}\n${c.secret}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(c);
+  };
   const auth = sources.authRecord;
   const conn = sources.connection;
   const connBase = normalizeRemoteBase(conn?.remoteUrl);
@@ -85,7 +97,7 @@ function reuseSecrets(sources: ReuseSources, now: number): ReuseSecret[] {
     // Hub served under a path prefix keeps the prefix.
     const url = connBase && urlOrigin(connBase) === auth.origin ? connBase : auth.origin;
     const base = normalizeRemoteBase(url);
-    if (base) out.set(base, { url: base, kind: 'session', secret: auth.token });
+    if (base) push({ url: base, kind: 'session', secret: auth.token });
   }
 
   const keyed: Array<[unknown, unknown]> = [[conn?.remoteUrl, conn?.apiKey]];
@@ -93,15 +105,19 @@ function reuseSecrets(sources: ReuseSources, now: number): ReuseSecret[] {
   for (const [rawUrl, rawKey] of keyed) {
     const base = normalizeRemoteBase(rawUrl);
     const key = typeof rawKey === 'string' ? rawKey.trim() : '';
-    if (!base || out.has(base) || !key.startsWith(PERSONAL_KEY_PREFIX)) continue;
-    out.set(base, { url: base, kind: 'api_key', secret: key });
+    if (!base || !key.startsWith(PERSONAL_KEY_PREFIX)) continue;
+    push({ url: base, kind: 'api_key', secret: key });
   }
-  return [...out.values()];
+  return out;
 }
 
 /** Hubs this app can sign in to with credentials it already holds. No secrets. */
 export function listReuseCandidates(sources: ReuseSources, now = Date.now()): ReuseCandidate[] {
-  return reuseSecrets(sources, now).map(({ url, kind }) => ({ url, kind }));
+  const byUrl = new Map<string, ReuseCandidate>();
+  for (const { url, kind } of reuseSecrets(sources, now)) {
+    if (!byUrl.has(url)) byUrl.set(url, { url, kind });
+  }
+  return [...byUrl.values()];
 }
 
 type VerifyResult =
@@ -411,20 +427,32 @@ export function createRemoteHubService(deps: RemoteHubServiceDeps) {
   }
 
   async function addReuseLocked(url: string, args: { label?: unknown }): Promise<AddResult> {
-    const candidate = reuseSecrets(deps.reuseSources(), now()).find((c) => c.url === url);
-    if (!candidate) {
+    const candidates = reuseSecrets(deps.reuseSources(), now()).filter((c) => c.url === url);
+    if (candidates.length === 0) {
       throw new RemoteHubError(
         'no_reusable_sign_in',
         'This app has no saved sign-in for that Hub. Paste a personal API key instead.',
       );
     }
     const label = typeof args.label === 'string' ? args.label : undefined;
-    if (candidate.kind === 'api_key') {
-      const result = await verifyHubKey(url, candidate.secret, fetchImpl, timeoutMs);
-      if (!result.ok) throw new RemoteHubError(result.code, result.message);
-      return store(url, candidate.secret, result.user, { label });
+    let rejected: unknown = null;
+    for (const candidate of candidates) {
+      try {
+        if (candidate.kind === 'api_key') {
+          const result = await verifyHubKey(url, candidate.secret, fetchImpl, timeoutMs);
+          if (!result.ok) throw new RemoteHubError(result.code, result.message);
+          return await store(url, candidate.secret, result.user, { label });
+        }
+        return await addMinted(url, candidate.secret, label);
+      } catch (err) {
+        // The Hub refused this credential: the next saved one may still work.
+        // Anything else (unreachable, keystore) is about the Hub or this app.
+        const code = err instanceof RemoteHubError ? err.code : '';
+        if (code !== 'signed_out' && code !== 'not_personal_key') throw err;
+        rejected = err;
+      }
     }
-    return addMinted(url, candidate.secret, label);
+    throw rejected;
   }
 
   /**

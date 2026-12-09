@@ -49,7 +49,6 @@ import { isWorkflowProject } from '../utils/projectMode';
 import { orchestrateLaunch, useOrchestrateSessionActive } from '../utils/orchestrateLaunchSettings';
 import { clientMachineId } from '../utils/clientMachine';
 import type { PressedLocalForward } from '../utils/codeMode';
-import { currentHubUrl, localSessionBridge } from './LocalSessionAction';
 
 interface ForwardRecord {
   sessionId: string;
@@ -87,30 +86,6 @@ export function setSessionForwardPressedHereHandler(handler: PressedHereHandler)
   return () => {
     if (pressedHereHandler === handler) pressedHereHandler = null;
   };
-}
-
-/**
- * Whether this desktop app has a folder linked to `projectId`: null outside
- * the desktop app or while the answer is loading.
- */
-function useProjectLinkedHere(projectId: string | null | undefined): boolean | null {
-  const [linked, setLinked] = useState<{ projectId: string; linked: boolean } | null>(null);
-  useEffect(() => {
-    const ask = localSessionBridge()?.localSessionStatus;
-    if (!projectId || !clientMachineId() || typeof ask !== 'function') return;
-    let live = true;
-    Promise.resolve(ask({ hubUrl: currentHubUrl(), projectId }))
-      .then((status) => {
-        if (live && status && typeof status.linked === 'boolean') {
-          setLinked({ projectId, linked: status.linked });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [projectId]);
-  return linked && linked.projectId === projectId ? linked.linked : null;
 }
 
 function cardKeys(
@@ -229,10 +204,11 @@ function SessionForwardCard({
   const [chosen, setChosen] = useState<{ key: string; mode: SessionForwardMode } | null>(null);
   const machineId = clientMachineId();
   const sourceMachineId = useContext(SessionForwardSourceMachineContext);
-  const projectLinked = useProjectLinkedHere(projectId);
+  // Forwarding to this computer needs a Hub page that knows a linked folder
+  // here; the desktop app shows its own server, so forwards run in the cloud.
   const targets = sessionForwardTargets({
     machineId,
-    projectLinked,
+    projectLinked: null,
     sourceMachineId,
     cardId: forward.cardId,
   });

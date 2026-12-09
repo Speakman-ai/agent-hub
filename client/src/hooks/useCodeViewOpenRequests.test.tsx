@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useCodeViewOpenRequests } from './useCodeViewOpenRequests';
 
-vi.mock('../components/LocalSessionAction', () => ({ currentHubUrl: () => 'https://hub.test' }));
+vi.mock('../utils/currentHubUrl', () => ({ currentHubUrl: () => 'https://hub.test' }));
 const target = { hubUrl: 'https://hub.test', projectId: 'p', sessionId: 's' };
 const session = { id: 's', project_id: 'p', agent_id: 'a' };
 const original = window.electronAPI;

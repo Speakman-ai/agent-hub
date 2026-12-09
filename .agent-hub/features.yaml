@@ -849,6 +849,28 @@ features:
       - client/src/components/ProjectRemoteLinkSection.tsx
       - client/src/components/RemoteLinkBadge.tsx
 
+  - id: remote-mode-migration
+    name: Upgrade from desktop remote mode
+    aliases: [remote mode, connect to server, saved servers, desktop upgrade, migrate remote connection]
+    description: Desktop app only. The window always shows the bundled local server; there is no Connect to server screen, no server list on the login page and no Settings, Servers. On the first launch after upgrading from a build that was connected to a remote Hub, each Hub saved by that build (the connection, its sign-in, saved servers) becomes a Hub sign-in under Settings, Remote Hubs (the saved sign-in mints a personal key, or a saved personal key is reused), and every project the user can see on that Hub is added to the project picker without a folder. The app opens on the project that was open in remote mode. A Hub whose saved sign-in expired or was refused is listed as signed out, its projects missing until the user signs in; an offline Hub is retried on the next launches. The window opens after at most 20 seconds even when Hubs are slow. Once done, connection.json, auth-token.json, remote-orgs.json and active-org.json are removed from the app's data folder.
+    route: /#/hub
+    steps:
+      - Install a build that connects to a remote Hub in remote mode, sign in there and open one of its projects
+      - Upgrade to this build and launch it
+      - Open the project picker and Settings, Remote Hubs
+      - Use Open a folder in the picker
+    proof:
+      - The picker shows Local first, then the Hub with "Signed in" and all of its projects, without re-adding anything
+      - The window opens on the project that was open before the upgrade
+      - Settings, Remote Hubs lists the Hub as signed in, and the Hub's API Keys list shows "Agent Hub desktop (<hostname>)"
+      - Open a folder creates a local project in the Local section
+      - The app's data folder no longer has connection.json, auth-token.json or remote-orgs.json
+    paths:
+      - electron/remote-mode-migration.ts
+      - electron/main-window-url.ts
+      - electron/main.ts
+      - client/src/utils/startupNavigation.ts
+
   - id: hub-level-pages-follow-project-hub
     name: Hub-level pages follow the shown project's Hub
     aliases:
@@ -867,33 +889,8 @@ features:
       - shared/utils/hubLevelSurfaces.ts
       - client/src/hooks/useGatewayHubScope.ts
 
-  - id: local-session-from-remote-hub
-    name: Start a local session from the remote Hub UI (desktop bridge)
-    aliases: [start local session, local session window, electron bridge, startLocalSession]
-    description: Desktop app only. A remote Hub page loaded in Electron calls window.electronAPI.startLocalSession({hubUrl, projectId, agentId?, projectName?}). Main answers only for pages served by a configured remote Hub (remote-mode URL, saved servers, Remote Hubs keystore) and only for that Hub's own projects; the local UI and other pages get ok false. It finds the local project linked to that remote project, or (signing in with a saved sign-in when the Hub is not in Remote Hubs yet) asks whether to pick an existing folder or clone the repo. Clone picks a parent folder and runs git clone of the Hub git URL into <parent>/<project id> with the stored ahub_ key passed only for that command (never in .git/config or the remote URL); progress streams to the calling page over local-session:progress, and a failed clone removes what it wrote. The chosen or cloned folder is opened as a work-in-place project and linked, confirming before it adds the agenthub git remote (a fresh clone already matches). Before the window opens, main finishes the local server's first run (creates the local Owner from the OS user name, or marks onboarding complete) so the setup screen never shows. A folder that is not a git repo or a project with no hosted repo aborts and removes a project it just created. The session starts on the bundled server with the requested agent (by id or role) or the dev agent, in a window titled with the folder name; the next session for the same folder reuses that window. The window always talks to the local server, whatever the main window is connected to. The UI button that calls it is a separate feature.
-    route: /#/chat?session=<session-id>&agent=<agent-id>
-    steps:
-      - Run the desktop app in remote mode against a Hub that is also added under Remote Hubs
-      - From the remote page's devtools console, call window.electronAPI.startLocalSession({hubUrl:location.origin, projectId:'<remote project id>'})
-      - Choose Pick existing folder and pick a git folder, confirming the remote if offered; or choose Clone it and pick a parent folder
-      - Call it again for the same project
-    proof:
-      - The call resolves ok true with a sessionId, and a window titled with the folder name opens on that session, with no setup screen
-      - With Clone it, <parent>/<project id> holds the repo and its .git/config has no ahub_ key
-      - The second call resolves windowReused true and the same window shows the new session
-      - Calling it from the local UI window resolves ok false
-    paths:
-      - electron/local-session-bridge.ts
-      - electron/hub-repo-clone.ts
-      - electron/main.ts
-      - electron/preload.cjs
-      - electron/recent-folders.ts
-      - client/src/hooks/useOpenFolder.ts
-      - client/src/utils/openFolderProject.ts
-      - client/src/utils/navigation.ts
-
   - id: new-local-session
-    name: New local session from a remote Hub
+    name: Desktop-run sessions (runs on this computer)
     aliases:
       [
         new local session,
@@ -905,12 +902,11 @@ features:
         desktop-run session,
       ]
     description: >-
-      Desktop app only, on a remote Hub page. The first local session from a Hub asks "Allow <host> to run sessions on this computer?"; Allow turns on "Allow local sessions" for that Hub (Settings, Remote Hubs, where it can be turned off) and continues, Cancel stops quietly. A laptop icon next to New session in the sidebar creates a cloud session whose turns and terminal run on this machine, in the folder linked to the project, and opens it in the same window. The tooltip reads "New local session" when the project already has a linked folder on this machine, and "New local session (pick or clone a folder)" when it does not, in which case the app offers Pick existing folder or Clone it and links the result first. The session row shows a laptop icon and the header reads "Runs on <machine>". The owner can send messages from any device (the desktop app on that machine or another, web, mobile); the turn runs on the session's machine, and a line under the composer reads "Runs on <machine>". When the machine disconnects the composer stays enabled with "<machine> is offline. Your message will be sent when it reconnects."; a message sent then shows as queued with Cancel and runs when the machine reconnects, or is removed after a time limit with a note quoting it. With "Allow local sessions" turned off on that machine, a message is refused with that reason. Other org members see the composer read-only with "Runs on <machine>. Only its owner can send it messages." Automation the owner started on that session also runs, unless automated turns are turned off for that Hub in the desktop app. The desktop app on the machine shows a notice when a message from another device starts a turn there. The terminal and Code mode open only in the desktop app on the session's machine; elsewhere the terminal pane reads "Opens on <machine>" and the desktop app shows a disabled "Code mode: Opens on <machine>". Plain browsers and mobile do not show the create icon. Each new local session works in its own git worktree of the linked repo (under the desktop app's data folder), on a fresh branch agent-hub/<agent>/session-<id> cut from origin's default branch after a fetch; the linked folder itself is not touched. Turns, the terminal, background shells and the preview run in that worktree, with no branch guard, so branches can be created and switched freely. The header shows the checked-out branch next to "Runs on <machine>" and updates after each turn and when the terminal closes. When the fetch fails the branch is cut from the local default branch and a note in the session says so. Sessions whose conversation already started in the linked folder stay there. Finalize is enabled only in the desktop app on the session's machine (elsewhere it is disabled with "Runs on <machine>. Start Finalize from the desktop app there."). It runs on the machine first: "Finalize is running on <machine>", then a rebase onto the fetched base and the reviewer with the local CLI, with review fixes and rebase conflicts sent to the session agent as automated turns there; uncommitted tracked changes, a worktree on another branch or an offline machine stop it with "Finalize stopped on <machine>" and the reason, and the session stays local. Timeline rows of these steps read "On <machine>". At Build or Build and Review it stops after approval with "Approved on <machine>" and nothing pushed; a later Finalize press on the same commit continues from that approval. At Build and Push or Auto Merge, after approval the machine pushes whatever branch the worktree is on to the Hub, the Hub checks that branch out for the same session, the session stops being desktop-run, a "Forwarded to the Hub from <machine>" note says the Hub is starting checks, and the Hub run skips its review ("Approved on <machine> for this exact commit", "On the Hub") unless the head changed, then runs checks, push and merge. An older desktop app hands the session off first and the Hub reviews it. From then on it is an ordinary Hub session: web and mobile can send, and the next turn gets the earlier transcript as context. A failed hand-off leaves the session running on the machine with the reason in the stream. After a successful hand-off, and when the session is archived or deleted on the Hub, the machine removes the session's worktree (now if the app is connected, otherwise when it next connects). A worktree with uncommitted or untracked files is kept and a note in the session names the machine and folder; the session branch is deleted unless it has commits on no remote.
+      Desktop app only. A desktop-run session is a Hub session whose turns and terminal run on this machine, in the folder linked to the project, for example a card session of an epic whose run target is this computer (Settings, Remote Hubs must have "Allow local sessions" on for that Hub). The session row shows a laptop icon and the header reads "Runs on <machine>". The owner can send messages from any device (the desktop app on that machine or another, web, mobile); the turn runs on the session's machine, and a line under the composer reads "Runs on <machine>". When the machine disconnects the composer stays enabled with "<machine> is offline. Your message will be sent when it reconnects."; a message sent then shows as queued with Cancel and runs when the machine reconnects, or is removed after a time limit with a note quoting it. With "Allow local sessions" turned off on that machine, a message is refused with that reason. Other org members see the composer read-only with "Runs on <machine>. Only its owner can send it messages." Automation the owner started on that session also runs, unless automated turns are turned off for that Hub in the desktop app. The desktop app on the machine shows a notice when a message from another device starts a turn there. The terminal and Code mode open only in the desktop app on the session's machine; elsewhere the terminal pane reads "Opens on <machine>" and the desktop app shows a disabled "Code mode: Opens on <machine>". Plain browsers and mobile do not show the create icon. Each new local session works in its own git worktree of the linked repo (under the desktop app's data folder), on a fresh branch agent-hub/<agent>/session-<id> cut from origin's default branch after a fetch; the linked folder itself is not touched. Turns, the terminal, background shells and the preview run in that worktree, with no branch guard, so branches can be created and switched freely. The header shows the checked-out branch next to "Runs on <machine>" and updates after each turn and when the terminal closes. When the fetch fails the branch is cut from the local default branch and a note in the session says so. Sessions whose conversation already started in the linked folder stay there. Finalize is enabled only in the desktop app on the session's machine (elsewhere it is disabled with "Runs on <machine>. Start Finalize from the desktop app there."). It runs on the machine first: "Finalize is running on <machine>", then a rebase onto the fetched base and the reviewer with the local CLI, with review fixes and rebase conflicts sent to the session agent as automated turns there; uncommitted tracked changes, a worktree on another branch or an offline machine stop it with "Finalize stopped on <machine>" and the reason, and the session stays local. Timeline rows of these steps read "On <machine>". At Build or Build and Review it stops after approval with "Approved on <machine>" and nothing pushed; a later Finalize press on the same commit continues from that approval. At Build and Push or Auto Merge, after approval the machine pushes whatever branch the worktree is on to the Hub, the Hub checks that branch out for the same session, the session stops being desktop-run, a "Forwarded to the Hub from <machine>" note says the Hub is starting checks, and the Hub run skips its review ("Approved on <machine> for this exact commit", "On the Hub") unless the head changed, then runs checks, push and merge. An older desktop app hands the session off first and the Hub reviews it. From then on it is an ordinary Hub session: web and mobile can send, and the next turn gets the earlier transcript as context. A failed hand-off leaves the session running on the machine with the reason in the stream. After a successful hand-off, and when the session is archived or deleted on the Hub, the machine removes the session's worktree (now if the app is connected, otherwise when it next connects). A worktree with uncommitted or untracked files is kept and a note in the session names the machine and folder; the session branch is deleted unless it has commits on no remote.
     route: /#/chat
     steps:
-      - Run the desktop app connected to a remote Hub that is also added under Settings, Remote Hubs; with "Allow local sessions" off, the first click on the laptop icon asks to allow it
-      - In the sidebar, expand a project agent and hover the laptop icon next to New session
-      - Click it, then either pick a git folder for the project (confirming the git remote) or choose Clone it and pick a parent folder
+      - In the desktop app, sign in to a Hub under Settings, Remote Hubs and turn on "Allow local sessions" for it
+      - On the Hub, set an epic's run target to this computer and start one of its card sessions
       - Send a message in the new session, then send one from a plain browser or the phone and watch it run on the machine
       - Open the Terminal tab, run pwd and git branch --show-current, then git switch -c try-this and close the terminal
       - Quit the desktop app's runner (or turn off "Allow local sessions") while the session is open
@@ -918,23 +914,18 @@ features:
       - After the hand-off, open the session in a plain browser and send a message
       - Start a second local session, commit a change in its worktree without pushing, quit the desktop app, archive the session on the Hub, then reopen the app
     proof:
-      - The tooltip is "New local session (pick or clone a folder)" before linking and "New local session" after
-      - The new session opens in the same window, with a laptop icon in its sidebar row and "Runs on <machine>" in the header
+      - The session has a laptop icon in its sidebar row and "Runs on <machine>" in the header
       - The reply streams in from the local CLI and stays in the transcript after reload
       - The header shows the branch agent-hub/<agent>/session-<id>; the terminal's pwd is a session-<id> folder, not the linked folder, and the linked folder's branch is unchanged
       - git switch -c in the terminal is not blocked, and after closing the terminal the header shows try-this
       - 'With the runner gone, the composer is disabled and reads "Offline: <machine> is not connected"'
-      - The same Hub opened in a plain browser shows no laptop icon next to New session
       - Finalize with an uncommitted file posts "Finalize stopped on <machine>" naming the file and the header still reads "Runs on <machine>"
       - After committing, Finalize runs on the machine ("On <machine>" on its rebase and review rows); at Auto Merge, once the review approves, it posts "Forwarded to the Hub from <machine>", the "Runs on" label goes away and the Hub run starts at checks with its review shown as approved on the machine
       - The browser's composer is enabled after the hand-off and its message gets a reply from the Hub
       - After the hand-off the session-<id> folder under the app's runner-worktrees folder is gone
       - After reopening the app the second session's folder is gone, its branch is still in the linked repo, and the archived session has a note saying the branch was kept
     paths:
-      - client/src/components/LocalSessionAction.tsx
       - client/src/components/TopBar.tsx
-      - electron/local-session-bridge.ts
-      - electron/preload.cjs
       - server/desktop-runner/cloud-turn.ts
       - server/desktop-runner/session-runner.ts
       - server/desktop-runner/local-host.ts

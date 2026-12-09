@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { currentHubUrl } from '../LocalSessionAction';
+import { currentHubUrl } from '../../utils/currentHubUrl';
 import { useCodeModePanelBridge } from '../../hooks/useCodeModePanelBridge';
 import type { CodeModePanelApi, FileRef } from '../../utils/fileRef';
 import type { PanelLinkTarget } from '../../utils/navigation';

@@ -14,16 +14,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
 
   /**
-   * Import existing project on a Hub page: pick a folder on this computer and
-   * switch this window to the local server, whose import wizard opens with
-   * it. Resolves { ok: true, path } or { ok: false, cancelled?, error }.
-   */
-  openLocalFolder: () => ipcRenderer.invoke('local-folder:open'),
-
-  /** The local UI: a folder waiting to be imported after that switch, or null. */
-  takePendingLocalFolder: () => ipcRenderer.invoke('local-folder:take-pending'),
-
-  /**
    * Add project, From a Hub: ask where to clone a saved Hub's project and
    * clone it. Resolves { ok: true, path } or { ok: false, cancelled?, error }.
    */
@@ -116,44 +106,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** HEAD-check a published S3 release DMG. Resolves true / false, or null when the URL is not probeable. */
   probeInstallerUrl: (url) => ipcRenderer.invoke('agenthub-probe-installer', url),
 
-  /**
-   * Probe a remote hub's /api/health (and API key) from the main process so
-   * Test Connection isn't blocked by renderer CORS.
-   */
-  probeRemoteConnection: (url, apiKey) => ipcRenderer.invoke('agenthub-probe-remote', url, apiKey),
-
-  /** Read the connection config from the main process (file-backed). */
-  getConnectionConfig: () => ipcRenderer.sendSync('get-connection-config'),
-
-  /** Save connection config to the main process (file-backed). */
-  saveConnectionConfig: (config) => ipcRenderer.sendSync('save-connection-config', config),
-
-  /**
-   * Persist the JWT record `{ token, expiresAt, user }` to the main
-   * process so its webRequest interceptor can inject the Authorization
-   * header on every request (including the initial HTML load, before
-   * the React app boots). Pass `null` to clear.
-   */
-  saveAuthToken: (record) => ipcRenderer.sendSync('save-auth-token', record || null),
-
-  /** Read the persisted JWT record, or null if none stored. */
-  getAuthToken: () => ipcRenderer.sendSync('get-auth-token'),
-
-  /** Navigate the Electron window to the correct URL after an org switch. */
-  navigateToOrg: () => ipcRenderer.send('navigate-to-org'),
-
-  /** Read remote orgs from file-backed storage (survives origin changes). */
-  getRemoteOrgs: () => ipcRenderer.sendSync('get-remote-orgs'),
-
-  /** Save remote orgs to file-backed storage. */
-  saveRemoteOrgs: (orgs) => ipcRenderer.sendSync('save-remote-orgs', orgs),
-
-  /** Read the active org ID from file-backed storage. */
-  getActiveOrgId: () => ipcRenderer.sendSync('get-active-org-id'),
-
-  /** Save the active org ID to file-backed storage. */
-  saveActiveOrgId: (orgId) => ipcRenderer.sendSync('save-active-org-id', orgId),
-
   // ─── Desktop Notifications ──────────────────────────────────────
 
   /** Show a native desktop notification (fire-and-forget). */
@@ -195,58 +147,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
    */
   popOutPreview: (payload) => ipcRenderer.invoke('preview:pop-out', payload),
 
-  // ─── Local sessions from a remote Hub ───────────────────────────
-
-  /**
-   * Make sure a remote Hub project has a linked folder on this machine and
-   * return this machine's desktop runner id, so the page can create a session
-   * that runs here and open it in place. Present only on pages served by a
-   * configured remote Hub (main decides; the local UI and other pages never
-   * see it), and main checks every call again, including that `hubUrl` is
-   * the calling Hub. When no folder is linked yet, main asks the user to pick
-   * or clone one.
-   *
-   * @param {{ hubUrl: string, projectId: string, agentId?: string, projectName?: string }} payload
-   * @returns {Promise<{ ok: true, machineId: string, machineName: string, folderName: string } | { ok: false, error: string, cancelled?: true }>}
-   */
-  //
-  // localSessionStatus({ hubUrl, projectId }) answers whether that remote
-  // project already has a linked folder here: { linked, folderName? }.
-  ...(ipcRenderer.sendSync('local-session:allowed') === true
-    ? {
-        prepareLocalSession: (payload) => ipcRenderer.invoke('local-session:prepare', payload),
-        // This machine's desktop runner id. A desktop-run session whose
-        // `runsOn.machineId` matches can show its localhost preview here.
-        desktopRunnerMachineId: ipcRenderer.sendSync('local-session:machine-id') || null,
-        localSessionStatus: (payload) => ipcRenderer.invoke('local-session:status', payload),
-        // Open (or focus) the Code view for a desktop-run session this
-        // machine runs: ({ hubUrl, projectId, sessionId }) => { ok } | { ok: false, error }.
-        ...(codeModeSupported
-          ? { openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload) }
-          : {}),
-        // Focus the most recent Code view; resolves false when none is open.
-        focusCodeMode: () => ipcRenderer.invoke('code-mode:focus-last'),
-        // View > Code mode was picked. Returns an unsubscribe function.
-        onCodeModeRequest: (callback) => {
-          const handler = () => callback();
-          ipcRenderer.on('menu:code-mode', handler);
-          return () => ipcRenderer.removeListener('menu:code-mode', handler);
-        },
-        // Progress while a local session starts, e.g. clone output:
-        // callback({ projectId, message }). Returns an unsubscribe function.
-        onLocalSessionProgress: (callback) => {
-          const handler = (_event, data) => callback(data);
-          ipcRenderer.on('local-session:progress', handler);
-          return () => ipcRenderer.removeListener('local-session:progress', handler);
-        },
-      }
-    : {}),
   // The app's own local UI only (main decides): Code mode for sessions of the
-  // bundled local server. `codeModeLocalUi` tells the page it is that UI. Never
-  // present alongside the remote Hub block above, which main refuses here.
+  // bundled local server. `codeModeLocalUi` tells the page it is that UI.
   ...(ipcRenderer.sendSync('code-mode:local-ui') === true
     ? {
         codeModeLocalUi: true,
+        // The project to open on after saved remote-mode connections were
+        // turned into Hub projects; null otherwise. It stays pending until
+        // the page acknowledges it with the id it opened on.
+        peekStartupProjectId: () =>
+          ipcRenderer.sendSync('remote-mode-migration:peek-startup-project') || null,
+        acknowledgeStartupProjectId: (projectId) =>
+          ipcRenderer.sendSync('remote-mode-migration:ack-startup-project', projectId) === true,
+        // The start project became available after this page loaded (a slow
+        // migration). Returns an unsubscribe function.
+        onStartupProjectReady: (callback) => {
+          const handler = () => callback();
+          ipcRenderer.on('remote-mode-migration:startup-project-ready', handler);
+          return () =>
+            ipcRenderer.removeListener('remote-mode-migration:startup-project-ready', handler);
+        },
         desktopRunnerMachineId: ipcRenderer.sendSync('local-session:machine-id') || null,
         ...(codeModeSupported
           ? { openCodeMode: (payload) => ipcRenderer.invoke('code-mode:open', payload) }

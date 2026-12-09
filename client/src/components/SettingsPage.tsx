@@ -95,22 +95,7 @@ class SettingsErrorBoundary extends Component<any, { hasError: boolean; error: a
     return this.props.children;
   }
 }
-import {
-  testConnection,
-  getAuthHeaders,
-  getApiBase,
-  getServerBase,
-  reloadForOrgSwitch,
-} from '../utils/connection';
-import {
-  getOrgs,
-  getActiveOrg,
-  fetchOrgs,
-  createOrg,
-  updateOrg,
-  deleteOrg,
-  switchOrg,
-} from '../utils/orgs';
+import { getAuthHeaders, getApiBase, getServerBase } from '../utils/connection';
 import {
   Settings as SettingsIcon,
   Building2,
@@ -130,7 +115,6 @@ import {
   RefreshCw,
   Plus,
   Trash2,
-  ArrowRightLeft,
   GitBranch,
   Globe,
   ChevronDown,
@@ -196,411 +180,6 @@ function IconPickerGrid({ selected, color = '#6b7280', onSelect }: any) {
 // knob that has no coherent meaning here, and removes a footgun that
 // would let them put their own org into a state where the configured
 // `remoteUrl` disagrees with the actual page origin.
-const isElectronShell = () =>
-  typeof window !== 'undefined' && window.electronAPI?.isElectron === true;
-
-export function OrganizationsSection() {
-  const [orgsState, setOrgsState] = useState(() => getOrgs());
-  const [expandedOrgId, setExpandedOrgId] = useState<any>(null);
-  const [editForm, setEditForm] = useState<Record<string, any>>({});
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<any>(null);
-  const [showNewForm, setShowNewForm] = useState(false);
-  const [newForm, setNewForm] = useState({
-    name: '',
-    mode: 'local',
-    color: '#6366f1',
-    remoteUrl: '',
-    apiKey: '',
-  });
-
-  const activeOrg = getActiveOrg();
-  const orgs = orgsState?.orgs || [];
-  const inputClass =
-    'w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-gray-600 font-mono';
-  const labelClass = 'block text-xs text-gray-400 mb-1';
-
-  const COLOR_OPTIONS = [
-    '#6366f1',
-    '#ef4444',
-    '#f59e0b',
-    '#10b981',
-    '#3b82f6',
-    '#8b5cf6',
-    '#ec4899',
-    '#14b8a6',
-  ];
-
-  const refreshOrgs = () => setOrgsState(getOrgs());
-
-  // The in-memory cache is empty until fetchOrgs runs. Opening this tab
-  // before app init finishes (or after a reload that never reached it)
-  // otherwise paints a blank list even though the desktop file still has
-  // the saved servers.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetchOrgs();
-        if (!cancelled && res) setOrgsState(res);
-      } catch {
-        // Keep whatever getOrgs() already had.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const handleExpand = (orgId: any) => {
-    if (expandedOrgId === orgId) {
-      setExpandedOrgId(null);
-      return;
-    }
-    const org = orgs.find((o: any) => o.id === orgId);
-    setEditForm({
-      name: org.name,
-      mode: org.mode,
-      color: org.color,
-      remoteUrl: org.remote_url || org.remoteUrl || '',
-      apiKey: org.api_key || org.apiKey || '',
-    });
-    setExpandedOrgId(orgId);
-    setTestResult(null);
-  };
-
-  const handleSaveEdit = async (orgId: any) => {
-    await updateOrg(orgId, editForm);
-    refreshOrgs();
-    setExpandedOrgId(null);
-    if (activeOrg?.id === orgId) {
-      reloadForOrgSwitch();
-    }
-  };
-
-  const handleDelete = async (orgId: any) => {
-    if (await deleteOrg(orgId)) {
-      refreshOrgs();
-      setExpandedOrgId(null);
-      if (activeOrg?.id === orgId) {
-        reloadForOrgSwitch();
-      }
-    }
-  };
-
-  const handleSwitch = async (orgId: any) => {
-    await switchOrg(orgId);
-    reloadForOrgSwitch();
-  };
-
-  const handleTest = async (url: any, apiKey: any) => {
-    if (!url) {
-      setTestResult({ ok: false, message: 'Enter a server URL first.' });
-      return;
-    }
-    setTesting(true);
-    setTestResult(null);
-    const result = await testConnection(url, apiKey);
-    setTestResult(result);
-    setTesting(false);
-  };
-
-  const handleCreateOrg = async () => {
-    if (!newForm.name.trim()) return;
-    await createOrg(newForm);
-    refreshOrgs();
-    setShowNewForm(false);
-    setNewForm({ name: '', mode: 'local', color: '#6366f1', remoteUrl: '', apiKey: '' });
-  };
-
-  const renderModeToggle = (mode: any, onChange: any) => (
-    <div className="flex gap-3">
-      <button
-        onClick={() => onChange('local')}
-        className={`flex-1 py-3 px-4 rounded-lg border-2 transition-all text-sm font-medium ${
-          mode === 'local'
-            ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-            : 'border-gray-700 bg-gray-900 text-gray-400 hover:border-gray-600'
-        }`}
-      >
-        <div className="text-base mb-1 flex items-center gap-1.5">
-          <Monitor size={18} /> Local
-        </div>
-        <div className="text-xs text-gray-500">Server runs on this machine</div>
-      </button>
-      <button
-        onClick={() => onChange('remote')}
-        className={`flex-1 py-3 px-4 rounded-lg border-2 transition-all text-sm font-medium ${
-          mode === 'remote'
-            ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-            : 'border-gray-700 bg-gray-900 text-gray-400 hover:border-gray-600'
-        }`}
-      >
-        <div className="text-base mb-1 flex items-center gap-1.5">
-          <Cloud size={18} /> Remote
-        </div>
-        <div className="text-xs text-gray-500">Connect to a remote server</div>
-      </button>
-    </div>
-  );
-
-  const renderRemoteFields = (form: any, setForm: any, showTest: any = true) => (
-    <div className="space-y-3 mt-3">
-      <div>
-        <label className={labelClass}>Server URL</label>
-        <input
-          value={form.remoteUrl}
-          onChange={(e: any) => setForm((prev: any) => ({ ...prev, remoteUrl: e.target.value }))}
-          className={inputClass}
-          placeholder="https://my-server.example.com:3051"
-        />
-      </div>
-      <div>
-        <label className={labelClass}>API Key (optional)</label>
-        <input
-          type="text"
-          autoComplete="off"
-          data-1p-ignore
-          data-lpignore="true"
-          value={form.apiKey}
-          onChange={(e: any) => setForm((prev: any) => ({ ...prev, apiKey: e.target.value }))}
-          className={`${inputClass} font-mono text-xs`}
-          placeholder="Enter API key if server requires authentication"
-        />
-      </div>
-      {showTest && (
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => handleTest(form.remoteUrl, form.apiKey)}
-            disabled={testing}
-            className="bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white text-sm px-4 py-2 rounded-lg transition-colors"
-          >
-            <span className="flex items-center gap-1.5">
-              {testing ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" /> Testing...
-                </>
-              ) : (
-                <>
-                  <Plug size={14} /> Test
-                </>
-              )}
-            </span>
-          </button>
-          {testResult && (
-            <span className={`text-sm ${testResult.ok ? 'text-emerald-400' : 'text-red-400'}`}>
-              {testResult.ok ? '✓' : '✕'} {testResult.message}
-            </span>
-          )}
-        </div>
-      )}
-    </div>
-  );
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h3 className="text-lg font-semibold mb-4">Servers</h3>
-        <p className="text-xs text-gray-500 mb-4">
-          Servers are saved connections to Agent Hub. Each server has its own projects, members and
-          shared data. Switch servers to change which data you see.
-        </p>
-      </div>
-
-      {/* Org list */}
-      <div className="space-y-3">
-        {orgs.map((org: any) => {
-          const isActive = activeOrg?.id === org.id;
-          const isExpanded = expandedOrgId === org.id;
-
-          return (
-            <div key={org.id} className="bg-gray-800 rounded-xl overflow-hidden">
-              {/* Org row */}
-              <div
-                className="flex items-center gap-3 p-4 cursor-pointer hover:bg-gray-750 transition-colors"
-                onClick={() => handleExpand(org.id)}
-              >
-                <span
-                  className="w-4 h-4 rounded flex-shrink-0"
-                  style={{ backgroundColor: org.color }}
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-sm text-white">{org.name}</span>
-                    <span className="flex items-center gap-1 text-xs text-gray-500">
-                      {org.mode === 'remote' ? <Cloud size={12} /> : <Monitor size={12} />}
-                      {org.mode}
-                    </span>
-                    {isActive && (
-                      <span className="text-xs bg-emerald-900/50 text-emerald-400 px-1.5 py-0.5 rounded">
-                        Active
-                      </span>
-                    )}
-                  </div>
-                  {org.mode === 'remote' && (org.remote_url || org.remoteUrl) && (
-                    <p className="text-xs text-gray-500 truncate mt-0.5 font-mono">
-                      {org.remote_url || org.remoteUrl}
-                    </p>
-                  )}
-                </div>
-                {!isActive && (
-                  <button
-                    onClick={(e: any) => {
-                      e.stopPropagation();
-                      handleSwitch(org.id);
-                    }}
-                    className="text-xs bg-gray-700 hover:bg-gray-600 text-gray-300 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1"
-                  >
-                    <ArrowRightLeft size={12} /> Switch
-                  </button>
-                )}
-                <span className="text-gray-600 text-2xl leading-none flex items-center">
-                  {isExpanded ? '▲' : '▼'}
-                </span>
-              </div>
-
-              {/* Expanded edit form */}
-              {isExpanded && (
-                <div className="border-t border-gray-700 p-4 space-y-4">
-                  <div>
-                    <label className={labelClass}>Name</label>
-                    <input
-                      value={editForm.name || ''}
-                      onChange={(e: any) =>
-                        setEditForm((prev: any) => ({ ...prev, name: e.target.value }))
-                      }
-                      className={inputClass}
-                    />
-                  </div>
-
-                  <div>
-                    <label className={labelClass}>Color</label>
-                    <div className="flex gap-2">
-                      {COLOR_OPTIONS.map((c: any) => (
-                        <button
-                          key={c}
-                          onClick={() => setEditForm((prev: any) => ({ ...prev, color: c }))}
-                          className={`w-7 h-7 rounded-lg transition-all ${
-                            editForm.color === c
-                              ? 'ring-2 ring-white ring-offset-2 ring-offset-gray-800'
-                              : 'hover:scale-110'
-                          }`}
-                          style={{ backgroundColor: c }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-
-                  {isElectronShell() && (
-                    <div>
-                      <label className={labelClass}>Connection Mode</label>
-                      {renderModeToggle(editForm.mode, (mode: any) => {
-                        setEditForm((prev: any) => ({ ...prev, mode }));
-                        setTestResult(null);
-                      })}
-                    </div>
-                  )}
-
-                  {isElectronShell() &&
-                    editForm.mode === 'remote' &&
-                    renderRemoteFields(editForm, setEditForm)}
-
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      onClick={() => handleDelete(org.id)}
-                      disabled={orgs.length <= 1}
-                      className="text-xs text-red-400 hover:text-red-300 disabled:text-gray-600 disabled:cursor-not-allowed flex items-center gap-1 transition-colors"
-                    >
-                      <Trash2 size={12} /> Delete
-                    </button>
-                    <button
-                      onClick={() => handleSaveEdit(org.id)}
-                      className="bg-blue-600 hover:bg-blue-500 text-white text-sm px-4 py-2 rounded-lg transition-colors"
-                    >
-                      Save Changes
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Add Server */}
-      {showNewForm ? (
-        <div className="bg-gray-800 rounded-xl p-4 space-y-4 border border-dashed border-gray-600">
-          <h4 className="text-sm font-medium text-gray-300">New Server</h4>
-          <div>
-            <label className={labelClass}>Name</label>
-            <input
-              value={newForm.name}
-              onChange={(e: any) => setNewForm((prev: any) => ({ ...prev, name: e.target.value }))}
-              className={inputClass}
-              placeholder="e.g. Work, Production, Home Lab"
-            />
-          </div>
-
-          <div>
-            <label className={labelClass}>Color</label>
-            <div className="flex gap-2">
-              {COLOR_OPTIONS.map((c: any) => (
-                <button
-                  key={c}
-                  onClick={() => setNewForm((prev: any) => ({ ...prev, color: c }))}
-                  className={`w-7 h-7 rounded-lg transition-all ${
-                    newForm.color === c
-                      ? 'ring-2 ring-white ring-offset-2 ring-offset-gray-800'
-                      : 'hover:scale-110'
-                  }`}
-                  style={{ backgroundColor: c }}
-                />
-              ))}
-            </div>
-          </div>
-
-          {isElectronShell() && (
-            <div>
-              <label className={labelClass}>Connection Mode</label>
-              {renderModeToggle(newForm.mode, (mode: any) => {
-                setNewForm((prev: any) => ({ ...prev, mode }));
-                setTestResult(null);
-              })}
-            </div>
-          )}
-
-          {isElectronShell() &&
-            newForm.mode === 'remote' &&
-            renderRemoteFields(newForm, setNewForm)}
-
-          <div className="flex gap-2 pt-1">
-            <button
-              onClick={() => setShowNewForm(false)}
-              className="bg-gray-700 hover:bg-gray-600 text-gray-200 text-sm px-4 py-2 rounded-lg transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleCreateOrg}
-              disabled={!newForm.name.trim()}
-              className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-700 disabled:text-gray-500 text-white text-sm px-4 py-2 rounded-lg transition-colors disabled:cursor-not-allowed"
-            >
-              Create Server
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button
-          onClick={() => setShowNewForm(true)}
-          className="w-full py-3 rounded-xl border border-dashed border-gray-700 hover:border-gray-500 text-gray-400 hover:text-gray-200 text-sm transition-colors flex items-center justify-center gap-2"
-        >
-          <Plus size={16} /> Add Server
-        </button>
-      )}
-    </div>
-  );
-}
-
 /* GitHubAppSection removed — merged into unified GitHubSection */
 
 /**
@@ -4760,7 +4339,7 @@ function ServerLogsSection({ wsRef }: any) {
 
 /**
  * Shown for a This computer tab whose settings live on the desktop app's own
- * server while the window is pointed at a remote server.
+ * server when the window is not served by it (a development setup).
  */
 function LocalServerOnlyNotice({
   title,
@@ -4792,7 +4371,6 @@ const SETTINGS_TABS = [
   { id: 'browser-profiles', iconName: 'Cookie', text: 'Browser Profiles' },
   { id: 'approvals', iconName: 'ShieldCheck', text: 'Approvals' },
   { id: 'organization', iconName: 'Users', text: 'Server Members' },
-  { id: 'orgs', iconName: 'Building2', text: 'Servers' },
   // Desktop app in local mode: the remote Hubs it calls as the user.
   { id: 'remote-hubs', iconName: 'Cloud', text: 'Remote Hubs' },
   // Desktop app in local mode: whether other devices may reach this server.
@@ -4941,7 +4519,6 @@ export default function SettingsPage({
         if (scope === 'computer' && !electronShell) return false;
         if (scope === 'hub' && (!isAdminPlus || linkedHub)) return false;
         if (t.id === 'ai-providers' && !aiProvidersBridge()) return false;
-        if (t.id === 'orgs') return false;
         return true;
       }),
     [electronShell, isAdminPlus, linkedHub],
@@ -5134,9 +4711,8 @@ export default function SettingsPage({
                       <RemoteHubsSection wsRef={wsRef} />
                     ) : (
                       <LocalServerOnlyNotice title="Remote Hubs" testId="remote-hubs-remote-mode">
-                        This window is connected to a remote server, which has no saved Hub sign-ins
-                        of its own. Switch to the server that runs on this computer to sign in to
-                        other Hubs.
+                        Hub sign-ins are kept by the server that runs in the desktop app. This
+                        window is not using it.
                       </LocalServerOnlyNotice>
                     ))}
                   {tab === 'network-access' &&
@@ -5148,9 +4724,8 @@ export default function SettingsPage({
                         title="Network access"
                         testId="network-access-remote-mode"
                       >
-                        This window is connected to a remote server, so there is no local server
-                        here to open to other devices. Switch to the server that runs on this
-                        computer to change network access.
+                        Network access is a setting of the server that runs in the desktop app. This
+                        window is not using it.
                       </LocalServerOnlyNotice>
                     ))}
                   {tab === 'ai-providers' && aiProvidersBridge() && <AiProvidersSection />}
@@ -5165,7 +4740,6 @@ export default function SettingsPage({
                     <GlobalSkillsSection agents={agents} projects={projects} />
                   )}
                   {tab === 'github' && <GitHubSection />}
-                  {tab === 'orgs' && electronShell && <OrganizationsSection />}
 
                   {tab === 'usage' && <UsageSection />}
                   {tab === 'jobs' && isAdminPlus && <JobQueueSection />}

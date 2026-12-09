@@ -16,6 +16,8 @@ let mockJwt: any = null;
 
 import {
   appendAuthToWsUrl,
+  getApiBase,
+  getConnectionConfig,
   getAuthHeaders,
   getChatWsUrl,
   getWsUrl,
@@ -259,5 +261,35 @@ describe('getTerminalWsUrl machine id', () => {
 
   it('sends no machine id from a plain browser', () => {
     expect(getTerminalWsUrl('s1')).not.toContain('machineId=');
+  });
+});
+
+describe('desktop connection', () => {
+  beforeEach(() => {
+    mockJwt = null;
+    const store = new Map();
+    (globalThis as any).localStorage = {
+      getItem: (k: any) => (store.has(k) ? store.get(k) : null),
+      setItem: (k: any, v: any) => store.set(k, String(v)),
+      removeItem: (k: any) => store.delete(k),
+      clear: () => store.clear(),
+    };
+  });
+  afterEach(() => {
+    delete (globalThis as any).localStorage;
+    delete (window as any).electronAPI;
+  });
+
+  it('always uses the local server in the desktop app, even with a saved remote config', () => {
+    saveConnectionConfig({ mode: 'remote', remoteUrl: 'https://hub.example.test', apiKey: 'k' });
+    (window as any).electronAPI = { isElectron: true };
+    expect(getConnectionConfig()).toMatchObject({ mode: 'local', remoteUrl: '', apiKey: '' });
+    expect(getApiBase()).toBe('/api');
+    expect(getAuthHeaders()).toEqual({});
+  });
+
+  it('keeps a browser saved connection as it was', () => {
+    saveConnectionConfig({ mode: 'remote', remoteUrl: 'https://hub.example.test', apiKey: 'k' });
+    expect(getApiBase()).toBe('https://hub.example.test/api');
   });
 });
