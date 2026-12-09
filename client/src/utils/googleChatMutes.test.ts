@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { renderHook, waitFor } from '@testing-library/react';
 import {
   addAnnouncement,
   chatBadgeCount,
   createChatMuteStore,
   isSpaceQuiet,
+  useChatMutesSync,
 } from './googleChatMutes';
 
 function deferred<T>() {
@@ -174,5 +176,24 @@ describe('chatBadgeCount', () => {
     expect(
       chatBadgeCount(false, {}, { A: 2 }, { loaded: false, spaceIds: new Set<string>() }),
     ).toBe(0);
+  });
+});
+
+describe('useChatMutesSync across Hubs', () => {
+  it("reloads for another Hub and drops the earlier Hub's late list", async () => {
+    const api = makeApi();
+    const late = deferred<any>();
+    api.getGoogleChatMutes
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce({ spaceIds: ['hub-b-space'], revision: 1 });
+    const store = createChatMuteStore(api as any);
+    const { rerender } = renderHook(({ scope }) => useChatMutesSync(true, 'u1', store, scope), {
+      initialProps: { scope: 'local' },
+    });
+    rerender({ scope: 'https://hub-b.example.com' });
+    await waitFor(() => expect(ids(store)).toEqual(['hub-b-space']));
+    late.resolve({ spaceIds: ['local-space'], revision: 7 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ids(store)).toEqual(['hub-b-space']);
   });
 });

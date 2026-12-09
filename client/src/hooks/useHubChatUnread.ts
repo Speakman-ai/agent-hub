@@ -23,17 +23,21 @@ export interface HubChatUnreadApi {
  * while the Chat pane is closed. It reads the channel list, follows the
  * membership-filtered `hub_chat_*` events App re-dispatches on window, and
  * announces DMs and mentions through `onNotify`. A reset happens whenever the
- * signed-in user changes, so one account's counts never carry to the next.
+ * signed-in user or `scope` (the server answering Hub chat, see
+ * `gatewayHubScope`) changes, so one account's or Hub's counts never carry to
+ * the next.
  */
 export function useHubChatUnread({
   enabled,
   userId,
+  scope = 'local',
   isViewingChannel,
   onNotify,
   chatApi = api as unknown as HubChatUnreadApi,
 }: {
   enabled: boolean;
   userId: string | null;
+  scope?: string;
   /** True when this channel is open on screen, so its messages are read. */
   isViewingChannel: (channelId: string) => boolean;
   onNotify?: (notice: HubChatNotice) => void;
@@ -170,7 +174,7 @@ export function useHubChatUnread({
       window.removeEventListener('hub_chat_channel_update', onRefresh);
       window.removeEventListener('agenthub:ws_reconnected', onRefresh);
     };
-  }, [enabled, userId, apply, refresh, noteRead]);
+  }, [enabled, userId, scope, apply, refresh, noteRead]);
 
   // A mute that expires lifts its channel's count without a server event.
   const [now, setNow] = useState(() => Date.now());

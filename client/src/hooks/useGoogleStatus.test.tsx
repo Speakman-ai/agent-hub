@@ -33,4 +33,23 @@ describe('useGoogleStatus', () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.status).toEqual({ connected: false });
   });
+
+  it("refetches for another Hub and ignores the earlier Hub's late answer", async () => {
+    let resolveLocal!: (v: unknown) => void;
+    mockApi.getGoogleStatus
+      .mockReturnValueOnce(new Promise((r) => (resolveLocal = r)))
+      .mockResolvedValueOnce({ connected: true, grantedScopes: ['gmail'] });
+
+    const { result, rerender } = renderHook(({ scope }) => useGoogleStatus(0, scope), {
+      initialProps: { scope: 'local' },
+    });
+    rerender({ scope: 'https://hub-b.example.com' });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.status).toEqual({ connected: true, grantedScopes: ['gmail'] });
+
+    resolveLocal({ connected: false });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(result.current.status).toEqual({ connected: true, grantedScopes: ['gmail'] });
+    expect(mockApi.getGoogleStatus).toHaveBeenCalledTimes(2);
+  });
 });

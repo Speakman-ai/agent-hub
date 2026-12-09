@@ -90,8 +90,15 @@ export function isHubAssistantRole(role: string | null | undefined): boolean {
   return (role ?? '').trim().toLowerCase() === HUB_ASSISTANT_ROLE;
 }
 
+const HUB_ASSISTANT_GATEWAY_ID_RE = new RegExp(`^hub~[0-9a-f]{12}~${HUB_ASSISTANT_AGENT_ID}$`);
+
+/**
+ * Whether an agent id is the Server Agent: this server's, or a Hub's as the
+ * desktop gateway names it (`hub~<hub key>~__hub_assistant__`).
+ */
 export function isHubAssistantAgentId(id: string | null | undefined): boolean {
-  return id === HUB_ASSISTANT_AGENT_ID;
+  if (!id) return false;
+  return id === HUB_ASSISTANT_AGENT_ID || HUB_ASSISTANT_GATEWAY_ID_RE.test(id);
 }
 
 export function isHubWorkspacePane(value: unknown): value is HubWorkspacePane {

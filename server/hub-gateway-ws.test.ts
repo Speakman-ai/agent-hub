@@ -122,6 +122,8 @@ async function waitFor<T>(fn: () => T | undefined | null | false, ms = 3000): Pr
 let hub: FakeHub;
 let projects: Project[];
 let delivered: Array<Record<string, unknown>>;
+/** Delivery options per delivered event, same order as `delivered`. */
+let deliveryOpts: Array<Record<string, unknown> | undefined>;
 let gw: HubGatewayWs;
 let db: Database.Database;
 let prevBridge: RemoteHubBridge;
@@ -137,7 +139,10 @@ function makeGateway(opts: Parameters<typeof createHubGatewayWs>[1] = {}) {
       getProjects: () => projects,
       hasLocalSession: () => false,
       hasLocalMessage: () => false,
-      deliver: (e) => delivered.push(e),
+      deliver: (e, o) => {
+        delivered.push(e);
+        deliveryOpts.push(o as Record<string, unknown> | undefined);
+      },
       hasLocalClients: () => true,
     },
     { baseBackoffMs: 20, maxBackoffMs: 100, syncIntervalMs: 0, keepaliveMs: 0, ...opts },
@@ -146,11 +151,11 @@ function makeGateway(opts: Parameters<typeof createHubGatewayWs>[1] = {}) {
 }
 
 const target = () => ({ project: projects[0], link: projects[0].remoteLink! });
-/** Relayed events of a type, without the Hub tag every relayed event carries. */
+/** Relayed events of a type, without the Hub tags relayed events carry. */
 const relayed = (type: string) =>
   delivered
     .filter((e) => e.type === type)
-    .map(({ gatewayHub: _hub, ...rest }) => rest as Record<string, unknown>);
+    .map(({ gatewayHub: _hub, hubScope: _scope, ...rest }) => rest as Record<string, unknown>);
 /** Active-task snapshots relayed for one Hub, as their task lists. */
 const taskSnapshots = (hubUrl: string) =>
   delivered
@@ -166,6 +171,7 @@ beforeEach(async () => {
     { id: 'plain', name: 'plain', cwd: '/tmp/plain', agents: [] } as unknown as Project,
   ];
   delivered = [];
+  deliveryOpts = [];
   db = new Database(':memory:');
   setHubGatewayDb(db);
   clearHubGatewayStatuses();
@@ -318,6 +324,84 @@ describe('hub gateway websocket relay', () => {
       localSessionsOff: true,
       gatewayHub: hubKey(hub.url),
     });
+  });
+
+  it('relays Hub-level events only to UI sockets showing a project on that Hub, ids made local', async () => {
+    makeGateway().sync();
+    await waitFor(() => hub.sockets.length === 1);
+    hub.send({ type: 'reminder_update', ownerUserId: 'u1', reminder: { id: 'r1' } });
+    hub.send({
+      type: 'notification_created',
+      ownerUserId: 'u1',
+      notification: { id: 'n1', projectId: 'acme' },
+    });
+    hub.send({ type: 'hub_chat_message', recipientUserIds: ['u1'], message: { id: 'm1' } });
+    // A Hub-level event naming a project the desktop does not link still belongs to the person.
+    hub.send({ type: 'server_agent_offer_update', ownerUserId: 'u1', projectId: 'unlinked' });
+    await waitFor(() => relayed('server_agent_offer_update').length === 1);
+    expect(relayed('reminder_update')).toEqual([
+      { type: 'reminder_update', ownerUserId: 'u1', reminder: { id: 'r1' } },
+    ]);
+    expect(relayed('notification_created')[0]).toMatchObject({
+      notification: { id: 'n1', projectId: 'local-a' },
+    });
+    expect(relayed('hub_chat_message')).toHaveLength(1);
+    const hubLevel = ['reminder_update', 'notification_created', 'hub_chat_message'];
+    for (const [i, e] of delivered.entries()) {
+      if (!hubLevel.includes(e.type as string)) continue;
+      expect(e.gatewayHub).toBe(hubKey(hub.url));
+      // Same value as the client's gatewayHubScope, so a late frame can be checked.
+      expect(e.hubScope).toBe(hub.url.toLowerCase());
+      expect(deliveryOpts[i]).toEqual({ activeHub: hub.url.toLowerCase() });
+    }
+  });
+
+  it("relays a Hub's approvals by the active Hub, even for a project the desktop does not link", async () => {
+    makeGateway().sync();
+    await waitFor(() => hub.sockets.length === 1);
+    hub.send({
+      type: 'approval_requested',
+      approval: { id: 'ap1', projectId: 'unlinked', sessionId: 'hub-s9' },
+    });
+    hub.send({ type: 'approval_resolved', approvalId: 'ap0', projectId: 'acme' });
+    await waitFor(() => relayed('approval_resolved').length === 1);
+    expect(relayed('approval_requested')).toHaveLength(1);
+    expect(relayed('approval_resolved')[0]).toMatchObject({ projectId: 'local-a' });
+    for (const [i, e] of delivered.entries()) {
+      if (!String(e.type).startsWith('approval_')) continue;
+      expect(deliveryOpts[i]).toEqual({ activeHub: hub.url.toLowerCase() });
+    }
+  });
+
+  it("keeps the Server Agent's learned session in reconnect snapshots and live events", async () => {
+    // Learned when /api/me/hub-session was fetched for local-a.
+    await rememberGatewayIds(target(), [{ kind: 'session', id: 'hub-agent-s' }]);
+    hub.activeTasks = [
+      { sessionId: 'hub-agent-s', projectId: '__hub__', status: 'running' },
+      { sessionId: 'someone-elses', projectId: '__hub__', status: 'running' },
+      { sessionId: 's1', projectId: 'acme', status: 'running' },
+    ];
+    makeGateway().sync();
+    await waitFor(() => taskSnapshots(hub.url).some((t) => t.length === 2));
+    const tasks = taskSnapshots(hub.url).find((t) => t.length === 2)!;
+    expect(tasks.map((t) => t.sessionId).sort()).toEqual(['hub-agent-s', 's1']);
+    expect(tasks.find((t) => t.sessionId === 's1')).toMatchObject({ projectId: 'local-a' });
+
+    hub.send({ type: 'session-progress', sessionId: 'hub-agent-s', projectId: '__hub__' });
+    hub.send({ type: 'session-progress', sessionId: 'someone-elses', projectId: '__hub__' });
+    hub.send({ type: 'kanban_update', projectId: 'acme' });
+    await waitFor(() => relayed('kanban_update').length === 1);
+    expect(relayed('session-progress').map((e) => e.sessionId)).toEqual(['hub-agent-s']);
+  });
+
+  it('drops Hub-level events once no project on that Hub is linked', async () => {
+    makeGateway().sync();
+    await waitFor(() => hub.sockets.length === 1);
+    projects = projects.filter((p) => p.id !== 'local-a');
+    hub.send({ type: 'reminder_update', ownerUserId: 'u1', reminder: { id: 'r1' } });
+    hub.send({ type: 'kanban_update', projectId: 'acme' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(relayed('reminder_update')).toEqual([]);
   });
 
   it('relays events of a session it has not seen when its agent is in the linked project', async () => {

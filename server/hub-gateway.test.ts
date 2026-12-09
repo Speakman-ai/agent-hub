@@ -12,10 +12,13 @@ import {
   createHubGatewayMiddleware,
   GATEWAY_PROJECT_HEADER,
   hubGatewayFetch,
+  isFileRoute,
+  resolveRoute,
   HubGatewayError,
   hubGatewayStatus,
   localAgentId,
   localRedirectLocation,
+  lookupGatewayOwners,
   setHubGatewayDb,
   toLocalIds,
   toRemoteIds,
@@ -90,6 +93,12 @@ function fakeHubs(routes: Record<string, Record<string, Handler>>) {
     if (!handler) return json({ error: 'not found' }, 404);
     return handler(init, u);
   });
+}
+
+/** The REST gateway saw this session on local-a's Hub project. */
+async function rememberHubSession(id: string) {
+  const { rememberGatewayIds } = await import('./hub-gateway.js');
+  await rememberGatewayIds(targetOf('local-a'), [{ kind: 'session', id }]);
 }
 
 function targetOf(id: string) {
@@ -271,6 +280,63 @@ describe('project routes', () => {
     expect(seen!.headers.get('x-artifact-presentation')).toBe('inline');
     expect(seen!.headers.get('idempotency-key')).toBe('k1');
     expect(seen!.headers.get('content-type')).toBe('text/plain');
+  });
+
+  it('stores a chat attachment on the Hub that owns its session, bytes and name unchanged', async () => {
+    await rememberHubSession('hub-s1');
+    const seen: Array<{ url: string; headers: Headers; body: string }> = [];
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      seen.push({
+        url,
+        headers: new Headers(init.headers),
+        body: await new Response(init.body).text(),
+      });
+      return json({ url: '/uploads/x.png', filename: 'x.png' });
+    });
+    const app = makeApp();
+    const image = await request(app)
+      .post('/api/upload?sessionId=hub-s1')
+      .send({ dataUrl: 'data:image/png;base64,AAAA', filename: 'a.png' });
+    expect(image.body).toEqual({ url: '/uploads/x.png', filename: 'x.png' });
+    const file = await request(app)
+      .post('/api/upload/file?sessionId=hub-s1')
+      .set('Content-Type', 'application/pdf')
+      .set('X-Filename', 'r%20q.pdf')
+      .send(Buffer.from('%PDF-bytes'));
+    expect(file.status).toBe(200);
+    expect(seen.map((c) => c.url)).toEqual([
+      `${HUB_A}/api/upload?sessionId=hub-s1`,
+      `${HUB_A}/api/upload/file?sessionId=hub-s1`,
+    ]);
+    expect(JSON.parse(seen[0].body)).toEqual({
+      dataUrl: 'data:image/png;base64,AAAA',
+      filename: 'a.png',
+    });
+    expect(seen[1].body).toBe('%PDF-bytes');
+    expect(seen[1].headers.get('x-filename')).toBe('r%20q.pdf');
+    expect(seen[1].headers.get('x-api-key')).toBe(KEYS[HUB_A]);
+  });
+
+  it('keeps uploads for local and desktop-run sessions, or naming no session, on this server', async () => {
+    const { setDesktopRunnerSystemPrompt, clearDesktopRunnerSystemPrompt } =
+      await import('./desktop-runner/turn-context.js');
+    localSessions.add('local-s');
+    await rememberHubSession('runs-here');
+    setDesktopRunnerSystemPrompt('runs-here', 'prompt');
+    try {
+      const app = makeApp();
+      for (const path of [
+        '/api/upload',
+        '/api/upload?sessionId=local-s',
+        '/api/upload?sessionId=runs-here',
+      ]) {
+        const res = await request(app).post(path).send({ dataUrl: 'data:,', filename: 'a.txt' });
+        expect(res.body.local, path).toBe(true);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      clearDesktopRunnerSystemPrompt('runs-here');
+    }
   });
 
   it('passes a Hub redirect on without following it', async () => {
@@ -922,6 +988,258 @@ describe('session, agent and message routing', () => {
     await request(app).get('/api/projects/local-b/sessions').expect(200);
     const res = await request(app).get('/api/sessions/s-b2').set(GATEWAY_PROJECT_HEADER, 'local-a');
     expect(res.body).toEqual({ id: 's-b2' });
+  });
+});
+
+describe('Hub-level surfaces', () => {
+  const PATHS: Array<[method: 'get' | 'post' | 'put' | 'delete', path: string]> = [
+    ['get', '/api/me/reminders?status=all'],
+    ['post', '/api/me/reminders'],
+    ['get', '/api/me/todos'],
+    ['get', '/api/me/server-agent/offers?status=open'],
+    ['post', '/api/me/hub-session'],
+    ['put', '/api/me/hub-model'],
+    ['get', '/api/me/notification-preferences'],
+    ['get', '/api/me/approvals'],
+    ['get', '/api/notifications/unread-count'],
+    ['post', '/api/notifications/read-all'],
+    ['get', '/api/google/gmail/threads?max=5'],
+    ['get', '/api/auth/google/status'],
+    ['get', '/api/chat/channels'],
+    ['post', '/api/chat/channels/c1/messages'],
+    // Site policy and summaries follow the same Hub as the approvals they judge.
+    ['get', '/api/me/approval-rules'],
+    ['delete', '/api/me/approval-rules/r1'],
+    ['get', '/api/me/browser-profiles'],
+    ['put', '/api/me/browser-profiles/p1/domain-policies/example.com'],
+    ['get', '/api/me/dashboard'],
+    ['get', '/api/me/work'],
+  ];
+
+  it('forwards each prefix to the Hub of the project the UI shows, as the signed-in user', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      json({ from: new URL(url).origin, projectId: 'acme' }),
+    );
+    const app = makeApp();
+    for (const [method, path] of PATHS) {
+      const res = await request(app)[method](path).set(GATEWAY_PROJECT_HEADER, 'local-a').send({});
+      expect(res.status, path).toBe(200);
+      // Same path on the Hub; ids in the answer are made local.
+      expect(res.body, path).toEqual({ from: HUB_A, projectId: 'local-a' });
+    }
+    const sent = calls();
+    expect(
+      sent.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`),
+    ).toEqual(PATHS.map(([m, p]) => `${m.toUpperCase()} ${p}`));
+    for (const c of sent) {
+      expect(c.url.startsWith(`${HUB_A}/`)).toBe(true);
+      expect(c.headers.get('x-api-key')).toBe(KEYS[HUB_A]);
+    }
+  });
+
+  it('switches Hub with the project header', async () => {
+    fetchMock.mockImplementation(async (url: string) => json({ from: new URL(url).origin }));
+    const app = makeApp();
+    const a = await request(app).get('/api/me/reminders').set(GATEWAY_PROJECT_HEADER, 'local-a');
+    const b = await request(app).get('/api/me/reminders').set(GATEWAY_PROJECT_HEADER, 'local-b');
+    expect(a.body).toEqual({ from: HUB_A });
+    expect(b.body).toEqual({ from: HUB_B });
+  });
+
+  it('answers locally for a local project, no project, an unknown project or a non-gateway link', async () => {
+    projects.push(linked('not-gateway', HUB_A, 'old', false));
+    const app = makeApp();
+    for (const [method, path] of PATHS) {
+      for (const hint of ['plain', null, 'missing', 'not-gateway']) {
+        const req = request(app)[method](path);
+        const res = await (hint ? req.set(GATEWAY_PROJECT_HEADER, hint) : req).send({});
+        expect(res.body.local, `${path} ${hint}`).toBe(true);
+      }
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the picker groups, all-project rules and the Google OAuth callback local', async () => {
+    const app = makeApp();
+    for (const path of [
+      '/api/me/project-groups',
+      '/api/me/rules',
+      '/api/me',
+      '/api/auth/google/callback?code=x',
+      '/api/chatty',
+    ]) {
+      const res = await request(app).get(path).set(GATEWAY_PROJECT_HEADER, 'local-a');
+      expect(res.body.local, path).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('never forwards an agent caller', async () => {
+    const app = makeApp({ agentCaller: true });
+    for (const [method, path] of PATHS) {
+      const res = await request(app)[method](path).set(GATEWAY_PROJECT_HEADER, 'local-a').send({});
+      expect(res.body.local, path).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('maps an offline Hub to hub_offline and a dead sign-in to hub_auth, never a local 401', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const app = makeApp();
+    const off = await request(app).get('/api/me/reminders').set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(off.status).toBe(502);
+    expect(off.body).toMatchObject({ code: 'hub_offline', projectId: 'local-a' });
+
+    fakeHubs({ [HUB_B]: { 'GET /api/notifications': () => json({ error: 'no' }, 401) } });
+    const rejected = await request(app)
+      .get('/api/notifications')
+      .set(GATEWAY_PROJECT_HEADER, 'local-b');
+    expect(rejected.status).toBe(422);
+    expect(rejected.body).toMatchObject({ code: 'hub_auth', projectId: 'local-b' });
+
+    bridgeSignedOut.add(HUB_A);
+    const signedOut = await request(app)
+      .get('/api/chat/channels')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(signedOut.status).toBe(422);
+    expect(signedOut.body).toMatchObject({ code: 'hub_auth', projectId: 'local-a' });
+  });
+
+  it('does not attribute sessions named in other Hub-level answers to the shown project', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/notifications': () =>
+          json({ notifications: [{ id: 'n1', session_id: 'elsewhere-s', agent_id: 'x' }] }),
+      },
+    });
+    const res = await request(makeApp())
+      .get('/api/notifications')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.status).toBe(200);
+    expect(await lookupGatewayOwners('session', 'elsewhere-s')).toEqual([]);
+  });
+
+  it('names the Server Agent alike in session and agent, so its session lists come from that Hub', async () => {
+    const hubAgent = { id: '__hub_assistant__', name: 'Server Agent', projectId: '__hub__' };
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/me/hub-session': () =>
+          json({
+            session: { id: 'hub-s1', agent_id: '__hub_assistant__', engine: 'claude-code' },
+            agent: hubAgent,
+          }),
+        'GET /api/agents/__hub_assistant__/sessions': () =>
+          json([{ id: 'hub-s1', agent_id: '__hub_assistant__' }]),
+        'GET /api/agents/__hub_assistant__/archived-sessions': () => json([]),
+      },
+    });
+    const app = makeApp();
+    const res = await request(app)
+      .get('/api/me/hub-session')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    const agentId = `${NS_A}__hub_assistant__`;
+    expect(res.body.agent.id).toBe(agentId);
+    expect(res.body.session.agent_id).toBe(agentId);
+
+    const sessions = await request(app)
+      .get(`/api/agents/${encodeURIComponent(res.body.agent.id)}/sessions`)
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(sessions.body).toEqual([{ id: 'hub-s1', agent_id: agentId }]);
+    const archived = await request(app)
+      .get(`/api/agents/${encodeURIComponent(res.body.agent.id)}/archived-sessions`)
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(archived.status).toBe(200);
+    expect(calls().map((c) => `${new URL(c.url).origin}${new URL(c.url).pathname}`)).toEqual([
+      `${HUB_A}/api/me/hub-session`,
+      `${HUB_A}/api/agents/__hub_assistant__/sessions`,
+      `${HUB_A}/api/agents/__hub_assistant__/archived-sessions`,
+    ]);
+  });
+
+  it('learns the Server Agent session it hands out, so its calls reach that Hub', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'POST /api/me/hub-session': () =>
+          json({ session: { id: 'hub-s1', agent_id: 'server-agent' } }),
+        'GET /api/sessions/hub-s1/messages': () => json([]),
+      },
+    });
+    const app = makeApp();
+    const res = await request(app)
+      .post('/api/me/hub-session')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(res.body.session.agent_id).toBe(`${NS_A}server-agent`);
+    const msgs = await request(app).get('/api/sessions/hub-s1/messages');
+    expect(msgs.status).toBe(200);
+    expect(calls().map((c) => new URL(c.url).pathname)).toEqual([
+      '/api/me/hub-session',
+      '/api/sessions/hub-s1/messages',
+    ]);
+  });
+});
+
+describe('file bodies', () => {
+  it('keeps a JSON Google Chat attachment byte for byte, both ways', async () => {
+    const file = '{"projectId":"local-a","agent_id":"' + NS_A + 'dev"}';
+    let sent = '';
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/content')) {
+        return new Response(file, { headers: { 'Content-Type': 'application/json' } });
+      }
+      sent = await new Response(init.body).text();
+      return json({ attachmentDataRef: { resourceName: 'r1' } });
+    });
+    const app = makeApp();
+    await request(app)
+      .post('/api/google/chat/spaces/AAA/attachments')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .set('Content-Type', 'application/json')
+      .set('X-Filename', 'data.json')
+      .send(file);
+    expect(sent).toBe(file);
+    const down = await request(app)
+      .get('/api/google/chat/spaces/AAA/messages/m1/attachments/a1/content')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a');
+    expect(down.text).toBe(file);
+  });
+
+  it('treats every raw-body route the gateway forwards as a file route', async () => {
+    const { readFileSync, readdirSync } = await import('node:fs');
+    const dir = new URL('.', import.meta.url).pathname;
+    const sources = [
+      ...readdirSync(`${dir}routes`).map((f) => `${dir}routes/${f}`),
+      ...readdirSync(dir).map((f) => `${dir}${f}`),
+    ].filter((f) => f.endsWith('.ts') && !f.includes('.test.'));
+    const RAW_ROUTE_RE =
+      /(?:router|app)\.(post|put|patch)\(\s*'([^']+)',\s*(?:[^,]*,\s*)?express\.raw/g;
+    const found: Array<[string, string]> = [];
+    for (const file of sources) {
+      for (const m of readFileSync(file, 'utf8').matchAll(RAW_ROUTE_RE)) {
+        found.push([m[1].toUpperCase(), m[2].replace(/:[A-Za-z]+/g, 'x')]);
+      }
+    }
+    expect(found.length).toBeGreaterThan(3);
+    localSessions = new Set();
+    await rememberHubSession('x');
+    const deps = {
+      findProject: (id: string) =>
+        projects.find((p) => p.id === id) ?? (id === 'x' ? projects[0] : null),
+      getProjects: () => projects,
+      hasLocalSession: () => false,
+      hasLocalMessage: () => false,
+    };
+    for (const [method, path] of found) {
+      const [pathname, search = ''] = path.split('?');
+      const route = await resolveRoute(
+        deps,
+        method,
+        pathname,
+        new URLSearchParams(search || 'sessionId=x'),
+        'local-a',
+      ).catch(() => null);
+      if (!route) continue;
+      expect(isFileRoute(method, route.path), `${method} ${path}`).toBe(true);
+    }
   });
 });
 

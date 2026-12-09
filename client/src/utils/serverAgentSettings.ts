@@ -14,6 +14,7 @@ import {
 import { api } from './api';
 import { getAuthRecord } from './auth';
 import { getServerBase } from './connection';
+import { useGatewayHubScope } from '../hooks/useGatewayHubScope';
 
 export { DEFAULT_SERVER_AGENT_NAME };
 
@@ -28,9 +29,11 @@ function sessionTag(token: unknown): string {
 /**
  * Server, signed-in user and session. The session tag makes a sign-out and
  * sign-in as the same user a new account, even though nothing renders the
- * Server Agent while signed out.
+ * Server Agent while signed out. In the desktop the Server Agent of a Hub
+ * project is that Hub's, so the shown Hub (`useGatewayHubScope`) is part of it.
  */
 function useAccountKey(): string {
+  const hubScope = useGatewayHubScope();
   let user = '';
   let session = '';
   try {
@@ -40,7 +43,7 @@ function useAccountKey(): string {
   } catch {
     user = '';
   }
-  return `${getServerBase()}\n${user}\n${session}`;
+  return `${getServerBase()}\n${hubScope}\n${user}\n${session}`;
 }
 
 export const {

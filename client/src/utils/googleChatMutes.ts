@@ -151,14 +151,16 @@ export function muteLoadRetryMs(attempt: number): number {
 }
 
 /**
- * Keep the mute list in sync for the signed-in user: load on sign-in and on
- * WebSocket reconnect, and apply pushes from other tabs and devices. A failed
- * initial load is retried with backoff, since notifications wait for it.
+ * Keep the mute list in sync for the signed-in user: load on sign-in, on a
+ * change of `scope` (the server answering Google calls, see `gatewayHubScope`)
+ * and on WebSocket reconnect, and apply pushes from other tabs and devices. A
+ * failed initial load is retried with backoff, since notifications wait for it.
  */
 export function useChatMutesSync(
   enabled: boolean,
   userId: string | null,
   store: ChatMuteStore = chatMuteStore(),
+  scope: string = 'local',
 ): void {
   useEffect(() => {
     store.reset();
@@ -184,7 +186,7 @@ export function useChatMutesSync(
       window.removeEventListener(MUTES_EVENT, onEvent);
       window.removeEventListener(WS_RECONNECTED_EVENT, onReconnect);
     };
-  }, [enabled, userId, store]);
+  }, [enabled, userId, store, scope]);
 }
 
 /**

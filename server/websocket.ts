@@ -51,7 +51,13 @@ import { buildAwaitingInputSnapshotLenient } from './awaiting-input.js';
 import { buildPreviewSnapshotEvents } from './preview/preview-snapshot.js';
 import { buildFinalizeSnapshotEvents } from './finalize/finalize-snapshot.js';
 import { subscribeToJob, isJobFinished } from './provisioning/orchestrator.js';
-import { SNAPSHOTS_RESYNC_FRAME, type LinkedSnapshotType } from './hub-gateway-ws.js';
+import {
+  SNAPSHOTS_RESYNC_FRAME,
+  type LinkedSnapshotType,
+  type RelayDeliveryOptions,
+} from './hub-gateway-ws.js';
+import { gatewayHubOfProject } from './hub-gateway.js';
+import { ACTIVE_PROJECT_FRAME, HUB_LEVEL_EVENT_TYPES } from '../shared/utils/hubLevelSurfaces.js';
 
 function isSharedReadableSession(sessionId: string): boolean {
   return isReviewerSession(sessionId);
@@ -152,7 +158,7 @@ export default function createWebSocket(
 ): {
   wss: WebSocketServer;
   broadcast: BroadcastFn;
-  deliverRelayed: (data: Record<string, unknown>) => void;
+  deliverRelayed: (data: Record<string, unknown>, opts?: RelayDeliveryOptions) => void;
 } {
   // Route upgrades explicitly instead of letting `ws` claim every path on the
   // HTTP server. The terminal channel and preview HMR proxy have their own
@@ -470,6 +476,13 @@ export default function createWebSocket(
   const findProjectLocal = (projectId: string) =>
     getProjects().find((p) => p.id === projectId) ?? null;
 
+  // The project each desktop window shows (`active_project` frame). Hub-level
+  // events follow it: a Hub's go to windows showing one of its projects, this
+  // server's own to every other window.
+  const activeProjectBySocket = new WeakMap<WsClient, string | null>();
+  const activeHubOf = (client: WsClient): string | null =>
+    gatewayHubOfProject(findProjectLocal, activeProjectBySocket.get(client));
+
   const broadcastFilterDeps: BroadcastFilterDeps = {
     resolveProjectId: resolveProjectIdFromEvent,
     findProject: findProjectLocal,
@@ -497,8 +510,10 @@ export default function createWebSocket(
     const msg = JSON.stringify(data);
     if (data.suppressWebSocket !== true) {
       const perViewer = viewerSerializer(data, msg);
+      const hubLevel = typeof data.type === 'string' && HUB_LEVEL_EVENT_TYPES.has(data.type);
       wss.clients.forEach((client: WsClient) => {
         if (client.readyState !== WsClient.OPEN) return;
+        if (hubLevel && activeHubOf(client)) return;
         const stamp = getWsAuthVisibility(client as AuthStampedWs);
         if (!shouldDeliverBroadcast(data, stamp, broadcastFilterDeps)) {
           return;
@@ -546,10 +561,11 @@ export default function createWebSocket(
    * the UI sockets. Unlike `broadcast` it runs none of the server-side
    * fan-out: notifications, triggers and the epic manager ran on the Hub.
    */
-  function deliverRelayed(data: Record<string, unknown>): void {
+  function deliverRelayed(data: Record<string, unknown>, opts: RelayDeliveryOptions = {}): void {
     const msg = JSON.stringify(data);
     wss.clients.forEach((client: WsClient) => {
       if (client.readyState !== WsClient.OPEN) return;
+      if (opts.activeHub !== undefined && activeHubOf(client) !== opts.activeHub) return;
       const stamp = getWsAuthVisibility(client as AuthStampedWs);
       if (!shouldDeliverBroadcast(data, stamp, broadcastFilterDeps)) return;
       client.send(msg);
@@ -910,6 +926,14 @@ export default function createWebSocket(
         void streamLogTailBackfill(ws, sub, cursor, seedRequested);
       } else if (type === 'ping') {
         ws.send(JSON.stringify({ type: 'pong' }));
+      } else if (type === ACTIVE_PROJECT_FRAME) {
+        const projectId = msg.projectId;
+        activeProjectBySocket.set(
+          ws,
+          typeof projectId === 'string' && projectId.length > 0 && projectId.length <= 200
+            ? projectId
+            : null,
+        );
       } else if (type === SNAPSHOTS_RESYNC_FRAME) {
         // A desktop gateway whose UI reconnected: everything a connect sends.
         for (const event of connectReplayEvents(stamp)) {

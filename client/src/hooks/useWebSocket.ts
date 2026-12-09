@@ -1,5 +1,11 @@
 import { useRef, useCallback, useEffect, useState } from 'react';
 import { getChatWsUrl } from '../utils/connection';
+import {
+  activeProjectFrame,
+  getGatewayHubScope,
+  onGatewayProjectHintChange,
+} from '../utils/gatewayProject';
+import { hubLevelEventApplies } from '@shared/utils/hubLevelSurfaces';
 
 const RECONNECT_DELAY = 2000;
 const MAX_RECONNECT_DELAY = 30000;
@@ -37,6 +43,8 @@ export function useWebSocket(onMessage: any) {
       setConnected(true);
       setReconnecting(false);
       reconnectDelay.current = RECONNECT_DELAY;
+      // Hub-level events (reminders, inbox, Hub chat) follow the shown project.
+      ws.send(activeProjectFrame());
 
       // Start ping interval for keepalive + half-open detection.
       awaitingPongRef.current = false;
@@ -65,6 +73,9 @@ export function useWebSocket(onMessage: any) {
       try {
         const data = JSON.parse(event.data);
         if (data.type === 'pong') return; // keepalive response
+        // A Hub-level event sent just before a switch to another Hub (or to
+        // local) belongs to the source no longer shown.
+        if (!hubLevelEventApplies(data, getGatewayHubScope())) return;
         onMessageRef.current?.(data);
       } catch (e: any) {
         console.error('Failed to parse WS message:', e);
@@ -91,6 +102,15 @@ export function useWebSocket(onMessage: any) {
       ws.close();
     };
   }, []);
+
+  useEffect(
+    () =>
+      onGatewayProjectHintChange((projectId) => {
+        const ws = wsRef.current;
+        if (ws?.readyState === WebSocket.OPEN) ws.send(activeProjectFrame(projectId));
+      }),
+    [],
+  );
 
   useEffect(() => {
     connect();

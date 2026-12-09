@@ -356,10 +356,13 @@ export default function GoogleChatPage({
   onOpenConnectionsSettings,
   onSessionStarted,
   onOpenSession,
+  cacheUserKey,
 }: {
   onOpenConnectionsSettings?: () => void;
   onSessionStarted?: (session: SessionWire) => void;
   onOpenSession?: (target: { sessionId: string; agentId: string }) => void;
+  /** Key of this person's read-state caches; per Hub (`hubScopedUserKey`). Defaults to the user id. */
+  cacheUserKey?: string | null;
 }) {
   const [status, setStatus] = useState<GoogleStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -408,7 +411,8 @@ export default function GoogleChatPage({
   >({});
   // Unread dots for the list (see googleChatUnread.ts): Google read positions
   // per space, and what this browser has shown the user.
-  const unreadUserId = getAuthRecord()?.user?.id ?? null;
+  const unreadUserId =
+    cacheUserKey === undefined ? (getAuthRecord()?.user?.id ?? null) : cacheUserKey;
   const [googleRead, setGoogleRead] = useState<GoogleReadCache>(() => loadGoogleRead(unreadUserId));
   const readStateInFlightRef = useRef<Set<string>>(new Set());
   const [seen, setSeen] = useState<SeenStore>(() => loadSeen(unreadUserId));

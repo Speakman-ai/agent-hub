@@ -489,7 +489,8 @@ import {
   createRunnerSessionRow,
 } from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
-import { createHubGatewayWs } from './hub-gateway-ws.js';
+import { createHubGatewayWs, type RelayDeliveryOptions } from './hub-gateway-ws.js';
+import { createHubUploadFallback } from './hub-gateway-uploads.js';
 import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import { createDevServerCommandApproval } from './desktop-runner/dev-server-approval.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
@@ -1873,6 +1874,9 @@ app.use('/uploads', express.static(UPLOADS_DIR, { setHeaders: setUploadHeaders }
 // artifacts/replays. Keep local static first so files written before S3 was
 // enabled remain readable; missing local files fall through to a signed S3 GET.
 app.use('/uploads', createObjectUploadFallback(createUploadStore(config, UPLOADS_DIR)));
+// Desktop: a file not held here may belong to a Hub-served session; ask the
+// gateway projects' Hubs (no-op outside local mode or without gateway links).
+app.use('/uploads', createHubUploadFallback({ getProjects }));
 
 // Design artifact files: `<dataDir>/designs/<designId>/*` → `/design-files/<designId>/*`.
 // Each design's directory is its own mount root so path traversal (../..) can't
@@ -3293,7 +3297,8 @@ const MAX_QUEUE_SIZE = 10;
 
 // Desktop app: live events and session frames of Hub-linked projects go
 // through one upstream socket per Hub. Inert without linked projects.
-let relayToUi: ((event: Record<string, unknown>) => void) | null = null;
+let relayToUi: ((event: Record<string, unknown>, opts?: RelayDeliveryOptions) => void) | null =
+  null;
 let localUiSockets: (() => boolean) | null = null;
 const hubGatewayWs = LOCAL_MODE
   ? createHubGatewayWs({
@@ -3301,7 +3306,7 @@ const hubGatewayWs = LOCAL_MODE
       getProjects,
       hasLocalSession: (id) => !!stmts!.getSession.get(id),
       hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
-      deliver: (event) => relayToUi?.(event),
+      deliver: (event, opts) => relayToUi?.(event, opts),
       hasLocalClients: () => localUiSockets?.() ?? false,
     })
   : undefined;

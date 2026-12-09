@@ -220,6 +220,63 @@ describe('createChatPushStore bootstrap', () => {
   });
 });
 
+describe('createChatPushStore reset (another server answers)', () => {
+  it("re-reads from the new server, accepts its lower versions and drops the old one's late answers", async () => {
+    const B: SpaceUnread = { ...A, spaceName: 'spaces/B', count: 1, version: 2 };
+    const late = deferred<unknown>();
+    const api = fakeApi({
+      listGoogleChatUnread: vi
+        .fn()
+        .mockResolvedValueOnce({ spaces: [A], total: 2, version: 5 })
+        .mockReturnValueOnce(late.promise)
+        .mockResolvedValueOnce({ spaces: [B], total: 1, version: 2 }),
+    });
+    const { store } = await startedStore(api);
+    expect(store.getState().unread).toEqual({ 'spaces/A': A });
+
+    // A refresh from the earlier server is still in flight at the switch.
+    const stale = store.refreshUnread();
+    store.reset();
+    expect(store.getState().unread).toEqual({});
+    await vi.waitFor(() => expect(store.getState().unread).toEqual({ 'spaces/B': B }));
+
+    late.resolve({ spaces: [A], total: 2, version: 9 });
+    await stale;
+    expect(store.getState().unread).toEqual({ 'spaces/B': B });
+    expect(api.ensureGoogleChatSubscription).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('createChatPushStore reset with overlapping reads', () => {
+  it("does not let the earlier server's settling read undo the new server's pending read", async () => {
+    const X: SpaceUnread = { ...A, spaceName: 'spaces/X', count: 2, version: 3 };
+    const readOnA = deferred<unknown>();
+    const readOnB = deferred<unknown>();
+    const api = fakeApi({
+      listGoogleChatUnread: vi.fn().mockResolvedValue({ spaces: [X], total: 2, version: 3 }),
+      markGoogleChatSpaceRead: vi
+        .fn()
+        .mockReturnValueOnce(readOnA.promise)
+        .mockReturnValueOnce(readOnB.promise),
+    });
+    const { store } = await startedStore(api);
+    expect(store.getState().unread).toEqual({ 'spaces/X': X });
+
+    void store.markRead('X', null);
+    store.reset();
+    await vi.waitFor(() => expect(store.getState().unread).toEqual({ 'spaces/X': X }));
+    // Same space and boundary on the new server, still in flight.
+    void store.markRead('X', null);
+    expect(store.getState().unread).toEqual({});
+
+    readOnA.resolve({ spaceName: 'spaces/X', count: 0, lastMessageTime: null, version: 99 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.getState().unread).toEqual({});
+    readOnB.resolve({ spaceName: 'spaces/X', count: 0, lastMessageTime: null, version: 4 });
+    await vi.waitFor(() => expect(store.getState().unread).toEqual({}));
+  });
+});
+
 describe('createChatPushStore ordering (by server version, never arrival)', () => {
   it('keeps an event newer than a snapshot that was in flight', async () => {
     const snapshot = deferred<any>();

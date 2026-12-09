@@ -41,6 +41,7 @@ import {
 } from '@shared/utils/approvals';
 import { notificationProjectName, type ProjectNameSource } from '@shared/utils/notificationProject';
 import ApprovalActions, { APPROVAL_WS_EVENT } from './ApprovalActions';
+import { useGatewayHubScope } from '../hooks/useGatewayHubScope';
 
 /** App re-dispatches `notification_created` / `notification_read` WS frames on this event. */
 export const NOTIFICATION_WS_EVENT = 'agenthub:notification';
@@ -75,7 +76,13 @@ function badgeLabel(count: number): string {
   return count > 99 ? '99+' : String(count);
 }
 
-export default function NotificationBell({
+/** The inbox follows the shown project's Hub: another Hub means a fresh inbox. */
+export default function NotificationBell(props: NotificationBellProps) {
+  const scope = useGatewayHubScope();
+  return <NotificationBellInbox key={scope} {...props} />;
+}
+
+function NotificationBellInbox({
   onOpenTarget,
   onOpenSettings,
   placement = 'below',

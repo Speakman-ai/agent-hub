@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../utils/api';
 import type { GoogleStatusLike } from '../utils/googleSurface';
 
@@ -9,43 +9,37 @@ import type { GoogleStatusLike } from '../utils/googleSurface';
  * Gmail / Sheets / Drive later). Best-effort: failures resolve to a
  * disconnected status so navigation simply hides the surface rather than
  * throwing. Re-fetches whenever `nonce` changes so callers can refresh after an
- * OAuth round-trip.
+ * OAuth round-trip, and whenever `scope` (the server answering Hub-level calls,
+ * see `gatewayHubScope`) changes, dropping any answer from the earlier one.
  */
-export function useGoogleStatus(nonce: number = 0) {
+export function useGoogleStatus(nonce: number = 0, scope: string = 'local') {
   const [status, setStatus] = useState<GoogleStatusLike>(null);
   const [loading, setLoading] = useState(true);
+  // Bumped per fetch: only the newest request may set state.
+  const requestRef = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const load = useCallback(async () => {
+    const request = ++requestRef.current;
     setLoading(true);
     try {
       const next = await api.getGoogleStatus();
-      setStatus(next);
+      if (request === requestRef.current) setStatus(next);
       return next;
     } catch {
-      setStatus({ connected: false });
+      if (request === requestRef.current) setStatus({ connected: false });
       return null;
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .getGoogleStatus()
-      .then((next: any) => {
-        if (!cancelled) setStatus(next);
-      })
-      .catch(() => {
-        if (!cancelled) setStatus({ connected: false });
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    setStatus(null);
+    void load();
     return () => {
-      cancelled = true;
+      requestRef.current += 1;
     };
-  }, [nonce]);
+  }, [nonce, scope, load]);
 
-  return { status, loading, refresh };
+  return { status, loading, refresh: load };
 }

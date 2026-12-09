@@ -224,6 +224,7 @@ import {
   isHubRoute,
   isHubWorkspacePane,
   HUB_ASSISTANT_AGENT_ID,
+  isHubAssistantAgentId,
   type HubWorkspacePane,
 } from '@shared/utils/hub';
 import { useGoogleStatus } from './hooks/useGoogleStatus';
@@ -293,9 +294,16 @@ import {
 import { api } from './utils/api';
 import {
   gatewayProjectHeaders,
-  projectIdForAgent,
+  hubScopedUserKey,
   setGatewayProjectHint,
+  gatewayHubScope,
+  valueForHubScope,
+  updateForHubScope,
+  applyIfHubScopeCurrent,
+  type HubScoped,
 } from './utils/gatewayProject';
+import { resolveShownProjectId } from './utils/shownProject';
+import { useGatewayHubScope } from './hooks/useGatewayHubScope';
 import { openSummariesChannel } from './utils/summariesChannel';
 import { shouldSuppressToast } from './utils/toastPolicy';
 import {
@@ -497,6 +505,7 @@ import { mergeIncomingMessage } from './utils/mergeIncomingMessage';
 import { deriveSessionTimelineMarkers } from '@shared/utils/sessionTimeline';
 import { shouldAutoPresentArtifact } from '@shared/utils/artifactView';
 
+const NO_ANNOUNCEMENTS: Record<string, number> = {};
 const useAiSignInGuide = createUseAiSignInGuide({ useCallback, useEffect, useRef, useState });
 const aiSignInGuideStorage = {
   getItem: (key: string) => localStorage.getItem(key),
@@ -540,14 +549,14 @@ function HubApp({
     // Never restore the hidden Hub assistant as the active agent: it is absent
     // from GET /api/projects, so it can't resolve on reload and would fall
     // through to a project agent's session.
-    return stored && stored !== HUB_ASSISTANT_AGENT_ID && !isOrganizationAgentId(stored)
+    return stored && !isHubAssistantAgentId(stored) && !isOrganizationAgentId(stored)
       ? stored
       : null;
   });
   const setActiveAgentId = useCallback((id: any) => {
     // Hidden Hub and organization agents are focused in memory only: they are absent from
     // GET /api/projects and belong to one Server, so they must not be restored on reload.
-    if (id && id !== HUB_ASSISTANT_AGENT_ID && !isOrganizationAgentId(id))
+    if (id && !isHubAssistantAgentId(id) && !isOrganizationAgentId(id))
       localStorage.setItem('activeAgentId', id);
     _setActiveAgentId(id);
   }, []);
@@ -607,7 +616,9 @@ function HubApp({
   const [hubMobileTab, setHubMobileTab] = useState<'assistant' | HubWorkspacePane>(() =>
     parseHubPane(initialNavigation.hubPane || hubPaneFromLegacyView(initialNavigation.view)),
   );
-  const [hubAgent, setHubAgent] = useState<any>(null);
+  // The Server Agent and its session belong to the Hub (or local server) that
+  // answered; under another Hub they read as missing (`valueForHubScope`).
+  const [hubAgentEntry, setHubAgentEntry] = useState<HubScoped<any> | null>(null);
   // The organization agent behind an open organization chat (not in the project agent list).
   const [organizationChatAgent, setOrganizationChatAgent] = useState<any>(null);
   // The organization that chat belongs to, so its Computer can name its owner.
@@ -627,7 +638,7 @@ function HubApp({
   );
   // The live per-user Hub assistant session id, resolved from GET /api/me/hub.
   // The Hub composer binds and sends ONLY to this session — never a project row.
-  const [hubSessionId, setHubSessionId] = useState<string | null>(null);
+  const [hubSessionEntry, setHubSessionEntry] = useState<HubScoped<string> | null>(null);
   const [hubClearing, setHubClearing] = useState(false);
   const [showSwitcher, setShowSwitcher] = useState(false);
   const [showForward, setShowForward] = useState(false);
@@ -967,7 +978,17 @@ function HubApp({
   // Per-user Google connection status — gates the global Calendar surface in
   // navigation (shown only when connected). The connection lives in Settings ->
   // Account; Calendar is NOT a per-project surface.
-  const { status: googleStatus } = useGoogleStatus();
+  // Which server's Hub-level data the window shows: the shown project's Hub,
+  // or this server. Hub-level state held here reloads when it changes.
+  const hubScope = useGatewayHubScope();
+  const hubAgent = valueForHubScope(hubAgentEntry, hubScope);
+  const hubSessionId = valueForHubScope(hubSessionEntry, hubScope);
+  // Async Hub-level answers check this before touching state: one that
+  // arrives after a switch belongs to a Hub no longer shown.
+  const hubScopeRef = useRef(hubScope);
+  hubScopeRef.current = hubScope;
+  const currentHubScope = useCallback(() => hubScopeRef.current, []);
+  const { status: googleStatus } = useGoogleStatus(0, hubScope);
   const googleCalendarNavVisible = shouldShowCalendarNav(googleStatus);
   const googleGmailNavVisible = shouldShowGmailNav(googleStatus);
   const [deploymentsProjectId, setDeploymentsProjectId] = useState<any>(
@@ -1260,7 +1281,7 @@ function HubApp({
     const sessionId = activeSessionIdRef.current;
     const row = sessionsRef.current.find((session: any) => session.id === sessionId);
     rememberPreSimpleTarget(
-      agentId === HUB_ASSISTANT_AGENT_ID ? null : agentId,
+      isHubAssistantAgentId(agentId) ? null : agentId,
       sessionId,
       row?.session_mode,
     );
@@ -4394,7 +4415,7 @@ function HubApp({
   // Reconcile streamed-only state (e.g. the finalize run in `useFinalizeRun`)
   // after a mid-session WS drop by fanning out `agenthub:ws_reconnected`.
   useWsReconnectBroadcast(connected);
-  useGoogleChatPushBootstrap(connected);
+  useGoogleChatPushBootstrap(connected, undefined, hubScope);
   const googleChatPush = useGoogleChatPush();
   // New Google Chat messages for the signed-in user only: the proxy reads with
   // the caller's own Google connection, and pushed events for any other Hub
@@ -4406,15 +4427,21 @@ function HubApp({
   // Messages announced since the Chat pane was last open, per space, so a later
   // mute drops what that space already contributed. Drives the sidebar and Hub
   // tab badges when push is not active.
-  const [chatAnnouncedSinceOpen, setChatAnnouncedSinceOpen] = useState<Record<string, number>>({});
+  // Kept per Hub scope: another Hub's announcements are not this one's unread.
+  const [chatAnnouncedEntry, setChatAnnouncedEntry] = useState<HubScoped<
+    Record<string, number>
+  > | null>(null);
+  const chatAnnouncedSinceOpen = valueForHubScope(chatAnnouncedEntry, hubScope) ?? NO_ANNOUNCEMENTS;
   useEffect(() => {
-    if (chatPaneOpen) setChatAnnouncedSinceOpen({});
+    if (chatPaneOpen) setChatAnnouncedEntry(null);
   }, [chatPaneOpen]);
   const chatEnabled = !!googleStatus?.connected && chatConsent(googleStatus).canRead;
   const chatUserId = getAuthRecord()?.user?.id || null;
-  useChatMutesSync(chatEnabled, chatUserId);
+  useChatMutesSync(chatEnabled, chatUserId, undefined, hubScope);
   const chatMutes = useChatMutes();
-  const googleUnreadSpaces = useGoogleChatUnreadSpaces(chatUserId);
+  // Browser-held Chat read state is kept per Hub, like the rest of its data.
+  const chatCacheUserKey = hubScopedUserKey(chatUserId, hubScope);
+  const googleUnreadSpaces = useGoogleChatUnreadSpaces(chatCacheUserKey);
   const googleChatBadge = chatBadgeCount(
     googleChatPush.pushActive,
     googleChatPush.unread,
@@ -4432,9 +4459,13 @@ function HubApp({
       document.hasFocus() &&
       getOpenChatSpace() === spaceId,
     onNotify: (notice) => {
-      unreadSpacesStore().markUnread(chatUserId, notice.spaceId);
+      unreadSpacesStore().markUnread(chatCacheUserKey, notice.spaceId);
       if (!chatPaneOpenRef.current)
-        setChatAnnouncedSinceOpen((prev) => addAnnouncement(prev, notice));
+        setChatAnnouncedEntry((prev) =>
+          updateForHubScope(prev, hubScopeRef.current, NO_ANNOUNCEMENTS, (bySpace) =>
+            addAnnouncement(bySpace, notice),
+          ),
+        );
       const more = notice.count > 1 ? ` (+${notice.count - 1} more)` : '';
       setToasts((prev: any) => [
         ...prev,
@@ -4470,9 +4501,10 @@ function HubApp({
   }, [connected]);
   // Toasts and desktop notices read the stored prefs; refresh them on every
   // (re)connect so a change saved on another device applies here too.
+  // Another Hub has its own prefs, so a switch reloads them too.
   useEffect(() => {
     if (connected) loadNotificationPrefs();
-  }, [connected]);
+  }, [connected, hubScope]);
   const hubChatPaneOpen = currentView === 'hub' && (hubPane === 'chat' || hubMobileTab === 'chat');
   const hubChatPaneOpenRef = useRef(hubChatPaneOpen);
   hubChatPaneOpenRef.current = hubChatPaneOpen;
@@ -4483,6 +4515,7 @@ function HubApp({
   const hubChatUnread = useHubChatUnread({
     enabled: hubChatReady,
     userId: chatUserId,
+    scope: hubScope,
     isViewingChannel: isViewingHubChatChannelRef.current,
     // Toast only: the OS notice for DMs and mentions comes from
     // `notification_created`, like every other category.
@@ -4764,7 +4797,7 @@ function HubApp({
         // before it resolves, normal restore must still run.
         const onHubSurface =
           currentViewRef.current === 'hub' || !!hubPaneFromLegacyView(currentViewRef.current);
-        if (onHubSurface && hubSessionIdRef.current && agentId !== HUB_ASSISTANT_AGENT_ID) {
+        if (onHubSurface && hubSessionIdRef.current && !isHubAssistantAgentId(agentId)) {
           return;
         }
 
@@ -5213,40 +5246,6 @@ function HubApp({
     setCurrentView('settings:notifications');
     setSidebarOpen(false);
   }, []);
-
-  useEffect(() => {
-    if (currentView !== 'hub' && !hubPaneFromLegacyView(currentView)) return;
-    let cancelled = false;
-    const req = api.getHubSession();
-    req
-      .then((body: any) => {
-        if (cancelled) return;
-        const session = body?.session;
-        const agent = body?.agent;
-        if (agent) setHubAgent(agent);
-        if (session?.id) {
-          setHubSessionId(session.id);
-          pendingSessionIdRef.current = session.id;
-          if (agent?.id) setActiveAgentId(agent.id);
-          setActiveSessionId(session.id);
-          if (session.engine) setSessionEngine(session.engine);
-          if (session.model) setSessionModel(session.model);
-        }
-      })
-      .catch(() => {
-        // Hub assistant is unavailable; workspace panes still render. Leave
-        // hubSessionId null so the assistant composer stays locked rather than
-        // sending into whatever project session happens to be active.
-        setHubSessionId(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Fetch the Hub session once per Hub visit — NOT on pane/tab switches.
-    // Depending on hubPane / hubMobileTab re-ran this on every Dashboard→Org
-    // switch and re-stamped agent/session/engine/model, clobbering an in-flight
-    // composer model persist. currentView flips only on entering/leaving Hub.
-  }, [currentView, setActiveAgentId]);
 
   // Keep the active agent aligned with the open session's owner (cross-project switches).
   useLayoutEffect(() => {
@@ -6358,18 +6357,25 @@ function HubApp({
     setSessionEngine(engine);
     setSessionModel(model);
     setSessions((prev: any) =>
-      prev.map((s: any) => (s.agent_id === HUB_ASSISTANT_AGENT_ID ? { ...s, engine, model } : s)),
+      prev.map((s: any) => (isHubAssistantAgentId(s.agent_id) ? { ...s, engine, model } : s)),
     );
+    const scope = hubScopeRef.current;
     try {
-      const saved = await api.putHubModel({ engine, model });
-      setSessionEngine(saved.engine);
-      setSessionModel(saved.model);
-      setSessions((prev: any) =>
-        prev.map((s: any) =>
-          s.agent_id === HUB_ASSISTANT_AGENT_ID
-            ? { ...s, engine: saved.engine, model: saved.model }
-            : s,
-        ),
+      await applyIfHubScopeCurrent(
+        scope,
+        currentHubScope,
+        api.putHubModel({ engine, model }),
+        (saved) => {
+          setSessionEngine(saved.engine);
+          setSessionModel(saved.model);
+          setSessions((prev: any) =>
+            prev.map((s: any) =>
+              isHubAssistantAgentId(s.agent_id)
+                ? { ...s, engine: saved.engine, model: saved.model }
+                : s,
+            ),
+          );
+        },
       );
     } catch (err: any) {
       // Revert the optimistic stamp so the picker reflects reality.
@@ -6377,9 +6383,7 @@ function HubApp({
       setSessionModel(prevModel);
       setSessions((prev: any) =>
         prev.map((s: any) =>
-          s.agent_id === HUB_ASSISTANT_AGENT_ID
-            ? { ...s, engine: prevEngine, model: prevModel }
-            : s,
+          isHubAssistantAgentId(s.agent_id) ? { ...s, engine: prevEngine, model: prevModel } : s,
         ),
       );
       showToast(err?.message || 'Failed to save Hub model', 'error', 5000);
@@ -6403,21 +6407,24 @@ function HubApp({
     if (hubClearing) return;
     if (!window.confirm('Clear this Hub chat? History is archived for a day.')) return;
     setHubClearing(true);
+    const scope = hubScopeRef.current;
     try {
       handleCancel();
-      const body = await api.clearHubSession();
-      const session = body?.session as { id?: string; engine?: string; model?: string } | undefined;
-      if (session?.id) {
+      await applyIfHubScopeCurrent(scope, currentHubScope, api.clearHubSession(), (body) => {
+        const session = body?.session as
+          | { id?: string; engine?: string; model?: string }
+          | undefined;
+        if (!session?.id) return;
         // Clear mints a FRESH Hub session — advance the canonical Hub id too,
         // or the composer stays locked (activeSessionId !== hubSessionId) until
         // the user leaves Hub and the GET re-runs.
-        setHubSessionId(session.id);
+        setHubSessionEntry({ scope, value: session.id });
         pendingSessionIdRef.current = session.id;
         setActiveSessionId(session.id);
         setMessages([]);
         if (session.engine) setSessionEngine(session.engine);
         if (session.model) setSessionModel(session.model);
-      }
+      });
     } catch (err: any) {
       showToast(err?.message || 'Failed to clear Hub chat', 'error', 5000);
     } finally {
@@ -6776,14 +6783,20 @@ function HubApp({
     // chat" (the text arrives, the video doesn't, the user has no idea why).
     let uploadedImages: any[] = [];
     if (images.length > 0) {
+      // Name the session so a Hub's session keeps its attachments on that Hub.
+      // A desktop-run session's turn reads them on this machine instead.
+      const sessionRow =
+        sessionsRef.current.find((row: any) => row.id === sessionId) ||
+        sessionsByIdRef.current.get(sessionId);
+      const uploadSessionId = sessionRow?.runner_machine_id ? null : sessionId;
       try {
         uploadedImages = await Promise.all(
           images.map((img: any) => {
             if (isPersistedUploadAttachment(img)) return img;
             if ((img.type === 'video' || img.type === 'file') && img.file) {
-              return api.uploadFile(img.file);
+              return api.uploadFile(img.file, uploadSessionId);
             }
-            return api.uploadImage(img.dataUrl, img.name);
+            return api.uploadImage(img.dataUrl, img.name, uploadSessionId);
           }),
         );
       } catch (err: any) {
@@ -7411,20 +7424,29 @@ function HubApp({
   // project currently displayed (kanban/wiki/etc.) and fall back to the
   // project owning the active agent, then the first project.
   const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
-  const currentProjectId = useMemo(() => {
-    if (
-      currentView.startsWith('settings') &&
-      settingsProjectId &&
-      projects.some((project) => project.id === settingsProjectId)
-    ) {
-      return settingsProjectId;
-    }
-    const routed = projectIdFromRoute(currentView);
-    if (routed) return routed;
-    if (workflowEditRoute) return workflowEditRoute.projectId;
-    if (routeProjectId) return routeProjectId;
-    return projectIdForAgent(projects, activeAgentId) || projects[0]?.id || null;
-  }, [currentView, workflowEditRoute, routeProjectId, projects, activeAgentId, settingsProjectId]);
+  const [lastShownProjectId, setLastShownProjectId] = useState<string | null>(null);
+  const currentProjectId = useMemo(
+    () =>
+      resolveShownProjectId({
+        currentView,
+        projects,
+        settingsProjectId,
+        routedProjectId: projectIdFromRoute(currentView) ?? null,
+        workflowProjectId: workflowEditRoute?.projectId ?? null,
+        routeProjectId,
+        activeAgentId,
+        lastShownProjectId,
+      }),
+    [
+      currentView,
+      workflowEditRoute,
+      routeProjectId,
+      projects,
+      activeAgentId,
+      settingsProjectId,
+      lastShownProjectId,
+    ],
+  );
 
   useEffect(() => {
     // Settings routes carry a tab, not a project. Retain the displayed project
@@ -7432,9 +7454,51 @@ function HubApp({
     if (!currentView.startsWith('settings')) setSettingsProjectId(currentProjectId);
   }, [currentView, currentProjectId]);
 
+  // A layout effect: pages keyed by `gatewayHubScope` remount on a Hub switch
+  // and fetch in their own effects, which must already send the new project.
+  useLayoutEffect(() => {
+    setGatewayProjectHint(
+      currentProjectId,
+      gatewayHubScope(projects.find((p: any) => p.id === currentProjectId)),
+    );
+    if (currentProjectId) setLastShownProjectId(currentProjectId);
+  }, [currentProjectId, projects]);
+
   useEffect(() => {
-    setGatewayProjectHint(currentProjectId);
-  }, [currentProjectId]);
+    if (currentView !== 'hub' && !hubPaneFromLegacyView(currentView)) return;
+    let cancelled = false;
+    const scope = hubScope;
+    const req = api.getHubSession();
+    req
+      .then((body: any) => {
+        if (cancelled || hubScopeRef.current !== scope) return;
+        const session = body?.session;
+        const agent = body?.agent;
+        if (agent) setHubAgentEntry({ scope, value: agent });
+        if (session?.id) {
+          setHubSessionEntry({ scope, value: session.id });
+          pendingSessionIdRef.current = session.id;
+          if (agent?.id) setActiveAgentId(agent.id);
+          setActiveSessionId(session.id);
+          if (session.engine) setSessionEngine(session.engine);
+          if (session.model) setSessionModel(session.model);
+        }
+      })
+      .catch(() => {
+        // Hub assistant is unavailable; workspace panes still render. Leave
+        // hubSessionId null so the assistant composer stays locked rather than
+        // sending into whatever project session happens to be active.
+        if (!cancelled && hubScopeRef.current === scope) setHubSessionEntry(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Fetch the Hub session once per Hub visit — NOT on pane/tab switches.
+    // Depending on hubPane / hubMobileTab re-ran this on every Dashboard→Org
+    // switch and re-stamped agent/session/engine/model, clobbering an in-flight
+    // composer model persist. currentView flips only on entering/leaving Hub.
+    // A different Hub (or local) means a different Server Agent session.
+  }, [currentView, setActiveAgentId, hubScope]);
 
   // Build the handler map inline — useKeyboardShortcuts reads the latest map
   // via a ref, so rebuilding on every render is cheap and avoids stale closures.
@@ -9282,6 +9346,7 @@ function HubApp({
                 currentView === 'gmail' ||
                 currentView === 'support-overview' ? (
                 <HubPage
+                  key={hubScope}
                   pane={
                     currentView === 'hub'
                       ? hubPane
@@ -9391,6 +9456,7 @@ function HubApp({
                   }
                   googleChat={
                     <GoogleChatPage
+                      cacheUserKey={chatCacheUserKey}
                       onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
                       onSessionStarted={handleOpenCreatedSession}
                       onOpenSession={({ sessionId, agentId }) =>
