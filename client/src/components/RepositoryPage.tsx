@@ -264,7 +264,7 @@ function ReadmeCard({ readme, projectId }: any) {
   );
 }
 
-function FileBlobView({ projectId, branch, filePath, onBack }: any) {
+function FileBlobView({ projectId, branch, filePath, onBack, highlightLine }: any) {
   const [file, setFile] = useState<any>(null);
   const [error, setError] = useState<any>(null);
   const [copied, setCopied] = useState(false);
@@ -319,8 +319,14 @@ function FileBlobView({ projectId, branch, filePath, onBack }: any) {
 
   const lines =
     typeof file?.content === 'string' ? file.content.replace(/\n$/, '').split('\n') : [];
+  const highlightRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (file && highlightLine) highlightRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [file, highlightLine]);
   const lang = languageFromPath(filePath);
-  const markdown = isMarkdownPath(filePath) && file?.content;
+  // A requested line needs the numbered source, so a deep link into a Markdown
+  // file shows its source rather than the rendered document.
+  const markdown = isMarkdownPath(filePath) && file?.content && !highlightLine;
 
   return (
     <div className="space-y-3" data-testid="repo-file-page">
@@ -370,7 +376,14 @@ function FileBlobView({ projectId, branch, filePath, onBack }: any) {
             <pre className="text-[12px] leading-[20px] overflow-x-auto m-0 rounded-none bg-gh-canvas p-0">
               <code className={lang ? `language-${lang}` : undefined}>
                 {lines.map((line: string, i: number) => (
-                  <span key={i} className="flex hover:bg-gh-subtle">
+                  <span
+                    key={i}
+                    ref={highlightLine === i + 1 ? highlightRef : undefined}
+                    data-testid={highlightLine === i + 1 ? 'repo-blob-highlight' : undefined}
+                    className={`flex hover:bg-gh-subtle ${
+                      highlightLine === i + 1 ? 'bg-amber-500/15' : ''
+                    }`}
+                  >
                     <span className="w-12 flex-shrink-0 text-right pr-4 text-gh-muted select-none">
                       {i + 1}
                     </span>
@@ -531,7 +544,14 @@ export default function RepositoryPage(props: any) {
   return <RepositoryPageInner key={props?.projectId} {...props} />;
 }
 
-function RepositoryPageInner({ projectId, project, onOpenPulls, onOpenRunners, onToast }: any) {
+function RepositoryPageInner({
+  projectId,
+  project,
+  onOpenPulls,
+  onOpenRunners,
+  onToast,
+  initialFile,
+}: any) {
   const [view, setView] = useState<'code' | 'commits' | 'branches'>('code');
   const [branchData, setBranchData] = useState<any>(null);
   const [selectedBranch, setSelectedBranch] = useState('');
@@ -560,8 +580,19 @@ function RepositoryPageInner({ projectId, project, onOpenPulls, onOpenRunners, o
   const [treeError, setTreeError] = useState<string | null>(null);
   /** Hosted repo with no branch ref yet — empty, not broken. */
   const [isEmptyRepo, setIsEmptyRepo] = useState(false);
-  const [dirPath, setDirPath] = useState('');
-  const [filePath, setFilePath] = useState<string | null>(null);
+  // A caller (the Security page) can open the view on one file at a line.
+  const initialPath: string | null =
+    typeof initialFile?.path === 'string' && initialFile.path ? initialFile.path : null;
+  const [dirPath, setDirPath] = useState(
+    initialPath ? initialPath.split('/').slice(0, -1).join('/') : '',
+  );
+  const [filePath, setFilePath] = useState<string | null>(initialPath);
+  const initialDirRef = useRef(initialPath ? initialPath.split('/').slice(0, -1).join('/') : '');
+  const [highlightLine, setHighlightLine] = useState<number | null>(
+    initialPath && Number.isInteger(initialFile?.line) && initialFile.line > 0
+      ? initialFile.line
+      : null,
+  );
   /**
    * Cached under the `${projectId}/${branch}` they were fetched for. App
    * reuses this component across projects without a `key`, so an identity-free
@@ -914,7 +945,7 @@ function RepositoryPageInner({ projectId, project, onOpenPulls, onOpenRunners, o
   useEffect(() => {
     // Mount-only: the wrapper remounts this component per project, so there is
     // no stale state to clear here and no reset list to keep in sync.
-    refresh();
+    refresh(undefined, initialDirRef.current);
     const countGen = ++openPrCountReqRef.current;
     api
       .getProjectPulls(projectId, { state: 'open', limit: 100 })
@@ -1147,7 +1178,11 @@ function RepositoryPageInner({ projectId, project, onOpenPulls, onOpenRunners, o
           projectId={projectId}
           branch={selectedBranch}
           filePath={filePath}
-          onBack={() => setFilePath(null)}
+          highlightLine={filePath === initialPath ? highlightLine : null}
+          onBack={() => {
+            setFilePath(null);
+            setHighlightLine(null);
+          }}
         />
       );
     }

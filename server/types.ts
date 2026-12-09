@@ -4119,6 +4119,12 @@ export interface Project {
     onPush?: boolean;
     schedule?: 'off' | 'daily' | 'weekly';
     categories?: Partial<Record<'dependency' | 'secret' | 'code' | 'iac' | 'cloud', boolean>>;
+    /**
+     * Send high and critical code, secret and IaC findings with nearby code to
+     * the project's agent for an advisory verdict after each scan. Off unless
+     * set to true.
+     */
+    aiTriage?: boolean;
   };
   /**
    * Operator-configured extra redaction for customer log ingest (decision

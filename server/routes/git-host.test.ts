@@ -175,6 +175,36 @@ describe('git-host lifecycle routes', () => {
       categories: { cloud: true, code: true },
     });
   });
+
+  it('projects PATCH validates and round-trips securityScan.aiTriage', async () => {
+    const id = await freshProject();
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { aiTriage: 'yes' } })
+      .expect(400);
+    const read = async () => {
+      const projects = await request.get('/api/projects').expect(200);
+      return (projects.body as Array<Record<string, unknown>>).find((p) => p.id === id)
+        ?.securityScan as Record<string, unknown> | undefined;
+    };
+    expect((await read())?.aiTriage).toBeUndefined();
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { aiTriage: true } })
+      .expect(200);
+    expect((await read())?.aiTriage).toBe(true);
+    // A schedule patch from the page keeps the setting.
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { onPush: false, schedule: 'daily' } })
+      .expect(200);
+    expect(await read()).toEqual({ onPush: false, schedule: 'daily', aiTriage: true });
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { aiTriage: false } })
+      .expect(200);
+    expect((await read())?.aiTriage).toBe(false);
+  });
 });
 
 describe('git-host repository browsing routes', () => {

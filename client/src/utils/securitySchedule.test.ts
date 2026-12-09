@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildSecurityAiTriagePatch,
+  buildSecurityCategoryPatch,
+  readSecurityAiTriage,
   buildSecurityScanPatch,
   isSecurityScanSchedule,
   nextScheduleConfig,
@@ -110,5 +113,17 @@ describe('nextScheduleConfig', () => {
       schedule: 'off',
       onPush: true,
     });
+  });
+});
+
+describe('category and AI triage patches', () => {
+  it('builds a per-category patch the server merges by key', () => {
+    expect(buildSecurityCategoryPatch('code', false)).toEqual({ categories: { code: false } });
+  });
+  it('reads AI triage as off unless explicitly true', () => {
+    expect(readSecurityAiTriage({})).toBe(false);
+    expect(readSecurityAiTriage({ securityScan: { aiTriage: 'yes' } })).toBe(false);
+    expect(readSecurityAiTriage({ securityScan: { aiTriage: true } })).toBe(true);
+    expect(buildSecurityAiTriagePatch(true)).toEqual({ aiTriage: true });
   });
 });

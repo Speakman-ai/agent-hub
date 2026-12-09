@@ -75,3 +75,27 @@ export function nextScheduleConfig(
   if (!isSecurityScanSchedule(value) || value === config.schedule) return null;
   return { ...config, schedule: value };
 }
+
+/**
+ * `securityScan` PATCH body that turns one scan category on or off for
+ * scheduled and push scans. The server merges `categories` per key, so the
+ * other categories and the schedule are left alone.
+ */
+export function buildSecurityCategoryPatch(
+  category: 'dependency' | 'secret' | 'code' | 'iac' | 'cloud',
+  enabled: boolean,
+): { categories: Partial<Record<string, boolean>> } {
+  return { categories: { [category]: enabled } };
+}
+
+/** Whether AI triage is on for the project. Off unless explicitly true. */
+export function readSecurityAiTriage(project: unknown): boolean {
+  const raw = (project as { securityScan?: { aiTriage?: unknown } } | null | undefined)
+    ?.securityScan;
+  return raw?.aiTriage === true;
+}
+
+/** `securityScan` PATCH body for the AI triage toggle. */
+export function buildSecurityAiTriagePatch(enabled: boolean): { aiTriage: boolean } {
+  return { aiTriage: enabled };
+}
