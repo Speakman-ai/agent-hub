@@ -1028,6 +1028,11 @@ export interface HubTurnFrame {
    */
   chrome?: boolean;
   /**
+   * The Hub stores tool result images sent inline. Without it the machine
+   * relays them by its own `/uploads/...` URL, which the Hub cannot serve.
+   */
+  toolImages?: boolean;
+  /**
    * The branch a new session worktree is cut from (the session's PR target,
    * else its card's, else its epic's). Absent: the repo's default branch. An
    * existing worktree is never moved.
@@ -1487,6 +1492,8 @@ export type ParseResult<T> = { ok: true; frame: T } | { ok: false; error: string
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_TEXT = 4 * 1024 * 1024;
+/** The longest serialized frame either side accepts. */
+export const RUNNER_FRAME_MAX_CHARS = MAX_TEXT * 2;
 const MAX_FOLDERS = 500;
 const MAX_DIMENSION = 10_000;
 const TURN_ERROR_CODES = new Set<TurnErrorCode>([
@@ -2268,7 +2275,7 @@ function base64(o: Obj, key: string, max = MAX_TEXT): string {
 function decode(raw: unknown): Obj {
   let value: unknown = raw;
   if (typeof raw === 'string') {
-    if (raw.length > MAX_TEXT * 2) throw new FrameError('frame is too large');
+    if (raw.length > RUNNER_FRAME_MAX_CHARS) throw new FrameError('frame is too large');
     try {
       value = JSON.parse(raw);
     } catch {
@@ -2673,6 +2680,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.sitePolicy === true ? { sitePolicy: true } : {}),
         ...(o.flowSecrets === true ? { flowSecrets: true } : {}),
         ...(o.chrome === true ? { chrome: true } : {}),
+        ...(o.toolImages === true ? { toolImages: true } : {}),
         ...(typeof o.baseBranch === 'string' && o.baseBranch.trim()
           ? { baseBranch: branchName(o, 'baseBranch') }
           : {}),

@@ -77,6 +77,7 @@ import {
   type HubWorktreeCleanupFrame,
   type HubWorktreeCleanupConfirmedFrame,
   WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS,
+  RUNNER_FRAME_MAX_CHARS,
   type PtyDataFrame,
   type RunnerToHubFrame,
   type RunnerVerifyRecordFrame,
@@ -123,6 +124,8 @@ import {
   runCodeFilesOp,
 } from '../session-code-files.js';
 import { HostWorktreeIo } from '../session-env/worktree-io.js';
+import { inlineServedToolResultImages } from '../tool-result-images.js';
+import type { ToolResultEvent } from '../types.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -289,6 +292,11 @@ export interface LocalRunnerHostDeps {
    */
   hasRunningShellIn?(folder: string): boolean;
   addBroadcastTap(tap: (data: Record<string, unknown>) => void): () => void;
+  /**
+   * This server's uploads folder. A tool result image it wrote there is sent
+   * inline to a Hub that stores them, since the Hub cannot serve this file.
+   */
+  uploadsDir?: string;
   /**
    * Use the Hub's prompt and workspace access for this session's spawns,
    * continuations included. Null access derives it from the local row.
@@ -1717,6 +1725,33 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
   }
 
+  /**
+   * The relayed frame with this machine's tool result images inline, or as
+   * it was when they cannot be read or the frame would pass the size the Hub
+   * accepts (the Hub drops an oversized frame, image and result alike).
+   */
+  function withInlineToolImages(
+    frame: Extract<RunnerToHubFrame, { type: 'event' }>,
+  ): RunnerToHubFrame {
+    const data = frame.event;
+    const inner = data.event as Record<string, unknown> | undefined;
+    if (!deps.uploadsDir || data.type !== 'session-event' || inner?.type !== 'tool_result') {
+      return frame;
+    }
+    // Room for the base64 strings and their keys, less what the frame
+    // already takes.
+    const room = RUNNER_FRAME_MAX_CHARS - JSON.stringify(frame).length - 4096;
+    if (room <= 0) return frame;
+    const event = inlineServedToolResultImages(
+      inner as unknown as ToolResultEvent,
+      deps.uploadsDir,
+      room,
+    );
+    if (event === (inner as unknown)) return frame;
+    const inlined = { ...frame, event: { ...data, event } };
+    return JSON.stringify(inlined).length <= RUNNER_FRAME_MAX_CHARS ? inlined : frame;
+  }
+
   async function runTurn(hub: { hubUrl: string; hubId: string | null }, frame: HubTurnFrame) {
     if (frame.review) return runReviewTurn(hub, frame, frame.review);
     const { turnId, sessionId } = frame;
@@ -1878,7 +1913,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         if (state.cancelReason && isCancelLineFor(data, state.cancelReason)) {
           state.cancelExplained = true;
         }
-        relay({ type: 'event', turnId, sessionId, event });
+        const relayed = { type: 'event' as const, turnId, sessionId, event };
+        relay(frame.toolImages ? withInlineToolImages(relayed) : relayed);
       });
       await deps.handleChat({ type: 'chat', agentId, sessionId, content: frame.message });
       await waitIdle(sessionId);

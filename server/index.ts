@@ -3870,6 +3870,7 @@ chatHandler.initMultiAgent();
 // main relays from a cloud Hub (see desktop-runner/local-host.ts).
 const localRunnerHost = attachLocalRunnerHostIpc(
   {
+    uploadsDir: UPLOADS_DIR,
     getProjects: () => getProjects() as unknown as HostProject[],
     runnerAdmissionClosed,
     getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,

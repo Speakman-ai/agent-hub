@@ -11,7 +11,7 @@
  * letting the client render the image inline.
  */
 import path from 'path';
-import { writeFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import type { ToolResultEvent, ToolResultImageRef } from './types.js';
 import { validateUploadContent } from './upload-validation.js';
@@ -63,4 +63,44 @@ export function offloadToolResultImages(
   });
 
   return { ...event, images };
+}
+
+const SERVED_TOOL_IMAGE = /^\/uploads\/(tool-image-[A-Za-z0-9-]+\.[a-z]+)$/;
+
+/** Base64 length of `bytes` bytes. */
+function base64Length(bytes: number): number {
+  return Math.ceil(bytes / 3) * 4;
+}
+
+/**
+ * The reverse of `offloadToolResultImages`, for a desktop app relaying a Hub
+ * session's turn: the `/uploads/...` URL it wrote names a file on this
+ * machine, which the Hub's page cannot load. Each such image is read back
+ * into `dataBase64` so the Hub can store it in its own uploads, while the
+ * added base64 fits in `maxBase64Chars`. An image that cannot be read, or
+ * does not fit, keeps its URL.
+ */
+export function inlineServedToolResultImages(
+  event: ToolResultEvent,
+  uploadsDir: string,
+  maxBase64Chars: number,
+): ToolResultEvent {
+  if (!event.images || event.images.length === 0) return event;
+  let budget = maxBase64Chars;
+  let changed = false;
+  const images: ToolResultImageRef[] = event.images.map((img) => {
+    const match = typeof img.url === 'string' ? SERVED_TOOL_IMAGE.exec(img.url) : null;
+    if (!match) return img;
+    try {
+      const buf = readFileSync(path.join(uploadsDir, match[1]));
+      const size = base64Length(buf.length);
+      if (buf.length === 0 || size > budget) return img;
+      budget -= size;
+      changed = true;
+      return { mediaType: img.mediaType, dataBase64: buf.toString('base64') };
+    } catch {
+      return img;
+    }
+  });
+  return changed ? { ...event, images } : event;
 }
