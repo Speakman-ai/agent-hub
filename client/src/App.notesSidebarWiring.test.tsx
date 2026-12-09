@@ -1,8 +1,8 @@
 /**
- * App integration: the top bar's More menu marks Notes open for the active
+ * App integration: the sidebar's project pages mark Notes open for the active
  * notes project only because App passes its `notesProjectId` state to the
  * destination check (mirrors pullsProjectId). Renders the real App with the
- * top bar mocked to read that check, navigates the way a page link does, and
+ * sidebar mocked to read that check, navigates the way a page link does, and
  * would fail if App stopped wiring notesProjectId.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -32,22 +32,17 @@ const ctl = vi.hoisted(() => ({
   getServerBase: () => 'http://localhost:3051',
 }));
 
+// The sidebar's project pages mark Notes open only for the project App
+// threads through its notesProjectId state.
 (vi as any).mock('./components/Sidebar.jsx', () => ({
   default: function MockSidebar(p: any) {
     ctl.sidebarProps = p;
-    return <div data-testid="sidebar" />;
-  },
-}));
-
-// The top bar's More menu marks Notes open only for the project App threads
-// through its notesProjectId state.
-(vi as any).mock('./components/AppTopBar.jsx', () => ({
-  default: function MockAppTopBar(p: any) {
-    const notes = p.moreGroups.flatMap((g: any) => g.entries).find((e: any) => e.key === 'notes');
+    const pages = p.projectPages;
+    const notes = pages?.groups.flatMap((g: any) => g.entries).find((e: any) => e.key === 'notes');
     return (
       <div
         data-testid="sidebar-notes-wiring"
-        data-notes-project={notes && p.isDestinationActive(notes) ? p.activeProjectId : ''}
+        data-notes-project={notes && pages.isActive(notes) ? pages.projectId : ''}
       />
     );
   },
@@ -155,7 +150,7 @@ describe('App — Notes sidebar prop wiring', () => {
     globalThis.window.electronAPI = origElectron;
   });
 
-  it('marks Notes open in More after navigating to the notes view', async () => {
+  it('marks Notes open in the sidebar after navigating to the notes view', async () => {
     const { getByTestId } = render(<App />);
 
     await waitFor(() => expect(typeof ctl.resolveProjects).toBe('function'), { timeout: 3000 });

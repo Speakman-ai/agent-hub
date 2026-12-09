@@ -6,9 +6,12 @@ export async function selectTopBarProject(page: Page, projectId: string) {
   await page.getByTestId(`project-switcher-option-${projectId}`).click();
 }
 
-/** Opens a project page from the top bar's More menu (`wiki`, `qa`, `pulls`, …). */
+/** Opens a project page from the sidebar (`wiki`, `qa`, `pulls`, …), expanding its groups. */
 export async function openTopBarPage(page: Page, projectId: string, key: string) {
   await selectTopBarProject(page, projectId);
-  await page.getByTestId('topbar-more').click();
-  await page.getByTestId(`topbar-more-${key}`).click();
+  const collapsed = page
+    .getByTestId(`sidebar-project-pages-${projectId}`)
+    .locator('button[aria-expanded="false"]');
+  while ((await collapsed.count()) > 0) await collapsed.first().click();
+  await page.getByTestId(`sidebar-page-${key}`).click();
 }

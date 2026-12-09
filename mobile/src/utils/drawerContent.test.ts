@@ -11,6 +11,11 @@ describe('drawerContentFor', () => {
     expect(drawerContentFor('Epics', { projectId: 'p1' })).toBe('board');
   });
 
+  it('lists the Hub destinations on Hub screens', () => {
+    expect(drawerContentFor('Hub', { pane: 'todos' })).toBe('hub');
+    expect(drawerContentFor('Gmail', undefined)).toBe('hub');
+  });
+
   it('keeps the sessions list elsewhere', () => {
     expect(drawerContentFor('Settings', undefined)).toBe('sessions');
     expect(drawerContentFor(undefined, undefined)).toBe('sessions');

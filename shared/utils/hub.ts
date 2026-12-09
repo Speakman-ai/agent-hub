@@ -117,6 +117,11 @@ export function hubPaneFromLegacyView(view: string | null | undefined): HubWorks
   return LEGACY_HUB_VIEWS[view] ?? null;
 }
 
+/** A Hub pane is on screen: the `hub` view or a retired view that now opens one. */
+export function isHubRoute(view: string | null | undefined): boolean {
+  return view === 'hub' || hubPaneFromLegacyView(view) !== null;
+}
+
 /** All hidden workflow workspaces, without confusing an organization with the Hub singleton. */
 export function isInternalSystemProject(
   project:

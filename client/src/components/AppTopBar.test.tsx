@@ -1,6 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { projectDestinationGroups } from '@shared/utils/projectDestinations';
 import AppTopBar from './AppTopBar';
 
 // The real switcher loads group labels from the API; only its slot matters here.
@@ -48,11 +47,6 @@ function renderBar(overrides: Record<string, unknown> = {}) {
     onLoadSessions: vi.fn(),
     view: 'chat' as const,
     onViewChange: vi.fn(),
-    moreGroups: projectDestinationGroups(project, project.agents, { omit: ['board'] }),
-    isDestinationActive: (entry: any) => entry.key === 'wiki',
-    destinationBadge: (entry: any) =>
-      entry.key === 'pulls' ? { count: 3, tone: 'blue' as const } : null,
-    onOpenDestination: vi.fn(),
     onOpenSettings: vi.fn(),
     onToggleSidebar: vi.fn(),
     ...overrides,
@@ -86,42 +80,9 @@ describe('AppTopBar', () => {
     expect(props.onViewChange).not.toHaveBeenCalled();
   });
 
-  it('reaches every other project page from More, with badges and the open page marked', () => {
-    const props = renderBar();
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    const panel = screen.getByTestId('topbar-more-panel');
-    const labels = within(panel)
-      .getAllByRole('menuitem')
-      .map((item) => item.firstChild?.textContent);
-    expect(labels).toEqual([
-      'Repository',
-      'Pulls',
-      'Deployments',
-      'Epics',
-      'QA',
-      'Stats',
-      'Notes',
-      'Customer Issues',
-      'Logs',
-      'RUM',
-      'Replays',
-      'AWS',
-      'Infrastructure',
-      'Security',
-      'Reviewer',
-      'Agents',
-      'Background Agents',
-      'Skills',
-      'Wiki',
-      'Project Configuration',
-      'Finalize CI',
-      'Previews',
-    ]);
-    expect(within(screen.getByTestId('topbar-more-pulls')).getByText('3')).toBeInTheDocument();
-    expect(screen.getByTestId('topbar-more-wiki')).toHaveAttribute('aria-current', 'page');
-    fireEvent.click(screen.getByTestId('topbar-more-qa'));
-    expect(props.onOpenDestination).toHaveBeenCalledWith(expect.objectContaining({ key: 'qa' }));
-    expect(screen.queryByTestId('topbar-more-panel')).toBeNull();
+  it('has no More menu; project pages live in the sidebar', () => {
+    renderBar();
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
   });
 
   it('picks a session of the project, newest first, and starts a new one', () => {
@@ -139,6 +100,38 @@ describe('AppTopBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Switch session' }));
     fireEvent.click(screen.getByTestId('session-pick-new'));
     expect(props.onNewSession).toHaveBeenCalled();
+  });
+
+  it('puts Hub first in the switch: Hub | Chat | Code | Board | Epics', () => {
+    const onOpenHub = vi.fn();
+    renderBar({ onOpenHub });
+    const group = screen.getByRole('group', { name: 'Project view' });
+    expect(
+      within(group)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual(['Hub', 'Chat', 'Code', 'Board', 'Epics']);
+    const hub = screen.getByTestId('code-view-toggle-hub');
+    expect(hub).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('code-view-toggle-chat')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(hub);
+    expect(onOpenHub).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks only Hub while a Hub pane is open', () => {
+    renderBar({ onOpenHub: vi.fn(), hubActive: true });
+    expect(screen.getByTestId('code-view-toggle-hub')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('code-view-toggle-chat')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('shows Hub alone before a project exists', () => {
+    renderBar({ onOpenHub: vi.fn(), activeProjectId: null });
+    const group = screen.getByRole('group', { name: 'Project view' });
+    expect(
+      within(group)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual(['Hub']);
   });
 
   it('opens settings and switches projects', () => {

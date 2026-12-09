@@ -1,6 +1,6 @@
 /**
  * Every project page outside the Chat | Code | Board | Epics switch, grouped the way
- * the More menu shows them on web, desktop and mobile:
+ * the sidebar (web, desktop) and drawer (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
  *   - Planning  Board, Epics, QA, Stats, Notes
  *   - Support   Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security

@@ -1,28 +1,19 @@
-import { Menu, MoreHorizontal, Settings } from 'lucide-react';
+import { Menu, Settings } from 'lucide-react';
 import { layout } from '@shared/designTokens';
-import type {
-  ProjectDestination,
-  ProjectDestinationGroup,
-} from '@shared/utils/projectDestinations';
 import BrandLogo from './BrandLogo';
 import ProjectSwitcher, { type SwitcherProjectRow } from './ProjectSwitcher';
 import SessionPicker, { type PickerSession } from './SessionPicker';
-import TopBarMenu from './TopBarMenu';
 import SessionViewSwitch from './codeview/SessionViewSwitch';
 import { desktopTitleBarInsets } from './codeview/DesktopSessionTitleBar';
 import type { ProjectView } from './codeview/sessionViews';
 
-/** Count badge for a More entry (open pulls, unread issues, pending lessons). */
-export type DestinationBadge = { count: number; tone: 'blue' | 'red' | 'amber'; title?: string };
-
 const CENTERED = 'grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]';
 const CENTERED_SM = 'sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]';
 
-const BADGE_TONE = { blue: 'bg-blue-500', red: 'bg-red-500', amber: 'bg-amber-500' } as const;
-
 /**
  * The one bar on web and desktop: project switcher, session picker, the
- * Chat | Code | Board | Epics switch, More (every other project page) and settings.
+ * Hub | Chat | Code | Board | Epics switch and settings.
+ * Every other project page is in the sidebar.
  * In the desktop app it is the window's title bar: the bar drags the window
  * and every control opts out.
  */
@@ -43,13 +34,11 @@ export default function AppTopBar({
   onViewChange,
   codeOffered = true,
   codeDisabledReason = null,
-  moreGroups,
-  isDestinationActive,
-  destinationBadge,
-  onOpenDestination,
   onOpenSettings,
   settingsActive = false,
   onToggleSidebar,
+  onOpenHub,
+  hubActive = false,
 }: {
   desktop?: boolean;
   projects: SwitcherProjectRow[];
@@ -67,13 +56,13 @@ export default function AppTopBar({
   onViewChange: (view: ProjectView) => void;
   codeOffered?: boolean;
   codeDisabledReason?: string | null;
-  moreGroups: ProjectDestinationGroup[];
-  isDestinationActive: (entry: ProjectDestination) => boolean;
-  destinationBadge?: (entry: ProjectDestination) => DestinationBadge | null;
-  onOpenDestination: (entry: ProjectDestination) => void;
   onOpenSettings: () => void;
   settingsActive?: boolean;
   onToggleSidebar?: () => void;
+  /** Opens the Server Agent; the sidebar then lists the Hub destinations. */
+  onOpenHub?: () => void;
+  /** A Hub pane is on screen. */
+  hubActive?: boolean;
 }) {
   const insets = desktop ? desktopTitleBarInsets() : null;
   const hasProject = !!activeProjectId;
@@ -136,12 +125,15 @@ export default function AppTopBar({
         )}
       </div>
       <div className="electron-no-drag shrink-0">
-        {hasProject && (
+        {(hasProject || onOpenHub) && (
           <SessionViewSwitch
             view={view}
             onChange={onViewChange}
             codeOffered={codeOffered}
             codeDisabledReason={codeDisabledReason}
+            hasProject={hasProject}
+            hubActive={hubActive}
+            onOpenHub={onOpenHub}
           />
         )}
       </div>
@@ -149,54 +141,6 @@ export default function AppTopBar({
         className="flex shrink-0 items-center justify-end gap-1 sm:min-w-0"
         style={insets ? { paddingRight: insets.paddingRight - 12 } : undefined}
       >
-        {hasProject && (
-          <TopBarMenu
-            label="More"
-            testId="topbar-more"
-            panelClassName="w-64"
-            trigger={<MoreHorizontal size={18} />}
-          >
-            {(close) =>
-              moreGroups.map((group) => (
-                <div key={group.key} role="group" aria-label={group.label}>
-                  <div className="px-3 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-gh-muted">
-                    {group.label}
-                  </div>
-                  {group.entries.map((entry) => {
-                    const badge = destinationBadge?.(entry) ?? null;
-                    const active = isDestinationActive(entry);
-                    return (
-                      <button
-                        key={entry.key}
-                        type="button"
-                        role="menuitem"
-                        aria-current={active ? 'page' : undefined}
-                        data-testid={`topbar-more-${entry.key}`}
-                        onClick={() => {
-                          close();
-                          onOpenDestination(entry);
-                        }}
-                        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-gh-overlay ${
-                          active ? 'bg-gh-overlay text-gh-fg' : 'text-gh-fg'
-                        }`}
-                      >
-                        <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                        {badge && badge.count > 0 && (
-                          <span
-                            title={badge.title}
-                            className={`ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white ${BADGE_TONE[badge.tone]}`}
-                          >
-                            {badge.count > 99 ? '99+' : badge.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))
-            }
-          </TopBarMenu>
-        )}
         <button
           type="button"
           onClick={onOpenSettings}

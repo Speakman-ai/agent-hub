@@ -10,6 +10,7 @@ const ctl = vi.hoisted(() => ({
   resolveProjects: null as any,
   resolveSessionsByAgent: {} as Record<string, any>,
   topBar: null as any,
+  sidebar: null as any,
   shortcuts: null as any,
   native: null as any,
 }));
@@ -31,7 +32,8 @@ const ctl = vi.hoisted(() => ({
 }));
 
 (vi as any).mock('./components/Sidebar.jsx', () => ({
-  default: function MockSidebar() {
+  default: function MockSidebar(p: any) {
+    ctl.sidebar = p;
     return <div data-testid="sidebar" />;
   },
 }));
@@ -240,7 +242,23 @@ describe('App — top bar views', () => {
     expect(screen.queryByTestId('code-pick-session')).toBeNull();
   });
 
-  it('keeps Board when switching projects, then opens the other project page from More', async () => {
+  it('leaves Hub for Board, Chat and Epics from the switch', async () => {
+    await boot([]);
+    await run(() => ctl.topBar.onOpenHub());
+    expect(ctl.topBar.hubActive).toBe(true);
+    await run(() => ctl.topBar.onViewChange('board'));
+    expect(ctl.topBar.hubActive).toBe(false);
+    expect(screen.getByTestId('kanban')).toHaveAttribute('data-project', 'proj-1');
+    await run(() => ctl.topBar.onOpenHub());
+    await run(() => ctl.topBar.onViewChange('epics'));
+    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
+    await run(() => ctl.topBar.onOpenHub());
+    await run(() => ctl.topBar.onViewChange('chat'));
+    expect(ctl.topBar.hubActive).toBe(false);
+    expect(bar()).toHaveAttribute('data-view', 'chat');
+  });
+
+  it('keeps Board when switching projects, then opens the other project page from the sidebar', async () => {
     await boot([]);
     await run(() => ctl.topBar.onViewChange('board'));
     await run(() => ctl.topBar.onSelectProject('proj-2'));
@@ -248,26 +266,26 @@ describe('App — top bar views', () => {
     expect(bar()).toHaveAttribute('data-view', 'board');
     expect(screen.getByTestId('kanban')).toHaveAttribute('data-project', 'proj-2');
 
-    const wiki = ctl.topBar.moreGroups
+    const wiki = ctl.sidebar.projectPages.groups
       .flatMap((g: any) => g.entries)
       .find((e: any) => e.key === 'wiki');
     expect(
-      ctl.topBar.moreGroups.flatMap((g: any) => g.entries).map((e: any) => e.key),
+      ctl.sidebar.projectPages.groups.flatMap((g: any) => g.entries).map((e: any) => e.key),
     ).not.toContain('board');
-    await run(() => ctl.topBar.onOpenDestination(wiki));
+    await run(() => ctl.sidebar.projectPages.onOpen(wiki));
     expect(bar()).toHaveAttribute('data-view', '');
     expect(screen.getByTestId('wiki')).toHaveAttribute('data-project', 'proj-2');
-    expect(ctl.topBar.isDestinationActive(wiki)).toBe(true);
+    expect(ctl.sidebar.projectPages.isActive(wiki)).toBe(true);
     expect(bar()).toHaveAttribute('data-project', 'proj-2');
   });
 
-  it('opens Epics from the switch and Mod+4, keeps it across projects, and drops it from More', async () => {
+  it('opens Epics from the switch and Mod+4, keeps it across projects, and leaves it out of the sidebar pages', async () => {
     await boot([]);
     await run(() => ctl.topBar.onViewChange('epics'));
     expect(bar()).toHaveAttribute('data-view', 'epics');
     expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
     expect(
-      ctl.topBar.moreGroups.flatMap((g: any) => g.entries).map((e: any) => e.key),
+      ctl.sidebar.projectPages.groups.flatMap((g: any) => g.entries).map((e: any) => e.key),
     ).not.toContain('epics');
 
     await run(() => ctl.topBar.onSelectProject('proj-2'));
@@ -361,12 +379,12 @@ describe('App — top bar views', () => {
     await run(() => ctl.topBar.onSelectProject('proj-3'));
     expect(bar()).toHaveAttribute('data-project', 'proj-3');
     expect(screen.getByTestId('project-menu-page')).toHaveAttribute('data-project', 'proj-3');
-    // Neither proj-1's session nor its More pages leak into proj-3.
+    // Neither proj-1's session nor its pages leak into proj-3.
     expect(ctl.topBar.activeSessionId).toBeNull();
-    const wiki = ctl.topBar.moreGroups
+    const wiki = ctl.sidebar.projectPages.groups
       .flatMap((g: any) => g.entries)
       .find((e: any) => e.key === 'wiki');
-    await run(() => ctl.topBar.onOpenDestination(wiki));
+    await run(() => ctl.sidebar.projectPages.onOpen(wiki));
     expect(screen.getByTestId('wiki')).toHaveAttribute('data-project', 'proj-3');
     expect(bar()).toHaveAttribute('data-project', 'proj-3');
 

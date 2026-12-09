@@ -51,9 +51,6 @@ describe('web top bar on narrow screens', () => {
         onSelectSession={vi.fn()}
         view="chat"
         onViewChange={vi.fn()}
-        moreGroups={[]}
-        isDestinationActive={() => false}
-        onOpenDestination={vi.fn()}
         onOpenSettings={vi.fn()}
         onToggleSidebar={vi.fn()}
       />,
@@ -64,7 +61,6 @@ describe('web top bar on narrow screens', () => {
       await page.setContent(`<style>${css}</style>${view.container.innerHTML}`);
       const project = (await page.getByTestId('topbar-project-switcher').boundingBox())!;
       const toggle = (await page.getByRole('group', { name: 'Project view' }).boundingBox())!;
-      const more = (await page.getByRole('button', { name: 'More' }).boundingBox())!;
       const settings = (await page.getByRole('button', { name: 'Settings' }).boundingBox())!;
       expect(right(project)).toBeLessThanOrEqual(toggle.x);
       // The session picker shows from 640px; with a long name it stays in its slot.
@@ -75,7 +71,7 @@ describe('web top bar on narrow screens', () => {
         expect(right(box)).toBeLessThanOrEqual(toggle.x);
         expect(box.width).toBeLessThanOrEqual(256);
       }
-      expect(right(toggle)).toBeLessThanOrEqual(more.x);
+      expect(right(toggle)).toBeLessThanOrEqual(settings.x);
       expect(right(settings)).toBeLessThanOrEqual(width);
       expect(project.width).toBeGreaterThan(40);
       const bar = (await page.getByTestId('app-topbar').boundingBox())!;

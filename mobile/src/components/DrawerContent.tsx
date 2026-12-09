@@ -1,6 +1,6 @@
 import ProjectSessionSections, { type AgentRunSections } from './ProjectSessionSections';
 import { DrawerBoardPanel, DrawerCodePanel } from './DrawerViewPanels';
-import { drawerContentFor } from '../utils/drawerContent';
+import { drawerContentFor, isHubDrawerRoute } from '../utils/drawerContent';
 import type { SessionRunSection, SectionCreateOptions } from '@shared/utils/sessionRunSections';
 import AiSignInHint from './AiSignInHint';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -924,15 +924,7 @@ export default function DrawerContent({ navigation }: any) {
     { pane: 'mail', label: 'Mail', icon: 'Mail', testID: 'drawer-home-mail' },
     { pane: 'org', label: 'Server', icon: 'BarChart3', testID: 'drawer-home-server' },
   ];
-  const hubActive = [
-    'Hub',
-    'Home',
-    'Dashboard',
-    'Todos',
-    'Calendar',
-    'Gmail',
-    'SupportOverview',
-  ].includes(routeName);
+  const hubActive = isHubDrawerRoute(routeName);
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.projectSwitcherBar}>
@@ -1051,9 +1043,9 @@ export default function DrawerContent({ navigation }: any) {
             session={codeSession}
           />
         )}
-        {drawerContent === 'sessions' && (
+        {drawerContent === 'hub' && (
           <>
-            <Text style={styles.sectionLabel}>HOME</Text>
+            <Text style={styles.sectionLabel}>HUB</Text>
             {homeLinks.map((item) => (
               <TouchableOpacity
                 key={item.pane}
@@ -1076,31 +1068,12 @@ export default function DrawerContent({ navigation }: any) {
                 ) : null}
               </TouchableOpacity>
             ))}
-
+          </>
+        )}
+        {drawerContent === 'sessions' && (
+          <>
             <>
               <Text style={styles.sectionLabel}>AGENTS</Text>
-              <TouchableOpacity
-                testID="drawer-new-project"
-                style={styles.newProjectCta}
-                onPress={() => {
-                  navigation.navigate('NewProject');
-                  navigation.closeDrawer();
-                }}
-              >
-                <HubIcon name="Plus" size={18} color={colors.white} strokeWidth={2.5} />
-                <Text style={styles.newProjectCtaText}>New Project</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                testID="drawer-import-project"
-                style={styles.importProjectCta}
-                onPress={() => {
-                  navigation.navigate('ImportProject');
-                  navigation.closeDrawer();
-                }}
-              >
-                <HubIcon name="Plus" size={14} color={colors.gray400} />
-                <Text style={styles.importProjectCtaText}>Import existing project</Text>
-              </TouchableOpacity>
               {(() => {
                 // The switcher picks the project; the drawer lists that
                 // project's agents only.
@@ -1272,34 +1245,6 @@ const styles = StyleSheet.create({
   },
   dashboardItemActive: {
     backgroundColor: colors.gray800,
-  },
-  newProjectCta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: colors.emerald600,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginBottom: 8,
-  },
-  newProjectCtaText: {
-    color: colors.white,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  importProjectCta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    marginBottom: 8,
-    borderRadius: 8,
-  },
-  importProjectCtaText: {
-    color: colors.gray400,
-    fontSize: 12,
   },
   projectCollapseLoading: {
     minHeight: 44,

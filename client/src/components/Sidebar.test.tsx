@@ -125,8 +125,8 @@ describe('Sidebar — notification bell', () => {
 });
 
 describe('Sidebar — Hub nav (global home)', () => {
-  it('keeps the logo and lists the personal destinations under Home', () => {
-    render(<Sidebar {...buildProps()} />);
+  it('keeps the logo and lists the personal destinations under Hub', () => {
+    render(<Sidebar {...buildProps({ content: 'hub' })} />);
     expect(screen.getByTestId('sidebar-global-hub')).toBeInTheDocument();
     const brandLogo = within(screen.getByTestId('sidebar-global-hub')).getByTestId('brand-logo');
     expect(brandLogo).toBeInTheDocument();
@@ -134,7 +134,7 @@ describe('Sidebar — Hub nav (global home)', () => {
     expect(
       within(screen.getByTestId('sidebar-global-hub')).queryByText('Hub'),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-home-heading')).toHaveTextContent('Home');
+    expect(screen.getByTestId('sidebar-home-heading')).toHaveTextContent('Hub');
     expect(screen.getByRole('button', { name: 'Server Agent' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Dashboard' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Todos' })).toBeInTheDocument();
@@ -171,7 +171,11 @@ describe('Sidebar — Hub nav (global home)', () => {
     };
     const onNavigate = vi.fn();
     const onOpenChat = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate, onOpenChat, googleChatAvailable: true })} />);
+    render(
+      <Sidebar
+        {...buildProps({ content: 'hub', onNavigate, onOpenChat, googleChatAvailable: true })}
+      />,
+    );
     for (const pane of HUB_WORKSPACE_PANES) {
       if (offSidebar.has(pane)) continue;
       fireEvent.click(screen.getByTestId(destinations[pane as keyof typeof destinations]));
@@ -181,14 +185,14 @@ describe('Sidebar — Hub nav (global home)', () => {
   });
 
   it('has no Organizations or Support buttons in the footer', () => {
-    render(<Sidebar {...buildProps()} />);
+    render(<Sidebar {...buildProps({ content: 'hub' })} />);
     expect(screen.queryByRole('button', { name: /^Organizations$/ })).toBeNull();
     expect(screen.queryByTestId('sidebar-support-overview')).toBeNull();
   });
 
   it('opens the Server Agent from the logo and its Home entry', () => {
     const onNavigate = vi.fn();
-    render(<Sidebar {...buildProps({ onNavigate })} />);
+    render(<Sidebar {...buildProps({ content: 'hub', onNavigate })} />);
     fireEvent.click(screen.getByTestId('sidebar-global-hub'));
     expect(onNavigate).toHaveBeenCalledWith('hub', 'agent');
     fireEvent.click(screen.getByRole('button', { name: 'Server Agent' }));
@@ -199,6 +203,7 @@ describe('Sidebar — Hub nav (global home)', () => {
     render(
       <Sidebar
         {...buildProps({
+          content: 'hub',
           serverAgentName: 'Jarvis',
           serverAgentUnread: 3,
           currentView: 'hub',
@@ -711,55 +716,17 @@ describe('Sidebar — finalize-driven session states', () => {
   });
 });
 
-describe('Sidebar — New Project + Import existing project CTAs', () => {
-  it('renders only the primary "+ New Project" CTA when onImportProject is not provided', () => {
-    const onOpenProject = vi.fn();
-    render(<Sidebar {...buildProps({ onOpenProject })} />);
-
-    expect(screen.getByTestId('sidebar-new-project-cta')).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-import-project-cta')).not.toBeInTheDocument();
-  });
-
-  it('renders both CTAs and wires them to independent callbacks', () => {
-    const onOpenProject = vi.fn();
-    const onImportProject = vi.fn();
-    render(<Sidebar {...buildProps({ onOpenProject, onImportProject })} />);
-
-    const newProjectCta = screen.getByTestId('sidebar-new-project-cta');
-    const importCta = screen.getByTestId('sidebar-import-project-cta');
-
-    expect(newProjectCta!).toHaveTextContent('New Project');
-    expect(importCta!).toHaveTextContent('Import existing project');
-
-    fireEvent.click(newProjectCta as any);
-    expect(onOpenProject!).toHaveBeenCalledTimes(1);
-    expect(onImportProject!).not.toHaveBeenCalled();
-
-    fireEvent.click(importCta as any);
-    expect(onImportProject!).toHaveBeenCalledTimes(1);
-    // Primary CTA wasn't triggered a second time.
-    expect(onOpenProject!).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows Open Folder only when the host passes onOpenFolder', () => {
-    const onOpenFolder = vi.fn();
-    const { unmount } = render(<Sidebar {...buildProps({ onOpenProject: vi.fn() })} />);
-    expect(screen.queryByTestId('sidebar-open-folder-cta')).not.toBeInTheDocument();
-    unmount();
-    render(<Sidebar {...buildProps({ onOpenProject: vi.fn(), onOpenFolder })} />);
-    const cta = screen.getByTestId('sidebar-open-folder-cta');
-    expect(cta).toHaveTextContent('Add Project');
-    fireEvent.click(cta as any);
-    expect(onOpenFolder).toHaveBeenCalledTimes(1);
-  });
-
-  it('puts both CTAs in the footer above Settings', () => {
-    render(<Sidebar {...buildProps({ onOpenProject: vi.fn(), onImportProject: vi.fn() })} />);
+describe('Sidebar footer', () => {
+  it('has no project or Settings buttons; the top bar holds them', () => {
+    render(<Sidebar {...buildProps()} />);
     const footer = screen.getByTestId('sidebar-footer');
-    const labels = within(footer)
-      .getAllByRole('button')
-      .map((b) => b.textContent?.trim());
-    expect(labels.slice(0, 3)).toEqual(['New Project', 'Import existing project', 'Settings']);
+    for (const id of [
+      'sidebar-open-folder-cta',
+      'sidebar-new-project-cta',
+      'sidebar-import-project-cta',
+    ])
+      expect(screen.queryByTestId(id)).toBeNull();
+    expect(within(footer).queryByRole('button', { name: 'Settings' })).toBeNull();
   });
 });
 
@@ -934,8 +901,45 @@ describe('Sidebar — reviewer agents are hidden from the agent list', () => {
   });
 });
 
-describe('Sidebar — project pages live in the top bar', () => {
-  it('lists no project page links or project switcher', () => {
+describe('Sidebar — project pages', () => {
+  const projectPages = {
+    projectId: PROJECT_ID,
+    groups: [
+      {
+        key: 'planning',
+        label: 'Planning',
+        entries: [
+          {
+            key: 'qa',
+            label: 'QA',
+            icon: 'ClipboardCheck',
+            screen: 'Qa',
+            web: { view: 'qa', scoped: false },
+          },
+        ],
+      },
+    ],
+    isActive: () => false,
+    onOpen: vi.fn(),
+  };
+
+  it('lists the project pages below the agents in the sessions sidebar, not in Hub', () => {
+    const { unmount } = render(<Sidebar {...buildProps({ content: 'sessions', projectPages })} />);
+    expect(screen.getByTestId(`sidebar-project-pages-${PROJECT_ID}`)).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-nav-group-planning')).toHaveTextContent('Planning');
+    // Below the agents.
+    expect(
+      screen
+        .getByTestId(`sidebar-project-row-${PROJECT_ID}`)
+        .compareDocumentPosition(screen.getByTestId(`sidebar-project-pages-${PROJECT_ID}`)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    unmount();
+    render(<Sidebar {...buildProps({ content: 'hub', projectPages })} />);
+    expect(screen.queryByTestId(`sidebar-project-pages-${PROJECT_ID}`)).toBeNull();
+  });
+
+  it('lists no project page links or project switcher without pages', () => {
     render(
       <Sidebar
         {...buildProps({
@@ -977,6 +981,30 @@ describe('Sidebar follows the view', () => {
     expect(screen.queryByTestId('sidebar-home-heading')).toBeNull();
     expect(screen.queryByText('Running task')).toBeNull();
   };
+
+  it('Hub lists the personal destinations and no sessions', () => {
+    render(<Sidebar {...buildProps({ content: 'hub', onOpenChat: vi.fn() })} />);
+    expect(screen.getByTestId('sidebar-hub-panel')).toBeInTheDocument();
+    for (const id of [
+      'sidebar-home-server-agent',
+      'sidebar-chat',
+      'sidebar-home-todos',
+      'sidebar-home-reminders',
+      'sidebar-home-calendar',
+      'sidebar-home-mail',
+      'sidebar-home-server',
+    ])
+      expect(screen.getByTestId(id)).toBeInTheDocument();
+    expect(screen.queryByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeNull();
+  });
+
+  it('Chat lists sessions without the Hub destinations', () => {
+    render(<Sidebar {...buildProps({ content: 'sessions', onOpenChat: vi.fn() })} />);
+    expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-home-heading')).toBeNull();
+    expect(screen.queryByTestId('sidebar-home-todos')).toBeNull();
+    expect(screen.queryByTestId('sidebar-chat')).toBeNull();
+  });
 
   it('Chat lists sessions and no board or Changes panel', () => {
     render(<Sidebar {...buildProps({ content: 'sessions', ...boardProps })} />);
@@ -1068,13 +1096,13 @@ describe('Sidebar — retired Designs and outer-orchestration chrome', () => {
 
 describe('Sidebar Chat link', () => {
   it('is hidden when chat is not available', () => {
-    render(<Sidebar {...buildProps()} />);
+    render(<Sidebar {...buildProps({ content: 'hub' })} />);
     expect(screen.queryByTestId('sidebar-chat')).toBeNull();
   });
 
-  it('renders in Home, opens the pane, and shows the unread badge', () => {
+  it('renders in Hub, opens the pane, and shows the unread badge', () => {
     const onOpenChat = vi.fn();
-    render(<Sidebar {...buildProps({ onOpenChat, chatUnread: 120 })} />);
+    render(<Sidebar {...buildProps({ content: 'hub', onOpenChat, chatUnread: 120 })} />);
     const link = screen.getByTestId('sidebar-chat');
     expect(link).toHaveTextContent(/^Chat/);
     expect(link).not.toHaveTextContent('Google');
@@ -1085,7 +1113,7 @@ describe('Sidebar Chat link', () => {
   });
 
   it('omits the badge when nothing is unread', () => {
-    render(<Sidebar {...buildProps({ onOpenChat: vi.fn(), chatUnread: 0 })} />);
+    render(<Sidebar {...buildProps({ content: 'hub', onOpenChat: vi.fn(), chatUnread: 0 })} />);
     expect(screen.getByTestId('sidebar-chat')).toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-chat-badge')).toBeNull();
   });
@@ -1093,7 +1121,9 @@ describe('Sidebar Chat link', () => {
 
 describe('Sidebar Google Chat link', () => {
   it('is hidden when Google Chat is not available', () => {
-    render(<Sidebar {...buildProps({ onOpenChat: vi.fn(), googleChatUnread: 4 })} />);
+    render(
+      <Sidebar {...buildProps({ content: 'hub', onOpenChat: vi.fn(), googleChatUnread: 4 })} />,
+    );
     expect(screen.queryByTestId('sidebar-google-chat')).toBeNull();
   });
 
@@ -1102,6 +1132,7 @@ describe('Sidebar Google Chat link', () => {
     render(
       <Sidebar
         {...buildProps({
+          content: 'hub',
           onOpenChat: vi.fn(),
           onNavigate,
           chatUnread: 2,
@@ -1123,6 +1154,7 @@ describe('Sidebar Google Chat link', () => {
     render(
       <Sidebar
         {...buildProps({
+          content: 'hub',
           onOpenChat: vi.fn(),
           googleChatAvailable: true,
           currentView: 'hub',

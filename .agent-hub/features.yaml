@@ -134,26 +134,30 @@ features:
       - shared/utils/verificationEvidenceView.ts
 
   - id: top-bar
-    name: Top bar (Chat | Code | Board | Epics, More, settings)
-    aliases: [top bar, view switch, chat code board, epics tab, more menu, session picker, cmd 1 2 3 4]
+    name: Top bar (Hub | Chat | Code | Board | Epics, settings) and sidebar project pages
+    aliases: [top bar, hub button, view switch, chat code board, epics tab, project pages, sidebar pages, session picker, cmd 1 2 3 4]
     description: >-
-      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Chat | Code | Board | Epics switch, More and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Epics opens the project's epic list and stays marked on each epic's page. Each session remembers its last view in this browser or machine. More lists every other project page (Repository, Pulls, Deployments, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules the sidebar used, with the open-pulls, unread-issues, security and pending-lesson badges. Cmd/Ctrl+1/2/3/4 switch views. Mobile shows Chat | Code | Board | Epics | More tabs on the chat, changes, board and epics screens.
+      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Hub | Chat | Code | Board | Epics switch and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Epics opens the project's epic list and stays marked on each epic's page. Each session remembers its last view in this browser or machine. Below the agents, the sessions sidebar lists every other project page in collapsible groups (Git, Planning, Support, AI, Settings; a group stays open once opened and while it holds the open page): (Repository, Pulls, Deployments, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules, with the open-pulls, unread-issues, security and pending-lesson badges. Cmd/Ctrl+1/2/3/4 switch views. Hub, first in the switch, opens the Server Agent and stays marked on every Hub pane; the sidebar then lists only Server Agent, Chat, Google Chat (when connected), Todos, Reminders, Calendar, Mail and Server, and the project sidebars no longer show them. The mobile drawer does the same on the Hub screen. Mobile shows Hub | Chat | Code | Board | Epics tabs on the chat, changes, board and epics screens, and the drawer holds the other project pages.
     route: /#/chat
     steps:
       - Open a project, then pick a session in the top bar's session picker
       - Click Board, then Epics, then Code, then Chat (or press Cmd/Ctrl+3, 4, 2, 1)
       - Pick another session, then come back to the first one
-      - Open More and choose Wiki, then QA
+      - In the sidebar, open the AI group and choose Wiki, then the Planning group and choose QA
       - With no session selected, click Code
+      - Click Hub in the switch, then Todos in the sidebar
     proof:
       - Board shows the project's kanban; Epics shows its epic list; Code shows the session's editor (desktop) or its Changes; Chat shows the conversation
       - Returning to a session reopens the view it was left on
-      - More opens each page for the project shown in the switcher and marks the open one
+      - The sidebar opens each page for the project shown in the switcher and marks the open one; the top bar has no More menu
       - Code with no session shows "Pick a session" with the project's sessions
+      - Hub opens the Server Agent with a sidebar of Server Agent, Chat, Todos, Reminders, Calendar, Mail and Server; Chat's sidebar has no Hub entries
     paths:
       - client/src/components/AppTopBar.tsx
+      - client/src/utils/sidebarContent.ts
+      - mobile/src/utils/drawerContent.ts
       - client/src/components/SessionPicker.tsx
-      - client/src/components/TopBarMenu.tsx
+      - client/src/components/SidebarProjectPages.tsx
       - client/src/components/codeview/SessionViewSwitch.tsx
       - client/src/components/codeview/CodePickSession.tsx
       - client/src/components/codeview/sessionViews.ts
@@ -199,7 +203,7 @@ features:
     description: Groups of cards with phases; an epic can run autonomously. Shown as "Features" in some UI copy.
     route: /#/epics%3Aagent-hub
     steps:
-      - In the top bar open More, then Epics
+      - In the top bar click Epics
       - Click "Create epic", give it a title and save
     proof:
       - The epic shows in "All epics" and is found by "Search epics…"
@@ -224,7 +228,7 @@ features:
     description: Per-project pages with full-text search, written by people and agents.
     route: /projects/agent-hub/wiki
     steps:
-      - In the top bar open More, then Wiki
+      - In the sidebar click Wiki
       - Type a term into "Search pages..."
     proof:
       - The "Project Wiki" heading renders with the page list
@@ -241,7 +245,7 @@ features:
     description: Ordered test cases a human approves, the QA agent runs against a URL, and a human signs off.
     route: /#/qa%3Aagent-hub
     steps:
-      - In the top bar open More, then QA
+      - In the sidebar click QA
       - Click "New QA plan" and describe what to test
       - Open the plan, add cases (or "Add from feature map"), then approve and run it
     proof:
@@ -262,7 +266,7 @@ features:
     # Read-only on purpose: a release sweep walks these steps, so they must not
     # change settings or start another sweep.
     steps:
-      - In the top bar open More, then QA
+      - In the sidebar click QA
       - Find the "Release sweeps" section above the plan list and expand the newest row
       - Click Settings and scroll to the "Release sweep" section, without changing anything
     proof:
@@ -282,7 +286,7 @@ features:
     description: This file. Edited in project settings or committed in the repo.
     route: /#/settings
     steps:
-      - Open Settings at the bottom of the sidebar, then the project's settings
+      - Open Settings (gear in the top bar), then the project's settings
       - Find the "Feature map" section, edit the YAML and click Save
     proof:
       - Parsed features list under the editor after saving
@@ -400,7 +404,7 @@ features:
     description: Pull requests on the repo hosted by Agent Hub, with diff, checks and merge.
     route: /projects/agent-hub/pulls
     steps:
-      - In the top bar open More, then Pulls
+      - In the sidebar click Pulls
       - Open a pull request from the list
     proof:
       - The list loads and "New pull request" is available
@@ -417,7 +421,7 @@ features:
     description: Runs the environments declared in .agent-hub/deploy.yaml.
     route: /projects/agent-hub/deployments
     steps:
-      - In the top bar open More, then Deployments
+      - In the sidebar click Deployments
       - Choose an environment and a version from "Select a released version" and start a deploy
     proof:
       - The "Deployments" heading renders with the environment list
@@ -433,7 +437,7 @@ features:
     description: The agents in a project and their engine, model and prompt.
     route: /#/project-agents%3Aagent-hub
     steps:
-      - In the top bar open More, then Agents
+      - In the sidebar click Agents
       - Open an agent and change its model, then save
     proof:
       - The agent list renders with each agent's role
@@ -448,7 +452,7 @@ features:
     description: Project agents that run on a schedule, such as wiki backfill.
     route: /#/project-background-agents%3Aagent-hub
     steps:
-      - In the top bar open More, then Background Agents
+      - In the sidebar click Background Agents
       - Set a Frequency and "Cards per run" for an agent and enable it
     proof:
       - The "Background Agents" and "Custom agents" sections render
@@ -464,7 +468,7 @@ features:
     description: Skills available to a project's agents, and the guided skill builder.
     route: /#/skills%3Aagent-hub
     steps:
-      - In the top bar open More, then Skills
+      - In the sidebar click Skills
       - Click "Build a skill" to start the guided builder
       - Expand a project skill to see its eval history; "Compare with previous" shows per-case changes
       - On a pending lesson, "Run evals" tries the skill's evals with and without the lesson
@@ -494,7 +498,7 @@ features:
     route: /#/chat
     steps:
       - Run the server in local mode (desktop app, or npm run dev:local inside Electron)
-      - Click "Open Folder" on the start screen (no agent selected), in the sidebar footer, on the New Project type picker, use "Open folder without analysis" in the Open Project wizard, or use File > Open Folder… (CmdOrCtrl+O)
+      - Click "Open Folder" on the start screen (no agent selected), in the project switcher's Add project, on the New Project type picker, use "Open folder without analysis" in the Open Project wizard, or use File > Open Folder… (CmdOrCtrl+O)
       - Pick a folder in the native dialog
       - Later, in the project's settings, click "Analyze project" or "Connect GitHub" under Optional setup
     proof:
@@ -1270,7 +1274,7 @@ features:
     name: Code view (editor and chat in the main window)
     aliases: [code view, code tab, editor beside chat, chat and code toggle, one window code mode]
     description: >-
-      In the desktop app the app top bar (see top-bar) is the 40px title bar; under it a selected session has a session row with its renamable name, branch, review or Finalize status, and the existing Finalize controls. Session menu holds the engine, model, reasoning, computer tool, session id, backlinks, export, forward, new-session and automation controls. Board (and Wiki, from More or an editor link) open the existing project pages while retaining the selected session. Each session remembers its view across restarts; standalone project pages keep their usual header. Code is disabled with the machine reason for sessions on another computer; for cloud sessions it shows the session's Changes. Older desktop builds without the hosted view keep the legacy Open in Code mode action; newer desktop apps ask an older Hub to update. Code shows the session's editor (our code-server build, laid over a rectangle the page reserves by Electron main) with the session's own chat in a column beside it, in the main window. The column is on the right at 380px by default, with a hairline divider that drags (both sides keep a minimum width; double-click resets) and a menu that moves it to the left or hides it; a strip on the chat side brings it back. Side, width and hidden state are saved on the machine. The column has Chat, Card and Epic tabs: Chat is the normal session chat, Card shows the session's card (or one a link or the editor asked for) with Open on the board, Epic is the linked epic page. Card and epic links of this project open in the column; board, wiki and other projects' links change the main view. File references in chat open in the editor at their line, and the editor's send selection and ask agent land in this composer. While the editor downloads or starts, or after it failed, the workbench area says so with Retry and the chat stays usable.  macOS window controls sit in the bar, Windows uses native overlay controls when the preload advertises that capability, and Linux keeps its native frame with no extra menu row.
+      In the desktop app the app top bar (see top-bar) is the 40px title bar; under it a selected session has a session row with its renamable name, branch, review or Finalize status, and the existing Finalize controls. Session menu holds the engine, model, reasoning, computer tool, session id, backlinks, export, forward, new-session and automation controls. Board (and Wiki, from the sidebar or an editor link) open the existing project pages while retaining the selected session. Each session remembers its view across restarts; standalone project pages keep their usual header. Code is disabled with the machine reason for sessions on another computer; for cloud sessions it shows the session's Changes. Older desktop builds without the hosted view keep the legacy Open in Code mode action; newer desktop apps ask an older Hub to update. Code shows the session's editor (our code-server build, laid over a rectangle the page reserves by Electron main) with the session's own chat in a column beside it, in the main window. The column is on the right at 380px by default, with a hairline divider that drags (both sides keep a minimum width; double-click resets) and a menu that moves it to the left or hides it; a strip on the chat side brings it back. Side, width and hidden state are saved on the machine. The column has Chat, Card and Epic tabs: Chat is the normal session chat, Card shows the session's card (or one a link or the editor asked for) with Open on the board, Epic is the linked epic page. Card and epic links of this project open in the column; board, wiki and other projects' links change the main view. File references in chat open in the editor at their line, and the editor's send selection and ask agent land in this composer. While the editor downloads or starts, or after it failed, the workbench area says so with Retry and the chat stays usable.  macOS window controls sit in the bar, Windows uses native overlay controls when the preload advertises that capability, and Linux keeps its native frame with no extra menu row.
     route: /#/chat
     steps:
       - In the desktop app, open a local session (or a desktop-run session on this machine)
@@ -1278,7 +1282,7 @@ features:
       - Drag the divider between the editor and the chat, then use the chat column's menu to move it to the left
       - In chat, click a file reference such as src/app.ts:42
       - Restart the app and open the session in Code again
-      - Switch through Chat and Board, open Wiki from More, then return to Code; rename the session in the session row
+      - Switch through Chat and Board, open Wiki from the sidebar, then return to Code; rename the session in the session row
       - Open Session menu, select an engine or model, and open Export conversation
       - Open the same desktop-run session on another machine, then a cloud session and a standalone project board
     proof:
@@ -1463,7 +1467,7 @@ features:
     description: Per-project configuration such as git hosting, automation defaults and the feature map.
     route: /#/project-settings%3Aagent-hub
     steps:
-      - In the top bar open More, then Project Configuration
+      - In the sidebar click Project Configuration
     proof:
       - The "Project settings" tab renders the project's fields
       - A saved change persists after a reload
@@ -1487,7 +1491,7 @@ features:
     description: User and instance settings outside any one project.
     route: /#/settings
     steps:
-      - Click Settings at the bottom of the sidebar
+      - Click the Settings gear in the top bar
       - Switch between tabs such as General, Account, Connections and Global Skills
       - On Connections, the Google and GitHub account cards show their connect buttons
       - The 1Password card takes a service account token (ops_...) and shows its masked status once saved
@@ -1506,7 +1510,7 @@ features:
     description: Live application logs and grouped issues for a project.
     route: /#/logs%3Aagent-hub
     steps:
-      - In the top bar open More, then Logs
+      - In the sidebar click Logs
     proof:
       - The "Logs" heading renders with live logs and an issues view
     paths:
@@ -1520,7 +1524,7 @@ features:
     description: Free-form notes per project.
     route: /projects/agent-hub/notes
     steps:
-      - In the top bar open More, then Notes
+      - In the sidebar click Notes
       - Create a note, type a title in "Note title..." and some text
     proof:
       - The note appears in the list and "Search notes..." finds it

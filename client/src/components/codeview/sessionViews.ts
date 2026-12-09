@@ -51,7 +51,7 @@ export function isEpicsRoute(currentView: string, projectId: string | null): boo
 
 /**
  * Which of Chat, Code, Board or Epics the top bar marks for the current
- * route. Null for a page reached from More (wiki, settings, …), where none of
+ * route. Null for any other page (wiki, settings, …), where none of
  * them is on screen.
  */
 export function projectViewForRoute({

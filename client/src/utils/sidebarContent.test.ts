@@ -9,7 +9,14 @@ describe('sidebarContentFor', () => {
     expect(sidebarContentFor({ view: 'board', hasCodeSession: true })).toBe('board');
   });
 
-  it('keeps the sessions list on pages reached from More', () => {
+  it('shows the Hub destinations while a Hub pane is open', () => {
+    expect(sidebarContentFor({ view: null, hasCodeSession: false, hubActive: true })).toBe('hub');
+    expect(sidebarContentFor({ view: 'chat', hasCodeSession: false, hubActive: false })).toBe(
+      'sessions',
+    );
+  });
+
+  it('keeps the sessions list on project pages like Wiki or QA', () => {
     expect(sidebarContentFor({ view: null, hasCodeSession: false })).toBe('sessions');
   });
 });
