@@ -50,7 +50,8 @@ vi.mock('../utils/api', () => ({
 
 const { OnDemandReviewAction, OnDemandReviewBlock, onDemandAskAgent } =
   await import('./OnDemandReview');
-const { askToFixOnDemandPrompt } = await import('@shared/utils/onDemandReview');
+const { askToFixAllOnDemandPrompt, askToFixOnDemandPrompt } =
+  await import('@shared/utils/onDemandReview');
 const { desktopRunComposerState } = await import('@shared/utils/desktopRunSession');
 
 const session = {
@@ -333,6 +334,36 @@ describe('<OnDemandReviewBlock /> Ask agent to fix', () => {
     expect((await press()).props.disabled).toBe(false);
     expect((await press()).props.disabled).toBe(true);
     expect(onAskAgent).toHaveBeenCalledTimes(3);
+  });
+
+  it('offers Fix all for two or more findings and sends them in one message once', async () => {
+    const second = { ...finding, id: 'f2', path: 'src/b.ts', severity: 9, body: 'Leak.' };
+    const message = {
+      metadata: {
+        ...reviewMessage.metadata,
+        review: { ...reviewMessage.metadata.review, findings: [finding, second] },
+      },
+    };
+    const onAskAgent = vi.fn(async () => true);
+    const renderer = render(<OnDemandReviewBlock message={message} onAskAgent={onAskAgent} />);
+    const button = byTestId(renderer, 'on-demand-review-fix-all');
+    expect(button).toHaveLength(1);
+    await act(async () => {
+      button[0].props.onPress();
+      button[0].props.onPress();
+    });
+    expect(onAskAgent).toHaveBeenCalledTimes(1);
+    expect(onAskAgent).toHaveBeenCalledWith(askToFixAllOnDemandPrompt([finding, second]));
+    expect(byTestId(renderer, 'on-demand-review-fix-all')[0].props.disabled).toBe(true);
+    // Single findings still have their own button.
+    expect(byTestId(renderer, 'on-demand-review-ask-fix')[0].props.disabled).toBe(false);
+  });
+
+  it('has no Fix all for a single finding', () => {
+    const renderer = render(
+      <OnDemandReviewBlock message={reviewMessage} onAskAgent={vi.fn(async () => true)} />,
+    );
+    expect(byTestId(renderer, 'on-demand-review-fix-all')).toHaveLength(0);
   });
 
   it('shows findings without the button when no sender is given', () => {

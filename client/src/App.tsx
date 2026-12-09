@@ -5639,9 +5639,9 @@ function HubApp({
 
   const [panelLog, setPanelLog] = useState<PanelLogTarget | null>(legacyCodeMode?.log ?? null);
   // Ask agent to fix on a finding in the chat: the finding is sent to the session agent.
-  const askAgentFromChat = (text: string) => {
-    void handleSend(text);
-  };
+  // Resolves false when the message did not leave the browser, so the button can be retried.
+  const askAgentFromChat = (text: string): Promise<boolean> =>
+    handleSend(text).then((sent) => sent === true);
   // Desktop app: the session's editor beside its chat in this window.
   const openMainView = (target: MainViewTarget) => {
     if (target.focusCardId) setKanbanFocusCardId(target.focusCardId);
@@ -6807,11 +6807,12 @@ function HubApp({
           'error',
           8000,
         );
-        return;
+        return false;
       }
     }
 
-    send({
+    // False when the socket was not open and nothing left the browser.
+    return send({
       type: 'chat',
       agentId: targetAgentId,
       sessionId,

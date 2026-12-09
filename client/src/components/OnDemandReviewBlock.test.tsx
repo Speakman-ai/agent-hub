@@ -46,6 +46,63 @@ describe('<OnDemandReviewBlock />', () => {
     );
   });
 
+  const twoFindings = () => {
+    const base = JSON.parse(metadata).review;
+    return JSON.stringify({
+      kind: 'on_demand_review',
+      review: {
+        ...base,
+        findings: [
+          ...base.findings,
+          { id: 'f2', path: 'src/b.ts', lineStart: 2, lineEnd: null, severity: 8, body: 'Leak.' },
+        ],
+      },
+    });
+  };
+
+  it('offers Fix all only with two or more findings and sends them in one message', async () => {
+    const onAskAgent = vi.fn(async () => true);
+    const { unmount } = render(
+      <OnDemandReviewBlock message={{ metadata }} onAskAgent={onAskAgent} />,
+    );
+    expect(screen.queryByTestId('on-demand-review-fix-all')).toBeNull();
+    unmount();
+    render(<OnDemandReviewBlock message={{ metadata: twoFindings() }} onAskAgent={onAskAgent} />);
+    const button = screen.getByTestId('on-demand-review-fix-all');
+    expect(button.textContent).toBe('Fix all (2)');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(button.textContent).toBe('Sent'));
+    expect(onAskAgent).toHaveBeenCalledTimes(1);
+    expect(onAskAgent).toHaveBeenCalledWith(
+      'Fix these 2 on-demand review findings:\n\n' +
+        '1. Finding (severity 8/10) in `src/b.ts` at line 2:\n\n   > Leak.\n\n' +
+        '2. Finding (severity 6/10) in `src/a.ts` at line 7:\n\n   > Off by one.\n',
+    );
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps Fix all available when the send fails, and marks Sent on the retry that succeeds', async () => {
+    const onAskAgent = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce(true);
+    render(<OnDemandReviewBlock message={{ metadata: twoFindings() }} onAskAgent={onAskAgent} />);
+    const button = screen.getByTestId('on-demand-review-fix-all') as HTMLButtonElement;
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByTestId('on-demand-review-fix-all-error')).toBeTruthy());
+    expect(button.textContent).toBe('Fix all (2)');
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(onAskAgent).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(button.textContent).toBe('Sent'));
+    expect(screen.queryByTestId('on-demand-review-fix-all-error')).toBeNull();
+    expect(onAskAgent).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     [
       'no_access',
