@@ -19,6 +19,11 @@
  * snapshots, queues, preview and Finalize state. A Hub older than that frame
  * ignores it, and its sessions show from their next event or broadcast.
  *
+ * Hub-level events (`HUB_LEVEL_EVENT_TYPES`: reminders, the inbox, Hub chat,
+ * Server Agent offers, Google) belong to the person, not a project. They are
+ * relayed only to UI sockets whose active project (`active_project` frame) is
+ * on that Hub; the local server's own go only to the other sockets.
+ *
  * Outbound: `chat`, `cancel`, `dequeue` and `edit_queue_item` frames for a
  * session of a linked project go to its Hub with ids made the Hub's. Other
  * frames, and frames for local sessions, stay local.
@@ -30,6 +35,8 @@
 import { createHash } from 'node:crypto';
 import WebSocket from 'ws';
 import { isDesktopRunnerStatusEvent } from '../shared/utils/desktopRunSession.js';
+import { HUB_LEVEL_EVENT_TYPES, HUB_SCOPE_FIELD } from '../shared/utils/hubLevelSurfaces.js';
+import { HUB_PROJECT_ID } from '../shared/utils/hub.js';
 import {
   gatewayTargets,
   hubGatewayFetch,
@@ -98,9 +105,14 @@ export const GATEWAY_SCOPE_FIELD = 'gatewayHub';
 /** Frame asking the Hub to send its list snapshots again (a UI socket connected). */
 export const SNAPSHOTS_RESYNC_FRAME = 'snapshots_resync';
 
+export interface RelayDeliveryOptions {
+  /** Only UI sockets whose active project is on this Hub (`normHub`). */
+  activeHub?: string;
+}
+
 export interface HubGatewayWsDeps extends HubGatewayDeps {
   /** Send an event to the local UI sockets, shaped like a local broadcast. */
-  deliver: (event: Record<string, unknown>) => void;
+  deliver: (event: Record<string, unknown>, opts?: RelayDeliveryOptions) => void;
   /** Whether any UI socket is open on the local server. */
   hasLocalClients: () => boolean;
 }
@@ -522,7 +534,12 @@ export function createHubGatewayWs(
     const onHub = targetsOnHub(up.key);
     if (!onHub.length) return null;
     const projectId = event.projectId ?? event.project_id;
-    if (typeof projectId === 'string' && projectId) {
+    // The Server Agent's sessions sit in the Hub's own system project, which no
+    // desktop project links. Only one the REST gateway handed out (and so
+    // learned, see `hubLevelRoute`) is relayed, under the project it was
+    // fetched for.
+    const serverAgent = projectId === HUB_PROJECT_ID;
+    if (typeof projectId === 'string' && projectId && !serverAgent) {
       return onHub.find((t) => t.link.projectId === projectId) ?? null;
     }
     const sessionId = relayedSessionId(event);
@@ -536,6 +553,7 @@ export function createHubGatewayWs(
         );
       }
     }
+    if (serverAgent) return null;
     const nested =
       event.session && typeof event.session === 'object'
         ? (event.session as Record<string, unknown>)
@@ -631,6 +649,19 @@ export function createHubGatewayWs(
       if (isCurrent(up) && targetsOnHub(up.key).length) {
         deps.deliver({ ...e, [GATEWAY_SCOPE_FIELD]: hubKey(up.baseUrl) });
       }
+      return;
+    }
+    if (HUB_LEVEL_EVENT_TYPES.has(e.type)) {
+      const onHub = targetsOnHub(up.key);
+      if (!isCurrent(up) || !onHub.length) return;
+      deps.deliver(
+        {
+          ...(toLocalIds(e, onHub) as Record<string, unknown>),
+          [GATEWAY_SCOPE_FIELD]: hubKey(up.baseUrl),
+          [HUB_SCOPE_FIELD]: up.key,
+        },
+        { activeHub: up.key },
+      );
       return;
     }
     if (isLinkedSnapshotType(e.type)) {

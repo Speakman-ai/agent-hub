@@ -8,6 +8,7 @@ import {
   saveNotificationPrefs,
   resetNotificationPrefsStoreForTests,
 } from './notificationPrefsStore';
+import { setGatewayProjectHint } from './gatewayProject';
 
 (vi as any).mock('./api.js', () => ({
   api: { getNotificationPreferences: vi.fn(), updateNotificationPreferences: vi.fn() },
@@ -21,6 +22,7 @@ describe('notificationPrefsStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getUserEmail).mockReturnValue('a@example.com');
+    setGatewayProjectHint(null);
     resetNotificationPrefsStoreForTests();
     (api.getNotificationPreferences as any).mockResolvedValue(empty);
   });
@@ -49,6 +51,24 @@ describe('notificationPrefsStore', () => {
     await flush();
     expect(api.updateNotificationPreferences).toHaveBeenCalledTimes(1);
     expect(getSnapshot().loaded).toBe(false);
+  });
+
+  it("reloads for another Hub and drops the earlier Hub's late answer", async () => {
+    let resolveLocal!: (v: unknown) => void;
+    let resolveHub!: (v: unknown) => void;
+    (api.getNotificationPreferences as any)
+      .mockReturnValueOnce(new Promise((r) => (resolveLocal = r)))
+      .mockReturnValueOnce(new Promise((r) => (resolveHub = r)));
+    loadNotificationPrefs();
+    setGatewayProjectHint('proj-b', 'https://hub-b.example.com');
+    loadNotificationPrefs();
+    expect(api.getNotificationPreferences).toHaveBeenCalledTimes(2);
+    resolveLocal(empty);
+    await flush();
+    expect(getSnapshot().loaded).toBe(false);
+    resolveHub(empty);
+    await flush();
+    expect(getSnapshot().loaded).toBe(true);
   });
 
   it('answers channel checks with catalog defaults before the matrix loads', () => {

@@ -3,6 +3,7 @@ import {
   LOCAL_PROJECT_SUBPATHS,
   isLocalProjectPatch,
 } from '../shared/utils/settingsScopes.js';
+import { HUB_LEVEL_API_PATH_RE } from '../shared/utils/hubLevelSurfaces.js';
 /**
  * Desktop Hub gateway: the bundled local server forwards a linked project's
  * REST calls to the Hub project it is linked to, so the desktop window only
@@ -20,6 +21,13 @@ import {
  * - `GET /api/agents?projectId=<localId>`: the Hub's agents of that project.
  * - `/api/me/rules[/<id>]` naming a linked project in `?projectId` (or the
  *   body's `projectId` on create): the caller's personal rules on that Hub.
+ * - `POST /api/upload` and `/api/upload/file` with `?sessionId=`: to the Hub
+ *   whose session the attachment is for, so its turn finds the file there. A
+ *   desktop-run session's turn stages files on this machine and keeps them here.
+ * - Hub-level surfaces (`HUB_LEVEL_API_PATH_RE`: reminders, todos, the Server
+ *   Agent, the bell inbox, Google, Hub chat): to the Hub of the project named
+ *   in `X-Agent-Hub-Project`, when that project is a gateway project. With a
+ *   local project or none the local server answers. Agent callers never are.
  *
  * Project ids are rewritten local to remote in the path, query and JSON body,
  * and remote to local in JSON responses (`projectId`, `project_id`, and URLs
@@ -83,6 +91,19 @@ export function gatewayTargets(getProjects: () => Project[]): GatewayTarget[] {
 
 export function normHub(url: string): string {
   return url.replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * The Hub (as `normHub`) serving a project's Hub-level surfaces, or null when
+ * the local server does: a local project, no project, or outside the desktop.
+ */
+export function gatewayHubOfProject(
+  findProject: (projectId: string) => Project | null,
+  projectId: string | null | undefined,
+): string | null {
+  if (!projectId) return null;
+  const link = gatewayLinkFor(findProject(projectId));
+  return link ? normHub(link.hubUrl) : null;
 }
 
 /**
@@ -375,6 +396,8 @@ const AGENT_KEY_RE = /(?:^|_)agent_id$|^agentId$|AgentId$/;
 const AGENT_LIST_KEY_RE = /(?:^|_)agent_ids$|^agentIds$|AgentIds$/;
 // Arrays whose items are agents (`id` is the agent id).
 const AGENT_ARRAY_KEYS = new Set(['agents']);
+// Keys holding one agent row (`{session, agent}` from /api/me/hub-session).
+const AGENT_OBJECT_KEYS = new Set(['agent']);
 // Only a navigation field holding a path into the API is a link the UI
 // follows; free text (wiki pages, card descriptions, messages) that mentions
 // such a path, and URLs of other sites, are user content and pass unchanged.
@@ -481,6 +504,8 @@ function rewrite(
         else if (AGENT_LIST_KEY_RE.test(k) && Array.isArray(x)) out[k] = x.map(agent);
         else if (AGENT_ARRAY_KEYS.has(k) && Array.isArray(x))
           out[k] = x.map((item) => walk(item, depth + 1, true));
+        else if (AGENT_OBJECT_KEYS.has(k) && x && typeof x === 'object' && !Array.isArray(x))
+          out[k] = walk(x, depth + 1, true);
         else if (NAV_KEY_RE.test(k) && typeof x === 'string') out[k] = nav(x);
         else if (NAV_KEY_RE.test(k) && Array.isArray(x)) out[k] = x.map(nav);
         else out[k] = walk(x, depth + 1);
@@ -716,6 +741,8 @@ export function agentGatewayBody(
 }
 
 const ID_ROUTE_RE = /^\/api\/(sessions|messages)\/([^/]+)(\/.*)?$/;
+const HUB_SESSION_PATH_RE = /^\/api\/me\/hub-session(?:\/clear)?$/;
+const UPLOAD_PATH_RE = /^\/api\/upload(?:\/file)?\/?$/;
 const AGENT_ROUTE_RE = /^\/api\/agents\/([^/]+)(\/.*)?$/;
 const PROJECT_ROUTE_RE = /^\/api\/projects\/([^/]+)\/(.+)$/;
 const KIND_BY_ROOT: Record<string, GatewayIdKind> = {
@@ -753,6 +780,8 @@ export interface GatewayRoute {
   agentRoot?: 'agent' | 'agents';
   /** The session's dev preview: a plain proxy to the previewed app. */
   preview?: boolean;
+  /** A Hub-level surface, routed by the project the UI shows. */
+  hubLevel?: boolean;
 }
 
 // Ids a linked project's Hub said it does not have, so a request hinted at
@@ -978,6 +1007,41 @@ function userRulesRoute(
   return { target: { project, link }, path: pathname };
 }
 
+/**
+ * A Hub-level surface follows the project the UI shows: its Hub when that is a
+ * gateway project, else this server. The path is the same on the Hub.
+ */
+export function hubLevelRoute(
+  deps: Pick<HubGatewayDeps, 'findProject'>,
+  pathname: string,
+  hint: string | null,
+): GatewayRoute | null {
+  if (!hint || !HUB_LEVEL_API_PATH_RE.test(pathname)) return null;
+  const project = deps.findProject(hint);
+  const link = gatewayLinkFor(project);
+  if (!project || !link) return null;
+  if (!pathname.split('/').slice(1).every(SEGMENT_OK)) return null;
+  return { target: { project, link }, path: pathname, hubLevel: true };
+}
+
+/**
+ * A chat attachment goes where its session's turn reads it: the Hub that owns
+ * the session. Local sessions, and desktop-run sessions (their turn stages the
+ * file on this machine), keep it here, as does an upload naming no session.
+ */
+async function uploadRoute(
+  deps: HubGatewayDeps,
+  pathname: string,
+  sessionId: string | null,
+  hint: string | null,
+  deadlineAt: number,
+): Promise<GatewayRoute | null> {
+  if (!sessionId || !SEGMENT_OK(sessionId)) return null;
+  if (deps.hasLocalSession(sessionId) || isCloudRunLocalSession(sessionId)) return null;
+  const target = await ownerOfId(deps, 'session', sessionId, hint, deadlineAt);
+  return target ? { target, path: pathname } : null;
+}
+
 /** Where a request goes, or null when the local server handles it. */
 export async function resolveRoute(
   deps: HubGatewayDeps,
@@ -988,6 +1052,10 @@ export async function resolveRoute(
   deadlineAt: number = Date.now() + REMOTE_PROXY_TIMEOUT_MS,
   body?: unknown,
 ): Promise<GatewayRoute | null> {
+  if (HUB_LEVEL_API_PATH_RE.test(pathname)) return hubLevelRoute(deps, pathname, hint);
+  if (method === 'POST' && UPLOAD_PATH_RE.test(pathname)) {
+    return uploadRoute(deps, pathname, query.get('sessionId'), hint, deadlineAt);
+  }
   const projectMatch = PROJECT_ROUTE_RE.exec(pathname);
   if (projectMatch) {
     let localId: string;
@@ -1300,8 +1368,10 @@ export function localRedirectLocation(
 }
 
 // Routes whose bodies are file bytes, not API data: uploads and downloads of
-// artifacts, wiki files, ticket attachments and the email logo, and project
-// export/import bundles. A JSON file is still a file: ids in it are content.
+// artifacts, wiki files, ticket attachments, chat uploads, Google Chat
+// attachments and the email logo, and project export/import bundles. A JSON
+// file is still a file: ids in it are content. Every `express.raw` route the
+// gateway forwards must be listed (hub-gateway.test.ts scans for them).
 const FILE_ROUTES: Array<[method: string, re: RegExp]> = [
   ['POST', /^\/api\/sessions\/[^/]+\/artifacts\/?$/],
   ['GET', /^\/api\/sessions\/[^/]+\/artifacts\/[^/]+\/content\/?$/],
@@ -1310,6 +1380,9 @@ const FILE_ROUTES: Array<[method: string, re: RegExp]> = [
   ['POST', /^\/api\/projects\/[^/]+\/support-tickets\/[^/]+\/attachments\/?$/],
   ['*', /^\/api\/projects\/[^/]+\/email-logo(?:\/raw)?\/?$/],
   ['*', /^\/api\/projects\/[^/]+\/(?:transfer\/)?(?:export|import)\/?$/],
+  ['POST', UPLOAD_PATH_RE],
+  ['POST', /^\/api\/google\/chat\/spaces\/[^/]+\/attachments\/?$/],
+  ['GET', /^\/api\/google\/chat\/spaces\/[^/]+\/messages\/[^/]+\/attachments\/[^/]+\/content\/?$/],
 ];
 
 // The session's dev preview: requests and answers belong to the previewed
@@ -1539,6 +1612,7 @@ export function createHubGatewayMiddleware(
     // Agents reach a linked project's board and wiki here; every other path
     // they call stays local.
     const agentRest = isAgentCaller(req) ? (PROJECT_ROUTE_RE.exec(pathname)?.[2] ?? '') : null;
+    // That includes Hub-level surfaces: an agent's are the machine's it runs on.
     if (agentRest !== null && !isAgentGatewayPath(agentRest, req.method)) return next();
     if (
       req.method === 'GET' &&
@@ -1667,7 +1741,10 @@ export function createHubGatewayMiddleware(
           (a) => (a as { projectId?: unknown })?.projectId === target.link.projectId,
         );
       }
-      if (upstream.ok) {
+      // Hub-level answers name sessions of any project on the Hub (an inbox
+      // row, a reminder); only the Server Agent session handed out here
+      // belongs with the project the request was made for.
+      if (upstream.ok && (!route.hubLevel || HUB_SESSION_PATH_RE.test(route.path))) {
         await rememberGatewayIds(target, collectGatewayIds(body)).catch(() => {});
       }
       if (upstream.ok && route.projectSettings) {

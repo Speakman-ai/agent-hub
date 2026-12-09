@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useWebSocket } from './useWebSocket';
+import { setGatewayProjectHint } from '../utils/gatewayProject';
 
 // Minimal stand-in for the browser WebSocket. The real one cannot be driven
 // deterministically under fake timers, so we expose hooks to simulate the
@@ -152,5 +153,76 @@ describe('useWebSocket pong-liveness watchdog', () => {
     // The false→true edge is exactly what useWsReconnectBroadcast keys on to
     // emit `agenthub:ws_reconnected`, which makes useFinalizeRun refetch.
     expect(result.current.connected).toBe(true);
+  });
+});
+
+describe('useWebSocket active project frame', () => {
+  let originalWs: any;
+
+  beforeEach(() => {
+    MockWebSocket.instances = [];
+    originalWs = globalThis.WebSocket;
+    (globalThis as any).WebSocket = MockWebSocket;
+  });
+
+  afterEach(() => {
+    (globalThis as any).WebSocket = originalWs;
+    setGatewayProjectHint(null);
+  });
+
+  it('names the shown project on open and on every switch', () => {
+    setGatewayProjectHint('hub-proj');
+    const { unmount } = renderHook(() => useWebSocket(vi.fn()));
+    const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
+    act(() => ws.simulateOpen());
+    act(() => setGatewayProjectHint('local-proj'));
+    const frames = () => ws.sent.filter((m) => m?.type === 'active_project');
+    expect(frames()).toEqual([
+      { type: 'active_project', projectId: 'hub-proj' },
+      { type: 'active_project', projectId: 'local-proj' },
+    ]);
+    unmount();
+    setGatewayProjectHint('after-unmount');
+    expect(frames()).toHaveLength(2);
+  });
+});
+
+describe('useWebSocket Hub-level events after a switch', () => {
+  let originalWs: any;
+
+  beforeEach(() => {
+    MockWebSocket.instances = [];
+    originalWs = globalThis.WebSocket;
+    (globalThis as any).WebSocket = MockWebSocket;
+  });
+
+  afterEach(() => {
+    (globalThis as any).WebSocket = originalWs;
+    setGatewayProjectHint(null);
+  });
+
+  it("drops a frame from the source shown before the switch, and keeps the new source's", () => {
+    const HUB_A = 'https://a.example.com';
+    setGatewayProjectHint('proj-a', HUB_A);
+    const onMessage = vi.fn();
+    renderHook(() => useWebSocket(onMessage));
+    const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
+    act(() => ws.simulateOpen());
+
+    act(() => setGatewayProjectHint('local-proj', 'local'));
+    // Sent by the server before it learned of the switch.
+    act(() => ws.simulateMessage({ type: 'notification_created', hubScope: HUB_A, id: 'late' }));
+    act(() => ws.simulateMessage({ type: 'notification_created', id: 'local' }));
+    act(() => ws.simulateMessage({ type: 'kanban_update', hubScope: HUB_A }));
+
+    setGatewayProjectHint('proj-a', HUB_A);
+    act(() => ws.simulateMessage({ type: 'reminder_update', id: 'stale-local' }));
+    act(() => ws.simulateMessage({ type: 'reminder_update', hubScope: HUB_A, id: 'hub' }));
+
+    expect(onMessage.mock.calls.map(([e]) => e.id ?? e.type)).toEqual([
+      'local',
+      'kanban_update',
+      'hub',
+    ]);
   });
 });

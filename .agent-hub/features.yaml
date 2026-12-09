@@ -819,6 +819,24 @@ features:
       - client/src/components/ProjectRemoteLinkSection.tsx
       - client/src/components/RemoteLinkBadge.tsx
 
+  - id: hub-level-pages-follow-project-hub
+    name: Hub-level pages follow the shown project's Hub
+    aliases:
+      [reminders from hub, inbox from hub, hub chat from hub, server agent on hub, gmail on hub]
+    description: Desktop app in local mode. Everything under /api/me (reminders, todos, the Server Agent chat, settings and offers, notification preferences, approvals and approval rules, browser profiles, the dashboard), the bell inbox, Gmail, Calendar, Google Chat, Drive, Sheets and Hub chat come from the Hub serving the project the window shows. The local server forwards those calls to that Hub as the signed-in user (hub_offline 502, hub_auth 422 like project calls) and relays that Hub's live events for them only to windows showing one of its projects. With a local project the local server's own data and events show. Switching to a project on another Hub, or to a local project, reloads these pages and the bell. Browser profiles with their site policy, approval rules and the Today dashboard follow the same Hub; the project picker's groups and all-project personal rules stay on the local server. Agents' calls are never forwarded.
+    route: /#/hub
+    steps:
+      - Run the desktop app, sign in to a Hub and add one of its projects
+      - Select that Hub project in the project picker and open Reminders
+      - Select a local project and open Reminders again
+    proof:
+      - With the Hub project selected Reminders lists the Hub's reminders, and a reminder created on the Hub's web app appears live
+      - With the local project selected Reminders lists the local reminders
+      - The bell's unread count changes with the selected project's Hub
+    paths:
+      - shared/utils/hubLevelSurfaces.ts
+      - client/src/hooks/useGatewayHubScope.ts
+
   - id: local-session-from-remote-hub
     name: Start a local session from the remote Hub UI (desktop bridge)
     aliases: [start local session, local session window, electron bridge, startLocalSession]

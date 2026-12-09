@@ -5,6 +5,7 @@
 import { createNotificationPrefsStore } from '@shared/utils/notificationPrefsStore';
 import { api } from './api';
 import { getUserEmail } from './auth';
+import { getGatewayHubScope } from './gatewayProject';
 
 export {
   applyPatch,
@@ -16,7 +17,9 @@ export {
 const store = createNotificationPrefsStore({
   getPrefs: () => api.getNotificationPreferences(),
   putPrefs: (patch) => api.updateNotificationPreferences(patch),
-  currentOwner: () => getUserEmail() ?? null,
+  // Another Hub keeps its own prefs, so it counts as another owner and earlier
+  // answers are dropped. The desktop's local mode may have no signed-in email.
+  currentOwner: () => `${getUserEmail() ?? ''}\0${getGatewayHubScope()}`,
 });
 
 export const {

@@ -209,3 +209,33 @@ describe('useHubChatUnread', () => {
     expect(chatApi.hubChat.channels).not.toHaveBeenCalled();
   });
 });
+
+describe('useHubChatUnread across Hubs', () => {
+  it("resets for another Hub and drops the earlier Hub's late list", async () => {
+    const pending = deferred<ChannelsResponse>();
+    const channels = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ channels: [channel('b1')], viewerUserId: 'alice' });
+    const chatApi = { hubChat: { channels } };
+    const { result, rerender } = renderHook(
+      ({ scope }) =>
+        useHubChatUnread({
+          enabled: true,
+          userId: 'alice',
+          scope,
+          isViewingChannel: () => false,
+          chatApi,
+        }),
+      { initialProps: { scope: 'local' } },
+    );
+    rerender({ scope: 'https://hub-b.example.com' });
+    await waitFor(() => expect(result.current.channels.map((c) => c.id)).toEqual(['b1']));
+    await act(async () => {
+      pending.resolve({ channels: [channel('local1', { unreadCount: 5 })], viewerUserId: 'alice' });
+      await pending.promise;
+    });
+    expect(result.current.channels.map((c) => c.id)).toEqual(['b1']);
+    expect(result.current.badge).toBe(1);
+  });
+});

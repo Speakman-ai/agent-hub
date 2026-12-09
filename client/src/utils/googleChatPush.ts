@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { compareRfc3339 } from '@shared/utils/rfc3339';
 import { api } from './api';
 import { chatConsent, type GoogleStatusLike } from './googleSurface';
@@ -197,6 +197,11 @@ export interface ChatPushStore {
   markRead: (spaceId: string, readThrough: string | null) => Promise<void>;
   /** Apply a raw WS event (google_chat_*). */
   applyEvent: (event: any) => void;
+  /**
+   * Another server now answers Google calls (a Hub switch in the desktop):
+   * forget everything held, drop answers still in flight, and re-read.
+   */
+  reset: () => void;
   stop: () => void;
 }
 
@@ -253,6 +258,8 @@ export function createChatPushStore(
   } = { configured: false, subscription: null, version: 0 };
   let serverUnread: UnreadModel = EMPTY_UNREAD_MODEL;
   let pushBlocked = false;
+  // Bumped by reset(): an answer from before it belongs to another server.
+  let epoch = 0;
   const pendingReads = new Map<string, string | null>();
   const readAttempts = new Map<
     string,
@@ -351,8 +358,10 @@ export function createChatPushStore(
   };
 
   const refreshUnread = async () => {
+    const asked = epoch;
     try {
       const body = await deps.api.listGoogleChatUnread();
+      if (asked !== epoch) return;
       const version = Number(body?.version);
       if (!Number.isFinite(version)) return;
       const spaces = (Array.isArray(body?.spaces) ? body.spaces : [])
@@ -379,13 +388,16 @@ export function createChatPushStore(
   };
 
   const runSync = async () => {
+    const asked = epoch;
     await refreshUnread();
+    if (asked !== epoch) return;
     let status: GoogleStatusLike = null;
     try {
       status = await deps.api.getGoogleStatus();
     } catch {
       return;
     }
+    if (asked !== epoch) return;
     if (!status?.connected || !chatConsent(status).canRead) {
       blockPush();
       return;
@@ -398,9 +410,10 @@ export function createChatPushStore(
       body = await deps.api.ensureGoogleChatSubscription();
     } catch {
       // Push unavailable (Google refused, API off): the pane keeps polling.
-      blockPush();
+      if (asked === epoch) blockPush();
       return;
     }
+    if (asked !== epoch) return;
     applyServerStatus({
       configured: !!body?.configured,
       subscription: body?.subscription ?? null,
@@ -414,17 +427,20 @@ export function createChatPushStore(
       syncAgain = true;
       return syncing;
     }
-    syncing = (async () => {
+    const asked = epoch;
+    const run = (async () => {
       try {
         do {
           syncAgain = false;
           await runSync();
-        } while (syncAgain);
+        } while (syncAgain && asked === epoch);
       } finally {
-        syncing = null;
+        // A reset() started another sync meanwhile; that one stays current.
+        if (asked === epoch) syncing = null;
       }
     })();
-    return syncing;
+    syncing = run;
+    return run;
   };
 
   function onExpiryTimer() {
@@ -479,20 +495,28 @@ export function createChatPushStore(
     pendingReads.set(spaceName, readThrough);
     recompute();
     let settled = false;
+    const asked = epoch;
+    let body: any = null;
+    let failed = false;
     try {
-      const body = await deps.api.markGoogleChatSpaceRead(spaceId, readThrough);
+      body = await deps.api.markGoogleChatSpaceRead(spaceId, readThrough);
+    } catch {
+      failed = true;
+    }
+    // After reset() this read, its attempt and its pending entry belong to
+    // another server; reads for the new one (same space and boundary
+    // included) must not be touched by it.
+    if (asked !== epoch) return;
+    if (!failed) {
       const update = toSpaceUnread(body, body?.spaceName);
       if (update) {
         serverUnread = applyVersionedUnread(serverUnread, update);
         settled = true;
       }
-    } catch {
-      /* counted below */
-    } finally {
-      attempt.inFlight = false;
-      if (pendingReads.get(spaceName) === readThrough) pendingReads.delete(spaceName);
-      recompute();
     }
+    attempt.inFlight = false;
+    if (pendingReads.get(spaceName) === readThrough) pendingReads.delete(spaceName);
+    recompute();
     if (readAttempts.get(spaceName) !== attempt) return;
     // Kept on success too: the server has this boundary, and messages past
     // it stay unread until a newer boundary is asked for.
@@ -550,6 +574,22 @@ export function createChatPushStore(
     }
   };
 
+  const reset = () => {
+    epoch += 1;
+    serverStatus = { configured: false, subscription: null, version: 0 };
+    serverUnread = EMPTY_UNREAD_MODEL;
+    pushBlocked = false;
+    pendingReads.clear();
+    for (const attempt of readAttempts.values()) {
+      if (attempt.retryTimer) clearTimeout(attempt.retryTimer);
+    }
+    readAttempts.clear();
+    syncing = null;
+    syncAgain = false;
+    recompute();
+    if (listening && connected) void sync();
+  };
+
   const stop = () => {
     const t = target();
     if (listening && t) {
@@ -577,6 +617,7 @@ export function createChatPushStore(
     refreshUnread,
     markRead,
     applyEvent,
+    reset,
     stop,
   };
 }
@@ -600,14 +641,22 @@ export function useGoogleChatPush(store: ChatPushStore = chatPushStore()): ChatP
 
 /**
  * Feed WebSocket connectivity to the store and start push once it is up.
- * Reconnects re-sync inside the store (setConnected).
+ * Reconnects re-sync inside the store (setConnected), and so does a change of
+ * `scope` (the server answering Google calls, see `gatewayHubScope`): the
+ * other server's unread and subscription replace the earlier one's.
  */
 export function useGoogleChatPushBootstrap(
   connected: boolean,
   store: ChatPushStore = chatPushStore(),
+  scope: string = 'local',
 ): void {
+  const scopeRef = useRef(scope);
   useEffect(() => {
+    if (scopeRef.current !== scope) {
+      scopeRef.current = scope;
+      store.reset();
+    }
     store.setConnected(connected);
     if (connected) void store.start();
-  }, [connected, store]);
+  }, [connected, store, scope]);
 }

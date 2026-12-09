@@ -1071,6 +1071,11 @@ export interface DefaultBranchSyncState {
   last: DefaultBranchSyncResult | null;
 }
 
+/** An upload path naming the session its attachment is for, when known. */
+function uploadPath(path: string, sessionId?: string | null): string {
+  return sessionId ? `${path}?sessionId=${encodeURIComponent(sessionId)}` : path;
+}
+
 export const api = {
   organizations: createOrganizationApi(fetchJSON),
   organizationAgents: createOrganizationAgentApi(fetchJSON),
@@ -2132,7 +2137,7 @@ export const api = {
       `${getApiBase()}/google/chat/spaces/${encodeURIComponent(spaceId)}/messages/${encodeURIComponent(
         messageId,
       )}/attachments/${encodeURIComponent(attachmentId)}/content`,
-      { headers: getAuthHeaders() },
+      { headers: { ...getAuthHeaders(), ...gatewayProjectHeaders('/google/chat') } },
     );
     if (!res.ok) {
       let detail = '';
@@ -4022,8 +4027,10 @@ export const api = {
   getSkillOverrides: (agentId: any) => fetchJSON(`/agents/${agentId}/skills/overrides`),
 
   // Upload
-  uploadImage: (dataUrl: any, filename: any) =>
-    fetchJSON('/upload', {
+  // `sessionId` names the session the attachment is for: in the desktop app an
+  // upload for a Hub's session is stored on that Hub, where its turn reads it.
+  uploadImage: (dataUrl: any, filename: any, sessionId?: string | null) =>
+    fetchJSON(uploadPath('/upload', sessionId), {
       method: 'POST',
       body: JSON.stringify({ dataUrl, filename }),
     }),
@@ -4033,12 +4040,13 @@ export const api = {
   // attach auth headers itself. Omitting getAuthHeaders() here was the cause of
   // "Attachment upload failed: Authentication required" on JWT-enabled
   // deployments (the request arrived with no credentials → 401).
-  uploadFile: async (file: any) => {
-    const base = getApiBase();
-    const resp = await fetch(`${base}/upload/file`, {
+  uploadFile: async (file: any, sessionId?: string | null) => {
+    const url = `${getApiBase()}${uploadPath('/upload/file', sessionId)}`;
+    const resp = await fetch(url, {
       method: 'POST',
       headers: {
         ...getAuthHeaders(),
+        ...gatewayProjectHeaders(url),
         'Content-Type': file.type || 'application/octet-stream',
         // Percent-encode so Unicode filenames survive the header's Latin-1
         // charset limit; the server decodes it (decodeFilenameHeader).

@@ -1,4 +1,5 @@
 import { createUnreadSpacesStore, unreadSpacesKey } from './googleChatUnreadSpaces';
+import { hubScopedUserKey } from './gatewayProject';
 
 function memoryStorage(): Storage {
   const data = new Map<string, string>();
@@ -80,5 +81,17 @@ describe('google chat unread spaces store', () => {
     const storage = memoryStorage();
     storage.setItem(unreadSpacesKey(null), '{not json');
     expect(createUnreadSpacesStore(storage).get(null).size).toBe(0);
+  });
+});
+
+describe('google chat unread spaces across Hubs without a signed-in user', () => {
+  it("keeps each Hub's unread spaces apart when the desktop has no user id", () => {
+    const store = createUnreadSpacesStore(memoryStorage(), null);
+    const onA = hubScopedUserKey(null, 'https://a.example.com');
+    const onB = hubScopedUserKey(null, 'https://b.example.com');
+    store.publish(onA, ['A1']);
+    expect([...store.get(onA)]).toEqual(['A1']);
+    expect(store.get(onB).size).toBe(0);
+    expect(store.get(hubScopedUserKey(null, 'local')).size).toBe(0);
   });
 });

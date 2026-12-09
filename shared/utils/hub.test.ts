@@ -76,3 +76,12 @@ describe('hub constants', () => {
     expect(isOrganizationSystemProject(null)).toBe(false);
   });
 });
+
+describe('isHubAssistantAgentId with Hub-namespaced ids', () => {
+  it("recognizes a Hub's Server Agent as the desktop gateway names it", () => {
+    expect(isHubAssistantAgentId('hub~0123456789ab~__hub_assistant__')).toBe(true);
+    expect(isHubAssistantAgentId('hub~0123456789ab~dev')).toBe(false);
+    expect(isHubAssistantAgentId('hub~xyz~__hub_assistant__')).toBe(false);
+    expect(isHubAssistantAgentId(null)).toBe(false);
+  });
+});
