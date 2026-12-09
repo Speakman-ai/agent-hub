@@ -46,7 +46,14 @@ export const LOCAL_PROJECT_FIELDS = [
   'orgId',
   'workInPlace',
   'askBeforeCommands',
+  'syncDefaultBranch',
 ] as const;
+/**
+ * Project sub-paths about this machine's folder. The desktop app serves them
+ * itself for a linked project, including after its data moved to the Hub.
+ */
+export const LOCAL_PROJECT_SUBPATHS: ReadonlySet<string> = new Set(['default-branch-sync']);
+
 export function isLocalProjectPatch(patch: Record<string, unknown>): boolean {
   return Object.keys(patch).some((key) => LOCAL_PROJECT_FIELDS.some((local) => local === key));
 }

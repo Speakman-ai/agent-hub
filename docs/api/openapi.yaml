@@ -5441,6 +5441,63 @@ components:
         - openPRs
         - recentActivity
       description: Org-wide dashboard payload. `:id` may be an explicit org id or the alias `active`.
+    DefaultBranchSyncError:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+    DefaultBranchSyncResult:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - updated
+            - up_to_date
+            - skipped
+            - diverged
+            - dirty
+            - busy
+            - error
+        message:
+          type: string
+          description: What happened, in plain language.
+        remote:
+          type: string
+        branch:
+          type: string
+        beforeSha:
+          type: string
+          nullable: true
+        afterSha:
+          type: string
+        checkedAt:
+          type: string
+          description: ISO time of the check.
+      required:
+        - status
+        - message
+        - checkedAt
+    DefaultBranchSyncState:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          description: The project has `syncDefaultBranch` on and this server runs the sync.
+        available:
+          type: boolean
+          description: This server can sync project folders (the local desktop app).
+        last:
+          allOf:
+            - $ref: "#/components/schemas/DefaultBranchSyncResult"
+            - nullable: true
+              description: The last sync since this server started, or null.
+      required:
+        - enabled
+        - available
+        - last
     DeploySettingsStep:
       type: object
       properties:
@@ -37772,6 +37829,61 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DashboardErrorResponse"
+  /api/projects/{projectId}/default-branch-sync:
+    get:
+      tags:
+        - Projects
+      summary: Last sync of the project folder's default branch
+      description: "Desktop app: whether the project folder keeps its default branch current with its remote, and the last result. Served by this machine even for a project linked to a Hub."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Sync state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultBranchSyncState"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultBranchSyncError"
+    post:
+      tags:
+        - Projects
+      summary: Sync the project folder's default branch now
+      description: "Desktop app: fetch the remote default branch and fast-forward the local one. Local commits, uncommitted changes on the checked-out branch and a merge or rebase in progress are left alone and reported in `status`. `409` when the setting is off or the server is a hosted Hub."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Sync result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultBranchSyncResult"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultBranchSyncError"
+        "409":
+          description: Sync is not on for this project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultBranchSyncError"
   /api/projects/{projectId}/deploy/environments/{environmentName}/secrets:
     get:
       tags:
@@ -69173,6 +69285,10 @@ paths:
                   type: boolean
                   nullable: true
                   description: "Local desktop server, work-in-place projects only: Claude asks the person in chat (an approval card) before each command, file edit, or read outside the project folder, instead of running with full access. Sessions on other engines are refused while it is on. Turning it on from a hosted Hub returns `400`. Turning it off (`false` or `null`) with agent credentials (any `x-api-key` or the `X-Agent-Hub-Session-Id` header) returns `403`."
+                syncDefaultBranch:
+                  type: boolean
+                  nullable: true
+                  description: "Local desktop server only: keep the project folder's default branch fast-forwarded to its remote (GitHub, or the linked Hub's repo with the saved Remote Hub key), checked every two minutes. Local commits, uncommitted changes on the checked-out branch, and a merge or rebase in progress are never touched. Turning it on from a hosted Hub returns `400`. `false` or `null` turns it off."
                 noGuardrails:
                   type: object
                   nullable: true
@@ -69875,6 +69991,10 @@ paths:
                   type: boolean
                   nullable: true
                   description: "Local desktop server, work-in-place projects only: Claude asks the person in chat (an approval card) before each command, file edit, or read outside the project folder, instead of running with full access. Sessions on other engines are refused while it is on. Turning it on from a hosted Hub returns `400`. Turning it off (`false` or `null`) with agent credentials (any `x-api-key` or the `X-Agent-Hub-Session-Id` header) returns `403`."
+                syncDefaultBranch:
+                  type: boolean
+                  nullable: true
+                  description: "Local desktop server only: keep the project folder's default branch fast-forwarded to its remote (GitHub, or the linked Hub's repo with the saved Remote Hub key), checked every two minutes. Local commits, uncommitted changes on the checked-out branch, and a merge or rebase in progress are never touched. Turning it on from a hosted Hub returns `400`. `false` or `null` turns it off."
                 noGuardrails:
                   type: object
                   nullable: true

@@ -1057,6 +1057,20 @@ export interface LocalNetworkStatusWire {
   addresses: string[];
 }
 
+export interface DefaultBranchSyncResult {
+  status: 'updated' | 'up_to_date' | 'skipped' | 'diverged' | 'dirty' | 'busy' | 'error';
+  message: string;
+  remote?: string;
+  branch?: string;
+  checkedAt: string;
+}
+
+export interface DefaultBranchSyncState {
+  enabled: boolean;
+  available: boolean;
+  last: DefaultBranchSyncResult | null;
+}
+
 export const api = {
   organizations: createOrganizationApi(fetchJSON),
   organizationAgents: createOrganizationAgentApi(fetchJSON),
@@ -3174,6 +3188,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ force }),
     }),
+  getDefaultBranchSync: (projectId: string) =>
+    fetchJSON<DefaultBranchSyncState>(
+      `/projects/${encodeURIComponent(projectId)}/default-branch-sync`,
+    ),
+  syncDefaultBranchNow: (projectId: string) =>
+    fetchJSON<DefaultBranchSyncResult>(
+      `/projects/${encodeURIComponent(projectId)}/default-branch-sync`,
+      { method: 'POST' },
+    ),
   mergeLocalBranch: (projectId: string, target: { cardId: string } | { runId: string }) =>
     fetchJSON<{
       merged: true;

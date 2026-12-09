@@ -365,6 +365,15 @@ describe('project routes', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('serves the default branch sync of a linked project locally', async () => {
+    const app = makeApp();
+    for (const method of ['get', 'post'] as const) {
+      const res = await request(app)[method]('/api/projects/local-a/default-branch-sync');
+      expect(res.body.local).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('does not turn a DELETE of the settings resource into a Hub project deletion', async () => {
     const res = await request(makeApp()).delete('/api/projects/local-a/settings');
     expect(res.body.local).toBe(true);

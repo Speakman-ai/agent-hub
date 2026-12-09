@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type Database from 'better-sqlite3';
 import { getDb } from './db.js';
+import { LOCAL_PROJECT_SUBPATHS } from '../shared/utils/settingsScopes.js';
 import {
   exportProjectBundle,
   importProjectBundle,
@@ -511,8 +512,15 @@ export function createLinkTransferBarrier(deps: {
       ['PUT', 'PATCH'].includes(req.method) &&
       req.body &&
       Object.keys(req.body).every((key) =>
-        ['cwd', 'workInPlace', 'askBeforeCommands'].includes(key),
+        ['cwd', 'workInPlace', 'askBeforeCommands', 'syncDefaultBranch'].includes(key),
       )
+    )
+      return next();
+    if (
+      state.phase === 'archived' &&
+      parts[1] === 'projects' &&
+      parts.length === 4 &&
+      LOCAL_PROJECT_SUBPATHS.has(parts[3])
     )
       return next();
     const read = req.method === 'GET' || req.method === 'HEAD';
