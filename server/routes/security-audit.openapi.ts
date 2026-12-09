@@ -153,6 +153,18 @@ export const FixSessionResultSchema = z.object({
       'True when an already-running security-fix session was reused (200) instead of a new one being started (201).',
   }),
   session: z.record(z.string(), z.unknown()).nullable(),
+  cardId: z.string().nullable().optional().openapi({
+    description:
+      'Kanban card linked to the session. Set for secret, code and IaC findings; absent for dependency fixes.',
+  }),
+});
+
+export const CloudFixRefusalSchema = z.object({
+  error: z.string(),
+  guidance: z.string().optional().openapi({
+    description:
+      'For a cloud finding: how to fix it in AWS (resource, scope, remediation). No session is started.',
+  }),
 });
 
 export const ScanResultSchema = z.object({
@@ -432,7 +444,7 @@ registerPath({
   tags: ['Projects'],
   summary: 'Dispatch an agent session to resolve a finding',
   description:
-    "Dispatches an agent session to resolve the project's open dependency findings (not just the clicked row — the session fixes them all in one branch → one PR). The agent bumps each package to its fixed version, re-resolves the lockfile with the real package manager, and runs the tests; Finalize opens the PR at session end. Works for any ecosystem (npm + pip). Idempotent: if a security-fix session is already running for the project, the existing one is returned (200, reused:true) instead of starting a duplicate. Requires gitHost: agenthub, the Admin role, an open finding, and an eligible agent on the roster.",
+    "For a dependency finding: dispatches an agent session to resolve the project's open dependency findings (not just the clicked row — the session fixes them all in one branch → one PR). The agent bumps each package to its fixed version, re-resolves the lockfile with the real package manager, and runs the tests; Finalize opens the PR at session end. Works for any ecosystem (npm + pip). Idempotent: if a security-fix session is already running for the project, the existing one is returned (200, reused:true) instead of starting a duplicate. For a secret, code or IaC scanner finding: starts a dev-agent session on a new worktree for that one finding and links it to a new kanban card (`cardId`); a secret finding's prompt carries only the masked match and states that a human must rotate the credential. A cloud finding is refused with 409 and `guidance` on fixing it in AWS. Requires gitHost: agenthub, the Admin role, an open finding, and an eligible agent on the roster.",
   request: {
     params: z.object({ projectId: z.string(), id: z.string() }),
   },
@@ -449,8 +461,8 @@ registerPath({
     404: { description: 'Unknown project or finding.', content: jsonContent(ErrorResponse) },
     409: {
       description:
-        'Project is not Hub-hosted, the finding is not open, or no eligible agent is available.',
-      content: jsonContent(ErrorResponse),
+        'Project is not Hub-hosted, the finding is not open, the finding is a cloud finding (fixed in AWS; `guidance` says how), a scanner finding was clicked in a workflow project (no worktree to isolate the fix), or no eligible agent is available.',
+      content: jsonContent(CloudFixRefusalSchema),
     },
   },
 });

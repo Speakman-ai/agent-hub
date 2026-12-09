@@ -44,7 +44,10 @@ import { OsvAdvisorySource } from '../security-audit/osv.js';
 import type { AdvisorySource, Severity } from '../security-audit/types.js';
 import { runSecurityScan, SecurityScanError } from '../security-audit/run.js';
 import {
+  cloudFindingFixGuidance,
+  dispatchScanFindingFixSession,
   dispatchSecurityFixSession,
+  scanFindingFixProjectRefusal,
   selectFixableFindings,
 } from '../security-audit/fix-session.js';
 import {
@@ -174,6 +177,8 @@ export interface SecurityAuditRouteOptions {
   runScan?: typeof runSecurityScan;
   /** Override session dispatch (tests). Defaults to {@link dispatchSecurityFixSession}. */
   dispatchFixSession?: typeof dispatchSecurityFixSession;
+  /** Override scanner-finding dispatch (tests). Defaults to {@link dispatchScanFindingFixSession}. */
+  dispatchScanFixSession?: typeof dispatchScanFindingFixSession;
   /** Overrides for full scans (tests): scanners, export, card, clock. */
   runAllDeps?: Partial<RunAllDeps>;
   /** Engine availability override (tests). Defaults to {@link checkSecurityTools}. */
@@ -200,6 +205,7 @@ export default function createSecurityAuditRoutes(
   const advisorySource: AdvisorySource = opts.advisorySource ?? new OsvAdvisorySource();
   const runScan = opts.runScan ?? runSecurityScan;
   const dispatchFixSession = opts.dispatchFixSession ?? dispatchSecurityFixSession;
+  const dispatchScanFixSession = opts.dispatchScanFixSession ?? dispatchScanFindingFixSession;
   const checkTools = opts.checkTools ?? checkSecurityTools;
 
   // Dispatch collaborators, shared by the per-finding Fix route, the batch
@@ -453,13 +459,52 @@ export default function createSecurityAuditRoutes(
     (req: Request, res: Response) => {
       const project = findProjectOr404(req, res);
       if (!project) return;
+      const id = req.params.id as string;
+      const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
+      // Ids are uuids from two tables, resolved the same way as dismiss. A
+      // scanner finding gets a session of its own; a dependency finding keeps
+      // the batch flow below.
+      const finding = store().getFinding(project.id, id);
+      const scanFinding = finding ? null : scanStore().getFinding(project.id, id);
+      if (scanFinding) {
+        if (scanFinding.status !== 'open') {
+          return res.status(409).json({
+            error: `Finding is ${scanFinding.status}; only open findings can be fixed.`,
+          });
+        }
+        if (scanFinding.category === 'cloud') {
+          return res.status(409).json({
+            error: 'Cloud findings are fixed in AWS, not by an agent session.',
+            guidance: cloudFindingFixGuidance(scanFinding),
+          });
+        }
+        if (project.gitHost !== 'agenthub') {
+          return res.status(409).json({ error: 'Project is not Agent Hub-hosted.' });
+        }
+        const refusal = scanFindingFixProjectRefusal(project);
+        if (refusal) return res.status(409).json({ error: refusal });
+        const dispatched = dispatchScanFixSession(dispatchDeps(), {
+          project,
+          finding: scanFinding,
+          ownerUserId: createdBy,
+          automation: resolveSecurityFixAutomation(project),
+        });
+        if (!dispatched) return res.status(409).json({ error: NO_FIX_AGENT_ERROR });
+        return res.status(dispatched.reused ? 200 : 201).json({
+          sessionId: dispatched.sessionId,
+          agentId: dispatched.agentId,
+          findingCount: dispatched.findingCount,
+          reused: dispatched.reused,
+          session: dispatched.session,
+          cardId: dispatched.cardId,
+        });
+      }
       // Findings only exist for Hub-hosted repos. A session resolves any
       // ecosystem (npm + pip), so the npm-only / native-PR gates the old bump-PR
       // path needed are gone — the session commits and Finalize opens the PR.
       if (project.gitHost !== 'agenthub') {
         return res.status(409).json({ error: 'Project is not Agent Hub-hosted.' });
       }
-      const finding = store().getFinding(project.id, req.params.id as string);
       if (!finding) return res.status(404).json({ error: 'Finding not found' });
       if (finding.status !== 'open') {
         return res
@@ -471,7 +516,6 @@ export default function createSecurityAuditRoutes(
       // row): the session resolves them in one branch → one PR, matching the
       // "all fixes together" model and avoiding a per-package session pile-up.
       const open = selectFixableFindings(store().listFindings(project.id, { status: 'open' }));
-      const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
       const dispatched = dispatchFix(project, open, createdBy);
       if (!dispatched) {
         return res.status(409).json({ error: NO_FIX_AGENT_ERROR });
