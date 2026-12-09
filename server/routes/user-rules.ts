@@ -46,11 +46,15 @@ export default function createUserRulesRoutes(deps: Pick<RouteDeps, 'findProject
     return typeof v === 'string' && v ? v : null;
   }
 
-  /** The rule if the caller owns it (and it is in `?projectId`, when given), else 404. */
+  /**
+   * The rule if the caller owns it, else 404. With `?projectId`, the rule must
+   * be one that GET lists for that project: the project's own or an
+   * all-project rule.
+   */
   function owned(req: Request, res: Response, userId: string) {
     const rule = getUserRule(userId, String(req.params.id ?? ''));
     const projectId = queryProjectId(req);
-    if (!rule || (projectId && rule.projectId !== projectId)) {
+    if (!rule || (projectId && rule.projectId !== null && rule.projectId !== projectId)) {
       res.status(404).json({ error: 'Rule not found' });
       return null;
     }

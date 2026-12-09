@@ -9209,6 +9209,7 @@ function HubApp({
                   onOpenSession={({ sessionId, agentId }: any) =>
                     focusAgentSession(agentId, sessionId)
                   }
+                  onSessionStarted={handleOpenCreatedSession}
                   showToast={showToast}
                   wsRef={wsRef}
                 />

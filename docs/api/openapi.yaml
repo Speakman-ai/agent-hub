@@ -17648,6 +17648,67 @@ components:
         - session_id
         - rules
         - errors
+    RuleMatchResponse:
+      type: object
+      properties:
+        project_id:
+          type: string
+        session_id:
+          type: string
+          nullable: true
+        path:
+          type: string
+          description: The tested path, normalized.
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              source:
+                type: string
+                enum:
+                  - agent-hub
+                  - cursor
+                  - claude
+                  - claude-md
+                  - agents-md
+                  - personal
+              path:
+                type: string
+                description: Repo-relative file; '' for a personal rule.
+              mode:
+                type: string
+                enum:
+                  - always
+                  - auto
+                  - agent
+                  - manual
+              reason:
+                type: string
+                enum:
+                  - always
+                  - glob
+              glob:
+                type: string
+                nullable: true
+                description: The glob that matched.
+              bytes:
+                type: integer
+            required:
+              - name
+              - source
+              - path
+              - mode
+              - reason
+              - glob
+              - bytes
+      required:
+        - project_id
+        - session_id
+        - path
+        - rules
     ProjectTransferError:
       type: object
       properties:
@@ -68415,6 +68476,57 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectRulesErrorResponse"
+  /api/projects/{projectId}/rule-match:
+    get:
+      tags:
+        - Projects
+      summary: Rules that would attach to a file
+      description: "Committed rules and the caller's enabled personal rules that attach when `path` is in play: every `always` rule, and each `auto` rule with a glob matching the path (a glob without `/` matches the file name in any directory). Rules an engine loads natively are not filtered out."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Read this session's worktree instead of the project checkout.
+          required: false
+          description: Read this session's worktree instead of the project checkout.
+          name: sessionId
+          in: query
+        - schema:
+            type: string
+            description: Repo-relative file path, e.g. `client/src/App.tsx`.
+          required: true
+          description: Repo-relative file path, e.g. `client/src/App.tsx`.
+          name: path
+          in: query
+      responses:
+        "200":
+          description: Matching rules, committed first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuleMatchResponse"
+        "400":
+          description: Missing path or malformed sessionId.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "404":
+          description: Project not found, or the session is not readable or not in this project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "409":
+          description: No checkout or worktree to read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
   /api/projects/{projectId}/stats:
     get:
       tags:
@@ -79728,7 +79840,15 @@ paths:
       tags:
         - Personal Rules
       summary: Create a personal rule
-      description: In the desktop app, a rule for a project linked to a Hub is created on that Hub; all-project rules stay local.
+      description: In the desktop app, a rule for a project linked to a Hub, or an all-project rule created with `?projectId` naming one, is created on that Hub; other all-project rules stay local.
+      parameters:
+        - schema:
+            type: string
+            description: "Project whose settings the rule is created from, used only for routing when the body has no `projectId`: in the desktop app, a project linked to a Hub sends the call to that Hub."
+          required: false
+          description: "Project whose settings the rule is created from, used only for routing when the body has no `projectId`: in the desktop app, a project linked to a Hub sends the call to that Hub."
+          name: projectId
+          in: query
       requestBody:
         content:
           application/json:
@@ -79800,9 +79920,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+            description: "Project whose rule list the rule was read from: the rule must be that project's or an all-project rule. The desktop app uses it to send the call for a linked project to its Hub."
           required: false
-          description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+          description: "Project whose rule list the rule was read from: the rule must be that project's or an all-project rule. The desktop app uses it to send the call for a linked project to its Hub."
           name: projectId
           in: query
       requestBody:
@@ -79873,9 +79993,9 @@ paths:
           in: path
         - schema:
             type: string
-            description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+            description: "Project whose rule list the rule was read from: the rule must be that project's or an all-project rule. The desktop app uses it to send the call for a linked project to its Hub."
           required: false
-          description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+          description: "Project whose rule list the rule was read from: the rule must be that project's or an all-project rule. The desktop app uses it to send the call for a linked project to its Hub."
           name: projectId
           in: query
       responses:

@@ -265,3 +265,44 @@ describe('errorDetail', () => {
     expect(errorDetail({}, 500)).toBe('500: {}');
   });
 });
+
+describe('createSession buildMode and 204 responses', () => {
+  it('asks for a Build session when buildMode is set', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ id: 's1' }), { status: 201 }));
+    globalThis.fetch = fetchMock;
+    await api.createSession('dev', 'Add rule x', {
+      seedMessage: 'hi',
+      autoStart: true,
+      buildMode: true,
+    });
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body).toMatchObject({ session_mode: 'chat', seedMessage: 'hi', autoStart: true });
+  });
+
+  it('resolves undefined on a 204 instead of failing to parse', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(api.deletePersonalRule('p1', 'r1')).resolves.toBeUndefined();
+  });
+});
+
+describe('personal rule writes carry the project they were listed for', () => {
+  it('sends ?projectId on create, update and delete so a linked project reaches its Hub', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => new Response(JSON.stringify({ id: 'r1' }), { status: 200 }));
+    globalThis.fetch = fetchMock;
+    await api.createPersonalRule('local a', { projectId: null, name: 'x', body: 'b' });
+    await api.updatePersonalRule('local a', 'r/1', { enabled: false });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await api.deletePersonalRule('local a', 'r1');
+    const sent = fetchMock.mock.calls.map(([url, init]) => `${init.method} ${url}`);
+    expect(sent).toEqual([
+      'POST /api/me/rules?projectId=local%20a',
+      'PUT /api/me/rules/r%2F1?projectId=local%20a',
+      'DELETE /api/me/rules/r1?projectId=local%20a',
+    ]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ projectId: null });
+  });
+});

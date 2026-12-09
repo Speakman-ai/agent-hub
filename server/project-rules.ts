@@ -15,6 +15,7 @@ import path from 'path';
 import { parse as parseYaml } from 'yaml';
 import {
   PROJECT_RULES_DIR,
+  deriveRuleMode,
   type ProjectRule,
   type ProjectRuleLoadError,
   type ProjectRuleMode,
@@ -203,10 +204,7 @@ export function parseRuleFrontmatter(text: string): ParsedFrontmatter {
 export function ruleMode(
   fm: Pick<ParsedFrontmatter, 'alwaysApply' | 'globs' | 'description'>,
 ): ProjectRuleMode {
-  if (fm.alwaysApply) return 'always';
-  if (fm.globs.length > 0) return 'auto';
-  if (fm.description) return 'agent';
-  return 'manual';
+  return deriveRuleMode(fm);
 }
 
 function isInside(root: string, target: string): boolean {

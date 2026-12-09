@@ -304,6 +304,32 @@ features:
       - mobile/src/components/settings/FeatureMapSection.tsx
       - mobile/src/components/FeatureMapPicker.tsx
 
+  - id: project-rules
+    name: Project rules
+    aliases: [rules, personal rules, committed rules, .agent-hub/rules]
+    description: Committed rules from the repo and the user's own personal rules, in project settings.
+    route: /#/settings
+    steps:
+      - Open Settings (gear in the top bar), then the project's settings
+      - Find the "Rules" section; click a committed rule's name to read its body
+      - Click "New rule", fill in name, scope, description, globs or Always apply, and the text, then Create rule
+      - Type a file path under "Test a path" and click Test
+      - Click "Propose to project" on a personal rule
+    proof:
+      - Committed rules list their source, path, mode, size and any parse error
+      - The form shows the mode the fields give the rule, and refuses text over 32 KB
+      - Test a path lists the always rules and the rules whose globs match the path
+      - The always-on total shows, with a warning above 12 KB
+      - Propose to project opens a new session that commits the rule under .agent-hub/rules/
+    paths:
+      - shared/utils/projectRules.ts
+      - server/project-rules.ts
+      - server/user-rules.ts
+      - server/rules-resolver.ts
+      - server/routes/project-rules*.ts
+      - server/routes/user-rules*.ts
+      - client/src/components/RulesSettingsSection.tsx
+
   - id: dev-preview
     name: Dev preview
     aliases: [preview, start preview, running app]

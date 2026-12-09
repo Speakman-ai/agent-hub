@@ -68,6 +68,25 @@ import type {
 import type { QuotaHeadroomResponse } from '@shared/utils/quotaHeadroom';
 import type { SessionContextUsage } from '@shared/utils/contextUsage';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
+import type {
+  PersonalRule,
+  PersonalRulesResponse,
+  ProjectRuleResponse,
+  ProjectRulesResponse,
+  RuleMatchResponse,
+} from '@shared/utils/projectRules';
+
+/** Body for creating a personal rule; `projectId` null means all of the caller's projects. */
+export interface PersonalRuleInput {
+  projectId?: string | null;
+  name: string;
+  description?: string | null;
+  /** A list, or one comma-separated string the server splits (commas inside `{}` stay). */
+  globs?: string | string[];
+  alwaysApply?: boolean;
+  body: string;
+  enabled?: boolean;
+}
 
 interface CreateDeployTriggerBody {
   event: DeployTriggerEvent;
@@ -869,6 +888,7 @@ async function fetchJSON<T = any>(url: string, options: FetchJsonOptions = {}): 
     throw error;
   }
   clearRecentReloadMarker();
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
@@ -2283,6 +2303,44 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/features`,
       { method: 'PUT', body: JSON.stringify({ content }) },
     ),
+  getProjectRules: (projectId: string) =>
+    fetchJSON<ProjectRulesResponse>(`/projects/${encodeURIComponent(projectId)}/rules`),
+  getProjectRule: (projectId: string, name: string) =>
+    fetchJSON<ProjectRuleResponse>(
+      `/projects/${encodeURIComponent(projectId)}/rules/${name.split('/').map(encodeURIComponent).join('/')}`,
+    ),
+  matchProjectRules: (projectId: string, filePath: string) =>
+    fetchJSON<RuleMatchResponse>(
+      `/projects/${encodeURIComponent(projectId)}/rule-match?path=${encodeURIComponent(filePath)}`,
+    ),
+  /** The caller's rules for this project plus their all-project rules. */
+  listPersonalRules: (projectId: string) =>
+    fetchJSON<PersonalRulesResponse>(`/me/rules?projectId=${encodeURIComponent(projectId)}`),
+  /*
+   * Personal rule writes name the project whose settings they come from
+   * (`contextProjectId`), the same `?projectId` the list used. The desktop app
+   * routes a linked project's calls to its Hub by it, so a rule listed there,
+   * all-project ones included, is edited where it lives.
+   */
+  createPersonalRule: (contextProjectId: string, input: PersonalRuleInput) =>
+    fetchJSON<PersonalRule>(`/me/rules?projectId=${encodeURIComponent(contextProjectId)}`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updatePersonalRule: (
+    contextProjectId: string,
+    id: string,
+    patch: Partial<Omit<PersonalRuleInput, 'projectId'>>,
+  ) =>
+    fetchJSON<PersonalRule>(
+      `/me/rules/${encodeURIComponent(id)}?projectId=${encodeURIComponent(contextProjectId)}`,
+      { method: 'PUT', body: JSON.stringify(patch) },
+    ),
+  deletePersonalRule: (contextProjectId: string, id: string) =>
+    fetchJSON<void>(
+      `/me/rules/${encodeURIComponent(id)}?projectId=${encodeURIComponent(contextProjectId)}`,
+      { method: 'DELETE' },
+    ),
   putProjectSecrets: (projectId: any, secrets: any) =>
     fetchJSON(`/projects/${projectId}/secrets`, {
       method: 'PUT',
@@ -2976,7 +3034,10 @@ export const api = {
       autoTitle,
       simpleChat,
       runner,
+      buildMode,
     }: {
+      /** Ask for a Build (`chat`) session; the server refuses it on workflow projects and QA agents. */
+      buildMode?: boolean;
       /** Run on one of the caller's connected desktop machines instead of the Hub. */
       runner?: { kind: 'desktop'; machineId: string };
       consultMode?: boolean;
@@ -2992,7 +3053,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         name,
-        ...(consultMode ? { session_mode: 'consult' } : {}),
+        ...(consultMode ? { session_mode: 'consult' } : buildMode ? { session_mode: 'chat' } : {}),
         ...(seedMessage ? { seedMessage } : {}),
         ...(seedMessage && autoStart ? { autoStart: true } : {}),
         ...(autoTitle ? { autoTitle: true } : {}),
