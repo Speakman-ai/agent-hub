@@ -1596,3 +1596,73 @@ describe('status route and helpers', () => {
     }
   });
 });
+
+describe('personal rules', () => {
+  const rule = (projectId: string | null) => ({ id: 'r1', projectId, name: 'terse' });
+
+  it('reads and writes a linked project rules on its Hub, rewriting the project id', async () => {
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/me/rules': () => json({ rules: [rule('acme'), rule(null)] }),
+        'POST /api/me/rules': () => json(rule('acme'), 201),
+        'PUT /api/me/rules/r1': () => json(rule('acme')),
+        'DELETE /api/me/rules/r1': () => new Response(null, { status: 204 }),
+      },
+    });
+    const app = makeApp();
+
+    const list = await request(app).get('/api/me/rules?projectId=local-a');
+    expect(list.status).toBe(200);
+    expect(list.body.rules).toEqual([rule('local-a'), rule(null)]);
+
+    const created = await request(app)
+      .post('/api/me/rules')
+      .send({ projectId: 'local-a', name: 'terse', body: 'x' });
+    expect(created.status).toBe(201);
+    expect(created.body.projectId).toBe('local-a');
+
+    const updated = await request(app)
+      .put('/api/me/rules/r1?projectId=local-a')
+      .send({ enabled: false });
+    expect(updated.status).toBe(200);
+    const deleted = await request(app).delete('/api/me/rules/r1?projectId=local-a');
+    expect(deleted.status).toBe(204);
+
+    const sent = calls();
+    expect(sent.map((c) => `${c.method} ${c.url}`)).toEqual([
+      `GET ${HUB_A}/api/me/rules?projectId=acme`,
+      `POST ${HUB_A}/api/me/rules`,
+      `PUT ${HUB_A}/api/me/rules/r1?projectId=acme`,
+      `DELETE ${HUB_A}/api/me/rules/r1?projectId=acme`,
+    ]);
+    expect(sent[1].body).toEqual({ projectId: 'acme', name: 'terse', body: 'x' });
+    expect(sent.every((c) => c.headers.get('x-api-key') === KEYS[HUB_A])).toBe(true);
+  });
+
+  it('keeps all-project rules and unlinked projects local, even with a linked project hint', async () => {
+    const app = makeApp();
+    const local = [
+      request(app).get('/api/me/rules').set(GATEWAY_PROJECT_HEADER, 'local-a'),
+      request(app)
+        .post('/api/me/rules?projectId=local-a')
+        .set(GATEWAY_PROJECT_HEADER, 'local-a')
+        .send({ projectId: null, name: 'all', body: 'x' }),
+      request(app).put('/api/me/rules/r1').set(GATEWAY_PROJECT_HEADER, 'local-a').send({}),
+      request(app).delete('/api/me/rules/r1'),
+      request(app).get('/api/me/rules?projectId=plain'),
+      request(app).post('/api/me/rules').send({ projectId: 'plain', name: 'p', body: 'x' }),
+    ];
+    for (const res of await Promise.all(local)) {
+      expect(res.body.local).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('leaves agent callers on the local server', async () => {
+    const res = await request(makeApp({ agentCaller: true })).get(
+      '/api/me/rules?projectId=local-a',
+    );
+    expect(res.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

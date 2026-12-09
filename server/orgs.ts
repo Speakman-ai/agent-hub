@@ -13,6 +13,7 @@ import {
   migrateGoogleConnectionsColumns,
 } from './google-connections-schema.js';
 import { BROWSER_PROFILES_SCHEMA } from './browser-profiles-schema.js';
+import { USER_RULES_SCHEMA } from './user-rules-schema.js';
 import { DESKTOP_CONTAINERS_SCHEMA } from './desktop/desktop-containers-schema.js';
 import { APPROVALS_SCHEMA, migrateApprovalsSchema } from './approvals-schema.js';
 import {
@@ -239,6 +240,8 @@ export function initOrgsDb(): void {
   // Per-(user, agent, project) browser logins, encrypted at rest. See
   // browser-profiles-store.ts.
   orgsDb.exec(BROWSER_PROFILES_SCHEMA);
+  // Personal rules, per user. See user-rules.ts.
+  orgsDb.exec(USER_RULES_SCHEMA);
   // Persistent agent desktops, same scope. See desktop/desktop-containers-store.ts.
   orgsDb.exec(DESKTOP_CONTAINERS_SCHEMA);
   // Agent approval requests and remembered always-allow rules. See

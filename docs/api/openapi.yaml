@@ -23897,6 +23897,73 @@ components:
           type: string
       required:
         - error
+    PersonalRuleErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+      description: Error envelope.
+    PersonalRule:
+      type: object
+      properties:
+        id:
+          type: string
+        projectId:
+          type: string
+          nullable: true
+          description: Project the rule applies to; null means all of my projects.
+        name:
+          type: string
+          description: Unique per (user, project). Prompts list it as `personal:<name>`.
+        description:
+          type: string
+          nullable: true
+        globs:
+          type: array
+          items:
+            type: string
+        alwaysApply:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - always
+            - auto
+            - agent
+            - manual
+          description: "Derived like committed rules: always, globs, description, else manual."
+        body:
+          type: string
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+      required:
+        - id
+        - projectId
+        - name
+        - description
+        - globs
+        - alwaysApply
+        - mode
+        - body
+        - enabled
+        - createdAt
+        - updatedAt
+      description: One of the caller's personal rules. Stored in the Hub, never committed, applied only to sessions the caller owns.
+    PersonalRulesResponse:
+      type: object
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/PersonalRule"
+      required:
+        - rules
     VerificationEvidence:
       type: object
       properties:
@@ -79406,6 +79473,202 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/UploadErrorResponse"
+  /api/me/rules:
+    get:
+      tags:
+        - Personal Rules
+      summary: List the caller's personal rules
+      description: Always scoped to the caller. Project rules come before all-project rules, each sorted by name. In the desktop app, a `projectId` naming a project linked to a Hub is answered by that Hub.
+      parameters:
+        - schema:
+            type: string
+            description: That project's rules plus the all-project rules. Omit to list every rule of the caller.
+          required: false
+          description: That project's rules plus the all-project rules. Omit to list every rule of the caller.
+          name: projectId
+          in: query
+      responses:
+        "200":
+          description: Rules.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRulesResponse"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+    post:
+      tags:
+        - Personal Rules
+      summary: Create a personal rule
+      description: In the desktop app, a rule for a project linked to a Hub is created on that Hub; all-project rules stay local.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                projectId:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                  description: Omit or null for a rule that applies to all of my projects.
+                name:
+                  type: string
+                description:
+                  type: string
+                  nullable: true
+                globs:
+                  anyOf:
+                    - type: string
+                    - type: array
+                      items:
+                        type: string
+                  description: "Path globs: a list, or one string of comma-separated globs as Cursor writes them (commas inside `{}` do not split)."
+                alwaysApply:
+                  type: boolean
+                body:
+                  type: string
+                  description: Rule text, at most 32 KB (UTF-8 bytes).
+                enabled:
+                  type: boolean
+              required:
+                - name
+                - body
+      responses:
+        "201":
+          description: Created rule.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRule"
+        "400":
+          description: Invalid input or unknown project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+        "409":
+          description: The caller already has a rule with this name in this scope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+  /api/me/rules/{id}:
+    put:
+      tags:
+        - Personal Rules
+      summary: Update one of the caller personal rules
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+        - schema:
+            type: string
+            description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+          required: false
+          description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+          name: projectId
+          in: query
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                  nullable: true
+                globs:
+                  anyOf:
+                    - type: string
+                    - type: array
+                      items:
+                        type: string
+                  description: "Path globs: a list, or one string of comma-separated globs as Cursor writes them (commas inside `{}` do not split)."
+                alwaysApply:
+                  type: boolean
+                body:
+                  type: string
+                enabled:
+                  type: boolean
+              description: Fields to change. A rule cannot move to another project.
+      responses:
+        "200":
+          description: Updated rule.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRule"
+        "400":
+          description: Invalid name, globs, description, or a body over 32 KB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+        "404":
+          description: No rule with this id belongs to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+        "409":
+          description: The caller already has a rule with this name in this scope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+    delete:
+      tags:
+        - Personal Rules
+      summary: Delete one of the caller personal rules
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+        - schema:
+            type: string
+            description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+          required: false
+          description: Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.
+          name: projectId
+          in: query
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
+        "404":
+          description: No rule with this id belongs to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalRuleErrorResponse"
   /api/sessions/{sessionId}/verification:
     get:
       tags:

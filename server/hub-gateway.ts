@@ -14,6 +14,8 @@ import { LOCAL_PROJECT_FIELDS, isLocalProjectPatch } from '../shared/utils/setti
  * - `/api/sessions/<id>/...`, `/api/agents/<id>/...`, `/api/messages/<id>/...`:
  *   routed by the id (see `resolveRoute`).
  * - `GET /api/agents?projectId=<localId>`: the Hub's agents of that project.
+ * - `/api/me/rules[/<id>]` naming a linked project in `?projectId` (or the
+ *   body's `projectId` on create): the caller's personal rules on that Hub.
  *
  * Project ids are rewritten local to remote in the path, query and JSON body,
  * and remote to local in JSON responses (`projectId`, `project_id`, and URLs
@@ -938,6 +940,40 @@ async function ownerOfId(
   return null;
 }
 
+const USER_RULES_RE = /^\/api\/me\/rules(?:\/([^/]+))?$/;
+
+/**
+ * Personal rules of a linked project live on its Hub, which owns that
+ * project's sessions. The project is named by `?projectId` (list, update,
+ * delete) or the body's `projectId` (create); the `X-Agent-Hub-Project` hint
+ * is not used, since an all-project rule edited while a linked project is
+ * open must stay local. Undefined when the path is not a personal rules path.
+ */
+function userRulesRoute(
+  deps: HubGatewayDeps,
+  method: string,
+  pathname: string,
+  query: URLSearchParams,
+  body: unknown,
+): GatewayRoute | null | undefined {
+  const match = USER_RULES_RE.exec(pathname);
+  if (!match) return undefined;
+  const rawId = match[1];
+  if (rawId !== undefined && !SEGMENT_OK(rawId)) return null;
+  let projectId: unknown;
+  if (method === 'POST') {
+    projectId =
+      body && typeof body === 'object' ? (body as { projectId?: unknown }).projectId : null;
+  } else {
+    projectId = query.get('projectId');
+  }
+  if (typeof projectId !== 'string' || !projectId) return null;
+  const project = deps.findProject(projectId);
+  const link = gatewayLinkFor(project);
+  if (!project || !link) return null;
+  return { target: { project, link }, path: pathname };
+}
+
 /** Where a request goes, or null when the local server handles it. */
 export async function resolveRoute(
   deps: HubGatewayDeps,
@@ -969,6 +1005,9 @@ export async function resolveRoute(
       projectSettings: rest === 'settings',
     };
   }
+
+  const userRules = userRulesRoute(deps, method, pathname, query, body);
+  if (userRules !== undefined) return userRules;
 
   if (pathname === '/api/agents' && method === 'GET') {
     const projectId = query.get('projectId');
