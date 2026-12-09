@@ -81,6 +81,8 @@ export function buildSessionRefContext(
   const seen = new Set<string>();
   const lines: string[] = [];
   for (const t of tokens) {
+    // Picked rules are inlined by the rules resolver, not listed here.
+    if (t.kind === 'rule') continue;
     const key = `${t.kind}:${t.targetId}`;
     if (seen.has(key)) continue;
     seen.add(key);

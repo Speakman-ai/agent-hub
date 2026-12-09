@@ -963,6 +963,8 @@ export default function ChatScreen({
               queueLength={(messageQueues[activeSessionId] || []).length}
               consultMode={simple ? Boolean(orchestrateCopy) : consultLike}
               composerPlaceholder={orchestrateCopy?.placeholder ?? null}
+              rulesProjectId={hubSession ? null : (activeProject?.id ?? null)}
+              rulesSessionId={activeSessionId || null}
               toolbarStart={
                 hubSession || simple ? (
                   <View style={styles.simpleComposerTools}>

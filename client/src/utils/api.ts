@@ -2307,8 +2307,13 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/features`,
       { method: 'PUT', body: JSON.stringify({ content }) },
     ),
-  getProjectRules: (projectId: string) =>
-    fetchJSON<ProjectRulesResponse>(`/projects/${encodeURIComponent(projectId)}/rules`),
+  /** With `sessionId`, the rules in that session's worktree. */
+  getProjectRules: (projectId: string, sessionId?: string | null) =>
+    fetchJSON<ProjectRulesResponse>(
+      `/projects/${encodeURIComponent(projectId)}/rules${
+        sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+      }`,
+    ),
   getProjectRule: (projectId: string, name: string) =>
     fetchJSON<ProjectRuleResponse>(
       `/projects/${encodeURIComponent(projectId)}/rules/${name.split('/').map(encodeURIComponent).join('/')}`,

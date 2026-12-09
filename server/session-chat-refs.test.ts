@@ -98,6 +98,13 @@ describe('buildSessionRefContext', () => {
       '',
     );
   });
+
+  it('leaves picked rules to the rules resolver', () => {
+    const viewer = buildRefViewer(alice, 'acme', false);
+    expect(buildSessionRefContext(lookups, viewer, 'Apply @[style/react](rule:style/react).')).toBe(
+      '',
+    );
+  });
 });
 
 describe('appendSessionRefContext', () => {

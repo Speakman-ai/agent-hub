@@ -324,12 +324,14 @@ features:
       - Click "New rule", fill in name, scope, description, globs or Always apply, and the text, then Create rule
       - Type a file path under "Test a path" and click Test
       - Click "Propose to project" on a personal rule
+      - In a session in that project, type @ in the composer and pick a rule
     proof:
       - Committed rules list their source, path, mode, size and any parse error
       - The form shows the mode the fields give the rule, and refuses text over 32 KB
       - Test a path lists the always rules and the rules whose globs match the path
       - The always-on total shows, with a warning above 12 KB
       - Propose to project opens a new session that commits the rule under .agent-hub/rules/
+      - Typing @ lists rules by name with their description; the sent message shows the rule as a chip and the agent gets that rule's text for the turn
     paths:
       - shared/utils/projectRules.ts
       - server/project-rules.ts
@@ -338,6 +340,8 @@ features:
       - server/routes/project-rules*.ts
       - server/routes/user-rules*.ts
       - client/src/components/RulesSettingsSection.tsx
+      - shared/utils/ruleMentions.ts
+      - shared/hooks/useComposerRules.ts
 
   - id: dev-preview
     name: Dev preview

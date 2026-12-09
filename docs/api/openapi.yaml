@@ -10057,6 +10057,7 @@ components:
                   - card
                   - ticket
                   - pr
+                  - rule
               targetId:
                 type: string
               projectId:
@@ -10152,6 +10153,7 @@ components:
             - card
             - ticket
             - pr
+            - rule
         targetId:
           type: string
         label:
@@ -10182,6 +10184,7 @@ components:
             - card
             - ticket
             - pr
+            - rule
         targetId:
           type: string
         visible:
@@ -49067,6 +49070,7 @@ paths:
                           - card
                           - ticket
                           - pr
+                          - rule
                       targetId:
                         type: string
                         minLength: 1

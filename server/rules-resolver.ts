@@ -141,6 +141,13 @@ export function resolveSessionRules(input: ResolveSessionRulesInput): ResolvedSe
 
   const consider = (rule: ProjectRule): void => {
     if (rule.source !== 'personal' && engineLoadsRuleSource(input.engine, rule.source)) {
+      // The engine loads always-on native rules itself, but a manual, glob or
+      // description rule only on its own triggers, which a CLI turn may never
+      // hit; one the user picked with @ is inlined so the pick always works.
+      if (manual.has(rule.name) && rule.mode !== 'always') {
+        inline.push({ rule, reason: 'manual' });
+        return;
+      }
       nativeSkipped.push(rule.name);
       return;
     }

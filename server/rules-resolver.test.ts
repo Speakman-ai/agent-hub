@@ -150,6 +150,21 @@ describe('engine dedup', () => {
     });
     expect(r.index).toEqual([]);
   });
+
+  it('inlines a natively loaded rule the user picked with @', () => {
+    const r = resolve({
+      engine: 'cursor-agent',
+      projectRules: [
+        rule('cursor:release', { source: 'cursor' }),
+        rule('cursor:style', { source: 'cursor', description: 'Style' }),
+        rule('cursor:git', { source: 'cursor', alwaysApply: true }),
+      ],
+      manualNames: ['cursor:release', 'cursor:style', 'cursor:git'],
+    });
+    expect(reasons(r)).toEqual({ 'cursor:release': 'manual', 'cursor:style': 'manual' });
+    // Always-on native rules are already in every turn; a pick does not repeat them.
+    expect(r.nativeSkipped).toEqual(['cursor:git']);
+  });
 });
 
 describe('always-on budget', () => {

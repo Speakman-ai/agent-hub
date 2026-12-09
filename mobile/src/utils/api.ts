@@ -30,6 +30,7 @@ import type {
   QaReleaseSweepWire,
 } from '@shared/utils/qaReleaseSweep';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
+import type { PersonalRulesResponse, ProjectRulesResponse } from '@shared/utils/projectRules';
 import type { RoutineDraftWire } from '@shared/utils/routineFromRecording';
 import { getApiBaseUrl, getAuthHeaders } from './config';
 import { buildNotesListUrl, buildNoteUrl } from './notesUrl';
@@ -1094,6 +1095,16 @@ export const api = {
       `${qaPlanPath(projectId, planId)}/runs/${encodeURIComponent(runId)}/results/${encodeURIComponent(caseId)}/override`,
       { method: 'POST', body: JSON.stringify({ verdict }) },
     ),
+  /** Committed rules; with `sessionId`, the ones in that session's worktree. */
+  getProjectRules: (projectId: string, sessionId?: string | null): Promise<ProjectRulesResponse> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/rules${
+        sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+      }`,
+    ),
+  /** The caller's rules for this project plus their all-project rules. */
+  listPersonalRules: (projectId: string): Promise<PersonalRulesResponse> =>
+    fetchJSON(`/me/rules?projectId=${encodeURIComponent(projectId)}`),
   getFeatureMap: (projectId: string): Promise<FeatureMapResponse> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/features`),
   /** Admin only. A 400 `feature_map_invalid` carries `line` / `path` on the thrown error's `body`. */

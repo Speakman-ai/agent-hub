@@ -25,6 +25,17 @@ import {
   reconcileComposerMentions,
   type ComposerMention,
 } from '@shared/utils/hubChatRefs';
+import { ruleMentionSuggestions, createRuleMentionLoader } from '@shared/utils/ruleMentions';
+import { useComposerRules } from '@shared/hooks/useComposerRules';
+import { api } from '../utils/api';
+
+const loadComposerRules = createRuleMentionLoader({
+  committed: (projectId, sessionId) => api.getProjectRules(projectId, sessionId),
+  personal: (projectId) => api.listPersonalRules(projectId),
+});
+
+const HASH_ONLY = ['#'] as const;
+const HASH_AND_AT = ['#', '@'] as const;
 // Map a picked asset / document → attachment shape used by handleSend
 // and ChatMessage. Keeps the kind ('image' | 'video' | 'file') explicit
 // so the upload branch can route to base64 vs. binary endpoints without
@@ -59,6 +70,8 @@ export default function MessageInput({
   composerPlaceholder = null,
   readOnly,
   toolbarStart,
+  rulesProjectId = null,
+  rulesSessionId = null,
 }: any) {
   // A reason (e.g. the session's machine is offline) disables the composer and is shown above it.
   const disabled = disabledProp || !!disabledReason;
@@ -71,6 +84,15 @@ export default function MessageInput({
   // `value` (voice, slash insert) are reconciled in an effect.
   const [mentions, setMentions] = useState<ComposerMention[]>([]);
   const mentionsTextRef = useRef('');
+  // `@` attaches rules (committed and personal); `#` items come from the server.
+  // Reloaded each time an `@` query opens, so new rules show up mid-session.
+  const [atQueryStart, setAtQueryStart] = useState<number | null>(null);
+  const ruleOptions = useComposerRules(
+    loadComposerRules,
+    rulesProjectId,
+    rulesSessionId,
+    atQueryStart === null ? null : String(atQueryStart),
+  );
   useEffect(() => {
     if (value === mentionsTextRef.current) return;
     const prev = mentionsTextRef.current;
@@ -396,7 +418,12 @@ export default function MessageInput({
 
         <HubChatComposer
           containerStyle={styles.composer}
-          triggers={['#']}
+          triggers={rulesProjectId ? HASH_AND_AT : HASH_ONLY}
+          onQueryOpen={(q) => setAtQueryStart(q && q.trigger === '@' ? q.start : null)}
+          remoteTriggers={HASH_ONLY}
+          localSuggestions={(q) =>
+            q.trigger === '@' ? ruleMentionSuggestions(ruleOptions, q.query, rulesProjectId) : []
+          }
           value={value}
           mentions={mentions}
           placeCaret={placeCaret}

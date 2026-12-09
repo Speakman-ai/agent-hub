@@ -5127,6 +5127,12 @@ export interface ChatMessage {
   agentId: string;
   sessionId: string;
   content: string;
+  /**
+   * Rules the user picked in the composer for this turn, by name. The socket
+   * folds them into `content` as `rule:` tokens (`ws-chat-frame.ts`), so the
+   * stored message is what carries them; handleChat never reads this field.
+   */
+  manualRules?: string[];
   /** Interrupt the active turn and prioritize this message in the queue. */
   interrupt?: boolean;
   images?: string[] | UploadedAttachment[];
@@ -5576,7 +5582,7 @@ export type HubChatChannelKind = 'dm' | 'group' | 'channel' | 'trigger' | 'agent
 export type HubChatMemberRole = 'owner' | 'member';
 export type HubChatNotifyLevel = 'all' | 'mentions' | 'none';
 export type HubChatAuthorKind = 'user' | 'agent' | 'system' | 'trigger';
-export type HubChatRefKind = 'user' | 'agent' | 'session' | 'card' | 'ticket' | 'pr';
+export type HubChatRefKind = 'user' | 'agent' | 'session' | 'card' | 'ticket' | 'pr' | 'rule';
 
 export interface HubChatChannelRow {
   id: string;

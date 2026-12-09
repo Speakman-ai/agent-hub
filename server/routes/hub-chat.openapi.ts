@@ -25,7 +25,7 @@ export const ChannelKindSchema = z.enum(['dm', 'group', 'channel', 'trigger', 'a
 export const NotifyLevelSchema = z.enum(['all', 'mentions', 'none']);
 const MemberRoleSchema = z.enum(['owner', 'member']);
 const AuthorKindSchema = z.enum(['user', 'agent', 'system', 'trigger']);
-const RefKindSchema = z.enum(['user', 'agent', 'session', 'card', 'ticket', 'pr']);
+const RefKindSchema = z.enum(['user', 'agent', 'session', 'card', 'ticket', 'pr', 'rule']);
 
 const MembershipComponent = z
   .object({

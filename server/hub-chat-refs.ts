@@ -26,6 +26,7 @@ import { userCanReadSession, type OwnerResolvable } from './session-ownership.js
 import { getUserById } from './users-store.js';
 import type { Agent, HubChatRefInput, HubChatRefKind, Project } from './types.js';
 import {
+  decodeRuleRefId,
   escapeMarkdownText,
   hubChatRefDisplay,
   isAtLineStart,
@@ -301,6 +302,10 @@ function resolveRefUnsafe(
         number: row.number,
       };
     }
+    case 'rule':
+      // A rule is named, not looked up: the token already shows its name, and
+      // which rules exist depends on the session that reads the message.
+      return { ...base, visible: true, label: decodeRuleRefId(targetId) };
     default:
       return base;
   }

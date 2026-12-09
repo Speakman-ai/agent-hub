@@ -1,4 +1,6 @@
 import type { PanelLogTarget } from '@shared/utils/editorNavigation';
+import { manualRulesField } from '@shared/utils/ruleMentions';
+import { locateChatMarkdownCode as locateRuleTokens } from './utils/hubChatMarkdown';
 import {
   eventHubScope,
   mergeScopedSnapshot,
@@ -6872,6 +6874,7 @@ function HubApp({
       agentId: targetAgentId,
       sessionId,
       content,
+      ...manualRulesField(content, locateRuleTokens),
       ...(uploadedImages.length > 0 ? { images: uploadedImages } : {}),
       ...(interrupt ? { interrupt: true } : {}),
     });
@@ -10670,6 +10673,12 @@ function HubApp({
                           onReplaceQueuedMessage={handleEditQueuedMessage}
                           sessionAgents={sessionAgents}
                           enableMentions={sessionAgents.length > 1}
+                          rulesProjectId={
+                            projects.find((p: any) =>
+                              (p.agents || []).some((a: any) => a.id === activeAgentId),
+                            )?.id ?? null
+                          }
+                          rulesSessionId={activeSessionId || null}
                           toolbarStart={
                             shellMode === 'simple' ? (
                               <div className="flex items-center gap-2 min-w-0 w-full flex-wrap">
