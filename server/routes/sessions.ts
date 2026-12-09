@@ -181,6 +181,11 @@ import { getDesktopPreviewHub } from '../desktop-runner/hub-preview.js';
 import { createPreviewProxyHandler } from '../preview/preview-proxy.js';
 import { getSessionPreviewPort } from '../preview/session-preview-port.js';
 import {
+  normalizePreviewRoute,
+  normalizeViewerId,
+  reportPreviewViewing,
+} from '../preview/preview-viewing.js';
+import {
   getSessionPreviewStateEvent,
   type SessionPreviewStateRuntime,
 } from '../preview/get-session-preview-state.js';
@@ -3505,6 +3510,45 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         ticket,
         ttlSeconds: Math.floor(PREVIEW_TICKET_TTL_MS / 1000),
       });
+    },
+  );
+
+  // The page the human is looking at in the preview pane. Feeds the turn
+  // note and the preview tool's follow (server/preview/preview-viewing.ts).
+  router.put(
+    '/api/sessions/:sessionId/preview/viewing',
+    requireRole('User'),
+    (req: Request, res: Response) => {
+      const sessionId = req.params.sessionId as string;
+      if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      const body = (req.body ?? {}) as {
+        route?: unknown;
+        title?: unknown;
+        viewerId?: unknown;
+        seq?: unknown;
+      };
+      const route = body.route === null ? null : normalizePreviewRoute(body.route);
+      if (body.route !== null && !route) {
+        return res.status(400).json({ error: 'route must be a path starting with /' });
+      }
+      if (body.viewerId !== undefined && !normalizeViewerId(body.viewerId)) {
+        return res.status(400).json({ error: 'viewerId must be 1-64 letters, digits, _ or -' });
+      }
+      if (
+        body.viewerId !== undefined &&
+        !(typeof body.seq === 'number' && Number.isSafeInteger(body.seq) && body.seq >= 0)
+      ) {
+        return res.status(400).json({ error: 'seq must be a non-negative integer with viewerId' });
+      }
+      const applied = reportPreviewViewing(sessionId, {
+        route,
+        title: body.title,
+        viewerId: body.viewerId,
+        seq: body.seq,
+      });
+      return res.json({ ok: true, route, applied });
     },
   );
 

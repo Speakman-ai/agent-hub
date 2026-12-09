@@ -64,6 +64,11 @@ import {
 } from '../browser-screenshot-store.js';
 import { clipUtf8StringToMaxBytes } from '../utf8-clip.js';
 import {
+  ackPreviewFollow,
+  getPreviewViewing,
+  peekPreviewRouteToFollow,
+} from './preview-viewing.js';
+import {
   formatVerificationGateMarkdown,
   parseVerifyAction,
   verifyRecordedHeader,
@@ -121,6 +126,34 @@ export const PREVIEW_DRIVE_OPS: ReadonlySet<string> = new Set([
   'close',
   'verify',
 ]);
+
+/**
+ * Ops that first move the drive browser to the page the human is viewing in
+ * the preview pane (when they moved since the last follow). Input ops act on
+ * the page the agent already looked at, and `verify` on the page the agent
+ * chose, so neither follows.
+ */
+export const PREVIEW_FOLLOW_OPS: ReadonlySet<string> = new Set([
+  'screenshot',
+  'read_page',
+  'extract',
+]);
+
+function isOnRoute(current: string | null | undefined, origin: string, route: string): boolean {
+  if (!current) return false;
+  try {
+    const here = new URL(current);
+    const want = new URL(route, origin);
+    return (
+      here.origin === want.origin &&
+      here.pathname === want.pathname &&
+      here.search === want.search &&
+      here.hash === want.hash
+    );
+  } catch {
+    return false;
+  }
+}
 
 export const PREVIEW_LOGS_DEFAULT_TAIL = 200;
 export const PREVIEW_LOGS_MAX_TAIL = 1000;
@@ -668,6 +701,7 @@ async function runPreviewReActStepInner(
       port: row.port || null,
       startedAt: row.started_at,
       lastActiveAt: row.last_active_at,
+      humanViewing: getPreviewViewing(ownerSessionId)?.route ?? null,
     };
     runtime.touchPreview(row.id);
     return outcome(
@@ -839,6 +873,9 @@ async function runPreviewReActStepInner(
     // With the request guard active, an off-origin redirect hop is failed at
     // request time (the goto errors); guardEscape backstops the landed URL
     // either way.
+    // The agent chose a page: the human's current one is not followed again
+    // until the human moves.
+    ackPreviewFollow(chatSessionId, peekPreviewRouteToFollow(chatSessionId, ownerSessionId));
     const r = await guardEscape(await navigateOnPin(origin + route));
     return outcome(
       fmtResult(r, 'Preview: navigate', { host, origin }),
@@ -852,10 +889,18 @@ async function runPreviewReActStepInner(
   // All remaining ops act on the current page — make sure we're on the
   // preview first (fresh browser sessions sit on about:blank). Same
   // origin-pin applies: a preview root that redirects off-origin is an error,
-  // not a page the op may run against.
-  if (!isOnOrigin(currentPageUrl(host), origin)) {
-    const nav = await guardEscape(await navigateOnPin(`${origin}/`));
+  // not a page the op may run against. An observe op first follows the human
+  // to the page they moved to in the preview pane, so "this page" is the page
+  // the agent sees.
+  const follow = PREVIEW_FOLLOW_OPS.has(op)
+    ? peekPreviewRouteToFollow(chatSessionId, ownerSessionId)
+    : null;
+  const followRoute = follow?.route ?? null;
+  const onOrigin = isOnOrigin(currentPageUrl(host), origin);
+  if (!onOrigin || (followRoute && !isOnRoute(currentPageUrl(host), origin, followRoute))) {
+    const nav = await guardEscape(await navigateOnPin(`${origin}${followRoute ?? '/'}`));
     if (!nav.ok) {
+      // Not acknowledged, so the next observe op retries the follow.
       return outcome(
         `## Preview tool error\nCould not open the preview app before running \`${op}\`: ${nav.error ?? 'navigation failed'}`,
         1,
@@ -865,6 +910,8 @@ async function runPreviewReActStepInner(
       );
     }
   }
+  // The browser is on the human's page now (or already was).
+  ackPreviewFollow(chatSessionId, follow);
 
   switch (op) {
     case 'click': {

@@ -6,6 +6,7 @@ process.env.NODE_ENV = 'development';
 const getSessionPreviewState = vi.fn(async () => ({ event: null }));
 const mintSessionPreviewTicket = vi.fn(async () => ({ ticket: 't' }));
 const startSessionPreview = vi.fn(async () => ({ ok: true }));
+const reportSessionPreviewViewing = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
 
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
@@ -29,7 +30,12 @@ vi.mock('../utils/config', () => ({
   serverAssetSource: (uri: string) => ({ uri }),
 }));
 vi.mock('../utils/api', () => ({
-  api: { getSessionPreviewState, mintSessionPreviewTicket, startSessionPreview },
+  api: {
+    getSessionPreviewState,
+    mintSessionPreviewTicket,
+    startSessionPreview,
+    reportSessionPreviewViewing,
+  },
 }));
 
 const React = await import('react');
@@ -57,6 +63,7 @@ beforeEach(() => {
   getSessionPreviewState.mockClear();
   mintSessionPreviewTicket.mockClear();
   startSessionPreview.mockClear();
+  reportSessionPreviewViewing.mockClear();
 });
 
 describe('MobilePreviewPane', () => {
@@ -88,6 +95,45 @@ describe('MobilePreviewPane', () => {
     expect(onToggleFullscreen).toHaveBeenCalled();
   });
 
+  it('reports the page the WebView is on, retries a failed report, and clears it on unmount', async () => {
+    const calls = () =>
+      reportSessionPreviewViewing.mock.calls.map((c: any[]) => [c[0], c[1].route, c[1].title]);
+    vi.useFakeTimers();
+    try {
+      const at = 'https://hub.example/api/sessions/s1/preview/proxy/';
+      getSessionPreviewState.mockResolvedValueOnce({
+        event: { kind: 'preview', previewUrl: at },
+      } as any);
+      const { renderer } = mount({ event: { kind: 'preview', previewUrl: at } });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const web = renderer.root.findByProps({ testID: 'mobile-preview-webview' });
+      reportSessionPreviewViewing.mockRejectedValueOnce(new Error('offline'));
+      act(() => {
+        web.props.onNavigationStateChange({ url: `${at}search?q=x&ticket=t`, title: 'Search' });
+        web.props.onNavigationStateChange({ url: `${at}search?q=x`, title: 'Search' });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(calls()).toEqual([['s1', '/search?q=x', 'Search']]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(calls()).toEqual([
+        ['s1', '/search?q=x', 'Search'],
+        ['s1', '/search?q=x', 'Search'],
+      ]);
+      act(() => renderer.unmount());
+      expect(calls()[2]).toEqual(['s1', null, undefined]);
+      const seqs = reportSessionPreviewViewing.mock.calls.map((c: any[]) => c[1].seq);
+      expect(seqs).toEqual([1, 2, 3]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('labels the fullscreen control as a return to the session', () => {
     const { renderer } = mount({ fullscreen: true });
     expect(
@@ -96,6 +142,50 @@ describe('MobilePreviewPane', () => {
     expect(renderer.root.findByProps({ testID: 'mobile-preview-pane' }).props.style).toEqual(
       expect.arrayContaining([expect.objectContaining({ flex: 1 })]),
     );
+  });
+
+  it('clears the reported page and stops renewing when the preview stops', async () => {
+    vi.useFakeTimers();
+    try {
+      const at = 'https://hub.example/api/sessions/s1/preview/proxy/';
+      getSessionPreviewState.mockResolvedValueOnce({
+        event: { kind: 'preview', previewUrl: at },
+      } as any);
+      const { renderer, onToggleFullscreen } = mount({
+        event: { kind: 'preview', previewUrl: at },
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => {
+        renderer.root
+          .findByProps({ testID: 'mobile-preview-webview' })
+          .props.onNavigationStateChange({ url: `${at}orders`, title: 'Orders' });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      const stopped = applyPreviewEvent({}, { sessionId: 's1', kind: 'preview_stopped' });
+      act(() => {
+        renderer.update(
+          <MobilePreviewPane
+            sessionId="s1"
+            event={stopped.s1}
+            fullscreen={false}
+            onToggleFullscreen={onToggleFullscreen}
+          />,
+        );
+      });
+      expect(renderer.root.findAllByProps({ testID: 'mobile-preview-webview' })).toHaveLength(0);
+      const routes = () => reportSessionPreviewViewing.mock.calls.map((c: any[]) => c[1].route);
+      expect(routes()).toEqual(['/orders', null]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      });
+      expect(routes()).toEqual(['/orders', null]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not fall back to a hydrated ready preview once the preview stops', async () => {

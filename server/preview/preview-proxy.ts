@@ -7,6 +7,7 @@
  * same path prefix.
  */
 import { withHubSetCookies } from './proxy-set-cookie.js';
+import { PREVIEW_LOCATION_MESSAGE_TYPE } from '../../shared/utils/previewLocation.js';
 import { stripPairingCredentials, stripPairingFromPath } from '../local-network.js';
 import { isUpgradeClaimed } from '../upgrade-claim.js';
 import http from 'node:http';
@@ -111,6 +112,52 @@ function copyHeaders(src: IncomingMessage): Record<string, string | string[]> {
 }
 
 /**
+ * Path (under the proxy mount) the proxy answers itself with
+ * {@link PREVIEW_LOCATION_SCRIPT}; it never reaches the app.
+ */
+export const PREVIEW_LOCATION_SCRIPT_PATH = '/__agent_hub/preview-location.js';
+
+/**
+ * Tells the Hub page that embeds the preview which page the human is on, so
+ * the agent can be told. Runs only when framed. Client-side routing does not
+ * fire `load`, so history calls are wrapped, and a slow poll catches routers
+ * that keep their own reference to `history.pushState` and title updates.
+ * The parent filters messages by source window; the target origin is `*`
+ * because `frame-ancestors` already limits who can embed the page.
+ */
+export const PREVIEW_LOCATION_SCRIPT = `(function () {
+  if (window.parent === window || window.__agentHubPreviewLocation) return;
+  window.__agentHubPreviewLocation = true;
+  var last = '';
+  function send() {
+    var key = location.href + '\\n' + document.title;
+    if (key === last) return;
+    last = key;
+    try {
+      window.parent.postMessage(
+        { type: '${PREVIEW_LOCATION_MESSAGE_TYPE}', href: location.href, title: document.title },
+        '*'
+      );
+    } catch (e) {}
+  }
+  ['pushState', 'replaceState'].forEach(function (name) {
+    var original = history[name];
+    if (typeof original !== 'function') return;
+    history[name] = function () {
+      var result = original.apply(this, arguments);
+      setTimeout(send, 0);
+      return result;
+    };
+  });
+  window.addEventListener('popstate', send);
+  window.addEventListener('hashchange', send);
+  window.addEventListener('load', send);
+  setInterval(send, 1000);
+  send();
+})();
+`;
+
+/**
  * Inject `<base href>` so SPA asset URLs resolve under the proxy mount.
  *
  * If the upstream HTML already has a `<base>` tag (Angular/Vite/CRA all
@@ -139,7 +186,12 @@ export function injectHtmlPreviewBaseHref(
       ? previewProxyMountPath(sessionId)
       : devServerPortProxyPath(sessionId, internalPort, false);
   const baseHref = `${mount}/`;
-  const baseTag = `<base href="${baseHref}">`;
+  // The location reporter rides along with the base tag: both belong in the
+  // head of a document and nowhere else. A same-origin script URL passes an
+  // app CSP of `script-src 'self'`, where an inline script would not.
+  const baseTag =
+    `<base href="${baseHref}">` +
+    `<script src="${baseHref}${PREVIEW_LOCATION_SCRIPT_PATH.slice(1)}"></script>`;
   if (/<base\b[^>]*>/i.test(html)) {
     return html.replace(/<base\b[^>]*>/i, baseTag);
   }
@@ -522,6 +574,19 @@ export function attachPreviewProxyUpgrade(
   });
 }
 
+function isPreviewLocationScriptRequest(
+  originalUrl: string,
+  sessionId: string,
+  internalPort?: number,
+): boolean {
+  const mount =
+    internalPort === undefined
+      ? previewProxyMountPath(sessionId)
+      : devServerPortProxyPath(sessionId, internalPort, false);
+  const upstream = previewUpstreamPathForMount(originalUrl, mount);
+  return upstream.split('?')[0] === PREVIEW_LOCATION_SCRIPT_PATH;
+}
+
 export function createPreviewProxyHandler(deps: PreviewProxyDeps): RequestHandler {
   return (req: Request, res: Response) => {
     const sessionId = req.params.sessionId as string;
@@ -535,6 +600,12 @@ export function createPreviewProxyHandler(deps: PreviewProxyDeps): RequestHandle
       return;
     }
     const internalPort = parsePreviewProxyInternalPort(req.originalUrl);
+    if (isPreviewLocationScriptRequest(req.originalUrl, sessionId, internalPort ?? undefined)) {
+      res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.status(200).send(PREVIEW_LOCATION_SCRIPT);
+      return;
+    }
     const port = deps.getSessionPreviewPort(sessionId, internalPort ?? undefined);
     if (port == null) {
       res.status(503).send('No active preview for this session');

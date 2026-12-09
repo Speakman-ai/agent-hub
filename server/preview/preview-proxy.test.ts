@@ -1,16 +1,19 @@
 import http from 'node:http';
+import vm from 'node:vm';
 import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, it, expect } from 'vitest';
+import { PREVIEW_LOCATION_MESSAGE_TYPE } from '../../shared/utils/previewLocation.js';
 import {
   applyIframeEmbedHeaders,
   buildFrameAncestorsCsp,
   createPreviewProxyHandler,
   upstreamOrigin,
   injectHtmlPreviewBaseHref,
+  PREVIEW_LOCATION_SCRIPT,
   parsePreviewProxyInternalPort,
   parsePreviewProxySessionId,
   shouldRewriteHtmlResponse,
@@ -264,6 +267,76 @@ describe('preview proxy routing (end-to-end)', () => {
     const app = appWith(() => port);
     const res = await request(app).get('/api/sessions/sess-1/preview/proxy/');
     expect(res.text).toContain('<base href="/api/sessions/sess-1/preview/proxy/">');
+  });
+
+  it('injects the location reporter after the base tag', async () => {
+    const port = await startFixedUpstream('<html><head><title>t</title></head></html>', {
+      'content-type': 'text/html',
+    });
+    const app = appWith(() => port);
+    const res = await request(app).get('/api/sessions/sess-1/preview/proxy/');
+    expect(res.text).toContain(
+      '<base href="/api/sessions/sess-1/preview/proxy/"><script src="/api/sessions/sess-1/preview/proxy/__agent_hub/preview-location.js"></script>',
+    );
+  });
+
+  it('location reporter parses and posts the page, including client-side route changes', () => {
+    const posted: unknown[] = [];
+    const listeners = new Map<string, () => void>();
+    const location = { href: 'https://s.preview.example.com/a' };
+    const history = {
+      pushState(_s: unknown, _t: string, url: string) {
+        location.href = `https://s.preview.example.com${url}`;
+      },
+      replaceState() {},
+    };
+    const parent = { postMessage: (msg: unknown) => posted.push(msg) };
+    const win: Record<string, unknown> = {
+      parent,
+      addEventListener: (name: string, fn: () => void) => listeners.set(name, fn),
+    };
+    const timers: Array<() => void> = [];
+    const context = vm.createContext({
+      window: win,
+      location,
+      history,
+      document: { title: 'A' },
+      setTimeout: (fn: () => void) => timers.push(fn),
+      setInterval: () => 0,
+    });
+    vm.runInContext(PREVIEW_LOCATION_SCRIPT, context);
+    expect(posted).toEqual([
+      { type: PREVIEW_LOCATION_MESSAGE_TYPE, href: 'https://s.preview.example.com/a', title: 'A' },
+    ]);
+    history.pushState(null, '', '/b');
+    timers.forEach((fn) => fn());
+    expect(posted).toHaveLength(2);
+    expect((posted[1] as { href: string }).href).toBe('https://s.preview.example.com/b');
+    listeners.get('popstate')?.();
+    expect(posted).toHaveLength(2);
+  });
+
+  it('serves the location reporter itself without reaching the app', async () => {
+    const appRequests: string[] = [];
+    const server = http.createServer((req, res) => {
+      appRequests.push(req.url ?? '');
+      res.end('app');
+    });
+    upstreams.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    const app = appWith(() => port);
+    for (const url of [
+      '/api/sessions/sess-1/preview/proxy/__agent_hub/preview-location.js',
+      '/api/sessions/sess-1/preview/proxy/p/8000/__agent_hub/preview-location.js?v=1',
+    ]) {
+      const res = await request(app).get(url);
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('javascript');
+      expect(res.text).toBe(PREVIEW_LOCATION_SCRIPT);
+    }
+    expect(appRequests).toEqual([]);
+    expect(PREVIEW_LOCATION_SCRIPT).toContain(`type: '${PREVIEW_LOCATION_MESSAGE_TYPE}'`);
   });
 
   it('asks the upstream not to compress, so HTML arrives rewritable', async () => {

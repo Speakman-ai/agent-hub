@@ -2732,6 +2732,15 @@ export const api = {
   getSessionPreviewState: (sessionId: string) => fetchJSON(`/sessions/${sessionId}/preview/state`),
   mintSessionPreviewTicket: (sessionId: string) =>
     fetchJSON(`/sessions/${sessionId}/preview/ticket`, { method: 'POST' }),
+  // The page the human is viewing in the preview, so the agent knows "this page".
+  reportSessionPreviewViewing: (
+    sessionId: string,
+    payload: { route: string | null; title?: string; viewerId: string; seq: number },
+  ) =>
+    fetchJSON(`/sessions/${sessionId}/preview/viewing`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   // PR environments of a project (Settings) and their cost controls.
   getProjectPrEnvironments: (projectId: string) =>
     fetchJSON(`/projects/${projectId}/pr-environments`),

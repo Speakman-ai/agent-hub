@@ -1670,6 +1670,54 @@ registerPath({
 });
 
 registerPath({
+  method: 'put',
+  path: '/api/sessions/{sessionId}/preview/viewing',
+  tags: ['Sessions'],
+  summary: 'Report the page the human is viewing in the preview pane',
+  description:
+    "Called by the preview pane as the human browses the session's preview. The route leads each chat turn as a note, and the `preview` tool's browser moves to it before its next action. Held in memory only. A pane renews its report every 5 minutes; one not renewed for 15 minutes stops counting. Send `route: null` when the pane closes.",
+  request: {
+    params: sessionIdParams,
+    body: {
+      content: jsonContent(
+        z.object({
+          route: z.string().nullable().openapi({
+            description:
+              'Path within the preview app (pathname, query and hash), starting with `/`. `null` clears it.',
+          }),
+          title: z.string().optional().openapi({ description: 'Document title of the page.' }),
+          viewerId: z.string().optional().openapi({
+            description:
+              'Id of the reporting pane instance (1-64 of `A-Za-z0-9_-`). With `seq`, orders its reports: a report whose `seq` is not above the last one seen from that pane is ignored.',
+          }),
+          seq: z.number().int().nonnegative().optional().openapi({
+            description:
+              'Per-pane counter, increased on every report including renewals. Required with `viewerId`.',
+          }),
+        }),
+      ),
+    },
+  },
+  responses: {
+    200: {
+      description: 'Recorded (or cleared).',
+      content: jsonContent(
+        z.object({
+          ok: z.literal(true),
+          route: z.string().nullable(),
+          applied: z.boolean().openapi({
+            description:
+              'False when the report was older than one already seen from the same pane.',
+          }),
+        }),
+      ),
+    },
+    400: errorResponse('route is not a path starting with `/`, or viewerId/seq is malformed.'),
+    404: errorResponse('Session not found or not owned by the caller.'),
+  },
+});
+
+registerPath({
   method: 'post',
   path: '/api/sessions/{sessionId}/preview/stop',
   tags: ['Sessions'],

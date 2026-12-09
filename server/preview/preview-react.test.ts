@@ -23,6 +23,7 @@ import {
   DEFAULT_TIMEOUT_MS,
 } from '../browser.js';
 import { getBrowserScreencastState, isAgentDrivingBrowser } from '../browser-screencast.js';
+import { __resetPreviewViewingForTests, recordPreviewViewing } from './preview-viewing.js';
 
 const SESSION_ID = 'sess-preview-react-test';
 const PORT = 4123;
@@ -111,6 +112,7 @@ let prevDataDir: string | undefined;
 beforeEach(() => {
   __resetBrowserRegistryForTests();
   __resetPreviewDocumentGuardsForTests();
+  __resetPreviewViewingForTests();
   // Screenshot captures land on disk — keep them in a throwaway dir.
   prevDataDir = process.env.AGENT_HUB_DATA_DIR;
   screenshotDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-pv-shot-'));
@@ -586,6 +588,74 @@ describe('preview-react — drive ops', () => {
     // Too big for the live thumbnail — that is the only thing the cap suppresses.
     expect(r.ui?.screenshotWsUrl).toBeUndefined();
     expect(r.ui?.screenshotCaptured).toBe(true);
+  });
+
+  describe('following the page the human views in the preview pane', () => {
+    it("opens the human's page instead of the root on a fresh browser", async () => {
+      const page = makeMockPage('about:blank');
+      registerPreviewBrowser(page);
+      recordPreviewViewing(SESSION_ID, '/search?q=a');
+      const r = await runPreviewReActStep(
+        SESSION_ID,
+        { op: 'screenshot' },
+        { runtime: makeRuntime() },
+      );
+      expect(r.hostExit).toBe(0);
+      expect(page.goto).toHaveBeenCalledTimes(1);
+      expect(page.goto).toHaveBeenCalledWith(`${ORIGIN}/search?q=a`, expect.anything());
+    });
+
+    it("moves to the human's page once, then leaves the agent where it is", async () => {
+      const page = makeMockPage(`${ORIGIN}/dashboard`);
+      registerPreviewBrowser(page);
+      const runtime = makeRuntime();
+      recordPreviewViewing(SESSION_ID, '/orders');
+      await runPreviewReActStep(SESSION_ID, { op: 'read_page' }, { runtime });
+      expect(page.goto).toHaveBeenLastCalledWith(`${ORIGIN}/orders`, expect.anything());
+
+      await runPreviewReActStep(SESSION_ID, { op: 'navigate', route: '/settings' }, { runtime });
+      page.goto.mockClear();
+      await runPreviewReActStep(SESSION_ID, { op: 'screenshot' }, { runtime });
+      expect(page.goto).not.toHaveBeenCalled();
+
+      recordPreviewViewing(SESSION_ID, '/orders/7');
+      await runPreviewReActStep(SESSION_ID, { op: 'screenshot' }, { runtime });
+      expect(page.goto).toHaveBeenCalledWith(`${ORIGIN}/orders/7`, expect.anything());
+    });
+
+    it('does not follow before an input op or when already on the page', async () => {
+      const page = makeMockPage(`${ORIGIN}/orders`);
+      registerPreviewBrowser(page);
+      const runtime = makeRuntime();
+      recordPreviewViewing(SESSION_ID, '/orders');
+      await runPreviewReActStep(SESSION_ID, { op: 'screenshot' }, { runtime });
+      expect(page.goto).not.toHaveBeenCalled();
+
+      recordPreviewViewing(SESSION_ID, '/elsewhere');
+      await runPreviewReActStep(SESSION_ID, { op: 'click', target: '#btn' }, { runtime });
+      expect(page.goto).not.toHaveBeenCalled();
+    });
+
+    it('retries a follow whose navigation failed on the next observe op', async () => {
+      const page = makeMockPage(`${ORIGIN}/dashboard`);
+      registerPreviewBrowser(page);
+      const runtime = makeRuntime();
+      recordPreviewViewing(SESSION_ID, '/orders');
+      page.goto.mockRejectedValueOnce(new Error('net::ERR_CONNECTION_RESET'));
+      const failed = await runPreviewReActStep(SESSION_ID, { op: 'screenshot' }, { runtime });
+      expect(failed.hostDetail).toBe('auto_navigate_failed');
+
+      const retried = await runPreviewReActStep(SESSION_ID, { op: 'screenshot' }, { runtime });
+      expect(retried.hostExit).toBe(0);
+      expect(page.goto).toHaveBeenLastCalledWith(`${ORIGIN}/orders`, expect.anything());
+      expect(page.url()).toBe(`${ORIGIN}/orders`);
+    });
+
+    it("reports the human's page in state", async () => {
+      recordPreviewViewing(SESSION_ID, '/orders');
+      const r = await runPreviewReActStep(SESSION_ID, { op: 'state' }, { runtime: makeRuntime() });
+      expect(r.markdown).toContain('"humanViewing": "/orders"');
+    });
   });
 
   it('does not re-navigate when already on the preview origin', async () => {
