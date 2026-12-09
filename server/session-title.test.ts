@@ -626,7 +626,7 @@ describe('generateLlmTitle', () => {
     // Pin to the shared default so the next Haiku bump touches the exported
     // constant (and `claude-auth.ts` etc.) in lockstep, not this test.
     expect(body.model).toBe(DEFAULT_TITLE_ANTHROPIC_MODEL);
-    expect(body.model).toBe('claude-haiku-4-6');
+    expect(body.model).toBe('claude-haiku-5-5');
     expect(body.messages[0].content).toContain('chat.ts');
   });
 

@@ -241,7 +241,7 @@ const DEFAULT_ENGINE_VALID_MODELS: Record<string, string[]> = {
     // Sonnet and Opus ids keep display labels for historical sessions in
     // TopBar.tsx / systemBannerModel.ts / mobile engineOptions.ts.
     'claude-sonnet-5-5',
-    'claude-haiku-4-6',
+    'claude-haiku-5-5',
   ],
   // cursor-agent: only IDs the Hub passes through to `agent --model` (see
   // CURSOR_AGENT_HUB_MODEL_ALLOWLIST). Codex/GPT variants belong on codex-cli.

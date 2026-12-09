@@ -238,11 +238,11 @@ describe('POST /api/sessions/:sessionId/forward', () => {
 
     const res = await request
       .post(`/api/sessions/${srcSession.id}/forward`)
-      .send({ targetAgentId: agentA.id, model: 'claude-haiku-4-6' })
+      .send({ targetAgentId: agentA.id, model: 'claude-haiku-5-5' })
       .expect(201);
 
     // The forked session runs the requested model rather than the agent default.
-    expect(res.body.session.model).toBe('claude-haiku-4-6');
+    expect(res.body.session.model).toBe('claude-haiku-5-5');
   });
 
   it('returns 400 for a model that is not valid for the target engine', async () => {

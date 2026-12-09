@@ -28,7 +28,7 @@ const MAX_TITLE_LEN = 60;
  * DEFAULT_ENGINE_VALID_MODELS['claude-code'] and `routes/claude-auth.ts`'s
  * auth ping). Bump in lockstep when those bump.
  */
-export const DEFAULT_TITLE_ANTHROPIC_MODEL = 'claude-haiku-4-6';
+export const DEFAULT_TITLE_ANTHROPIC_MODEL = 'claude-haiku-5-5';
 
 /**
  * Default fast model for LLM-backed title generation on the OpenAI path.
