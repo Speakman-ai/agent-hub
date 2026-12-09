@@ -13,10 +13,13 @@
  * entirely, so the model never sees it twice.
  */
 import path from 'path';
-import type { ProjectRule, ProjectRuleSource } from '../shared/utils/projectRules.js';
+import {
+  ALWAYS_RULES_WARN_BYTES,
+  type ProjectRule,
+  type ProjectRuleSource,
+} from '../shared/utils/projectRules.js';
 
-/** Total always-on rule text, in UTF-8 bytes, above which a session is warned. */
-export const ALWAYS_RULES_WARN_BYTES = 12 * 1024;
+export { ALWAYS_RULES_WARN_BYTES };
 
 /**
  * Rule sources each engine reads from the checkout on its own. Engines not
@@ -85,7 +88,7 @@ export interface ResolvedSessionRules {
   warnings: string[];
 }
 
-function normalizeRepoPath(p: string): string {
+export function normalizeRepoPath(p: string): string {
   return p
     .trim()
     .replace(/\\/g, '/')

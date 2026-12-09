@@ -78,7 +78,14 @@ const IdParams = z.object({ id: z.string() });
 const IdQuery = z.object({
   projectId: z.string().optional().openapi({
     description:
-      'Project the rule belongs to. The desktop app uses it to send a linked project rule to its Hub; when given it must match the rule.',
+      "Project whose rule list the rule was read from: the rule must be that project's or an all-project rule. The desktop app uses it to send the call for a linked project to its Hub.",
+  }),
+});
+
+const CreateQuery = z.object({
+  projectId: z.string().optional().openapi({
+    description:
+      'Project whose settings the rule is created from, used only for routing when the body has no `projectId`: in the desktop app, a project linked to a Hub sends the call to that Hub.',
   }),
 });
 
@@ -125,8 +132,11 @@ registerPath({
   tags: ['Personal Rules'],
   summary: 'Create a personal rule',
   description:
-    'In the desktop app, a rule for a project linked to a Hub is created on that Hub; all-project rules stay local.',
-  request: { body: { content: { 'application/json': { schema: PersonalRuleCreateSchema } } } },
+    'In the desktop app, a rule for a project linked to a Hub, or an all-project rule created with `?projectId` naming one, is created on that Hub; other all-project rules stay local.',
+  request: {
+    query: CreateQuery,
+    body: { content: { 'application/json': { schema: PersonalRuleCreateSchema } } },
+  },
   responses: {
     201: ruleResponse('Created rule.'),
     400: err('Invalid input or unknown project.'),

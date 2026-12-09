@@ -978,9 +978,11 @@ const USER_RULES_RE = /^\/api\/me\/rules(?:\/([^/]+))?$/;
 /**
  * Personal rules of a linked project live on its Hub, which owns that
  * project's sessions. The project is named by `?projectId` (list, update,
- * delete) or the body's `projectId` (create); the `X-Agent-Hub-Project` hint
- * is not used, since an all-project rule edited while a linked project is
- * open must stay local. Undefined when the path is not a personal rules path.
+ * delete) or the body's `projectId` (create, falling back to `?projectId` for
+ * an all-project rule created from that project's settings, so it lands on
+ * the Hub whose list shows it). The `X-Agent-Hub-Project` hint is not used:
+ * an all-project rule edited with no project named stays local. Undefined
+ * when the path is not a personal rules path.
  */
 function userRulesRoute(
   deps: HubGatewayDeps,
@@ -997,6 +999,7 @@ function userRulesRoute(
   if (method === 'POST') {
     projectId =
       body && typeof body === 'object' ? (body as { projectId?: unknown }).projectId : null;
+    if (projectId === null || projectId === undefined) projectId = query.get('projectId');
   } else {
     projectId = query.get('projectId');
   }

@@ -1966,12 +1966,25 @@ describe('personal rules', () => {
     expect(sent.every((c) => c.headers.get('x-api-key') === KEYS[HUB_A])).toBe(true);
   });
 
+  it('sends an all-project rule created from a linked project settings to its Hub', async () => {
+    fakeHubs({ [HUB_A]: { 'POST /api/me/rules': () => json(rule(null), 201) } });
+    const res = await request(makeApp())
+      .post('/api/me/rules?projectId=local-a')
+      .send({ projectId: null, name: 'terse', body: 'x' });
+    expect(res.status).toBe(201);
+    const sent = calls();
+    expect(sent.map((c) => `${c.method} ${c.url}`)).toEqual([
+      `POST ${HUB_A}/api/me/rules?projectId=acme`,
+    ]);
+    expect(sent[0].body).toEqual({ projectId: null, name: 'terse', body: 'x' });
+  });
+
   it('keeps all-project rules and unlinked projects local, even with a linked project hint', async () => {
     const app = makeApp();
     const local = [
       request(app).get('/api/me/rules').set(GATEWAY_PROJECT_HEADER, 'local-a'),
       request(app)
-        .post('/api/me/rules?projectId=local-a')
+        .post('/api/me/rules')
         .set(GATEWAY_PROJECT_HEADER, 'local-a')
         .send({ projectId: null, name: 'all', body: 'x' }),
       request(app).put('/api/me/rules/r1').set(GATEWAY_PROJECT_HEADER, 'local-a').send({}),

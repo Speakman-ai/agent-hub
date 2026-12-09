@@ -4,6 +4,7 @@
  *
  *   GET /api/projects/:projectId/rules         every rule without bodies, plus load errors
  *   GET /api/projects/:projectId/rules/:name   one rule with its body
+ *   GET /api/projects/:projectId/rule-match    rules that attach to `?path=`, with the caller's personal ones
  *
  * Both read the project checkout, or with `?sessionId=` that session's
  * worktree, so a rule added on a branch can be checked before it merges. The
@@ -16,7 +17,12 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { userCanReadSession } from '../session-ownership.js';
 import { desktopRunnerWorktreeFor } from '../desktop-runner/turn-context.js';
 import { loadProjectRules, summarizeRule } from '../project-rules.js';
+import { normalizeRepoPath, ruleGlobMatches } from '../rules-resolver.js';
+import { listPersonalRulesForSession } from '../user-rules.js';
+import type { RuleMatch } from '../../shared/utils/projectRules.js';
 import type { RouteDeps, SessionRow } from '../types.js';
+
+const MAX_MATCH_PATH = 1024;
 
 export default function createProjectRulesRoutes(deps: RouteDeps): Router {
   const { findProject, findAgent, stmts } = deps;
@@ -68,6 +74,42 @@ export default function createProjectRulesRoutes(deps: RouteDeps): Router {
       session_id: target.sessionId,
       rules: loaded.rules.map(summarizeRule),
       errors: loaded.errors,
+    });
+  });
+
+  // A sibling of /rules rather than /rules/match, which a rule named `match` would own.
+  router.get('/api/projects/:projectId/rule-match', async (req: Request, res: Response) => {
+    const raw = req.query.path;
+    const file = typeof raw === 'string' ? normalizeRepoPath(raw) : '';
+    if (!file || file.length > MAX_MATCH_PATH) {
+      return res.status(400).json({ error: 'path must be a non-empty repo-relative file path' });
+    }
+    const target = resolveRoot(req, res);
+    if (!target) return;
+    const loaded = await loadProjectRules(target.root);
+    const userId = (req as AuthenticatedRequest).authUserId;
+    const personal = userId ? listPersonalRulesForSession(userId, target.projectId) : [];
+    const rules: RuleMatch[] = [];
+    for (const rule of [...loaded.rules, ...personal]) {
+      const base = {
+        name: rule.name,
+        source: rule.source,
+        path: rule.path,
+        mode: rule.mode,
+        bytes: rule.bytes,
+      };
+      if (rule.mode === 'always') {
+        rules.push({ ...base, reason: 'always', glob: null });
+      } else if (rule.mode === 'auto') {
+        const glob = rule.globs.find((g) => ruleGlobMatches(g, file));
+        if (glob) rules.push({ ...base, reason: 'glob', glob });
+      }
+    }
+    return res.json({
+      project_id: target.projectId,
+      session_id: target.sessionId,
+      path: file,
+      rules,
     });
   });
 

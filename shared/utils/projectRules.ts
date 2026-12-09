@@ -40,6 +40,21 @@ export const PERSONAL_RULE_MAX_BODY_BYTES = 32 * 1024;
  */
 export type ProjectRuleMode = 'always' | 'auto' | 'agent' | 'manual';
 
+/** The mode a rule's fields give it, in the order the list above checks them. */
+export function deriveRuleMode(fields: {
+  alwaysApply: boolean;
+  globs: readonly string[];
+  description: string | null | undefined;
+}): ProjectRuleMode {
+  if (fields.alwaysApply) return 'always';
+  if (fields.globs.length > 0) return 'auto';
+  if (fields.description && fields.description.trim()) return 'agent';
+  return 'manual';
+}
+
+/** Total always-on rule text, in UTF-8 bytes, above which a session is warned. */
+export const ALWAYS_RULES_WARN_BYTES = 12 * 1024;
+
 export interface ProjectRuleSummary {
   /** Unique name, see the naming scheme above. */
   name: string;
@@ -106,4 +121,97 @@ export interface PersonalRule {
 /** `GET /api/me/rules` response. */
 export interface PersonalRulesResponse {
   rules: PersonalRule[];
+}
+
+/**
+ * Why a rule attaches to a file: `always` rules attach to every file, `glob`
+ * rules because one of their globs matches it.
+ */
+export interface RuleMatch {
+  name: string;
+  source: ProjectRuleSource;
+  /** Repo-relative file of a committed rule; '' for a personal rule. */
+  path: string;
+  mode: ProjectRuleMode;
+  reason: 'always' | 'glob';
+  /** The first glob that matched, for `glob`. */
+  glob: string | null;
+  bytes: number;
+}
+
+/** `GET /api/projects/:projectId/rule-match?path=` response. */
+export interface RuleMatchResponse {
+  project_id: string;
+  session_id: string | null;
+  /** The tested path, normalized to repo-relative with `/` separators. */
+  path: string;
+  rules: RuleMatch[];
+}
+
+const RULE_MODE_LABELS: Record<ProjectRuleMode, { label: string; hint: string }> = {
+  always: { label: 'Always', hint: 'Loaded on every turn.' },
+  auto: {
+    label: 'Auto-attached',
+    hint: 'Loaded when a file matching its globs is in play, otherwise listed in the rules index.',
+  },
+  agent: {
+    label: 'Agent requested',
+    hint: 'Listed in the rules index by its description; the agent loads it when it fits the task.',
+  },
+  manual: { label: 'Manual', hint: 'Loaded only when you type @name in the composer.' },
+};
+
+export function ruleModeLabel(mode: ProjectRuleMode): string {
+  return RULE_MODE_LABELS[mode]?.label ?? mode;
+}
+
+/** One sentence on what a mode means for when the rule loads. */
+export function ruleModeHint(mode: ProjectRuleMode): string {
+  return RULE_MODE_LABELS[mode]?.hint ?? '';
+}
+
+/** UTF-8 byte length, the unit every rule size and cap is measured in. */
+export function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** The `.agent-hub/rules` file a personal rule becomes when proposed to the project. */
+export function proposedRuleFile(
+  rule: Pick<PersonalRule, 'name' | 'description' | 'globs' | 'alwaysApply' | 'body'>,
+): { path: string; content: string } {
+  const fm: string[] = [];
+  if (rule.description) fm.push(`description: ${JSON.stringify(rule.description)}`);
+  if (rule.globs.length > 0) {
+    fm.push('globs:', ...rule.globs.map((g) => `  - ${JSON.stringify(g)}`));
+  }
+  fm.push(`alwaysApply: ${rule.alwaysApply ? 'true' : 'false'}`);
+  const body = rule.body.endsWith('\n') ? rule.body : `${rule.body}\n`;
+  return {
+    path: `${PROJECT_RULES_DIR}/${rule.name}.md`,
+    content: `---\n${fm.join('\n')}\n---\n${body}`,
+  };
+}
+
+/**
+ * Prompt for the Build session that commits a personal rule to the project.
+ * The file content goes in a fence that is longer than any backtick run in the body.
+ */
+export function proposeRuleSessionPrompt(
+  rule: Pick<PersonalRule, 'name' | 'description' | 'globs' | 'alwaysApply' | 'body'>,
+): string {
+  const file = proposedRuleFile(rule);
+  const longest = Math.max(0, ...(file.content.match(/`+/g) ?? []).map((m) => m.length));
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return [
+    `Add my personal rule "${rule.name}" to this project's committed rules.`,
+    '',
+    `Create \`${file.path}\` with exactly this content:`,
+    '',
+    `${fence}markdown`,
+    file.content.replace(/\n$/, ''),
+    fence,
+    '',
+    `If \`${file.path}\` already exists, stop and tell me instead of overwriting it.`,
+    'Check that the frontmatter parses (GET /api/projects/<projectId>/rules?sessionId=<this session> lists the rule with no parseError), then commit the file on this session branch with a short message. Change nothing else.',
+  ].join('\n');
 }

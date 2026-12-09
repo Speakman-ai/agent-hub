@@ -22,6 +22,14 @@ import { fetchOrgs } from '../utils/orgs';
     getAgents: vi.fn(),
     updateAgent: vi.fn(),
     getProjectSecrets: vi.fn().mockResolvedValue({ secrets: {} }),
+    // The project page's Rules section loads both lists on mount.
+    getProjectRules: vi.fn().mockResolvedValue({
+      project_id: 'p',
+      session_id: null,
+      rules: [],
+      errors: [],
+    }),
+    listPersonalRules: vi.fn().mockResolvedValue({ rules: [] }),
     // Pulled in by the embedded <ProjectDefaultAutomationSection> now mounted
     // on the project settings page; resolve to "no preference" so its mount
     // effect doesn't throw.

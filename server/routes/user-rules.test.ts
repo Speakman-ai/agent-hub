@@ -153,12 +153,19 @@ describe('/api/me/rules', () => {
     expect((await post({ projectId: 'nope', name: 'p', body: '' })).status).toBe(400);
   });
 
-  it('refuses an update or delete whose projectId does not match the rule', async () => {
+  it('takes under ?projectId exactly the rules GET lists for that project', async () => {
     const app = makeApp(alice);
-    const id = (await request(app).post('/api/me/rules').send({ name: 'all', body: '' })).body
-      .id as string;
-    expect((await request(app).delete(`/api/me/rules/${id}?projectId=proj-1`)).status).toBe(404);
-    expect((await request(app).delete(`/api/me/rules/${id}`)).status).toBe(204);
+    const post = (body: object) => request(app).post('/api/me/rules').send(body);
+    const own = (await post({ projectId: 'proj-1', name: 'own', body: '' })).body.id as string;
+    const all = (await post({ name: 'all', body: '' })).body.id as string;
+    expect((await request(app).delete(`/api/me/rules/${own}?projectId=proj-2`)).status).toBe(404);
+    const toggled = await request(app)
+      .put(`/api/me/rules/${all}?projectId=proj-1`)
+      .send({ enabled: false });
+    expect(toggled.status).toBe(200);
+    expect(toggled.body).toMatchObject({ projectId: null, enabled: false });
+    expect((await request(app).delete(`/api/me/rules/${all}?projectId=proj-2`)).status).toBe(204);
+    expect((await request(app).delete(`/api/me/rules/${own}?projectId=proj-1`)).status).toBe(204);
   });
 });
 

@@ -119,3 +119,58 @@ registerPath({
     409: errorResponse('No checkout or worktree to read.'),
   },
 });
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/rule-match',
+  tags: ['Projects'],
+  summary: 'Rules that would attach to a file',
+  description:
+    "Committed rules and the caller's enabled personal rules that attach when `path` is in play: every `always` rule, and each `auto` rule with a glob matching the path (a glob without `/` matches the file name in any directory). Rules an engine loads natively are not filtered out.",
+  request: {
+    params,
+    query: query.extend({
+      path: z
+        .string()
+        .openapi({ description: 'Repo-relative file path, e.g. `client/src/App.tsx`.' }),
+    }),
+  },
+  responses: {
+    200: {
+      description: 'Matching rules, committed first.',
+      content: jsonContent(
+        registerComponent(
+          'RuleMatchResponse',
+          z.object({
+            project_id: z.string(),
+            session_id: z.string().nullable(),
+            path: z.string().openapi({ description: 'The tested path, normalized.' }),
+            rules: z.array(
+              z.object({
+                name: z.string(),
+                source: z.enum([
+                  'agent-hub',
+                  'cursor',
+                  'claude',
+                  'claude-md',
+                  'agents-md',
+                  'personal',
+                ]),
+                path: z
+                  .string()
+                  .openapi({ description: "Repo-relative file; '' for a personal rule." }),
+                mode: z.enum(['always', 'auto', 'agent', 'manual']),
+                reason: z.enum(['always', 'glob']),
+                glob: z.string().nullable().openapi({ description: 'The glob that matched.' }),
+                bytes: z.number().int(),
+              }),
+            ),
+          }),
+        ),
+      ),
+    },
+    400: errorResponse('Missing path or malformed sessionId.'),
+    404: errorResponse('Project not found, or the session is not readable or not in this project.'),
+    409: errorResponse('No checkout or worktree to read.'),
+  },
+});

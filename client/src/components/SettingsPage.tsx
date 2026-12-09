@@ -53,6 +53,7 @@ import ContextFilePanel from './ContextFilePanel';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
 import ChatTriggersSection from './ChatTriggersSection';
 import FeatureMapSettingsSection from './FeatureMapSettingsSection';
+import RulesSettingsSection, { proposeAgentIdFor } from './RulesSettingsSection';
 import { AVATAR_ICON_NAMES, buildIconAvatar, isIconAvatar } from '../utils/avatar';
 import {
   agentAcceptsAutonomousTickets,
@@ -1326,6 +1327,8 @@ export function ProjectsSection({
   initialExpandedProjectId = null,
   /** When set, show only this project's settings (sidebar Project settings view). */
   projectId = null,
+  /** Opens a session started from project settings (Rules, Propose to project). */
+  onSessionStarted,
 }: any) {
   const visibleProjects = useMemo(
     () => (projectId ? projects.filter((p: any) => p.id === projectId) : projects),
@@ -1500,6 +1503,12 @@ export function ProjectsSection({
       <ChatTriggersSection projectId={p.id} agents={p.agents} showToast={showToast} />
 
       <FeatureMapSettingsSection projectId={p.id} />
+
+      <RulesSettingsSection
+        projectId={p.id}
+        proposeAgentId={proposeAgentIdFor(p)}
+        onSessionStarted={onSessionStarted}
+      />
 
       {/* Agent Hub git hosting — host the repo on the Hub itself; GitHub
           becomes an optional downstream mirror. Self-contained: fetches
@@ -4878,6 +4887,7 @@ export default function SettingsPage({
   onProjectsChange,
   onNavigate,
   onOpenSession,
+  onSessionStarted,
   showToast,
   wsRef,
 }: any) {
@@ -5083,6 +5093,10 @@ export default function SettingsPage({
                       onProjectsChange={onProjectsChange}
                       showToast={showToast}
                       initialExpandedProjectId={initialGithubExpandedProjectId}
+                      onSessionStarted={
+                        onSessionStarted ??
+                        ((s: any) => onOpenSession?.({ sessionId: s.id, agentId: s.agent_id }))
+                      }
                     />
                   )}
                   {tab === 'projects' && selectedProject && (
