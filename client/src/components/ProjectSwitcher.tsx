@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { ChevronDown, Cloud, Loader2, Monitor, MoreHorizontal, Plus, Search } from 'lucide-react';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import ProjectIcon from './ProjectIcon';
@@ -12,6 +20,13 @@ import {
   subscribeHubGatewayStatus,
   subscribeRemoteHubsUpdated,
 } from '../utils/hubGatewayStatus';
+import {
+  hubSignInEntries,
+  requestHubSignIn,
+  subscribeHubSignIns,
+  type HubSignInEntry,
+} from '../utils/hubSignIn';
+import { noteProjectChoice, projectChoiceEpoch } from '../utils/startupHubProject';
 import {
   buildProjectHubSections,
   labelGroupIdsOf,
@@ -51,8 +66,6 @@ const HUB_STATUS_TEXT: Record<Exclude<HubHeaderStatus, 'signed_out' | 'unknown'>
   offline: 'Offline',
 };
 
-type HubSignIn = { key: string; busy: boolean; error: string | null };
-
 type GroupEdit = { projectId: string; kind: 'set' | 'rename'; from: string | null; value: string };
 
 /**
@@ -75,7 +88,8 @@ export default function ProjectSwitcher({
 }: {
   projects: SwitcherProjectRow[];
   activeProjectId: string | null;
-  onSelect: (projectId: string) => void;
+  /** `afterSignIn`: the project's Hub was just signed in, so its project data may be stale. */
+  onSelect: (projectId: string, opts?: { afterSignIn?: boolean }) => void;
   onAddProject?: () => void;
   /** Desktop: opens Add project on the From a Hub step for this Hub URL. */
   onAddFromHub?: (hubUrl: string) => void;
@@ -92,7 +106,7 @@ export default function ProjectSwitcher({
   const [error, setError] = useState<string | null>(null);
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [savedHubs, setSavedHubs] = useState<RemoteHubWire[] | null>(null);
-  const [hubSignIn, setHubSignIn] = useState<HubSignIn | null>(null);
+  const signIns = useSyncExternalStore(subscribeHubSignIns, hubSignInEntries, hubSignInEntries);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const requestRef = useRef(0);
   const hubsRequestRef = useRef(0);
@@ -229,43 +243,32 @@ export default function ProjectSwitcher({
     );
   };
 
-  const signInToHub = async (hub: HubSectionHub) => {
-    setHubSignIn({ key: hub.key, busy: true, error: null });
-    try {
-      // The keystore replaces the record for this URL; keep its saved label.
-      const savedLabel = savedHubs?.find((h) => h.id === hub.hubId)?.label?.trim();
-      const res = await api.addRemoteHub({
-        source: 'login',
-        url: hub.url,
-        ...(savedLabel ? { label: savedLabel } : {}),
-      });
-      // A new sign-in gets a new id and replaces any earlier one for the same
-      // Hub, as on the server; it takes the old record's place in the order.
-      setSavedHubs((prev) => {
-        const list = prev ?? [];
-        const replaces = (h: RemoteHubWire) =>
-          h.id === res.hub.id || sameHubUrl(h.url, res.hub.url);
-        const at = list.findIndex(replaces);
-        if (at < 0) return [...list, res.hub];
-        const next = list.filter((h) => !replaces(h));
-        next.splice(at, 0, res.hub);
-        return next;
-      });
-      setHubSignIn(null);
-      void loadHubs();
-      void seedGateway();
-    } catch (err) {
-      // Closing the Hub's sign-in window is the person's own choice.
-      if ((err as { code?: string })?.code === 'cancelled') {
-        setHubSignIn(null);
-        return;
-      }
-      setHubSignIn({
-        key: hub.key,
-        busy: false,
-        error: err instanceof Error && err.message ? err.message : 'Could not sign in to the Hub',
-      });
-    }
+  /** Shown in place on the new sign-in; it takes the old record's place in the order. */
+  const applySignedInHub = (fresh: RemoteHubWire) => {
+    // A new sign-in gets a new id and replaces any earlier one for the same
+    // Hub, as on the server.
+    setSavedHubs((prev) => {
+      const list = prev ?? [];
+      const replaces = (h: RemoteHubWire) => h.id === fresh.id || sameHubUrl(h.url, fresh.url);
+      const at = list.findIndex(replaces);
+      if (at < 0) return [...list, fresh];
+      const next = list.filter((h) => !replaces(h));
+      next.splice(at, 0, fresh);
+      return next;
+    });
+    void loadHubs();
+    void seedGateway();
+  };
+
+  const signInToHub = async (
+    hub: Pick<HubSectionHub, 'url' | 'hubId' | 'label'>,
+    reason: 'user' | 'select',
+  ) => {
+    // The keystore replaces the record for this URL; keep its saved label.
+    const savedLabel = savedHubs?.find((h) => h.id === hub.hubId)?.label?.trim() || null;
+    const result = await requestHubSignIn({ url: hub.url, reason, savedLabel, label: hub.label });
+    if (result.status === 'signed_in') applySignedInHub(result.hub);
+    return result.status === 'signed_in';
   };
   const active = projects.find((p) => p.id === activeProjectId) ?? null;
 
@@ -289,6 +292,25 @@ export default function ProjectSwitcher({
 
   const choose = (projectId: string) => {
     close();
+    // A project of a signed-out Hub opens once that Hub is signed in; a
+    // cancelled sign-in keeps the current project.
+    const section = desktopLocal
+      ? hubBuild('').sections.find((s) =>
+          s.groups.some((g) => g.projects.some((p) => p.id === projectId)),
+        )
+      : null;
+    if (section?.hub?.status === 'signed_out') {
+      // Already the person's choice: nothing pending or queued may open over
+      // it while the login runs, even if Cancel then keeps the current project.
+      noteProjectChoice();
+      const epoch = projectChoiceEpoch();
+      void signInToHub(section.hub, 'select').then((ok) => {
+        // Another project opened during the login (a notification, a link):
+        // that later choice stands.
+        if (ok && projectChoiceEpoch() === epoch) onSelect(projectId, { afterSignIn: true });
+      });
+      return;
+    }
     onSelect(projectId);
   };
 
@@ -483,7 +505,8 @@ export default function ProjectSwitcher({
   );
 
   const renderHubHeader = (hub: HubSectionHub, empty: boolean) => {
-    const signIn = hubSignIn?.key === hub.key ? hubSignIn : null;
+    const entry: HubSignInEntry | undefined = signIns.find((e) => e.key === hub.key);
+    const signIn = entry ? { busy: entry.phase === 'signing_in', error: entry.error } : null;
     const signedOut = hub.status === 'signed_out';
     return (
       <div data-testid={`project-switcher-hub-${hub.key}`} data-hub-status={hub.status}>
@@ -499,7 +522,7 @@ export default function ProjectSwitcher({
             <button
               type="button"
               disabled={!!signIn?.busy}
-              onClick={() => void signInToHub(hub)}
+              onClick={() => void signInToHub(hub, 'user')}
               data-testid={`project-switcher-hub-sign-in-${hub.key}`}
               className="flex flex-shrink-0 items-center gap-1 rounded-md border border-blue-800 px-1.5 py-0.5 text-[11px] text-blue-300 hover:bg-blue-950/50 disabled:opacity-60"
             >

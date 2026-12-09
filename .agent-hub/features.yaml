@@ -47,6 +47,8 @@ features:
       - Expand an agent in the sidebar and press + on its Cloud or Local section
       - Click Add project at the bottom of the list
       - In the desktop app, press Sign in on a signed-out Hub's header, or Add from this Hub under a signed-in Hub with no projects
+      - In the desktop app, click a project marked Needs login
+      - In the desktop app, relaunch while the last project's Hub is signed out or offline
     proof:
       - The chosen project opens without a page reload, keeps Board or Code when one was open, and the sidebar lists only that project's agents
       - Each agent appears once; its Cloud and Local (or machine) sections hold only its own sessions, and a section's + starts a session for that agent there
@@ -54,9 +56,15 @@ features:
       - Groups appear in your order with Ungrouped last; a new label shows as its own group
       - In the desktop app, Local comes first, then each Hub header (saved label or host) with Signed in, Offline or a Sign in button; a signed-out Hub's projects stay listed with Needs login, an offline Hub's with Offline, and the markers clear once Sign in finishes
       - Add from this Hub opens Add project on the From a Hub step with that Hub filled in
+      - Clicking a Needs login project shows one Sign in to <Hub> dialog and opens the Hub's login window; after signing in the project opens, and Cancel keeps the current project
+      - When a Hub rejects the key while a project of it is in use, one Sign in to <Hub> dialog appears however many requests fail, and stays closed after Cancel until you sign in yourself
+      - A relaunch with the last project's Hub signed out or offline opens the most recent local project (or the start screen when there is none); that Hub project opens on its own once its Hub is signed in again
       - Neither an organization switcher nor a second project switcher appears in the sidebar
     paths:
       - client/src/components/ProjectSwitcher.tsx
+      - client/src/components/HubSignInPrompt.tsx
+      - client/src/utils/hubSignIn.ts
+      - client/src/utils/startupHubProject.ts
       - client/src/components/AppTopBar.tsx
       - client/src/components/Sidebar.tsx
       - client/src/components/ProjectSessionSections.tsx

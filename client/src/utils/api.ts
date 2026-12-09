@@ -6,6 +6,7 @@ import type {
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
 import { gatewayProjectHeaders } from './gatewayProject';
+import { noteHubAuthFailure } from './hubGatewayStatus';
 import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { SessionPoller } from '@shared/utils/sessionPoller';
 import type { ProjectGroupsWire } from '@shared/utils/projectSwitcher';
@@ -885,6 +886,9 @@ async function fetchJSON<T = any>(url: string, options: FetchJsonOptions = {}): 
     error.body = errBody;
     if (typeof errBody?.code === 'string') error.code = errBody.code;
     if (typeof errBody?.helpUrl === 'string') error.helpUrl = errBody.helpUrl;
+    // The desktop Hub gateway: the project's Hub needs a sign-in. Listeners
+    // raise one prompt per Hub; the caller still gets the error.
+    if (res.status === 422 && errBody?.code === 'hub_auth') noteHubAuthFailure(errBody);
     throw error;
   }
   clearRecentReloadMarker();

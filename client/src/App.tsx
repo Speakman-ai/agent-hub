@@ -8,6 +8,18 @@ import {
 } from './utils/hubScopedSnapshot';
 import HubGatewayOfflineBanner from './components/HubGatewayOfflineBanner';
 import { applyHubGatewayStatus, noteRemoteHubsUpdated } from './utils/hubGatewayStatus';
+import HubSignInPrompt from './components/HubSignInPrompt';
+import {
+  launchChoiceApplies,
+  launchSelection,
+  loadDesktopStartupChoice,
+  noteProjectShown,
+  takePendingHubProject,
+  writePendingHubProject,
+} from './utils/startupHubProject';
+import { useHubProjectOpening } from './hooks/useHubProjectOpening';
+import { useProjectChoiceObserver } from './hooks/useProjectChoiceObserver';
+import { openHubProject } from './utils/openHubProject';
 import { currentHubUrl } from './utils/currentHubUrl';
 import StatusBar from './components/codeview/StatusBar';
 import { workbenchOverlay } from './components/codeview/workbenchOverlay';
@@ -533,13 +545,15 @@ function HubApp({
   legacyCodeMode,
 }: { initialView?: string; legacyCodeMode?: LegacyCodeModeContext } = {}) {
   const initialNavigationRef = useRef<any>(null);
+  // Whether the desktop launch project choice runs (`launchChoiceApplies`).
+  const launchChoiceRef = useRef(false);
   if (!initialNavigationRef.current) {
     initialNavigationRef.current = legacyCodeMode?.navigation ?? getInitialNavigation(initialView);
     // Before the agent selection below reads storage, so a desktop session
     // window opens on its session.
-    if (!initialView && seedSessionDeepLink(initialNavigationRef.current)) {
-      consumeSessionDeepLink();
-    }
+    const sessionLink = !initialView && seedSessionDeepLink(initialNavigationRef.current);
+    if (sessionLink) consumeSessionDeepLink();
+    if (isDesktopLocalUi()) launchChoiceRef.current = launchChoiceApplies(sessionLink);
   }
   const initialNavigation = initialNavigationRef.current;
   const [projects, setProjects] = useState<any[]>([]);
@@ -1380,6 +1394,9 @@ function HubApp({
     security: securityProjectId,
   };
   const routeProjectId = scopedProjectId(currentView, scopedProjectIds);
+  // Read by the mount-only startup, after its awaits.
+  const viewProjectIdRef = useRef<string | null>(null);
+  viewProjectIdRef.current = projectIdFromRoute(currentView) ?? routeProjectId;
 
   const applyNavigationState = useCallback((route: any) => {
     const view = route?.view || 'hub';
@@ -2183,7 +2200,7 @@ function HubApp({
   }, [activeSessionId]);
 
   const refreshAgents = useCallback(() => {
-    api
+    return api
       .getProjects()
       .then((data: any) => {
         setProjects(data);
@@ -2208,6 +2225,7 @@ function HubApp({
   // top until done.
   const applyStartupProject = useCallback(
     (agentId: string) => {
+      expectAutomatedProjectChangeRef.current();
       setActiveAgentId(agentId);
       if (isStartupLandingView(currentViewRef.current)) setCurrentView('chat');
     },
@@ -2218,6 +2236,21 @@ function HubApp({
     apply: applyStartupProject,
     refresh: refreshAgents,
   });
+  // The Hub project the app fell back from at launch; set where the project
+  // switch is defined.
+  const reopenPendingHubProjectRef = useRef<(projectId: string) => void>(() => {});
+  // Opens a Hub project after its sign-in; set where the project switch is defined.
+  const openHubProjectRef = useRef<(projectId: string) => void>(() => {});
+  // Marks a shown-project change the app makes itself (`useProjectChoiceObserver`).
+  const expectAutomatedProjectChangeRef = useRef<() => void>(() => {});
+  const { acceptChoice: acceptProjectChoice, selectAfterSignIn: selectHubProjectAfterSignIn } =
+    useHubProjectOpening({
+      enabled: isDesktopLocalUi(),
+      projects,
+      refresh: refreshAgents,
+      select: (projectId) => openHubProjectRef.current(projectId),
+      reopen: (projectId) => reopenPendingHubProjectRef.current(projectId),
+    });
 
   const projectDataReadyRef = useRef(projectDataReady);
   projectDataReadyRef.current = projectDataReady;
@@ -4699,8 +4732,28 @@ function HubApp({
         setAgents(flat);
         const storedId = localStorage.getItem('activeAgentId');
         const storedAgentExists = storedId && flat.some((a: any) => a.id === storedId);
+        const hubChoice =
+          launchChoiceRef.current && !startupProjectAppliedRef.current
+            ? await loadDesktopStartupChoice(data, storedAgentExists ? storedId : null, api)
+            : null;
+        const launch = launchSelection(hubChoice, {
+          projects: data,
+          storedAgentId: storedAgentExists ? storedId : null,
+          viewProjectId: viewProjectIdRef.current,
+        });
+        // Whatever startup selects below is the app's own choice.
+        if (!launch.keep) expectAutomatedProjectChangeRef.current();
         if (startupProjectAppliedRef.current) {
           // The migrated start project was already selected.
+        } else if (launch.keep) {
+          // The person picked a project while the launch choice ran.
+        } else if (launch.agentId !== undefined) {
+          // The desktop launch choice: the last project, a local fallback
+          // for a Hub that is signed out or offline, or the start screen.
+          if (launch.pending !== undefined) writePendingHubProject(launch.pending);
+          if (launch.agentId) setActiveAgentId(launch.agentId);
+          else _setActiveAgentId(null);
+          if (launch.view) setCurrentView(launch.view);
         } else if (storedAgentExists) {
           setActiveAgentId(storedId);
         } else if (flat.length > 0) {
@@ -7450,6 +7503,8 @@ function HubApp({
       lastShownProjectId,
     ],
   );
+  // Any other change of the shown project is the person's choice.
+  expectAutomatedProjectChangeRef.current = useProjectChoiceObserver(currentProjectId);
 
   useEffect(() => {
     // Settings routes carry a tab, not a project. Retain the displayed project
@@ -7466,6 +7521,12 @@ function HubApp({
     );
     if (currentProjectId) setLastShownProjectId(currentProjectId);
   }, [currentProjectId, projects]);
+
+  // Recency picks the launch fallback, so only a settled choice counts: while
+  // startup is still deciding, the shown project is a placeholder.
+  useEffect(() => {
+    if (projectDataReady && currentProjectId) noteProjectShown(currentProjectId);
+  }, [projectDataReady, currentProjectId]);
 
   useEffect(() => {
     if (currentView !== 'hub' && !hubPaneFromLegacyView(currentView)) return;
@@ -8171,6 +8232,8 @@ function HubApp({
   // A project switch keeps the view: Board stays on the board, Epics on the
   // epic list, Code on the pick page, anything else opens the project's chat.
   const switchTopBarProject = (projectId: string) => {
+    // The person chose a project: nothing pending or queued opens over it.
+    acceptProjectChoice();
     if (projectId === topBarProjectId) return;
     // The selected session belongs to the project being left, so Code (from a
     // session or from the picker) lands on the new project's picker.
@@ -8178,6 +8241,18 @@ function HubApp({
     else if (topBarView === 'epics') setCurrentView(`epics:${projectId}`);
     else if (topBarView === 'code') setCurrentView(codePickView(projectId));
     else openProjectChat(projectId);
+  };
+  const openHubProjectNow = (projectId: string) =>
+    openHubProject(projectId, {
+      shownProjectId: topBarProjectId,
+      openChat: openProjectChat,
+      switchProject: switchTopBarProject,
+    });
+  openHubProjectRef.current = openHubProjectNow;
+  reopenPendingHubProjectRef.current = (projectId) => {
+    if (!takePendingHubProject(projectId)) return;
+    expectAutomatedProjectChangeRef.current();
+    openHubProjectNow(projectId);
   };
   const loadTopBarSessions = () => {
     for (const agent of topBarAgents) void loadSidebarAgentSessions(agent.id);
@@ -8226,7 +8301,11 @@ function HubApp({
       desktop={isElectron}
       projects={projects}
       activeProjectId={topBarProjectId}
-      onSelectProject={switchTopBarProject}
+      onSelectProject={(projectId, opts) =>
+        opts?.afterSignIn
+          ? void selectHubProjectAfterSignIn(projectId)
+          : switchTopBarProject(projectId)
+      }
       onAddProject={openAddProject}
       onAddFromHub={openAddProjectFromHub}
       onReorderProjects={handleReorderProjects}
@@ -10945,6 +11024,8 @@ function HubApp({
             surfaced by the new "Import existing project" CTA;
             `new-project-wizard` is retained as a legacy alias for any
             older links, deep-state, or tests that still reference it. */}
+        {isDesktopLocalUi() && <HubSignInPrompt projects={projects} />}
+
         {addProjectOpen && (
           <AddProjectDialog
             projects={projects}

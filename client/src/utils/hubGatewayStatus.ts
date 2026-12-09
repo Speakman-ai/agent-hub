@@ -98,3 +98,46 @@ export function subscribeRemoteHubsUpdated(listener: () => void): () => void {
 export function noteRemoteHubsUpdated(): void {
   for (const l of remoteHubsListeners) l();
 }
+
+/**
+ * A sign-in to the Hub at `host` succeeded: projects marked signed out there
+ * go back to unknown until the gateway reports again, so no project of that
+ * Hub keeps its needs-login marker meanwhile.
+ */
+export function clearHubSignedOut(host: string | null | undefined): void {
+  if (!host) return;
+  const want = host.toLowerCase();
+  let changed = false;
+  const next = new Map(states);
+  for (const [projectId, state] of states) {
+    if (state.status !== 'signed_out' || state.hub?.toLowerCase() !== want) continue;
+    next.set(projectId, { ...state, status: 'unknown' });
+    changed = true;
+  }
+  if (!changed) return;
+  states = next;
+  emit();
+}
+
+/** A gateway request answered `hub_auth`: the Hub has no sign-in or rejected the key. */
+export interface HubAuthFailure {
+  projectId: string | null;
+  /** Hub host from the error body. */
+  hub: string | null;
+}
+
+const hubAuthListeners = new Set<(failure: HubAuthFailure) => void>();
+
+export function subscribeHubAuthFailures(listener: (failure: HubAuthFailure) => void): () => void {
+  hubAuthListeners.add(listener);
+  return () => hubAuthListeners.delete(listener);
+}
+
+export function noteHubAuthFailure(body: unknown): void {
+  const b = (body ?? {}) as { projectId?: unknown; hub?: unknown };
+  const failure: HubAuthFailure = {
+    projectId: typeof b.projectId === 'string' ? b.projectId : null,
+    hub: typeof b.hub === 'string' ? b.hub : null,
+  };
+  for (const l of hubAuthListeners) l(failure);
+}

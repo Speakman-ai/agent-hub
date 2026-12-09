@@ -899,6 +899,23 @@ describe('hub gateway websocket relay', () => {
     expect(hub.requests[1].headers['x-api-key']).toBe(NEW_KEY);
   });
 
+  it('clears a REST sign-in failure once a new key connects', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    hub.rejectWith = 4401;
+    makeGateway().sync();
+    await waitFor(() => hubGatewayStatus(target()) === 'signed_out');
+    // A REST call answered hub_auth while the Hub was signed out.
+    setHubGatewayStatus(target(), 'signed_out');
+    hub.rejectWith = null;
+    currentKey = NEW_KEY;
+    gw.sync();
+    await waitFor(() => hub.sockets.length === 1);
+    await waitFor(() => hubGatewayStatus(target()) === 'ok');
+    expect(hubGatewayTransportStatus(target(), 'rest')).toBe('ok');
+    vi.unstubAllGlobals();
+  });
+
   it('sends the key in a header, never in the URL or a log line', async () => {
     makeGateway().sync();
     await waitFor(() => hub.sockets.length === 1);
