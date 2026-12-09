@@ -1521,7 +1521,7 @@ features:
   - id: security
     name: Security
     aliases: [security scanner, security audit, secrets scan, sast, iac scan, cloud posture, dependency audit, vulnerabilities]
-    description: Per-project security findings in one list with category tabs (All, Dependencies, Secrets, Code, IaC, Cloud), each with open counts by severity. Each category shows its last scan time, status and tool version, and says plainly when a scanner is not installed on this Hub, when a scan failed, and which cloud checks were not evaluated. Scan now runs every enabled category (or the current tab's), with progress from the security_scan_update event. A finding expands into rule, CWE, CIS and SOC 2 control chips, a file:line link into the Repository view or the AWS resource and region, the fix hint, and the AI triage verdict when present, with Dismiss (with a reason) and Fix with agent (not for cloud). Per-category "Include in automatic scans" toggles and the AI triage switch (off by default, marked Not active yet until scans read it) save to the project's securityScan config. Dependency findings keep Rescan, Autofix, Fix all and per-row Fix. The mobile Security screen has the same category chips, run states, toggles and Scan now; a scanner finding opens a detail sheet, and Fix with agent offers to open the new session. Both clients share their rules through shared/utils/securityScanner.ts.
+    description: Per-project security findings in one list with category tabs (All, Dependencies, Secrets, Code, IaC, Cloud), each with open counts by severity. Each category shows its last scan time, status and tool version, and says plainly when a scanner is not installed on this Hub, when a scan failed, and which cloud checks were not evaluated. Scan now runs every enabled category (or the current tab's), with progress from the security_scan_update event. A finding expands into rule, CWE, CIS and SOC 2 control chips, a file:line link into the Repository view or the AWS resource and region, the fix hint, and the AI triage verdict when present, with Dismiss (with a reason) and Fix with agent (not for cloud). The Secrets tab has an Allowlist section, off by default, with Hub-side path and secret regexes and stopwords, and an opt-in to the repo's .gitleaks.toml [allowlist] with a warning; validated on save (patterns that match everything are refused), it marks matching secret findings Dismissed with an "allowlisted:" reason on the next scan and shows how many each entry suppresses; mobile shows when it is active. Per-category "Include in automatic scans" toggles and the AI triage switch (off by default, marked Not active yet until scans read it) save to the project's securityScan config. Dependency findings keep Rescan, Autofix, Fix all and per-row Fix. The mobile Security screen has the same category chips, run states, toggles and Scan now; a scanner finding opens a detail sheet, and Fix with agent offers to open the new session. Both clients share their rules through shared/utils/securityScanner.ts.
     route: /#/security/agent-hub
     steps:
       - In the sidebar, open the project's Support group and click Security (not listed for workflow projects)
@@ -1530,6 +1530,7 @@ features:
       - Click a finding to open its detail, then click its file:line link
       - Back on Security, open a finding, click Dismiss, type a reason and confirm
       - Open the Cloud tab on a project without an AWS profile
+      - On the Secrets tab, expand Allowlist, enter .* under Paths, then replace it with a real path pattern and click Save allowlist
     proof:
       - Each tab shows its open counts by severity and lists only that category's findings
       - The category header shows Last run, the status line and the tool version, or "Scanner not installed on this Hub" when the engine is missing
@@ -1537,11 +1538,13 @@ features:
       - The finding detail shows rule, CWE, control chips, fix hint and the file link opens the Repository view at that file with the line highlighted
       - A dismissed finding leaves the Open list and appears under Dismissed with its reason
       - The Cloud tab without an AWS profile shows "Connect AWS in Infrastructure" with a link to the Infrastructure page
+      - The Allowlist refuses .* with "would match every file", saves a real pattern, its badge reads Active, and after a scan matching secrets show under Dismissed with an "allowlisted:" reason and a count next to the entry
     paths:
       - client/src/components/SecurityPage.tsx
       - client/src/components/security/**
       - client/src/utils/security*.ts
       - shared/utils/securityScanner*.ts
+      - shared/utils/secretsAllowlist*.ts
       - mobile/src/screens/SecurityScreen.tsx
       - mobile/src/components/security/**
       - mobile/src/utils/security*.ts

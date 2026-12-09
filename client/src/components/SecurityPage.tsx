@@ -48,6 +48,7 @@ import ScanFindingCard from './security/ScanFindingCard';
 import SecurityCategoryTabs from './security/SecurityCategoryTabs';
 import { AllCategoriesRunSummary, CategoryRunHeader } from './security/SecurityRunPanel';
 import { AiTriageToggle, ConnectAwsEmptyState } from './security/SecurityExtras';
+import { SecretsAllowlistPanel } from './security/SecretsAllowlistPanel';
 
 // Severity → sort rank (most urgent first). Mirrors the server's ORDER BY so a
 // re-fetch lands rows in the right place.
@@ -646,6 +647,16 @@ function SecurityPageForProject({
     }
   };
 
+  const saveSecretsAllowlist = async (next: unknown) => {
+    if (savingSetting) return false;
+    const saved = await persistProjectSetting(
+      { secretsAllowlist: next },
+      'Failed to update the secrets allowlist',
+    );
+    if (saved) await refreshFindings();
+    return saved;
+  };
+
   const tabCounts = openCountsByTab(findingsResponse);
   const inTab = filterFindingsByTab(findings, tab);
   const visible =
@@ -746,6 +757,16 @@ function SecurityPageForProject({
 
       {showTriageToggle ? (
         <AiTriageToggle enabled={aiTriage} saving={savingSetting} onChange={toggleAiTriage} />
+      ) : null}
+
+      {project && tab === 'secret' ? (
+        <SecretsAllowlistPanel
+          projectId={projectId}
+          project={project}
+          refreshKey={runs}
+          saving={savingSetting}
+          onSave={saveSecretsAllowlist}
+        />
       ) : null}
 
       {showCloudConnect ? null : (

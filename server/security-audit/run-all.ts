@@ -511,7 +511,12 @@ async function executeScan(
   ): Promise<void> => {
     const startedAt = now();
     try {
-      const scanned = await scanner.run({ projectId: project.id, ref, workdir });
+      const scanned = await scanner.run({
+        projectId: project.id,
+        ref,
+        workdir,
+        secretsAllowlist: project.securityScan?.secretsAllowlist,
+      });
       // Results persist (upsert, fixed sweep, card queue) only while they
       // still describe the default branch; a stale run records as failed,
       // which touches no finding.

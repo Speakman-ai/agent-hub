@@ -405,3 +405,61 @@ describe('card queue', () => {
     expect(store.deliverPendingCard('p1', (p) => p)).toEqual({ dependency: [], scan: [] });
   });
 });
+
+describe('allowlist suppression', () => {
+  const R1 = 'allowlisted: path ^docs/';
+  const R2 = 'allowlisted: stopword example';
+  const one = () => store.listFindings('p1')[0]!;
+
+  it('records a new allowlisted finding as dismissed, not new and not fixed', () => {
+    const out = run([finding({ suppressedBy: R1 })], 1000, { queueCard: true });
+    expect(out.newFindings).toHaveLength(0);
+    expect(one()).toMatchObject({
+      status: 'dismissed',
+      dismiss_reason: R1,
+      dismissed_by: 'allowlist',
+      dismissed_at: 1000,
+    });
+    // Still reported next run: stays dismissed, never swept to fixed.
+    const again = run([finding({ suppressedBy: R1 })], 2000);
+    expect(again.fixed).toBe(0);
+    expect(one()).toMatchObject({ status: 'dismissed', dismissed_at: 1000 });
+  });
+
+  it('dismisses an open finding once an entry matches and reopens it when the entry is removed', () => {
+    run([finding()], 1000);
+    run([finding({ suppressedBy: R1 })], 2000);
+    expect(one()).toMatchObject({ status: 'dismissed', dismiss_reason: R1 });
+    run([finding({ suppressedBy: R2 })], 3000);
+    expect(one()).toMatchObject({ status: 'dismissed', dismiss_reason: R2, dismissed_at: 3000 });
+    const reopened = run([finding()], 4000);
+    expect(reopened.reopenedFindings.map((f) => f.status)).toEqual(['open']);
+    expect(one()).toMatchObject({
+      status: 'open',
+      dismiss_reason: null,
+      dismissed_by: null,
+      dismissed_at: null,
+    });
+  });
+
+  it("never overrides or reopens a person's dismissal", () => {
+    run([finding()], 1000);
+    const id = one().id;
+    store.dismissFinding({ projectId: 'p1', id, reason: 'test key', dismissedBy: 'u1' });
+    run([finding({ suppressedBy: R1 })], 2000);
+    expect(one()).toMatchObject({
+      status: 'dismissed',
+      dismiss_reason: 'test key',
+      dismissed_by: 'u1',
+    });
+    run([finding()], 3000);
+    expect(one()).toMatchObject({ status: 'dismissed', dismissed_by: 'u1' });
+  });
+
+  it('marks an allowlisted finding fixed once the scan stops reporting it', () => {
+    run([finding({ suppressedBy: R1 })], 1000);
+    const out = run([], 2000);
+    expect(out.fixed).toBe(1);
+    expect(one()).toMatchObject({ status: 'fixed', dismiss_reason: null, dismissed_by: null });
+  });
+});

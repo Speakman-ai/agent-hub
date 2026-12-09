@@ -7,6 +7,7 @@
  */
 
 import type { Severity } from './types.js';
+import type { SecretsAllowlistConfig } from '../../shared/utils/secretsAllowlist.js';
 
 export type ScanCategory = 'secret' | 'code' | 'iac' | 'cloud';
 
@@ -53,6 +54,12 @@ export interface ScanFindingInput {
    * short prefix regardless of what the scanner sent.
    */
   snippet?: string;
+  /**
+   * Set when a project allowlist entry matches: the dismiss reason. The store
+   * records the finding as dismissed by the allowlist (never as fixed) and
+   * reopens it once no entry matches.
+   */
+  suppressedBy?: string;
 }
 
 export interface ScanContext {
@@ -62,6 +69,8 @@ export interface ScanContext {
   /** Exported repo tree. Absent for cloud scans. */
   workdir?: string;
   signal?: AbortSignal;
+  /** The project's secrets allowlist (`securityScan.secretsAllowlist`). */
+  secretsAllowlist?: SecretsAllowlistConfig;
 }
 
 export interface ScanRunResult {

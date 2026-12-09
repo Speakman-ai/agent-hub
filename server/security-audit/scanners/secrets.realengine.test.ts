@@ -7,7 +7,7 @@
  */
 import '../../test/setup.js';
 import { createHash } from 'crypto';
-import { existsSync, mkdtempSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
@@ -22,7 +22,10 @@ const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 
 function tree(files: Record<string, string>): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'secrets-real-'));
-  for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    writeFileSync(path.join(dir, name), text);
+  }
   return dir;
 }
 
@@ -88,5 +91,58 @@ describe.skipIf(!existsSync(config.gitleaksBin))('secrets scanners (real gitleak
     expect(repo.findings.length).toBeGreaterThan(0);
     const out = JSON.stringify([builtin, repo]);
     for (const s of [KEY_A, KEY_B, token, 'a1b2c3d4a1b2']) expect(out).not.toContain(s);
+  });
+
+  describe('allowlist', () => {
+    const files = {
+      'docs/setup.md': `aws_access_key_id = "${KEY_A}"\n`,
+      'src/app.py': `aws_access_key_id = "${KEY_B}"\n`,
+      '.gitleaks.toml': [
+        '[extend]',
+        'path = "/etc/passwd"',
+        '[allowlist]',
+        'paths = ["^src/"]',
+        '[[rules]]',
+        'id = "noop"',
+        'regex = "zzzzzzzzzz"',
+        '[rules.allowlist]',
+        'paths = ["^docs/"]',
+      ].join('\n'),
+    };
+    const run = (secretsAllowlist: Record<string, unknown>) =>
+      createSecretsScanner().run({
+        projectId: 'p',
+        ref: 'r',
+        workdir: tree(files),
+        secretsAllowlist,
+      });
+    const byFile = (r: Awaited<ReturnType<typeof run>>) =>
+      Object.fromEntries(
+        r.findings
+          .filter((f) => f.ruleId === 'aws-access-token')
+          .map((f) => [f.filePath, f.suppressedBy ?? null]),
+      );
+
+    it('suppresses by path, secret regex and stopword, evaluated by gitleaks', async () => {
+      expect(byFile(await run({ paths: ['^docs/'] }))).toEqual({
+        'docs/setup.md': 'allowlisted: path ^docs/',
+        'src/app.py': null,
+      });
+      expect(byFile(await run({ regexes: ['(?i)gHj2k$'] }))).toEqual({
+        'docs/setup.md': null,
+        'src/app.py': 'allowlisted: regex (?i)gHj2k$',
+      });
+      expect(byFile(await run({ stopwords: ['qwertyuiop'] }))).toEqual({
+        'docs/setup.md': 'allowlisted: stopword qwertyuiop',
+        'src/app.py': null,
+      });
+    });
+
+    it('applies the repo [allowlist] only when opted in, never [extend] or rule allowlists', async () => {
+      expect(byFile(await run({}))).toEqual({ 'docs/setup.md': null, 'src/app.py': null });
+      const on = byFile(await run({ useRepoAllowlist: true }));
+      expect(on['docs/setup.md']).toBeNull();
+      expect(on['src/app.py']).toMatch(/^allowlisted: repo \.gitleaks\.toml path [0-9a-f]{10}$/);
+    });
   });
 });

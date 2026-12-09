@@ -25,6 +25,7 @@ import {
   type SecurityCategory,
   type SecurityTab,
 } from '@shared/utils/securityScanner';
+import { readSecretsAllowlist, secretsAllowlistActive } from '@shared/utils/secretsAllowlist';
 import { useApp } from '../context/AppContext';
 import { SidebarContext } from '../context/SidebarContext';
 import { api } from '../utils/api';
@@ -40,7 +41,11 @@ import {
   AllCategoriesRunSummary,
   CategoryRunHeader,
 } from '../components/security/SecurityRunPanel';
-import { AiTriageToggle, ConnectAwsEmptyState } from '../components/security/SecurityExtras';
+import {
+  AiTriageToggle,
+  ConnectAwsEmptyState,
+  SecretsAllowlistNote,
+} from '../components/security/SecurityExtras';
 
 // Server lifecycle statuses, mapped to the single-value `status` query the
 // findings endpoint accepts (omit for "All").
@@ -446,6 +451,9 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
         )
       ) : null}
 
+      {project && tab === 'secret' ? (
+        <SecretsAllowlistNote active={secretsAllowlistActive(readSecretsAllowlist(project))} />
+      ) : null}
       {project && tabShowsAiTriage(tab) ? (
         <AiTriageToggle enabled={aiTriage} saving={savingSetting} onChange={toggleAiTriage} />
       ) : null}

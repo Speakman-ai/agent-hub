@@ -205,6 +205,68 @@ describe('git-host lifecycle routes', () => {
       .expect(200);
     expect((await read())?.aiTriage).toBe(false);
   });
+
+  it('projects PATCH validates and replaces securityScan.secretsAllowlist', async () => {
+    const id = await freshProject();
+    const read = async () => {
+      const projects = await request.get('/api/projects').expect(200);
+      return (projects.body as Array<Record<string, unknown>>).find((p) => p.id === id)
+        ?.securityScan as Record<string, unknown> | undefined;
+    };
+    for (const secretsAllowlist of [
+      'all',
+      { paths: ['.*'] },
+      { paths: ['**'] },
+      { paths: [''] },
+      { regexes: ['(?=foo)bar'] },
+      { regexes: ['(a'] },
+      { regexes: ['\\S'] },
+      { stopwords: ['ab'] },
+      { paths: ['\\B?'] },
+      { regexes: ['(a{40}){40}'] },
+      { paths: Array.from({ length: 101 }, (_, i) => `^dir${i}/`) },
+      { paths: ['x'.repeat(201)] },
+      { useRepoAllowlist: 'yes' },
+      { extend: { path: '/etc/passwd' } },
+    ]) {
+      await request
+        .patch(`/api/projects/${id}`)
+        .send({ securityScan: { secretsAllowlist } })
+        .expect(400);
+    }
+    expect((await read())?.secretsAllowlist).toBeUndefined();
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({
+        securityScan: {
+          schedule: 'daily',
+          secretsAllowlist: {
+            useRepoAllowlist: true,
+            paths: ['^docs/', '^docs/'],
+            regexes: ['(?i)EXAMPLE$'],
+            stopwords: ['placeholder'],
+          },
+        },
+      })
+      .expect(200);
+    expect((await read())?.secretsAllowlist).toEqual({
+      useRepoAllowlist: true,
+      paths: ['^docs/'],
+      regexes: ['(?i)EXAMPLE$'],
+      stopwords: ['placeholder'],
+    });
+    // Replaced whole, not merged per list.
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { secretsAllowlist: { paths: ['^test/fixtures/'] } } })
+      .expect(200);
+    expect((await read())?.secretsAllowlist).toEqual({ paths: ['^test/fixtures/'] });
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ securityScan: { secretsAllowlist: null } })
+      .expect(200);
+    expect(await read()).toEqual({ schedule: 'daily' });
+  });
 });
 
 describe('git-host repository browsing routes', () => {

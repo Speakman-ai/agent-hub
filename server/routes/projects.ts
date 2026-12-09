@@ -2,7 +2,7 @@ import { isLocalProjectPatch } from '../../shared/utils/settingsScopes.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 import { MAX_REFLECTOR_DAILY_CAP } from '../reflector.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import cron from 'node-cron';
 import { execFileSync, spawn, ChildProcess, exec, execFile } from 'child_process';
 import { promisify } from 'util';
@@ -12,7 +12,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { createStreamParser } from '../stream-parser.js';
 import { parseDevServerConfig, type DevServerConfig } from '../dev-server-config.js';
 import { trackChild, killProcessGroup } from '../process-groups.js';
-import { buildSpawnEnv } from '../config.js';
+import appConfig, { buildSpawnEnv } from '../config.js';
 import {
   classifyCloneUrl,
   buildAuthenticatedUrl,
@@ -115,6 +115,11 @@ import { parsePrePushHookPatch } from '../finalize/pre-push-hook.js';
 import { isAgentCaller } from './approvals.js';
 import { SECURITY_RUN_CATEGORIES } from '../security-audit/scan-types.js';
 import { MAX_AI_TRIAGE_MAX_PER_RUN } from '../security-audit/ai-triage.js';
+import {
+  validateSecretsAllowlist,
+  type SecretsAllowlistConfig,
+} from '../../shared/utils/secretsAllowlist.js';
+import { hubAllowlistRefusal } from '../security-audit/scanners/allowlist-gitleaks.js';
 
 const ANALYZE_SYSTEM_PROMPT = `You are a project analyzer for Agent Hub, an AI-powered workspace manager. Analyze the code repository at your current working directory and return structured JSON.
 
@@ -3070,6 +3075,15 @@ This workspace has no git repo and no PR automation — your job is planning, or
             error: `securityScan.aiTriageMaxPerRun must be an integer from 1 to ${MAX_AI_TRIAGE_MAX_PER_RUN}`,
           });
         }
+        const rawAllowlist = (rawScan as Record<string, unknown>).secretsAllowlist;
+        let secretsAllowlist: SecretsAllowlistConfig | null | undefined;
+        if (rawAllowlist === null) {
+          secretsAllowlist = null;
+        } else if (rawAllowlist !== undefined) {
+          const checked = validateSecretsAllowlist(rawAllowlist);
+          if (!checked.ok) return res.status(400).json({ error: checked.error });
+          secretsAllowlist = checked.value;
+        }
         const categories = (rawScan as Record<string, unknown>).categories;
         if (categories !== undefined) {
           if (typeof categories !== 'object' || categories === null || Array.isArray(categories)) {
@@ -3088,7 +3102,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
             }
           }
         }
-        (project as Record<string, unknown>).securityScan = {
+        const nextScan: Record<string, unknown> = {
           ...(project.securityScan ?? {}),
           ...(onPush !== undefined ? { onPush } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
@@ -3102,7 +3116,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
                 },
               }
             : {}),
+          // The allowlist is replaced whole: its lists are edited together.
+          ...(secretsAllowlist ? { secretsAllowlist } : {}),
         };
+        if (secretsAllowlist === null) delete nextScan.secretsAllowlist;
+        (project as Record<string, unknown>).securityScan = nextScan;
       }
     }
     if (Object.prototype.hasOwnProperty.call(req.body as object, 'replay')) {
@@ -3380,8 +3398,20 @@ This workspace has no git repo and no PR automation — your job is planning, or
     if (backgroundAgentsTouched) rescheduleProjectBackgroundAgents(project);
     res.json(project);
   };
-  router.patch('/api/projects/:projectId', patchProjectSettings);
-  router.patch('/api/projects/:projectId/settings', patchProjectSettings);
+  // gitleaks itself judges a Hub allowlist before it is saved (async, so it
+  // runs ahead of the synchronous handler, which does every other check).
+  const checkSecretsAllowlist = (req: Request, res: Response, next: NextFunction) => {
+    const raw = (req.body as { securityScan?: { secretsAllowlist?: unknown } } | undefined)
+      ?.securityScan?.secretsAllowlist;
+    if (!raw) return next();
+    const checked = validateSecretsAllowlist(raw);
+    if (!checked.ok) return next();
+    hubAllowlistRefusal(checked.value, { bin: appConfig.gitleaksBin })
+      .then((refusal) => (refusal ? res.status(400).json({ error: refusal }) : next()))
+      .catch(next);
+  };
+  router.patch('/api/projects/:projectId', checkSecretsAllowlist, patchProjectSettings);
+  router.patch('/api/projects/:projectId/settings', checkSecretsAllowlist, patchProjectSettings);
 
   router.delete('/api/projects/:projectId', (req: Request, res: Response) => {
     const projects = getProjects();
