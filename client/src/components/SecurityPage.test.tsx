@@ -1067,13 +1067,10 @@ describe('SecurityPage category tabs and scanner findings', () => {
     const toggle = (await screen.findByTestId('security-ai-triage-toggle')) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     expect(screen.getByTestId('security-ai-triage')).toHaveTextContent(
-      "high and critical code, secret and IaC findings with the nearby code to this project's agent",
+      "findings that have no verdict yet, with the nearby code, to this project's agent",
     );
-    // Nothing reads the setting on the server yet, so the page must not present it as working.
-    expect(screen.getByTestId('security-ai-triage-status')).toHaveTextContent('Not active yet');
-    expect(screen.getByTestId('security-ai-triage')).toHaveTextContent(
-      'nothing is sent while it is on',
-    );
+    expect(screen.queryByTestId('security-ai-triage-status')).toBeNull();
+    expect(screen.getByTestId('security-ai-triage')).not.toHaveTextContent('Scans do not use');
     await act(async () => {
       fireEvent.click(toggle);
     });

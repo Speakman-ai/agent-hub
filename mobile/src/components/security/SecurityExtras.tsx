@@ -45,9 +45,6 @@ export function AiTriageToggle({
     <View style={styles.triage} testID="security-ai-triage">
       <View style={styles.triageRow}>
         <Text style={styles.triageLabel}>✦ AI triage</Text>
-        <View style={styles.badge} testID="security-ai-triage-status">
-          <Text style={styles.badgeText}>Not active yet</Text>
-        </View>
         <Switch
           testID="security-ai-triage-toggle"
           value={enabled}
@@ -58,10 +55,10 @@ export function AiTriageToggle({
         />
       </View>
       <Text style={styles.triageDesc}>
-        When AI triage is added to scans, it will send high and critical code, secret and IaC
-        findings with the nearby code to this project&apos;s agent for an advisory verdict and
-        explanation, and never dismiss a finding. Scans do not use this setting yet, so nothing is
-        sent while it is on.
+        Each scan sends open high and critical code, secret and IaC findings that have no verdict
+        yet, with the nearby code, to this project&apos;s agent for an advisory verdict and
+        explanation, a limited number per scan. It never dismisses a finding. The agent must run on
+        Claude Code.
       </Text>
     </View>
   );
@@ -102,14 +99,6 @@ const styles = StyleSheet.create({
   },
   triageRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   triageLabel: { fontSize: 12, color: colors.gray300, fontWeight: '600' },
-  badge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: colors.gray700,
-  },
-  badgeText: { fontSize: 10, color: colors.gray400 },
   switch: { marginLeft: 'auto' },
   triageDesc: { fontSize: 11, color: colors.gray500, lineHeight: 15 },
 });

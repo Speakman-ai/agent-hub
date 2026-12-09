@@ -424,6 +424,11 @@ export interface RunAiTriageArgs {
   projectId: string;
   /** The scan's new and reopened findings; this picks the qualifying ones. */
   findings: readonly ScanFinding[];
+  /**
+   * Older open findings still without a verdict. They only get the slots the
+   * qualifying `findings` leave, whatever their severity.
+   */
+  untriaged?: readonly ScanFinding[];
   /** Repo export the findings came from. */
   exportDir: string;
   max: number;
@@ -466,7 +471,15 @@ export async function runAiTriage(
   const log = deps.log ?? ((msg: string) => console.log(msg));
   const callTimeout = deps.callTimeoutMs ?? TRIAGE_CALL_TIMEOUT_MS;
   const budget = deps.totalBudgetMs ?? TRIAGE_TOTAL_BUDGET_MS;
-  const eligible = selectFindingsForTriage(args.findings, Number.MAX_SAFE_INTEGER);
+  const fresh = selectFindingsForTriage(args.findings, Number.MAX_SAFE_INTEGER);
+  const freshIds = new Set(fresh.map((f) => f.id));
+  const eligible = [
+    ...fresh,
+    ...selectFindingsForTriage(
+      (args.untriaged ?? []).filter((f) => !freshIds.has(f.id)),
+      Number.MAX_SAFE_INTEGER,
+    ),
+  ];
   const selected = eligible.slice(0, Math.max(0, args.max));
   const result: RunAiTriageResult = {
     triaged: [],

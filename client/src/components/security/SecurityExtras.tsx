@@ -61,17 +61,11 @@ export function AiTriageToggle({
         <Sparkles size={12} className="text-violet-300" />
         AI triage
       </label>
-      <span
-        data-testid="security-ai-triage-status"
-        className="text-[10px] px-1.5 py-0.5 rounded border border-gray-700 text-gray-400 whitespace-nowrap"
-      >
-        Not active yet
-      </span>
       <span className="text-gray-500">
-        When AI triage is added to scans, it will send high and critical code, secret and IaC
-        findings with the nearby code to this project&apos;s agent for an advisory verdict and
-        explanation, and never dismiss a finding. Scans do not use this setting yet, so nothing is
-        sent while it is on.
+        Each scan sends open high and critical code, secret and IaC findings that have no verdict
+        yet, with the nearby code, to this project&apos;s agent for an advisory verdict and
+        explanation, a limited number per scan. It never dismisses a finding. The agent must run on
+        Claude Code.
       </span>
     </div>
   );
