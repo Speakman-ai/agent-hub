@@ -20464,6 +20464,9 @@ components:
               type: string
             suggestedFix:
               type: string
+            model:
+              type: string
+              description: Model that produced the verdict.
             triagedAt:
               type: number
           required:

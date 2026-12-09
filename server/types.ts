@@ -4125,6 +4125,8 @@ export interface Project {
      * set to true.
      */
     aiTriage?: boolean;
+    /** Findings triaged per scan when `aiTriage` is on (1-100, default 20). */
+    aiTriageMaxPerRun?: number;
   };
   /**
    * Operator-configured extra redaction for customer log ingest (decision

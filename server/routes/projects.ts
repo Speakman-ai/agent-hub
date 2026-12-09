@@ -114,6 +114,7 @@ import { parseBaseDriftPatch } from '../finalize/base-drift-policy.js';
 import { parsePrePushHookPatch } from '../finalize/pre-push-hook.js';
 import { isAgentCaller } from './approvals.js';
 import { SECURITY_RUN_CATEGORIES } from '../security-audit/scan-types.js';
+import { MAX_AI_TRIAGE_MAX_PER_RUN } from '../security-audit/ai-triage.js';
 
 const ANALYZE_SYSTEM_PROMPT = `You are a project analyzer for Agent Hub, an AI-powered workspace manager. Analyze the code repository at your current working directory and return structured JSON.
 
@@ -3057,6 +3058,18 @@ This workspace has no git repo and no PR automation — your job is planning, or
         if (aiTriage !== undefined && typeof aiTriage !== 'boolean') {
           return res.status(400).json({ error: 'securityScan.aiTriage must be a boolean' });
         }
+        const aiTriageMaxPerRun = (rawScan as Record<string, unknown>).aiTriageMaxPerRun;
+        if (
+          aiTriageMaxPerRun !== undefined &&
+          (typeof aiTriageMaxPerRun !== 'number' ||
+            !Number.isInteger(aiTriageMaxPerRun) ||
+            aiTriageMaxPerRun < 1 ||
+            aiTriageMaxPerRun > MAX_AI_TRIAGE_MAX_PER_RUN)
+        ) {
+          return res.status(400).json({
+            error: `securityScan.aiTriageMaxPerRun must be an integer from 1 to ${MAX_AI_TRIAGE_MAX_PER_RUN}`,
+          });
+        }
         const categories = (rawScan as Record<string, unknown>).categories;
         if (categories !== undefined) {
           if (typeof categories !== 'object' || categories === null || Array.isArray(categories)) {
@@ -3080,6 +3093,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
           ...(onPush !== undefined ? { onPush } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
           ...(aiTriage !== undefined ? { aiTriage } : {}),
+          ...(aiTriageMaxPerRun !== undefined ? { aiTriageMaxPerRun } : {}),
           ...(categories !== undefined
             ? {
                 categories: {

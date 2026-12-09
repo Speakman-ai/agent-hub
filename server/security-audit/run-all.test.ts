@@ -520,6 +520,140 @@ describe('runAllSecurityScans', () => {
   });
 });
 
+describe('AI triage', () => {
+  const triageArgs = (over: Partial<Project['securityScan']> = {}) => ({
+    project: project({ securityScan: { aiTriage: true, ...over } }),
+    categories: ['secret' as const, 'code' as const, 'cloud' as const],
+    trigger: 'manual' as const,
+  });
+  const verdict = '{"verdict":"likely_false_positive","explanation":"Test fixture."}';
+
+  function triageScanners() {
+    return [
+      scanner('secret', 'gitleaks', async () => ({
+        findings: [finding({ fingerprint: 's1', severity: 'critical' })],
+      })),
+      scanner('code', 'opengrep', async () => ({
+        findings: [
+          finding({ fingerprint: 'c1' }),
+          finding({ fingerprint: 'c2', severity: 'medium' }),
+        ],
+      })),
+      scanner('cloud', 'aws', async () => ({
+        findings: [finding({ fingerprint: 'k1', filePath: undefined, resource: 'arn:x' })],
+      })),
+    ];
+  }
+
+  it('is off by default', async () => {
+    const triageRunner = vi.fn();
+    await runAllSecurityScans(deps({ scanners: triageScanners(), triageRunner }), {
+      ...triageArgs(),
+      project: project(),
+    });
+    expect(triageRunner).not.toHaveBeenCalled();
+  });
+
+  it('triages new high/critical repo findings before the export is removed and puts verdicts on the card', async () => {
+    const order: string[] = [];
+    cleanup.mockImplementation(async () => {
+      order.push('cleanup');
+    });
+    const runner = vi.fn(async ({ prompt }: { prompt: string }) => {
+      order.push('triage');
+      expect(prompt).toContain('UNTRUSTED FINDING');
+      return { output: verdict, model: 'm' };
+    });
+    const cardGenerator = vi.fn().mockReturnValue({ card: { id: 'card-1' }, created: true });
+    await runAllSecurityScans(
+      deps({ scanners: triageScanners(), triageRunner: () => ({ runner }), cardGenerator }),
+      triageArgs(),
+    );
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(order).toEqual(['triage', 'triage', 'cleanup']);
+    const triaged = scanStore.listFindings('p1').filter((f) => f.triage);
+    expect(triaged.map((f) => f.fingerprint).sort()).toEqual(['c1', 's1']);
+    expect(scanStore.listFindings('p1').every((f) => f.status === 'open')).toBe(true);
+    const cardFindings = cardGenerator.mock.calls[0]![1].findings as Array<{
+      fingerprint: string;
+      triage: { verdict: string } | null;
+    }>;
+    expect(cardFindings.map((f) => f.fingerprint).sort()).toEqual(['c1', 'k1', 's1']);
+    expect(cardFindings.find((f) => f.fingerprint === 'c1')?.triage?.verdict).toBe(
+      'likely_false_positive',
+    );
+
+    // Nothing new on the next scan: no triage turn.
+    runner.mockClear();
+    await runAllSecurityScans(
+      deps({ scanners: triageScanners(), triageRunner: () => ({ runner }), cardGenerator }),
+      triageArgs(),
+    );
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('drops an old verdict when a finding reopens and its new turn fails', async () => {
+    let findings = [finding({ fingerprint: 'c1' })];
+    const code = scanner('code', 'opengrep', async () => ({ findings }));
+    const cardGenerator = vi.fn().mockReturnValue({ card: { id: 'card' }, created: true });
+    const runner = vi.fn().mockResolvedValueOnce({ output: verdict, model: 'm' });
+    const d = deps({ scanners: [code], triageRunner: () => ({ runner }), cardGenerator });
+    const a = { ...triageArgs(), categories: ['code' as const] };
+
+    await runAllSecurityScans(d, a);
+    expect(scanStore.listFindings('p1')[0]?.triage?.verdict).toBe('likely_false_positive');
+    findings = [];
+    await runAllSecurityScans(d, a);
+    expect(scanStore.listFindings('p1')[0]?.status).toBe('fixed');
+    findings = [finding({ fingerprint: 'c1' })];
+    runner.mockRejectedValueOnce(new Error('timed out'));
+    await runAllSecurityScans(d, a);
+
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(scanStore.listFindings('p1')[0]?.triage).toBeNull();
+    const last = cardGenerator.mock.calls.at(-1)![1].findings as Array<{ triage: unknown }>;
+    expect(last[0]?.triage).toBeNull();
+  });
+
+  it('honours aiTriageMaxPerRun', async () => {
+    const runner = vi.fn(async () => ({ output: verdict, model: 'm' }));
+    await runAllSecurityScans(
+      deps({ scanners: triageScanners(), triageRunner: () => ({ runner }) }),
+      triageArgs({ aiTriageMaxPerRun: 1 }),
+    );
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('still records runs, opens the card and removes the export when triage throws', async () => {
+    const cardGenerator = vi.fn().mockReturnValue({ card: { id: 'card-1' }, created: true });
+    const result = await runAllSecurityScans(
+      deps({
+        scanners: triageScanners(),
+        triageRunner: () => {
+          throw new Error('boom');
+        },
+        cardGenerator,
+      }),
+      triageArgs(),
+    );
+    expect(result.runs.map((r) => r.status)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    expect(result.cardId).toBe('card-1');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(scanStore.listFindings('p1').every((f) => f.triage === null)).toBe(true);
+  });
+
+  it('leaves triage null when the model call fails', async () => {
+    const runner = vi.fn().mockRejectedValue(new Error('quota'));
+    const result = await runAllSecurityScans(
+      deps({ scanners: triageScanners(), triageRunner: () => ({ runner }) }),
+      triageArgs(),
+    );
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(result.runs).toHaveLength(3);
+    expect(scanStore.listFindings('p1').every((f) => f.triage === null)).toBe(true);
+  });
+});
+
 describe('per-project serialization', () => {
   it('refuses a second scan of the same project while one runs', async () => {
     let release!: () => void;

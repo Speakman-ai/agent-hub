@@ -139,6 +139,13 @@ const CATEGORY_HEADINGS: Record<ScanCategory, string> = {
   cloud: 'Cloud (AWS)',
 };
 
+/** Card wording of an AI triage verdict. The verdict never hides a finding. */
+const TRIAGE_VERDICT_LABELS: Record<string, string> = {
+  likely_real: 'likely real',
+  likely_false_positive: 'likely false positive',
+  needs_review: 'needs review',
+};
+
 /** Severities a scan finding needs to put it on a card. */
 const CARD_SEVERITIES: ReadonlySet<Severity> = new Set<Severity>(['critical', 'high']);
 
@@ -214,8 +221,9 @@ export function buildScanFindingsCardContent(
     lines.push('', `### ${CATEGORY_HEADINGS[category]}`, '');
     for (const f of inCategory) {
       const where = findingLocation(f);
+      const verdict = f.triage ? TRIAGE_VERDICT_LABELS[f.triage.verdict] : undefined;
       lines.push(
-        `- [ ] **${f.severity.toUpperCase()}** ${oneLine(f.title)}${where ? ` in \`${oneLine(where)}\`` : ''} (${f.scanner} \`${oneLine(f.rule_id)}\`)`,
+        `- [ ] **${f.severity.toUpperCase()}** ${oneLine(f.title)}${where ? ` in \`${oneLine(where)}\`` : ''} (${f.scanner} \`${oneLine(f.rule_id)}\`)${verdict ? ` · AI triage (advisory): ${verdict}` : ''}`,
       );
     }
   }

@@ -120,6 +120,8 @@ export interface ScanFindingTriage {
   verdict: 'likely_real' | 'likely_false_positive' | 'needs_review';
   explanation: string;
   suggestedFix?: string;
+  /** Model that produced the verdict. */
+  model?: string;
   triagedAt: number;
 }
 
@@ -357,7 +359,10 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
        @now, @now, @last_scan_id)
   `);
   // Dismissed stays dismissed; open and fixed both become open (a fixed
-  // finding that is reported again is a regression).
+  // finding that is reported again is a regression). A reopened finding
+  // loses its triage: the verdict was about code that has since changed.
+  // SQLite evaluates every SET expression against the old row, so the triage
+  // CASE sees the status before this update.
   const updateFinding = db.prepare(`
     UPDATE security_scan_findings
        SET category = @category,
@@ -372,6 +377,7 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
            snippet = @snippet,
            last_seen_at = @now,
            last_scan_id = @last_scan_id,
+           triage = CASE WHEN status = 'fixed' THEN NULL ELSE triage END,
            status = CASE WHEN status = 'dismissed' THEN 'dismissed' ELSE 'open' END
      WHERE id = @id
   `);
