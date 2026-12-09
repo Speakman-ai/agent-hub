@@ -90,4 +90,28 @@ describe('SidebarProjectPages', () => {
     );
     expect(screen.getByTestId('sidebar-page-notes')).toBeInTheDocument();
   });
+
+  it('shows pages with a badge above the groups until their group is expanded', () => {
+    render(<SidebarProjectPages pages={pages()} />);
+    const pinned = screen.getByTestId('sidebar-pinned-pages');
+    expect(within(pinned).getByTestId('sidebar-page-pulls')).toHaveTextContent('3');
+    expect(screen.getByTestId('sidebar-nav-group-git')).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(screen.getByTestId('sidebar-nav-group-git'));
+    expect(screen.queryByTestId('sidebar-pinned-pages')).toBeNull();
+    expect(screen.getAllByTestId('sidebar-page-pulls')).toHaveLength(1);
+    expect(
+      within(screen.getByRole('group', { name: 'Git' })).getByTestId('sidebar-page-pulls'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sidebar-nav-group-git'));
+    expect(
+      within(screen.getByTestId('sidebar-pinned-pages')).getByTestId('sidebar-page-pulls'),
+    ).toBeInTheDocument();
+  });
+
+  it('does not pin pages whose badge count is zero', () => {
+    render(<SidebarProjectPages pages={pages({ badge: () => ({ count: 0, tone: 'red' }) })} />);
+    expect(screen.queryByTestId('sidebar-pinned-pages')).toBeNull();
+  });
 });
