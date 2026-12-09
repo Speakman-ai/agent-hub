@@ -171,6 +171,7 @@ import ProgressPanel, { mergeProgressEvent } from './components/ProgressPanel';
 import ReactLoopObservabilityPanel from './components/ReactLoopObservabilityPanel';
 import OrchestrationTimelinePanel from './components/OrchestrationTimelinePanel';
 import OpenProjectWizard from './components/OpenProjectWizard';
+import { startupView, takePendingLocalFolder } from './utils/pendingLocalFolder';
 import OpenFolderStartAction from './components/OpenFolderStartAction';
 import AddProjectDialog, { addProjectDialogChoices } from './components/AddProjectDialog';
 import { useOpenFolder } from './hooks/useOpenFolder';
@@ -1008,6 +1009,20 @@ function HubApp({
   // First-run setup
   const [setupStatus, setSetupStatus] = useState<any>(null);
   const [showSetup, setShowSetup] = useState(false);
+  // Secondary "Import existing project" CTA — routes to the legacy
+  // folder-picker / clone-from-GitHub wizard. Uses a distinct view key
+  // (`import-project-wizard`) for telemetry clarity; the legacy
+  // `new-project-wizard` key is preserved for backward compatibility.
+  const openImportProjectWizard = useCallback(() => {
+    const cur = currentViewRef.current;
+    newProjectWizardReturnRef.current = isWizardView(cur) ? 'chat' : cur;
+    setCurrentView('import-project-wizard');
+  }, []);
+  // A folder picked with This Computer on a Hub page; startup navigation
+  // opens the import wizard with it.
+  const [importWizardPath, setImportWizardPath] = useState<string | null>(null);
+  // The same folder when owner setup has to run first.
+  const importAfterSetupRef = useRef<string | null>(null);
   const handleSetupComplete = useCallback(async () => {
     await api.completeSetup();
     setSetupStatus((status: any) => ({
@@ -1016,6 +1031,12 @@ function HubApp({
       onboardingComplete: true,
     }));
     setShowSetup(false);
+    const folder = importAfterSetupRef.current;
+    importAfterSetupRef.current = null;
+    if (folder) {
+      setImportWizardPath(folder);
+      openImportProjectWizard();
+    }
     try {
       const response = await fetch(`${getApiBase()}/setup/status`, {
         headers: getAuthHeaders(),
@@ -1025,7 +1046,7 @@ function HubApp({
     } catch {
       /* The app remains usable if the credential probe is unavailable. */
     }
-  }, []);
+  }, [openImportProjectWizard]);
   const { showAiSignInGuide, dismissAiSignInGuide } = useAiSignInGuide({
     server: getApiBase(),
     user: getAuthRecord()?.user,
@@ -1524,15 +1545,6 @@ function HubApp({
     const cur = currentViewRef.current;
     newProjectWizardReturnRef.current = isWizardView(cur) ? 'chat' : cur;
     setCurrentView('new-project-adaptive');
-  }, []);
-  // Secondary "Import existing project" CTA — routes to the legacy
-  // folder-picker / clone-from-GitHub wizard. Uses a distinct view key
-  // (`import-project-wizard`) for telemetry clarity; the legacy
-  // `new-project-wizard` key is preserved for backward compatibility.
-  const openImportProjectWizard = useCallback(() => {
-    const cur = currentViewRef.current;
-    newProjectWizardReturnRef.current = isWizardView(cur) ? 'chat' : cur;
-    setCurrentView('import-project-wizard');
   }, []);
   // Persist a new sidebar project order. Optimistic: reorder the local
   // projects array immediately so the UI doesn't flicker, then PUT to the
@@ -4575,6 +4587,12 @@ function HubApp({
         } catch {} // server may not support it yet
       }
 
+      const pendingFolder = await takePendingLocalFolder();
+      const openPendingFolderImport = () => {
+        setImportWizardPath(pendingFolder);
+        openImportProjectWizard();
+      };
+
       // Only creating the first Hub owner blocks entry into the app.
       try {
         const statusRes = await fetch(`${getApiBase()}/setup/status`, {
@@ -4587,6 +4605,8 @@ function HubApp({
         if (status.authConfigured === false) {
           setShowSetup(true);
           setCurrentView('chat');
+          // Owner setup first; the import resumes when it completes.
+          importAfterSetupRef.current = pendingFolder;
         } else {
           if (
             status.onboardingComplete === false &&
@@ -4602,13 +4622,24 @@ function HubApp({
               hubConnected: await desktopHubConnected(),
               dismissed: isDesktopSetupDismissed(),
             });
-          if (desktopSetupFirst) {
+          const view = startupView({
+            pendingFolder,
+            desktopSetupFirst,
+            firstRun: !!status.firstRun,
+            hasAnyAiCredentials: status.hasAnyAiCredentials,
+          });
+          if (view === 'import-folder') {
+            openPendingFolderImport();
+          } else if (view === 'desktop-setup') {
             setCurrentView('desktop-setup');
-          } else if (status.firstRun && status.hasAnyAiCredentials !== false) {
+          } else if (view === 'adaptive-wizard') {
             openAdaptiveProjectWizard();
           }
         }
-      } catch {} // Leave navigation available when the setup probe is unavailable.
+      } catch {
+        // Leave navigation available when the setup probe is unavailable.
+        if (pendingFolder) openPendingFolderImport();
+      }
 
       // Main chrome (chat + sidebar frame) can render; sidebar shows loading until
       // projects and sessions are ready.
@@ -10868,8 +10899,13 @@ function HubApp({
             layout="fullscreen"
             modelConfig={modelConfig}
             onOpenFolder={openFolder}
-            onClose={() => setCurrentView(newProjectWizardReturnRef.current)}
+            initialPath={importWizardPath}
+            onClose={() => {
+              setImportWizardPath(null);
+              setCurrentView(newProjectWizardReturnRef.current);
+            }}
             onProjectCreated={() => {
+              setImportWizardPath(null);
               setCurrentView(newProjectWizardReturnRef.current);
               refreshAgents();
             }}

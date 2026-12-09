@@ -51,8 +51,8 @@ import { render, waitFor, cleanup, screen, fireEvent } from '@testing-library/re
 }));
 
 (vi as any).mock('./components/OpenProjectWizard.jsx', () => ({
-  default: function MockLegacyWizard() {
-    return <div data-testid="legacy-wizard-mock" />;
+  default: function MockLegacyWizard(props: any) {
+    return <div data-testid="legacy-wizard-mock" data-initial-path={props.initialPath ?? ''} />;
   },
   NEW_PROJECT_WIZARD_DRAFT_KEY: 'agentHub:v1:newProjectWizardDraft',
 }));
@@ -127,6 +127,7 @@ import { render, waitFor, cleanup, screen, fireEvent } from '@testing-library/re
 import App from './App';
 import { api } from './utils/api';
 import { setActiveOrgIsLocal, setToken } from './utils/auth';
+import { resetPendingLocalFolderForTests } from './utils/pendingLocalFolder';
 
 function mockFetchWithSetupStatus(status: any) {
   return vi.fn((url: any) => {
@@ -143,6 +144,7 @@ describe('App — first-run SetupWizard gating', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetPendingLocalFolderForTests();
     localStorage.clear();
     setActiveOrgIsLocal(false);
     delete (globalThis as any).__ahSetupWizardProps;
@@ -233,6 +235,60 @@ describe('App — first-run SetupWizard gating', () => {
       expect(screen.getByTestId('adaptive-flow-mock')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('setup-wizard-mock')).not.toBeInTheDocument();
+  });
+
+  it('opens the import wizard with a folder picked on a Hub, even on an empty local server', async () => {
+    (globalThis as any).fetch = mockFetchWithSetupStatus({
+      firstRun: true,
+      authConfigured: true,
+      onboardingComplete: true,
+      hasAnyAiCredentials: true,
+    });
+    const takePendingLocalFolder = vi.fn(async () => '/Users/me/app');
+    (globalThis.window as any).electronAPI = { takePendingLocalFolder };
+
+    render(<App />);
+
+    const wizard = await screen.findByTestId('legacy-wizard-mock');
+    expect(wizard).toHaveAttribute('data-initial-path', '/Users/me/app');
+    expect(screen.queryByTestId('adaptive-flow-mock')).not.toBeInTheDocument();
+    expect(takePendingLocalFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a folder picked on a Hub through owner setup, then opens the import wizard with it', async () => {
+    const fetchMock = vi.fn((url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes('/setup/status')) {
+        return Promise.resolve(
+          Response.json({
+            firstRun: true,
+            authConfigured: false,
+            localMode: true,
+            hasAnyAiCredentials: true,
+          }),
+        );
+      }
+      if (u.includes('/auth/local-setup')) {
+        return Promise.resolve(
+          Response.json({ ok: true, username: JSON.parse(init.body).username }),
+        );
+      }
+      return Promise.resolve(Response.json({}));
+    });
+    globalThis.fetch = fetchMock as any;
+    const takePendingLocalFolder = vi.fn(async () => '/Users/me/app');
+    (globalThis.window as any).electronAPI = { takePendingLocalFolder };
+
+    render(<App />);
+
+    const input = await screen.findByTestId('local-username');
+    expect(screen.queryByTestId('legacy-wizard-mock')).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'ryan' } });
+    fireEvent.click(screen.getByTestId('local-username-continue'));
+
+    const wizard = await screen.findByTestId('legacy-wizard-mock');
+    expect(wizard).toHaveAttribute('data-initial-path', '/Users/me/app');
+    expect(takePendingLocalFolder).toHaveBeenCalledTimes(1);
   });
 
   it('opens project creation for an authenticated owner whose onboarding was interrupted', async () => {

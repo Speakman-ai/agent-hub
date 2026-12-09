@@ -13,6 +13,12 @@ interface ElectronAPI {
   saveAuthToken?: (...args: any[]) => any;
   navigateToOrg?: (...args: any[]) => any;
   selectDirectory?: (...args: any[]) => any;
+  /** Desktop only: pick a folder on this computer and import it on the local server. */
+  openLocalFolder?: () => Promise<
+    { ok: true; path: string } | { ok: false; cancelled?: boolean; error: string }
+  >;
+  /** Desktop local UI: a folder picked on a Hub page, waiting for the import wizard. */
+  takePendingLocalFolder?: () => Promise<string | null>;
   cloneHubProject?: (request: {
     hubId: string;
     remoteProjectId: string;
