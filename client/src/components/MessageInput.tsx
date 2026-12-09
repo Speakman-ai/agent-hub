@@ -1121,7 +1121,7 @@ function MessageInput(
               disabled={disabled}
               className="px-4 py-3 rounded-xl font-medium text-white transition-all hover:brightness-110 active:scale-95 flex items-center gap-1.5"
               style={{
-                backgroundColor: disabled ? '#4b5563' : agentColor || '#4F46E5',
+                backgroundColor: disabled ? 'rgb(var(--ah-gray-600))' : agentColor || '#4F46E5',
               }}
               title="Queue message to send after agent finishes (Enter)"
               aria-label="Queue message"
@@ -1145,7 +1145,7 @@ function MessageInput(
             disabled={disabled || (!value.trim() && images.length === 0)}
             className="px-4 py-3 rounded-xl font-medium text-white transition-all disabled:opacity-30 disabled:cursor-not-allowed hover:brightness-110 active:scale-95"
             style={{
-              backgroundColor: disabled ? '#4b5563' : agentColor || '#4F46E5',
+              backgroundColor: disabled ? 'rgb(var(--ah-gray-600))' : agentColor || '#4F46E5',
             }}
             title={isProcessing ? 'Send (will be queued)' : 'Send'}
           >

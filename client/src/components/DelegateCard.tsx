@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { GitFork, AlertTriangle, Loader2, AlertCircle, Slash } from 'lucide-react';
 import { DELEGATE_REQUIRED_FIELDS } from '../utils/coordinationBlocks';
+import { palette } from '@shared/designTokens';
 
 /**
  * Renders a `<delegate>` block parsed out of an assistant message as a
@@ -263,7 +264,7 @@ function DelegateCard({
           const live = hasLive ? liveTasks.find((lt: any) => lt.agentId === t.agentId) : null;
           const agent = resolveAgent(t.agentId, agents);
           const name = live?.agentName || agent?.name || t.agentId;
-          const color = live?.agentColor || agent?.color || '#6b7280';
+          const color = live?.agentColor || agent?.color || palette.gray500;
           const status = live?.status || null;
           return (
             <li key={`${t.agentId}-${i}`} data-testid="delegate-task-row" className="px-4 py-2.5">

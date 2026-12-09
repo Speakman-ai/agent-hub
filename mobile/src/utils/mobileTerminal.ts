@@ -180,7 +180,7 @@ export function buildTerminalHtml(): string {
   return `<!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>${XTERM_CSS}
-html,body,#terminal{width:100%;height:100%;margin:0;overflow:hidden;background:#030712}#terminal{padding:8px;box-sizing:border-box}</style>
+html,body,#terminal{width:100%;height:100%;margin:0;overflow:hidden;background:#000000}#terminal{padding:8px;box-sizing:border-box}</style>
 </head><body><div id="terminal"></div>
 <script>${XTERM_JS}</script>
 <script>
@@ -252,7 +252,7 @@ html,body,#terminal{width:100%;height:100%;margin:0;overflow:hidden;background:#
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
       fontSize: 13,
       scrollback: 5000,
-      theme: { background: '#030712', foreground: '#e5e7eb', cursor: '#67e8f9', selectionBackground: '#164e63' }
+      theme: { background: '#000000', foreground: '#e5e5e5', cursor: '#67e8f9', selectionBackground: '#164e63' }
     });
     var host = document.getElementById('terminal');
     terminal.open(host);

@@ -11,6 +11,7 @@ import {
   slugifyProjectId,
 } from '../utils/workflowProjectClient';
 import { DEFAULT_PROJECT_ICON } from '@shared/utils/project-icons';
+import { palette } from '@shared/designTokens';
 /**
  * NewProjectAdaptiveFlow — stitches the project-type picker, the
  * questionnaire, the live provisioning status view, and the workflow
@@ -463,7 +464,7 @@ export function ProjectTypePicker({ onPick, onClose, onOpenFolder }: any) {
 /** Color swatches offered to workflow projects. Mirrors the palette used by
  *  the existing project list so colors stay consistent across surfaces. */
 export const WORKFLOW_COLOR_OPTIONS = [
-  { value: '#6B7280', label: 'Gray' },
+  { value: palette.gray500, label: 'Gray' },
   { value: '#3B82F6', label: 'Blue' },
   { value: '#8B5CF6', label: 'Purple' },
   { value: '#10B981', label: 'Green' },

@@ -27,6 +27,7 @@ import AgentAvatar from './AgentAvatar';
 import AccountSection, { OrganizationSection, PluginApiKeysSection } from './AccountSection';
 import JobQueueSection from './JobQueueSection';
 import NotificationPreferencesSection from './NotificationPreferencesSection';
+import AppearanceSettings from './AppearanceSettings';
 import BrowserProfilesSection from './BrowserProfilesSection';
 import ApprovalRulesSection from './ApprovalRulesSection';
 import RemoteHubsSection from './RemoteHubsSection';
@@ -138,9 +139,10 @@ import {
   Cookie,
   ShieldCheck,
 } from 'lucide-react';
+import { palette } from '@shared/designTokens';
 
 /** Grid of Lucide icon chips used as quick-pick agent avatars. */
-function IconPickerGrid({ selected, color = '#6b7280', onSelect }: any) {
+function IconPickerGrid({ selected, color = palette.gray500, onSelect }: any) {
   return (
     <div className="mt-3">
       <p className="text-[11px] text-gray-500 mb-1.5">Or pick an icon:</p>
@@ -508,6 +510,8 @@ export function GeneralSection({
           </div>
         )}
       </div>
+
+      {!machine && <AppearanceSettings />}
 
       {isElectron() && <AppUpdatesCard />}
 
@@ -2393,7 +2397,7 @@ export function AgentConfigSection({
     engine: 'claude-code',
     model: '',
     projectId: projectId || scopedProjects[0]?.id || '',
-    color: '#6b7280',
+    color: palette.gray500,
     avatar: '',
     systemPrompt: '',
     isDev: false,
@@ -2761,7 +2765,7 @@ export function AgentConfigSection({
         engine: 'claude-code',
         model: '',
         projectId: projectId || scopedProjects[0]?.id || '',
-        color: '#6b7280',
+        color: palette.gray500,
         avatar: '',
         systemPrompt: '',
         isDev: false,
@@ -3172,7 +3176,7 @@ export function AgentConfigSection({
                       <div className="flex items-center gap-2">
                         <input
                           type="color"
-                          value={edit.color || '#6b7280'}
+                          value={edit.color || palette.gray500}
                           onChange={(e: any) => setEdit(agent.id, 'color', e.target.value)}
                           className="w-10 h-10 rounded border border-gray-700 cursor-pointer bg-transparent"
                         />

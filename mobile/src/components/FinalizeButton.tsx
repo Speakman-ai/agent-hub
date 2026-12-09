@@ -10,6 +10,7 @@ import {
 } from '../utils/finalizeRun';
 import { hasCommittableChangesFromReady } from '../utils/changesReady';
 import { colors } from '../theme/colors';
+import { palette, withAlpha } from '@shared/designTokens';
 const WORKTREE_POLL_MS = 15000;
 /**
  * Mobile counterpart of the web `<FinalizeButton />`.
@@ -367,7 +368,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 12,
     marginVertical: 8,
     padding: 12,
-    backgroundColor: 'rgba(31, 41, 55, 0.8)',
+    backgroundColor: withAlpha(palette.gray800, 0.8),
     borderWidth: 1,
     borderColor: 'rgba(126, 34, 206, 0.6)', // purple-700/60
     borderRadius: 12,

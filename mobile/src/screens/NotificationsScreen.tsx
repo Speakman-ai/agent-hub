@@ -21,6 +21,7 @@ import { approvalIdFromNotification } from '@shared/utils/approvals';
 import { notificationProjectName } from '@shared/utils/notificationProject';
 import { usePendingApprovals } from '../hooks/usePendingApprovals';
 import ApprovalActions from '../components/ApprovalActions';
+import { palette, withAlpha } from '@shared/designTokens';
 
 /**
  * The bell inbox (mobile parity with the web bell popover): newest first,
@@ -237,7 +238,10 @@ const styles = StyleSheet.create({
     borderLeftWidth: 3,
     borderLeftColor: 'transparent',
   },
-  rowUnread: { borderLeftColor: colors.indigo500, backgroundColor: 'rgba(31, 41, 55, 0.3)' },
+  rowUnread: {
+    borderLeftColor: colors.indigo500,
+    backgroundColor: withAlpha(palette.gray800, 0.3),
+  },
   rowHeader: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   rowTitle: { flex: 1, color: colors.gray300, fontSize: 14 },
   rowTitleUnread: { color: colors.gray100, fontWeight: '600' },

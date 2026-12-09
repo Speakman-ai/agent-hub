@@ -24,6 +24,7 @@ import {
   resolveActiveOrgLoginServer,
   validateServerUrl,
 } from '@shared/utils/loginServerPicker';
+import { palette, withAlpha } from '@shared/designTokens';
 
 interface Props {
   /** Switch the active org (AppContext.handleSwitchOrg). */
@@ -248,7 +249,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.gray700,
     borderRadius: 10,
-    backgroundColor: 'rgba(3, 7, 18, 0.5)',
+    backgroundColor: withAlpha(palette.gray950, 0.5),
     marginBottom: 16,
   },
   headerRow: {

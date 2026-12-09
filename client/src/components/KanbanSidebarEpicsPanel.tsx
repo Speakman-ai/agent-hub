@@ -14,6 +14,7 @@ import {
   type KanbanFilterSet,
 } from '../utils/kanbanFilterSets';
 import type { AssignableUser } from '../utils/kanbanUserFilter';
+import { palette } from '@shared/designTokens';
 
 type KanbanSidebarEpicsPanelProps = {
   projectId: string;
@@ -401,7 +402,7 @@ export default function KanbanSidebarEpicsPanel({
                   </span>
                   <span
                     className="w-2 h-2 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: epic.color || '#6B7280' }}
+                    style={{ backgroundColor: epic.color || palette.gray500 }}
                   />
                   <span className="flex-1 min-w-0 truncate text-sm text-gray-200">{epic.name}</span>
                 </button>

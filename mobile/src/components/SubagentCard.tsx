@@ -2,6 +2,7 @@ import React, { memo, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
 import AppIcon from './AppIcon';
 import { colors } from '../theme/colors';
+import { palette, withAlpha } from '@shared/designTokens';
 /**
  * Mobile twin of the web SubagentCard. Renders a Task / Agent tool use as
  * a distinct card (instead of folding it into the generic tool row) so the
@@ -133,7 +134,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   badge: {
-    backgroundColor: 'rgba(55, 65, 81, 0.6)',
+    backgroundColor: withAlpha(palette.gray700, 0.6),
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,

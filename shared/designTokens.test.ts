@@ -3,7 +3,10 @@ import {
   colors,
   designTokenCss,
   designTokenCssVariables,
+  grayScaleSteps,
   layout,
+  lightColors,
+  lightGrays,
   palette,
   syntax,
   withAlpha,
@@ -15,6 +18,21 @@ describe('designTokens', () => {
     for (const hex of Object.values(palette)) expect(hex).toMatch(/^#[0-9a-f]{6}$/);
     for (const hex of Object.values(colors)) expect(steps.has(hex)).toBe(true);
     for (const hex of Object.values(syntax)) expect(steps.has(hex)).toBe(true);
+  });
+
+  it('grays are neutral, with no blue tint, and the canvas is black', () => {
+    for (const step of grayScaleSteps) {
+      for (const hex of [palette[`gray${step}` as keyof typeof palette], lightGrays[step]]) {
+        const [r, g, b] = [1, 3, 5].map((i) => hex.slice(i, i + 2));
+        expect(r === g && g === b).toBe(true);
+      }
+    }
+    expect(colors.canvas).toBe('#000000');
+    expect(lightColors.canvas).toBe('#ffffff');
+  });
+
+  it('the light theme names every semantic color', () => {
+    expect(Object.keys(lightColors).sort()).toEqual(Object.keys(colors).sort());
   });
 
   it('keeps the bar heights of the approved layout', () => {
@@ -41,7 +59,7 @@ describe('designTokens', () => {
 
   it('designTokenCss renders an indented :root block', () => {
     const css = designTokenCss('  ');
-    expect(css.startsWith('  :root {\n    --ah-color-canvas: #030712;')).toBe(true);
+    expect(css.startsWith('  :root {\n    --ah-color-canvas: #000000;')).toBe(true);
     expect(css.endsWith('\n  }')).toBe(true);
   });
 });

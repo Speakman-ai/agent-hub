@@ -83,6 +83,7 @@ import KanbanColumnDialog from './kanban/KanbanColumnDialog';
 import { useKanbanCardDetail } from '../hooks/useKanbanCardDetail';
 import { useProjectQaPlans } from '../hooks/useProjectQaPlans';
 import { QA_TONE_CLASS, qaBoardIndicator, type QaLinkTone } from '../utils/qaLinks';
+import { palette } from '@shared/designTokens';
 
 const PRIORITY_ACCENT = {
   urgent: 'border-l-red-500',
@@ -2217,7 +2218,7 @@ export default function KanbanBoard({
           <div className="flex gap-3.5 h-full w-full min-w-0 pb-1">
             {columns.map((col: any) => {
               const colCards = cardsForColumn(col.id);
-              const columnColor = col.color || '#6b7280';
+              const columnColor = col.color || palette.gray500;
               const paging = columnPaging[col.id];
               // Unfiltered count of cards loaded so far for this column (the
               // header "X of Y" is about pagination depth, not the search/epic

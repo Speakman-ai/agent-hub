@@ -308,7 +308,7 @@ export default function InfraSpendPanel({
               x2={VIEW_WIDTH}
               y1={PAD_TOP + plotHeight}
               y2={PAD_TOP + plotHeight}
-              stroke="rgba(75,85,99,0.5)"
+              stroke="rgb(var(--ah-gray-600) / 0.5)"
               strokeWidth={1}
             />
 
@@ -332,10 +332,16 @@ export default function InfraSpendPanel({
               );
             })}
 
-            <text x={0} y={VIEW_HEIGHT - 4} fill="#9ca3af" fontSize={10}>
+            <text x={0} y={VIEW_HEIGHT - 4} fill="rgb(var(--ah-gray-400))" fontSize={10}>
               {plot.bars[0]?.day ?? trend.windowStartDay}
             </text>
-            <text x={VIEW_WIDTH} y={VIEW_HEIGHT - 4} fill="#9ca3af" fontSize={10} textAnchor="end">
+            <text
+              x={VIEW_WIDTH}
+              y={VIEW_HEIGHT - 4}
+              fill="rgb(var(--ah-gray-400))"
+              fontSize={10}
+              textAnchor="end"
+            >
               {plot.bars[plot.bars.length - 1]?.day ?? trend.windowEndDay}
             </text>
           </svg>

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
 import AppIcon from './AppIcon';
 import { colors } from '../theme/colors';
+import { palette, withAlpha } from '@shared/designTokens';
 const OTHER_SENTINEL = '__other__';
 /**
  * AskUserQuestion — mobile port of client/src/components/AskUserQuestion.jsx.
@@ -372,7 +373,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.gray800,
     borderRadius: 8,
-    backgroundColor: 'rgba(3, 7, 18, 0.3)',
+    backgroundColor: withAlpha(palette.gray950, 0.3),
   },
   questionCardErrored: {
     borderColor: 'rgba(190, 18, 60, 0.6)',
@@ -475,7 +476,7 @@ const styles = StyleSheet.create({
   },
   otherInput: {
     marginTop: 4,
-    backgroundColor: 'rgba(17, 24, 39, 0.6)',
+    backgroundColor: withAlpha(palette.gray900, 0.6),
     borderWidth: 1,
     borderColor: colors.gray800,
     borderRadius: 4,
@@ -492,7 +493,7 @@ const styles = StyleSheet.create({
     borderStyle: 'dashed',
     borderColor: colors.gray800,
     borderRadius: 6,
-    backgroundColor: 'rgba(3, 7, 18, 0.4)',
+    backgroundColor: withAlpha(palette.gray950, 0.4),
     alignItems: 'center',
   },
   previewEmptyText: {
@@ -506,7 +507,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.gray800,
     borderRadius: 6,
-    backgroundColor: 'rgba(3, 7, 18, 0.7)',
+    backgroundColor: withAlpha(palette.gray950, 0.7),
   },
   previewContent: {
     padding: 8,
@@ -529,7 +530,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   notesInput: {
-    backgroundColor: 'rgba(17, 24, 39, 0.6)',
+    backgroundColor: withAlpha(palette.gray900, 0.6),
     borderWidth: 1,
     borderColor: colors.gray800,
     borderRadius: 4,
@@ -567,7 +568,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   submitBtnDisabled: {
-    backgroundColor: 'rgba(55, 65, 81, 0.5)',
+    backgroundColor: withAlpha(palette.gray700, 0.5),
   },
   submitBtnText: {
     color: colors.white,

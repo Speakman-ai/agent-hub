@@ -10,25 +10,28 @@
  */
 
 /**
- * Raw color scale. Names and values follow Tailwind's default palette (plus
- * `gray850`, the app's one extra step), so `palette.gray900` is Tailwind's
- * `gray-900`. Prefer the semantic `colors` below; reach for a palette step
- * only when no semantic role fits.
+ * Raw color scale. Step names follow Tailwind's default palette (plus
+ * `gray850`, the app's one extra step), so `palette.gray900` is the web
+ * client's `gray-900`. The grays are neutral (no blue tint) and run to pure
+ * black; the hues are Tailwind's own. This is the dark theme; `lightGrays`
+ * below is the light theme's gray scale. Prefer the semantic `colors` below;
+ * reach for a palette step only when no semantic role fits.
  */
 export const palette = {
   white: '#ffffff',
-  gray50: '#f9fafb',
-  gray100: '#f3f4f6',
-  gray200: '#e5e7eb',
-  gray300: '#d1d5db',
-  gray400: '#9ca3af',
-  gray500: '#6b7280',
-  gray600: '#4b5563',
-  gray700: '#374151',
-  gray800: '#1f2937',
-  gray850: '#1a1d27',
-  gray900: '#111827',
-  gray950: '#030712',
+  black: '#000000',
+  gray50: '#fafafa',
+  gray100: '#f5f5f5',
+  gray200: '#e5e5e5',
+  gray300: '#d4d4d4',
+  gray400: '#a3a3a3',
+  gray500: '#737373',
+  gray600: '#525252',
+  gray700: '#333333',
+  gray800: '#1f1f1f',
+  gray850: '#171717',
+  gray900: '#0f0f0f',
+  gray950: '#000000',
   blue50: '#eff6ff',
   blue300: '#93c5fd',
   blue400: '#60a5fa',
@@ -38,6 +41,7 @@ export const palette = {
   blue900: '#1e3a8a',
   sky300: '#7dd3fc',
   sky400: '#38bdf8',
+  sky600: '#0284c7',
   indigo300: '#a5b4fc',
   indigo400: '#818cf8',
   indigo500: '#6366f1',
@@ -73,6 +77,30 @@ export const palette = {
   amber900: '#78350f',
 };
 
+/** Steps of the gray scale, light to dark. */
+export const grayScaleSteps = [50, 100, 200, 300, 400, 500, 600, 700, 800, 850, 900, 950] as const;
+export type GrayStep = (typeof grayScaleSteps)[number];
+
+/**
+ * The light theme's gray scale under the dark theme's step names, so the same
+ * class reads the same in both: `bg-gray-950` is the page background (black
+ * or white), `text-gray-100` is body text (near white or near black).
+ */
+export const lightGrays: Record<GrayStep, string> = {
+  50: '#0a0a0a',
+  100: '#171717',
+  200: '#262626',
+  300: '#404040',
+  400: '#525252',
+  500: '#737373',
+  600: '#a3a3a3',
+  700: '#d4d4d4',
+  800: '#e8e8e8',
+  850: '#ededed',
+  900: '#f5f5f5',
+  950: '#ffffff',
+};
+
 /**
  * Semantic colors. The keys match the web client's `gh-*` Tailwind classes
  * (`bg-gh-canvas`, `border-gh-borderMuted`, ...).
@@ -100,6 +128,25 @@ export const colors = {
   attention: palette.amber400,
   /** Kept for the `gh-orange` class, which the app renders in the accent color. */
   orange: palette.sky400,
+};
+
+/** The semantic colors of the light theme (web client only). */
+export const lightColors: Record<keyof typeof colors, string> = {
+  canvas: lightGrays[950],
+  subtle: lightGrays[900],
+  inset: lightGrays[950],
+  overlay: lightGrays[800],
+  border: lightGrays[700],
+  borderMuted: lightGrays[800],
+  fg: lightGrays[100],
+  muted: lightGrays[400],
+  accent: palette.sky600,
+  success: palette.emerald600,
+  successEmphasis: palette.emerald600,
+  done: palette.violet600,
+  danger: palette.red600,
+  attention: palette.amber700,
+  orange: palette.sky600,
 };
 
 /**

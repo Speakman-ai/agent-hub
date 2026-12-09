@@ -10,6 +10,7 @@ import {
 import SyntaxTokens from './SyntaxTokens';
 import { useHighlightedBlocks } from '../utils/codeHighlight';
 import { languageForPath, type SyntaxToken } from '@shared/codeLanguage';
+import { palette, withAlpha } from '@shared/designTokens';
 const DIFF_PREVIEW_LINES = 5;
 /** One diff line's text: highlighted runs on a neutral base, or the plain red/green text. */
 function LineText({ line, tokens, style }: { line: string; tokens?: SyntaxToken[]; style: any }) {
@@ -197,7 +198,7 @@ const styles = StyleSheet.create({
   expandFooter: {
     paddingHorizontal: 8,
     paddingVertical: 6,
-    backgroundColor: 'rgba(17, 24, 39, 0.55)',
+    backgroundColor: withAlpha(palette.gray900, 0.55),
     borderTopWidth: 1,
     borderTopColor: colors.gray800,
   },

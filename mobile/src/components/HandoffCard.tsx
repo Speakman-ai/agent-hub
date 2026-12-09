@@ -2,6 +2,7 @@ import React, { memo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import Markdown from 'react-native-markdown-display';
 import { colors } from '../theme/colors';
+import { palette, withAlpha } from '@shared/designTokens';
 /**
  * Compact visual treatment for `<handoff>` blocks in chat. Mirrors the web
  * client's `HandoffCard.jsx` so the agent-coordination story looks the same
@@ -134,7 +135,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(31, 41, 55, 0.6)',
+    backgroundColor: withAlpha(palette.gray800, 0.6),
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 999,

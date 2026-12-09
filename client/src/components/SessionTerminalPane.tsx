@@ -43,8 +43,8 @@ function dimensions(terminal: Terminal) {
 }
 
 const JOB_XTERM_THEME = {
-  background: '#030712',
-  foreground: '#e5e7eb',
+  background: '#000000',
+  foreground: '#e5e5e5',
   cursor: '#67e8f9',
   selectionBackground: '#164e63',
 };

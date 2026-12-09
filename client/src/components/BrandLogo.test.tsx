@@ -12,6 +12,15 @@ describe('BrandLogo', () => {
     expect(img).toHaveAttribute('alt', 'Agent Hub');
   });
 
+  it('pairs the mark with a text wordmark for light mode, hidden in dark', () => {
+    render(<BrandLogo />);
+    expect(screen.getByTestId('brand-logo').className).toContain('dark:block');
+    const light = screen.getByTestId('brand-logo-light');
+    expect(light.className).toContain('dark:hidden');
+    expect(light).toHaveAttribute('aria-label', 'Agent Hub');
+    expect(light.textContent).toBe('Agent Hub');
+  });
+
   it('renders the square mark when variant is mark', () => {
     render(<BrandLogo variant="mark" />);
     const img = screen.getByTestId('brand-logo-mark');

@@ -378,10 +378,10 @@ export default function InfraMetricChart({
                   x2={VIEW_WIDTH - PAD_RIGHT}
                   y1={tick.y}
                   y2={tick.y}
-                  stroke="rgba(75,85,99,0.4)"
+                  stroke="rgb(var(--ah-gray-600) / 0.4)"
                   strokeWidth={1}
                 />
-                <text x={4} y={tick.y + 4} fill="#9ca3af" fontSize={10}>
+                <text x={4} y={tick.y + 4} fill="rgb(var(--ah-gray-400))" fontSize={10}>
                   {formatValue(tick.value)}
                 </text>
               </g>
@@ -392,7 +392,7 @@ export default function InfraMetricChart({
                 key={tick.tsMs}
                 x={tick.x}
                 y={VIEW_HEIGHT - 6}
-                fill="#9ca3af"
+                fill="rgb(var(--ah-gray-400))"
                 fontSize={10}
                 textAnchor="middle"
               >

@@ -5,6 +5,7 @@ import { getApiBase, getAuthHeaders, getConnectionConfig } from '../utils/connec
 import ServerBrowser from './ServerBrowser';
 import { isOpenFolderAvailable } from '../utils/openFolderProject';
 import PreviewConfirm, { buildPreviewPatch } from './PreviewConfirm';
+import { palette } from '@shared/designTokens';
 
 export const NEW_PROJECT_WIZARD_DRAFT_KEY = 'agentHub:v1:newProjectWizardDraft';
 
@@ -16,7 +17,7 @@ const COLOR_PRESETS = [
   '#F59E0B',
   '#10B981',
   '#06B6D4',
-  '#6B7280',
+  palette.gray500,
 ];
 
 const CONTEXT_FILE_TABS = ['SOUL.md', 'AGENTS.md', 'USER.md', 'TOOLS.md', 'MEMORY.md'];
