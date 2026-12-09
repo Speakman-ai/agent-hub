@@ -173,25 +173,27 @@ describe('preview-react — verify / verify_status', () => {
 
   function makeVerification() {
     return {
-      record: vi.fn(async (input: { feature: string; result: 'pass' | 'fail' }) => ({
-        ok: true as const,
-        evidence: {
-          id: 'ev-1',
-          sessionId: SESSION_ID,
-          featureId: 'kanban-board',
-          featureName: 'Kanban board',
-          proof: ['card appears'],
-          result: input.result,
-          commitSha: 'abc',
-          fingerprint: 'fp',
-          note: null,
-          artifactId: 'art-1',
-          artifactUrl: null,
-          createdBy: null,
-          createdAt: '2026-11-30',
-        },
-        gate,
-      })),
+      record: vi.fn(
+        async (input: { feature: string; result: 'pass' | 'fail' | 'unverifiable' }) => ({
+          ok: true as const,
+          evidence: {
+            id: 'ev-1',
+            sessionId: SESSION_ID,
+            featureId: 'kanban-board',
+            featureName: 'Kanban board',
+            proof: ['card appears'],
+            result: input.result,
+            commitSha: 'abc',
+            fingerprint: 'fp',
+            note: null,
+            artifactId: 'art-1',
+            artifactUrl: null,
+            createdBy: null,
+            createdAt: '2026-11-30',
+          },
+          gate,
+        }),
+      ),
       status: vi.fn(async () => ({
         ...gate,
         status: 'skipped' as const,
@@ -255,6 +257,41 @@ describe('preview-react — verify / verify_status', () => {
       { runtime: makeRuntime(), verification },
     );
     expect(r.hostDetail).toBe('bad_verify');
+    expect(verification.record).not.toHaveBeenCalled();
+  });
+
+  it('records unverifiable with its note and no screenshot, even with no preview running', async () => {
+    const verification = makeVerification();
+    const r = await runPreviewReActStep(
+      SESSION_ID,
+      {
+        op: 'verify',
+        feature: 'kanban-board',
+        result: 'Unverifiable',
+        note: 'the hosted preview has no projects',
+      },
+      { runtime: makeRuntime({ row: null }), verification },
+    );
+    expect(r.hostExit).toBe(0);
+    expect(r.hostDetail).toBe('verify:kanban-board:unverifiable');
+    expect(r.markdown).toContain('not verifiable');
+    expect(verification.record).toHaveBeenCalledWith({
+      feature: 'kanban-board',
+      result: 'unverifiable',
+      note: 'the hosted preview has no projects',
+      screenshot: null,
+    });
+  });
+
+  it('rejects unverifiable without a note', async () => {
+    const verification = makeVerification();
+    const r = await runPreviewReActStep(
+      SESSION_ID,
+      { op: 'verify', feature: 'kanban-board', result: 'unverifiable' },
+      { runtime: makeRuntime(), verification },
+    );
+    expect(r.hostDetail).toBe('bad_verify');
+    expect(r.markdown).toContain('note');
     expect(verification.record).not.toHaveBeenCalled();
   });
 

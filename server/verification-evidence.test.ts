@@ -47,6 +47,8 @@ class FakeRepo implements VerificationWorktreeIo {
   base = new Map<string, string>();
   tree = new Map<string, string>();
   tracked = new Set<string>();
+  /** Contents at HEAD, for `git status`. */
+  committed = new Map<string, string>();
   calls: string[][] = [];
 
   constructor() {
@@ -58,6 +60,7 @@ class FakeRepo implements VerificationWorktreeIo {
       this.base.set(p, body);
       this.tree.set(p, body);
       this.tracked.add(p);
+      this.committed.set(p, body);
     }
   }
 
@@ -72,6 +75,7 @@ class FakeRepo implements VerificationWorktreeIo {
   /** `git add -A && git commit`: tracks new files and moves HEAD; the working tree is unchanged. */
   commit(): void {
     for (const p of this.tree.keys()) this.tracked.add(p);
+    this.committed = new Map(this.tree);
     this.commits++;
     this.head = String(this.commits).padStart(40, 'c');
   }
@@ -99,6 +103,17 @@ class FakeRepo implements VerificationWorktreeIo {
         if (before !== undefined && after === undefined) out += `D\0${p}\0`;
         else if (before === undefined && after !== undefined) out += `A\0${p}\0`;
         else if (before !== after) out += `M\0${p}\0`;
+      }
+      return ok(out);
+    }
+    if (cmd === 'status') {
+      let out = '';
+      const paths = new Set([...this.committed.keys(), ...this.tree.keys()]);
+      for (const p of [...paths].sort()) {
+        const before = this.committed.get(p);
+        const after = this.tree.get(p);
+        if (!this.tracked.has(p)) out += `?? ${p}\0`;
+        else if (before !== after) out += ` M ${p}\0`;
       }
       return ok(out);
     }
@@ -140,7 +155,14 @@ beforeEach(() => {
   __resetVerificationTurnNotesForTests();
 });
 
-function makeDeps(opts: { devServer?: boolean; worktree?: boolean } = {}) {
+function makeDeps(
+  opts: {
+    devServer?: boolean;
+    worktree?: boolean;
+    pushedRun?: () => Record<string, unknown> | undefined;
+    pulls?: () => Array<Record<string, unknown>>;
+  } = {},
+) {
   const rows: VerificationEvidenceRow[] = [];
   const messages: Array<{ content: string; metadata: string }> = [];
   const session = {
@@ -148,6 +170,7 @@ function makeDeps(opts: { devServer?: boolean; worktree?: boolean } = {}) {
     agent_id: 'dev',
     use_worktree: opts.worktree === false ? 0 : 1,
     worktree_path: '/wt/s1',
+    worktree_branch: 'agent-hub/dev/session-s1',
     code_changed_at: '2026-11-30',
   };
   const project = {
@@ -186,6 +209,8 @@ function makeDeps(opts: { devServer?: boolean; worktree?: boolean } = {}) {
           messages.push({ content: a[3] as string, metadata: a[7] as string }),
       },
       getMessageById: { get: () => undefined },
+      getPushedFinalizeRunForSession: { get: () => opts.pushedRun?.() },
+      listPullRequestsForBranch: { all: () => opts.pulls?.() ?? [] },
     },
     findAgent: () => ({ project }),
     worktreeIoFor: async () => repo,
@@ -280,7 +305,7 @@ describe('evaluateVerificationGate', () => {
     proof: ['p'],
     paths: [],
   };
-  const ev = (result: 'pass' | 'fail', fingerprint: string) => ({
+  const ev = (result: 'pass' | 'fail' | 'unverifiable', fingerprint: string) => ({
     id: `${result}-${fingerprint}`,
     sessionId: 's1',
     featureId: 'kanban-board',
@@ -327,6 +352,79 @@ describe('evaluateVerificationGate', () => {
         headSha: null,
       }).status,
     ).toBe('passed');
+  });
+});
+
+describe('evaluateVerificationGate: unverifiable', () => {
+  const feature = (id: string, name: string): FeatureEntry => ({
+    id,
+    name,
+    aliases: [],
+    description: null,
+    route: null,
+    steps: ['s'],
+    proof: ['p'],
+    paths: [],
+  });
+  const ev = (
+    featureId: string,
+    result: 'pass' | 'fail' | 'unverifiable',
+    note: string | null,
+  ) => ({
+    id: `${featureId}-${result}`,
+    sessionId: 's1',
+    featureId,
+    featureName: featureId,
+    proof: ['p'],
+    result,
+    commitSha: null,
+    fingerprint: 'fp',
+    note,
+    artifactId: null,
+    artifactUrl: null,
+    createdBy: null,
+    createdAt: 't',
+  });
+
+  it('a fresh unverifiable result does not block and is not a failure', () => {
+    const gate = evaluateVerificationGate({
+      touched: [{ feature: feature('settings', 'Project settings'), files: [], fingerprint: 'fp' }],
+      evidence: [ev('settings', 'unverifiable', 'hosted preview has no projects')],
+      headSha: null,
+    });
+    expect(gate.status).toBe('passed');
+    expect(gate.features[0].state).toBe('unverifiable');
+    expect(gate.message).toContain('Not verifiable here: Project settings');
+  });
+
+  it('an unverifiable feature next to a passed one still passes; a failed one still fails', () => {
+    const touched = [
+      { feature: feature('settings', 'Project settings'), files: [], fingerprint: 'fp' },
+      { feature: feature('board', 'Board'), files: [], fingerprint: 'fp' },
+    ];
+    const passed = evaluateVerificationGate({
+      touched,
+      evidence: [ev('settings', 'unverifiable', 'n'), ev('board', 'pass', null)],
+      headSha: null,
+    });
+    expect(passed.status).toBe('passed');
+    expect(passed.message).toContain('Verified in the preview: Board');
+    const failed = evaluateVerificationGate({
+      touched,
+      evidence: [ev('settings', 'unverifiable', 'n'), ev('board', 'fail', null)],
+      headSha: null,
+    });
+    expect(failed.status).toBe('failed');
+    expect(failed.message).not.toContain('Project settings');
+  });
+
+  it('an unverifiable result replaces an earlier fail for the same files', () => {
+    const gate = evaluateVerificationGate({
+      touched: [{ feature: feature('settings', 'Project settings'), files: [], fingerprint: 'fp' }],
+      evidence: [ev('settings', 'unverifiable', 'n'), ev('settings', 'fail', null)],
+      headSha: null,
+    });
+    expect(gate.status).toBe('passed');
   });
 });
 
@@ -501,6 +599,121 @@ describe('recordVerificationEvidence', () => {
   });
 });
 
+describe('recordVerificationEvidence: unverifiable', () => {
+  it('records without a screenshot and keeps the note', async () => {
+    repo.write('client/board/Board.tsx', 'v2');
+    const { deps, rows, saveArtifact } = makeDeps();
+    const out = await recordVerificationEvidence(deps, {
+      sessionId: 's1',
+      feature: 'kanban-board',
+      result: 'unverifiable',
+      note: 'desktop-only feature',
+    });
+    expect(out.ok && out.gate.status).toBe('passed');
+    expect(saveArtifact).not.toHaveBeenCalled();
+    expect(rows[0]).toMatchObject({ result: 'unverifiable', note: 'desktop-only feature' });
+  });
+
+  it('refuses unverifiable without a note', async () => {
+    repo.write('client/board/Board.tsx', 'v2');
+    const { deps, rows } = makeDeps();
+    const out = await recordVerificationEvidence(deps, {
+      sessionId: 's1',
+      feature: 'kanban-board',
+      result: 'unverifiable',
+      note: '  ',
+    });
+    expect(out.ok).toBe(false);
+    expect(rows).toHaveLength(0);
+  });
+});
+
+describe('verification after Finalize shipped the session', () => {
+  /** A failed check, committed: the state of the reported session right before Finalize. */
+  async function failedAndCommitted(deps: ReturnType<typeof makeDeps>['deps']) {
+    repo.write('client/board/Board.tsx', 'v2');
+    await recordVerificationEvidence(deps, {
+      sessionId: 's1',
+      feature: 'kanban-board',
+      result: 'fail',
+    });
+    repo.commit();
+  }
+  const turnDeps = (deps: ReturnType<typeof makeDeps>['deps']) =>
+    ({
+      ...deps,
+      addMessage: deps.stmts.addMessage,
+      getMessageById: deps.stmts.getMessageById,
+    }) as never;
+
+  it('skips the gate as shipped once Finalize pushed the current HEAD', async () => {
+    let pushed: Record<string, unknown> | undefined;
+    const { deps } = makeDeps({ pushedRun: () => pushed });
+    await failedAndCommitted(deps);
+    expect((await getSessionVerificationGate(deps, 's1'))?.status).toBe('failed');
+    pushed = { status: 'pushed', pushed_head_sha: repo.head, head_sha: 'x'.repeat(40) };
+    // The squash merge leaves the merge base where it was, so the files still diff.
+    const gate = await getSessionVerificationGate(deps, 's1');
+    expect(gate?.status).toBe('skipped');
+    expect(gate?.skipReason).toBe('shipped');
+  });
+
+  it('a trigger-time head that Finalize rebased away does not count as shipped', async () => {
+    let pushed: Record<string, unknown> | undefined;
+    const { deps } = makeDeps({ pushedRun: () => pushed });
+    await failedAndCommitted(deps);
+    // The run was triggered at this HEAD, then rebased and pushed a different commit.
+    pushed = {
+      status: 'pushed',
+      head_sha: repo.head,
+      validated_head_sha: 'v'.repeat(40),
+      pushed_head_sha: 'p'.repeat(40),
+    };
+    expect((await getSessionVerificationGate(deps, 's1'))?.status).toBe('failed');
+    // validated_head_sha wins over head_sha when pushed_head_sha is missing.
+    pushed = { status: 'pushed', head_sha: repo.head, validated_head_sha: 'v'.repeat(40) };
+    expect((await getSessionVerificationGate(deps, 's1'))?.status).toBe('failed');
+    // head_sha counts only for rows that recorded neither.
+    pushed = { status: 'pushed', head_sha: repo.head };
+    expect((await getSessionVerificationGate(deps, 's1'))?.skipReason).toBe('shipped');
+  });
+
+  it('skips when a merged pull request of the session branch is at HEAD', async () => {
+    let pulls: Array<Record<string, unknown>> = [];
+    const { deps } = makeDeps({ pulls: () => pulls });
+    await failedAndCommitted(deps);
+    pulls = [{ head_branch: 'agent-hub/dev/session-s1', status: 'merged', head_sha: repo.head }];
+    expect((await getSessionVerificationGate(deps, 's1'))?.skipReason).toBe('shipped');
+  });
+
+  it('checks again once the worktree moves past what shipped', async () => {
+    let shipped = '';
+    const { deps } = makeDeps({
+      pushedRun: () => ({ status: 'pushed', pushed_head_sha: shipped }),
+    });
+    await failedAndCommitted(deps);
+    shipped = repo.head;
+    expect((await getSessionVerificationGate(deps, 's1'))?.skipReason).toBe('shipped');
+    repo.write('client/board/Board.tsx', 'v3');
+    expect((await getSessionVerificationGate(deps, 's1'))?.status).toBe('needs_verification');
+    repo.commit();
+    expect((await getSessionVerificationGate(deps, 's1'))?.status).toBe('needs_verification');
+  });
+
+  it('the next turn gets no reminder after the push, even with no turn end in between', async () => {
+    let pushed: Record<string, unknown> | undefined;
+    const { deps } = makeDeps({ pushedRun: () => pushed });
+    await failedAndCommitted(deps);
+    await noteVerificationGateAtTurnEnd('s1', turnDeps(deps));
+    expect(await pendingVerificationNotice('s1', deps)).toContain('Verification failed');
+    pushed = { status: 'pushed', pushed_head_sha: repo.head };
+    expect(await pendingVerificationNotice('s1', deps)).toBeNull();
+    // and it stays gone on later turns
+    await noteVerificationGateAtTurnEnd('s1', turnDeps(deps));
+    expect(await pendingVerificationNotice('s1', deps)).toBeNull();
+  });
+});
+
 describe('noteVerificationGateAtTurnEnd', () => {
   it('posts the skip note once and sets no reminder', async () => {
     const { deps, messages } = makeDeps({ devServer: false });
@@ -514,7 +727,7 @@ describe('noteVerificationGateAtTurnEnd', () => {
     expect(messages).toHaveLength(1);
     expect(messages[0].content).toContain('Verification skipped');
     expect(JSON.parse(messages[0].metadata).kind).toBe('verification_gate');
-    expect(pendingVerificationNotice('s1')).toBeNull();
+    expect(await pendingVerificationNotice('s1', deps)).toBeNull();
   });
 
   it('leaves a next-turn reminder until the change is verified', async () => {
@@ -526,14 +739,14 @@ describe('noteVerificationGateAtTurnEnd', () => {
       getMessageById: deps.stmts.getMessageById,
     };
     await noteVerificationGateAtTurnEnd('s1', d as never);
-    expect(pendingVerificationNotice('s1')).toContain('Kanban board');
+    expect(await pendingVerificationNotice('s1', deps)).toContain('Kanban board');
     await recordVerificationEvidence(deps, {
       sessionId: 's1',
       feature: 'kanban-board',
       result: 'pass',
     });
     await noteVerificationGateAtTurnEnd('s1', d as never);
-    expect(pendingVerificationNotice('s1')).toBeNull();
+    expect(await pendingVerificationNotice('s1', deps)).toBeNull();
     expect(messages.map((m) => JSON.parse(m.metadata).status)).toEqual([
       'needs_verification',
       'passed',

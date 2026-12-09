@@ -27,6 +27,10 @@ const STATE_STYLE: Record<EvidenceItemState, { Icon: any; className: string }> =
     Icon: CircleAlert,
     className: 'text-amber-300 border-amber-600/50 bg-amber-900/20',
   },
+  unverifiable: {
+    Icon: CircleAlert,
+    className: 'text-gray-300 border-gray-600/50 bg-gray-800/40',
+  },
 };
 
 const TONE_CLASS: Record<string, string> = {

@@ -1078,7 +1078,7 @@ interface ReActAction {
   domain?: string;
   /** preview logs — tail line count. */
   tail?: number;
-  /** preview verify — feature id/name, pass|fail, and what the capture shows. */
+  /** preview verify — feature id/name, pass|fail|unverifiable, and what the capture shows. */
   feature?: string;
   result?: string;
   note?: string;
@@ -1563,7 +1563,7 @@ The server moves the session's linked card to Done and appends an explanatory co
         if (isDevServerConfigured(project.prEnv?.devServer)) {
           prompt += `\n\n## Worktree preview
 Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start the managed preview yourself with ReAct \`{"tool":"preview","op":"start"}\` (optional \`route\` / \`reason\`), or ask the human to press **Start preview** (first boot can take several minutes). Stop remains human-only (**Stop preview**). Once starting/running, observe with \`"op":"state"\` / \`"op":"logs"\`, and verify UI with \`"op":"screenshot"\` plus \`navigate\`/\`click\`/\`type\`. Your file edits may hot-reload the running preview automatically.
-**Verify before commit.** When your diff touches a feature in \`.agent-hub/features.yaml\`, \`{"tool":"preview","op":"verify_status"}\` lists those features with their steps and proof. Follow the steps in the preview, then record \`{"tool":"preview","op":"verify","feature":"<id>","result":"pass|fail","note":"what the page shows"}\`; it saves a screenshot as evidence. On fail, fix and verify again before committing.`;
+**Verify before commit.** When your diff touches a feature in \`.agent-hub/features.yaml\`, \`{"tool":"preview","op":"verify_status"}\` lists those features with their steps and proof. Follow the steps in the preview, then record \`{"tool":"preview","op":"verify","feature":"<id>","result":"pass|fail","note":"what the page shows"}\`; it saves a screenshot as evidence. On fail, fix and verify again before committing. When this preview cannot reach the feature at all (a desktop-only feature, no data to load the page), record \`"result":"unverifiable"\` with a note saying why: it does not block and is not a fail. Once Finalize has pushed the session's commit, the check stops.`;
         }
       }
     }
@@ -5461,7 +5461,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (branchNotice) {
         cliContent = `${branchNotice}\n\n${cliContent}`;
       }
-      const verificationNotice = pendingVerificationNotice(sessionId);
+      const verificationNotice = await pendingVerificationNotice(sessionId, verificationDeps());
       if (verificationNotice) {
         cliContent = `${verificationNotice}\n\n${cliContent}`;
       }

@@ -210,3 +210,65 @@ describe('local preview tool', () => {
     expect(r.markdown).toContain('Home');
   });
 });
+
+describe('local preview verify: unverifiable', () => {
+  const FEATURES = `version: 1
+features:
+  - id: project-settings
+    name: Project settings
+    steps: [Open project settings]
+    proof: [The settings page renders]
+    paths: ['client/settings/**']
+`;
+  /** Just the git a verify issues, for one changed settings file. */
+  const io = {
+    exists: async (p: string) => p === '.agent-hub/features.yaml',
+    readFile: async () => Buffer.from(FEATURES),
+    git: async (args: string[]) => {
+      const ok = (stdout: string) => ({ stdout, exitCode: 0 });
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') return ok(`${'a'.repeat(40)}\n`);
+      if (args[0] === 'rev-parse') return ok('origin/main\n');
+      if (args[0] === 'merge-base') return ok(`${'b'.repeat(40)}\n`);
+      if (args[0] === 'diff') return ok('M\0client/settings/Page.tsx\0');
+      if (args[0] === 'ls-files') return ok('');
+      if (args[0] === 'hash-object') return ok(`${'c'.repeat(40)}\n`);
+      throw new Error(`unexpected git ${args.join(' ')}`);
+    },
+  };
+
+  function verification() {
+    return {
+      folderOf: () => '/linked',
+      record: vi.fn(async () => ({ ok: true as const, recordedId: 'e1', evidence: [] })),
+      evidence: vi.fn(async () => ({ ok: true as const, evidence: [] })),
+    };
+  }
+
+  it('records with the note and no screenshot when no preview is running', async () => {
+    const v = verification();
+    const drive = vi.fn<LocalPreviewDriveFn>();
+    const r = await runLocalPreviewReActStep(
+      's1',
+      { op: 'verify', feature: 'project-settings', result: 'unverifiable', note: 'desktop only' },
+      { ...deps(null, drive), verification: v, worktreeIo: () => io },
+    );
+    expect(r.hostExit).toBe(0);
+    expect(r.hostDetail).toBe('verify:project-settings:unverifiable');
+    expect(drive).not.toHaveBeenCalled();
+    expect(v.record).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ result: 'unverifiable', note: 'desktop only', screenshot: null }),
+    );
+  });
+
+  it('rejects unverifiable without a note', async () => {
+    const v = verification();
+    const r = await runLocalPreviewReActStep(
+      's1',
+      { op: 'verify', feature: 'project-settings', result: 'unverifiable' },
+      { ...deps(snap(), vi.fn<LocalPreviewDriveFn>()), verification: v, worktreeIo: () => io },
+    );
+    expect(r.hostDetail).toBe('bad_verify');
+    expect(v.record).not.toHaveBeenCalled();
+  });
+});
