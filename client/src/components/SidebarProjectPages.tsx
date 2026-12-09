@@ -40,11 +40,56 @@ export default function SidebarProjectPages({ pages }: { pages: SidebarProjectPa
     }
   }, [openGroups]);
 
+  const isOpen = (group: ProjectDestinationGroup) =>
+    // The group holding the open page stays expanded so it is visible.
+    !!openGroups[group.key] || group.entries.some(pages.isActive);
+  const badgeOf = (entry: ProjectDestination) => {
+    const badge = pages.badge?.(entry) ?? null;
+    return badge && badge.count > 0 ? badge : null;
+  };
+  // Pages with a badge stay reachable while their group is collapsed.
+  const pinned = pages.groups
+    .filter((group) => !isOpen(group))
+    .flatMap((group) => group.entries.filter((entry) => badgeOf(entry)));
+
+  const renderEntry = (entry: ProjectDestination, indent: boolean) => {
+    const active = pages.isActive(entry);
+    const badge = badgeOf(entry);
+    return (
+      <button
+        key={entry.key}
+        type="button"
+        aria-current={active ? 'page' : undefined}
+        data-testid={`sidebar-page-${entry.key}`}
+        onClick={() => pages.onOpen(entry)}
+        className={`mb-0.5 flex w-full items-center gap-2 rounded-lg py-1.5 ${indent ? 'pl-8' : 'pl-3'} pr-3 text-left text-xs transition-colors ${
+          active
+            ? 'bg-gray-800 text-white'
+            : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
+        }`}
+      >
+        <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+        {badge && (
+          <span
+            title={badge.title}
+            className={`ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white ${BADGE_TONE[badge.tone]}`}
+          >
+            {badge.count > 99 ? '99+' : badge.count}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
     <div data-testid={`sidebar-project-pages-${pages.projectId}`}>
+      {pinned.length > 0 && (
+        <div data-testid="sidebar-pinned-pages" aria-label="Pages with updates">
+          {pinned.map((entry) => renderEntry(entry, false))}
+        </div>
+      )}
       {pages.groups.map((group) => {
-        // The group holding the open page stays expanded so it is visible.
-        const open = !!openGroups[group.key] || group.entries.some(pages.isActive);
+        const open = isOpen(group);
         return (
           <div key={group.key} role="group" aria-label={group.label}>
             <button
@@ -57,35 +102,7 @@ export default function SidebarProjectPages({ pages }: { pages: SidebarProjectPa
               {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               {group.label}
             </button>
-            {open &&
-              group.entries.map((entry) => {
-                const active = pages.isActive(entry);
-                const badge = pages.badge?.(entry) ?? null;
-                return (
-                  <button
-                    key={entry.key}
-                    type="button"
-                    aria-current={active ? 'page' : undefined}
-                    data-testid={`sidebar-page-${entry.key}`}
-                    onClick={() => pages.onOpen(entry)}
-                    className={`mb-0.5 flex w-full items-center gap-2 rounded-lg py-1.5 pl-8 pr-3 text-left text-xs transition-colors ${
-                      active
-                        ? 'bg-gray-800 text-white'
-                        : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    {badge && badge.count > 0 && (
-                      <span
-                        title={badge.title}
-                        className={`ml-auto flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white ${BADGE_TONE[badge.tone]}`}
-                      >
-                        {badge.count > 99 ? '99+' : badge.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+            {open && group.entries.map((entry) => renderEntry(entry, true))}
           </div>
         );
       })}
