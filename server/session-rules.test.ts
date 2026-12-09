@@ -90,6 +90,33 @@ describe('path extraction', () => {
       ]),
     ).toEqual(['release-notes', 'personal:terse']);
   });
+
+  it('reads rules picked in the composer as @[name](rule:name) tokens', () => {
+    const known = ['style/react', 'personal:terse', 'release-notes'];
+    expect(
+      manualRuleNames(
+        'see @[style/react](rule:style/react), then @release-notes and @[personal:terse](rule:personal:terse).',
+        known,
+      ),
+    ).toEqual(['style/react', 'release-notes', 'personal:terse']);
+  });
+
+  it('decodes percent-encoded rule token ids', () => {
+    expect(
+      manualRuleNames('see @[release notes](rule:release%20notes) and @[x](rule:%E0%A4)', [
+        'release notes',
+      ]),
+    ).toEqual(['release notes']);
+  });
+
+  it('ignores rule tokens for unknown names and tokens inside code', () => {
+    expect(
+      manualRuleNames('@[gone](rule:gone) and `@[style/react](rule:style/react)`', [
+        'style/react',
+        'gone-not',
+      ]),
+    ).toEqual([]);
+  });
 });
 
 describe('listChangedFiles', () => {

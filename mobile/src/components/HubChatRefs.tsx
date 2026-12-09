@@ -42,6 +42,7 @@ const KIND_LABEL: Record<HubChatRefKind, string> = {
   card: 'Card',
   ticket: 'Ticket',
   pr: 'Pull request',
+  rule: 'Rule',
 };
 
 const SEARCH_DEBOUNCE_MS = 120;
@@ -253,6 +254,15 @@ export interface HubChatComposerProps extends Omit<
   placeCaret?: { text: string; caret: number } | null;
   /** Triggers this composer answers. Defaults to both `@` and `#`. */
   triggers?: readonly ('@' | '#')[];
+  /** Triggers searched on the server (`/api/chat/refs/search`). Defaults to `triggers`. */
+  remoteTriggers?: readonly ('@' | '#')[];
+  /** Suggestions known on the device (rules), listed before the server's. */
+  localSuggestions?: (query: MentionQuery) => HubChatRefSuggestion[];
+  /**
+   * Called whenever the query at the caret opens, closes or moves to another
+   * trigger (a pick, a send and a replaced draft all close it).
+   */
+  onQueryOpen?: (query: { trigger: '@' | '#'; start: number } | null) => void;
   /** Style for the wrapper around the popup and the input. */
   containerStyle?: any;
 }
@@ -278,6 +288,9 @@ export function HubChatComposer({
   onChange,
   placeCaret,
   triggers,
+  remoteTriggers,
+  localSuggestions,
+  onQueryOpen,
   containerStyle,
   ...inputProps
 }: HubChatComposerProps) {
@@ -350,10 +363,20 @@ export function HubChatComposer({
     [value, caretAt, mentions, triggers?.join('')],
   );
   const currentKey = query ? queryKey(query) : null;
-  const suggestions = results && results.key === currentKey ? results.items : [];
+  const queryOpenKey = query ? `${query.trigger}${query.start}` : null;
+  const onQueryOpenRef = useRef(onQueryOpen);
+  onQueryOpenRef.current = onQueryOpen;
+  useEffect(() => {
+    onQueryOpenRef.current?.(query ? { trigger: query.trigger, start: query.start } : null);
+    // `queryOpenKey` identifies the trigger and start of `query`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryOpenKey]);
+  const isRemote = (q: MentionQuery) => !remoteTriggers || remoteTriggers.includes(q.trigger);
+  const local = query && localSuggestions ? localSuggestions(query) : [];
+  const suggestions = [...local, ...(results && results.key === currentKey ? results.items : [])];
 
   useEffect(() => {
-    if (!query) return undefined;
+    if (!query || !isRemote(query)) return undefined;
     const key = queryKey(query);
     const id = ++requestRef.current;
     const timer = setTimeout(() => {
@@ -380,7 +403,11 @@ export function HubChatComposer({
     // (or another draft) is never applied.
     const current = live.current;
     const found = mentionQueryAt(current.text, caretAt, current.mentions, triggers);
-    if (!found || !results || results.key !== queryKey(found)) {
+    const listed = (list: HubChatRefSuggestion[]) =>
+      list.some((x) => x.kind === s.kind && x.targetId === s.targetId);
+    const fromLocal = !!found && !!localSuggestions && listed(localSuggestions(found));
+    const fromRemote = !!found && !!results && results.key === queryKey(found);
+    if (!found || (!fromLocal && !fromRemote)) {
       close();
       return;
     }

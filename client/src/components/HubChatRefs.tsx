@@ -10,7 +10,15 @@ import {
   type ReactNode,
   type TextareaHTMLAttributes,
 } from 'react';
-import { AtSign, Bot, GitPullRequest, LifeBuoy, MessageSquare, SquareKanban } from 'lucide-react';
+import {
+  AtSign,
+  Bot,
+  GitPullRequest,
+  LifeBuoy,
+  MessageSquare,
+  ScrollText,
+  SquareKanban,
+} from 'lucide-react';
 import { api } from '../utils/api';
 import { isImeComposing } from '../utils/keyboard';
 import { getHubChatRef, useHubChatRefs } from '../utils/hubChatRefCache';
@@ -43,6 +51,7 @@ const KIND_ICON: Record<HubChatRefKind, typeof AtSign> = {
   card: SquareKanban,
   ticket: LifeBuoy,
   pr: GitPullRequest,
+  rule: ScrollText,
 };
 
 const KIND_LABEL: Record<HubChatRefKind, string> = {
@@ -52,6 +61,7 @@ const KIND_LABEL: Record<HubChatRefKind, string> = {
   card: 'Card',
   ticket: 'Ticket',
   pr: 'Pull request',
+  rule: 'Rule',
 };
 
 const SEARCH_DEBOUNCE_MS = 120;

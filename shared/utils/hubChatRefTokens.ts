@@ -7,7 +7,7 @@
  * reads. Change a limit or character rule here and nowhere else.
  */
 
-export type HubChatRefKind = 'user' | 'agent' | 'session' | 'card' | 'ticket' | 'pr';
+export type HubChatRefKind = 'user' | 'agent' | 'session' | 'card' | 'ticket' | 'pr' | 'rule';
 
 export const HUB_CHAT_REF_KINDS: readonly HubChatRefKind[] = [
   'user',
@@ -16,6 +16,7 @@ export const HUB_CHAT_REF_KINDS: readonly HubChatRefKind[] = [
   'card',
   'ticket',
   'pr',
+  'rule',
 ];
 
 const KIND_SET: ReadonlySet<string> = new Set(HUB_CHAT_REF_KINDS);
@@ -213,8 +214,30 @@ export function sanitizeHubChatRefLabel(label: string): string {
 /**
  * Characters an id may use so `kind:id` is always a plain link destination:
  * no brackets, parentheses, backslashes, angle brackets, quotes or spaces.
+ * `/` is allowed because rule names carry their folder (`style/react`).
  */
-const SAFE_ID = /^[A-Za-z0-9._~:#@+=-]+$/;
+const SAFE_ID = /^[A-Za-z0-9._~:#@+=/%-]+$/;
+
+/**
+ * A rule name as a ref id. Names may hold spaces, parentheses or any Unicode
+ * a file name can, so they are percent-encoded, keeping `/` and `:` (the
+ * folder and source prefix) readable. `decodeRuleRefId` reverses it.
+ */
+export function encodeRuleRefId(name: string): string {
+  return encodeURIComponent(name)
+    .replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/%2F/g, '/')
+    .replace(/%3A/g, ':');
+}
+
+/** The rule name a `rule:` ref id stands for; a malformed escape is read as-is. */
+export function decodeRuleRefId(id: string): string {
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+}
 
 export function isValidHubChatRefId(targetId: string): boolean {
   return targetId.length <= HUB_CHAT_REF_MAX_ID && SAFE_ID.test(targetId);
@@ -237,9 +260,9 @@ export function formatHubChatRefToken(
   return `@[${escapeMarkdownLiteral(clean)}](${kind}:${targetId})`;
 }
 
-/** `@` for people and agents, `#` for everything else. */
+/** `@` for people, agents and rules, `#` for everything else. */
 export function hubChatRefTrigger(kind: HubChatRefKind): '@' | '#' {
-  return kind === 'user' || kind === 'agent' ? '@' : '#';
+  return kind === 'user' || kind === 'agent' || kind === 'rule' ? '@' : '#';
 }
 
 /** Readable form of a ref: `@alice`, `#WEB-12`. Uses the token's own label rules. */

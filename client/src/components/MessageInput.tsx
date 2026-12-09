@@ -1,5 +1,6 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useState, useRef, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { ScrollText } from 'lucide-react';
 import { spliceBlockAtCaret } from '../utils/fileRef';
 import { partitionAttachmentFiles } from '../utils/attachmentValidation';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
@@ -10,11 +11,26 @@ import { useCodeRefPicker } from './CodeRefPicker';
 import { encodeComposerCodeRefs } from '../utils/codeRefs';
 import { locateChatMarkdownCode } from '../utils/hubChatMarkdown';
 import {
+  addComposerMention,
   decodeToComposer,
   encodeComposerMentions,
+  insertMentionText,
   reconcileComposerMentions,
   type ComposerMention,
 } from '@shared/utils/hubChatRefs';
+import {
+  filterRuleMentions,
+  ruleMention,
+  type RuleMentionOption,
+  createRuleMentionLoader,
+} from '@shared/utils/ruleMentions';
+import { useComposerRules } from '@shared/hooks/useComposerRules';
+import { api } from '../utils/api';
+
+const loadComposerRules = createRuleMentionLoader({
+  committed: (projectId, sessionId) => api.getProjectRules(projectId, sessionId),
+  personal: (projectId) => api.listPersonalRules(projectId),
+});
 
 // Keep in sync with the `toggle-microphone` entry in utils/shortcuts.js.
 const MIC_TOGGLE_BINDING = 'Mod+Alt+M';
@@ -55,6 +71,8 @@ function MessageInput(
     enableMentions = false,
     toolbarStart = null,
     codeRefSearchApi = null,
+    rulesProjectId = null,
+    rulesSessionId = null,
   }: any,
   ref: any,
 ) {
@@ -109,6 +127,17 @@ function MessageInput(
   const [mentionStart, setMentionStart] = useState<any>(null);
 
   const mentionsEnabled = enableMentions && sessionAgents.length > 1;
+  // `@` also attaches rules (committed and personal) to the message.
+  // True while the caret sits after an `@word`: the rule list is reloaded
+  // each time this turns on (in the plain and the Code mode picker alike).
+  const [atQueryStart, setAtQueryStart] = useState<number | null>(null);
+  const ruleOptions: RuleMentionOption[] = useComposerRules(
+    loadComposerRules,
+    rulesProjectId,
+    rulesSessionId,
+    atQueryStart === null ? null : String(atQueryStart),
+  );
+  const atPickerEnabled = mentionsEnabled || !!rulesProjectId;
 
   // Swap draft when draftKey changes (during render, before any effects run)
   if (activeKey !== draftKey) {
@@ -163,12 +192,21 @@ function MessageInput(
     value,
     codeRefs,
     onChange: (text, refs) => {
+      setAtQueryStart(null);
       codeRefsTextRef.current = text;
       setValue(text);
       setCodeRefs(refs);
     },
     textareaRef,
     agents: enableMentions && sessionAgents.length > 1 ? sessionAgents : [],
+    rules: ruleOptions,
+    onMention: (prevText, nextText, mention, caret) => {
+      setAtQueryStart(null);
+      mentionsTextRef.current = nextText;
+      setRefMentions((ms) =>
+        addComposerMention(reconcileComposerMentions(prevText, nextText, ms, caret), mention),
+      );
+    },
     notify: (message) => onFileError?.(message),
   });
 
@@ -234,13 +272,22 @@ function MessageInput(
     setMentionIndex(0);
   }, []);
 
-  const mentionAgents =
-    sessionAgents.filter(
-      (a: any, index: number, roster: any[]) =>
-        mentionQuery !== null &&
-        a.name.toLowerCase().includes(mentionQuery.toLowerCase()) &&
-        roster.findIndex((candidate: any) => candidate.id === a.id) === index,
-    ) || [];
+  const mentionAgents = mentionsEnabled
+    ? sessionAgents.filter(
+        (a: any, index: number, roster: any[]) =>
+          mentionQuery !== null &&
+          a.name.toLowerCase().includes(mentionQuery.toLowerCase()) &&
+          roster.findIndex((candidate: any) => candidate.id === a.id) === index,
+      )
+    : [];
+  const mentionRules = mentionQuery !== null ? filterRuleMentions(ruleOptions, mentionQuery) : [];
+  // One list for the `@` popup: agents to address, then rules to attach.
+  const mentionItems: Array<
+    { type: 'agent'; agent: any } | { type: 'rule'; rule: RuleMentionOption }
+  > = [
+    ...mentionAgents.map((agent: any) => ({ type: 'agent' as const, agent })),
+    ...mentionRules.map((rule) => ({ type: 'rule' as const, rule })),
+  ];
 
   useEffect(() => {
     setMentionIndex(0);
@@ -252,6 +299,7 @@ function MessageInput(
       const before = value.slice(0, mentionStart);
       const after = value.slice(textareaRef.current?.selectionStart || value.length);
       const newValue = `${before}@${agentName} ${after}`;
+      setAtQueryStart(null);
       setValue(newValue);
       closeMention();
       requestAnimationFrame(() => {
@@ -262,6 +310,36 @@ function MessageInput(
     },
     [value, mentionStart, closeMention],
   );
+
+  /** Inserts a picked rule as `@name`, tracked so it sends as its `rule:` token. */
+  const insertRuleMention = (name: string) => {
+    if (mentionStart === null) return;
+    setAtQueryStart(null);
+    const picked = ruleMention(name);
+    if (!picked) return;
+    const caret = textareaRef.current?.selectionStart ?? value.length;
+    const next = insertMentionText(value, mentionStart, caret, picked.display);
+    const carried = reconcileComposerMentions(value, next.text, refMentions, next.caret);
+    mentionsTextRef.current = next.text;
+    setValue(next.text);
+    setRefMentions(
+      addComposerMention(carried, {
+        display: picked.display,
+        token: picked.token,
+        at: mentionStart,
+      }),
+    );
+    closeMention();
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(next.caret, next.caret);
+    });
+  };
+
+  const pickMentionItem = (item: (typeof mentionItems)[number]) => {
+    if (item.type === 'agent') insertMention(item.agent.name);
+    else insertRuleMention(item.rule.name);
+  };
 
   const insertSkill = useCallback(
     (skillId: any) => {
@@ -494,6 +572,8 @@ function MessageInput(
 
     // Detect / trigger at start of input or after a newline
     const textBeforeCursor = val.slice(0, cursor);
+    const atQuery = rulesProjectId ? /(^|\s)@[^\s]*$/.exec(textBeforeCursor) : null;
+    setAtQueryStart(atQuery ? atQuery.index + atQuery[1].length : null);
     const slashMatch = textBeforeCursor.match(/(^|\n)\/([a-zA-Z0-9_.-]*)$/);
     if (slashMatch && skills?.length > 0) {
       const query = slashMatch[2];
@@ -506,11 +586,14 @@ function MessageInput(
     } else {
       closeSlash();
       codeRefPicker.refresh(val, cursor);
-      if (mentionsEnabled && !codeRefPicker.enabled) {
+      if (atPickerEnabled && !codeRefPicker.enabled) {
         const atMatch = textBeforeCursor.match(/(^|[\s])@([^\s]*)$/);
-        if (atMatch) {
+        const atPos = atMatch
+          ? textBeforeCursor.length - atMatch[0].length + (atMatch[1] ? 1 : 0)
+          : -1;
+        // A rule already picked at this `@` is not a query.
+        if (atMatch && !refMentions.some((m) => m.at === atPos)) {
           const query = atMatch[2];
-          const atPos = textBeforeCursor.length - atMatch[0].length + (atMatch[1] ? 1 : 0);
           setMentionQuery(query);
           setMentionStart(atPos);
         } else {
@@ -547,6 +630,7 @@ function MessageInput(
 
   const handleSubmit = ({ interrupt = false }: any = {}) => {
     if ((!value.trim() && images.length === 0) || disabled) return;
+    setAtQueryStart(null);
     // Encode before trimming: mention offsets index the untrimmed text.
     const withCodeRefs = encodeComposerCodeRefs(value, codeRefs, refMentions);
     const trimmed = encodeComposerMentions(
@@ -598,20 +682,20 @@ function MessageInput(
     if (isImeComposing(e)) return;
     if (refPicker.handleKeyDown(e)) return;
     if (codeRefPicker.handleKeyDown(e)) return;
-    if (mentionQuery !== null && mentionAgents.length > 0) {
+    if (mentionQuery !== null && mentionItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setMentionIndex((i: any) => (i + 1) % mentionAgents.length);
+        setMentionIndex((i: any) => (i + 1) % mentionItems.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMentionIndex((i: any) => (i - 1 + mentionAgents.length) % mentionAgents.length);
+        setMentionIndex((i: any) => (i - 1 + mentionItems.length) % mentionItems.length);
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
-        insertMention(mentionAgents[mentionIndex].name);
+        pickMentionItem(mentionItems[mentionIndex] ?? mentionItems[0]);
         return;
       }
       if (e.key === 'Escape') {
@@ -903,36 +987,69 @@ function MessageInput(
           </div>
         )}
 
-        {mentionQuery !== null && mentionAgents.length > 0 && (
+        {mentionQuery !== null && mentionItems.length > 0 && (
           <div
             {...workbenchOverlay}
             ref={mentionPopupRef}
-            className="absolute bottom-full mb-1 left-0 w-64 bg-gray-800 border border-gray-700 rounded-lg shadow-xl overflow-hidden z-10"
+            data-testid="mention-popup"
+            className="absolute bottom-full mb-1 left-0 w-72 max-h-72 overflow-y-auto bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-10"
           >
             <div className="px-2 py-1.5 text-xs text-gray-500 border-b border-gray-700">
-              Agents — type to filter, ↑↓ navigate, Enter to select
+              {mentionAgents.length > 0 && mentionRules.length > 0
+                ? 'Agents and rules'
+                : mentionAgents.length > 0
+                  ? 'Agents'
+                  : 'Rules'}
+              : type to filter, ↑↓ navigate, Enter to select
             </div>
-            {mentionAgents.map((a: any, i: any) => (
-              <button
-                key={a.participantId || a.id}
-                onMouseDown={(e: any) => {
-                  e.preventDefault();
-                  insertMention(a.name);
-                }}
-                onMouseEnter={() => setMentionIndex(i)}
-                className={`w-full text-left px-3 py-2 flex items-center gap-2.5 text-sm transition-colors ${
-                  i === mentionIndex
-                    ? 'bg-blue-600/30 text-white'
-                    : 'text-gray-300 hover:bg-gray-700/50'
-                }`}
-              >
-                <span
-                  className="w-3 h-3 rounded-full flex-shrink-0"
-                  style={{ backgroundColor: a.color }}
-                />
-                <span className="font-medium">{a.name}</span>
-              </button>
-            ))}
+            {mentionItems.map((item, i) =>
+              item.type === 'agent' ? (
+                <button
+                  key={`agent:${item.agent.participantId || item.agent.id}`}
+                  onMouseDown={(e: any) => {
+                    e.preventDefault();
+                    insertMention(item.agent.name);
+                  }}
+                  onMouseEnter={() => setMentionIndex(i)}
+                  className={`w-full text-left px-3 py-2 flex items-center gap-2.5 text-sm transition-colors ${
+                    i === mentionIndex
+                      ? 'bg-blue-600/30 text-white'
+                      : 'text-gray-300 hover:bg-gray-700/50'
+                  }`}
+                >
+                  <span
+                    className="w-3 h-3 rounded-full flex-shrink-0"
+                    style={{ backgroundColor: item.agent.color }}
+                  />
+                  <span className="font-medium">{item.agent.name}</span>
+                </button>
+              ) : (
+                <button
+                  key={`rule:${item.rule.name}`}
+                  data-rule={item.rule.name}
+                  onMouseDown={(e: any) => {
+                    e.preventDefault();
+                    insertRuleMention(item.rule.name);
+                  }}
+                  onMouseEnter={() => setMentionIndex(i)}
+                  className={`w-full text-left px-3 py-2 flex items-start gap-2 text-sm transition-colors ${
+                    i === mentionIndex
+                      ? 'bg-blue-600/30 text-white'
+                      : 'text-gray-300 hover:bg-gray-700/50'
+                  }`}
+                >
+                  <ScrollText size={14} className="mt-0.5 shrink-0 text-gray-400" aria-hidden />
+                  <div className="min-w-0">
+                    <span className="font-medium break-all">{item.rule.name}</span>
+                    {item.rule.description && (
+                      <p className="text-xs text-gray-500 mt-0.5 line-clamp-1">
+                        {item.rule.description}
+                      </p>
+                    )}
+                  </div>
+                </button>
+              ),
+            )}
           </div>
         )}
 

@@ -16,6 +16,8 @@ import {
 } from './rules-resolver.js';
 import { CURSOR_HUB_RULE_MARKER } from './spawn-prompt-payload.js';
 import { listPersonalRulesForSession } from './user-rules.js';
+import { locateChatMarkdownCode } from './hub-chat-markdown.js';
+import { decodeRuleRefId, parseHubChatRefTokens } from '../shared/utils/hubChatRefTokens.js';
 
 const execFileP = promisify(execFile);
 
@@ -205,12 +207,23 @@ export async function existingRepoPaths(checkoutRoot: string, text: string): Pro
   return found.filter((p): p is string => p !== null);
 }
 
-/** Names typed as `@name` that match a known rule. */
+/**
+ * Rules the user named in the message, in order: a picked rule's token
+ * `@[name](rule:name)` or a typed `@name`. Unknown names are ignored.
+ */
 export function manualRuleNames(text: string, known: Iterable<string>): string[] {
   const names = new Set(known);
-  const out: string[] = [];
+  const hits: { at: number; name: string }[] = [];
+  if (text.includes('(rule:')) {
+    for (const t of parseHubChatRefTokens(text, locateChatMarkdownCode)) {
+      if (t.kind === 'rule') hits.push({ at: t.index, name: decodeRuleRefId(t.targetId) });
+    }
+  }
   for (const m of text.matchAll(/(?:^|[\s(])@([A-Za-z0-9_][A-Za-z0-9_.:/-]*)/g)) {
-    const name = m[1].replace(/[.,;:!?]+$/, '');
+    hits.push({ at: m.index ?? 0, name: m[1].replace(/[.,;:!?]+$/, '') });
+  }
+  const out: string[] = [];
+  for (const { name } of hits.sort((a, b) => a.at - b.at)) {
     if (names.has(name) && !out.includes(name)) out.push(name);
   }
   return out;

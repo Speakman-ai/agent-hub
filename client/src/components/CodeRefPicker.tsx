@@ -1,6 +1,6 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Braces, FileCode, TextSelect } from 'lucide-react';
+import { Bot, Braces, FileCode, ScrollText, TextSelect } from 'lucide-react';
 import { isImeComposing } from '../utils/keyboard';
 import { locateChatMarkdownCode } from '../utils/hubChatMarkdown';
 import {
@@ -20,6 +20,11 @@ import {
   type CodeRefItem,
   type RefSearchResult,
 } from '../utils/codeRefs';
+import {
+  filterRuleMentions,
+  ruleMention,
+  type RuleMentionOption,
+} from '@shared/utils/ruleMentions';
 
 const SEARCH_DEBOUNCE_MS = 120;
 
@@ -38,13 +43,15 @@ export interface PickerAgent {
 export type CodeRefOption =
   | { type: 'agent'; agent: PickerAgent }
   | { type: 'current'; which: 'selection' | 'file'; active: ActiveEditorRef }
-  | { type: 'item'; item: CodeRefItem };
+  | { type: 'item'; item: CodeRefItem }
+  | { type: 'rule'; rule: RuleMentionOption };
 
 const SECTION_LABEL: Record<string, string> = {
   agent: 'Agents',
   current: 'Editor',
   file: 'Files',
   symbol: 'Symbols',
+  rule: 'Rules',
 };
 
 function sectionOf(o: CodeRefOption): string {
@@ -53,12 +60,14 @@ function sectionOf(o: CodeRefOption): string {
 
 /**
  * The rows for one query, in section order: agents (multi-agent sessions),
- * then the editor's current selection and file, then files, then symbols.
+ * then the editor's current selection and file, then files, then symbols,
+ * then rules to attach.
  */
 export function buildCodeRefOptions(
   query: string,
   result: RefSearchResult | null,
   agents: PickerAgent[],
+  rules: readonly RuleMentionOption[] = [],
 ): CodeRefOption[] {
   const q = query.toLowerCase();
   const out: CodeRefOption[] = agents
@@ -87,6 +96,7 @@ export function buildCodeRefOptions(
   for (const kind of ['file', 'symbol'] as const) {
     for (const item of items) if (item.kind === kind) out.push({ type: 'item', item });
   }
+  for (const rule of filterRuleMentions(rules, query)) out.push({ type: 'rule', rule });
   return out;
 }
 
@@ -98,11 +108,23 @@ function dirOf(path: string): string {
 function optionKey(o: CodeRefOption): string {
   if (o.type === 'agent') return `agent:${o.agent.id}`;
   if (o.type === 'current') return `current:${o.which}`;
+  if (o.type === 'rule') return `rule:${o.rule.name}`;
   const i = o.item;
   return `${i.kind}:${i.path}:${i.startLine ?? ''}:${i.name}`;
 }
 
 function OptionRow({ option }: { option: CodeRefOption }) {
+  if (option.type === 'rule') {
+    return (
+      <>
+        <ScrollText size={14} className="shrink-0 text-gray-400" aria-hidden />
+        <span className="truncate font-medium">{option.rule.name}</span>
+        {option.rule.description && (
+          <span className="truncate text-xs text-gray-500">{option.rule.description}</span>
+        )}
+      </>
+    );
+  }
   if (option.type === 'agent') {
     return (
       <>
@@ -158,6 +180,13 @@ export interface CodeRefPickerOptions {
   textareaRef: { current: HTMLTextAreaElement | null };
   /** Agents `@` addresses in a multi-agent session; shown as their own section. */
   agents?: PickerAgent[];
+  /** Rules `@` can attach; a pick is reported through `onMention`, not as a code tag. */
+  rules?: readonly RuleMentionOption[];
+  /**
+   * A picked rule: the text went from `prevText` to `nextText` (already
+   * reported through `onChange`) and `mention` should be tracked as a ref.
+   */
+  onMention?: (prevText: string, nextText: string, mention: ComposerMention, caret: number) => void;
   /** Tells the user why a pick did nothing (the editor lost its file, say). */
   notify?: (message: string) => void;
 }
@@ -186,6 +215,8 @@ export function useCodeRefPicker({
   onChange,
   textareaRef,
   agents = [],
+  rules = [],
+  onMention,
   notify,
 }: CodeRefPickerOptions): CodeRefPicker {
   const [query, setQuery] = useState<MentionQuery | null>(null);
@@ -196,8 +227,8 @@ export function useCodeRefPicker({
   } | null>(null);
   const [index, setIndex] = useState(0);
   const requestRef = useRef(0);
-  const latest = useRef({ value, codeRefs, onChange, api });
-  latest.current = { value, codeRefs, onChange, api };
+  const latest = useRef({ value, codeRefs, onChange, api, onMention });
+  latest.current = { value, codeRefs, onChange, api, onMention };
 
   const refresh = (text: string, caret: number | null) => {
     if (!api) return;
@@ -250,12 +281,15 @@ export function useCodeRefPicker({
   const fresh =
     results && results.api === api && results.key === currentKey ? results.result : null;
   // Agents need no search, so they show while the editor answers.
-  const options = query ? buildCodeRefOptions(query.query, fresh, agents) : [];
+  const options = query ? buildCodeRefOptions(query.query, fresh, agents, rules) : [];
 
-  /** Replace the live `@query` with `display`, as a tracked tag when `token` is given. */
-  const insert = (forKey: string, display: string, token: string | null) => {
+  /**
+   * Replace the live `@query` with `display`, as a tracked tag when `token` is
+   * given: a code tag, or with `asMention` a ref reported through `onMention`.
+   */
+  const insert = (forKey: string, display: string, token: string | null, asMention = false) => {
     const el = textareaRef.current;
-    const { value: text, codeRefs: tracked, onChange: change } = latest.current;
+    const { value: text, codeRefs: tracked, onChange: change, onMention: mention } = latest.current;
     if (!el) return;
     const caret = el.selectionStart ?? text.length;
     const live = findMentionQuery(text, caret, locateChatMarkdownCode);
@@ -267,8 +301,12 @@ export function useCodeRefPicker({
     const carried = reconcileComposerMentions(text, next.text, tracked, next.caret);
     change(
       next.text,
-      token ? addComposerMention(carried, { display, token, at: live.start }) : carried,
+      token && !asMention
+        ? addComposerMention(carried, { display, token, at: live.start })
+        : carried,
     );
+    if (token && asMention)
+      mention?.(text, next.text, { display, token, at: live.start }, next.caret);
     close();
     requestAnimationFrame(() => {
       el.focus();
@@ -284,6 +322,11 @@ export function useCodeRefPicker({
     const forKey = currentKey;
     if (option.type === 'agent') {
       insert(forKey, `@${option.agent.name}`, null);
+      return;
+    }
+    if (option.type === 'rule') {
+      const picked = ruleMention(option.rule.name);
+      if (picked) insert(forKey, picked.display, picked.token, true);
       return;
     }
     if (option.type === 'item') {

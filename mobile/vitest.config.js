@@ -12,6 +12,9 @@ export default defineConfig({
     alias: {
       '@shared': path.join(repoRoot, 'shared'),
     },
+    // Shared hooks import `react`; resolve the app's copy, as Metro does
+    // (metro.config.js), not the one under shared/node_modules.
+    dedupe: ['react'],
   },
   test: {
     globals: true,

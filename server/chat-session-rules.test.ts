@@ -31,7 +31,8 @@ import {
 import type { TurnRulesContext } from '../shared/utils/desktopRunnerProtocol.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ActiveChatProcess } from './active-chat-process.js';
-import type { Agent, EnrichedAgent, Project } from './types.js';
+import type { Agent, ChatMessage, EnrichedAgent, Project } from './types.js';
+import { clientChatFrameForHandleChat } from './ws-chat-frame.js';
 
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
@@ -260,6 +261,33 @@ describe('handleChat session rules', () => {
     expect(rest.join('\n')).toContain('HUB-ONLY-BODY');
   });
 
+  it('a field-only pick reaches a desktop-run turn through the message the Hub hands over', async () => {
+    const desktopWorktree = path.join(root, 'desktop-worktree-picked');
+    writeRule(desktopWorktree, 'where', 'alwaysApply: true', 'DESKTOP-PICK-WORKTREE');
+    writeFileSync(
+      path.join(desktopWorktree, '.agent-hub', 'rules', 'desk-picked.md'),
+      'DESK-PICKED-BODY\n',
+    );
+    clearProjectRulesCache();
+    // The Hub's socket folds the field into the text; the runner gets that text
+    // as the turn's message (local-host.ts handleChat content: frame.message).
+    const folded = clientChatFrameForHandleChat({
+      type: 'chat',
+      agentId,
+      sessionId: 'x',
+      content: 'Ship it',
+      manualRules: ['desk-picked'],
+    }).content as string;
+    const [first] = await runTurn(
+      null,
+      null,
+      { worktree: desktopWorktree, rules: { personalRules: [], cardDescription: null } },
+      folded,
+    );
+    expect(first).toContain('DESKTOP-PICK-WORKTREE');
+    expect(first).toContain('DESK-PICKED-BODY');
+  });
+
   it('pages rule text into the capped follow-up context instead of truncating it', async () => {
     for (let i = 0; i < 5; i++) {
       writeRule(
@@ -319,4 +347,114 @@ describe('handleChat session rules', () => {
     // The continuation's prompt is "continue", but the request is still @release.
     expect(spawns[1]).toContain('RELEASE-MANUAL-BODY');
   });
+
+  it('inlines rules from the chat frame manualRules field for that turn only', async () => {
+    writeFileSync(path.join(worktree, '.agent-hub', 'rules', 'picked.md'), 'PICKED-MANUAL-BODY\n');
+    clearProjectRulesCache();
+    const newSession = () => {
+      const id = `${prefix}-${randomUUID().slice(0, 8)}`;
+      getStmts().createSession.run(id, agentId, 'Rules', 'claude-code', 'auto', 1, 0, 1);
+      // The mocked ensureWorktree does not record the path; later turns read it here.
+      getDb().prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(worktree, id);
+      return id;
+    };
+    // A client frame as the socket hands it to handleChat (websocket.ts).
+    const turn = async (
+      sessionId: string,
+      frame: Record<string, unknown>,
+      reply: string | null = null,
+    ) => {
+      const record = path.join(root, `${sessionId}-${randomUUID().slice(0, 4)}.txt`);
+      const activeProcesses = new Map<string, ActiveChatProcess>();
+      const { handleChat } = createChatHandler(makeDeps(makeCli(record, reply), activeProcesses));
+      const msg = clientChatFrameForHandleChat({ type: 'chat', agentId, sessionId, ...frame });
+      await handleChat(null, msg as unknown as ChatMessage);
+      await waitFor(() => existsSync(record) && activeProcesses.size === 0);
+      await new Promise((r) => setTimeout(r, 1500));
+      return readFileSync(record, 'utf8').split('=== SPAWN').slice(1);
+    };
+    const react = `<agenthub:react>${JSON.stringify({
+      actions: [{ tool: 'features', op: 'list' }],
+    })}</agenthub:react>`;
+    // The field alone attaches the rule, with no @ in the text, and the
+    // ReAct continuation keeps it. An unknown name is ignored.
+    const chained = await turn(
+      newSession(),
+      { content: 'Ship it please', manualRules: ['picked', 'no-such-rule'] },
+      react,
+    );
+    expect(chained.length).toBeGreaterThanOrEqual(2);
+    expect(chained[0]).toContain('PICKED-MANUAL-BODY');
+    expect(chained[1]).toContain('PICKED-MANUAL-BODY');
+    // In one session, the next turn picks nothing and gets nothing.
+    const sessionId = newSession();
+    const [picked] = await turn(sessionId, { content: 'Ship it', manualRules: ['picked'] });
+    expect(picked).toContain('PICKED-MANUAL-BODY');
+    const [next] = await turn(sessionId, { content: 'And now the docs.' });
+    expect(next).toContain('WORKTREE-RULE');
+    expect(next).not.toContain('PICKED-MANUAL-BODY');
+  }, 45_000);
+
+  it('inlines a rule picked as a token in the message text for that turn only', async () => {
+    writeFileSync(
+      path.join(worktree, '.agent-hub', 'rules', 'tokened.md'),
+      'TOKENED-MANUAL-BODY\n',
+    );
+    clearProjectRulesCache();
+    const [picked] = await runTurn(null, null, undefined, 'Ship it with @[tokened](rule:tokened)');
+    expect(picked).toContain('TOKENED-MANUAL-BODY');
+    const [plain] = await runTurn(null, null, undefined, 'Ship it');
+    expect(plain).not.toContain('TOKENED-MANUAL-BODY');
+  }, 30_000);
+
+  it('keeps a field-only pick on a message queued behind a running turn', async () => {
+    writeFileSync(path.join(worktree, '.agent-hub', 'rules', 'queued.md'), 'QUEUED-MANUAL-BODY\n');
+    clearProjectRulesCache();
+    const sessionId = `${prefix}-${randomUUID().slice(0, 8)}`;
+    getStmts().createSession.run(sessionId, agentId, 'Rules', 'claude-code', 'auto', 1, 0, 1);
+    // The mocked ensureWorktree does not record the path; later turns read it here.
+    getDb().prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(worktree, sessionId);
+    // A CLI that holds the turn open long enough for the second message to queue.
+    const slow = path.join(root, `${randomUUID()}-slow.sh`);
+    const busyRecord = path.join(root, `${sessionId}-busy.txt`);
+    writeFileSync(slow, `#!/bin/sh\necho "=== SPAWN" >> "${busyRecord}"\nsleep 3\nexit 0\n`);
+    chmodSync(slow, 0o755);
+    const busyProcs = new Map<string, ActiveChatProcess>();
+    const busy = createChatHandler(makeDeps(slow, busyProcs));
+    await busy.handleChat(null, { type: 'chat', agentId, sessionId, content: 'Long task' });
+    await waitFor(() => existsSync(busyRecord) && busyProcs.size > 0);
+
+    const frame = clientChatFrameForHandleChat({
+      type: 'chat',
+      agentId,
+      sessionId,
+      content: 'Ship it',
+      manualRules: ['queued'],
+    });
+    await busy.handleChat(null, frame as unknown as ChatMessage);
+    // The queued message carries the pick in its own text.
+    const row = getDb()
+      .prepare('SELECT id, content FROM message_queue WHERE session_id = ?')
+      .get(sessionId) as { id: string; content: string } | undefined;
+    expect(row?.content).toBe('Ship it\n\n@[queued](rule:queued)');
+    await waitFor(() => busyProcs.size === 0);
+    await new Promise((r) => setTimeout(r, 1500));
+
+    // Drain it the way server/index.ts does.
+    getDb().prepare('DELETE FROM message_queue WHERE id = ?').run(row!.id);
+    const record = path.join(root, `${sessionId}-drained.txt`);
+    const procs = new Map<string, ActiveChatProcess>();
+    const { handleChat } = createChatHandler(makeDeps(makeCli(record, null), procs));
+    await handleChat(null, {
+      type: 'chat',
+      agentId,
+      sessionId,
+      content: row!.content,
+      _fromQueue: true,
+      _existingMsgId: row!.id,
+    } as ChatMessage);
+    await waitFor(() => existsSync(record) && procs.size === 0);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(readFileSync(record, 'utf8')).toContain('QUEUED-MANUAL-BODY');
+  }, 45_000);
 });

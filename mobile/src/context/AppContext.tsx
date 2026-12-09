@@ -1,3 +1,5 @@
+import { manualRulesField } from '@shared/utils/ruleMentions';
+import { locateChatMarkdownCode as locateRuleTokens } from '../utils/hubChatInstance';
 import {
   applyNeedsInputEvent,
   sessionStatePatch,
@@ -2793,6 +2795,7 @@ export function AppProvider({ children }: any) {
         agentId: targetAgentId,
         sessionId,
         content,
+        ...manualRulesField(content, locateRuleTokens),
         ...(uploadedImages.length > 0 ? { images: uploadedImages } : {}),
         ...(interrupt ? { interrupt: true } : {}),
       });
