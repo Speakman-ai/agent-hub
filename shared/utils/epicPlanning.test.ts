@@ -3,6 +3,7 @@ import {
   answerStartsEpic,
   canRunEpicFromSession,
   epicPlanningOn,
+  isEpicModeSession,
   isStartEpicAsk,
   isStartEpicLabel,
   keepPlanningAnswerText,
@@ -116,5 +117,14 @@ describe('keepPlanningAnswerText', () => {
     expect(text).toContain('"Start the epic?": "Keep planning"');
     expect(text).toContain('"askId": "start-epic"');
     expect(answerStartsEpic(text)).toBe(false);
+  });
+});
+
+describe('isEpicModeSession', () => {
+  it('is true only for Epic mode sessions', () => {
+    expect(isEpicModeSession({ session_mode: 'scoping' })).toBe(true);
+    expect(isEpicModeSession({ session_mode: 'orchestrate' })).toBe(false);
+    expect(isEpicModeSession({ session_mode: null })).toBe(false);
+    expect(isEpicModeSession(null)).toBe(false);
   });
 });

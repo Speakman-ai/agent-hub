@@ -235,7 +235,6 @@ describe('Sidebar — session action icon row', () => {
     const machines = vi.spyOn(api, 'getProjectDesktopRunners').mockResolvedValue({
       runners: [{ machineId: 'mac', machineName: 'Ryan Mac', linked: true }],
     });
-    const epics = vi.spyOn(api, 'getEpics').mockResolvedValue([]);
     const onFocusSession = vi.fn();
     const props = buildProps({
       onFocusSession,
@@ -260,7 +259,6 @@ describe('Sidebar — session action icon row', () => {
       expect(onFocusSession).toHaveBeenCalledWith(AGENT_ID, 'mac-chat');
     } finally {
       machines.mockRestore();
-      epics.mockRestore();
     }
   });
   it('renders icon buttons whose accessible names match their tooltips', () => {
@@ -1565,7 +1563,6 @@ describe('Sidebar — selected project only, agents nest their run locations', (
       vi.spyOn(api, 'getProjectDesktopRunners').mockResolvedValue({
         runners: [{ machineId: 'mac', machineName: 'Ryan Mac', linked: true }],
       }),
-      vi.spyOn(api, 'getEpics').mockResolvedValue([]),
     ];
   });
   afterEach(() => spies.forEach((s) => s.mockRestore()));
@@ -1651,30 +1648,36 @@ describe('Sidebar — selected project only, agents nest their run locations', (
     expect(onNewSession).toHaveBeenLastCalledWith(AGENT_ID);
   });
 
-  it('keeps a running epic visible when the agent shows actionable sessions only', async () => {
-    (api.getEpics as any).mockResolvedValue([
+  it('marks Epic mode sessions with an icon and no longer lists running epics', async () => {
+    const getEpics = vi.spyOn(api, 'getEpics').mockResolvedValue([
       {
         id: 'epic-1',
         name: 'Running epic',
         manager_state: 'orchestrating',
         manager_agent_id: AGENT_ID,
       },
-    ]);
-    render(
-      <Sidebar
-        {...buildProps({
-          activeTaskSessionIds: {},
-          changesReadyBySession: {},
-          sessionsByAgentId: { [AGENT_ID]: [{ id: 'idle', name: 'Idle chat' }] },
-        })}
-      />,
-    );
-    await screen.findByText('Running epic');
-    fireEvent.click(screen.getByTitle('Show actionable only'));
-    expect(screen.queryByText('Idle chat')).not.toBeInTheDocument();
-    const cloud = screen.getByTestId(`session-section-${AGENT_ID}-cloud`);
-    expect(within(cloud).getByText('Running epic')).toBeInTheDocument();
-    expect(screen.queryByTestId(`session-section-${AGENT_ID}-machine:mac`)).not.toBeInTheDocument();
+    ] as any);
+    try {
+      render(
+        <Sidebar
+          {...buildProps({
+            sessionsByAgentId: {
+              [AGENT_ID]: [
+                { id: 'scope', name: 'Plan the launch', session_mode: 'scoping' },
+                { id: 'chat', name: 'Plain chat' },
+              ],
+            },
+          })}
+        />,
+      );
+      await screen.findByTestId(`session-section-${AGENT_ID}-machine:mac`);
+      expect(screen.getByTestId('session-epic-icon-scope')).toHaveAttribute('title', 'Epic mode');
+      expect(screen.queryByTestId('session-epic-icon-chat')).not.toBeInTheDocument();
+      expect(screen.queryByText('Running epic')).not.toBeInTheDocument();
+      expect(getEpics).not.toHaveBeenCalled();
+    } finally {
+      getEpics.mockRestore();
+    }
   });
 
   it('keeps an offline machine section with its reason and refuses to create there', async () => {

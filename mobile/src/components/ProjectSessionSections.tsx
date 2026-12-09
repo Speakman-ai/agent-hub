@@ -2,7 +2,6 @@ import React, { useEffect, useState, type ReactNode } from 'react';
 import { View, Text, TouchableOpacity } from 'react-native';
 import { createUseSessionRunSections } from '@shared/hooks/useSessionRunSections';
 import {
-  epicsForAgent,
   sessionRunSections,
   type SectionSession,
   type SessionRunSection,
@@ -25,27 +24,20 @@ export interface AgentRunSections {
 }
 
 /**
- * Loads a project's connected machines and running epics once, then lets each
+ * Loads a project's connected machines once, then lets each
  * agent row lay out its own sessions by run location underneath it.
  */
 export default function ProjectSessionSections({
   projectId,
-  agentIds,
-  fallbackAgentId,
   scopeKey,
   refreshKey,
   onNewSession,
-  onOpenEpic,
   children,
 }: {
   projectId: string;
-  agentIds: string[];
-  /** Agent that lists epics whose manager is not one of `agentIds`. */
-  fallbackAgentId?: string | null;
   scopeKey: string;
   refreshKey?: unknown;
   onNewSession: (agentId: string, options?: SectionCreateOptions) => unknown;
-  onOpenEpic: (id: string) => void;
   children: (
     forAgent: (agentId: string, sessions: SectionSession[]) => AgentRunSections,
   ) => ReactNode;
@@ -57,7 +49,6 @@ export default function ProjectSessionSections({
   const forAgent = (agentId: string, sessions: SectionSession[]): AgentRunSections => {
     const sections = sessionRunSections({
       ...data,
-      epics: epicsForAgent(data.epics, agentId, agentIds, fallbackAgentId),
       sessions,
     });
     const create = async (section: SessionRunSection) => {
@@ -118,21 +109,6 @@ export default function ProjectSessionSections({
                     {section.blockedReason}
                   </Text>
                 )}
-                {section.epics.map((epic) => (
-                  <TouchableOpacity
-                    key={epic.id}
-                    accessibilityRole="button"
-                    onPress={() => onOpenEpic(epic.id)}
-                    style={{ paddingHorizontal: 12, paddingVertical: 6 }}
-                  >
-                    <Text style={{ color: colors.gray400 }}>{epic.name}</Text>
-                    {epic.run_target_wait && (
-                      <Text style={{ color: colors.amber400, fontSize: 11 }}>
-                        {epic.run_target_wait}
-                      </Text>
-                    )}
-                  </TouchableOpacity>
-                ))}
                 {renderSessions(section)}
               </View>
             ))}

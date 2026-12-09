@@ -121,3 +121,10 @@ export function keepPlanningAnswerText(ask: {
   );
   return `Here are my answers:\n\n\`\`\`agenthub:ask:answer\n${body}\n\`\`\``;
 }
+
+/** An Epic mode session, marked with an epic icon in the session lists. */
+export function isEpicModeSession(
+  session: { session_mode?: string | null } | null | undefined,
+): boolean {
+  return session?.session_mode === 'scoping';
+}

@@ -1,8 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Plus, Target } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { createUseSessionRunSections } from '@shared/hooks/useSessionRunSections';
 import {
-  epicsForAgent,
   sessionRunSections,
   type SectionSession,
   type SessionRunSection,
@@ -30,53 +29,26 @@ export interface AgentRunSections {
 }
 
 /**
- * Loads a project's connected machines and running epics once, then lets each
+ * Loads a project's connected machines once, then lets each
  * agent row lay out its own sessions by run location underneath it.
  */
 export default function ProjectSessionSections({
   project,
-  agentIds,
-  fallbackAgentId,
   scopeKey,
   refreshKey,
   onNewSession,
-  onNavigate,
   children,
 }: {
   project: { id: string; remoteLink?: { gateway?: boolean } };
-  agentIds: string[];
-  /** Agent that lists epics whose manager is not one of `agentIds`. */
-  fallbackAgentId?: string | null;
   scopeKey: string;
   refreshKey?: unknown;
   onNewSession: (agentId: string, options?: SectionCreateOptions) => unknown;
-  onNavigate: (view: string) => void;
   children: (
     forAgent: (agentId: string, sessions: SectionSession[]) => AgentRunSections,
   ) => ReactNode;
 }) {
   const localOnly = isDesktopLocalUi() && !project.remoteLink?.gateway;
-  const [boardTick, setBoardTick] = useState(0);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const update = (event: Event) => {
-      if ((event as CustomEvent).detail?.projectId !== project.id) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => setBoardTick((n) => n + 1), 150);
-    };
-    window.addEventListener('kanban_update', update);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('kanban_update', update);
-    };
-  }, [project.id]);
-  const data = useSessionRunSections(
-    api,
-    project.id,
-    localOnly,
-    scopeKey,
-    `${refreshKey}:${boardTick}`,
-  );
+  const data = useSessionRunSections(api, project.id, localOnly, scopeKey, refreshKey);
   const [error, setError] = useState<{ agentId: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const machineId = clientMachineId();
@@ -84,7 +56,6 @@ export default function ProjectSessionSections({
   const forAgent = (agentId: string, sessions: SectionSession[]): AgentRunSections => {
     const sections = sessionRunSections({
       ...data,
-      epics: epicsForAgent(data.epics, agentId, agentIds, fallbackAgentId),
       sessions,
       localOnly,
       clientMachineId: machineId,
@@ -146,20 +117,6 @@ export default function ProjectSessionSections({
                 {section.blockedReason && (
                   <p className="px-2 pb-1 text-[11px] text-gray-500">{section.blockedReason}</p>
                 )}
-                {section.epics.map((epic) => (
-                  <button
-                    key={epic.id}
-                    type="button"
-                    onClick={() => onNavigate(`epic:${project.id}:${epic.id}`)}
-                    className="flex w-full items-center gap-2 px-3 py-1 text-xs text-gray-400 hover:text-white"
-                  >
-                    <Target size={12} />
-                    <span className="truncate">{epic.name}</span>
-                    {epic.run_target_wait && (
-                      <span className="text-amber-400">{epic.run_target_wait}</span>
-                    )}
-                  </button>
-                ))}
                 {renderSessions(section)}
               </section>
             ))}
