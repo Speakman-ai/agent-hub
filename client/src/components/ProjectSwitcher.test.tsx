@@ -7,6 +7,13 @@ import {
   noteRemoteHubsUpdated,
   resetHubGatewayStatusesForTest,
 } from '../utils/hubGatewayStatus';
+import { cancelHubSignIn, hubSignInEntries, resetHubSignInsForTest } from '../utils/hubSignIn';
+import {
+  noteProjectChoice,
+  projectChoiceEpoch,
+  readPendingHubProject,
+  writePendingHubProject,
+} from '../utils/startupHubProject';
 
 const projects = [
   { id: 'local', name: 'Local App' },
@@ -26,6 +33,7 @@ let groups = {
 beforeEach(() => {
   groups = { labels: ['Client'], projects: { local: 'Client', linked: 'Client' } };
   resetHubGatewayStatusesForTest();
+  resetHubSignInsForTest();
   vi.spyOn(api, 'getMyProjectGroups').mockImplementation(async () => groups);
   vi.spyOn(api, 'listHubGatewayProjects').mockResolvedValue({ projects: [] });
   vi.spyOn(api, 'listRemoteHubs').mockResolvedValue({
@@ -382,6 +390,64 @@ describe('ProjectSwitcher in the desktop app', () => {
         screen.getByTestId('project-switcher-section-https://empty.io'),
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it('signs in before opening a project of a signed-out Hub', async () => {
+    let finish: (value: { hub: RemoteHubWire; replacedKeyRevoke: any }) => void = () => {};
+    vi.spyOn(api, 'addRemoteHub').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    writePendingHubProject('billing');
+    const epoch = projectChoiceEpoch();
+    const { onSelect } = openDesktop();
+    fireEvent.click(await screen.findByTestId('project-switcher-marker-infra'));
+    expect(api.addRemoteHub).toHaveBeenCalledWith({ source: 'login', url: OTHER });
+    // Picking it is already a choice: the launch's pending project and any
+    // queued open are void while the login runs.
+    expect(readPendingHubProject()).toBeNull();
+    expect(projectChoiceEpoch()).toBeGreaterThan(epoch);
+    expect(hubSignInEntries()).toMatchObject([{ key: OTHER, prompt: true, phase: 'signing_in' }]);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    savedHubs = savedHubs.map((h) => (h.id === 'h2' ? { ...h, status: 'ok' } : h));
+    await act(async () => {
+      finish({ hub: savedHubs[1], replacedKeyRevoke: null });
+    });
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith('infra', { afterSignIn: true }));
+  });
+
+  it('does not open the project after its login when another project opened meanwhile', async () => {
+    let finish: (value: { hub: RemoteHubWire; replacedKeyRevoke: any }) => void = () => {};
+    vi.spyOn(api, 'addRemoteHub').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { onSelect } = openDesktop();
+    fireEvent.click(await screen.findByTestId('project-switcher-marker-infra'));
+    // A notification opens another project while the login window is open.
+    act(() => noteProjectChoice());
+    savedHubs = savedHubs.map((h) => (h.id === 'h2' ? { ...h, status: 'ok' } : h));
+    await act(async () => {
+      finish({ hub: savedHubs[1], replacedKeyRevoke: null });
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current project when the sign-in is cancelled', async () => {
+    vi.spyOn(api, 'addRemoteHub').mockImplementation(() => new Promise(() => {}));
+    const { onSelect } = openDesktop();
+    fireEvent.click(await screen.findByTestId('project-switcher-marker-infra'));
+    await act(async () => {
+      cancelHubSignIn(OTHER);
+    });
+    expect(hubSignInEntries()).toEqual([]);
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('picks up a sign-in change the server announces', async () => {

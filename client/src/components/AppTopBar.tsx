@@ -43,7 +43,7 @@ export default function AppTopBar({
   desktop?: boolean;
   projects: SwitcherProjectRow[];
   activeProjectId: string | null;
-  onSelectProject: (projectId: string) => void;
+  onSelectProject: (projectId: string, opts?: { afterSignIn?: boolean }) => void;
   onAddProject?: () => void;
   /** Desktop: Add project on the From a Hub step for this Hub URL. */
   onAddFromHub?: (hubUrl: string) => void;
