@@ -32,6 +32,7 @@ import {
   type SaveSessionArtifactDeps,
 } from './artifacts/save-session-artifact.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
+import { desktopRunnerWorktreeFor } from './desktop-runner/turn-context.js';
 import type {
   AgentLookup,
   FinalizeRunRow,
@@ -467,10 +468,10 @@ async function sessionContext(
   if (!session) return null;
   const project = deps.findAgent(session.agent_id)?.project ?? null;
   const ioFor = deps.worktreeIoFor ?? sessionWorktreeIoFor;
-  const io =
-    session.use_worktree && session.worktree_path
-      ? await ioFor(sessionId, session.worktree_path)
-      : null;
+  // A desktop-run session's row keeps no worktree; the runner holds its folder.
+  const worktree =
+    (session.use_worktree ? session.worktree_path : null) || desktopRunnerWorktreeFor(sessionId);
+  const io = worktree ? await ioFor(sessionId, worktree) : null;
   return { session, project, io };
 }
 

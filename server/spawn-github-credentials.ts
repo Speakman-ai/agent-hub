@@ -34,9 +34,10 @@
  *   pattern and works for both classic PATs and short-lived OAuth
  *   user-to-server tokens.
  */
-import { mkdirSync } from 'fs';
+import { existsSync, mkdirSync } from 'fs';
 import path from 'path';
 import type { AppConfig } from './types.js';
+import { isLocalBundledServer } from './local-mode.js';
 
 export interface ResolvedOAuthAppCredentials {
   clientId: string;
@@ -148,6 +149,19 @@ export function ensureReviewerGhConfigDir(config: Pick<AppConfig, 'dataDir'>): s
 }
 
 /**
+ * On the single-user desktop install the machine's `gh` and git logins are
+ * the user's own, so there is no operator identity to keep out. Isolating
+ * there would point `gh` at an empty folder and leave sessions logged out.
+ * A `hosts.yml` someone placed in the isolation folder still wins.
+ */
+export function usesHostGithubAuth(config: Pick<AppConfig, 'dataDir'>): boolean {
+  return (
+    isLocalBundledServer() &&
+    !existsSync(path.join(resolveReviewerGhConfigDir(config), 'hosts.yml'))
+  );
+}
+
+/**
  * Apply spawn-env GitHub-identity isolation. Despite the historical
  * name ("reviewer" isolation), this is invoked on EVERY agent spawn —
  * reviewer and non-reviewer roles alike. The naming is preserved
@@ -217,6 +231,7 @@ export function applyReviewerSpawnIsolation(
   env: NodeJS.ProcessEnv,
   config: Pick<AppConfig, 'dataDir'>,
 ): void {
+  if (usesHostGithubAuth(config)) return;
   env.GH_CONFIG_DIR = resolveReviewerGhConfigDir(config);
   env.AGENT_HUB_REVIEWER_LOCK = '1';
   // Scrub any inherited GitHub token vars. `gh` reads GH_TOKEN at

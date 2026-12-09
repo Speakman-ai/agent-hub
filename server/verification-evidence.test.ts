@@ -16,6 +16,7 @@ import {
   pendingVerificationNotice,
 } from './verification-turn-note.js';
 import type { FeatureEntry } from './feature-map.js';
+import { setDesktopRunnerWorktree } from './desktop-runner/turn-context.js';
 
 const FEATURES_YAML = `version: 1
 features:
@@ -455,6 +456,20 @@ describe('getSessionVerificationGate', () => {
   it('skips when the session has no worktree', async () => {
     const { deps } = makeDeps({ worktree: false });
     expect((await getSessionVerificationGate(deps, 's1'))?.skipReason).toBe('no_worktree');
+  });
+
+  it("reads a desktop-run session's worktree from the runner, not the bare row", async () => {
+    const { deps } = makeDeps({ worktree: false });
+    const ioFor = vi.fn(async () => repo);
+    (deps as { worktreeIoFor: unknown }).worktreeIoFor = ioFor;
+    setDesktopRunnerWorktree('s1', '/runner-worktrees/p/session-s1');
+    try {
+      const gate = await getSessionVerificationGate(deps, 's1');
+      expect(gate?.skipReason).not.toBe('no_worktree');
+      expect(ioFor).toHaveBeenCalledWith('s1', '/runner-worktrees/p/session-s1');
+    } finally {
+      setDesktopRunnerWorktree('s1', null);
+    }
   });
 
   it('surfaces an unresolvable base as its own skip reason, not no_mapped_changes', async () => {

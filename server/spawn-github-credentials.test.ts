@@ -1,7 +1,7 @@
 import os from 'os';
 import path from 'path';
-import { existsSync, mkdtempSync, rmSync } from 'fs';
-import { describe, it, expect, afterEach } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   resolveOAuthAppCredentials,
   applyGithubSpawnCredentials,
@@ -188,6 +188,25 @@ describe('reviewer spawn isolation', () => {
   });
 
   describe('applyReviewerSpawnIsolation', () => {
+    it("leaves the desktop user's own gh and git logins in place", () => {
+      vi.stubEnv('AGENT_HUB_MODE', 'local');
+      try {
+        const cfg = makeTempDataDir();
+        ensureReviewerGhConfigDir(cfg);
+        const env: NodeJS.ProcessEnv = { GH_TOKEN: 'user-token' };
+        applyReviewerSpawnIsolation(env, cfg);
+        expect(env).toEqual({ GH_TOKEN: 'user-token' });
+
+        mkdirSync(resolveReviewerGhConfigDir(cfg), { recursive: true });
+        writeFileSync(path.join(resolveReviewerGhConfigDir(cfg), 'hosts.yml'), 'github.com: {}\n');
+        applyReviewerSpawnIsolation(env, cfg);
+        expect(env.GH_CONFIG_DIR).toBe(resolveReviewerGhConfigDir(cfg));
+        expect(env.GH_TOKEN).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('sets GH_CONFIG_DIR to the resolved isolation directory', () => {
       const cfg = { dataDir: '/var/data/agent-hub' };
       const env: NodeJS.ProcessEnv = {};
