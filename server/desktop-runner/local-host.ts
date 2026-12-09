@@ -115,6 +115,7 @@ import type {
 import type { FlowValuesResult, HubFlowSecretClient } from '../devtools/devtools-flows.js';
 import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
 import { LocalFinalizeGitError } from './local-finalize-git.js';
+import { busyRefusalMessage } from './local-busy.js';
 import {
   CODE_FILES_FAILURE,
   folderHasActiveWriter,
@@ -268,8 +269,13 @@ export interface LocalRunnerHostDeps {
     content: string;
   }): Promise<void>;
   handleCancel(sessionId: string, reason?: 'mode_change'): void;
-  /** A CLI is running or a message is queued for the session. */
+  /**
+   * The session's agent interaction on this machine is not over: a CLI runs,
+   * its exit handler or a continuation is pending, or a message is queued.
+   */
   isSessionBusy(sessionId: string): boolean;
+  /** When the session's current work on this machine started (epoch ms), or null when unknown. */
+  sessionBusySince?(sessionId: string): number | null;
   /**
    * Whether any session of this computer's server (a local session, or a
    * Hub session running here) is running in `folder`. Absent: only this
@@ -1569,7 +1575,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       return;
     }
     if (busySessions.has(sessionId) || deps.isSessionBusy(sessionId)) {
-      fail('busy', 'A turn is already running for this session on this computer.');
+      fail('busy', busyRefusalMessage(deps.sessionBusySince?.(sessionId) ?? null));
       return;
     }
     const controller = new AbortController();
@@ -1727,7 +1733,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       return;
     }
     if (busySessions.has(sessionId) || deps.isSessionBusy(sessionId)) {
-      fail('busy', 'A turn is already running for this session on this computer.');
+      fail('busy', busyRefusalMessage(deps.sessionBusySince?.(sessionId) ?? null));
       return;
     }
     // A session whose CLI conversation already began in the linked folder

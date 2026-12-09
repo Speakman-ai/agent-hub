@@ -65,7 +65,13 @@ import {
   desktopTurnDecision,
 } from './desktop-runner/session-runner.js';
 import { desktopHeldTurnStore, heldTurnPayload } from './desktop-runner/held-turns.js';
-import { encodeDesktopSentFrom, type DesktopSentFrom } from './desktop-runner/queued-messages.js';
+import {
+  encodeDesktopSentFrom,
+  holdQueueWhileMachineBusy,
+  isQueueHeldForBusyMachine,
+  machineBusyQueuedNote,
+  type DesktopSentFrom,
+} from './desktop-runner/queued-messages.js';
 import {
   desktopTurnSourceLabel,
   machineLabelOf,
@@ -2925,6 +2931,69 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
   // malformed `<agenthub:close-card>` block. Best-effort: on DB failure we
   // still broadcast to live clients so the rejection is visible in the
   // running session, even if a reload wouldn't show it.
+  const busyNotedMessage = new Map<string, string>();
+
+  /**
+   * The machine refused a desktop-run turn because the session is still busy
+   * there. Put the message back at the front of the queue under its own id
+   * (it shows as queued, with Cancel, on every device), say once what is
+   * going on, and retry the queue after a pause.
+   */
+  function requeueForBusyMachine(args: {
+    sessionId: string;
+    agentId: string;
+    content: string;
+    attachments: string | null;
+    userMsgId: string | null;
+    desktopSource: unknown;
+    desktopSentFrom: DesktopSentFrom | null;
+    machine: string;
+    machineMessage: string;
+  }): boolean {
+    const { sessionId } = args;
+    const queueId = args.userMsgId ?? uuidv4();
+    try {
+      const front = stmts.getMinQueuePosition.get(sessionId) as
+        | { min_pos: number | null }
+        | undefined;
+      stmts.enqueueMessage.run(
+        queueId,
+        sessionId,
+        args.agentId,
+        args.content,
+        args.attachments,
+        (front?.min_pos ?? 0) - 1,
+        args.userMsgId ? 0 : 1,
+      );
+      if (args.desktopSource) {
+        stmts.setQueuedDesktopTurnSource.run(JSON.stringify(args.desktopSource), queueId);
+      }
+      if (args.desktopSentFrom) {
+        stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(args.desktopSentFrom), queueId);
+      }
+    } catch (err: unknown) {
+      console.warn(
+        `[desktop-runner] could not requeue a busy-refused turn for ${sessionId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return false;
+    }
+    console.info(`[desktop-runner] ${args.machine} busy for ${sessionId}; requeued ${queueId}`);
+    broadcast({ type: 'queue_updated', sessionId, queue: stmts.getQueuedMessages.all(sessionId) });
+    // Once per message: a retry that finds the machine still busy stays quiet.
+    if (busyNotedMessage.get(sessionId) !== queueId) {
+      busyNotedMessage.set(sessionId, queueId);
+      persistCloseCardGateSystemMessage(
+        sessionId,
+        machineBusyQueuedNote(args.machine, args.machineMessage),
+        { kind: 'desktop_turn_queued_busy' },
+      );
+    }
+    holdQueueWhileMachineBusy(sessionId, drainQueue);
+    return true;
+  }
+
   function persistCloseCardGateSystemMessage(
     sessionId: string,
     content: string,
@@ -3606,8 +3675,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         !msg._multiAgentInternal &&
         !msg._autoContinuation &&
         !msg._fromQueue;
+      // The machine refused the last turn as busy and its message waits at the
+      // front of the queue; a new arrival queues behind it instead of
+      // overtaking it.
+      const heldForBusyMachine = !msg._fromQueue && isQueueHeldForBusyMachine(sessionId);
       const sessionBusy =
         previousTurnFinishing ||
+        heldForBusyMachine ||
         isSessionChatBusy(sessionId, activeProcesses, existingTask) ||
         activeMultiAgentRounds.has(sessionId) ||
         worktreeTurnStartBlocked;
@@ -4743,6 +4817,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               ? { sentFrom: { machineId: desktopSentFrom.machineId, sessionName: session!.name } }
               : {}),
             skillRoots: { defaultSkillsDir: DEFAULT_SKILLS_DIR, repoDir: project.cwd || null },
+            onMachineBusy: (machineMessage) =>
+              requeueForBusyMachine({
+                sessionId,
+                agentId,
+                content,
+                attachments,
+                userMsgId,
+                desktopSource,
+                desktopSentFrom,
+                machine: machineLabelOf(desktopTarget),
+                machineMessage,
+              }),
             ...(msg._onDesktopSkip
               ? {
                   onUndelivered: ({ code, reason }) =>
