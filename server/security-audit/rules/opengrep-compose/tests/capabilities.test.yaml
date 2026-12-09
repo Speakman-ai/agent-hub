@@ -1,0 +1,22 @@
+services:
+  vpn:
+    image: vpn
+    cap_add:
+      # ruleid: compose-dangerous-capability
+      - NET_ADMIN
+      # ok: compose-dangerous-capability
+      - NET_BIND_SERVICE
+  debug:
+    image: debug
+    # ruleid: compose-dangerous-capability
+    cap_add: [ALL]
+  fuse:
+    image: fuse
+    cap_add:
+      # ruleid: compose-dangerous-capability
+      - CAP_SYS_ADMIN
+  safe:
+    image: safe
+    cap_drop:
+      # ok: compose-dangerous-capability
+      - ALL

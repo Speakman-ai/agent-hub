@@ -1,0 +1,17 @@
+services:
+  agent:
+    image: agent
+    # ruleid: compose-host-network
+    network_mode: host
+    # ruleid: compose-host-pid
+    pid: 'host'
+  sidecar:
+    image: proxy
+    # ok: compose-host-network
+    network_mode: 'service:agent'
+  web:
+    image: nginx
+    # ok: compose-host-network
+    network_mode: bridge
+    # ok: compose-host-pid
+    pid: 'service:agent'

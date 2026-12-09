@@ -1,0 +1,29 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: compose-docker-socket-mount
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A compose service mounts the Docker socket. Anything in the container
+      can start a privileged container and so control the host.
+    metadata:
+      title: Docker socket mounted
+      cwe: CWE-250
+      severity: critical
+      controls: [CIS-DOCKER-5.31, SOC2-CC8.1]
+      fix: 'Do not mount the Docker socket; if the service must talk to Docker, put a filtering socket proxy in between.'
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          volumes: ...
+      - pattern-not-inside: |
+          target: $T
+      - pattern-either:
+          - pattern: $V
+          - pattern: |
+              source: $V
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^["']?/(var/)?run/docker\.sock(["']|:.*)?$

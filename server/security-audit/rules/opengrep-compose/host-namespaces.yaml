@@ -1,0 +1,45 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: compose-host-network
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A compose service shares the host's network namespace. It can bind and
+      reach every host interface, including services listening on loopback.
+    metadata:
+      title: Host network namespace shared
+      cwe: CWE-668
+      severity: high
+      controls: [CIS-DOCKER-5.9, SOC2-CC8.1]
+      fix: 'Remove network_mode: host and publish only the ports the service needs.'
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern: |
+          network_mode: $V
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^(?i)["']?host["']?$
+
+  - id: compose-host-pid
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A compose service shares the host's process namespace. It can see and
+      signal every process on the host and read their environments.
+    metadata:
+      title: Host process namespace shared
+      cwe: CWE-668
+      severity: high
+      controls: [CIS-DOCKER-5.15, SOC2-CC8.1]
+      fix: 'Remove pid: host.'
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern: |
+          pid: $V
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^(?i)["']?host["']?$

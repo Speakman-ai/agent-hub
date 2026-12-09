@@ -437,6 +437,7 @@ const config: AppConfig = {
   gitleaksBin: pickBin('gitleaks', 'GITLEAKS_BIN', 'gitleaksBin', '/usr/local/bin/gitleaks'),
   opengrepBin: pickBin('opengrep', 'OPENGREP_BIN', 'opengrepBin', '/usr/local/bin/opengrep'),
   trivyBin: pickBin('trivy', 'TRIVY_BIN', 'trivyBin', '/usr/local/bin/trivy'),
+  zizmorBin: pickBin('zizmor', 'ZIZMOR_BIN', 'zizmorBin', '/usr/local/bin/zizmor'),
   // Holds the checks bundle baked into the image so IaC scans never fetch it.
   trivyCacheDir: resolve('TRIVY_CACHE_DIR', 'trivyCacheDir', '/opt/trivy-cache') as string,
 

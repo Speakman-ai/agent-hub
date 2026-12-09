@@ -15,6 +15,7 @@ export const CONFIG_KEY_SCOPES = {
   gitleaksBin: 'hub',
   opengrepBin: 'hub',
   trivyBin: 'hub',
+  zizmorBin: 'hub',
   trivyCacheDir: 'hub',
   defaultCwd: 'computer',
   dataDir: 'hub',

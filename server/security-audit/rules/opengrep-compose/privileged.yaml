@@ -1,0 +1,23 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: compose-privileged
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A compose service runs privileged. The container gets every kernel
+      capability and the host's devices, so code in it can take over the host.
+    metadata:
+      title: Privileged container
+      cwe: CWE-250
+      severity: critical
+      controls: [CIS-DOCKER-5.4, SOC2-CC8.1]
+      fix: 'Remove privileged: true and grant only the capabilities or devices the service needs (cap_add, devices).'
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern: |
+          privileged: $V
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^(?i)["']?(true|yes|on)["']?$

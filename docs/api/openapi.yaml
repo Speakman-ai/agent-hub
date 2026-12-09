@@ -20399,7 +20399,7 @@ components:
             - cloud
         scanner:
           type: string
-          description: Engine, e.g. gitleaks, opengrep, trivy, aws.
+          description: Engine, e.g. gitleaks, opengrep, opengrep-compose, trivy, zizmor, aws.
         rule_id:
           type: string
         severity:
@@ -20537,7 +20537,7 @@ components:
             - cloud
         scanner:
           type: string
-          description: "Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, aws."
+          description: "Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, zizmor, opengrep-compose, aws."
         status:
           type: string
           enum:
@@ -20747,7 +20747,7 @@ components:
               - available
               - version
               - reason
-          description: "Engine availability on this Hub: scanner binaries present, and for aws an AWS monitoring profile configured."
+          description: "Engine availability on this Hub: scanner binaries present, and for aws an AWS monitoring profile configured. A category with several engines (iac: trivy, zizmor, opengrep) lists each."
       required:
         - inProgress
         - categories

@@ -127,7 +127,13 @@ export function CategoryRunHeader({
           {state.unavailableReason}. Findings already recorded stay as they are.
         </p>
       ) : null}
-      {state.status === 'partial' || (state.status === 'failed' && state.errors.length > 1) ? (
+      {state.status !== 'unavailable' && state.missingEngines.length > 0 ? (
+        <p className="text-[11px] text-amber-300" data-testid="security-run-missing-engines">
+          {state.missingEngines.join('; ')}. Files only those scanners check were not scanned.
+        </p>
+      ) : null}
+      {(state.status === 'partial' && state.errors.length > 0) ||
+      (state.status === 'failed' && state.errors.length > 1) ? (
         <ul className="text-[11px] text-red-300 space-y-0.5" data-testid="security-run-errors">
           {state.errors.map((e, i) => (
             <li key={i} className="break-words">

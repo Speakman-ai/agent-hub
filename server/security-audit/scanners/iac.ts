@@ -7,8 +7,8 @@
  * Coverage is what Trivy's config scanners read: Terraform (HCL and plan
  * JSON), CloudFormation, Azure ARM, Dockerfile, Kubernetes manifests and Helm
  * charts. Trivy has no scanner for docker-compose files or GitHub Actions
- * workflows; a compose or workflow file is only checked if it also parses as
- * one of the above.
+ * workflows: `actions.ts` (zizmor) and `compose.ts` (Opengrep with the compose
+ * rule pack) cover those under the same category.
  *
  * Fingerprints hash the file, the rule and the Terraform resource address
  * when Trivy names one, else the cause code exactly as Trivy prints it, plus

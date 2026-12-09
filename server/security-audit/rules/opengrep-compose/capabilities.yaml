@@ -1,0 +1,24 @@
+# Original rules written for Agent Hub; not derived from the Semgrep Registry.
+rules:
+  - id: compose-dangerous-capability
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A compose service adds a kernel capability (ALL, SYS_ADMIN, NET_ADMIN)
+      that lets code in the container escape it or take over host networking.
+    metadata:
+      title: Dangerous capability added
+      cwe: CWE-250
+      severity: high
+      controls: [CIS-DOCKER-5.3, SOC2-CC8.1]
+      fix: 'Drop the capability from cap_add and add only narrow ones the service needs.'
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          cap_add: ...
+      - pattern: $V
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^(?i)["']?(CAP_)?(ALL|SYS_ADMIN|NET_ADMIN)["']?$

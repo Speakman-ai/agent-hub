@@ -67,6 +67,8 @@ import {
   type ScanRun,
 } from './scan-findings-store.js';
 import { SECURITY_RUN_CATEGORIES, type Scanner, type SecurityRunCategory } from './scan-types.js';
+import { createActionsScanner } from './scanners/actions.js';
+import { createComposeScanner } from './scanners/compose.js';
 import { createIacScanner } from './scanners/iac.js';
 import { createSastScanner } from './scanners/sast.js';
 import { createRepoRulesSecretsScanner, createSecretsScanner } from './scanners/secrets.js';
@@ -92,7 +94,9 @@ export const SECURITY_SCAN_EVENT = 'security_scan_update';
 /**
  * The scanners a full scan runs, in run order. Both secret scanners run: the
  * built-in gitleaks rules and the repo's own `.gitleaks.toml` rules record
- * separate runs and sweeps (see `scanners/secrets.ts`).
+ * separate runs and sweeps (see `scanners/secrets.ts`). The IaC category has
+ * three: Trivy, zizmor for GitHub Actions workflows and Opengrep's compose
+ * pack, each with its own run and sweep.
  */
 export function defaultScanners(): Scanner[] {
   return [
@@ -100,6 +104,8 @@ export function defaultScanners(): Scanner[] {
     createRepoRulesSecretsScanner(),
     createSastScanner(),
     createIacScanner(),
+    createActionsScanner(),
+    createComposeScanner(),
     createAwsCloudScanner(),
   ];
 }
@@ -805,8 +811,10 @@ export async function checkSecurityTools(
     { engine: 'osv', categories: ['dependency'], available: true, version: null, reason: null },
     ...(await Promise.all([
       binary('gitleaks', ['secret'], config.gitleaksBin, ['version']),
-      binary('opengrep', ['code'], config.opengrepBin, ['--version']),
+      // Opengrep also runs the compose rule pack.
+      binary('opengrep', ['code', 'iac'], config.opengrepBin, ['--version']),
       binary('trivy', ['iac'], config.trivyBin, ['--version']),
+      binary('zizmor', ['iac'], config.zizmorBin, ['--version']),
     ])),
     {
       engine: 'aws',

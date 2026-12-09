@@ -341,9 +341,19 @@ export async function listExportFiles(root: string): Promise<string[]> {
  * lines) would give the same finding another identity. Reports
  * {@link warnedPathsOf} refuses are refused here too.
  */
+export interface MapOpengrepOptions {
+  /**
+   * Where the snippet comes from: the whole source line (default) or only
+   * the matched span, for rule packs whose lines can carry other values
+   * (a flow-style YAML mapping holds a whole service on one line).
+   */
+  snippetFrom?: 'line' | 'match';
+}
+
 export async function mapOpengrepReport(
   report: unknown,
   workdir: string,
+  opts: MapOpengrepOptions = {},
 ): Promise<ScanFindingInput[]> {
   if (!report || typeof report !== 'object' || Array.isArray(report)) {
     throw new SastScanError('failed', 'opengrep report is not a JSON object');
@@ -376,7 +386,7 @@ export async function mapOpengrepReport(
       throw new SastScanError('failed', 'opengrep result points at code the export does not hold');
     }
     const lineText = buf && line !== undefined ? sourceLine(buf, line) : undefined;
-    const snippet = snippetLine(lineText ?? code);
+    const snippet = snippetLine(opts.snippetFrom === 'match' ? code : (lineText ?? code));
 
     const label = str(metadata.title) ?? ruleId;
     const message = str(entry.extra?.message) ?? `opengrep rule ${ruleId} matched`;

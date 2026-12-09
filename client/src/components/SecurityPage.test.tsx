@@ -801,6 +801,56 @@ describe('SecurityPage category tabs and scanner findings', () => {
     await waitFor(() => expect(api.listSecurityFindings).toHaveBeenCalledWith('proj-1', 'open'));
   });
 
+  it('says which IaC engine is missing when the others ran', async () => {
+    const iacRun = (scanner: string, status: string) => ({
+      id: `r-${scanner}`,
+      category: 'iac',
+      scanner,
+      status,
+      started_at: 1,
+      finished_at: Date.now() - 60_000,
+      finding_count: 0,
+      tool_version: status === 'succeeded' ? `${scanner} 1` : null,
+      error: null,
+      unavailable_reason: status === 'unavailable' ? `${scanner} not installed` : null,
+      not_evaluated: [],
+    });
+    (api.getSecurityScanRuns as any).mockResolvedValue(
+      runs({
+        tools: [
+          ...tools(),
+          {
+            engine: 'zizmor',
+            categories: ['iac'],
+            available: false,
+            version: null,
+            reason: 'zizmor not installed',
+          },
+        ],
+        categories: {
+          iac: {
+            enabled: true,
+            latest: [iacRun('trivy', 'succeeded'), iacRun('zizmor', 'unavailable')],
+          },
+        },
+      }),
+    );
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    await waitFor(() => expect(screen.getByTestId('security-run-summary-iac')).toBeInTheDocument());
+    expect(screen.getByTestId('security-run-summary-iac')).toHaveAttribute(
+      'data-status',
+      'partial',
+    );
+    fireEvent.click(screen.getByTestId('security-tab-iac'));
+    expect(screen.getByTestId('security-run-status')).toHaveTextContent(
+      'Some scanners not installed on this Hub',
+    );
+    expect(screen.getByTestId('security-run-missing-engines')).toHaveTextContent(
+      'zizmor not installed',
+    );
+    expect(screen.queryByTestId('security-run-errors')).toBeNull();
+  });
+
   it('shows the plain unavailable state when a scanner is not installed', async () => {
     (api.getSecurityScanRuns as any).mockResolvedValue(
       runs({

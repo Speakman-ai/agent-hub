@@ -16,6 +16,9 @@
  *   / `tfsec:ignore` markers are rewritten, and every Terraform module
  *   source that is not a local `./` or `../` path is replaced by a local
  *   path that does not exist, so no download starts.
+ * - zizmor: the tree holds only the workflow files (`.github/workflows/*.yml`
+ *   and `*.yaml`), so no `zizmor.yml`, `.github/zizmor.yml` or ignore file
+ *   reaches it, and inline `zizmor: ignore[...]` comments are rewritten.
  *
  * Unchanged files are hard links (copies across filesystems); changed files
  * are private copies. The export is never modified.
@@ -27,13 +30,16 @@ import { DISABLED_MODULE_SOURCE, neutralizeTerraformSources } from './hcl-module
 import { checkModuleSourcesWithHclParser } from './hcl-parser-check.js';
 import { TfJsonError, neutralizeTerraformJsonSources } from './tf-json-sources.js';
 
-export type ScanTreeEngine = 'gitleaks' | 'opengrep' | 'trivy';
+export type ScanTreeEngine = 'gitleaks' | 'opengrep' | 'trivy' | 'zizmor';
 
 export { DISABLED_MODULE_SOURCE, neutralizeTerraformJsonSources, neutralizeTerraformSources };
 
 const TRIVY_INLINE_IGNORE_RE = /(trivy|tfsec):(ignore)/gi;
 /** Same length as the marker, so lines and columns in findings do not move. */
 const TRIVY_INLINE_IGNORE_NEUTRAL = '$1_$2';
+/** `# zizmor: ignore[rule]`; the colon becomes `_`, so offsets stay put. */
+const ZIZMOR_INLINE_IGNORE_RE = /(zizmor):(?=\s*ignore)/gi;
+const ZIZMOR_INLINE_IGNORE_NEUTRAL = '$1_';
 // ignoreBOM keeps a BOM in the text, so the checks see the exact bytes Trivy reads.
 const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -41,7 +47,29 @@ const EMPTIED_FILES: Record<ScanTreeEngine, ReadonlySet<string>> = {
   gitleaks: new Set(['.gitleaksignore']),
   opengrep: new Set(['.semgrepignore']),
   trivy: new Set(['trivy.yaml', 'trivy.yml', '.trivyignore', '.trivyignore.yaml']),
+  // Config files never enter zizmor's tree: it takes workflow files only.
+  zizmor: new Set(),
 };
+
+/** Directory holding the workflows zizmor audits, from the repo root. */
+export const WORKFLOWS_DIR = '.github/workflows';
+
+/** A GitHub Actions workflow file: directly in `.github/workflows`, `.yml` or `.yaml`. */
+export function isWorkflowPath(relPath: string): boolean {
+  if (!relPath.startsWith(`${WORKFLOWS_DIR}/`)) return false;
+  const name = relPath.slice(WORKFLOWS_DIR.length + 1);
+  return !name.includes('/') && /\.ya?ml$/i.test(name);
+}
+
+/**
+ * Whether `relPath` enters the engine's tree. Directories are asked too, so
+ * zizmor's walk only descends towards `.github/workflows`.
+ */
+function admits(engine: ScanTreeEngine, relPath: string, isDir: boolean): boolean {
+  if (engine !== 'zizmor') return true;
+  if (isDir) return relPath === '.github' || relPath === WORKFLOWS_DIR;
+  return isWorkflowPath(relPath);
+}
 
 /** The tree could not be made safe; the scan must fail, not run on less input. */
 export class ScanTreeError extends Error {
@@ -58,6 +86,11 @@ async function transform(
   content: Buffer,
 ): Promise<Buffer | null> {
   if (EMPTIED_FILES[engine].has(name)) return Buffer.alloc(0);
+  if (engine === 'zizmor') {
+    const original = content.toString('latin1');
+    const text = original.replace(ZIZMOR_INLINE_IGNORE_RE, ZIZMOR_INLINE_IGNORE_NEUTRAL);
+    return text === original ? null : Buffer.from(text, 'latin1');
+  }
   if (engine !== 'trivy') return null;
   const lower = name.toLowerCase();
   if (lower.endsWith('.tf') || lower.endsWith('.tofu')) {
@@ -117,9 +150,8 @@ async function transformOrThrow(
   }
 }
 
-/** Mirror `src` into the existing empty dir `dest` for `engine`. */
 /**
- * Largest file Trivy's tree takes. Rewriting a file means reading it whole,
+ * Largest file Trivy's (and zizmor's) tree takes. Rewriting a file means reading it whole,
  * and IaC files are small; anything bigger is left out and reported.
  */
 export const MAX_TRIVY_FILE_BYTES = 2 * 1024 * 1024;
@@ -163,13 +195,14 @@ export async function buildScanTree(
   rel = '',
   report: ScanTreeReport = { skipped: [] },
 ): Promise<ScanTreeReport> {
-  // Only Trivy's transforms look at content; the others go by name.
-  const needsContent = engine === 'trivy';
+  // Only Trivy's and zizmor's transforms look at content; the others go by name.
+  const needsContent = engine === 'trivy' || engine === 'zizmor';
   const entries = await readdir(src, { withFileTypes: true });
   for (const entry of entries) {
     const from = path.join(src, entry.name);
     const to = path.join(dest, entry.name);
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+    if (!admits(engine, relPath, entry.isDirectory())) continue;
     if (entry.isDirectory()) {
       await mkdir(to, { mode: 0o700 });
       await buildScanTree(engine, from, to, relPath, report);
