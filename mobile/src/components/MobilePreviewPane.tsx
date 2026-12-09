@@ -11,6 +11,11 @@ import { WebView } from 'react-native-webview';
 import { Maximize2, Minimize2, Monitor, RefreshCw, X } from 'lucide-react-native';
 import { colors } from '../theme/colors';
 import { api } from '../utils/api';
+import {
+  createPreviewViewingReporter,
+  previewRouteFromHref,
+  type PreviewViewingReporter,
+} from '@shared/utils/previewLocation';
 import { getServerBaseUrl, serverAssetSource } from '../utils/config';
 import {
   previewEventUrl,
@@ -103,6 +108,33 @@ function SessionPreviewPane({
   useEffect(() => {
     if (!urlEditing.current) setUrlInput(serverUrl);
   }, [serverUrl]);
+
+  const ready = status === 'ready' && !!src;
+
+  // Tell the agent which page the human is on, so "this page" needs no URL.
+  // The shared reporter retries a report the Hub did not accept. It lives
+  // exactly as long as the WebView: when the preview stops, the report is
+  // cleared instead of renewed for a page nobody sees.
+  const viewingReporter = useRef<PreviewViewingReporter | null>(null);
+  useEffect(() => {
+    if (!ready) return undefined;
+    const reporter = createPreviewViewingReporter({
+      send: (payload) =>
+        api
+          .reportSessionPreviewViewing(sessionId, payload)
+          .then(() => true)
+          .catch(() => false),
+    });
+    viewingReporter.current = reporter;
+    return () => {
+      viewingReporter.current = null;
+      reporter.dispose();
+    };
+  }, [sessionId, ready]);
+  const reportViewing = useCallback((href: string, title?: string) => {
+    const route = previewRouteFromHref(href);
+    if (route) viewingReporter.current?.report({ route, title: title || null });
+  }, []);
 
   useEffect(() => {
     if (previewPaneStatus(liveEvent) !== 'idle') setStarting(false);
@@ -201,8 +233,6 @@ function SessionPreviewPane({
     openUrl(next, null, true);
   };
 
-  const ready = status === 'ready' && !!src;
-
   return (
     <View style={[styles.container, fullscreen && styles.fullscreen]} testID="mobile-preview-pane">
       <View style={styles.header}>
@@ -270,6 +300,7 @@ function SessionPreviewPane({
             originWhitelist={['*']}
             setSupportMultipleWindows={false}
             onError={() => setLoadError('The preview page failed to load.')}
+            onNavigationStateChange={(nav) => reportViewing(nav.url, nav.title)}
           />
         ) : (
           <View style={styles.placeholder}>

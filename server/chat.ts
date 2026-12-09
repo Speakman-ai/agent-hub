@@ -246,6 +246,7 @@ import {
   noteVerificationGateAtTurnEnd,
   pendingVerificationNotice,
 } from './verification-turn-note.js';
+import { previewViewingNotice } from './preview/preview-viewing.js';
 import type { DevServerRuntime } from './preview/dev-server-runtime.js';
 import {
   detectSkillBlock as detectSkillInvokeBlock,
@@ -5462,6 +5463,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const branchNotice = takeBranchFollowNotice(sessionId);
       if (branchNotice) {
         cliContent = `${branchNotice}\n\n${cliContent}`;
+      }
+      const previewNotice = previewViewingNotice(sessionId);
+      if (previewNotice) {
+        cliContent = `${previewNotice}\n\n${cliContent}`;
       }
       const verificationNotice = await pendingVerificationNotice(sessionId, verificationDeps());
       if (verificationNotice) {

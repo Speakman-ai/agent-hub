@@ -34290,6 +34290,76 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/preview/viewing:
+    put:
+      tags:
+        - Sessions
+      summary: Report the page the human is viewing in the preview pane
+      description: "Called by the preview pane as the human browses the session's preview. The route leads each chat turn as a note, and the `preview` tool's browser moves to it before its next action. Held in memory only. A pane renews its report every 5 minutes; one not renewed for 15 minutes stops counting. Send `route: null` when the pane closes."
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                route:
+                  type: string
+                  nullable: true
+                  description: Path within the preview app (pathname, query and hash), starting with `/`. `null` clears it.
+                title:
+                  type: string
+                  description: Document title of the page.
+                viewerId:
+                  type: string
+                  description: "Id of the reporting pane instance (1-64 of `A-Za-z0-9_-`). With `seq`, orders its reports: a report whose `seq` is not above the last one seen from that pane is ignored."
+                seq:
+                  type: integer
+                  minimum: 0
+                  description: Per-pane counter, increased on every report including renewals. Required with `viewerId`.
+              required:
+                - route
+      responses:
+        "200":
+          description: Recorded (or cleared).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  route:
+                    type: string
+                    nullable: true
+                  applied:
+                    type: boolean
+                    description: False when the report was older than one already seen from the same pane.
+                required:
+                  - ok
+                  - route
+                  - applied
+        "400":
+          description: route is not a path starting with `/`, or viewerId/seq is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "404":
+          description: Session not found or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
   /api/sessions/{sessionId}/preview/stop:
     post:
       tags:

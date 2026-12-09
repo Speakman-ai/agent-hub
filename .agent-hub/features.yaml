@@ -342,9 +342,12 @@ features:
     proof:
       - The button reads "Starting preview…" and then "Restart preview"
       - The preview pane shows the running app
+      - After browsing to another page in the preview and asking the agent about "this page", the agent names that page's route
     paths:
       - client/src/components/SessionPreviewStartButton.tsx
       - client/src/components/SessionPreviewPane.tsx
+      - client/src/hooks/usePreviewViewingReport.ts
+      - shared/utils/previewLocation.ts
       - client/src/components/DevServerSection.tsx
       - server/preview/**
       - server/routes/preview-instances.ts

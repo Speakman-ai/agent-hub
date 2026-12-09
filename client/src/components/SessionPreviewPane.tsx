@@ -40,6 +40,7 @@ import {
 } from '../utils/sessionPreviewState';
 import { getApiBase, getAuthHeaders } from '../utils/connection';
 import { gatewayProjectHeaders } from '../utils/gatewayProject';
+import { usePreviewViewingReport } from '../hooks/usePreviewViewingReport';
 
 /**
  * SessionPreviewPane
@@ -595,6 +596,10 @@ export default function SessionPreviewPane({
   }, [baseIframeSrc, proxySessionId, iframeKey]);
 
   const iframeSrc = ticketedSrc;
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const iframeShown = state.status === 'ready' && popMode === null && access !== 'elsewhere';
+  // Tells the agent which page the human is on, so "this page" needs no URL.
+  usePreviewViewingReport(sessionId, iframeRef, iframeShown && Boolean(iframeSrc));
   useEffect(() => {
     if (state.status !== 'ready' || refreshAt == null) return;
     setIframeKey((k: any) => k + 1);
@@ -890,8 +895,9 @@ export default function SessionPreviewPane({
             </p>
           </div>
         )}
-        {state.status === 'ready' && popMode === null && access !== 'elsewhere' && (
+        {iframeShown && (
           <iframe
+            ref={iframeRef}
             key={`${state.previewId}:${iframeKey}`}
             src={iframeSrc}
             title={`Preview ${state.route || '/'}`}
