@@ -31,8 +31,10 @@ import {
   FolderPlus,
   CheckCheck,
   Laptop,
+  Target,
 } from 'lucide-react';
 import { isSessionPinned, pinnedSessionsFirst } from '@shared/utils/sessionPins';
+import { isEpicModeSession } from '@shared/utils/epicPlanning';
 import {
   groupSessionsByFolder,
   type SessionFolderListingWire,
@@ -923,9 +925,8 @@ export default function Sidebar({
                                       ids.has(s.id) && (!agentCollapsed || isSessionActionable(s)),
                                   );
                                 };
-                                // Running epics stay visible in actionable-only mode.
                                 const sectionHasContent = (section: SessionRunSection) =>
-                                  section.epics.length > 0 || sectionSessions(section).length > 0;
+                                  sectionSessions(section).length > 0;
                                 if (agentCollapsed && !run.sections.some(sectionHasContent)) {
                                   return null;
                                 }
@@ -1064,6 +1065,16 @@ export default function Sidebar({
                                                     : undefined
                                               }
                                             />
+                                            {isEpicModeSession(session) && (
+                                              <span
+                                                className="flex items-center flex-shrink-0 text-violet-400"
+                                                title="Epic mode"
+                                                aria-label="Epic mode"
+                                                data-testid={`session-epic-icon-${session.id}`}
+                                              >
+                                                <Target size={10} />
+                                              </span>
+                                            )}
                                             {subagentsBySession[session.id]?.running > 0 && (
                                               <span
                                                 className="flex items-center gap-0.5 text-[9px] text-indigo-400 flex-shrink-0"
@@ -1519,18 +1530,13 @@ export default function Sidebar({
                         );
                       };
 
-                      const fallbackAgent =
-                        visibleAgents.find((a: any) => a.role === 'dev') || visibleAgents[0];
                       return (
                         <ProjectSessionSections
                           key={`${getServerBase()}:${collapseAccountKey}:${project.id}:${project.remoteLink?.hubUrl || ''}:${project.remoteLink?.projectId || ''}`}
                           project={project}
-                          agentIds={visibleAgents.map((a: any) => a.id)}
-                          fallbackAgentId={fallbackAgent?.id}
                           scopeKey={`${getServerBase()}:${collapseAccountKey}`}
                           refreshKey={kanbanRefreshKey}
                           onNewSession={onNewSession}
-                          onNavigate={onNavigate}
                         >
                           {(forAgent) =>
                             visibleAgents.map((agent: any) =>

@@ -90,6 +90,7 @@ vi.mock('lucide-react-native', () => ({
   Laptop: nativeHost('Laptop'),
   Pin: nativeHost('Pin'),
   PinOff: nativeHost('PinOff'),
+  Target: nativeHost('Target'),
   Folder: nativeHost('Folder'),
   FolderInput: nativeHost('FolderInput'),
   FolderPlus: nativeHost('FolderPlus'),
@@ -752,7 +753,7 @@ describe('mobile DrawerContent session folders', () => {
 });
 
 describe('mobile run sections', () => {
-  it('groups machine sessions and epics, targets creation, and blocks an offline machine', async () => {
+  it('groups machine sessions, targets creation, and blocks an offline machine', async () => {
     const previous = { ...testState.app };
     const { publishDesktopRunnerStatus } = await import('@shared/utils/desktopRunSession');
     const nav = navigation();
@@ -768,14 +769,6 @@ describe('mobile run sections', () => {
     testState.api.getProjectDesktopRunners.mockResolvedValue({
       runners: [{ machineId: 'mac', machineName: 'Ryan Mac', linked: true }],
     });
-    testState.api.getEpics.mockResolvedValue([
-      {
-        id: 'e',
-        name: 'Machine epic',
-        manager_state: 'orchestrating',
-        run_target_machine_id: 'mac',
-      },
-    ]);
     testState.navGroups = () => [];
     Object.assign(testState.app, {
       agents: [{ id: 'agent-1', projectId: 'project-1', name: 'Agent', color: '#fff' }],
@@ -804,7 +797,6 @@ describe('mobile run sections', () => {
       const local = renderer.root.findByProps({ testID: 'session-section-agent-1-machine:mac' });
       const cloud = renderer.root.findByProps({ testID: 'session-section-agent-1-cloud' });
       expect(texts(local)).toContain('Local chat');
-      expect(texts(local)).toContain('Machine epic');
       expect(texts(cloud)).not.toContain('Local chat');
       await TestRenderer.act(async () =>
         local.findByProps({ accessibilityLabel: 'New session in Ryan Mac' }).props.onPress(),
@@ -914,7 +906,7 @@ describe('mobile drawer: selected project only, agents nest their run locations'
     }
   });
 
-  it('keeps a running epic visible when the agent shows actionable sessions only', async () => {
+  it('marks Epic mode sessions with an icon and no longer lists running epics', async () => {
     testState.api.getEpics.mockResolvedValue([
       {
         id: 'e',
@@ -928,9 +920,10 @@ describe('mobile drawer: selected project only, agents nest their run locations'
       agents: [{ id: 'agent-1', projectId: 'project-1', name: 'Agent', color: '#fff' }],
       activeAgentId: 'agent-1',
       archivedSessions: [],
-      activeTasks: {},
-      changesReady: {},
-      sessions: [{ id: 'idle', name: 'Idle chat' }],
+      sessions: [
+        { id: 'scope', name: 'Plan the launch', session_mode: 'scoping' },
+        { id: 'chat', name: 'Plain chat' },
+      ],
     });
     const renderer = await renderDrawer(navigation());
     try {
@@ -938,12 +931,9 @@ describe('mobile drawer: selected project only, agents nest their run locations'
         renderer.root.findByProps({ accessibilityLabel: 'Expand Agent sessions' }).props.onPress(),
       );
       await flush();
-      await TestRenderer.act(async () =>
-        renderer.root.findByProps({ accessibilityLabel: 'Show actionable only' }).props.onPress(),
-      );
-      expect(texts(renderer.root)).not.toContain('Idle chat');
-      const cloud = renderer.root.findByProps({ testID: 'session-section-agent-1-cloud' });
-      expect(texts(cloud)).toContain('Running epic');
+      expect(hostRows(renderer, 'session-epic-icon-scope')).toHaveLength(1);
+      expect(hostRows(renderer, 'session-epic-icon-chat')).toHaveLength(0);
+      expect(texts(renderer.root)).not.toContain('Running epic');
     } finally {
       TestRenderer.act(() => renderer.unmount());
       testState.api.getEpics.mockResolvedValue([]);

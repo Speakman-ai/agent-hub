@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { epicsForAgent, sessionRunSections } from './sessionRunSections';
+import { sessionRunSections } from './sessionRunSections';
 import { applyDesktopRunnerStatus } from './desktopRunSession';
 
 const cloud = { id: 'cloud' };
@@ -26,11 +26,10 @@ describe('sessionRunSections', () => {
     expect(changed[0].runner_online).toBe(false);
     expect(changed[1]).toBe(b);
   });
-  it('keeps unlinked desktop sessions and epics in one Local section', () => {
+  it('keeps unlinked desktop sessions in one Local section', () => {
     const sections = sessionRunSections({
       localOnly: true,
       sessions: [cloud, local],
-      epics: [{ id: 'epic', name: 'Epic', run_target_machine_id: 'mac' }],
     });
     expect(sections).toHaveLength(1);
     expect(sections[0]).toMatchObject({
@@ -39,7 +38,6 @@ describe('sessionRunSections', () => {
       createOptions: {},
       blockedReason: null,
     });
-    expect(sections[0].epics).toHaveLength(1);
   });
 
   it('separates Cloud, this machine, and other machines without dropping sessions', () => {
@@ -74,22 +72,6 @@ describe('sessionRunSections', () => {
     expect(sections[2].blockedReason).toBe('Local sessions are turned off on Ryan Mac');
   });
 
-  it('places epics by worker target even when the manager runs elsewhere', () => {
-    const epic = {
-      id: 'epic',
-      name: 'Epic',
-      run_target_machine_id: 'mac',
-      run_target_machine_name: 'Ryan Mac',
-    };
-    const sections = sessionRunSections({
-      sessions: [cloud],
-      epics: [epic, { id: 'hub', name: 'Hub' }],
-    });
-    expect(sections[0].epics.map((e) => e.id)).toEqual(['hub']);
-    expect(sections[1].epics).toEqual([epic]);
-    expect(sections[1].blockedReason).toContain('not connected');
-  });
-
   it("never adds a section for another person's machine", () => {
     // As the Hub sends them to a viewer who does not own the machine.
     const theirSession = {
@@ -100,24 +82,14 @@ describe('sessionRunSections', () => {
       runner_machine_other_person: true,
       runner_online: false,
     };
-    const theirEpic = {
-      id: 'their-epic',
-      name: 'Theirs',
-      run_target_machine_id: null,
-      run_target_machine_name: "another person's computer",
-      run_target_other_person: true,
-    };
     const sections = sessionRunSections({
       sessions: [cloud, theirSession],
-      epics: [theirEpic],
       runners: [machine],
     });
     expect(sections.map((s) => s.key)).toEqual(['cloud', 'machine:mac']);
     expect(sections[0].sessions).toEqual([cloud, theirSession]);
-    expect(sections[0].epics).toEqual([theirEpic]);
     expect(sections[0].blockedReason).toBeNull();
     expect(sections[1].sessions).toEqual([]);
-    expect(sections[1].epics).toEqual([]);
   });
 
   it('fails closed when the runner listing fails even if session status is stale online', () => {
@@ -126,24 +98,5 @@ describe('sessionRunSections', () => {
       runnerError: 'Hub unreachable',
     });
     expect(sections[1].blockedReason).toBe('Hub unreachable');
-  });
-});
-
-describe('epicsForAgent', () => {
-  const epics = [
-    { id: 'dev-epic', name: 'Dev', manager_agent_id: 'dev' },
-    { id: 'docs-epic', name: 'Docs', manager_agent_id: 'docs' },
-    { id: 'orphan', name: 'No manager' },
-    { id: 'hidden', name: 'Hidden manager', manager_agent_id: 'reviewer' },
-  ];
-  const ids = ['dev', 'docs'];
-
-  it('lists each epic under exactly one agent', () => {
-    expect(epicsForAgent(epics, 'dev', ids, 'dev').map((e) => e.id)).toEqual([
-      'dev-epic',
-      'orphan',
-      'hidden',
-    ]);
-    expect(epicsForAgent(epics, 'docs', ids, 'dev').map((e) => e.id)).toEqual(['docs-epic']);
   });
 });

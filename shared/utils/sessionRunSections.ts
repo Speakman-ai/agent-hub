@@ -3,19 +3,9 @@ import {
   isOtherPersonsMachine,
   type DesktopRunSessionFields,
 } from './desktopRunSession';
-import type { EpicRunTargetFields } from './epicRunTarget';
 
 export interface SectionSession extends DesktopRunSessionFields {
   id: string;
-}
-export interface SectionEpic extends EpicRunTargetFields {
-  id: string;
-  name: string;
-  manager_state?: string;
-  autonomous?: number;
-  autonomous_running?: number;
-  /** Agent of the epic's manager session; the epic is listed under that agent. */
-  manager_agent_id?: string | null;
 }
 export interface SectionRunner {
   machineId: string;
@@ -29,7 +19,6 @@ export interface SessionRunSection<S = SectionSession> {
   key: string;
   label: string;
   sessions: S[];
-  epics: SectionEpic[];
   createOptions: SectionCreateOptions;
   blockedReason: string | null;
 }
@@ -37,29 +26,24 @@ export interface SessionRunSection<S = SectionSession> {
 /** One assignment for web, desktop and mobile. Input order within each section is preserved. */
 export function sessionRunSections<S extends SectionSession>({
   sessions = [],
-  epics = [],
   runners = [],
   localOnly = false,
   clientMachineId = null,
   runnerError = null,
 }: {
   sessions?: S[];
-  epics?: SectionEpic[];
   runners?: SectionRunner[];
   localOnly?: boolean;
   clientMachineId?: string | null;
   runnerError?: string | null;
 }): SessionRunSection<S>[] {
   if (localOnly) {
-    return [
-      { key: 'local', label: 'Local', sessions, epics, createOptions: {}, blockedReason: null },
-    ];
+    return [{ key: 'local', label: 'Local', sessions, createOptions: {}, blockedReason: null }];
   }
   const cloud: SessionRunSection<S> = {
     key: 'cloud',
     label: 'Cloud',
     sessions: [],
-    epics: [],
     createOptions: {},
     blockedReason: null,
   };
@@ -73,7 +57,6 @@ export function sessionRunSections<S extends SectionSession>({
       key: `machine:${id}`,
       label: id === clientMachineId ? 'Local this machine' : label,
       sessions: [],
-      epics: [],
       createOptions: { runner: { kind: 'desktop', machineId: id } },
       blockedReason:
         runnerError ||
@@ -102,28 +85,5 @@ export function sessionRunSections<S extends SectionSession>({
       section.blockedReason = desktopRunOfflineReason(session) || section.blockedReason;
     }
   }
-  for (const epic of epics) {
-    const id = epic.run_target_other_person ? null : epic.run_target_machine_id;
-    const section = id ? machine(id, epic.run_target_machine_name) : cloud;
-    section.epics.push(epic);
-  }
   return [cloud, ...machines.values()];
-}
-
-/**
- * The epics listed under one agent. An epic shows under its manager's agent;
- * one with no manager among `agentIds` shows under `fallbackAgentId`, so every
- * epic appears exactly once in the project.
- */
-export function epicsForAgent(
-  epics: SectionEpic[],
-  agentId: string,
-  agentIds: readonly string[],
-  fallbackAgentId: string | null | undefined,
-): SectionEpic[] {
-  return epics.filter((epic) => {
-    const owner = epic.manager_agent_id;
-    if (owner && agentIds.includes(owner)) return owner === agentId;
-    return agentId === fallbackAgentId;
-  });
 }

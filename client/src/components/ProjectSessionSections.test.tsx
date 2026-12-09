@@ -7,7 +7,6 @@ const state = vi.hoisted(() => ({
   localUi: false,
   machineId: null as string | null,
   getProjectDesktopRunners: vi.fn(),
-  getEpics: vi.fn(),
 }));
 vi.mock('../utils/api', () => ({ api: state }));
 vi.mock('../utils/codeMode', () => ({ isDesktopLocalUi: () => state.localUi }));
@@ -25,10 +24,7 @@ const devSessions = [
 const props = () => ({
   project: { id: 'p', remoteLink: { gateway: true } },
   scopeKey: 'alice',
-  agentIds: ['dev'],
-  fallbackAgentId: 'dev',
   onNewSession: vi.fn(),
-  onNavigate: vi.fn(),
   children: (forAgent: any) =>
     forAgent('dev', devSessions).render((section: any) =>
       section.sessions.map((s: any) => <span key={s.id}>{s.id}</span>),
@@ -38,7 +34,6 @@ beforeEach(() => {
   state.localUi = false;
   state.machineId = null;
   state.getProjectDesktopRunners.mockReset().mockResolvedValue({ runners: [mac] });
-  state.getEpics.mockReset().mockResolvedValue([]);
 });
 
 describe('project run sections', () => {
@@ -81,26 +76,14 @@ describe('project run sections', () => {
     expect(state.getProjectDesktopRunners).not.toHaveBeenCalled();
   });
 
-  it('shows empty online machines on web, running epics at their target, and offline reasons', async () => {
+  it('shows empty online machines on web and offline reasons', async () => {
     state.getProjectDesktopRunners.mockResolvedValue({
       runners: [mac, { machineId: 'pc', machineName: 'PC', linked: true }],
     });
-    state.getEpics.mockResolvedValue([
-      {
-        id: 'e',
-        name: 'Running epic',
-        manager_state: 'orchestrating',
-        run_target_machine_id: 'mac',
-      },
-      { id: 'paused', name: 'Paused epic', manager_state: 'planning' },
-    ]);
     const p = props();
     render(<ProjectSessionSections {...p} />);
     expect(await screen.findByRole('region', { name: 'PC' })).toBeInTheDocument();
     const local = screen.getByRole('region', { name: 'Ryan Mac' });
-    fireEvent.click(within(local).getByRole('button', { name: 'Running epic' }));
-    expect(p.onNavigate).toHaveBeenCalledWith('epic:p:e');
-    expect(screen.queryByText('Paused epic')).not.toBeInTheDocument();
     state.getProjectDesktopRunners.mockResolvedValue({ runners: [] });
     await act(async () =>
       publishDesktopRunnerStatus({
@@ -138,18 +121,9 @@ describe('project run sections', () => {
     expect(p.onNewSession).not.toHaveBeenCalled();
   });
 
-  it("nests each agent's sessions and epics under its own sections and creates for that agent", async () => {
+  it("nests each agent's sessions under its own sections and creates for that agent", async () => {
     state.localUi = true;
     state.machineId = 'mac';
-    state.getEpics.mockResolvedValue([
-      {
-        id: 'docs-epic',
-        name: 'Docs epic',
-        manager_state: 'orchestrating',
-        manager_agent_id: 'docs',
-      },
-      { id: 'orphan', name: 'Orphan epic', autonomous: 1 },
-    ]);
     const onNewSession = vi.fn();
     const byAgent: Record<string, any[]> = {
       dev: [
@@ -165,10 +139,7 @@ describe('project run sections', () => {
       <ProjectSessionSections
         project={{ id: 'p', remoteLink: { gateway: true } }}
         scopeKey="alice"
-        agentIds={['dev', 'docs']}
-        fallbackAgentId="dev"
         onNewSession={onNewSession}
-        onNavigate={vi.fn()}
       >
         {(forAgent) =>
           ['dev', 'docs'].map((id) => (
@@ -182,14 +153,14 @@ describe('project run sections', () => {
       </ProjectSessionSections>,
     );
     const docs = screen.getByTestId('agent-docs');
-    await within(docs).findByText('Docs epic');
+    await waitFor(() =>
+      expect(within(docs).queryByText('Checking connected machines...')).not.toBeInTheDocument(),
+    );
     const docsCloud = within(docs).getByRole('region', { name: 'Cloud' });
     const docsLocal = within(docs).getByRole('region', { name: 'Local this machine' });
     expect(within(docsCloud).getByText('docs-cloud')).toBeInTheDocument();
     expect(within(docsLocal).getByText('docs-local')).toBeInTheDocument();
     expect(within(docs).queryByText(/^dev-/)).not.toBeInTheDocument();
-    expect(within(docs).queryByText('Orphan epic')).not.toBeInTheDocument();
-    expect(within(screen.getByTestId('agent-dev')).getByText('Orphan epic')).toBeInTheDocument();
     await act(async () =>
       fireEvent.click(
         within(docsLocal).getByRole('button', { name: 'New session in Local this machine' }),
@@ -203,6 +174,5 @@ describe('project run sections', () => {
       fireEvent.click(within(devCloud).getByRole('button', { name: 'New session in Cloud' })),
     );
     expect(onNewSession).toHaveBeenLastCalledWith('dev');
-    expect(state.getEpics).toHaveBeenCalledTimes(1);
   });
 });

@@ -16,9 +16,10 @@ import {
   TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { FolderInput, Laptop, Pin, PinOff } from 'lucide-react-native';
+import { FolderInput, Laptop, Pin, PinOff, Target } from 'lucide-react-native';
 import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
 import { isSessionPinned, pinnedSessionsFirst } from '@shared/utils/sessionPins';
+import { isEpicModeSession } from '@shared/utils/epicPlanning';
 import { groupSessionsByFolder } from '@shared/utils/sessionFolders';
 import { bulkEpicCloseConfirmMessage } from '@shared/utils/epicCloseConfirm';
 import { createUseSessionFolders } from '@shared/hooks/useSessionFolders';
@@ -452,6 +453,14 @@ export default function DrawerContent({ navigation }: any) {
                 testID={`session-state-icon-${session.id}`}
                 pollerNextRunAt={session.poller_next_run_at}
               />
+              {isEpicModeSession(session) && (
+                <Target
+                  size={10}
+                  color={colors.purple400}
+                  accessibilityLabel="Epic mode"
+                  testID={`session-epic-icon-${session.id}`}
+                />
+              )}
               {isSessionPinned(session) && (
                 <Pin
                   size={10}
@@ -543,9 +552,7 @@ export default function DrawerContent({ navigation }: any) {
           ids.has(s.id) && (!actionableOnly || isSidebarSessionActionable(s, sessionFlags)),
       );
     };
-    // Running epics stay visible in actionable-only mode.
-    const sectionHasContent = (section: SessionRunSection) =>
-      section.epics.length > 0 || sectionSessions(section).length > 0;
+    const sectionHasContent = (section: SessionRunSection) => sectionSessions(section).length > 0;
     const hasVisibleSessions = run.sections.some(sectionHasContent);
     const isActive = activeAgentId === agent.id;
     const review = project?.mode === 'workflow' ? null : activeReviews?.[agent.name];
@@ -1088,28 +1095,16 @@ export default function DrawerContent({ navigation }: any) {
                     a.projectId === project.id && a.active !== false && !isSidebarHiddenAgent(a),
                 );
                 if (projectAgents.length === 0) return null;
-                const fallbackAgent =
-                  projectAgents.find((a: any) => a.role === 'dev') || projectAgents[0];
                 return (
                   <View key={project.id} testID={`drawer-project-row-${project.id}`}>
                     <ProjectSessionSections
                       key={`${getApiBaseUrl()}:${collapseAccountKey}:${project.id}`}
                       projectId={project.id}
-                      agentIds={projectAgents.map((a: any) => a.id)}
-                      fallbackAgentId={fallbackAgent?.id}
                       scopeKey={`${getApiBaseUrl()}:${collapseAccountKey}`}
                       refreshKey={kanbanRefreshKey}
                       onNewSession={async (agentId: string, options?: SectionCreateOptions) => {
                         await handleNewSession(agentId, options);
                         navigation.navigate('Chat');
-                        navigation.closeDrawer();
-                      }}
-                      onOpenEpic={(epicId) => {
-                        navigation.navigate('EpicDetail', {
-                          projectId: project.id,
-                          project,
-                          epicId,
-                        });
                         navigation.closeDrawer();
                       }}
                     >
