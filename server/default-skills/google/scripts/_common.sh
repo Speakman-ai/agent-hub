@@ -209,7 +209,7 @@ google_api() {
   # preserving curl's real exit code.
   http_code="$(
     curl -sS -X "$method" \
-      "${headers[@]}" \
+      ${headers[@]+"${headers[@]}"} \
       -o "$body_file" \
       -w '%{http_code}' \
       "${AGENT_HUB_URL}${path}" \

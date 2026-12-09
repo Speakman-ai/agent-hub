@@ -83,7 +83,7 @@ set_text() {
   set_str "$1" "$text"
 }
 body() {
-  jq -cn "${JQ_ARGS[@]}" "$JQ_FILTER"
+  jq -cn ${JQ_ARGS[@]+"${JQ_ARGS[@]}"} "$JQ_FILTER"
 }
 
 valid_id() {
@@ -256,7 +256,7 @@ cmd_result() {
       --notes) set_text notes "$2" ;;
       --screenshot)
         IFS=',' read -r -a parts <<<"$2"
-        for s in "${parts[@]}"; do
+        for s in ${parts[@]+"${parts[@]}"}; do
           s="${s//[[:space:]]/}"
           [[ -z "$s" ]] && continue
           valid_id "$s" "screenshot artifact id"
@@ -277,7 +277,7 @@ cmd_result() {
   set_str caseId "$case_id"
   set_str verdict "$verdict"
   if [[ ${#shots[@]} -gt 0 ]]; then
-    set_json screenshotArtifactIds "$(printf '%s\n' "${shots[@]}" | jq -R . | jq -cs .)"
+    set_json screenshotArtifactIds "$(printf '%s\n' ${shots[@]+"${shots[@]}"} | jq -R . | jq -cs .)"
   fi
   ah_api POST "$(plans_path)/$plan/runs/$run/results" -d "$(body)"
 }

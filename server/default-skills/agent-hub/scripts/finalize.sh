@@ -22,6 +22,10 @@
 #   PROJECT_ID             required for `output` / `failed` (project-scoped
 #                          step-output endpoint).
 #
+# Desktop-run sessions: the run lives on the Hub that owns the session. The
+# desktop app's server forwards these reads there, so the output is the Hub's
+# run, not the empty local state.
+#
 # Endpoints wrapped:
 #   GET /api/sessions/:sessionId/finalize-runs/latest
 #   GET /api/projects/:projectId/finalize/:runId/steps/:stepIndex/output
@@ -176,7 +180,7 @@ case "$cmd" in
       echo "No failed steps on the latest run ($runid)."
       exit 0
     fi
-    for idx in "${failed_idxs[@]}"; do
+    for idx in ${failed_idxs[@]+"${failed_idxs[@]}"}; do
       echo "──────────────────────────────────────────────────────────"
       echo "FAILED step #$idx  (run $runid)"
       echo "──────────────────────────────────────────────────────────"

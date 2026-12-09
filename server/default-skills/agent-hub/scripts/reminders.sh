@@ -92,7 +92,7 @@ case "$cmd" in
     [[ -n "$notes" ]] && args+=("notes=$notes")
     [[ -n "${AGENT_HUB_SESSION_ID:-}" ]] && args+=("sessionId=$AGENT_HUB_SESSION_ID")
     # Build the body first so a serialization failure aborts before any request.
-    body="$(json_body "${args[@]}")"
+    body="$(json_body ${args[@]+"${args[@]}"})"
     hub_api POST /api/me/reminders -d "$body"
     ;;
   list)

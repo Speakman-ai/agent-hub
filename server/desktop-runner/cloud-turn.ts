@@ -25,7 +25,14 @@ import {
   buildRunCancelledSystemMessage,
   consumeSessionTermination,
   peekSessionTermination,
+  type ProcessTerminationReason,
 } from '../process-termination.js';
+import {
+  notifyFinalizeSessionSpawnFailed,
+  notifyFinalizeSessionTurnEnd,
+  shouldNotifyFinalizeOfTermination,
+} from '../finalize/turn-end.js';
+import type { TurnEndDetail } from '../finalize/fix-dispatch.js';
 import type { BroadcastFn, ToolResultEvent } from '../types.js';
 import {
   turnRulesFitTransport,
@@ -231,8 +238,14 @@ export const CONVERSATION_RESET_EVENT = 'conversation_reset';
 
 export type DesktopRunnerTurnOutcome =
   | { status: 'completed' }
-  | { status: 'cancelled' }
-  | { status: 'failed'; disconnected: boolean; delivered: boolean };
+  | { status: 'cancelled'; terminationReason?: ProcessTerminationReason }
+  | {
+      status: 'failed';
+      disconnected: boolean;
+      delivered: boolean;
+      /** The machine was busy and the caller queued the message to run later. */
+      requeued?: boolean;
+    };
 
 /**
  * Whether the machine never got the turn and is still reachable, so a
@@ -243,7 +256,52 @@ export function desktopTurnNeverRan(outcome: DesktopRunnerTurnOutcome): boolean 
   return outcome.status === 'failed' && !outcome.delivered && !outcome.disconnected;
 }
 
+/**
+ * The Finalize turn-end signal a finished machine turn sends, or null for
+ * none. A Finalize fix or rebase-conflict wait on the Hub settles on it, as
+ * it does for a turn the Hub ran itself; without it the review loop never
+ * learns the fix turn ended.
+ */
+export function finalizeSignalForDesktopTurn(
+  outcome: DesktopRunnerTurnOutcome,
+): { outcome: 'turn_ended' } | { outcome: 'spawn_failed'; detail?: TurnEndDetail } | null {
+  if (outcome.status === 'completed') return { outcome: 'turn_ended' };
+  if (outcome.status === 'cancelled') {
+    const reason = outcome.terminationReason ?? 'user_cancel';
+    // A Hub shutdown leaves the wait open so boot recovery re-runs it.
+    if (!shouldNotifyFinalizeOfTermination(reason)) return null;
+    return { outcome: 'spawn_failed', detail: { terminationReason: reason } };
+  }
+  // A queued message runs later, and that turn's end settles the wait.
+  if (outcome.requeued) return null;
+  return { outcome: 'spawn_failed' };
+}
+
+function notifyFinalizeOfDesktopTurn(sessionId: string, outcome: DesktopRunnerTurnOutcome): void {
+  const signal = finalizeSignalForDesktopTurn(outcome);
+  if (!signal) return;
+  if (signal.outcome === 'turn_ended') notifyFinalizeSessionTurnEnd(sessionId);
+  else notifyFinalizeSessionSpawnFailed(sessionId, signal.detail);
+}
+
 export async function runDesktopRunnerTurn(
+  deps: DesktopTurnDeps,
+  args: DesktopTurnArgs,
+): Promise<DesktopRunnerTurnOutcome> {
+  const outcome = await runDesktopRunnerTurnUnsignalled(deps, args);
+  try {
+    notifyFinalizeOfDesktopTurn(args.sessionId, outcome);
+  } catch (err) {
+    (deps.logger ?? console).warn(
+      `[desktop-runner] Finalize turn-end notify for ${args.sessionId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+  return outcome;
+}
+
+async function runDesktopRunnerTurnUnsignalled(
   deps: DesktopTurnDeps,
   args: DesktopTurnArgs,
 ): Promise<DesktopRunnerTurnOutcome> {
@@ -547,7 +605,10 @@ export async function runDesktopRunnerTurn(
       });
     }
     if (cancelled) {
-      outcome = { status: 'cancelled' };
+      const reason = peekSessionTermination(sessionId) ?? unexplainedCancel ?? null;
+      outcome = reason
+        ? { status: 'cancelled', terminationReason: reason }
+        : { status: 'cancelled' };
       deps.broadcast({ type: 'interrupted', sessionId });
     } else if (errored) outcome = { status: 'failed', disconnected: false, delivered: true };
     else if (!replied) {
@@ -578,7 +639,7 @@ export async function runDesktopRunnerTurn(
       args.onMachineBusy?.(errorText(err, machineLabel(target)))
     ) {
       // Refused before it ran: the message waits in the queue instead.
-      outcome = { status: 'failed', disconnected: false, delivered: false };
+      outcome = { status: 'failed', disconnected: false, delivered: false, requeued: true };
       return outcome;
     }
     const disconnected =

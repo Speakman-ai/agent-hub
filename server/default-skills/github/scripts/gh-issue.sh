@@ -43,7 +43,7 @@ cmd_create() {
   [[ -n "$assignee" ]]  && args+=(--assignee "$assignee")
   [[ -n "$milestone" ]] && args+=(--milestone "$milestone")
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------
@@ -71,7 +71,7 @@ cmd_list() {
   [[ -n "$assignee" ]] && args+=(--assignee "$assignee")
   [[ -n "$repo" ]]     && args+=(--repo "$repo")
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------

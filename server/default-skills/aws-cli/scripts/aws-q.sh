@@ -53,7 +53,7 @@ echo "" >&2
 # Run the command; capture output for masking without letting set -e abort on failure.
 # Using || so set -e does not fire; mask_secrets() runs on both success and error output.
 EXIT_CODE=0
-OUTPUT="$(aws_cmd "${REMAINING_ARGS[@]}" 2>&1)" || EXIT_CODE=$?
+OUTPUT="$(aws_cmd ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"} 2>&1)" || EXIT_CODE=$?
 
 # Mask any accidental credential material in both success and error output.
 SAFE_OUTPUT="$(mask_secrets "${OUTPUT}")"

@@ -498,7 +498,12 @@ describe('runDesktopRunnerTurn', () => {
     });
     const outcome = await run;
     expect(onMachineBusy).toHaveBeenCalledWith(expect.stringContaining('running for 4 min'));
-    expect(outcome).toEqual({ status: 'failed', disconnected: false, delivered: false });
+    expect(outcome).toEqual({
+      status: 'failed',
+      disconnected: false,
+      delivered: false,
+      requeued: true,
+    });
     expect(t.messages).toEqual([]);
     expect(t.broadcasts.some((b) => b.type === 'error')).toBe(false);
     expect(t.activeProcesses.has('s1')).toBe(false);

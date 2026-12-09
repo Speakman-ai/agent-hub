@@ -145,7 +145,7 @@ cmd_start() {
   #   bg.sh start bash -lc 'echo "$FOO"'
   # stays a single `echo "$FOO"` argument to `bash -lc`.
   local command="" part i ch quoted
-  for part in "${parts[@]}"; do
+  for part in ${parts[@]+"${parts[@]}"}; do
     quoted="'"
     for ((i = 0; i < ${#part}; i++)); do
       ch=${part:i:1}

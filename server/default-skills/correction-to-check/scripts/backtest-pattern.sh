@@ -52,7 +52,7 @@ git rev-parse --verify -q "$base^{commit}" >/dev/null || { echo "backtest-patter
 echo "== Current tree (cleanup list) =="
 # git grep exits 1 for "no match"; anything else means the scan did not run.
 set +e
-tree_hits=$(git grep --untracked -nE -e "$pattern" -- "${paths[@]}")
+tree_hits=$(git grep --untracked -nE -e "$pattern" -- ${paths[@]+"${paths[@]}"})
 grep_status=$?
 set -e
 if [[ $grep_status -gt 1 ]]; then
@@ -92,7 +92,7 @@ while read -r sha; do
   scanned=$((scanned + 1))
   # Hunk-aware parse: a line is a file header only between hunks, so an added
   # line whose text starts with "++" is never mistaken for "+++ b/path".
-  hits=$(git diff --no-color --no-ext-diff --unified=0 "$parent" "$sha" -- "${paths[@]}" |
+  hits=$(git diff --no-color --no-ext-diff --unified=0 "$parent" "$sha" -- ${paths[@]+"${paths[@]}"} |
     BACKTEST_PATTERN="$pattern" awk '
       BEGIN { pat = ENVIRON["BACKTEST_PATTERN"] }
       function hunk(h,   m) {

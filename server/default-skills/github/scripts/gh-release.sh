@@ -60,7 +60,7 @@ cmd_release_create() {
   [[ -n "$target" ]]        && args+=(--target "$target")
   [[ -n "$asset" ]]         && args+=("$asset")
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------
@@ -110,7 +110,7 @@ cmd_release_download() {
   [[ -n "$dir" ]]     && args+=(--dir "$dir")
   [[ -n "$pattern" ]] && args+=(--pattern "$pattern")
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------
@@ -159,7 +159,7 @@ cmd_gist_create() {
   [[ -n "$desc" ]]        && args+=(--desc "$desc")
   [[ "$public" == true ]] && args+=(--public)
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------
@@ -209,7 +209,7 @@ cmd_run_list() {
   [[ -n "$branch" ]]   && args+=(--branch "$branch")
   [[ -n "$status" ]]   && args+=(--status "$status")
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------
@@ -291,11 +291,11 @@ cmd_workflow_run() {
 
   local args=(workflow run "$workflow")
   [[ -n "$ref" ]] && args+=(--ref "$ref")
-  for f in "${fields[@]}"; do
+  for f in ${fields[@]+"${fields[@]}"}; do
     args+=(-f "$f")
   done
 
-  gh "${args[@]}"
+  gh ${args[@]+"${args[@]}"}
   echo "Workflow '$workflow' dispatched"
 }
 

@@ -117,13 +117,13 @@ gcloud_cmd() {
   local args=("$@")
   # Inject --configuration if we have one
   if [[ -n "${RESOLVED_CONFIG}" && "${RESOLVED_CONFIG}" != "default" ]]; then
-    args=("--configuration=${RESOLVED_CONFIG}" "${args[@]}")
+    args=("--configuration=${RESOLVED_CONFIG}" ${args[@]+"${args[@]}"})
   fi
   # Inject --project if we have one
   if [[ -n "${RESOLVED_PROJECT}" ]]; then
-    args=("--project=${RESOLVED_PROJECT}" "${args[@]}")
+    args=("--project=${RESOLVED_PROJECT}" ${args[@]+"${args[@]}"})
   fi
-  gcloud "${args[@]}"
+  gcloud ${args[@]+"${args[@]}"}
 }
 
 # ---------------------------------------------------------------------------

@@ -37,7 +37,7 @@ mapfile -t files < <(
 
 has_section() { grep -qE "$2" "$1" 2>/dev/null; }
 
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
   base="${f##*/}"
   case "$base" in
     eslint.config.js | eslint.config.mjs | eslint.config.cjs | eslint.config.ts | .eslintrc | .eslintrc.js | .eslintrc.cjs | .eslintrc.json | .eslintrc.yml | .eslintrc.yaml)

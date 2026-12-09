@@ -161,7 +161,7 @@ probe_code="$(
   auth=()
   [[ -n "$key" ]] && auth=(-H "x-api-key: $key")
   curl -s -o /dev/null -w '%{http_code}' \
-    "${auth[@]}" \
+    ${auth[@]+"${auth[@]}"} \
     -H 'Accept: application/json' \
     "${AGENT_HUB_URL}/api/projects/$PROJECT_ID/wiki/$slug"
 )"
