@@ -443,6 +443,15 @@ describe('FinalizeButton', () => {
     expect(api.pushSessionToGithub).not.toHaveBeenCalled();
   });
 
+  it('hides Push changes for a desktop-run session, which ships through Finalize', async () => {
+    render(<FinalizeButton {...baseProps} desktopRun={{ machineId: 'mac-1', block: null }} />);
+    await screen.findByTestId('finalize-button');
+    // Wait for the GitHub connection check that would otherwise show Push.
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
+  });
+
   it('shows Push changes for hosted projects even without GitHub OAuth', async () => {
     (fetchMock as any).mockResolvedValue({
       ok: true,

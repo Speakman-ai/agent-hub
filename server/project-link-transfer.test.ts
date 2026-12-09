@@ -13,6 +13,7 @@ import {
   createLinkTransferBarrier,
   createRunnerSessionRow,
   getLinkTransfer,
+  saveLinkTransfer,
   transferImportQuery,
 } from './project-link-transfer.js';
 import { importProjectBundle } from './project-transfer.js';
@@ -477,6 +478,43 @@ describe('durable local project upload', () => {
     await link();
     expect((await request(app).post(`${shells}/shell-1/stop`)).status).toBe(409);
     expect((await request(app).post(`${shells}/watch/cancel`)).status).toBe(409);
+  });
+
+  it("lets a runner row's own writes through the barrier while the archive stays locked", async () => {
+    await link();
+    const runnerId = randomUUID();
+    createRunnerSessionRow(project.id, runnerId, () =>
+      getStmts().createSession.run(
+        runnerId,
+        project.agents[0].id,
+        'Session',
+        'claude-code',
+        'auto',
+        0,
+        0,
+        1,
+      ),
+    );
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createLinkTransferBarrier({
+        findProject: (id) => (id === project.id ? project : null),
+        findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+      }),
+    );
+    app.use((_req, res) => res.json({ ok: true }));
+    const post = (id: string, tail: string) =>
+      request(app).post(`/api/sessions/${id}/${tail}`).send({ command: 'npm test' });
+
+    for (const phase of ['archived', 'failed', 'uploading'] as const) {
+      saveLinkTransfer(project.id, { ...getLinkTransfer(project.id)!, phase });
+      expect((await post(runnerId, 'background-shells')).status).toBe(200);
+      expect((await post(runnerId, 'pollers')).status).toBe(200);
+      expect((await post(sessionId, 'background-shells')).status).toBe(409);
+    }
+    saveLinkTransfer(project.id, { ...getLinkTransfer(project.id)!, phase: 'restoring' });
+    expect((await post(runnerId, 'background-shells')).status).toBe(409);
   });
 
   it('lets the folder sync of an archived linked project through the gateway and barrier', async () => {

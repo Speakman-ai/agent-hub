@@ -354,6 +354,8 @@ export function buildMachineConflictMessage(
     list,
     '',
     `The rebase was aborted, so the branch is as you left it. Run \`git fetch origin ${baseBranch}\` and \`git rebase origin/${baseBranch}\`, resolve the conflicts, finish the rebase, and end your turn. Finalize rebases again when your turn ends.`,
+    '',
+    `If this branch is already pushed to origin (it has an open PR), run \`git merge origin/${baseBranch}\` instead of rebasing, so the PR updates without a force push. If you cannot finish, run \`git rebase --abort\` or \`git merge --abort\` before ending your turn.`,
   ].join('\n');
 }
 

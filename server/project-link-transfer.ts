@@ -250,6 +250,12 @@ const RUNNER_TURN_PHASES: ReadonlySet<LinkTransferState['phase']> = new Set([
   'archived',
 ]);
 
+/** Phases in which REST writes to a runner row pass the barrier. */
+const RUNNER_REQUEST_PHASES: ReadonlySet<LinkTransferState['phase']> = new Set([
+  ...RUNNER_TURN_PHASES,
+  'uploading',
+]);
+
 /**
  * Whether a turn may run with this transfer state. Without a state every turn
  * may; once the snapshot is taken only runner turns in runner rows may.
@@ -525,6 +531,17 @@ export function createLinkTransferBarrier(deps: {
       return next();
     const read = req.method === 'GET' || req.method === 'HEAD';
     if (read) return next();
+    // A runner row is a Hub session this computer runs: it is neither in the
+    // upload nor under the archive triggers, so its own writes (background
+    // shells, pollers, artifacts) go through whenever its turns may run.
+    if (
+      parts[1] === 'sessions' &&
+      id &&
+      RUNNER_REQUEST_PHASES.has(state.phase) &&
+      !unlinking.has(projectId) &&
+      isRunnerSession(projectId, id, db)
+    )
+      return next();
     // Existing turns and shells must remain stoppable while waiting for idle.
     // Starting shells or sending them input still counts as new local work.
     const stopsTurn = parts.length === 4 && ['stop', 'cancel'].includes(parts[3]);

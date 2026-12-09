@@ -3,11 +3,13 @@
  *
  * `status` reads the session worktree: branch, head, and tracked files with
  * uncommitted changes. `rebase` fetches the base branch from `origin` and
- * rebases the session branch onto it. It refuses a dirty worktree, a
- * detached HEAD or a rebase already in progress instead of stashing or
- * resetting, and on a conflict or any other rebase failure it runs
- * `git rebase --abort`, so the user's branch and files are left exactly as
- * they were. The Hub then asks the session agent to resolve the conflict.
+ * rebases the session branch onto it, or merges the base in when the branch's
+ * commits are already on `origin` (an open PR), so updating it never needs a
+ * force push. It refuses a dirty worktree, a detached HEAD or a rebase or
+ * merge already in progress instead of stashing or resetting, and on a
+ * conflict or any other failure it aborts, so the user's branch and files are
+ * left exactly as they were. The Hub then asks the session agent to resolve
+ * the conflict.
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -71,12 +73,13 @@ async function readState(folder: string, runGit: RunGit, env: NodeJS.ProcessEnv)
   return { branch: branch || null, headSha: head, dirtyFiles } satisfies FinalizeGitState;
 }
 
-async function rebaseInProgress(
+async function gitMarkerExists(
   folder: string,
+  markers: string[],
   runGit: RunGit,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  for (const marker of ['rebase-merge', 'rebase-apply']) {
+  for (const marker of markers) {
     const out = await runGit(['rev-parse', '--git-path', marker], {
       cwd: folder,
       timeoutMs: GIT_TIMEOUT_MS,
@@ -86,6 +89,71 @@ async function rebaseInProgress(
     if (p && existsSync(path.resolve(folder, p))) return true;
   }
   return false;
+}
+
+const rebaseInProgress = (folder: string, runGit: RunGit, env: NodeJS.ProcessEnv) =>
+  gitMarkerExists(folder, ['rebase-merge', 'rebase-apply'], runGit, env);
+const mergeInProgress = (folder: string, runGit: RunGit, env: NodeJS.ProcessEnv) =>
+  gitMarkerExists(folder, ['MERGE_HEAD'], runGit, env);
+
+/** Exit code of a failed git run, or null when it did not exit (timeout, spawn error). */
+function gitExitCode(err: unknown): number | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'number' ? code : null;
+}
+
+/** `merge-base --is-ancestor`: exit 1 is a confirmed no; anything else is an error. */
+async function isAncestor(
+  ancestor: string,
+  of: string,
+  opts: { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv },
+  runGit: RunGit,
+): Promise<boolean> {
+  try {
+    await runGit(['merge-base', '--is-ancestor', ancestor, of], opts);
+    return true;
+  } catch (err) {
+    if (gitExitCode(err) === 1) return false;
+    throw err;
+  }
+}
+
+/**
+ * Whether `origin` already holds commits of this branch beyond the base:
+ * rewriting them would need a force push over the branch an open PR shows.
+ * A remote branch that diverged from HEAD is not counted; pushing it fails
+ * either way. Only a confirmed absence counts as unpublished: a lookup that
+ * fails throws, so Finalize stops instead of rewriting a branch it could not
+ * check.
+ */
+async function branchIsPublished(
+  branch: string,
+  upstream: string,
+  opts: { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv },
+  runGit: RunGit,
+  state: FinalizeGitState,
+): Promise<boolean> {
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  const unchecked = (err: unknown) =>
+    new LocalFinalizeGitError(
+      'fetch_failed',
+      `Could not check whether ${branch} is already on origin: ${gitFailureReason(err, 'git failed')}. Nothing was rewritten.`,
+      state,
+    );
+  try {
+    // Exit 2: origin has no such branch.
+    await runGit(['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${branch}`], opts);
+  } catch (err) {
+    if (gitExitCode(err) === 2) return false;
+    throw unchecked(err);
+  }
+  try {
+    await runGit(['fetch', '--quiet', 'origin', `+refs/heads/${branch}:${remoteRef}`], opts);
+    if (!(await isAncestor(remoteRef, 'HEAD', opts, runGit))) return false;
+    return !(await isAncestor(remoteRef, upstream, opts, runGit));
+  } catch (err) {
+    throw unchecked(err);
+  }
 }
 
 /**
@@ -129,10 +197,13 @@ export async function runLocalFinalizeGit(
 ): Promise<FinalizeGitState> {
   const { folder, op, baseBranch } = args;
   const env = { ...process.env, ...UNATTENDED_ENV };
-  if (await rebaseInProgress(folder, runGit, env)) {
+  if (
+    (await rebaseInProgress(folder, runGit, env)) ||
+    (await mergeInProgress(folder, runGit, env))
+  ) {
     throw new LocalFinalizeGitError(
       'rebase_in_progress',
-      'A rebase is already in progress in the session worktree. Finish or abort it, then start Finalize again.',
+      'A rebase or merge is already in progress in the session worktree. Finish or abort it, then start Finalize again.',
     );
   }
   const state = await readState(folder, runGit, env);
@@ -184,8 +255,15 @@ export async function runLocalFinalizeGit(
   } catch {
     // Not an ancestor: the base moved, so rebase.
   }
+  // The protocol reports a merge as `rebased`: the Hub only needs to know the
+  // branch now contains the base, and older Hubs know no other outcome.
+  const merge = await branchIsPublished(state.branch, upstream, opts, runGit, state);
+  const verb = merge ? 'merge of' : 'rebase onto';
   try {
-    await runGit(['rebase', upstream], { ...opts, timeoutMs: REBASE_TIMEOUT_MS });
+    await runGit(merge ? ['merge', '--no-edit', upstream] : ['rebase', upstream], {
+      ...opts,
+      timeoutMs: REBASE_TIMEOUT_MS,
+    });
   } catch (err) {
     let conflictFiles: string[] = [];
     try {
@@ -195,12 +273,14 @@ export async function runLocalFinalizeGit(
     } catch {
       conflictFiles = [];
     }
+    const abort = merge ? 'merge' : 'rebase';
     try {
-      if (await rebaseInProgress(folder, runGit, env)) await runGit(['rebase', '--abort'], opts);
+      const inProgress = merge ? mergeInProgress : rebaseInProgress;
+      if (await inProgress(folder, runGit, env)) await runGit([abort, '--abort'], opts);
     } catch (abortErr) {
       throw new LocalFinalizeGitError(
         'failed',
-        `The rebase onto ${baseBranch} failed and could not be aborted: ${gitFailureReason(abortErr)}. Run git rebase --abort in the session worktree.`,
+        `The ${verb} ${baseBranch} failed and could not be aborted: ${gitFailureReason(abortErr)}. Run git ${abort} --abort in the session worktree.`,
       );
     }
     const after = await readState(folder, runGit, env);
@@ -209,7 +289,7 @@ export async function runLocalFinalizeGit(
     }
     throw new LocalFinalizeGitError(
       'failed',
-      `The rebase onto ${baseBranch} failed (${gitFailureReason(err, 'git rebase failed')}) and was aborted.`,
+      `The ${verb} ${baseBranch} failed (${gitFailureReason(err, `git ${merge ? 'merge' : 'rebase'} failed`)}) and was aborted.`,
       after,
     );
   }

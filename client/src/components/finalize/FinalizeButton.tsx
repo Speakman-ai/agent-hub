@@ -366,7 +366,9 @@ export default function FinalizeButton({
 
   // Hub-hosted projects push via the Hub API (no GitHub OAuth required).
   // GitHub-backed projects still need a connected GitHub account.
-  const showPush = !!sessionId && (hosted || githubConnected);
+  // A desktop-run session's branch lives on its machine, which the Hub's push
+  // cannot reach: it ships through Finalize's hand-off instead.
+  const showPush = !!sessionId && !desktopRun && (hosted || githubConnected);
   const pushNeedsFinalize = !fullyValidated && !ungatedPushAllowed;
 
   // The machine review could not start the reviewer's engine: offer the ones
