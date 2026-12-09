@@ -1,13 +1,15 @@
 /**
  * On-demand review on mobile: the result note in the chat, and the Review
  * action for the owner's desktop-run session while its machine is online.
- * Ask agent to fix sends the finding as a message, like web; ChatScreen passes
+ * Ask agent to fix sends the finding as a message, like web, and Fix all sends
+ * every finding in one message; ChatScreen passes
  * `onAskAgent` only when this device may send to the session. The sender
  * returns false (or rejects) when the message did not leave the device.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
+  askToFixAllOnDemandPrompt,
   askToFixOnDemandPrompt,
   findingLocation,
   formatElapsed,
@@ -123,6 +125,8 @@ export function OtherEngineChoice({
   );
 }
 const HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 };
+/** Pending/sent key for Fix all; finding ids are reviewer row ids, never this. */
+const FIX_ALL_KEY = '\u0000fix-all';
 
 export function OnDemandReviewBlock({
   message,
@@ -138,31 +142,32 @@ export function OnDemandReviewBlock({
   const [sent, setSent] = useState<ReadonlySet<string>>(() => new Set());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   if (!review) return null;
-  const askToFix = async (f: OnDemandFinding) => {
-    if (!onAskAgent || busyRef.current.has(f.id)) return;
-    busyRef.current.add(f.id);
-    setPending((prev) => new Set(prev).add(f.id));
+  const sendOnce = async (key: string, prompt: string, title: string) => {
+    if (!onAskAgent || busyRef.current.has(key)) return;
+    busyRef.current.add(key);
+    setPending((prev) => new Set(prev).add(key));
     let ok = false;
     try {
-      ok = (await onAskAgent(askToFixOnDemandPrompt(f))) !== false;
+      ok = (await onAskAgent(prompt)) !== false;
     } catch {
       ok = false;
     }
     setPending((prev) => {
       const next = new Set(prev);
-      next.delete(f.id);
+      next.delete(key);
       return next;
     });
     if (ok) {
-      setSent((prev) => new Set(prev).add(f.id));
+      setSent((prev) => new Set(prev).add(key));
     } else {
-      busyRef.current.delete(f.id);
-      Alert.alert(
-        'Ask agent to fix',
-        'The message was not sent. Check the connection and try again.',
-      );
+      busyRef.current.delete(key);
+      Alert.alert(title, 'The message was not sent. Check the connection and try again.');
     }
   };
+  const askToFix = (f: OnDemandFinding) =>
+    sendOnce(f.id, askToFixOnDemandPrompt(f), 'Ask agent to fix');
+  const fixAll = () => sendOnce(FIX_ALL_KEY, askToFixAllOnDemandPrompt(review.findings), 'Fix all');
+  const fixAllDone = sent.has(FIX_ALL_KEY) || pending.has(FIX_ALL_KEY);
   const notes = onDemandReviewNotes(review);
   const choices = onDemandEngineChoices(review);
   return (
@@ -183,6 +188,26 @@ export function OnDemandReviewBlock({
             choices={choices}
             machine={review.ranOn}
           />
+        ) : null}
+        {onAskAgent && review.findings.length > 1 ? (
+          <TouchableOpacity
+            testID="on-demand-review-fix-all"
+            accessibilityRole="button"
+            accessibilityLabel={`Fix all ${review.findings.length} findings`}
+            accessibilityState={{ disabled: fixAllDone }}
+            disabled={fixAllDone}
+            onPress={() => void fixAll()}
+            hitSlop={HIT_SLOP}
+            style={[styles.button, styles.fixAll, fixAllDone && styles.buttonDone]}
+          >
+            <Text style={styles.buttonText}>
+              {sent.has(FIX_ALL_KEY)
+                ? 'Sent'
+                : pending.has(FIX_ALL_KEY)
+                  ? 'Sending'
+                  : `Fix all (${review.findings.length})`}
+            </Text>
+          </TouchableOpacity>
         ) : null}
         {review.findings.map((f) => (
           <View key={f.id} style={styles.finding} testID="on-demand-review-finding">
@@ -382,6 +407,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.gray800,
   },
   buttonDone: { opacity: 0.6 },
+  fixAll: { alignSelf: 'flex-start', marginTop: 6 },
   buttonText: { color: colors.gray300, fontSize: 12 },
   progress: { color: colors.sky300, fontSize: 12 },
   retryWait: { color: colors.amber400, fontSize: 12, flexShrink: 1 },

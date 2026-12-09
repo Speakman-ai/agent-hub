@@ -294,20 +294,42 @@ export function findingLocation(f: OnDemandFinding): string {
   return `${f.path}:${f.lineStart}`;
 }
 
-/** Composer text for Ask agent to fix. */
-export function askToFixOnDemandPrompt(f: OnDemandFinding): string {
-  const severity = f.severity != null ? ` (severity ${f.severity}/10)` : '';
-  const where = f.path
-    ? f.lineStart != null
-      ? ` in \`${f.path}\` at line ${f.lineStart}`
-      : ` in \`${f.path}\``
-    : '';
-  const quoted = f.body
+function severityText(f: OnDemandFinding): string {
+  return f.severity != null ? ` (severity ${f.severity}/10)` : '';
+}
+
+function whereText(f: OnDemandFinding): string {
+  if (!f.path) return '';
+  return f.lineStart != null ? ` in \`${f.path}\` at line ${f.lineStart}` : ` in \`${f.path}\``;
+}
+
+function quoteBody(body: string, indent = ''): string {
+  return body
     .trim()
     .split('\n')
-    .map((l) => (l ? `> ${l}` : '>'))
+    .map((l) => (l ? `${indent}> ${l}` : `${indent}>`))
     .join('\n');
-  return `Fix this on-demand review finding${severity}${where}:\n\n${quoted}\n`;
+}
+
+/** Composer text for Ask agent to fix. */
+export function askToFixOnDemandPrompt(f: OnDemandFinding): string {
+  return `Fix this on-demand review finding${severityText(f)}${whereText(f)}:\n\n${quoteBody(f.body)}\n`;
+}
+
+/**
+ * One message for Fix all: every finding, most severe first (unrated last,
+ * ties keep the reviewer's order), so the agent fixes them in one turn.
+ */
+export function askToFixAllOnDemandPrompt(findings: readonly OnDemandFinding[]): string {
+  if (findings.length === 1) return askToFixOnDemandPrompt(findings[0]!);
+  const ordered = findings
+    .map((f, i) => ({ f, i }))
+    .sort((a, b) => (b.f.severity ?? -1) - (a.f.severity ?? -1) || a.i - b.i)
+    .map(({ f }) => f);
+  const items = ordered.map(
+    (f, n) => `${n + 1}. Finding${severityText(f)}${whereText(f)}:\n\n${quoteBody(f.body, '   ')}`,
+  );
+  return `Fix these ${findings.length} on-demand review findings:\n\n${items.join('\n\n')}\n`;
 }
 
 function isReview(v: unknown): v is OnDemandReviewSummary {

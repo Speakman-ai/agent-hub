@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ScanSearch, Wand2 } from 'lucide-react';
 import {
+  askToFixAllOnDemandPrompt,
   askToFixOnDemandPrompt,
   findingLocation,
   onDemandBaseLabel,
@@ -95,15 +96,18 @@ export function OtherEngineChoice({
 /**
  * The result note of an on-demand review in the chat: verdict, notes, and each
  * finding with Ask agent to fix, which sends the finding to the session agent.
+ * With two or more findings, Fix all sends them all in one message.
  */
 export default function OnDemandReviewBlock({
   message,
   onAskAgent,
 }: {
   message: { content?: string; metadata?: unknown };
-  onAskAgent?: ((text: string) => void) | null;
+  /** Resolves false (or rejects) when the message was not sent. */
+  onAskAgent?: ((text: string) => unknown) | null;
 }) {
   const review = useMemo(() => parseOnDemandReviewMetadata(message.metadata), [message.metadata]);
+  const [fixAll, setFixAll] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle');
   if (!review) return null;
   const notes = onDemandReviewNotes(review);
   const ran = onDemandReviewRan(review);
@@ -133,7 +137,37 @@ export default function OnDemandReviewBlock({
           {onDemandResultSummary(review)}
           {ran && review.baseBranch ? ` ${onDemandBaseLabel(review)}` : ''}
         </span>
+        {onAskAgent && review.findings.length > 1 && (
+          <button
+            type="button"
+            disabled={fixAll === 'sending' || fixAll === 'sent'}
+            onClick={async () => {
+              setFixAll('sending');
+              let ok = false;
+              try {
+                ok = (await onAskAgent(askToFixAllOnDemandPrompt(review.findings))) !== false;
+              } catch {
+                ok = false;
+              }
+              setFixAll(ok ? 'sent' : 'failed');
+            }}
+            className="ml-auto inline-flex flex-shrink-0 items-center gap-1 rounded border border-sky-800 bg-sky-900/40 px-1.5 py-0.5 text-[11px] text-sky-200 hover:bg-sky-800/60 hover:text-white disabled:opacity-50"
+            data-testid="on-demand-review-fix-all"
+          >
+            <Wand2 size={11} />
+            {fixAll === 'sent'
+              ? 'Sent'
+              : fixAll === 'sending'
+                ? 'Sending'
+                : `Fix all (${review.findings.length})`}
+          </button>
+        )}
       </div>
+      {fixAll === 'failed' && (
+        <p className="mt-1 text-[11px] text-red-300" data-testid="on-demand-review-fix-all-error">
+          Not sent: the connection is down. Try again once it is back.
+        </p>
+      )}
       {notes.map((n) => (
         <p key={n} className="mt-1 text-gray-400">
           {n}

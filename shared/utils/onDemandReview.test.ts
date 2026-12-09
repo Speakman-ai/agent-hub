@@ -1,6 +1,7 @@
 import { diffOnlyReviewLabel } from './finalizeTimeline.js';
 import { describe, expect, it } from 'vitest';
 import {
+  askToFixAllOnDemandPrompt,
   askToFixOnDemandPrompt,
   findingLocation,
   formatElapsed,
@@ -200,6 +201,38 @@ describe('askToFixOnDemandPrompt', () => {
       'Fix this on-demand review finding (severity 6/10) in `src/a.ts` at line 12:\n\n> Bad\n> thing\n',
     );
     expect(findingLocation(f)).toBe('src/a.ts:12-14');
+  });
+});
+
+describe('askToFixAllOnDemandPrompt', () => {
+  const f = (id: string, severity: number | null, path: string | null, body: string) => ({
+    id,
+    path,
+    lineStart: path ? 3 : null,
+    lineEnd: null,
+    severity,
+    body,
+  });
+
+  it('lists every finding in one message, most severe first, unrated last', () => {
+    const text = askToFixAllOnDemandPrompt([
+      f('a', 3, 'a.ts', 'Low'),
+      f('b', null, null, 'General\nnote'),
+      f('c', 8, 'c.ts', 'High'),
+      f('d', 3, 'd.ts', 'Also low'),
+    ]);
+    expect(text).toBe(
+      'Fix these 4 on-demand review findings:\n\n' +
+        '1. Finding (severity 8/10) in `c.ts` at line 3:\n\n   > High\n\n' +
+        '2. Finding (severity 3/10) in `a.ts` at line 3:\n\n   > Low\n\n' +
+        '3. Finding (severity 3/10) in `d.ts` at line 3:\n\n   > Also low\n\n' +
+        '4. Finding:\n\n   > General\n   > note\n',
+    );
+  });
+
+  it('uses the single-finding wording for one finding', () => {
+    const one = f('a', 5, 'a.ts', 'X');
+    expect(askToFixAllOnDemandPrompt([one])).toBe(askToFixOnDemandPrompt(one));
   });
 });
 
