@@ -85,6 +85,32 @@ describe('agent activity', () => {
   });
 });
 
+describe('isActive (desktop runner keeps the Hub turn open)', () => {
+  it('stays active across the gap between a CLI exit and the continuation it spawns', () => {
+    const c = clock();
+    const a = createAgentActivity({
+      onIdle: vi.fn(),
+      setTimer: c.setTimer,
+      clearTimer: c.clearTimer,
+    });
+    expect(a.isActive('s')).toBe(false);
+    expect(a.activeSince('s')).toBeNull();
+    const cli1 = a.begin('s');
+    expect(a.activeSince('s')).not.toBeNull();
+    // The CLI exits and the turn tail (auto-commit) runs before the continuation spawns.
+    cli1();
+    c.advance(AGENT_IDLE_GRACE_MS - 1);
+    expect(a.isActive('s')).toBe(true);
+    const cli2 = a.begin('s');
+    c.advance(10 * 60_000);
+    expect(a.isActive('s')).toBe(true);
+    cli2();
+    c.advance(AGENT_IDLE_GRACE_MS);
+    expect(a.isActive('s')).toBe(false);
+    expect(a.activeSince('s')).toBeNull();
+  });
+});
+
 describe('agent activity start', () => {
   it('reports when an idle session becomes busy again, once per interaction', () => {
     const c = clock();

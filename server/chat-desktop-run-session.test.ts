@@ -23,7 +23,12 @@ import {
 } from './desktop-runner/held-turns.js';
 import { queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
 import { desktopTurnNoReplyMessage } from './desktop-runner/cloud-turn.js';
-import { cancelQueuedMessage, parseDesktopSentFrom } from './desktop-runner/queued-messages.js';
+import {
+  cancelQueuedMessage,
+  isQueueHeldForBusyMachine,
+  parseDesktopSentFrom,
+  releaseBusyMachineHold,
+} from './desktop-runner/queued-messages.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
 import type { MessageQueueRow } from './types.js';
 import { SessionPollerStore } from './session-pollers/session-poller-store.js';
@@ -182,6 +187,85 @@ describe('handleChat on a desktop-run session', () => {
         }),
       ],
     ]);
+  }, 20_000);
+
+  it('queues a message the machine refused as busy instead of dropping it', async () => {
+    const t = setup();
+    const run = t.handleChat(t.ws('alice') as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'is it because master was behind?',
+    });
+    await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+      timeout: 10_000,
+    });
+    const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    registration!.handleFrame({
+      type: 'turn-error',
+      turnId: turn.turnId,
+      sessionId: t.sessionId,
+      code: 'busy',
+      message: 'A turn is already running for this session on this computer (running for 9 min).',
+    });
+    await run;
+    try {
+      const queued = t.stmts.getQueuedMessages.all(t.sessionId) as MessageQueueRow[];
+      expect(queued.map((q) => q.content)).toEqual(['is it because master was behind?']);
+      const stored = t.stmts.getMessages.all(t.sessionId) as MessageRow[];
+      // The transcript row keeps its id, so every device shows it as queued.
+      expect(stored.find((m) => m.role === 'user')?.id).toBe(queued[0]!.id);
+      expect(stored.some((m) => m.content.includes('⚠️ Error'))).toBe(false);
+      expect(stored.find((m) => m.role === 'system')?.content).toContain(
+        'Alice Mac is still running a turn for this session. It has been running for 9 min.',
+      );
+      expect(isQueueHeldForBusyMachine(t.sessionId)).toBe(true);
+    } finally {
+      releaseBusyMachineHold(t.sessionId);
+    }
+  }, 20_000);
+
+  it('queues a message sent during the busy hold behind the refused one, without sending it', async () => {
+    const t = setup();
+    const runA = t.handleChat(t.ws('alice') as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'A',
+    });
+    await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+      timeout: 10_000,
+    });
+    const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    registration!.handleFrame({
+      type: 'turn-error',
+      turnId: turn.turnId,
+      sessionId: t.sessionId,
+      code: 'busy',
+      message: 'A turn is already running for this session on this computer.',
+    });
+    await runA;
+    try {
+      expect(isQueueHeldForBusyMachine(t.sessionId)).toBe(true);
+      await t.handleChat(t.ws('alice') as never, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: 'B',
+      });
+      // B never went to the machine and waits behind A.
+      expect(t.sent.filter((f) => f.type === 'turn')).toHaveLength(1);
+      const queued = t.stmts.getQueuedMessages.all(t.sessionId) as MessageQueueRow[];
+      expect(queued.map((q) => q.content)).toEqual(['A', 'B']);
+    } finally {
+      releaseBusyMachineHold(t.sessionId);
+    }
   }, 20_000);
 
   it('refuses another user and stores nothing', async () => {

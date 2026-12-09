@@ -422,6 +422,44 @@ describe('runDesktopRunnerTurn', () => {
     expect(desktopTurnNeverRan(outcome)).toBe(false);
   });
 
+  it('hands a busy refusal to onMachineBusy and writes no error when the message was kept', async () => {
+    const t = setup();
+    const onMachineBusy = vi.fn(() => true);
+    const run = runDesktopRunnerTurn(t.deps, { ...t.args, onMachineBusy });
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    t.reg!.handleFrame({
+      type: 'turn-error',
+      turnId,
+      sessionId: 's1',
+      code: 'busy',
+      message: 'A turn is already running for this session on this computer (running for 4 min).',
+    });
+    const outcome = await run;
+    expect(onMachineBusy).toHaveBeenCalledWith(expect.stringContaining('running for 4 min'));
+    expect(outcome).toEqual({ status: 'failed', disconnected: false, delivered: false });
+    expect(t.messages).toEqual([]);
+    expect(t.broadcasts.some((b) => b.type === 'error')).toBe(false);
+    expect(t.activeProcesses.has('s1')).toBe(false);
+    expect(t.deps.drainQueue).toHaveBeenCalledWith('s1');
+  });
+
+  it('still reports a busy refusal as an error when the caller could not keep the message', async () => {
+    const t = setup();
+    const run = runDesktopRunnerTurn(t.deps, { ...t.args, onMachineBusy: () => false });
+    await tick();
+    const turnId = (t.sent.find((f) => f.type === 'turn') as { turnId: string }).turnId;
+    t.reg!.handleFrame({
+      type: 'turn-error',
+      turnId,
+      sessionId: 's1',
+      code: 'busy',
+      message: 'A turn is already running for this session on this computer.',
+    });
+    await run;
+    expect(t.broadcasts.some((b) => b.type === 'error')).toBe(true);
+  });
+
   it("names the machine once when the session's engine cannot start there", async () => {
     const t = setup();
     const run = runDesktopRunnerTurn(t.deps, t.args);

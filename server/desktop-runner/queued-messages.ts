@@ -209,3 +209,61 @@ export function dropDesktopQueuedMessages(sessionId: string): void {
     );
   }
 }
+
+/**
+ * How long a desktop-run session's queue waits after its machine refused a
+ * turn as busy (a turn the Hub is not tracking still runs there) before the
+ * queue tries again.
+ */
+export const DESKTOP_BUSY_RETRY_MS = 20_000;
+
+const busyHolds = new Map<string, { until: number; timer: ReturnType<typeof setTimeout> }>();
+
+/**
+ * The machine refused the session's turn as busy: hold its queue for
+ * `retryMs`, then call `drain`. A later refusal pushes the retry out.
+ */
+export function holdQueueWhileMachineBusy(
+  sessionId: string,
+  drain: (sessionId: string) => void,
+  retryMs = DESKTOP_BUSY_RETRY_MS,
+  now = Date.now(),
+): void {
+  const previous = busyHolds.get(sessionId);
+  if (previous) clearTimeout(previous.timer);
+  const timer = setTimeout(() => {
+    if (busyHolds.get(sessionId)?.timer !== timer) return;
+    busyHolds.delete(sessionId);
+    drain(sessionId);
+  }, retryMs);
+  timer.unref?.();
+  busyHolds.set(sessionId, { until: now + retryMs, timer });
+}
+
+/** True while the session's queue waits out a busy refusal from its machine. */
+export function isQueueHeldForBusyMachine(sessionId: string, now = Date.now()): boolean {
+  const hold = busyHolds.get(sessionId);
+  if (!hold) return false;
+  if (now < hold.until) return true;
+  clearTimeout(hold.timer);
+  busyHolds.delete(sessionId);
+  return false;
+}
+
+/** Drop the hold, e.g. when the session's queue was cleared or a Stop landed. */
+export function releaseBusyMachineHold(sessionId: string): void {
+  const hold = busyHolds.get(sessionId);
+  if (hold) clearTimeout(hold.timer);
+  busyHolds.delete(sessionId);
+}
+
+/** The session line shown when a message waits because the machine is still busy. */
+export function machineBusyQueuedNote(machine: string, machineMessage: string): string {
+  const running = /\(running for ([^)]+)\)/.exec(machineMessage)?.[1];
+  const forHow = running ? ` It has been running for ${running}.` : '';
+  return (
+    `${machine} is still running a turn for this session.${forHow} ` +
+    'Your message is queued and will send when that turn finishes. ' +
+    `Cancel it from the queue, or stop the run in the Agent Hub desktop app on ${machine}.`
+  );
+}

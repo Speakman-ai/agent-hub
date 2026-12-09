@@ -44,12 +44,12 @@ export function createAgentActivity(opts: AgentActivityOptions) {
   const running = new Map<string, number>();
   const holds = new Map<string, unknown>();
   const idleTimers = new Map<string, unknown>();
-  /** Sessions whose interaction started and has not been reported idle. */
-  const active = new Set<string>();
+  /** Sessions whose interaction started and has not been reported idle, with when it started. */
+  const active = new Map<string, number>();
 
   function markActive(sessionId: string) {
     if (active.has(sessionId)) return;
-    active.add(sessionId);
+    active.set(sessionId, Date.now());
     try {
       opts.onActive?.(sessionId);
     } catch (err) {
@@ -123,6 +123,13 @@ export function createAgentActivity(opts: AgentActivityOptions) {
     },
     /** Sessions busy now (tests). */
     busySessions: () => [...new Set([...running.keys(), ...holds.keys()])],
+    /**
+     * True from the interaction's start until it is reported idle: covers the
+     * exit handler, a scheduled continuation and the grace after them.
+     */
+    isActive: (sessionId: string): boolean => active.has(sessionId),
+    /** When the session's current interaction started (epoch ms), or null when idle. */
+    activeSince: (sessionId: string): number | null => active.get(sessionId) ?? null,
   };
 }
 

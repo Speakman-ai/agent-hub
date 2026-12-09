@@ -396,7 +396,9 @@ import {
   cancelQueuedMessage,
   desktopQueuedMessageExpiredNote,
   desktopQueuedSessionsForMachine,
+  isQueueHeldForBusyMachine,
   parseDesktopSentFrom,
+  releaseBusyMachineHold,
   setDesktopQueuedMessageDropper,
   takeExpiredDesktopQueuedMessages,
 } from './desktop-runner/queued-messages.js';
@@ -524,7 +526,9 @@ import { startChatSubscriptionMaintenance } from './google-chat-events.js';
 import type { AddressInfo } from 'net';
 import { getActualPort, setActualPort } from './server-port.js';
 
-import { drainIdleQueuedSessions, isSessionChatBusy } from './session-chat-busy.js';
+import { drainIdleQueuedSessions, isPidAlive, isSessionChatBusy } from './session-chat-busy.js';
+import { agentActivity } from './devtools/agent-activity.js';
+import { isLocalSessionBusy } from './desktop-runner/local-busy.js';
 
 import { handleMultiAgentCancel } from './session-multi-agent.js';
 
@@ -3870,7 +3874,17 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     handleChat: (msg) => handleChat!(null, msg as unknown as ChatMessage),
     handleCancel,
     isSessionBusy: (sessionId) =>
-      activeProcesses.has(sessionId) || Boolean(stmts!.getNextQueuedMessage.get(sessionId)),
+      isLocalSessionBusy(
+        {
+          activeProcesses,
+          hasQueuedMessage: (id) => Boolean(stmts!.getNextQueuedMessage.get(id)),
+          interactionActive: (id) => agentActivity.isActive(id),
+          turnTailPending: (id) => isTurnTailPending(id),
+          isPidAlive,
+        },
+        sessionId,
+      ),
+    sessionBusySince: (sessionId) => agentActivity.activeSince(sessionId),
     isFolderBusy: (folder) =>
       folderHasActiveWriter(
         folder,
@@ -4160,6 +4174,7 @@ function handleCancel(sessionId: string, reason?: 'user_cancel' | 'mode_change')
   cancelSessionChatRun({ sessionId, activeProcesses, reason });
   dropDesktopHeldTurns(sessionId);
   handleMultiAgentCancel(sessionId, reason === 'mode_change' ? reason : undefined);
+  releaseBusyMachineHold(sessionId);
   stmts!.clearSessionQueue.run(sessionId);
   broadcast({ type: 'queue_updated', sessionId, queue: [] });
 }
@@ -4194,6 +4209,8 @@ function drainQueue(sessionId: string): void {
   if (desktopRunnerOnline(stmts!.getSession.get(sessionId) as SessionRow | undefined) === false) {
     return;
   }
+  // Its machine refused the last turn as busy; the hold retries the drain.
+  if (isQueueHeldForBusyMachine(sessionId)) return;
 
   drainingLock.add(sessionId);
   try {

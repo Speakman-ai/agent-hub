@@ -118,6 +118,12 @@ export interface DesktopTurnArgs {
    */
   onUndelivered?: (failure: { code: string; reason: string }) => void;
   /**
+   * The machine refused the turn because the session is still busy there (a
+   * turn the Hub is not tracking). Return true when the caller kept the
+   * message (queued it again); the turn then ends without an error line.
+   */
+  onMachineBusy?: (machineMessage: string) => boolean;
+  /**
    * Where skill files live on the Hub. When the machine resolves skill paths,
    * the prompt's skill listings are rewritten to roots it maps locally.
    */
@@ -520,6 +526,16 @@ export async function runDesktopRunnerTurn(
     }
   } catch (err) {
     storePartials();
+    if (
+      err instanceof DesktopRunnerTurnError &&
+      err.code === 'busy' &&
+      !replied &&
+      args.onMachineBusy?.(errorText(err, machineLabel(target)))
+    ) {
+      // Refused before it ran: the message waits in the queue instead.
+      outcome = { status: 'failed', disconnected: false, delivered: false };
+      return outcome;
+    }
     const disconnected =
       err instanceof DesktopRunnerTurnError &&
       (err.code === 'disconnected' || err.code === 'offline');
