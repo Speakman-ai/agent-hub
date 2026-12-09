@@ -30,6 +30,11 @@ export interface ScanFindingInput {
    * above it) and must never contain a raw secret.
    */
   fingerprint: string;
+  /**
+   * What part of the target this finding came from (cloud: `<account>/<region>`
+   * or `<account>/global`). Paired with {@link ScanRunResult.coveredScopes}.
+   */
+  scope?: string;
   /** Mapped control ids, e.g. `CIS-AWS-2.1.1`, `SOC2-CC6.1`. */
   controls: string[];
   /**
@@ -62,6 +67,25 @@ export interface ScanRunResult {
    * nothing, so the fixed sweep leaves open findings in them alone.
    */
   incompletePaths?: string[];
+  /**
+   * Rules the engine could not evaluate on this run (a cloud check denied by
+   * IAM, a throttled call). Their absence of findings proves nothing, so the
+   * fixed sweep leaves open findings of these rules alone.
+   */
+  notEvaluated?: ScanNotEvaluated[];
+  /**
+   * The scopes this run inspected, for scanners whose target can change
+   * between runs (cloud: the account and scope regions). When set, the fixed
+   * sweep only closes open findings whose scope is listed; a finding in a
+   * region no longer scanned, or another account, stays as it was.
+   */
+  coveredScopes?: string[];
+}
+
+/** One rule a run skipped, and why (e.g. `access denied: iam:GetCredentialReport`). */
+export interface ScanNotEvaluated {
+  ruleId: string;
+  reason: string;
 }
 
 export interface Scanner {

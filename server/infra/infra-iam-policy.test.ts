@@ -29,6 +29,12 @@ import {
   iamActionMatches,
   infraIamActionsFor,
 } from './infra-iam-actions.js';
+import {
+  CLOUD_CHECKS,
+  CLOUD_SCANNER_BOOTSTRAP_ACTIONS,
+  cloudCheckActions,
+  cloudScannerActions,
+} from '../security-audit/cloud/checks.js';
 
 const DOC_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -142,8 +148,12 @@ describe(`docs/guides/aws-monitoring-iam/${POLICY_FILE}`, () => {
       const sid = INFRA_IAM_STATEMENT_SIDS[action.capability];
       const statement = policy.Statement.find((s) => s.Sid === sid) as PolicyStatement;
       // Nothing required is stranded in a statement an operator may drop.
+      // An action may sit in two statements (security repeats a few inventory
+      // reads); what counts is its entry under this statement's capability.
       const stranded = actionsOf(statement).filter(
-        (a) => !INFRA_IAM_ACTIONS.find((m) => m.action === a)?.optIn,
+        (a) =>
+          !INFRA_IAM_ACTIONS.find((m) => m.action === a && m.capability === action.capability)
+            ?.optIn,
       );
       expect(stranded).toEqual([]);
     }
@@ -227,6 +237,54 @@ describe('docs/guides/aws-monitoring-iam/README.md', () => {
   it('names every statement Sid so an operator can map a block to a capability', () => {
     for (const sid of Object.values(INFRA_IAM_STATEMENT_SIDS)) {
       expect(readme, `README does not document Sid ${sid}`).toContain(sid);
+    }
+  });
+});
+
+describe('security capability', () => {
+  const security = infraIamActionsFor(['security']);
+
+  it('lists every action a cloud scan calls, bootstrap and checks', () => {
+    const listed = new Set(security.map((a) => a.action));
+    expect(cloudCheckActions().every((a) => cloudScannerActions().includes(a))).toBe(true);
+    expect(cloudScannerActions().filter((a) => !listed.has(a))).toEqual([]);
+  });
+
+  it('lists nothing the scan does not call', () => {
+    const used = new Set(cloudScannerActions());
+    expect(security.map((a) => a.action).filter((a) => !used.has(a))).toEqual([]);
+  });
+
+  it('is opt-in, with a why per action and no duplicates', () => {
+    for (const a of security) {
+      expect(a.optIn, a.action).toBe(true);
+      expect(a.why.length, a.action).toBeGreaterThan(20);
+    }
+    expect(new Set(security.map((a) => a.action)).size).toBe(security.length);
+  });
+
+  it('lists the bootstrap call too, saying that AWS needs no grant for it', () => {
+    for (const action of CLOUD_SCANNER_BOOTSTRAP_ACTIONS) {
+      const entry = security.find((a) => a.action === action);
+      expect(entry, action).toBeDefined();
+      expect(entry?.why).toMatch(/without a grant/);
+    }
+  });
+
+  it('maps every check to a SOC 2 id and either a CIS id or a stated not-applicable reason', () => {
+    for (const check of CLOUD_CHECKS) {
+      for (const c of check.controls) expect(c, check.id).toMatch(/^(CIS-AWS|SOC2)-[A-Z0-9.]+$/);
+      expect(
+        check.controls.some((c) => c.startsWith('SOC2-')),
+        check.id,
+      ).toBe(true);
+      const hasCis = check.controls.some((c) => c.startsWith('CIS-AWS-'));
+      if (check.cisNotApplicable === undefined) {
+        expect(hasCis, `${check.id} needs a CIS id or cisNotApplicable`).toBe(true);
+      } else {
+        expect(hasCis, `${check.id} has both a CIS id and cisNotApplicable`).toBe(false);
+        expect(check.cisNotApplicable.length, check.id).toBeGreaterThan(10);
+      }
     }
   });
 });

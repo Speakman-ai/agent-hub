@@ -52,8 +52,8 @@ export type SecurityFindingDto = Omit<SecurityFindingRow, 'last_scan_id'> & {
   category: 'dependency';
 };
 
-/** Public scanner finding: the stored finding minus the run marker. */
-export type ScanFindingDto = Omit<ScanFinding, 'last_scan_id'>;
+/** Public scanner finding: the stored finding minus the sweep bookkeeping. */
+export type ScanFindingDto = Omit<ScanFinding, 'last_scan_id' | 'scope'>;
 
 export function toScanFindingDto(f: ScanFinding): ScanFindingDto {
   return {

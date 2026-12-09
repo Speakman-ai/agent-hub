@@ -1,6 +1,6 @@
 # Read-only IAM policy for Agent Hub infrastructure monitoring
 
-Policy version: 3
+Policy version: 4
 
 Agent Hub's Infrastructure module polls CloudWatch and the per-service describe
 APIs on a schedule. This directory publishes exactly what to grant it, in three
@@ -73,8 +73,9 @@ you know precisely what stops working.
 | `AgentHubQuotaRead` | `servicequotas:ListServiceQuotas`, `GetServiceQuota` | Quota headroom becomes a raw number with no ceiling to compare against. |
 | `AgentHubCostExplorerRead` | `ce:GetCostAndUsage` | Spend trends. **Opt-in** — Cost Explorer bills $0.01 per request with every pagination page counted and no free tier, which is why Agent Hub polls it at most three times a day behind a cache. |
 | `AgentHubHealthRead` | `health:DescribeEvents`, `DescribeEventDetails`, `DescribeAffectedEntities` | AWS-side incidents and scheduled changes. **Opt-in** — the Health API needs a Business Support+, Enterprise Support or Unified Operations plan (legacy Business / Enterprise On-Ramp / Enterprise also work). Without one it raises `SubscriptionRequiredException`, not `AccessDenied`. |
+| `AgentHubSecurityPostureRead` | `sts:GetCallerIdentity` (needs no grant; listed so the block names every call the scan makes), `iam:GenerateCredentialReport`/`GetCredentialReport`/`GetAccountPasswordPolicy`, `s3:GetAccountPublicAccessBlock`/`ListAllMyBuckets`/`GetBucketLocation`/`GetBucketPublicAccessBlock`/`GetBucketPolicyStatus`/`GetBucketAcl`, `ec2:DescribeSecurityGroups`/`GetEbsEncryptionByDefault`/`DescribeSnapshots`/`DescribeInstances`, `cloudtrail:DescribeTrails`/`GetTrailStatus`, `guardduty:ListDetectors`/`GetDetector`, `rds:DescribeDBInstances`/`DescribeDBSnapshots`/`DescribeDBSnapshotAttributes`/`DescribeDBClusterSnapshots`/`DescribeDBClusterSnapshotAttributes`, `kms:ListKeys`/`DescribeKey`/`GetKeyRotationStatus` | The cloud security posture scan on the Security page (root and user MFA, stale keys, password policy, public buckets and snapshots, open security groups, CloudTrail, GuardDuty, EBS and RDS encryption, IMDSv2, KMS rotation). **Opt-in**: configuration reads only, no object data and no `kms:Decrypt`. It repeats a few inventory actions so it works on its own. A check whose action is missing shows as *not evaluated* with the action named; the other checks still run. |
 
-Drop the last two statements entirely if you do not want them; nothing else
+Drop the last three statements entirely if you do not want them; nothing else
 depends on them.
 
 ### Why `Resource: "*"`
@@ -101,6 +102,8 @@ and Health are global services reached at `us-east-1`, `s3:ListAllMyBuckets` is
 account-level, and `ec2:DescribeRegions` is what discovers the region list in
 the first place. A naive region allowlist breaks all four. Either put them in a
 second, unconditioned statement or include `us-east-1` in the allowlist.
+The security posture scan adds IAM (global, reached at `us-east-1`) and the S3
+bucket reads, which are signed for each bucket's own region.
 
 ## Cross-account setup
 
