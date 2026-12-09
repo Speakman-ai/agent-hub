@@ -54,6 +54,11 @@ function categoryStart(title: string): Block | null {
   if (RULES_FILES.some((f) => title === f || title.startsWith(`${f} `))) {
     return { category: 'rules', sticky: 'rules' };
   }
+  // Rule bodies can carry their own `## ` headings, so they stick like files.
+  if (title === 'Project rules' || title === 'Personal rules') {
+    return { category: 'rules', sticky: 'rules' };
+  }
+  if (title === 'Rules index') return { category: 'rules', sticky: 'none' };
   if (title === 'Identity Reminder') return { category: 'rules', sticky: 'none' };
   if (title.startsWith('Loaded Skill:')) return { category: 'skills', sticky: 'skill' };
   if (title === 'Available Skills') return { category: 'skills', sticky: 'none' };
@@ -206,7 +211,16 @@ export interface ContextUsageSnapshot {
   stepTokensTotal?: number;
   /** Request id of the last counted step, when the engine reports one. */
   lastStepId?: string | null;
+  /** Rule usage for the latest turn, from the rules resolver. */
+  rules?: ContextRulesUsage | null;
   updatedAt: string;
+}
+
+export interface ContextRulesUsage {
+  /** UTF-8 bytes of always-on rules inlined this turn. */
+  alwaysBytes: number;
+  /** Budget warnings, e.g. always-on rules over 12 KB. */
+  warnings: string[];
 }
 
 function readSnapshot(db: Database.Database, sessionId: string): ContextUsageSnapshot | null {
@@ -247,6 +261,8 @@ export function recordContextTurn(
     userTurn: string;
     /** True when this spawn starts a fresh CLI conversation (no resume). */
     freshEngineSession: boolean;
+    /** From the rules resolver; null or absent when rules were not resolved. */
+    rules?: ContextRulesUsage | null;
     now?: Date;
   },
 ): ContextUsageSnapshot {
@@ -272,6 +288,7 @@ export function recordContextTurn(
     contextWindow: sameModel ? (prev?.contextWindow ?? null) : null,
     stepTokensTotal: prev?.stepTokensTotal ?? 0,
     lastStepId: prev?.lastStepId ?? null,
+    rules: input.rules ?? null,
     updatedAt: (input.now ?? new Date()).toISOString(),
   };
   // A resumed session whose baseline was never derived can't recover it

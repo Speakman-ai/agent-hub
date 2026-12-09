@@ -149,10 +149,41 @@ describe('contextTokensFromClaudeUsage', () => {
   });
 });
 
+describe('classifyPromptSections rules sections', () => {
+  it('counts Project rules, Personal rules and Rules index as rules, sub-headings included', () => {
+    const prompt =
+      '# You are X\n' +
+      '## Project rules\nintro\n### style\n## Git Workflow\nquoted in a rule\n' +
+      '## Personal rules\nmine\n' +
+      '## Rules index\n- **db**\n' +
+      '## ReAct Loop\nx';
+    const out = classifyPromptSections(prompt);
+    const start = prompt.indexOf('## Project rules');
+    const end = prompt.indexOf('## ReAct Loop');
+    expect(out.rules).toBe(end - start);
+  });
+});
+
 describe('snapshot + report', () => {
   let db: Database.Database;
   beforeEach(() => {
     db = memDb();
+  });
+
+  it('stores the rule usage the resolver reports for the turn', () => {
+    const snap = recordContextTurn(db, 's-rules', {
+      engine: 'codex-cli',
+      model: null,
+      systemPrompt,
+      userTurn: 'u',
+      freshEngineSession: true,
+      rules: { alwaysBytes: 20_000, warnings: ['Always-on rules total 19.5 KB'] },
+    });
+    expect(snap.rules).toEqual({
+      alwaysBytes: 20_000,
+      warnings: ['Always-on rules total 19.5 KB'],
+    });
+    expect(getContextUsageSnapshot(db, 's-rules')!.rules?.alwaysBytes).toBe(20_000);
   });
 
   const systemPrompt = '# You are Dev\n\n## AGENTS.md\n' + 'a'.repeat(3986) + '\n## ReAct Loop\nx';

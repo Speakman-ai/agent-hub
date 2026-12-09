@@ -4,7 +4,9 @@ import {
   type LocalProjectTurn,
 } from './project-link-transfer.js';
 import { logToolError } from './tool-errors.js';
+import type { TurnRulesContext } from '../shared/utils/desktopRunnerProtocol.js';
 import {
+  desktopRunnerRulesFor,
   desktopRunnerSystemPromptFor,
   desktopRunnerSessionModeFor,
   desktopRunnerTurnAccessFor,
@@ -357,6 +359,18 @@ import {
   writeCursorHubSessionRule,
   SAFE_ARG_STRLEN_BYTES,
 } from './spawn-prompt-payload.js';
+import { engineLoadsRuleSource } from './rules-resolver.js';
+import {
+  buildSessionRules,
+  extractRulesSections,
+  fillSessionRulesPlaceholder,
+  noteRulesDelivered,
+  pathCandidates,
+  rulesUpdateForResumedTurn,
+  runRuleReactStep,
+  SESSION_RULES_PLACEHOLDER,
+  type SessionRules,
+} from './session-rules.js';
 import { buildMuseExecArgs, resolveMuseSpawnModel } from './muse-cli.js';
 import { pickProcessErrorMessage } from './process-error-message.js';
 import {
@@ -603,6 +617,14 @@ interface SlashSkillResult {
 
 interface BuildEnrichedPromptOptions {
   useWorktree?: boolean;
+  /** Session engine id; decides which repo rule files the engine loads itself. */
+  engine?: string;
+  /**
+   * Rule sections from `buildSessionRules` (Project rules, Personal rules,
+   * Rules index). When set, even to '', the builder stops reading CLAUDE.md
+   * itself; undefined keeps the first-message CLAUDE.md read.
+   */
+  rulesPrompt?: string;
   /**
    * Local desktop session that edits the project folder directly: no
    * worktree, no Finalize, and the user owns git (see `sessionWorksInPlace`).
@@ -712,6 +734,8 @@ interface InternalChatMessage extends ChatMessage {
   _continuationRetry?: number;
   /** Epoch ms when the current user-turn ReAct chain started (first non-continuation handle). */
   _chainStartedAtMs?: number;
+  /** The user message that started the ReAct chain, carried by auto-continuations. */
+  _chainUserContent?: string;
   /**
    * Pin the Claude/Cursor spawn cwd across ReAct auto-continuations so
    * `--resume` targets the same on-disk project encoding as the prior turn.
@@ -1016,7 +1040,8 @@ type ReActTool =
   | 'computer'
   | 'devtools'
   | 'chrome'
-  | 'features';
+  | 'features'
+  | 'rule';
 
 interface ReActAction {
   tool: ReActTool;
@@ -1045,6 +1070,8 @@ interface ReActAction {
   condition?: string;
   /** preview navigate / start — path within the preview app (must start with `/`). */
   route?: string;
+  /** rule — byte offset to continue a paged rule from. */
+  ruleOffset?: number;
   /** preview start — optional reason recorded on the preview task; browser request_login — banner text. */
   reason?: string;
   /** browser request_login — site the human signs in to. */
@@ -1342,20 +1369,22 @@ The generic \`browser\` tool is off for this agent, but you can still verify **t
 
   const paths = resolveProjectPaths(project as Project, agent as Agent);
 
-  // Project workspace docs (ahw) vs repo docs (checkout). AGENTS.md / SOUL.md /
-  // IDENTITY.md live in the Hub data dir. CLAUDE.md is a repo file: Claude Code
-  // loads it natively from cwd, and other engines need Hub to inject the same
-  // checkout copy. Do not read it from ahw — that path is never seeded.
-  //
-  // CLAUDE.md is the single largest per-turn cost in the enriched prompt
-  // (22 KB on the agent-hub repo, May 2026 audit). It carries dev-loop
-  // guidance that the model only needs to absorb once per session, so we
-  // gate it behind `isFirstMessage`. Identity / team files (AGENTS.md,
-  // SOUL.md, IDENTITY.md) stay on every turn because the model regularly
-  // role-confuses without the identity reminder anchored mid-prompt.
+  // AGENTS.md / SOUL.md / IDENTITY.md here are the Hub data-dir files and ride
+  // every turn: without the identity reminder mid-prompt the model regularly
+  // role-confuses. Repo rule files (CLAUDE.md, repo AGENTS.md, .agent-hub/rules
+  // and the rest) come from the rules resolver via `rulesPrompt`, which skips
+  // whatever the engine loads natively from the checkout. Callers that do not
+  // resolve rules keep the older first-message CLAUDE.md read from the
+  // checkout (never from ahw, which is never seeded).
   const checkoutRoot = options.sessionWorktreePath || project.cwd || '';
   const baseContextOrder = ['AGENTS.md', 'SOUL.md', 'IDENTITY.md'];
-  const contextOrder = isFirstMessage ? [...baseContextOrder, 'CLAUDE.md'] : baseContextOrder;
+  const rulesSection = options.rulesPrompt;
+  const fallbackEngine = options.engine ?? (agent as Agent).engine ?? '';
+  const injectClaudeMd =
+    rulesSection === undefined &&
+    isFirstMessage &&
+    !engineLoadsRuleSource(fallbackEngine, 'claude-md');
+  const contextOrder = injectClaudeMd ? [...baseContextOrder, 'CLAUDE.md'] : baseContextOrder;
   let agentsMdIncluded = false;
   let identityMdIncluded = false;
   for (const filename of contextOrder) {
@@ -1373,6 +1402,7 @@ The generic \`browser\` tool is off for this agent, but you can still verify **t
       }
     }
   }
+  if (rulesSection) prompt += rulesSection;
 
   // Identity reaffirmation — only needed when AGENTS.md was loaded.
   // AGENTS.md describes the project's agent team, and newly-created
@@ -1449,6 +1479,7 @@ Supported tools:
 - \`wiki\` — hybrid project wiki retrieval (field: \`query\`).
 - \`skill\` — load a registered Agent Hub skill (field: \`name\`).
 - \`web\` — live web search via DuckDuckGo (field: \`query\`). Keyless; no server configuration required.
+- \`rule\` — load a project or personal rule listed in the Rules index (field: \`name\`; a long rule comes in parts, continue with the \`offset\` it names), e.g. \`{"tool":"rule","name":"testing"}\`. Load a rule before editing files its globs match, or when its description fits the task.
 - \`features\` — this project's feature map (\`.agent-hub/features.yaml\`): \`{"tool":"features","op":"lookup","query":"kanban board"}\` returns one feature's route, user steps and proof it works (fuzzy by name, alias or id); \`{"op":"list"}\` returns names only. Look up the feature you are changing instead of guessing how a user reaches it, and update the file when you add or change one.
 - \`approval\` — ask the human before an irreversible action: \`{"tool":"approval","op":"request","action":"send","target":"https://mail.example.com","details":"Reply to Ana confirming the Friday booking"}\`. **Required before you send, submit, delete, purchase or publish anything** (fields: \`action\` verb, \`target\` URL or thing affected, optional \`details\`, optional \`domain\`). The turn pauses until the human answers Allow once, Always allow or Deny (24h, then denied); the observation tells you which. Never act on a denied, timed-out or cancelled request, and never answer an approval yourself through the API.
 - \`design\` — render HTML/CSS/JS (a chart, graph, mockup, diagram, or small self-contained app) inline: \`{"tool":"design","op":"render","html":"<the document — full page or a body fragment>","title":"optional"}\`. The host renders it in a headless browser and streams the image straight into the chat, and saves it as a viewable artifact. **You always have this ability on every engine and every session** — when a user says "show me a chart of this" / "mock up a page" / "draw a diagram", emit a \`design\` render (a chart library from a public CDN works). No design mode required.
@@ -1466,7 +1497,15 @@ The host executes actions, appends a compact observation + loaded context, and m
     // `terminal` is not — it ships unconditionally because its availability is a
     // *runtime* fact (has the human opened a shell), which the host reports as a
     // `no_terminal` / `runtime_unwired` observation rather than a rejection.
-    const toolNames = ['`wiki`', '`skill`', '`web`', '`features`', '`design`', '`approval`'];
+    const toolNames = [
+      '`wiki`',
+      '`skill`',
+      '`web`',
+      '`features`',
+      '`rule`',
+      '`design`',
+      '`approval`',
+    ];
     if (browserToolsOn) toolNames.push('`browser`');
     if (previewEnabledForPrompt) toolNames.push('`preview`');
     if (computerToolOn) toolNames.push('`computer`');
@@ -2456,6 +2495,18 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       });
       continue;
     }
+    if (a.tool === 'rule') {
+      const ruleName = typeof a.name === 'string' ? a.name.trim() : '';
+      if (!ruleName) {
+        return { error: 'malformed', detail: 'rule action requires a non-empty name' };
+      }
+      const offset =
+        typeof a.offset === 'number' && Number.isInteger(a.offset) && a.offset >= 0
+          ? a.offset
+          : undefined;
+      actions.push({ tool: 'rule', name: ruleName, ...(offset ? { ruleOffset: offset } : {}) });
+      continue;
+    }
     if (a.tool === 'devtools') {
       const parsedDevtools = parseDevtoolsAction(a);
       if (!parsedDevtools.ok) return { error: 'malformed', detail: parsedDevtools.detail };
@@ -2508,7 +2559,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
     return {
       error: 'malformed',
       detail:
-        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", "chrome", or "features"',
+        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", "chrome", "features", or "rule"',
     };
   }
   return { actions };
@@ -3291,6 +3342,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const { agentId, content, images, hookSpecificOutput } = msg;
       const isAutoContinuation = msg._autoContinuation === true;
       const continuationDepth = msg._continuationDepth || 0;
+      // The user's request that started this ReAct chain. Continuations carry
+      // a synthetic "continue" prompt as `content`, so anything selected from
+      // the user's words (rule paths, @rule names) reads this instead.
+      const chainUserContent = isAutoContinuation
+        ? (msg._chainUserContent ?? '')
+        : typeof content === 'string'
+          ? content
+          : '';
 
       // ReAct chain-cancel gate. A Stop can land in the setImmediate/setTimeout
       // gap after a turn deregistered its CLI process and before this
@@ -4275,10 +4334,55 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const scopingPlanOnly = isScopingModeActive(session!) && !scopingSpikeSession;
       // Linked local project: load the remote wiki listing the prompt reads.
       await refreshRemoteWikiContext(project as Project).catch(() => {});
+      // Rules are resolved against the checkout this turn really runs in,
+      // which is only known after worktree preparation below, so the prompt
+      // carries a placeholder until then.
+      let sessionRules: SessionRules | null = null;
+      // `hubRules`: on a desktop runner, the Hub's inputs for this turn (the
+      // owner's personal rules, the card text); the local DB has neither.
+      const resolveRules = async (
+        checkoutRoot: string,
+        isWorktree: boolean,
+        hubRules?: TurnRulesContext,
+      ): Promise<SessionRules | null> => {
+        if (!projectId || !checkoutRoot) return null;
+        return buildSessionRules(
+          {
+            projectId,
+            engine,
+            checkoutRoot,
+            isWorktree,
+            baseBranch:
+              resolveSessionPrBaseBranch(stmts as Stmts, session!) || resolvedDefaultBranch,
+            // The owner, never the viewer: personal rules follow the session's owner.
+            ownerUserId: hubRules ? null : (session!.owner_user_id ?? null),
+            userMessage: chainUserContent,
+            cardDescription: hubRules
+              ? hubRules.cardDescription
+              : (linkedCardForPr?.description ?? null),
+            ...(hubRules ? { personalRules: hubRules.personalRules } : {}),
+          },
+          sessionId,
+        ).catch((err: unknown) => {
+          console.warn('[chat] Failed to resolve session rules:', (err as Error).message);
+          return null;
+        });
+      };
+      const fillSessionRules = async (
+        checkoutRoot: string,
+        isWorktree: boolean,
+        hubRules?: TurnRulesContext,
+      ) => {
+        if (!enrichedPrompt.includes(SESSION_RULES_PLACEHOLDER)) return;
+        sessionRules = await resolveRules(checkoutRoot, isWorktree, hubRules);
+        enrichedPrompt = fillSessionRulesPlaceholder(enrichedPrompt, sessionRules?.prompt ?? '');
+      };
       let enrichedPrompt = buildEnrichedPrompt(
         project as ProjectWithCommands,
         agent as AgentWithModel,
         {
+          engine,
+          rulesPrompt: SESSION_RULES_PLACEHOLDER,
           useWorktree: sessionUsesWorktree(session!),
           workInPlace: sessionWorksInPlace(project as Project, session),
           omitDevLifecycle: scopingPlanOnly,
@@ -4755,6 +4859,25 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           recomputeSessionState(stmts, sessionId, { agentId, broadcast });
           return;
         }
+        // A machine with `session-rules` resolves project rules against its
+        // own checkout and gets the owner's personal rules from here; an older
+        // one gets the rules resolved on the Hub's copy of the checkout.
+        let desktopRules: { context: TurnRulesContext; hubRulesPrompt: string } | undefined;
+        if (enrichedPrompt.includes(SESSION_RULES_PLACEHOLDER)) {
+          const hubRules = await resolveRules(
+            session!.worktree_path?.trim() || (project as ProjectWithCommands).cwd || '',
+            !!session!.worktree_path?.trim(),
+          );
+          const cardText = linkedCardForPr?.description ?? '';
+          desktopRules = {
+            context: {
+              personalRules: hubRules?.personalRules ?? [],
+              // Only the path-like words matter, and they keep the frame small.
+              cardDescription: cardText ? pathCandidates(cardText).join('\n') : null,
+            },
+            hubRulesPrompt: hubRules?.selfContainedPrompt ?? '',
+          };
+        }
         const desktopOutcome = await runDesktopRunnerTurn(
           {
             registry: desktopRunnerRegistry,
@@ -4780,6 +4903,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             message: cliContent,
             content,
             systemPrompt: enrichedPrompt,
+            ...(desktopRules ? { rules: desktopRules } : {}),
             // The mode changed since the machine's last turn: it starts a new
             // CLI conversation, as a Hub turn would.
             newConversation: deliveredReset > 0,
@@ -5018,6 +5142,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         console.log(
           `[chat] Resuming session ${sessionId} in project cwd (worktree disabled, cross-worktree resume)`,
         );
+      }
+
+      // A desktop-run turn sends its Hub's prompt, whose rules are resolved
+      // below; resolving the local prompt's would be wasted.
+      if (desktopRunnerSystemPromptFor(sessionId) === undefined) {
+        await fillSessionRules(effectiveCwd, effectiveCwd !== project.cwd);
       }
 
       if (
@@ -5419,7 +5549,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       // A desktop-run turn uses the prompt its cloud Hub built, not a local one.
       const hubSystemPrompt = desktopRunnerSystemPromptFor(sessionId);
-      if (hubSystemPrompt !== undefined) enrichedPrompt = hubSystemPrompt;
+      if (hubSystemPrompt !== undefined) {
+        enrichedPrompt = hubSystemPrompt;
+        // A Hub prompt that predates rule placeholders already carries its
+        // rules; otherwise resolve them here, against this machine's checkout.
+        sessionRules = null;
+        await fillSessionRules(
+          effectiveCwd,
+          effectiveCwd !== project.cwd,
+          desktopRunnerRulesFor(sessionId) ?? { personalRules: [], cardDescription: null },
+        );
+      }
       // The debug browser is a fact of this machine (an open Code mode
       // window), not of the Hub that built the prompt, so it is added here.
       if (await devtoolsAvailableFor(sessionId)) {
@@ -5448,11 +5588,32 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           systemPrompt: enrichedPrompt,
           userTurn: finalPrompt,
           freshEngineSession: isNewEngineSession && !session!.fork_from_engine_session_id,
+          // Assigned inside fillSessionRules, which TS flow analysis cannot see.
+          rules: (() => {
+            const r = sessionRules as SessionRules | null;
+            return r
+              ? { alwaysBytes: r.resolved.alwaysBytes, warnings: r.resolved.warnings }
+              : null;
+          })(),
         });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         console.warn('[chat] Failed to record context usage:', message);
       }
+
+      // Codex and Muse resume with the user message only, so changed rules are
+      // re-sent ahead of it (see rulesUpdateForResumedTurn).
+      // Read from the prompt actually sent: for a desktop-run turn that is the
+      // Hub's prompt (with the owner's rules), not the one built here. Null
+      // means the prompt carries no tracked rules, so nothing is re-sent.
+      const currentRulesPrompt = () => extractRulesSections(enrichedPrompt);
+      // Recorded only when the engine streams its first event (it read the
+      // prompt); a launch that fails or is cancelled first records nothing.
+      let rulesDeliveryPending: string | null = null;
+      const resumedRulesUpdate = () => {
+        const rules = currentRulesPrompt();
+        return rules === null ? '' : rulesUpdateForResumedTurn(sessionId, rules);
+      };
 
       const CLAUDE_BIN = getClaudeBin();
       const CURSOR_BIN = getCursorBin();
@@ -5661,10 +5822,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // the Hub rules ride the first turn and Muse's session store keeps
         // them, like Codex. The prompt goes through a file, so no argv cap.
         const museSessionId = engineSessionId ?? uuidv4();
-        const prompt =
-          isNewEngineSession || forceSystemPromptThisTurn
-            ? buildInlineHubPrompt({ enrichedPrompt, finalPrompt, committable })
-            : cliContent + imagePromptSuffix;
+        const fullPrompt = isNewEngineSession || forceSystemPromptThisTurn;
+        rulesDeliveryPending = currentRulesPrompt();
+        const prompt = fullPrompt
+          ? buildInlineHubPrompt({ enrichedPrompt, finalPrompt, committable })
+          : resumedRulesUpdate() + cliContent + imagePromptSuffix;
         const promptFile = writeSystemPromptFile(prompt, sessionId);
         systemPromptFileCleanup = promptFile.cleanup;
         args = buildMuseExecArgs({
@@ -5695,10 +5857,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // no `--system-prompt` flag) and rely on `--skip-git-repo-check` so
         // fresh project cwds without a `.git` dir don't fail.
         const isAskMode = readOnlyCliSession;
-        const prompt =
-          isNewEngineSession || forceSystemPromptThisTurn
-            ? `${enrichedPrompt}\n\n${finalPrompt}`
-            : cliContent + imagePromptSuffix;
+        const fullPrompt = isNewEngineSession || forceSystemPromptThisTurn;
+        rulesDeliveryPending = currentRulesPrompt();
+        const prompt = fullPrompt
+          ? `${enrichedPrompt}\n\n${finalPrompt}`
+          : resumedRulesUpdate() + cliContent + imagePromptSuffix;
         args = ['exec'];
         if (!isNewEngineSession && engineSessionId) {
           args.push('resume', engineSessionId);
@@ -6349,6 +6512,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       });
 
       const handleEvent = (incoming: StreamEvent): void => {
+        if (rulesDeliveryPending !== null && incoming.type !== 'error') {
+          noteRulesDelivered(sessionId, rulesDeliveryPending);
+          rulesDeliveryPending = null;
+        }
         if (incoming.type === 'context_usage') {
           // Subagent steps run in their own context window; only the parent's
           // count describes this session.
@@ -8388,8 +8555,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               }
               if (action.tool === 'features') {
                 const featuresProject = projectId ? findProject(projectId) : null;
-                const featuresRoot =
-                  session?.worktree_path?.trim() || featuresProject?.cwd?.trim() || null;
+                // The checkout this turn ran in, same as the rule action.
+                const featuresRoot = effectiveCwd || featuresProject?.cwd?.trim() || null;
                 const f = await runFeaturesReactStep(featuresRoot, {
                   op: action.op ?? 'lookup',
                   query: action.query,
@@ -8402,6 +8569,48 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 );
                 hostExit = f.hostExit;
                 hostDetail = f.hostDetail;
+                continue;
+              }
+              if (action.tool === 'rule') {
+                const ruleProject = projectId ? findProject(projectId) : null;
+                // On a desktop runner the owner's personal rules came with the
+                // turn from the Hub; the local DB does not have them.
+                const turnRules = desktopRunnerRulesFor(sessionId);
+                // Rule text joins the context the next turn carries. A resumed
+                // turn delivers it on argv (see attachPendingObservationToUserTurn),
+                // the tighter of the two caps; whatever does not fit is paged,
+                // never cut silently.
+                const pendingNowBytes = Buffer.byteLength(
+                  (stmts.getSession.get(sessionId) as SessionRow | undefined)
+                    ?.pending_skill_context ?? '',
+                  'utf8',
+                );
+                const ruleBudget =
+                  Math.min(
+                    MAX_PENDING_CONTEXT_BYTES,
+                    SAFE_ARG_STRLEN_BYTES - PENDING_OBSERVATION_ARGV_RESERVE_BYTES,
+                  ) -
+                  pendingNowBytes -
+                  Buffer.byteLength(assistantContextToAppend, 'utf8') -
+                  // The observation footer and the short continue message.
+                  16 * 1024;
+                const r = await runRuleReactStep({
+                  name: action.name ?? '',
+                  projectId: projectId || null,
+                  checkoutRoot: effectiveCwd || ruleProject?.cwd?.trim() || null,
+                  ownerUserId: session?.owner_user_id ?? null,
+                  ...(turnRules ? { personalRules: turnRules.personalRules } : {}),
+                  offset: action.ruleOffset ?? 0,
+                  maxBytes: ruleBudget,
+                });
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${r.markdown.trim()}`
+                  : r.markdown.trim();
+                reactObservations.push(
+                  `- rule(${action.name ?? ''}) host step finished (exit ${r.hostExit}).`,
+                );
+                hostExit = r.hostExit;
+                hostDetail = r.hostDetail;
                 continue;
               }
               if (action.tool === 'terminal') {
@@ -8963,6 +9172,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               _autoContinuation: true,
               _continuationDepth: continuationDepth + 1,
               _chainStartedAtMs: chainStartedAtMs,
+              _chainUserContent: chainUserContent,
               _spawnCwd: effectiveCwd,
               // Carry the background-shell recovery count so a ReAct hop
               // cannot launder it and re-arm the recovery continuation.
@@ -9017,6 +9227,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 _autoContinuation: true,
                 _continuationDepth: continuationDepth + 1,
                 _chainStartedAtMs: chainStartedAtMs,
+                _chainUserContent: chainUserContent,
                 _spawnCwd: effectiveCwd,
                 _transientErrorRetry: attempt,
                 // Carry the failover history across same-engine retries so a
@@ -9057,6 +9268,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 _autoContinuation: true,
                 _continuationDepth: continuationDepth + 1,
                 _chainStartedAtMs: chainStartedAtMs,
+                _chainUserContent: chainUserContent,
                 _spawnCwd: effectiveCwd,
                 _transientErrorRetry: 0,
                 _engineFailoverTried: failover.tried,
@@ -9125,6 +9337,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               _autoContinuation: true,
               _continuationDepth: continuationDepth + 1,
               _chainStartedAtMs: chainStartedAtMs,
+              _chainUserContent: chainUserContent,
               _spawnCwd: effectiveCwd,
               _ephemeralBashRecovery: attempt,
             } as InternalChatMessage).catch((err: unknown) => {

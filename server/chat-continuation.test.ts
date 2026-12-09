@@ -822,6 +822,18 @@ describe('ReAct block parse — preview tool', () => {
   });
 });
 
+describe('parseReActBlock rule action', () => {
+  const parse = (actions: unknown[]) =>
+    parseReActBlock(`<agenthub:react>${JSON.stringify({ actions })}</agenthub:react>`);
+
+  it('accepts a rule by name and rejects an empty name', () => {
+    expect(parse([{ tool: 'rule', name: ' personal:terse ' }])).toEqual({
+      actions: [{ tool: 'rule', name: 'personal:terse' }],
+    });
+    expect(parse([{ tool: 'rule', name: '' }])).toMatchObject({ error: 'malformed' });
+  });
+});
+
 describe('parseReActBlock features action', () => {
   const parse = (actions: unknown[]) =>
     parseReActBlock(`<agenthub:react>${JSON.stringify({ actions })}</agenthub:react>`);
