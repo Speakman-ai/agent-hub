@@ -988,6 +988,12 @@ function HubApp({
   // Bumped on a kanban_update for the active security project so SecurityPage
   // re-fetches (a scan's only WebSocket signal is kanban_update).
   const [securityRefreshNonce, setSecurityRefreshNonce] = useState(0);
+  // A file the Security page asked the repository view to open (finding file:line).
+  const [repoOpenFile, setRepoOpenFile] = useState<{
+    projectId: string;
+    path: string;
+    line: number | null;
+  } | null>(null);
   // Open-severity counts per project: { [projectId]: { critical, high, … } }.
   // Seeded from the server on load and refreshed on kanban_update; drives the
   // Security sidebar badge (open critical + high).
@@ -1316,6 +1322,13 @@ function HubApp({
   // Refs for page state (accessible inside WebSocket callback)
   const supportProjectIdRef = useRef(supportProjectId);
   supportProjectIdRef.current = supportProjectId;
+  // The Security page's file deep link applies to the next repository visit only.
+  useEffect(() => {
+    if (repoOpenFile && !currentView.startsWith('repo:')) {
+      const t = setTimeout(() => setRepoOpenFile(null), 1000);
+      return () => clearTimeout(t);
+    }
+  }, [currentView, repoOpenFile]);
   const securityProjectIdRef = useRef(securityProjectId);
   securityProjectIdRef.current = securityProjectId;
   const currentViewRef = useRef(currentView);
@@ -3611,6 +3624,20 @@ function HubApp({
             } else {
               refreshSecurityOpenCounts(data.projectId);
             }
+          }
+          break;
+
+        case 'security_scan_update':
+          // A full scan started or finished. Refresh the open Security view
+          // (run state and findings) and, once it finished, the badge counts.
+          if (data.projectId) {
+            if (
+              securityProjectIdRef.current === data.projectId &&
+              currentViewRef.current === 'security'
+            ) {
+              setSecurityRefreshNonce((n: any) => n + 1);
+            }
+            if (data.state === 'finished') refreshSecurityOpenCounts(data.projectId);
           }
           break;
 
@@ -9372,6 +9399,15 @@ function HubApp({
                     setSecurityOpenCounts((prev: any) => ({ ...prev, [securityProjectId]: counts }))
                   }
                   onNotify={(message: any, type: any = 'info') => showToast(message, type, 8000)}
+                  onOpenFile={
+                    isHubHostedProject(projects.find((p: any) => p.id === securityProjectId))
+                      ? (path: string, line: number | null) => {
+                          setRepoOpenFile({ projectId: securityProjectId, path, line });
+                          setCurrentView(`repo:${securityProjectId}`);
+                        }
+                      : undefined
+                  }
+                  onOpenInfrastructure={() => setCurrentView(`infra:${securityProjectId}`)}
                 />
               ) : currentView === 'pulls' && pullsProjectId ? (
                 <PullRequestsPage
@@ -9402,6 +9438,16 @@ function HubApp({
                 />
               ) : currentView.startsWith('repo:') ? (
                 <RepositoryPage
+                  key={
+                    repoOpenFile && repoOpenFile.projectId === currentView.slice('repo:'.length)
+                      ? `${repoOpenFile.path}:${repoOpenFile.line ?? ''}`
+                      : 'repo'
+                  }
+                  initialFile={
+                    repoOpenFile?.projectId === currentView.slice('repo:'.length)
+                      ? repoOpenFile
+                      : null
+                  }
                   projectId={currentView.slice('repo:'.length)}
                   project={projects.find((p: any) => p.id === currentView.slice('repo:'.length))}
                   onOpenPulls={(projectId: any) => {

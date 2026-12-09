@@ -4877,6 +4877,25 @@ export const api = {
     if (status) params.set('status', status);
     return fetchJSON(`/projects/${projectId}/security-audit/findings?${params.toString()}`);
   },
+  // Every category (dependency, secret, code, iac, cloud) in one list, plus
+  // `countsByCategory`: open counts by severity per category. The Security
+  // page filters by tab client-side.
+  listSecurityFindings: (projectId: any, status?: string) => {
+    const params = new URLSearchParams();
+    if (status) params.set('status', status);
+    const qs = params.toString();
+    return fetchJSON(`/projects/${projectId}/security-audit/findings${qs ? `?${qs}` : ''}`);
+  },
+  // Latest run per category and scanner, the in-progress scan (if any), and
+  // which scan engines are installed on this Hub.
+  getSecurityScanRuns: (projectId: any) => fetchJSON(`/projects/${projectId}/security-audit/runs`),
+  // Start a scan of the given categories. Returns 202 at once; progress
+  // arrives as security_scan_update WebSocket events and on /runs.
+  startSecurityScan: (projectId: any, categories: string[]) =>
+    fetchJSON(`/projects/${projectId}/security-audit/scan`, {
+      method: 'POST',
+      body: JSON.stringify({ categories }),
+    }),
   // Run a dependency security scan now. Admin-only, Hub-hosted projects only.
   // Pass { autoPr: true } (the "Autofix" action) to also dispatch an agent
   // session that resolves the fixable findings, regardless of the project's

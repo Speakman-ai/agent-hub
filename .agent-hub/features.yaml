@@ -1518,6 +1518,32 @@ features:
       - server/logs/**
       - server/routes/log-*.ts
 
+  - id: security
+    name: Security
+    aliases: [security scanner, security audit, secrets scan, sast, iac scan, cloud posture, dependency audit, vulnerabilities]
+    description: Per-project security findings in one list with category tabs (All, Dependencies, Secrets, Code, IaC, Cloud), each with open counts by severity. Each category shows its last scan time, status and tool version, and says plainly when a scanner is not installed on this Hub, when a scan failed, and which cloud checks were not evaluated. Scan now runs every enabled category (or the current tab's), with progress from the security_scan_update event. A finding expands into rule, CWE, CIS and SOC 2 control chips, a file:line link into the Repository view or the AWS resource and region, the fix hint, and the AI triage verdict when present, with Dismiss (with a reason) and Fix with agent (not for cloud). Per-category "Include in automatic scans" toggles and the AI triage switch (off by default, marked Not active yet until scans read it) save to the project's securityScan config. Dependency findings keep Rescan, Autofix, Fix all and per-row Fix.
+    route: /#/security/agent-hub
+    steps:
+      - In the sidebar, open the project's Support group and click Security (not listed for workflow projects)
+      - Click a category tab such as Code or Secrets
+      - Click Scan now (or Scan <category> on a category tab) and wait for Scanning to finish
+      - Click a finding to open its detail, then click its file:line link
+      - Back on Security, open a finding, click Dismiss, type a reason and confirm
+      - Open the Cloud tab on a project without an AWS profile
+    proof:
+      - Each tab shows its open counts by severity and lists only that category's findings
+      - The category header shows Last run, the status line and the tool version, or "Scanner not installed on this Hub" when the engine is missing
+      - Scan now turns into Scanning and the page refreshes with new run times when the scan finishes
+      - The finding detail shows rule, CWE, control chips, fix hint and the file link opens the Repository view at that file with the line highlighted
+      - A dismissed finding leaves the Open list and appears under Dismissed with its reason
+      - The Cloud tab without an AWS profile shows "Connect AWS in Infrastructure" with a link to the Infrastructure page
+    paths:
+      - client/src/components/SecurityPage.tsx
+      - client/src/components/security/**
+      - client/src/utils/security*.ts
+      - server/security-audit/**
+      - server/routes/security-audit*.ts
+
   - id: notes
     name: Notes
     aliases: [project notes]

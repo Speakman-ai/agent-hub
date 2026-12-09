@@ -197,6 +197,56 @@ describe('RepositoryPage', () => {
     });
   });
 
+  it('opens straight to a file and highlights the line a caller passed', async () => {
+    (api.getGitHostFile as any).mockResolvedValue({
+      path: 'src/db.ts',
+      branch: 'main',
+      content: 'a\nb\nquery(sql)\nd\n',
+      binary: false,
+      truncated: false,
+      size: 18,
+    });
+    render(
+      <RepositoryPage
+        projectId="proj-1"
+        project={project}
+        initialFile={{ path: 'src/db.ts', line: 3 }}
+      />,
+    );
+    expect(await screen.findByTestId('repo-blob-highlight')).toHaveTextContent('query(sql)');
+    await waitFor(() =>
+      expect(api.getGitHostFile).toHaveBeenCalledWith('proj-1', {
+        branch: 'main',
+        path: 'src/db.ts',
+      }),
+    );
+    // The tree behind the file is the file's own directory.
+    expect(api.getGitHostTree).toHaveBeenCalledWith(
+      'proj-1',
+      expect.objectContaining({ path: 'src' }),
+    );
+  });
+
+  it('shows Markdown source with the line highlighted when a line is requested', async () => {
+    (api.getGitHostFile as any).mockResolvedValue({
+      path: 'docs/setup.md',
+      branch: 'main',
+      content: '# Setup\n\nexport TOKEN=abc\n',
+      binary: false,
+      truncated: false,
+      size: 30,
+    });
+    render(
+      <RepositoryPage
+        projectId="proj-1"
+        project={project}
+        initialFile={{ path: 'docs/setup.md', line: 3 }}
+      />,
+    );
+    expect(await screen.findByTestId('repo-blob-highlight')).toHaveTextContent('export TOKEN=abc');
+    expect(screen.queryByTestId('repo-blob-markdown')).toBeNull();
+  });
+
   it('opens a commit page with per-file diffs, parent navigation, and back', async () => {
     (api.getGitHostCommitDetail as any).mockImplementation((_pid: any, sha: any) =>
       Promise.resolve({

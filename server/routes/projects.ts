@@ -3053,6 +3053,10 @@ This workspace has no git repo and no PR automation — your job is planning, or
             .status(400)
             .json({ error: 'securityScan.schedule must be "off", "daily", or "weekly"' });
         }
+        const aiTriage = (rawScan as Record<string, unknown>).aiTriage;
+        if (aiTriage !== undefined && typeof aiTriage !== 'boolean') {
+          return res.status(400).json({ error: 'securityScan.aiTriage must be a boolean' });
+        }
         const categories = (rawScan as Record<string, unknown>).categories;
         if (categories !== undefined) {
           if (typeof categories !== 'object' || categories === null || Array.isArray(categories)) {
@@ -3075,6 +3079,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
           ...(project.securityScan ?? {}),
           ...(onPush !== undefined ? { onPush } : {}),
           ...(schedule !== undefined ? { schedule } : {}),
+          ...(aiTriage !== undefined ? { aiTriage } : {}),
           ...(categories !== undefined
             ? {
                 categories: {

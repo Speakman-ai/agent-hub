@@ -4,15 +4,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   AlertCircle,
-  ExternalLink,
-  ArrowUpCircle,
   RefreshCw,
   Wrench,
   ChevronDown,
   CalendarClock,
+  Radar,
 } from 'lucide-react';
 import { api } from '../utils/api';
 import {
+  buildSecurityAiTriagePatch,
+  buildSecurityCategoryPatch,
+  readSecurityAiTriage,
   buildSecurityScanPatch,
   nextScheduleConfig,
   readSecurityScheduleConfig,
@@ -27,19 +29,22 @@ import {
   SECURITY_AUTOFIX_OPTIONS,
   type SecurityAutofixConfig,
 } from '../utils/securityAutofix';
-
-function relativeTime(ms: any) {
-  if (!ms) return '';
-  const diffMs = Date.now() - ms;
-  const diffMins = Math.floor(diffMs / 60000);
-  const diffHrs = Math.floor(diffMs / 3600000);
-  const diffDays = Math.floor(diffMs / 86400000);
-  if (diffMins < 1) return 'just now';
-  if (diffMins < 60) return `${diffMins}m ago`;
-  if (diffHrs < 24) return `${diffHrs}h ago`;
-  if (diffDays < 30) return `${diffDays}d ago`;
-  return new Date(ms).toLocaleDateString();
-}
+import {
+  cloudNeedsInfraProfile,
+  filterFindingsByTab,
+  findingCategory,
+  openCountsByTab,
+  scanCategoriesForTab,
+  scanInProgress,
+  tabLabel,
+  type SecurityCategory,
+  type SecurityTab,
+} from '../utils/securityScanner';
+import DependencyFindingCard from './security/DependencyFindingCard';
+import ScanFindingCard from './security/ScanFindingCard';
+import SecurityCategoryTabs from './security/SecurityCategoryTabs';
+import { AllCategoriesRunSummary, CategoryRunHeader } from './security/SecurityRunPanel';
+import { AiTriageToggle, ConnectAwsEmptyState } from './security/SecurityExtras';
 
 // Severity → sort rank (most urgent first). Mirrors the server's ORDER BY so a
 // re-fetch lands rows in the right place.
@@ -47,21 +52,6 @@ export const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, unknown:
   string,
   any
 >;
-
-const SEVERITY_BADGE = {
-  critical: 'bg-red-500/20 text-red-300 border-red-500/40',
-  high: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
-  medium: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-  low: 'bg-gray-600/30 text-gray-300 border-gray-600/50',
-  unknown: 'bg-gray-700/30 text-gray-400 border-gray-700/50',
-} as Record<string, any>;
-
-// Status → human label + badge tint.
-const STATUS_META = {
-  open: { label: 'Open', className: 'bg-gray-800 text-gray-300' },
-  fixed: { label: 'Fixed', className: 'bg-emerald-500/15 text-emerald-300' },
-  dismissed: { label: 'Dismissed', className: 'bg-gray-800/60 text-gray-500' },
-} as Record<string, any>;
 
 // Server lifecycle statuses, mapped to the single-value `status` query the
 // findings endpoint accepts (omit for "All").
@@ -126,202 +116,6 @@ export function countBySeverity(list: any) {
 }
 
 const EMPTY_COUNTS = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 } as Record<string, any>;
-
-// Two-step dismiss control: the first click arms a Confirm/Cancel pair so a
-// single misclick can't suppress an advisory. On success the parent drops the
-// row and refreshes the counts (the server emits no event for a dismiss).
-function DismissButton({ projectId, finding, onDismissed, onNotify }: any) {
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const handleDismiss = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.dismissSecurityFinding(projectId, finding.id);
-      onDismissed?.(finding.id);
-    } catch (err: any) {
-      // 403 (not an Admin) is the common case — surface it as a toast rather
-      // than swallowing it when the control vanishes.
-      onNotify?.(err.message || 'Failed to dismiss finding', 'error');
-      setBusy(false);
-      setConfirming(false);
-    }
-  };
-
-  if (confirming) {
-    return (
-      <span className="inline-flex items-center gap-1.5">
-        <span className="text-[11px] text-gray-400">Dismiss?</span>
-        <button
-          onClick={handleDismiss}
-          disabled={busy}
-          className="text-xs px-2 py-1 rounded border border-gray-600/60 text-gray-200 hover:bg-gray-700/40 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-        >
-          {busy ? 'Dismissing…' : 'Confirm'}
-        </button>
-        <button
-          onClick={() => setConfirming(false)}
-          disabled={busy}
-          className="text-xs px-2 py-1 rounded border border-gray-700 text-gray-400 hover:text-gray-200 hover:border-gray-600 disabled:opacity-50 transition-colors"
-        >
-          Cancel
-        </button>
-      </span>
-    );
-  }
-
-  return (
-    <button
-      onClick={() => setConfirming(true)}
-      title="Dismiss and suppress this finding on future re-scans"
-      className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded border border-gray-700 text-gray-400 hover:text-gray-200 hover:border-gray-600 hover:bg-gray-800 transition-colors"
-    >
-      Dismiss
-    </button>
-  );
-}
-
-// Per-finding Fix: dispatches an agent session to resolve the project's open
-// findings (not just this row — the session fixes them all in one branch → one
-// PR). The agent bumps + re-resolves the lockfile + runs tests; Finalize opens
-// the PR at session end. The new session appears in the sidebar.
-function FixButton({ projectId, finding, onFixed, onNotify }: any) {
-  const [busy, setBusy] = useState(false);
-
-  const handleFix = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const result = await api.fixSecurityFinding(projectId, finding.id);
-      if (result?.sessionId) {
-        const n = result.findingCount ?? 0;
-        onNotify?.(
-          result.reused
-            ? 'A fix session is already running for this project — see the sidebar'
-            : `Started a session to resolve ${n} dependenc${n === 1 ? 'y' : 'ies'} — see the sidebar`,
-          result.reused ? 'info' : 'success',
-        );
-      } else {
-        onNotify?.(`No findings to resolve for ${finding.package_name}`, 'info');
-      }
-      onFixed?.();
-    } catch (err: any) {
-      onNotify?.(err.message || 'Failed to start a fix session', 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <button
-      onClick={handleFix}
-      disabled={busy}
-      data-testid="finding-fix-button"
-      title="Start an agent session to resolve the open dependency findings"
-      className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded border border-emerald-700/60 text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-    >
-      <Wrench size={12} className={busy ? 'animate-pulse' : ''} />
-      {busy ? 'Starting…' : 'Fix'}
-    </button>
-  );
-}
-
-function FindingCard({ finding, projectId, onDismissed, onFixed, onNotify }: any) {
-  const severityClass = SEVERITY_BADGE[finding.severity] || SEVERITY_BADGE.unknown;
-  const statusMeta = STATUS_META[finding.status] || STATUS_META.open;
-  const advisoryLabel = finding.advisory_id || 'advisory';
-
-  return (
-    <div
-      data-testid="security-finding-card"
-      data-severity={finding.severity}
-      className="bg-gray-900 border border-gray-800 rounded-lg p-4 hover:border-gray-700 transition-colors"
-    >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span
-          className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${severityClass}`}
-        >
-          {finding.severity}
-        </span>
-        <span data-testid="finding-package" className="text-sm font-mono text-gray-100 break-all">
-          {finding.package_name}@{finding.package_version}
-        </span>
-        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-gray-800 text-gray-400 uppercase">
-          {finding.ecosystem}
-        </span>
-        <span
-          className={`text-[10px] px-1.5 py-0.5 rounded ${statusMeta.className}`}
-          data-testid="finding-status"
-        >
-          {statusMeta.label}
-        </span>
-        <span className="text-[11px] text-gray-600 ml-auto">
-          {relativeTime(finding.last_seen_at)}
-        </span>
-      </div>
-
-      {finding.summary ? (
-        <div className="text-sm text-gray-300 mt-2 break-words">{finding.summary}</div>
-      ) : null}
-
-      <div className="mt-2 flex items-center gap-3 flex-wrap text-xs">
-        {finding.advisory_url ? (
-          <a
-            href={finding.advisory_url}
-            target="_blank"
-            rel="noreferrer"
-            data-testid="advisory-link"
-            className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300"
-          >
-            <ExternalLink size={12} />
-            {advisoryLabel}
-          </a>
-        ) : (
-          <span className="text-gray-500">{advisoryLabel}</span>
-        )}
-        <span className="text-gray-600">·</span>
-        {finding.fixed_version ? (
-          <span
-            className="inline-flex items-center gap-1 text-emerald-400"
-            data-testid="finding-fix"
-          >
-            <ArrowUpCircle size={12} />
-            Fix: upgrade to {finding.fixed_version}
-          </span>
-        ) : (
-          <span className="text-gray-500" data-testid="finding-fix">
-            No fix published yet
-          </span>
-        )}
-      </div>
-
-      <div className="mt-2 flex items-center gap-2 flex-wrap">
-        <span className="text-[11px] text-gray-600 font-mono break-all">
-          {finding.manifest_path}
-        </span>
-        {finding.status === 'open' ? (
-          <span className="ml-auto inline-flex items-center gap-2">
-            {finding.fixed_version ? (
-              <FixButton
-                projectId={projectId}
-                finding={finding}
-                onFixed={onFixed}
-                onNotify={onNotify}
-              />
-            ) : null}
-            <DismissButton
-              projectId={projectId}
-              finding={finding}
-              onDismissed={onDismissed}
-              onNotify={onNotify}
-            />
-          </span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
 
 // "Fix all ▾" split control: dispatches a session to resolve the open findings
 // scoped to a chosen severity threshold. Distinct from Autofix, which rescans
@@ -527,49 +321,155 @@ function ScheduleControl({ projectId, onNotify }: any) {
   );
 }
 
-// Per-project Security view. Renders GET /security-audit/findings: a severity
-// ordered, severity-coloured list with package@version, advisory link, suggested
-// fix, status, and a Dismiss action on open findings. Re-fetches when
-// `refreshNonce` changes (App bumps it on a `kanban_update` WebSocket event —
-// the only signal a scan emits). Lifts the server `openCounts` to the parent via
-// `onOpenCounts` so the sidebar badge stays in sync.
-export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, onNotify }: any) {
+const EMPTY_HINT: Record<SecurityTab, string> = {
+  all: 'Vulnerable dependencies, leaked secrets, risky code, IaC misconfigurations and cloud issues appear here, most severe first.',
+  dependency: 'Vulnerable dependencies appear here, most severe first.',
+  secret: 'Hardcoded keys, tokens and passwords in the repository appear here.',
+  code: 'Injection, command execution, SSRF and similar code issues appear here.',
+  iac: 'Terraform, Dockerfile, Kubernetes, compose and workflow misconfigurations appear here.',
+  cloud: 'AWS posture issues from the project monitoring profile appear here.',
+};
+
+// Per-project Security view. Lists dependency and scanner findings (secrets,
+// code, IaC, cloud) by category tab, with each category's last scan state.
+// Re-fetches when `refreshNonce` changes: App bumps it on kanban_update and on
+// security_scan_update for this project. Lifts the dependency `openCounts` to
+// the parent via `onOpenCounts` so the sidebar badge stays in sync.
+// One page instance per project: every pending request, save and rollback of
+// the previous project dies with its instance, so none can write into the
+// project now shown.
+export default function SecurityPage(props: any) {
+  return <SecurityPageForProject key={props?.projectId ?? ''} {...props} />;
+}
+
+function SecurityPageForProject({
+  projectId,
+  refreshNonce,
+  onOpenCounts,
+  onNotify,
+  onOpenFile,
+  onOpenInfrastructure,
+}: any) {
   const [findings, setFindings] = useState<any[]>([]);
-  const [openCounts, setOpenCounts] = useState(EMPTY_COUNTS);
+  const [findingsResponse, setFindingsResponse] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<any>(null);
   const [statusFilter, setStatusFilter] = useState('open');
   const [severityFilter, setSeverityFilter] = useState('all');
+  const [tab, setTab] = useState<SecurityTab>('all');
+  // Run state and project config are tagged with the project they were loaded
+  // for. Anything not loaded (yet, or after a failed request) for the current
+  // project reads as null, never as defaults: actions that depend on the
+  // project's settings stay off until the server has answered.
+  const [runsState, setRunsState] = useState<{ projectId: string; data: any } | null>(null);
+  const [projectState, setProjectState] = useState<{ projectId: string; data: any } | null>(null);
+  const runs = runsState && runsState.projectId === projectId ? runsState.data : null;
+  const project = projectState && projectState.projectId === projectId ? projectState.data : null;
+  const setRuns = useCallback(
+    (next: any) =>
+      setRunsState((prev) => {
+        const current = prev && prev.projectId === projectId ? prev.data : null;
+        const data = typeof next === 'function' ? next(current) : next;
+        return data ? { projectId, data } : null;
+      }),
+    [projectId],
+  );
+  const setProject = useCallback(
+    (next: any) =>
+      setProjectState((prev) => {
+        const current = prev && prev.projectId === projectId ? prev.data : null;
+        const data = typeof next === 'function' ? next(current) : next;
+        return data ? { projectId, data } : null;
+      }),
+    [projectId],
+  );
+  const [savingSetting, setSavingSetting] = useState(false);
+  const [scanStarting, setScanStarting] = useState(false);
 
   const activeStatus = STATUS_FILTERS.find((f: any) => f.key === statusFilter) || STATUS_FILTERS[0];
+  const activeStatusRef = useRef(activeStatus.status);
+  activeStatusRef.current = activeStatus.status;
 
   // Hold the latest onOpenCounts in a ref so `load`'s identity does NOT depend
   // on the parent's callback identity. App passes an inline callback whose
   // identity changes every render; if `load` depended on it, the effect below
-  // would re-fire on every parent re-render and refetch in a loop. The ref lets
-  // load() always call the freshest handler without re-creating itself.
+  // would re-fire on every parent re-render and refetch in a loop.
   const onOpenCountsRef = useRef(onOpenCounts);
   onOpenCountsRef.current = onOpenCounts;
 
+  // Each loader is called from several places (mount, refresh nonce, scan and
+  // dismiss handlers) and its requests can resolve out of order. A generation
+  // counter per loader lets only the newest request write state, so an older
+  // snapshot (say, a scan still in progress) never replaces a newer one.
+  const findingsGenRef = useRef(0);
+  const runsGenRef = useRef(0);
+  const projectGenRef = useRef(0);
+  // False once this project's page unmounts: follow-up loads after an action
+  // finishes are skipped instead of fetching for a project no longer shown.
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(
     async (signal?: any) => {
+      const gen = ++findingsGenRef.current;
+      const status = activeStatus.status;
+      // A response for a filter that is no longer selected is stale too.
+      const stale = () =>
+        signal?.cancelled || gen !== findingsGenRef.current || status !== activeStatusRef.current;
       setLoading(true);
       setError(null);
       try {
-        const data = await api.getSecurityFindings(projectId, activeStatus.status);
-        if (signal?.cancelled) return;
+        const data = await api.listSecurityFindings(projectId, status);
+        if (stale()) return;
         const list = Array.isArray(data?.findings) ? data.findings : [];
         setFindings(sortFindings(list));
+        setFindingsResponse(data);
         const counts = data?.openCounts || EMPTY_COUNTS;
-        setOpenCounts(counts);
         onOpenCountsRef.current?.(counts);
       } catch (err: any) {
-        if (!signal?.cancelled) setError(err.message || 'Failed to load security findings');
+        if (!stale()) setError(err.message || 'Failed to load security findings');
       } finally {
-        if (!signal?.cancelled) setLoading(false);
+        if (!stale()) setLoading(false);
       }
     },
     [projectId, activeStatus.status],
+  );
+
+  // Run state loads apart from the findings so a failure here never hides them.
+  const loadRuns = useCallback(
+    async (signal?: any) => {
+      const gen = ++runsGenRef.current;
+      const stale = () => signal?.cancelled || gen !== runsGenRef.current;
+      try {
+        const data = await api.getSecurityScanRuns(projectId);
+        if (!stale()) setRuns(data ?? null);
+      } catch {
+        if (!stale()) setRuns(null);
+      }
+    },
+    [projectId, setRuns],
+  );
+
+  // Actions (dismiss, fix, scan, toggles) finish after the user may have
+  // changed the status filter. Their refreshes go through these refs, which
+  // always hold the loaders for the filter shown now, never the ones captured
+  // when the action started.
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const loadRunsRef = useRef(loadRuns);
+  loadRunsRef.current = loadRuns;
+  const refreshFindings = useCallback(
+    () => (aliveRef.current ? loadRef.current() : Promise.resolve()),
+    [],
+  );
+  const refreshRuns = useCallback(
+    () => (aliveRef.current ? loadRunsRef.current() : Promise.resolve()),
+    [],
   );
 
   useEffect(() => {
@@ -580,39 +480,59 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
     };
   }, [load, refreshNonce]);
 
+  useEffect(() => {
+    const signal: Record<string, any> = { cancelled: false };
+    loadRuns(signal);
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [loadRuns, refreshNonce]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const gen = ++projectGenRef.current;
+    const stale = () => cancelled || gen !== projectGenRef.current;
+    (async () => {
+      try {
+        const p = await api.getProject(projectId);
+        if (!stale()) setProject(p ?? null);
+      } catch {
+        if (!stale()) setProject(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, setProject]);
+
   // Drop a dismissed finding locally (it leaves the Open view), then re-fetch so
-  // the status counts + any other view reflect the change — the dismiss endpoint
-  // emits no WebSocket event of its own.
+  // the counts reflect the change; the dismiss endpoint emits no event.
   const handleDismissed = (id: any) => {
+    if (!aliveRef.current) return;
     setFindings((prev: any) => prev.filter((f: any) => f.id !== id));
-    load();
+    refreshFindings();
   };
 
-  // Rescan / Autofix share one in-flight flag so the two buttons can't fire
-  // concurrently (both POST the same scan endpoint). `scanMode` tracks which is
-  // running so each button shows its own pending label.
-  const [scanMode, setScanMode] = useState<any>(null); // null | 'rescan' | 'autofix'
+  // Rescan / Autofix / Fix all share one in-flight flag so they can't fire
+  // concurrently. `scanMode` tracks which is running for its pending label.
+  const [scanMode, setScanMode] = useState<any>(null); // null | 'rescan' | 'autofix' | 'fixall'
 
   const runScan = async (mode: any) => {
     if (scanMode) return;
     setScanMode(mode);
     try {
       const result = await api.runSecurityScan(projectId, { autoPr: mode === 'autofix' });
-      // Autofix scans, then dispatches ONE agent session over the open findings;
-      // Finalize opens the PR at session end.
       const fixSession = result?.fixSession;
       if (mode === 'autofix') {
         const n = fixSession?.findingCount ?? 0;
         if (result?.fixSessionError) {
-          // Open findings exist but dispatch failed (e.g. no eligible agent) —
-          // surface the config problem rather than a false "nothing to resolve".
           onNotify?.(`Autofix: ${result.fixSessionError}`, 'error');
         } else {
           onNotify?.(
             fixSession
               ? fixSession.reused
-                ? 'Autofix: a fix session is already running — see the sidebar'
-                : `Autofix: started a session to resolve ${n} dependenc${n === 1 ? 'y' : 'ies'} — see the sidebar`
+                ? 'Autofix: a fix session is already running; see the sidebar'
+                : `Autofix: started a session to resolve ${n} dependenc${n === 1 ? 'y' : 'ies'}; see the sidebar`
               : 'Autofix: no fixable findings to resolve',
             fixSession && !fixSession.reused ? 'success' : 'info',
           );
@@ -624,7 +544,7 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
           'success',
         );
       }
-      await load();
+      await Promise.all([refreshFindings(), refreshRuns()]);
     } catch (err: any) {
       onNotify?.(err.message || `Failed to ${mode === 'autofix' ? 'autofix' : 'rescan'}`, 'error');
     } finally {
@@ -632,9 +552,6 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
     }
   };
 
-  // Batch "fix all by severity": dispatch a session over the open findings
-  // scoped to a threshold (null = all). Shares the `scanMode` mutex so it can't
-  // run alongside a rescan/autofix.
   const fixAll = async (minSeverity: any) => {
     if (scanMode) return;
     setScanMode('fixall');
@@ -645,14 +562,14 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
       if (result?.sessionId) {
         onNotify?.(
           result.reused
-            ? 'A fix session is already running for this project — see the sidebar'
-            : `Started a session to resolve ${n} ${scope}dependenc${n === 1 ? 'y' : 'ies'} — see the sidebar`,
+            ? 'A fix session is already running for this project; see the sidebar'
+            : `Started a session to resolve ${n} ${scope}dependenc${n === 1 ? 'y' : 'ies'}; see the sidebar`,
           result.reused ? 'info' : 'success',
         );
       } else {
         onNotify?.(`No ${scope || ''}findings to resolve`, 'info');
       }
-      await load();
+      await refreshFindings();
     } catch (err: any) {
       onNotify?.(err.message || 'Failed to start a fix session', 'error');
     } finally {
@@ -660,15 +577,106 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
     }
   };
 
-  const visible =
-    severityFilter === 'all'
-      ? findings
-      : findings.filter((f: any) => f.severity === severityFilter);
+  const cloudMissingProfile = cloudNeedsInfraProfile(runs);
+  const scanning = scanStarting || scanInProgress(runs);
+  // On All the categories come from the project's saved toggles, so the scan
+  // waits until /runs has answered for this project.
+  const settingsUnknown = tab === 'all' && !runs?.categories;
+  const noEnabledCategories =
+    tab === 'all' && !settingsUnknown && scanCategoriesForTab('all', runs).length === 0;
+  const scanBlocked =
+    (tab === 'cloud' && cloudMissingProfile) || settingsUnknown || noEnabledCategories;
 
-  const totalCriticalHigh = openCriticalHigh(openCounts);
-  // Per-severity tally of the loaded list, shown on the severity filter chips so
-  // each category's size is visible at a glance (tracks the active status filter).
-  const severityCounts = countBySeverity(findings);
+  // Scan the current tab's category, or every enabled category on All. The
+  // request returns at once; the security_scan_update event refreshes the page
+  // when it finishes.
+  const scanNow = async () => {
+    if (scanning || scanMode || scanBlocked) return;
+    const categories = scanCategoriesForTab(tab, runs);
+    setScanStarting(true);
+    try {
+      await api.startSecurityScan(projectId, categories);
+      onNotify?.(`Scan started: ${categories.map((c) => tabLabel(c)).join(', ')}`, 'info');
+    } catch (err: any) {
+      onNotify?.(err?.message || 'Failed to start the scan', 'error');
+    } finally {
+      await refreshRuns();
+      setScanStarting(false);
+    }
+  };
+
+  // Resolves true when the server saved the patch.
+  const persistProjectSetting = async (
+    patch: Record<string, unknown>,
+    failure: string,
+  ): Promise<boolean> => {
+    setSavingSetting(true);
+    // A save supersedes any project read still in flight.
+    const gen = ++projectGenRef.current;
+    try {
+      const updated: any = await api.updateProject(projectId, { securityScan: patch });
+      if (updated && gen === projectGenRef.current) setProject(updated);
+      return true;
+    } catch (err: any) {
+      onNotify?.(err?.message || failure, 'error');
+      return false;
+    } finally {
+      setSavingSetting(false);
+    }
+  };
+
+  const toggleCategory = async (category: SecurityCategory, enabled: boolean) => {
+    if (savingSetting) return;
+    // Optimistic: the runs response carries `enabled`, so flip it there. Older
+    // /runs requests in flight must not undo the flip.
+    runsGenRef.current += 1;
+    setRuns((prev: any) =>
+      prev?.categories?.[category]
+        ? {
+            ...prev,
+            categories: {
+              ...prev.categories,
+              [category]: { ...prev.categories[category], enabled },
+            },
+          }
+        : prev,
+    );
+    await persistProjectSetting(
+      buildSecurityCategoryPatch(category, enabled),
+      'Failed to update scan categories',
+    );
+    await refreshRuns();
+  };
+
+  const aiTriage = readSecurityAiTriage(project);
+  const toggleAiTriage = async (next: boolean) => {
+    if (savingSetting) return;
+    const before = project;
+    setProject((prev: any) => ({
+      ...(prev ?? {}),
+      securityScan: { ...(prev?.securityScan ?? {}), aiTriage: next },
+    }));
+    const saved = await persistProjectSetting(
+      buildSecurityAiTriagePatch(next),
+      'Failed to update AI triage',
+    );
+    // A rejected save (e.g. 403 for a non-Admin) puts the persisted value back.
+    if (!saved) {
+      projectGenRef.current += 1;
+      setProject(before);
+    }
+  };
+
+  const tabCounts = openCountsByTab(findingsResponse);
+  const inTab = filterFindingsByTab(findings, tab);
+  const visible =
+    severityFilter === 'all' ? inTab : inTab.filter((f: any) => f.severity === severityFilter);
+  const totalCriticalHigh = openCriticalHigh(tabCounts.all);
+  const severityCounts = countBySeverity(inTab);
+  const showDependencyActions = tab === 'all' || tab === 'dependency';
+  const showCloudConnect = tab === 'cloud' && cloudMissingProfile;
+  const showTriageToggle =
+    !!project && (tab === 'all' || tab === 'secret' || tab === 'code' || tab === 'iac');
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -685,30 +693,52 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
         ) : null}
         <div className="flex items-center gap-1 ml-auto flex-wrap justify-end">
           <ScheduleControl projectId={projectId} onNotify={onNotify} />
-          <FixAllMenu
-            disabled={!!scanMode}
-            busy={scanMode === 'fixall'}
-            onPick={(minSeverity: any) => fixAll(minSeverity)}
-          />
+          {showDependencyActions ? (
+            <>
+              <FixAllMenu
+                disabled={!!scanMode || scanning}
+                busy={scanMode === 'fixall'}
+                onPick={(minSeverity: any) => fixAll(minSeverity)}
+              />
+              <button
+                onClick={() => runScan('autofix')}
+                disabled={!!scanMode || scanning}
+                data-testid="security-autofix"
+                title="Rescan dependencies, then start a session to resolve every fixable finding"
+                className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                <Wrench size={12} className={scanMode === 'autofix' ? 'animate-pulse' : ''} />
+                {scanMode === 'autofix' ? 'Fixing...' : 'Autofix'}
+              </button>
+              <button
+                onClick={() => runScan('rescan')}
+                disabled={!!scanMode || scanning}
+                data-testid="security-rescan"
+                title="Re-run the dependency security scan now"
+                className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-gray-300 hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                <RefreshCw size={12} className={scanMode === 'rescan' ? 'animate-spin' : ''} />
+                {scanMode === 'rescan' ? 'Scanning...' : 'Rescan'}
+              </button>
+            </>
+          ) : null}
           <button
-            onClick={() => runScan('autofix')}
-            disabled={!!scanMode}
-            data-testid="security-autofix"
-            title="Rescan, then start a session to resolve every fixable finding"
-            className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            onClick={scanNow}
+            disabled={scanning || !!scanMode || scanBlocked}
+            data-testid="security-scan-now"
+            title={
+              settingsUnknown
+                ? 'Scan settings have not loaded yet. Reload the page if this persists.'
+                : noEnabledCategories
+                  ? 'No categories are enabled. Turn one on in its tab, or scan a single category from its tab.'
+                  : tab === 'all'
+                    ? 'Scan every enabled category now'
+                    : `Scan ${tabLabel(tab)} now`
+            }
+            className="flex items-center gap-1 text-[11px] px-2 py-1 rounded border border-gray-700 text-gray-200 hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
-            <Wrench size={12} className={scanMode === 'autofix' ? 'animate-pulse' : ''} />
-            {scanMode === 'autofix' ? 'Fixing…' : 'Autofix'}
-          </button>
-          <button
-            onClick={() => runScan('rescan')}
-            disabled={!!scanMode}
-            data-testid="security-rescan"
-            title="Re-run the dependency security scan now"
-            className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-gray-300 hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            <RefreshCw size={12} className={scanMode === 'rescan' ? 'animate-spin' : ''} />
-            {scanMode === 'rescan' ? 'Scanning…' : 'Rescan'}
+            <Radar size={12} className={scanning ? 'animate-pulse' : ''} />
+            {scanning ? 'Scanning...' : tab === 'all' ? 'Scan now' : `Scan ${tabLabel(tab)}`}
           </button>
           <span className="w-px h-4 bg-gray-700 mx-1" />
           {STATUS_FILTERS.map((f: any) => (
@@ -728,36 +758,60 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
         </div>
       </div>
 
-      <div className="flex items-center gap-1 px-4 py-2 border-b border-gray-800 bg-gray-900/30 flex-wrap">
-        <span className="text-[11px] text-gray-600 mr-1">Severity</span>
-        {SEVERITY_FILTERS.map((f: any) => (
-          <button
-            key={f.key}
-            onClick={() => setSeverityFilter(f.key)}
-            data-testid={`severity-filter-${f.key}`}
-            className={`inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded transition-colors ${
-              severityFilter === f.key
-                ? 'bg-gray-700 text-gray-200'
-                : 'text-gray-500 hover:text-gray-300 hover:bg-gray-800'
-            }`}
-          >
-            {f.label}
-            <span
-              data-testid={`severity-count-${f.key}`}
-              className={`text-[10px] font-semibold px-1 rounded-full min-w-[1rem] text-center ${
+      <SecurityCategoryTabs active={tab} counts={tabCounts} onChange={setTab} />
+
+      {runs ? (
+        tab === 'all' ? (
+          <AllCategoriesRunSummary runs={runs} onSelect={setTab} />
+        ) : (
+          <CategoryRunHeader
+            runs={runs}
+            category={tab}
+            canToggle={!!project}
+            savingToggle={savingSetting}
+            onToggleEnabled={toggleCategory}
+          />
+        )
+      ) : null}
+
+      {showTriageToggle ? (
+        <AiTriageToggle enabled={aiTriage} saving={savingSetting} onChange={toggleAiTriage} />
+      ) : null}
+
+      {showCloudConnect ? null : (
+        <div className="flex items-center gap-1 px-4 py-2 border-b border-gray-800 bg-gray-900/30 flex-wrap">
+          <span className="text-[11px] text-gray-600 mr-1">Severity</span>
+          {SEVERITY_FILTERS.map((f: any) => (
+            <button
+              key={f.key}
+              onClick={() => setSeverityFilter(f.key)}
+              data-testid={`severity-filter-${f.key}`}
+              className={`inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded transition-colors ${
                 severityFilter === f.key
-                  ? 'bg-gray-900/60 text-gray-200'
-                  : 'bg-gray-800 text-gray-500'
+                  ? 'bg-gray-700 text-gray-200'
+                  : 'text-gray-500 hover:text-gray-300 hover:bg-gray-800'
               }`}
             >
-              {severityCounts[f.key] ?? 0}
-            </span>
-          </button>
-        ))}
-      </div>
+              {f.label}
+              <span
+                data-testid={`severity-count-${f.key}`}
+                className={`text-[10px] font-semibold px-1 rounded-full min-w-[1rem] text-center ${
+                  severityFilter === f.key
+                    ? 'bg-gray-900/60 text-gray-200'
+                    : 'bg-gray-800 text-gray-500'
+                }`}
+              >
+                {severityCounts[f.key] ?? 0}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto">
-        {loading ? (
+        {showCloudConnect ? (
+          <ConnectAwsEmptyState onOpenInfrastructure={onOpenInfrastructure} />
+        ) : loading ? (
           <div className="flex items-center justify-center h-full text-gray-500">
             <div className="animate-spin w-5 h-5 border-2 border-gray-600 border-t-gray-300 rounded-full" />
           </div>
@@ -769,25 +823,39 @@ export default function SecurityPage({ projectId, refreshNonce, onOpenCounts, on
             </div>
           </div>
         ) : visible.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full text-gray-600 py-20">
+          <div
+            data-testid="security-empty"
+            className="flex flex-col items-center justify-center h-full text-gray-600 py-20 px-6 text-center"
+          >
             <ShieldCheck size={36} className="mb-3 text-gray-700" />
             <p className="text-sm">No security findings</p>
-            <p className="text-xs text-gray-700 mt-1">
-              Vulnerable dependencies appear here, most severe first.
-            </p>
+            <p className="text-xs text-gray-700 mt-1 max-w-md">{EMPTY_HINT[tab]}</p>
           </div>
         ) : (
           <div className="p-3 space-y-2 max-w-5xl mx-auto">
-            {visible.map((finding: any) => (
-              <FindingCard
-                key={finding.id}
-                finding={finding}
-                projectId={projectId}
-                onDismissed={handleDismissed}
-                onFixed={load}
-                onNotify={onNotify}
-              />
-            ))}
+            {visible.map((finding: any) =>
+              findingCategory(finding) === 'dependency' ? (
+                <DependencyFindingCard
+                  key={finding.id}
+                  finding={finding}
+                  projectId={projectId}
+                  onDismissed={handleDismissed}
+                  onFixed={() => {
+                    refreshFindings();
+                  }}
+                  onNotify={onNotify}
+                />
+              ) : (
+                <ScanFindingCard
+                  key={finding.id}
+                  finding={finding}
+                  projectId={projectId}
+                  onDismissed={handleDismissed}
+                  onNotify={onNotify}
+                  onOpenFile={onOpenFile}
+                />
+              ),
+            )}
           </div>
         )}
       </div>
