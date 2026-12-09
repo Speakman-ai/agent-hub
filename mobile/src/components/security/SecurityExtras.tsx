@@ -67,6 +67,19 @@ export function AiTriageToggle({
   );
 }
 
+/** Secrets tab: whether the project's allowlist suppresses findings. Edited on the web. */
+export function SecretsAllowlistNote({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <View style={styles.triage} testID="security-secrets-allowlist">
+      <Text style={styles.triageDesc}>
+        Allowlist active: matching secrets are listed under Dismissed. Edit it on the Security page
+        on the web.
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   connect: { alignItems: 'center', justifyContent: 'center', padding: 32 },
   connectTitle: { fontSize: 15, fontWeight: '600', color: colors.gray300, marginBottom: 6 },

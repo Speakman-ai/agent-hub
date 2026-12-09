@@ -20,7 +20,9 @@
  * rules get a fixed description and a hashed `repo-rule-` id, and their
  * global allowlists, `[extend]`, `required`, `skipReport`, descriptions and
  * tags are never copied.
- * False positives are dismissed on the Security page instead.
+ *
+ * False positives are dismissed one by one on the Security page, or in bulk
+ * by the project's secrets allowlist (see {@link allowlistEntries}).
  */
 
 import { createHash } from 'crypto';
@@ -31,20 +33,58 @@ import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import config from '../../config.js';
 import type { Severity } from '../types.js';
 import type { ScanContext, ScanFindingInput, ScanRunResult, Scanner } from '../scan-types.js';
+import {
+  allowlistEntryError,
+  hubAllowlistReason,
+  MAX_ALLOWLIST_ENTRIES,
+  type AllowlistKind,
+  type AllowlistRegexTarget,
+  type SecretsAllowlistConfig,
+} from '../../../shared/utils/secretsAllowlist.js';
 import { removeTree } from '../remove-tree.js';
+import {
+  allowlistCondition,
+  checkAllowlistEntries,
+  type AllowlistEntry,
+} from './allowlist-gitleaks.js';
+
+export type { AllowlistEntry };
 import { runScanner } from '../scanner-exec.js';
 import { toolVersion, type ToolFailureReason } from '../tool-runner.js';
+
+/*
+ * Why the allowlist is not handed to gitleaks as an `[allowlist]`: gitleaks
+ * would drop the finding from its report, the fixed sweep would then call it
+ * fixed, and nothing would show which entry hid what. Instead gitleaks runs
+ * with its built-in config, the report template says which entries match
+ * each finding, and the store records a matched finding as dismissed with
+ * reason `allowlisted: <entry>`. Suppression stays visible, and removing an
+ * entry reopens its findings on the next scan. Nothing from the repo reaches
+ * gitleaks' config this way, only patterns quoted into our own template.
+ */
 
 /**
  * gitleaks report template (Go text/template with sprig). Every use of
  * `.Secret` goes through `sha256sum`, `len` or a 4-byte `trunc` taken only
  * from secrets of 12 bytes or more; nothing else of the secret, `.Match` or
  * `.Line` is written. `toJson` escapes every string.
+ *
+ * With allowlist entries, `Allow` lists the indexes of the entries that match
+ * the finding (`"0,3,"`). The patterns are evaluated here, inside gitleaks,
+ * because only gitleaks holds the secret, and in Go's RE2, so a pattern
+ * cannot backtrack for long. Only our own digits are written.
  */
-export const GITLEAKS_REPORT_TEMPLATE = `[{{- range $i, $f := . }}{{ if $i }},{{ end }}
-{"RuleID":{{ toJson $f.RuleID }},"Description":{{ toJson $f.Description }},"File":{{ toJson $f.File }},"StartLine":{{ $f.StartLine }},"EndLine":{{ $f.EndLine }},"SecretSha256":{{ toJson (sha256sum $f.Secret) }},"SecretLength":{{ len $f.Secret }},"SecretPrefix":{{ if ge (len $f.Secret) 12 }}{{ toJson (trunc 4 $f.Secret) }}{{ else }}""{{ end }}}
+export function gitleaksReportTemplate(entries: readonly AllowlistEntry[] = []): string {
+  const allow = entries.length
+    ? `,"Allow":"${entries.map((e, i) => `{{ if ${allowlistCondition(e)} }}${i},{{ end }}`).join('')}"`
+    : '';
+  return `[{{- range $i, $f := . }}{{ if $i }},{{ end }}
+{"RuleID":{{ toJson $f.RuleID }},"Description":{{ toJson $f.Description }},"File":{{ toJson $f.File }},"StartLine":{{ $f.StartLine }},"EndLine":{{ $f.EndLine }},"SecretSha256":{{ toJson (sha256sum $f.Secret) }},"SecretLength":{{ len $f.Secret }},"SecretPrefix":{{ if ge (len $f.Secret) 12 }}{{ toJson (trunc 4 $f.Secret) }}{{ else }}""{{ end }}${allow}}
 {{- end }}]
 `;
+}
+
+export const GITLEAKS_REPORT_TEMPLATE = gitleaksReportTemplate();
 
 /** One entry of the report {@link GITLEAKS_REPORT_TEMPLATE} writes. */
 export interface GitleaksResult {
@@ -59,6 +99,8 @@ export interface GitleaksResult {
   SecretLength?: number;
   /** First 4 bytes of a secret of 12 bytes or more, else empty. */
   SecretPrefix?: string;
+  /** Indexes of the allowlist entries that match, comma-terminated. */
+  Allow?: string;
 }
 
 /** A gitleaks run that failed for a reason other than a missing binary. */
@@ -180,18 +222,44 @@ function findingDescription(
 }
 
 /**
- * Map a report written through {@link GITLEAKS_REPORT_TEMPLATE} to findings.
+ * Dismiss reason of a finding an entry suppressed. A repo entry is named by
+ * a hash of its pattern: the pattern is repo text and is often the very test
+ * secret it allowlists.
+ */
+export function allowlistReason(entry: AllowlistEntry): string {
+  if (entry.source === 'hub') return hubAllowlistReason(entry.kind, entry.pattern);
+  return `allowlisted: repo .gitleaks.toml ${entry.kind} ${sha256(entry.pattern).slice(0, 10)}`;
+}
+
+/** The first entry listed in an `Allow` value, or null. */
+function firstAllowed(allow: unknown, entries: readonly AllowlistEntry[]): AllowlistEntry | null {
+  if (typeof allow !== 'string' || !allow) return null;
+  let best: number | null = null;
+  for (const part of allow.split(',')) {
+    if (!/^\d+$/.test(part)) continue;
+    const i = Number(part);
+    if (i < entries.length && (best === null || i < best)) best = i;
+  }
+  return best === null ? null : entries[best];
+}
+
+/**
+ * Map a report written through {@link gitleaksReportTemplate} to findings.
  * An entry without a secret hash means the report did not come from that
  * template, so the whole report is refused rather than given weaker identities.
+ * A finding an allowlist entry matches carries `suppressedBy`; when the same
+ * secret appears more than once in a file, every occurrence must match.
  */
 export function mapGitleaksReport(
   report: unknown,
   source: 'builtin' | 'repo' = 'builtin',
+  entries: readonly AllowlistEntry[] = [],
 ): ScanFindingInput[] {
   if (!Array.isArray(report)) {
     throw new SecretScanError('failed', 'gitleaks report is not a JSON array');
   }
   const byFingerprint = new Map<string, ScanFindingInput>();
+  const suppressed = new Map<string, string | null>();
   for (const raw of report as unknown[]) {
     if (!raw || typeof raw !== 'object') {
       throw new SecretScanError('failed', 'gitleaks report has an entry that is not an object');
@@ -216,13 +284,20 @@ export function mapGitleaksReport(
       controls,
       snippet: maskedSnippet(entry.SecretPrefix),
     };
+    const allowed = firstAllowed(entry.Allow, entries);
+    const reason = allowed ? allowlistReason(allowed) : null;
+    const prevReason = suppressed.get(finding.fingerprint);
+    suppressed.set(finding.fingerprint, prevReason === undefined ? reason : prevReason && reason);
     // The same secret twice in one file is one finding, at its first line.
     const prev = byFingerprint.get(finding.fingerprint);
     if (!prev || (line !== undefined && (prev.line === undefined || line < prev.line))) {
       byFingerprint.set(finding.fingerprint, finding);
     }
   }
-  return [...byFingerprint.values()];
+  return [...byFingerprint.values()].map((f) => {
+    const reason = suppressed.get(f.fingerprint);
+    return reason ? { ...f, suppressedBy: reason } : f;
+  });
 }
 
 /** Largest repo `.gitleaks.toml` read, and most rules taken from it. */
@@ -360,6 +435,83 @@ export function buildTrustedGitleaksConfig(repoToml: string): string | null {
   return parsed.ok ? repoOnlyGitleaksConfig(parsed.rules) : null;
 }
 
+const ALLOWLIST_LISTS: ReadonlyArray<{ key: string; kind: AllowlistKind }> = [
+  { key: 'paths', kind: 'path' },
+  { key: 'regexes', kind: 'regex' },
+  { key: 'stopwords', kind: 'stopword' },
+];
+
+function regexTarget(v: unknown): AllowlistRegexTarget | null {
+  if (v === undefined) return 'secret';
+  return v === 'secret' || v === 'match' || v === 'line' ? v : null;
+}
+
+/**
+ * Suppression patterns from the repo's `.gitleaks.toml`: only the top-level
+ * `[allowlist]` table and `[[allowlists]]` entries, and in them only `paths`,
+ * `regexes` (with `regexTarget`) and `stopwords`. `[extend]` (a path or URL),
+ * `[[rules]]` and rule-level allowlists never suppress a finding, and
+ * `commits` are ignored (the scan reads a tree, not history). A table we
+ * cannot apply exactly as gitleaks would (`condition = "AND"`, `targetRules`,
+ * an unknown `regexTarget`) is skipped, as is any entry the Hub-side list
+ * would refuse (one that matches everything, say): skipping can only leave a
+ * finding visible, never hide one.
+ */
+export function repoAllowlistFromToml(repoToml: string): AllowlistEntry[] {
+  let parsed: TomlTable;
+  try {
+    parsed = parseToml(repoToml) as TomlTable;
+  } catch {
+    return [];
+  }
+  const many = pick(parsed, 'allowlists');
+  const tables = [pick(parsed, 'allowlist'), ...(Array.isArray(many) ? many : [])].filter(isTable);
+  const out: AllowlistEntry[] = [];
+  const perKind = new Map<AllowlistKind, number>();
+  for (const table of tables) {
+    const condition = pick(table, 'condition');
+    if (condition !== undefined && String(condition).toUpperCase() !== 'OR') continue;
+    if (pick(table, 'targetRules') !== undefined) continue;
+    const target = regexTarget(pick(table, 'regexTarget'));
+    if (!target) continue;
+    for (const { key, kind } of ALLOWLIST_LISTS) {
+      for (const pattern of stringList(pick(table, key)) ?? []) {
+        if ((perKind.get(kind) ?? 0) >= MAX_ALLOWLIST_ENTRIES) break;
+        if (allowlistEntryError(kind, pattern)) continue;
+        out.push({ source: 'repo', kind, pattern, ...(kind === 'regex' ? { target } : {}) });
+        perKind.set(kind, (perKind.get(kind) ?? 0) + 1);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The entries a scan applies: the project's own list, then the repo's when
+ * the project opted in. Hub entries are checked again here, since the
+ * setting can be edited outside the API.
+ */
+export function allowlistEntries(
+  cfg: SecretsAllowlistConfig | undefined,
+  repoToml: string | null,
+): AllowlistEntry[] {
+  const out: AllowlistEntry[] = [];
+  if (!cfg) return out;
+  const lists: Array<[string[] | undefined, AllowlistKind]> = [
+    [cfg.paths, 'path'],
+    [cfg.regexes, 'regex'],
+    [cfg.stopwords, 'stopword'],
+  ];
+  for (const [list, kind] of lists) {
+    for (const pattern of (list ?? []).slice(0, MAX_ALLOWLIST_ENTRIES)) {
+      if (allowlistEntryError(kind, pattern)) continue;
+      out.push({ source: 'hub', kind, pattern, ...(kind === 'regex' ? { target: 'secret' } : {}) });
+    }
+  }
+  if (cfg.useRepoAllowlist && repoToml !== null) out.push(...repoAllowlistFromToml(repoToml));
+  return out;
+}
+
 type RepoConfig =
   | { kind: 'absent' }
   | { kind: 'present'; text: string }
@@ -408,16 +560,16 @@ interface GitleaksRun {
 }
 
 /**
- * One gitleaks run, reporting through {@link GITLEAKS_REPORT_TEMPLATE}. With
+ * One gitleaks run, reporting through {@link gitleaksReportTemplate}. With
  * `rules` it runs only those (no built-in rules), otherwise gitleaks'
  * defaults. The template and config are written to a private dir outside the
  * tree and removed after.
  */
-async function runGitleaks(run: GitleaksRun, rules?: TomlTable[]) {
+async function runGitleaks(run: GitleaksRun, entries: AllowlistEntry[], rules?: TomlTable[]) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'agenthub-gitleaks-run-'));
   try {
-    const gitleaksReportTemplate = path.join(dir, 'report.tmpl');
-    await writeFile(gitleaksReportTemplate, GITLEAKS_REPORT_TEMPLATE, { mode: 0o600 });
+    const templatePath = path.join(dir, 'report.tmpl');
+    await writeFile(templatePath, gitleaksReportTemplate(entries), { mode: 0o600 });
     let gitleaksConfigPath: string | undefined;
     if (rules) {
       gitleaksConfigPath = path.join(dir, 'gitleaks.toml');
@@ -426,7 +578,7 @@ async function runGitleaks(run: GitleaksRun, rules?: TomlTable[]) {
     return await runScanner<unknown>({
       engine: 'gitleaks',
       ...run,
-      gitleaksReportTemplate,
+      gitleaksReportTemplate: templatePath,
       ...(gitleaksConfigPath ? { gitleaksConfigPath } : {}),
     });
   } finally {
@@ -438,10 +590,52 @@ function failure(reason: ToolFailureReason, message: string): never {
   throw new SecretScanError(reason, message);
 }
 
-function unavailableOrThrow(result: { reason: ToolFailureReason; message: string }): ScanRunResult {
+function unavailableOrThrow(
+  result: { reason: ToolFailureReason; message: string },
+  entries: readonly AllowlistEntry[],
+): ScanRunResult {
   if (result.reason === 'unavailable')
     return { findings: [], unavailable: 'gitleaks not installed' };
+  // gitleaks' message about a pattern it refused quotes the pattern, which
+  // may be repo text.
+  if (result.reason === 'failed' && entries.length) {
+    return failure(
+      'failed',
+      'gitleaks could not run with the secrets allowlist (a pattern it cannot compile?)',
+    );
+  }
   return failure(result.reason, result.message);
+}
+
+/**
+ * The allowlist this scan applies. The repo's `.gitleaks.toml` is read only
+ * when the project opted in; one that cannot be read adds nothing.
+ */
+async function scanAllowlist(
+  ctx: ScanContext,
+  workdir: string,
+  bin: string,
+  timeoutMs: number | undefined,
+): Promise<AllowlistEntry[]> {
+  const cfg = ctx.secretsAllowlist;
+  if (!cfg) return [];
+  let repoToml: string | null = null;
+  if (cfg.useRepoAllowlist) {
+    const repo = await readRepoConfig(workdir);
+    if (repo.kind === 'present') repoToml = repo.text;
+  }
+  const entries = allowlistEntries(cfg, repoToml);
+  if (entries.length === 0) return entries;
+  // gitleaks is the judge of every entry: one it cannot compile, or one that
+  // matches every probe path or secret, is dropped and leaves findings open.
+  const check = await checkAllowlistEntries(entries, { bin, timeoutMs, signal: ctx.signal });
+  if (!check.ok) {
+    // The scan itself reports the missing binary.
+    if (check.reason === 'unavailable') return [];
+    // Never scan with unchecked entries; a failed run changes no finding.
+    return failure(check.reason, `the secrets allowlist could not be checked (${check.reason})`);
+  }
+  return entries.filter((_, i) => !check.refused.has(i));
 }
 
 async function withVersion(bin: string, findings: ScanFindingInput[]): Promise<ScanRunResult> {
@@ -449,7 +643,11 @@ async function withVersion(bin: string, findings: ScanFindingInput[]): Promise<S
   return { findings, ...(version ? { toolVersion: version } : {}) };
 }
 
-/** Built-in rules: gitleaks' defaults over the export, nothing from the repo. */
+/**
+ * Built-in rules: gitleaks' defaults over the export. Nothing from the repo
+ * reaches gitleaks' config; the allowlist is applied through the report
+ * template (see {@link gitleaksReportTemplate}).
+ */
 export function createSecretsScanner(opts: SecretsScannerOptions = {}): Scanner {
   return {
     category: 'secret',
@@ -458,14 +656,13 @@ export function createSecretsScanner(opts: SecretsScannerOptions = {}): Scanner 
       const workdir = ctx.workdir;
       if (!workdir) return { findings: [], unavailable: 'no repo export to scan' };
       const bin = opts.bin ?? config.gitleaksBin;
-      const result = await runGitleaks({
-        bin,
-        target: workdir,
-        timeoutMs: opts.timeoutMs,
-        signal: ctx.signal,
-      });
-      if (!result.ok) return unavailableOrThrow(result);
-      return withVersion(bin, mapGitleaksReport(result.json));
+      const entries = await scanAllowlist(ctx, workdir, bin, opts.timeoutMs);
+      const result = await runGitleaks(
+        { bin, target: workdir, timeoutMs: opts.timeoutMs, signal: ctx.signal },
+        entries,
+      );
+      if (!result.ok) return unavailableOrThrow(result, entries);
+      return withVersion(bin, mapGitleaksReport(result.json, 'builtin', entries));
     },
   };
 }
@@ -495,6 +692,7 @@ export function createRepoRulesSecretsScanner(opts: SecretsScannerOptions = {}):
       const parsed = repoRulesFromToml(cfg.text);
       if (!parsed.ok) failure('failed', parsed.problem);
       if (parsed.rules.length === 0) return { findings: [] };
+      const entries = await scanAllowlist(ctx, workdir, bin, opts.timeoutMs);
       const result = await runGitleaks(
         {
           bin,
@@ -503,6 +701,7 @@ export function createRepoRulesSecretsScanner(opts: SecretsScannerOptions = {}):
           signal: ctx.signal,
           maxOutputBytes: REPO_SCAN_MAX_OUTPUT_BYTES,
         },
+        entries,
         parsed.rules,
       );
       if (!result.ok) {
@@ -512,7 +711,7 @@ export function createRepoRulesSecretsScanner(opts: SecretsScannerOptions = {}):
         failure(
           result.reason,
           result.reason === 'failed'
-            ? 'gitleaks could not run the .gitleaks.toml rules (a rule it cannot load?)'
+            ? `gitleaks could not run the .gitleaks.toml rules (a rule${entries.length ? ' or allowlist pattern' : ''} it cannot load?)`
             : `gitleaks run of the .gitleaks.toml rules ended: ${result.reason}`,
         );
       }
@@ -529,7 +728,7 @@ export function createRepoRulesSecretsScanner(opts: SecretsScannerOptions = {}):
             (e) => !e || typeof e !== 'object' || ids.has((e as GitleaksResult).RuleID),
           )
         : result.json;
-      return withVersion(bin, mapGitleaksReport(own, 'repo'));
+      return withVersion(bin, mapGitleaksReport(own, 'repo', entries));
     },
   };
 }

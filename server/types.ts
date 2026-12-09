@@ -1,4 +1,5 @@
 import type { UploadedAttachment } from '../shared/types/uploads.js';
+import type { SecretsAllowlistConfig } from '../shared/utils/secretsAllowlist.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import type { Request, Response, NextFunction, Router } from 'express';
 import type Database from 'better-sqlite3';
@@ -4127,6 +4128,13 @@ export interface Project {
     aiTriage?: boolean;
     /** Findings triaged per scan when `aiTriage` is on (1-100, default 20). */
     aiTriageMaxPerRun?: number;
+    /**
+     * Secret findings to suppress: gitleaks-style path and secret regexes and
+     * stopwords, plus, when `useRepoAllowlist` is true, the `[allowlist]`
+     * tables of the repo's `.gitleaks.toml`. Matches are recorded as dismissed
+     * (`allowlisted: ...`), never hidden. Unset means no suppression.
+     */
+    secretsAllowlist?: SecretsAllowlistConfig;
   };
   /**
    * Operator-configured extra redaction for customer log ingest (decision

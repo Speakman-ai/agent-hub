@@ -182,8 +182,10 @@ describe('runAllSecurityScans', () => {
 
   it('exports the repo once for every repo scanner and removes it when one throws', async () => {
     const workdirs: Array<string | undefined> = [];
+    const allowlists: unknown[] = [];
     const seen = (ctx: Parameters<Scanner['run']>[0]) => {
       workdirs.push(ctx.workdir);
+      allowlists.push(ctx.secretsAllowlist);
       return Promise.resolve({ findings: [] });
     };
     const scanners = [
@@ -194,11 +196,14 @@ describe('runAllSecurityScans', () => {
       }),
       scanner('iac', 'trivy', seen),
     ];
+    const secretsAllowlist = { paths: ['^docs/'] };
     await runAllSecurityScans(deps({ scanners }), {
-      project: project(),
+      project: project({ securityScan: { secretsAllowlist } }),
       categories: ['secret', 'code', 'iac'],
       trigger: 'manual',
     });
+    // Every scanner gets the project's allowlist; only the secret ones use it.
+    expect(allowlists).toEqual([secretsAllowlist, secretsAllowlist, secretsAllowlist]);
     expect(exportRepo).toHaveBeenCalledTimes(1);
     expect(exportRepo).toHaveBeenCalledWith('p1', 'main');
     expect(workdirs).toEqual(['/tmp/export', '/tmp/export', '/tmp/export']);

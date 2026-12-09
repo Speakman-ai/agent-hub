@@ -6,7 +6,11 @@
  *   security_scan_findings  one row per (project, scanner, rule, fingerprint).
  *                           open -> fixed when a later successful run of the
  *                           same scanner no longer reports it; dismissed is
- *                           sticky across re-scans.
+ *                           sticky across re-scans. A finding the project's
+ *                           allowlist matches (`suppressedBy`) is dismissed
+ *                           with `dismissed_by = 'allowlist'` instead of
+ *                           being left out, and reopens once no entry
+ *                           matches; a person's dismissal is never touched.
  *   security_scan_runs      one row per scanner run with its outcome, so a
  *                           failed or unavailable engine is visible instead of
  *                           looking like a clean scan.
@@ -32,6 +36,7 @@ import {
   type ScanRunResult,
   type SecurityRunCategory,
 } from './scan-types.js';
+import { ALLOWLIST_DISMISSED_BY } from '../../shared/utils/secretsAllowlist.js';
 
 export const SECURITY_SCAN_SCHEMA = `
   CREATE TABLE IF NOT EXISTS security_scan_findings (
@@ -183,13 +188,16 @@ interface ScanRunRow extends Omit<ScanRun, 'not_evaluated'> {
 
 export interface RecordRunSummary {
   run: ScanRun;
-  /** Findings first seen this run, open (card-worthy). */
+  /** Findings first seen this run, open (card-worthy). Allowlisted ones are not here. */
   newFindings: ScanFinding[];
-  /** Previously fixed findings that reappeared (regressions, card-worthy). */
+  /**
+   * Findings open again: fixed ones that reappeared (regressions) and
+   * allowlisted ones no entry matches any more. Card-worthy.
+   */
   reopenedFindings: ScanFinding[];
   /** Known findings refreshed in place (includes sticky dismissed ones). */
   updated: number;
-  /** Open findings of this scanner the run no longer reported. */
+  /** Open or allowlisted findings of this scanner the run no longer reported. */
   fixed: number;
 }
 
@@ -381,18 +389,40 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
            status = CASE WHEN status = 'dismissed' THEN 'dismissed' ELSE 'open' END
      WHERE id = @id
   `);
+  // Allowlist-dismissed findings are swept too: the scan still reports them,
+  // so one that is no longer reported is gone from the code.
+  const SWEEPABLE = `(status = 'open' OR (status = 'dismissed' AND dismissed_by = '${ALLOWLIST_DISMISSED_BY}'))`;
+  const FIXED_SET = `status = 'fixed', dismiss_reason = NULL, dismissed_by = NULL, dismissed_at = NULL`;
   const sweepFixed = db.prepare(`
     UPDATE security_scan_findings
-       SET status = 'fixed'
-     WHERE project_id = ? AND scanner = ? AND status = 'open'
+       SET ${FIXED_SET}
+     WHERE project_id = ? AND scanner = ? AND ${SWEEPABLE}
        AND (last_scan_id IS NULL OR last_scan_id <> ?)
   `);
   const sweepCandidates = db.prepare(`
     SELECT id, file_path, rule_id, scope FROM security_scan_findings
-     WHERE project_id = ? AND scanner = ? AND status = 'open'
+     WHERE project_id = ? AND scanner = ? AND ${SWEEPABLE}
        AND (last_scan_id IS NULL OR last_scan_id <> ?)
   `);
-  const markFixed = db.prepare(`UPDATE security_scan_findings SET status = 'fixed' WHERE id = ?`);
+  const markFixed = db.prepare(`UPDATE security_scan_findings SET ${FIXED_SET} WHERE id = ?`);
+  // A changed reason (another entry now matches) restamps the time.
+  const setAllowlisted = db.prepare(`
+    UPDATE security_scan_findings
+       SET dismissed_at = CASE
+             WHEN status = 'dismissed' AND dismissed_by = '${ALLOWLIST_DISMISSED_BY}'
+              AND dismiss_reason = @reason THEN dismissed_at
+             ELSE @now END,
+           status = 'dismissed',
+           dismiss_reason = @reason,
+           dismissed_by = '${ALLOWLIST_DISMISSED_BY}'
+     WHERE id = @id
+  `);
+  const reopenAllowlisted = db.prepare(`
+    UPDATE security_scan_findings
+       SET status = 'open', dismiss_reason = NULL, dismissed_by = NULL, dismissed_at = NULL,
+           triage = NULL
+     WHERE id = ? AND status = 'dismissed' AND dismissed_by = '${ALLOWLIST_DISMISSED_BY}'
+  `);
   const insertRun = db.prepare(`
     INSERT INTO security_scan_runs
       (id, project_id, category, scanner, status, ref, started_at, finished_at,
@@ -465,16 +495,28 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
           const existing = getByKey.get(projectId, scanner, f.ruleId, f.fingerprint) as
             | ScanFindingRow
             | undefined;
+          const reason = f.suppressedBy || null;
           if (existing) {
             updateFinding.run({ ...params, id: existing.id });
             updated++;
-            if (existing.status === 'fixed') {
+            const byAllowlist =
+              existing.status === 'dismissed' && existing.dismissed_by === ALLOWLIST_DISMISSED_BY;
+            if (reason) {
+              // A person's dismissal stays theirs.
+              if (existing.status !== 'dismissed' || byAllowlist) {
+                setAllowlisted.run({ id: existing.id, reason, now: finishedAt });
+              }
+            } else if (byAllowlist) {
+              reopenAllowlisted.run(existing.id);
+              reopenedFindings.push(get(projectId, existing.id) as ScanFinding);
+            } else if (existing.status === 'fixed') {
               reopenedFindings.push(get(projectId, existing.id) as ScanFinding);
             }
           } else {
             const id = uuidv4();
             insertFinding.run({ ...params, id, project_id: projectId, scanner });
-            newFindings.push(get(projectId, id) as ScanFinding);
+            if (reason) setAllowlisted.run({ id, reason, now: finishedAt });
+            else newFindings.push(get(projectId, id) as ScanFinding);
           }
         }
         if (args.queueCard) {
