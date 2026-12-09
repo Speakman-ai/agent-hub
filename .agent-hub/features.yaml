@@ -558,15 +558,18 @@ features:
     name: Remote Hubs (local desktop app sign-in)
     aliases:
       [remote hubs, sign in to remote hub, link remote hub, personal api key, desktop keychain]
-    description: Desktop app in local mode only. Settings, Remote Hubs lists the remote Hubs the local server can call as the user, each with a personal ahub_ key encrypted with Electron safeStorage in the main process (never in plain JSON or the local DB). Add reuses a sign-in the app already holds (mints a key named "Agent Hub desktop (<hostname>)") or takes a URL plus a pasted personal key; both are checked with the connection probe and /api/auth/me. Re-verify and Remove (which revokes keys the app minted) are per row. A key the Hub rejects shows as Signed out.
+    description: Desktop app in local mode only. Settings, Remote Hubs lists the remote Hubs the local server can call as the user, each with a personal ahub_ key encrypted with Electron safeStorage in the main process (never in plain JSON or the local DB). Sign in opens the Hub's own login page (password, then MFA) in a separate window with its own in-memory session, pinned to the Hub origin (other sites open in the default browser); after login the JWT the page saves mints a key named "Agent Hub desktop (<hostname>)" and is discarded, and the window closes. Signing in again for the same Hub replaces the key and revokes the one the app minted before. The app can also reuse a sign-in it already holds (same minted key) or, behind "Use an API key instead", take a pasted personal key; all are checked with the connection probe and /api/auth/me. Re-verify and Remove (which revokes keys the app minted) are per row. A key the Hub rejects shows as Signed out.
     route: /#/settings
     steps:
       - Run the desktop app (Electron, local mode) and open Settings, Remote Hubs
-      - Click "Add Hub", then "Use this sign-in" for a Hub the app is signed in to, or enter a Hub URL and a personal API key and click "Add Hub"
+      - Click "Sign in to a Hub", enter the Hub URL and click "Sign in", then log in on the Hub's page in the window that opens
+      - Or click "Use this sign-in" for a Hub the app is signed in to, or "Use an API key instead" and paste a personal API key
       - Revoke the key on the Hub (Settings, Account, API Keys), then click "Re-verify"
       - Click "Remove" on the row
     proof:
       - The row shows the Hub URL, the user's email, "Signed in" and when it was last verified
+      - After the Hub login the window closes by itself, the Hub's API Keys list shows "Agent Hub desktop (...)", and auth-token.json is unchanged
+      - Closing the sign-in window without logging in leaves the form open with no error
       - After revoking on the Hub, Re-verify turns the row to "Signed out" with the reason
       - GET /api/local/remote-hubs never includes the key; remote-hub-keys.json in the data dir holds only ciphertext
       - Remove of a minted key deletes it on the Hub (its API Keys list no longer shows "Agent Hub desktop (...)")
@@ -574,6 +577,8 @@ features:
     paths:
       - electron/remote-hub-keystore.ts
       - electron/remote-hub-service.ts
+      - electron/hub-login-window.ts
+      - electron/hub-login-preload.cjs
       - server/remote-hubs.ts
       - server/routes/local-remote-hubs.ts
       - server/routes/local-remote-hubs.openapi.ts

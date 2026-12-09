@@ -1563,12 +1563,15 @@ export const api = {
   addRemoteHub: (
     body:
       | { source: 'manual'; url: string; apiKey: string; label?: string }
-      | { source: 'reuse'; url: string; label?: string },
+      | { source: 'reuse'; url: string; label?: string }
+      | { source: 'login'; url: string; label?: string },
   ) =>
     fetchJSON<{ hub: RemoteHubWire; replacedKeyRevoke: RemoteRevokeWire }>('/local/remote-hubs', {
       method: 'POST',
       body: JSON.stringify(body),
-      timeout: 130_000,
+      // A login waits for the person on the Hub's login page (the server
+      // gives it 10 minutes).
+      timeout: body.source === 'login' ? 11 * 60_000 : 130_000,
     }),
   verifyRemoteHub: (hubId: string) =>
     fetchJSON<{ hub: RemoteHubWire }>(`/local/remote-hubs/${encodeURIComponent(hubId)}/verify`, {

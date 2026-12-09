@@ -31,6 +31,9 @@ export const REMOTE_HUB_BRIDGE_RESPONSE = 'agenthub:remote-hubs:response';
 
 export const PERSONAL_KEY_PREFIX = 'ahub_';
 
+/** How long a finished login waits for another op on the same Hub to end. */
+const LOGIN_BUSY_WAIT_MS = 60_000;
+
 export type RemoteHubErrorCode =
   | 'invalid_url'
   | 'invalid_request'
@@ -41,7 +44,10 @@ export type RemoteHubErrorCode =
   | 'unknown_hub'
   | 'no_reusable_sign_in'
   | 'mint_failed'
-  | 'busy';
+  | 'busy'
+  | 'cancelled'
+  | 'timeout'
+  | 'unavailable';
 
 export class RemoteHubError extends Error {
   constructor(
@@ -211,6 +217,11 @@ export interface RemoteHubServiceDeps {
   fetchImpl?: typeof fetch;
   now?: () => number;
   timeoutMs?: number;
+  /**
+   * Show the Hub's own login page and resolve with the JWT it saves. Rejects
+   * with a `code` of `cancelled`, `timeout`, `busy` or `unavailable`.
+   */
+  openLogin?: (url: string) => Promise<string>;
 }
 
 export type RemoteRevokeOutcome =
@@ -413,7 +424,15 @@ export function createRemoteHubService(deps: RemoteHubServiceDeps) {
       if (!result.ok) throw new RemoteHubError(result.code, result.message);
       return store(url, candidate.secret, result.user, { label });
     }
-    const minted = await mintKey(url, candidate.secret);
+    return addMinted(url, candidate.secret, label);
+  }
+
+  /**
+   * Mint a dedicated key with a JWT, verify it and store it. The JWT is used
+   * for the mint request only and dropped with this call.
+   */
+  async function addMinted(url: string, jwt: string, label?: string): Promise<AddResult> {
+    const minted = await mintKey(url, jwt);
     const result = await verifyHubKey(url, minted.token, fetchImpl, timeoutMs);
     if (!result.ok) {
       const err = new RemoteHubError(result.code, result.message);
@@ -429,6 +448,46 @@ export function createRemoteHubService(deps: RemoteHubServiceDeps) {
       // Nothing local points at the new key, so Remove could never revoke it.
       throw withCleanupNote(err, await discardMintedKey(url, minted.token, minted.id));
     }
+  }
+
+  const LOGIN_ERROR_CODES = new Set<RemoteHubErrorCode>([
+    'cancelled',
+    'timeout',
+    'busy',
+    'invalid_url',
+    'unavailable',
+  ]);
+
+  /**
+   * Sign in through the Hub's login page. The login itself runs outside the
+   * per-Hub guard (it can take minutes, and a re-verify must not be refused
+   * meanwhile); the mint and store take the guard like any other add.
+   */
+  async function addLogin(args: { url: unknown; label?: unknown }): Promise<AddResult> {
+    const url = requireBase(args.url);
+    if (!deps.openLogin) {
+      throw new RemoteHubError('unavailable', 'Signing in needs the Agent Hub desktop app.');
+    }
+    let jwt: string;
+    try {
+      jwt = await deps.openLogin(url);
+    } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      throw new RemoteHubError(
+        typeof code === 'string' && LOGIN_ERROR_CODES.has(code as RemoteHubErrorCode)
+          ? (code as RemoteHubErrorCode)
+          : 'unavailable',
+        (err as Error)?.message || 'The sign-in window failed.',
+      );
+    }
+    const label = typeof args.label === 'string' ? args.label : undefined;
+    // The person just signed in, so wait out a short op (a runner re-verify)
+    // on this Hub rather than throw the login away with `busy`.
+    const waitUntil = now() + LOGIN_BUSY_WAIT_MS;
+    while (inFlight.has(url) && now() < waitUntil) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return exclusive(url, () => addMinted(url, jwt, label));
   }
 
   async function verify(args: { id: unknown }) {
@@ -557,6 +616,7 @@ export function createRemoteHubService(deps: RemoteHubServiceDeps) {
     },
     addManual,
     addReuse,
+    addLogin,
     verify,
     remove,
     getKey,
@@ -588,6 +648,7 @@ const OPS = new Set<Op>([
   'candidates',
   'addManual',
   'addReuse',
+  'addLogin',
   'verify',
   'remove',
   'getKey',

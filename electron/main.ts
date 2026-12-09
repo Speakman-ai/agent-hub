@@ -140,6 +140,7 @@ import { createAiUsageStore } from './ai-usage-store.js';
 import { registerAiProviderIpc } from './ai-provider-ipc.js';
 import { pushSessionBranch } from './session-branch-push.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
+import { createHubLoginWindows, HUB_LOGIN_TOKEN_CHANNEL } from './hub-login-window.js';
 import {
   createDesktopRunner,
   createDesktopRunnerSettings,
@@ -452,9 +453,41 @@ function installMediaPermissionHandler() {
 
 const keyCipher = safeStorageCipher(safeStorage, process.platform);
 
+// Hub sign-in through the Hub's own login page, in a window with its own
+// in-memory session. The JWT it yields is only used to mint a personal key.
+const hubLoginWindows = createHubLoginWindows({
+  createWindow: ({ partition, title }) =>
+    new BrowserWindow({
+      width: 520,
+      height: 720,
+      title,
+      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition,
+        preload: path.join(__dirname, 'hub-login-preload.cjs'),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    }),
+  openExternal: (url) => void shell.openExternal(url),
+  clearPartition: (partition) =>
+    void session
+      .fromPartition(partition)
+      .clearStorageData()
+      .catch(() => {}),
+});
+
+ipcMain.on(HUB_LOGIN_TOKEN_CHANNEL, (event, record) => {
+  event.returnValue = true;
+  hubLoginWindows.receiveToken(event, record);
+});
+
 // Personal keys the local server uses to call remote Hubs. The server asks
 // for them over the fork IPC channel; it never reads these files.
 const remoteHubService = createRemoteHubService({
+  openLogin: (url) => hubLoginWindows.signIn(url),
   keystore: createRemoteHubKeystore(USER_DATA, keyCipher),
   reuseSources: () => ({
     connection: readConnectionConfig(),
@@ -3132,6 +3165,7 @@ app.on('before-quit', (event) => {
   automationIndicator?.dispose();
   previewScreencaster.stopAll();
   previewDriver.closeAll();
+  hubLoginWindows.closeAll();
   serverSupervisor.stop();
   if (serverProcess) {
     serverProcess.kill();

@@ -168,6 +168,7 @@ function AddRemoteHubForm({
 }) {
   const [url, setUrl] = useState(initialUrl);
   const [apiKey, setApiKey] = useState('');
+  const [useApiKey, setUseApiKey] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -179,7 +180,10 @@ function AddRemoteHubForm({
       setApiKey('');
       onAdded(res.hub, res.replacedKeyRevoke);
     } catch (err) {
-      setError(errorMessage(err, 'Could not sign in to the Hub'));
+      // Closing the Hub's sign-in window is the person's own choice.
+      if ((err as { code?: string })?.code !== 'cancelled') {
+        setError(errorMessage(err, 'Could not sign in to the Hub'));
+      }
     } finally {
       setBusy(null);
     }
@@ -187,7 +191,12 @@ function AddRemoteHubForm({
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!url.trim() || !apiKey.trim()) return;
+    if (!url.trim()) return;
+    if (!useApiKey) {
+      void add({ source: 'login', url: url.trim() }, 'login');
+      return;
+    }
+    if (!apiKey.trim()) return;
     void add({ source: 'manual', url: url.trim(), apiKey: apiKey.trim() }, 'manual');
   }
 
@@ -225,7 +234,7 @@ function AddRemoteHubForm({
 
       <form className="space-y-3" onSubmit={submit}>
         <h4 className="text-sm font-semibold text-gray-200">
-          {candidates.length > 0 ? 'Or sign in with a personal API key' : 'Sign in to a Hub'}
+          {candidates.length > 0 ? 'Or sign in to a Hub' : 'Sign in to a Hub'}
         </h4>
         <label className="block text-xs text-gray-400">
           Hub URL
@@ -237,21 +246,29 @@ function AddRemoteHubForm({
             className="mt-1 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1.5 text-sm text-gray-200"
           />
         </label>
-        <label className="block text-xs text-gray-400">
-          Personal API key
-          <input
-            type="password"
-            autoComplete="off"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="ahub_..."
-            className="mt-1 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1.5 font-mono text-sm text-gray-200"
-          />
-          <span className="mt-1 block text-gray-500">
-            Create one on the Hub under Settings, Account, API keys. It is stored in this
-            computer&apos;s keychain.
-          </span>
-        </label>
+        {useApiKey ? (
+          <label className="block text-xs text-gray-400">
+            Personal API key
+            <input
+              type="password"
+              autoComplete="off"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder="ahub_..."
+              className="mt-1 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1.5 font-mono text-sm text-gray-200"
+            />
+            <span className="mt-1 block text-gray-500">
+              Create one on the Hub under Settings, Account, API keys. It is stored in this
+              computer&apos;s keychain.
+            </span>
+          </label>
+        ) : (
+          <p className="text-xs text-gray-500">
+            {busy === 'login'
+              ? "Finish signing in in the Hub's window."
+              : "Opens the Hub's sign-in page. A key named for this computer is created on the Hub and kept in this computer's keychain."}
+          </p>
+        )}
         {error && (
           <div role="alert" className="text-sm text-red-300">
             {error}
@@ -260,11 +277,26 @@ function AddRemoteHubForm({
         <div className="flex gap-2">
           <button
             type="submit"
-            disabled={busy !== null || !url.trim() || !apiKey.trim()}
+            disabled={busy !== null || !url.trim() || (useApiKey && !apiKey.trim())}
             className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-500 disabled:opacity-50"
+            data-testid="remote-hub-sign-in"
           >
-            {busy === 'manual' && <Loader2 size={14} className="animate-spin" />}
-            Sign in
+            {(busy === 'manual' || busy === 'login') && (
+              <Loader2 size={14} className="animate-spin" />
+            )}
+            {useApiKey ? 'Sign in with key' : 'Sign in'}
+          </button>
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => {
+              setUseApiKey((v) => !v);
+              setError(null);
+            }}
+            className="text-xs text-blue-300 hover:underline disabled:opacity-50"
+            data-testid="remote-hub-toggle-api-key"
+          >
+            {useApiKey ? "Use the Hub's sign-in page" : 'Use an API key instead'}
           </button>
           <button
             type="button"

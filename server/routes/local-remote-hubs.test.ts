@@ -30,11 +30,12 @@ let available = true;
 let prevBridge: RemoteHubBridge;
 let prevMode: string | undefined;
 const broadcast = vi.fn();
+const onKeyChanged = vi.fn();
 
 function makeApp() {
   const app = express();
   app.use(express.json());
-  app.use(createLocalRemoteHubsRoutes({ broadcast }));
+  app.use(createLocalRemoteHubsRoutes({ broadcast, onKeyChanged }));
   return app;
 }
 
@@ -43,10 +44,11 @@ beforeEach(() => {
   process.env.AGENT_HUB_MODE = 'local';
   available = true;
   broadcast.mockReset();
+  onKeyChanged.mockReset();
   requestMock = vi.fn(async (op: string) => {
     if (op === 'list') return [hub];
     if (op === 'candidates') return [{ url: 'https://other.example.com', kind: 'session' }];
-    if (op === 'addManual' || op === 'addReuse') {
+    if (op === 'addManual' || op === 'addReuse' || op === 'addLogin') {
       return { hub, replacedKeyRevoke: { status: 'skipped' } };
     }
     if (op === 'verify') return hub;
@@ -193,6 +195,48 @@ describe('local remote hubs routes', () => {
       url: 'https://hub.example.com',
       label: undefined,
     });
+  });
+
+  it('signs in through the Hub login page and answers with the hub, no key', async () => {
+    const res = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'login', url: 'https://hub.example.com' });
+    expect(res.status).toBe(201);
+    expect(requestMock).toHaveBeenCalledWith('addLogin', {
+      url: 'https://hub.example.com',
+      label: undefined,
+    });
+    expect(res.body.hub.id).toBe('h1');
+    expect(JSON.stringify(res.body)).not.toContain(SECRET);
+    expect(broadcast).toHaveBeenCalledWith({ type: 'remote_hubs_updated' });
+    // A signed-out Hub's projects reconnect with the new key without waiting.
+    expect(onKeyChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps a closed sign-in window to 400 cancelled and a stale one to 504', async () => {
+    requestMock.mockRejectedValueOnce(
+      new RemoteHubBridgeError('cancelled', 'The sign-in window was closed.'),
+    );
+    const cancelled = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'login', url: 'https://hub.example.com' });
+    expect(cancelled.status).toBe(400);
+    expect(cancelled.body).toEqual({ error: 'The sign-in window was closed.', code: 'cancelled' });
+
+    requestMock.mockRejectedValueOnce(new RemoteHubBridgeError('timeout', 'too long'));
+    const late = await request(makeApp())
+      .post('/api/local/remote-hubs')
+      .send({ source: 'login', url: 'https://hub.example.com' });
+    expect(late.status).toBe(504);
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(onKeyChanged).not.toHaveBeenCalled();
+  });
+
+  it('refuses a login sign-in without a url', async () => {
+    const res = await request(makeApp()).post('/api/local/remote-hubs').send({ source: 'login' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_request');
+    expect(requestMock).not.toHaveBeenCalled();
   });
 
   it('passes through a failed revoke of the key the add replaced', async () => {
