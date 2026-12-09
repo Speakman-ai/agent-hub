@@ -39,8 +39,13 @@ export interface RunScannerOptions extends Pick<
   target: string;
   /** Opengrep only, required: rule files or dirs, absolute and outside `target`. */
   rulesPaths?: string[];
-  /** Opengrep only: path patterns not to scan, each passed as `--exclude=<pattern>`. */
+  /**
+   * Path patterns not to scan: Opengrep `--exclude=<pattern>`, Trivy
+   * `--skip-dirs <glob>` (relative to the scan root, e.g. `**\/node_modules`).
+   */
   excludes?: string[];
+  /** Trivy only: severities to report, passed as `--severity`. Default: all. */
+  severities?: string[];
   /** gitleaks only: trusted config outside `target`. Default: gitleaks' built-in rules. */
   gitleaksConfigPath?: string;
   /**
@@ -134,6 +139,24 @@ async function gitleaksReportArgs(template: string | undefined, targetReal: stri
   return ['--report-format', 'template', '--report-template', trusted];
 }
 
+const TRIVY_SEVERITIES = new Set(['UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+
+function checkedExcludes(engine: ScannerEngine, excludes: string[] | undefined): string[] {
+  for (const pattern of excludes ?? []) {
+    // A pattern is one argv value; a leading `-` would read as a flag, and a
+    // comma would split it into two patterns for Trivy.
+    if (
+      !pattern ||
+      pattern.startsWith('-') ||
+      /[\0\r\n]/.test(pattern) ||
+      (engine === 'trivy' && pattern.includes(','))
+    ) {
+      throw new Rejected(`${engine} exclude pattern is not allowed: ${JSON.stringify(pattern)}`);
+    }
+  }
+  return excludes ?? [];
+}
+
 /** Full argv for one engine. `workDir` is the private per-run dir. */
 export async function buildScannerArgs(
   opts: Pick<
@@ -142,6 +165,7 @@ export async function buildScannerArgs(
     | 'target'
     | 'rulesPaths'
     | 'excludes'
+    | 'severities'
     | 'gitleaksConfigPath'
     | 'gitleaksReportTemplate'
   >,
@@ -182,12 +206,7 @@ export async function buildScannerArgs(
     if (rules.length === 0) throw new Rejected('opengrep needs local rule paths');
     const trusted: string[] = [];
     for (const rule of rules) trusted.push(await trustedPath('opengrep rules', rule, targetReal));
-    const excludes = opts.excludes ?? [];
-    for (const pattern of excludes) {
-      if (!pattern || pattern.startsWith('-') || /[\0\r\n]/.test(pattern)) {
-        throw new Rejected(`opengrep exclude pattern is not allowed: ${JSON.stringify(pattern)}`);
-      }
-    }
+    const excludes = checkedExcludes('opengrep', opts.excludes);
     return [
       'scan',
       ...trusted.flatMap((r) => ['--config', r]),
@@ -201,9 +220,18 @@ export async function buildScannerArgs(
       scanTarget,
     ];
   }
+  const skipDirs = checkedExcludes('trivy', opts.excludes);
+  const severities = opts.severities ?? [];
+  for (const sev of severities) {
+    if (!TRIVY_SEVERITIES.has(sev)) {
+      throw new Rejected(`trivy severity is not allowed: ${JSON.stringify(sev)}`);
+    }
+  }
   return [
     'config',
     ...trivyOfflineArgs(),
+    ...skipDirs.flatMap((pattern) => ['--skip-dirs', pattern]),
+    ...(severities.length ? ['--severity', severities.join(',')] : []),
     // Empty values disable loading trivy.yaml and .trivyignore.
     '--config',
     '',
