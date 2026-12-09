@@ -297,6 +297,7 @@ describe('desktop runner (Electron main)', () => {
         'review-branches',
         'turn-mode',
         'code-files',
+        'session-rules',
       ],
       automatedTurns: true,
     });
@@ -709,6 +710,7 @@ describe('desktop runner (Electron main)', () => {
         'review-branches',
         'turn-mode',
         'code-files',
+        'session-rules',
       ],
     });
   });

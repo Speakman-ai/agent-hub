@@ -12,13 +12,19 @@
  * through a WebSocket client.
  */
 
-import type { DesktopTurnAccess } from '../../shared/utils/desktopRunnerProtocol.js';
+import type {
+  DesktopTurnAccess,
+  TurnRulesContext,
+} from '../../shared/utils/desktopRunnerProtocol.js';
 
 const hubPrompts = new Map<string, string>();
 // The Hub session's mode for the running turn. The local row does not carry
 // it, so every CLI message of the turn (ReAct follow-ups too) is tagged from
 // here. Held and cleared with the prompt.
 const hubModes = new Map<string, string>();
+// The Hub's inputs for this turn's rules (owner's personal rules, card text),
+// when it left the rules for this machine to resolve against its checkout.
+const hubRules = new Map<string, TurnRulesContext>();
 // The workspace access the Hub derived from the session's mode for the
 // running turn. Held with the prompt so ReAct continuations of the same turn
 // keep it, and cleared with it so a mode change applies from the next turn.
@@ -31,9 +37,11 @@ export function setDesktopRunnerSystemPrompt(
   sessionId: string,
   prompt: string,
   access: DesktopTurnAccess | null = null,
-  opts: { sessionMode?: string | null } = {},
+  opts: { sessionMode?: string | null; rules?: TurnRulesContext | null } = {},
 ): void {
   hubPrompts.set(sessionId, prompt);
+  if (opts.rules) hubRules.set(sessionId, opts.rules);
+  else hubRules.delete(sessionId);
   if (opts.sessionMode) hubModes.set(sessionId, opts.sessionMode);
   else hubModes.delete(sessionId);
   if (access) hubAccess.set(sessionId, { ...access });
@@ -64,6 +72,12 @@ export function clearDesktopRunnerSystemPrompt(sessionId: string): void {
   hubPrompts.delete(sessionId);
   hubModes.delete(sessionId);
   hubAccess.delete(sessionId);
+  hubRules.delete(sessionId);
+}
+
+/** The Hub's rule inputs for the running desktop-run turn, when it sent them. */
+export function desktopRunnerRulesFor(sessionId: string): TurnRulesContext | undefined {
+  return hubRules.get(sessionId);
 }
 
 // The worktree a desktop-run session works in. The local session row keeps

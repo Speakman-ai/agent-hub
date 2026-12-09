@@ -25,6 +25,12 @@ import {
   type DevtoolsResult,
 } from './devtoolsTool.js';
 import { checkDevtoolsResult } from './chromeExtensionProtocol.js';
+import {
+  PERSONAL_RULE_MAX_BODY_BYTES,
+  PERSONAL_RULE_PREFIX,
+  type ProjectRule,
+  type ProjectRuleMode,
+} from './projectRules.js';
 
 /**
  * Bump when a frame changes incompatibly. Both ends refuse other versions.
@@ -75,6 +81,12 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
    * listing, and reading and saving one file in a session's folder.
    */
   'code-files',
+  /**
+   * Resolves the turn's project rules against its own checkout: the prompt
+   * keeps the rules placeholder and `rules` carries what only the Hub has
+   * (the owner's personal rules, the linked card's description).
+   */
+  'session-rules',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -897,6 +909,47 @@ export interface HubWelcomeFrame {
   defaultWorkerSessionCap?: number;
 }
 
+/** What a runner cannot read itself to resolve a turn's rules. */
+export interface TurnRulesContext {
+  /** The session owner's enabled personal rules, named `personal:<name>`. */
+  personalRules: ProjectRule[];
+  /** The linked card's description, for glob matching on paths it names. */
+  cardDescription: string | null;
+}
+
+/**
+ * Budget for a turn's `rules`, checked the same way by the Hub before it sends
+ * them and by the runner when it parses them. A context over it is never
+ * sent: the Hub resolves the rules itself and fills them into the prompt, so
+ * no rule is dropped and the turn still runs.
+ */
+export const TURN_RULES_MAX_TOTAL_BYTES = 1024 * 1024;
+export const TURN_RULES_MAX_CARD_DESCRIPTION = 64 * 1024;
+
+function turnRuleBytes(r: Pick<ProjectRule, 'name' | 'description' | 'globs' | 'body'>): number {
+  return (
+    utf8Bytes(r.name) +
+    utf8Bytes(r.description ?? '') +
+    r.globs.reduce((n, g) => n + utf8Bytes(g), 0) +
+    utf8Bytes(r.body)
+  );
+}
+
+/** True when `rules` can travel in a turn frame (see `TURN_RULES_MAX_TOTAL_BYTES`). */
+export function turnRulesFitTransport(rules: TurnRulesContext): boolean {
+  if ((rules.cardDescription?.length ?? 0) > TURN_RULES_MAX_CARD_DESCRIPTION) return false;
+  let total = 0;
+  for (const r of rules.personalRules) {
+    if (r.name.length > 128 || (r.description?.length ?? 0) > 1000) return false;
+    if (r.globs.length > 50 || r.globs.some((g) => g.length > 512)) return false;
+    if (r.body.length > PERSONAL_RULE_MAX_BODY_BYTES) return false;
+    total += turnRuleBytes(r);
+    if (total > TURN_RULES_MAX_TOTAL_BYTES) return false;
+  }
+  return true;
+}
+const TURN_RULE_MODES: readonly ProjectRuleMode[] = ['always', 'auto', 'agent', 'manual'];
+
 export interface HubTurnFrame {
   type: 'turn';
   turnId: string;
@@ -914,6 +967,11 @@ export interface HubTurnFrame {
   devServer?: LocalDevServerSpec | null;
   /** Skill files the machine cannot have, listed in the prompt under the delivered root. */
   skillFiles?: RunnerSkillFile[];
+  /**
+   * Hub-side inputs for the turn's rules. Sent only to runners that list
+   * `session-rules`; `systemPrompt` then still holds the rules placeholder.
+   */
+  rules?: TurnRulesContext | null;
   /**
    * How the turn's CLI may touch the workspace, from the session's mode on
    * the Hub. Absent means unrestricted. Sent only to runners that list the
@@ -1729,6 +1787,64 @@ function skillFiles(raw: unknown): RunnerSkillFile[] {
   });
 }
 
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+function turnRules(raw: unknown): TurnRulesContext {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new FrameError('rules must be an object');
+  }
+  const o = raw as Obj;
+  const list = o.personalRules;
+  if (!Array.isArray(list)) {
+    throw new FrameError('rules.personalRules must be a list');
+  }
+  let total = 0;
+  const personalRules = list.map((r): ProjectRule => {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) {
+      throw new FrameError('rules.personalRules entries must be objects');
+    }
+    const e = r as Obj;
+    const name = text(e, 'name', 128);
+    if (!name.startsWith(PERSONAL_RULE_PREFIX)) {
+      throw new FrameError('rules.personalRules names must start with personal:');
+    }
+    const body = text(e, 'body', PERSONAL_RULE_MAX_BODY_BYTES);
+    const globsRaw = e.globs;
+    if (!Array.isArray(globsRaw) || globsRaw.length > 50) {
+      throw new FrameError('rules.personalRules globs must be a list');
+    }
+    const globs = globsRaw.map((g) => {
+      if (typeof g !== 'string' || g.length > 512) throw new FrameError('bad rule glob');
+      return g;
+    });
+    const mode = e.mode;
+    if (typeof mode !== 'string' || !TURN_RULE_MODES.includes(mode as ProjectRuleMode)) {
+      throw new FrameError('rules.personalRules mode is not known');
+    }
+    const description = optText(e, 'description', 1000);
+    total += turnRuleBytes({ name, description, globs, body });
+    if (total > TURN_RULES_MAX_TOTAL_BYTES) throw new FrameError('rules is too large');
+    return {
+      name,
+      source: 'personal',
+      path: '',
+      description,
+      globs,
+      alwaysApply: e.alwaysApply === true,
+      mode: mode as ProjectRuleMode,
+      bytes: utf8Bytes(body),
+      parseError: null,
+      body,
+    };
+  });
+  return {
+    personalRules,
+    cardDescription: optText(o, 'cardDescription', TURN_RULES_MAX_CARD_DESCRIPTION),
+  };
+}
+
 function devServerSpec(raw: unknown): LocalDevServerSpec {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new FrameError('devServer must be an object');
@@ -2541,6 +2657,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.automation ? { automation: turnAutomation(o.automation) } : {}),
         ...(o.sentFrom ? { sentFrom: turnSentFrom(o.sentFrom) } : {}),
         ...(o.skillFiles ? { skillFiles: skillFiles(o.skillFiles) } : {}),
+        ...(o.rules ? { rules: turnRules(o.rules) } : {}),
         ...(o.review ? { review: reviewTurnSpec(o.review) } : {}),
         ...(o.newConversation === true ? { newConversation: true } : {}),
         ...(typeof o.sessionMode === 'string' && /^[a-z][a-z-]{0,31}$/.test(o.sessionMode)

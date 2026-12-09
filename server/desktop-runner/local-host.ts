@@ -55,6 +55,7 @@ import {
   type HubPtyResizeFrame,
   type DesktopTurnAccess,
   type HubTurnFrame,
+  type TurnRulesContext,
   type HubReviewDiffFrame,
   type HubCodeFilesFrame,
   type HubReviewBranchesFrame,
@@ -296,7 +297,7 @@ export interface LocalRunnerHostDeps {
     sessionId: string,
     prompt: string,
     access: DesktopTurnAccess | null,
-    opts?: { sessionMode?: string | null },
+    opts?: { sessionMode?: string | null; rules?: TurnRulesContext | null },
   ): void;
   /**
    * Where skill placeholders in a Hub prompt resolve: this app's bundled
@@ -1854,6 +1855,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       deps.setSystemPrompt(sessionId, localSystemPrompt(frame, folder), frame.access ?? null, {
         sessionMode: frame.sessionMode ?? null,
+        rules: frame.rules ?? null,
       });
       // An error that looks like the engine failing to start or sign in is
       // held until the turn ends and confirmed, so the Hub never shows the

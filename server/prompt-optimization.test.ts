@@ -820,6 +820,7 @@ describe('buildEnrichedPrompt — first message gating', () => {
     writeFileSync(path.join(tmpBase, 'CLAUDE.md'), 'Repo dev guide body.');
     const first = buildEnrichedPrompt(makeProject(), makeAgent(), {
       isFirstMessage: true,
+      engine: 'gemini-cli',
     });
     const subsequent = buildEnrichedPrompt(makeProject(), makeAgent(), {
       isFirstMessage: false,

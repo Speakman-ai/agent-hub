@@ -8,8 +8,18 @@ import {
   type DesktopTurnArgs,
   type DesktopTurnDeps,
 } from './cloud-turn.js';
-import type { HubToRunnerFrame } from '../../shared/utils/desktopRunnerProtocol.js';
+import {
+  parseHubToRunnerFrame,
+  turnRulesFitTransport,
+  type HubToRunnerFrame,
+  type TurnRulesContext,
+} from '../../shared/utils/desktopRunnerProtocol.js';
 import type { ActiveChatProcess } from '../active-chat-process.js';
+import { SESSION_RULES_PLACEHOLDER } from '../rules-resolver.js';
+import { buildSessionRules } from '../session-rules.js';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 
 const target = { kind: 'desktop' as const, machineId: 'mac-1', machineName: 'Alice Mac' };
 
@@ -606,5 +616,139 @@ describe('runDesktopRunnerTurn skill paths', () => {
   it('sends the prompt unchanged to an app without the capability', async () => {
     const turn = await sentPrompt(null);
     expect(turn.systemPrompt).toBe(prompt);
+  });
+});
+
+describe('runDesktopRunnerTurn session rules', () => {
+  const personal = {
+    name: 'personal:terse',
+    source: 'personal' as const,
+    path: '',
+    description: 'Keep it short',
+    globs: [],
+    alwaysApply: false,
+    mode: 'agent' as const,
+    bytes: 5,
+    parseError: null,
+    body: 'TERSE',
+  };
+  const rules = {
+    context: { personalRules: [personal], cardDescription: 'Touch server/chat.ts' },
+    hubRulesPrompt: '\n\n## Project rules\nHUB-CHECKOUT-RULE',
+  };
+
+  async function sentTurn(
+    capabilities: string[] | null,
+    turnRules: { context: TurnRulesContext; hubRulesPrompt: string } = rules,
+  ) {
+    const t = setup({ connect: false });
+    t.reg = t.registry.register(
+      {
+        userId: 'alice',
+        machineId: 'mac-1',
+        machineName: 'Alice Mac',
+        appVersion: '1',
+        folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
+        ...(capabilities ? { capabilities: capabilities as never } : {}),
+      },
+      { send: (f) => (t.sent.push(f), true), close: () => {} },
+    );
+    void runDesktopRunnerTurn(t.deps, {
+      ...t.args,
+      systemPrompt: `# Agent${SESSION_RULES_PLACEHOLDER}\n\n## Tail`,
+      rules: turnRules,
+    });
+    await tick();
+    return t.sent.find((f) => f.type === 'turn') as {
+      systemPrompt: string;
+      rules?: unknown;
+    };
+  }
+
+  it('leaves the rules to a machine that resolves them, with the Hub-only inputs', async () => {
+    const turn = await sentTurn(['session-rules']);
+    expect(turn.systemPrompt).toContain(SESSION_RULES_PLACEHOLDER);
+    expect(turn.systemPrompt).not.toContain('HUB-CHECKOUT-RULE');
+    expect(turn.rules).toEqual(rules.context);
+  });
+
+  it("fills in the Hub checkout's rules for an older app", async () => {
+    const turn = await sentTurn(null);
+    expect(turn.systemPrompt).not.toContain(SESSION_RULES_PLACEHOLDER);
+    expect(turn.systemPrompt).toContain('HUB-CHECKOUT-RULE');
+    expect(turn.rules).toBeUndefined();
+  });
+
+  const many = (count: number, bodyBytes: number) => ({
+    context: {
+      personalRules: Array.from({ length: count }, (_, i) => ({
+        ...personal,
+        name: `personal:r${i}`,
+        body: 'x'.repeat(bodyBytes),
+        bytes: bodyBytes,
+      })),
+      cardDescription: null,
+    },
+    hubRulesPrompt: '\n\n## Personal rules\nHUB-RESOLVED-ALL',
+  });
+
+  it('sends hundreds of small personal rules in a frame the runner accepts', async () => {
+    const turn = await sentTurn(['session-rules'], many(500, 10));
+    expect((turn.rules as TurnRulesContext).personalRules).toHaveLength(500);
+    const parsed = parseHubToRunnerFrame(JSON.stringify(turn));
+    expect(parsed.ok).toBe(true);
+  });
+
+  it('falls back to Hub-resolved rules when they exceed the turn budget, so the turn still runs', async () => {
+    const big = many(40, 32 * 1024);
+    expect(turnRulesFitTransport(big.context)).toBe(false);
+    const turn = await sentTurn(['session-rules'], big);
+    expect(turn.rules).toBeUndefined();
+    expect(turn.systemPrompt).not.toContain(SESSION_RULES_PLACEHOLDER);
+    expect(turn.systemPrompt).toContain('HUB-RESOLVED-ALL');
+    expect(parseHubToRunnerFrame(JSON.stringify(turn)).ok).toBe(true);
+  });
+
+  it('falls back when the card description is over its limit', async () => {
+    const turn = await sentTurn(['session-rules'], {
+      context: { personalRules: [], cardDescription: 'd'.repeat(70 * 1024) },
+      hubRulesPrompt: '',
+    });
+    expect(turn.rules).toBeUndefined();
+    expect(parseHubToRunnerFrame(JSON.stringify(turn)).ok).toBe(true);
+  });
+
+  it("keeps an indexed personal rule's body reachable when the Hub fills the rules", async () => {
+    const checkout = mkdtempSync(path.join(tmpdir(), 'cloud-turn-rules-'));
+    try {
+      const indexed = { ...personal, body: 'INDEXED-PERSONAL-BODY' };
+      const hub = await buildSessionRules({
+        projectId: 'proj',
+        engine: 'codex-cli',
+        checkoutRoot: checkout,
+        isWorktree: false,
+        baseBranch: null,
+        ownerUserId: null,
+        userMessage: '',
+        cardDescription: null,
+        personalRules: [indexed],
+      });
+      // The normal prompt only indexes it; the machine would load it on demand.
+      expect(hub.prompt).not.toContain('INDEXED-PERSONAL-BODY');
+      const oversized = {
+        context: {
+          personalRules: [indexed, ...many(40, 32 * 1024).context.personalRules],
+          cardDescription: null,
+        },
+        hubRulesPrompt: hub.selfContainedPrompt,
+      };
+      for (const caps of [['session-rules'], null]) {
+        const turn = await sentTurn(caps, oversized);
+        expect(turn.rules).toBeUndefined();
+        expect(turn.systemPrompt).toContain('INDEXED-PERSONAL-BODY');
+      }
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
   });
 });

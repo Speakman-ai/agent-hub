@@ -618,6 +618,7 @@ describe('screencast and verify frames', () => {
       'review-branches',
       'turn-mode',
       'code-files',
+      'session-rules',
     ]);
   });
 });

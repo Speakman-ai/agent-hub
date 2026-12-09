@@ -137,6 +137,7 @@ describe('turn snapshots for Code mode', () => {
     expect(setEngineSessionId).toHaveBeenCalledWith('s1', null);
     expect(setSystemPrompt).toHaveBeenCalledWith('s1', expect.any(String), null, {
       sessionMode: 'consult',
+      rules: null,
     });
 
     // Confirms the reset to the Hub, before the turn ends.

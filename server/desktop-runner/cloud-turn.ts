@@ -27,11 +27,13 @@ import {
   peekSessionTermination,
 } from '../process-termination.js';
 import type { BroadcastFn } from '../types.js';
-import type {
-  DesktopTurnAccess,
-  LocalDevServerSpec,
-  TurnAutomation,
-  TurnSentFrom,
+import {
+  turnRulesFitTransport,
+  type DesktopTurnAccess,
+  type LocalDevServerSpec,
+  type TurnAutomation,
+  type TurnSentFrom,
+  type TurnRulesContext,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import {
   DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL,
@@ -43,6 +45,7 @@ import {
   type DesktopRunnerTurn,
 } from './registry.js';
 import { placeholderRunnerSkillPaths, type HubSkillRoots } from './skill-paths.js';
+import { fillSessionRulesPlaceholder } from '../rules-resolver.js';
 import {
   desktopRunnerOfflineMessage,
   machineLabel,
@@ -128,6 +131,13 @@ export interface DesktopTurnArgs {
    * the prompt's skill listings are rewritten to roots it maps locally.
    */
   skillRoots?: HubSkillRoots;
+  /**
+   * The turn's rules. A runner with `session-rules` gets the prompt with the
+   * rules placeholder left in and resolves project rules against its own
+   * checkout, from `context`; an older one gets `hubRulesPrompt` (resolved on
+   * the Hub's checkout) filled in.
+   */
+  rules?: { context: TurnRulesContext; hubRulesPrompt: string };
 }
 
 /** Local events that describe local state the cloud keeps for itself. */
@@ -396,10 +406,24 @@ export async function runDesktopRunnerTurn(
     deps.recomputeState(sessionId);
     return { status: 'failed', disconnected: false, delivered: false };
   }
+  // Rules over the transport budget are resolved here instead: the runner
+  // would refuse the frame, and the Hub's fill keeps every rule.
+  const rulesFit = !!args.rules && turnRulesFitTransport(args.rules.context);
+  if (args.rules && !rulesFit) {
+    deps.logger?.warn(
+      `[desktop-runner] rules for ${sessionId} exceed the turn budget; sending them resolved on the Hub`,
+    );
+  }
+  const rulesOnMachine =
+    rulesFit && deps.registry.supports(args.ownerUserId, target.machineId, 'session-rules');
+  const systemPrompt =
+    args.rules && !rulesOnMachine
+      ? fillSessionRulesPlaceholder(args.systemPrompt, args.rules.hubRulesPrompt)
+      : args.systemPrompt;
   // An app too old to resolve placeholders keeps the Hub paths it always got.
   const skillPaths =
     args.skillRoots && deps.registry.supports(args.ownerUserId, target.machineId, 'skill-paths')
-      ? placeholderRunnerSkillPaths(args.systemPrompt, args.skillRoots)
+      ? placeholderRunnerSkillPaths(systemPrompt, args.skillRoots)
       : null;
 
   let turn: DesktopRunnerTurn;
@@ -412,7 +436,7 @@ export async function runDesktopRunnerTurn(
       engine: args.engine,
       model: args.model,
       message: args.message,
-      systemPrompt: skillPaths?.systemPrompt ?? args.systemPrompt,
+      systemPrompt: skillPaths?.systemPrompt ?? systemPrompt,
       cliSessionId: args.cliSessionId,
       ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}),
       ...(args.devServer ? { devServer: args.devServer } : {}),
@@ -425,6 +449,7 @@ export async function runDesktopRunnerTurn(
       ...(args.automation ? { automation: args.automation } : {}),
       ...(args.sentFrom && !args.automation ? { sentFrom: args.sentFrom } : {}),
       ...(skillPaths?.skillFiles.length ? { skillFiles: skillPaths.skillFiles } : {}),
+      ...(rulesOnMachine && args.rules ? { rules: args.rules.context } : {}),
     });
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';

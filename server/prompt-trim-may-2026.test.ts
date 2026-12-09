@@ -231,15 +231,19 @@ describe('Prompt trim — May 2026 audit', () => {
   });
 
   describe('CLAUDE.md gating', () => {
+    // Callers that do not resolve rules; claude-code loads CLAUDE.md itself,
+    // so the fallback read is exercised with an engine that does not.
     it('ships only on the first message of a session', () => {
       mkdirSync(tmpBase, { recursive: true });
       writeFileSync(path.join(tmpBase, 'CLAUDE.md'), 'CLAUDE-MD-MARKER-BODY');
       try {
         const first = buildEnrichedPrompt(makeProject(), makeAgent(), {
           isFirstMessage: true,
+          engine: 'gemini-cli',
         });
         const subsequent = buildEnrichedPrompt(makeProject(), makeAgent(), {
           isFirstMessage: false,
+          engine: 'gemini-cli',
         });
         expect(first).toContain('CLAUDE-MD-MARKER-BODY');
         expect(first).toContain('## CLAUDE.md');
