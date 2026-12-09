@@ -297,6 +297,8 @@ import createFinalizeRoutes from './routes/finalize.js';
 import createFinalizeParityRoutes from './routes/finalize-parity.js';
 import createFinalizeQuarantineRoutes from './routes/finalize-quarantine.js';
 import createLocalBranchMergeRoutes from './routes/local-branch-merge.js';
+import createDefaultBranchSyncRoutes from './routes/default-branch-sync.js';
+import { startDefaultBranchSyncer } from './default-branch-sync.js';
 import createFinalizeDisputeRulingRoutes from './routes/finalize-dispute-ruling.js';
 import createFinalizeFindingReplyRoutes from './routes/finalize-finding-replies.js';
 import createOnDemandReviewRoutes from './routes/on-demand-review.js';
@@ -3013,6 +3015,7 @@ app.use(createFinalizeRoutes(routeDeps));
 app.use(createFinalizeParityRoutes(routeDeps));
 app.use(createFinalizeQuarantineRoutes(routeDeps));
 app.use(createLocalBranchMergeRoutes(routeDeps));
+app.use(createDefaultBranchSyncRoutes(routeDeps));
 app.use(createFinalizeDisputeRulingRoutes(routeDeps));
 app.use(createFinalizeFindingReplyRoutes());
 // Desktop app only: checks that an engine CLI starts before a machine turn,
@@ -4178,6 +4181,12 @@ setMergeChecksFailedHook(({ project, prNumber, headSha, reason }) => {
 // (which shells out to `git ls-remote`) never starts there.
 if (process.env.AGENT_HUB_DISABLE_PUSH_CI !== '1') {
   startDefaultBranchWatcher({ stmts: stmts!, broadcast, getProjects });
+}
+
+// Desktop app: keep project folders' default branches current with their
+// remotes for projects that turned it on.
+if (LOCAL_MODE && !process.env.VITEST) {
+  startDefaultBranchSyncer({ getProjects, broadcast });
 }
 
 function handleCancel(sessionId: string, reason?: 'user_cancel' | 'mode_change'): void {

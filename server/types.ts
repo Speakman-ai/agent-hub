@@ -3905,6 +3905,12 @@ export interface Project {
    */
   askBeforeCommands?: boolean;
   /**
+   * Local desktop only: keep the folder's default branch fast-forwarded to its
+   * remote (GitHub or the linked Hub). Never discards local work. See
+   * `server/default-branch-sync.ts`.
+   */
+  syncDefaultBranch?: boolean;
+  /**
    * Local work-in-place projects only: the remote Hub project this folder is
    * linked to. Set and cleared by `server/remote-project-link.ts`.
    */

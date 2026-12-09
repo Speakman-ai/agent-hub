@@ -524,6 +524,25 @@ features:
       - e2e/local/**
       - e2e/playwright.local.config.ts
 
+  - id: sync-default-branch
+    name: Keep default branch up to date (local desktop app)
+    aliases: [sync default branch, auto pull main, keep main up to date, fast-forward default branch]
+    description: On the local desktop app, a project setting keeps the project folder's default branch fast-forwarded to its remote, for GitHub remotes (the person's own git setup) and Hub-hosted remotes of a linked project (the saved Remote Hub key, for that command only). The server checks every two minutes with ls-remote and fetches only when the head moved. A branch with local commits, a checked-out branch with uncommitted changes, or a merge or rebase in progress is left alone and reported. Hosted Hubs refuse the setting.
+    route: /#/settings
+    steps:
+      - Run the server in local mode (desktop app, or npm run dev:local)
+      - Open the project's settings and turn on "Keep default branch up to date"
+      - Push a commit to the remote's default branch, then click "Sync now"
+    proof:
+      - The line under the toggle reads "Fast-forwarded main to origin (<sha>)" and git log in the folder shows the new commit
+      - With an uncommitted edit on the checked-out default branch it reads "main is checked out with uncommitted changes, so it was not updated."
+      - GET /api/projects/<id>/default-branch-sync returns enabled true and the last result; PATCH syncDefaultBranch true on a hosted Hub answers 400 sync_default_branch_requires_local_mode
+    paths:
+      - server/default-branch-sync.ts
+      - server/routes/default-branch-sync.ts
+      - server/routes/default-branch-sync.openapi.ts
+      - client/src/components/ProjectSyncDefaultBranchToggle.tsx
+
   - id: desktop-first-run-setup
     name: First-run setup (desktop app, no Hub)
     aliases: [first run setup, set up agent hub, desktop setup, onboarding checklist, agent chat readiness, help set up]

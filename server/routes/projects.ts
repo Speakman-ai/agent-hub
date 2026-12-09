@@ -2267,6 +2267,22 @@ This workspace has no git repo and no PR automation — your job is planning, or
       pendingAskBeforeCommands = raw;
     }
 
+    let pendingSyncDefaultBranch: boolean | null | undefined;
+    if (Object.prototype.hasOwnProperty.call(req.body as object, 'syncDefaultBranch')) {
+      const raw = (req.body as Record<string, unknown>).syncDefaultBranch;
+      if (raw !== null && typeof raw !== 'boolean') {
+        return res.status(400).json({ error: 'syncDefaultBranch must be a boolean or null' });
+      }
+      if (raw === true && !isLocalBundledServer()) {
+        return res.status(400).json({
+          error:
+            'Keeping the default branch up to date is only available on the local desktop app.',
+          code: 'sync_default_branch_requires_local_mode',
+        });
+      }
+      pendingSyncDefaultBranch = raw;
+    }
+
     // A diff-only review lets a verdict through that never saw the code
     // around the change; only a person may allow it, never an agent.
     {
@@ -2636,6 +2652,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
       delete (project as Record<string, unknown>).askBeforeCommands;
     } else if (pendingAskBeforeCommands !== undefined) {
       project.askBeforeCommands = pendingAskBeforeCommands;
+    }
+    if (pendingSyncDefaultBranch === true) {
+      project.syncDefaultBranch = true;
+    } else if (pendingSyncDefaultBranch !== undefined) {
+      delete (project as Record<string, unknown>).syncDefaultBranch;
     }
     if (pendingWorkInPlace === null) {
       delete (project as Record<string, unknown>).workInPlace;

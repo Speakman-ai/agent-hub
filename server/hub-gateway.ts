@@ -1,4 +1,8 @@
-import { LOCAL_PROJECT_FIELDS, isLocalProjectPatch } from '../shared/utils/settingsScopes.js';
+import {
+  LOCAL_PROJECT_FIELDS,
+  LOCAL_PROJECT_SUBPATHS,
+  isLocalProjectPatch,
+} from '../shared/utils/settingsScopes.js';
 /**
  * Desktop Hub gateway: the bundled local server forwards a linked project's
  * REST calls to the Hub project it is linked to, so the desktop window only
@@ -996,6 +1000,7 @@ export async function resolveRoute(
     const link = gatewayLinkFor(project);
     if (!project || !link) return null;
     const rest = projectMatch[2];
+    if (LOCAL_PROJECT_SUBPATHS.has(rest)) return null;
     if (rest === 'settings' && method !== 'GET' && method !== 'PATCH') return null;
     if (!rest.split('/').every(SEGMENT_OK)) return null;
     const target = { project, link };

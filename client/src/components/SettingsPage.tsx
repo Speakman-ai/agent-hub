@@ -13,6 +13,7 @@ import { useState, useEffect, useRef, useMemo, Component, type ReactNode } from 
 import ProjectWorkInPlaceToggle from './ProjectWorkInPlaceToggle';
 import ProjectRemoteLinkSection from './ProjectRemoteLinkSection';
 import ProjectAskBeforeCommandsToggle from './ProjectAskBeforeCommandsToggle';
+import ProjectSyncDefaultBranchToggle from './ProjectSyncDefaultBranchToggle';
 import ProjectSetupFollowups from './ProjectSetupFollowups';
 import { api } from '../utils/api';
 import {
@@ -1600,6 +1601,12 @@ export function ProjectsSection({
       />
 
       <ProjectAskBeforeCommandsToggle
+        project={p}
+        onProjectsChange={onProjectsChange}
+        showToast={showToast}
+      />
+
+      <ProjectSyncDefaultBranchToggle
         project={p}
         onProjectsChange={onProjectsChange}
         showToast={showToast}

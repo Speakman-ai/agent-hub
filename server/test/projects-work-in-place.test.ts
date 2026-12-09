@@ -120,4 +120,32 @@ describe('work-in-place projects', () => {
       .expect(400);
     expect((res.body as { code: string }).code).toBe('ask_before_commands_requires_local_mode');
   });
+
+  it('hosted Hub: PATCH refuses to turn syncDefaultBranch on', async () => {
+    const project = await createProject();
+    const res = await request
+      .patch(`/api/projects/${project.id as string}`)
+      .send({ syncDefaultBranch: true })
+      .expect(400);
+    expect((res.body as { code: string }).code).toBe('sync_default_branch_requires_local_mode');
+  });
+
+  it('local mode: PATCH turns syncDefaultBranch on and off', async () => {
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    const { projId } = await onboard();
+    const on = await request
+      .patch(`/api/projects/${projId}`)
+      .send({ syncDefaultBranch: true })
+      .expect(200);
+    expect((on.body as { syncDefaultBranch?: boolean }).syncDefaultBranch).toBe(true);
+    await request.patch(`/api/projects/${projId}`).send({ syncDefaultBranch: 'yes' }).expect(400);
+    const off = await request
+      .patch(`/api/projects/${projId}`)
+      .send({ syncDefaultBranch: false })
+      .expect(200);
+    expect((off.body as { syncDefaultBranch?: boolean }).syncDefaultBranch).toBeUndefined();
+    const state = await request.get(`/api/projects/${projId}/default-branch-sync`).expect(200);
+    expect(state.body).toEqual({ enabled: false, available: false, last: null });
+    await request.post(`/api/projects/${projId}/default-branch-sync`).expect(409);
+  });
 });

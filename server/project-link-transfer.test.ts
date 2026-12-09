@@ -16,6 +16,7 @@ import {
   transferImportQuery,
 } from './project-link-transfer.js';
 import { importProjectBundle } from './project-transfer.js';
+import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
 import type { Project } from './types.js';
 
@@ -476,6 +477,42 @@ describe('durable local project upload', () => {
     await link();
     expect((await request(app).post(`${shells}/shell-1/stop`)).status).toBe(409);
     expect((await request(app).post(`${shells}/watch/cancel`)).status).toBe(409);
+  });
+
+  it('lets the folder sync of an archived linked project through the gateway and barrier', async () => {
+    await link();
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    const barrier = createLinkTransferBarrier({
+      findProject: (id) => (id === project.id ? project : null),
+      findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+    });
+    const handled = vi.fn((_req: express.Request, res: express.Response) => res.json({ ok: true }));
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createHubGatewayMiddleware({
+        findProject: (id) => (id === project.id ? project : null),
+        getProjects: () => [project],
+        hasLocalSession: () => false,
+        hasLocalMessage: () => false,
+      }),
+    );
+    app.use(barrier);
+    app.use(handled);
+    const sync = `/api/projects/${project.id}/default-branch-sync`;
+    expect((await request(app).post(sync)).status).toBe(200);
+    expect((await request(app).get(sync)).status).toBe(200);
+    expect(
+      (await request(app).patch(`/api/projects/${project.id}`).send({ syncDefaultBranch: true }))
+        .status,
+    ).toBe(200);
+    expect(handled).toHaveBeenCalledTimes(3);
+
+    const barrierOnly = express();
+    barrierOnly.use(express.json());
+    barrierOnly.use(barrier);
+    barrierOnly.use((_req, res) => res.json({ ok: true }));
+    expect((await request(barrierOnly).post(`/api/projects/${project.id}/other`)).status).toBe(409);
   });
 });
 

@@ -910,6 +910,10 @@ export const ProjectUpdateRequestSchema = z
       description:
         'Local desktop server, work-in-place projects only: Claude asks the person in chat (an approval card) before each command, file edit, or read outside the project folder, instead of running with full access. Sessions on other engines are refused while it is on. Turning it on from a hosted Hub returns `400`. Turning it off (`false` or `null`) with agent credentials (any `x-api-key` or the `X-Agent-Hub-Session-Id` header) returns `403`.',
     }),
+    syncDefaultBranch: z.boolean().nullable().optional().openapi({
+      description:
+        "Local desktop server only: keep the project folder's default branch fast-forwarded to its remote (GitHub, or the linked Hub's repo with the saved Remote Hub key), checked every two minutes. Local commits, uncommitted changes on the checked-out branch, and a merge or rebase in progress are never touched. Turning it on from a hosted Hub returns `400`. `false` or `null` turns it off.",
+    }),
     noGuardrails: z.object({ enabled: z.boolean().optional() }).nullable().optional().openapi({
       description:
         'Allows the No Guardrails session mode, where the agent may `git push` / `gh pr create` directly. Default off; `null` clears it. Requires an Admin or Owner signed in as a person: every API key (global, personal, or session spawn key) gets `403`.',
@@ -1021,7 +1025,12 @@ registerPath({
     params: z.object({ projectId: z.string() }),
     body: {
       content: jsonContent(
-        ProjectUpdateRequestSchema.omit({ cwd: true, workInPlace: true, askBeforeCommands: true }),
+        ProjectUpdateRequestSchema.omit({
+          cwd: true,
+          workInPlace: true,
+          askBeforeCommands: true,
+          syncDefaultBranch: true,
+        }),
       ),
     },
   },
