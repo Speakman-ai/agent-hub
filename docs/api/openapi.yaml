@@ -17485,6 +17485,112 @@ components:
           maxItems: 500
           description: New label order. Listed labels come first; unlisted ones keep their order after them. Unknown labels are ignored.
       additionalProperties: false
+    ProjectRulesErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+      description: Error envelope for project rules routes.
+    ProjectRuleSummary:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Unique name. `.agent-hub/rules` rules use their path without extension (`style/react`); `.cursor/rules` and `.claude/rules` get a `cursor:` or `claude:` prefix; root files are `CLAUDE.md` and `AGENTS.md`.
+        source:
+          type: string
+          enum:
+            - agent-hub
+            - cursor
+            - claude
+            - claude-md
+            - agents-md
+        path:
+          type: string
+          description: Repo-relative path.
+        description:
+          type: string
+          nullable: true
+        globs:
+          type: array
+          items:
+            type: string
+          description: "`globs`, or Claude `paths`. Brace sets are kept unexpanded."
+        alwaysApply:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - always
+            - auto
+            - agent
+            - manual
+          description: "`always` when alwaysApply, else `auto` with globs, else `agent` with a description, else `manual`. A rule with a parse error is always `manual`."
+        bytes:
+          type: integer
+          description: UTF-8 byte length of the body.
+        parseError:
+          type: string
+          nullable: true
+          description: Why the frontmatter failed to parse.
+      required:
+        - name
+        - source
+        - path
+        - description
+        - globs
+        - alwaysApply
+        - mode
+        - bytes
+        - parseError
+      description: One committed rule, without its body.
+    ProjectRule:
+      allOf:
+        - $ref: "#/components/schemas/ProjectRuleSummary"
+        - type: object
+          properties:
+            body:
+              type: string
+              description: Rule text without frontmatter.
+          required:
+            - body
+      description: One committed rule with its body.
+    ProjectRuleLoadError:
+      type: object
+      properties:
+        path:
+          type: string
+        message:
+          type: string
+      required:
+        - path
+        - message
+      description: "A file that was skipped: symlink outside the checkout, over 256 KB, unreadable, or a duplicate name."
+    ProjectRulesResponse:
+      type: object
+      properties:
+        project_id:
+          type: string
+        session_id:
+          type: string
+          nullable: true
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectRuleSummary"
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectRuleLoadError"
+      required:
+        - project_id
+        - session_id
+        - rules
+        - errors
     ProjectTransferError:
       type: object
       properties:
@@ -67921,6 +68027,111 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectGroupsErrorResponse"
+  /api/projects/{projectId}/rules:
+    get:
+      tags:
+        - Projects
+      summary: List the project's committed rules
+      description: Reads `.agent-hub/rules/**/*.md`, `.cursor/rules/**/*.mdc`, `.claude/rules/**/*.md`, and repo-root `CLAUDE.md` and `AGENTS.md`. Bodies are omitted; fetch one rule for its body.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Read this session's worktree instead of the project checkout.
+          required: false
+          description: Read this session's worktree instead of the project checkout.
+          name: sessionId
+          in: query
+      responses:
+        "200":
+          description: Rules and load errors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesResponse"
+        "400":
+          description: Malformed sessionId.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "404":
+          description: Project not found, or the session is not readable or not in this project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "409":
+          description: No checkout or worktree to read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+  /api/projects/{projectId}/rules/{name}:
+    get:
+      tags:
+        - Projects
+      summary: Get one committed rule with its body
+      description: The name may contain `/`, sent raw or percent-encoded.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: name
+          in: path
+        - schema:
+            type: string
+            description: Read this session's worktree instead of the project checkout.
+          required: false
+          description: Read this session's worktree instead of the project checkout.
+          name: sessionId
+          in: query
+      responses:
+        "200":
+          description: The rule.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  session_id:
+                    type: string
+                    nullable: true
+                  rule:
+                    $ref: "#/components/schemas/ProjectRule"
+                required:
+                  - project_id
+                  - session_id
+                  - rule
+        "400":
+          description: Malformed sessionId.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "404":
+          description: Project, session or rule not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "409":
+          description: No checkout or worktree to read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
   /api/projects/{projectId}/stats:
     get:
       tags:
