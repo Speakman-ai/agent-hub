@@ -347,6 +347,40 @@ describe('AddProjectDialog', () => {
   });
 });
 
+describe('AddProjectDialog opened for a Hub', () => {
+  function renderForHub(url: string) {
+    render(
+      <AddProjectDialog
+        projects={[]}
+        fromHubAvailable
+        initialHubUrl={url}
+        onAdded={vi.fn()}
+        onClose={vi.fn()}
+        electronAPI={{}}
+      />,
+    );
+  }
+
+  it('lists the projects of a Hub with a working sign-in straight away', async () => {
+    renderForHub(HUB.url);
+    expect(await screen.findByTestId('add-project-hub-project-beta')).toBeEnabled();
+    expect(mocked.listRemoteHubProjects).toHaveBeenCalledWith('h1');
+    expect(mocked.addRemoteHub).not.toHaveBeenCalled();
+  });
+
+  it('starts on the Hub step with the URL filled in when it needs a sign-in', async () => {
+    mocked.listRemoteHubs.mockResolvedValue({
+      available: true,
+      hubs: [{ ...HUB, status: 'signed_out' }],
+      reuseCandidates: [],
+    });
+    renderForHub(HUB.url);
+    expect(screen.getByTestId('add-project-hub-url')).toHaveValue(HUB.url);
+    await waitFor(() => expect(mocked.listRemoteHubs).toHaveBeenCalled());
+    expect(mocked.listRemoteHubProjects).not.toHaveBeenCalled();
+  });
+});
+
 describe('Add project choices per app', () => {
   const handlers = () => ({
     openFolder: vi.fn(),
