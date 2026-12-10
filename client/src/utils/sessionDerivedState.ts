@@ -1,3 +1,4 @@
+import { isDesktopRunSession } from '@shared/utils/desktopRunSession';
 import { isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
 
 /**
@@ -36,18 +37,52 @@ export function isSessionWorktreeEnabled(session: any) {
 }
 
 /**
+ * Who owns a session row, as the window showing it sees it:
+ *
+ * - `'hub'`: a Hub session. Every row on a Hub page, and in the desktop app a
+ *   linked project's session (its agent id names the Hub) or one another
+ *   machine runs.
+ * - `'hub-running-here'`: in the desktop app, a Hub session this computer
+ *   runs (`hub_runner_session`). Its name, mode, Discard and Finalize follow
+ *   the Hub, while its worktree, terminal, preview, Code mode and on-demand
+ *   Review are on this machine.
+ * - `'local'`: a session of the desktop app's own server.
+ *
+ * `localMode` is whether the connected server is the desktop app's bundled one.
+ */
+export type SessionOwnership = 'hub' | 'hub-running-here' | 'local';
+
+export function sessionOwnership(session: any, localMode: boolean): SessionOwnership {
+  if (session?.hub_runner_session === true) return 'hub-running-here';
+  if (!localMode) return 'hub';
+  if (session?.runner_kind) return 'hub';
+  const agentId = session?.agent_id;
+  if (typeof agentId === 'string' && agentId.startsWith('hub~')) return 'hub';
+  return 'local';
+}
+
+/**
+ * Whether the session's worktree is on a computer rather than on the server
+ * that owns the row: a desktop-run Hub session, seen from anywhere. The Hub
+ * row of such a session has no worktree (`use_worktree = 0`), so worktree
+ * actions the Hub answers (Discard) have nothing to act on.
+ */
+export function sessionWorktreeOnMachine(session: any): boolean {
+  return session?.hub_runner_session === true || isDesktopRunSession(session);
+}
+
+/**
  * A local desktop session that edits the project folder directly. Mirrors the
  * server's `sessionWorksInPlace`: keyed on the session's own `use_worktree = 0`
  * (fixed at creation), so turning the project setting off later does not
- * bring Finalize back to a session that still has no worktree. `localMode`
- * comes from the connected server, so a remote Hub never matches.
+ * bring Finalize back to a session that still has no worktree. Only local
+ * sessions qualify: a Hub session's row has `use_worktree = 0` when a machine
+ * keeps its worktree, and Finalize runs on the Hub.
  */
 export function sessionWorksInPlace(session: any, project: any, localMode: boolean) {
   if (!localMode || !session || !project || project.mode === 'workflow') return false;
   if (session.sidebar_parent_id || session.worktree_path) return false;
-  // A Hub session this computer runs: its row has no worktree, but the runner
-  // keeps one and Finalize runs on the Hub.
-  if (session.hub_runner_session === true) return false;
+  if (sessionOwnership(session, localMode) !== 'local') return false;
   return !isSessionWorktreeEnabled(session);
 }
 
@@ -68,7 +103,9 @@ export function shouldShowSessionChangesButton(args: {
   if (args.isWorkflowProject) return false;
   // Non-consult behavior is unchanged: the button always shows.
   if (!args.consultActive) return true;
-  // In Consult, only surface it when the session has a worktree to diff.
+  // In Consult, only surface it when the session has a worktree to diff. A
+  // session a machine runs follows its Hub row, which has none.
+  if (sessionWorktreeOnMachine(args.session)) return false;
   return isSessionWorktreeEnabled(args.session);
 }
 
@@ -85,8 +122,9 @@ export function showSessionDiscardAction(args: {
   if (args.isWorkflowProject || args.consultActive) return false;
   if (!args.session?.id) return false;
   if (args.session.session_mode === 'scoping') return false;
-  // The runner's worktree is on this computer, not on the Hub that discards.
-  if (args.session.hub_runner_session === true) return false;
+  // The worktree is on a computer, not on the Hub that discards: the Hub
+  // refuses with `no_worktree`, on web and in the desktop app alike.
+  if (sessionWorktreeOnMachine(args.session)) return false;
   return !isResolvePrSessionTitle(args.session.name);
 }
 
@@ -188,6 +226,38 @@ export function shouldDisableSessionComposer(args: {
   workspaceEnsureFailed: boolean;
 }): boolean {
   return !args.hasAgent || !args.connected || args.workspaceEnsureFailed;
+}
+
+/**
+ * Whether a live session-row event from the desktop app's own server (no
+ * `gatewayHub`) must be dropped because the row is a Hub session this computer
+ * runs. The Hub owns that row: the local server's copy carries a placeholder
+ * name and its own mode and state, and applying it would flip the toolbar
+ * back and forth with the Hub's relayed events.
+ */
+export function isLocalUpdateForRunnerRow(args: {
+  current: any;
+  incoming: any;
+  hubScope: string | null;
+}): boolean {
+  if (args.hubScope) return false;
+  return args.current?.hub_runner_session === true || args.incoming?.hub_runner_session === true;
+}
+
+/** The client's current row for a session: the id index, then each agent's list. */
+export function findKnownSessionRow(
+  sessionId: string | null | undefined,
+  byId: Map<any, any>,
+  byAgent: Record<string, any[]>,
+): any {
+  if (!sessionId) return null;
+  const indexed = byId.get(sessionId);
+  if (indexed) return indexed;
+  for (const list of Object.values(byAgent)) {
+    const row = Array.isArray(list) ? list.find((s: any) => s?.id === sessionId) : null;
+    if (row) return row;
+  }
+  return null;
 }
 
 /**

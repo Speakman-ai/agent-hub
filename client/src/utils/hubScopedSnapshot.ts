@@ -69,6 +69,56 @@ export function mergeScopedSnapshot<T>(
   return out;
 }
 
+/**
+ * Which source (null for the local server, else a Hub) last reported each
+ * session's entries of machine-owned data. Background shells are kept by
+ * whichever server runs them: a Hub session this computer runs keeps its
+ * shells on the local server even though the session itself is the Hub's.
+ */
+export type SnapshotSources = Map<string, string | null>;
+
+function sourceOf(sessionId: string, sources: SnapshotSources, scopes: SessionHubScopes) {
+  return sources.has(sessionId)
+    ? (sources.get(sessionId) ?? null)
+    : (scopes.get(sessionId) ?? null);
+}
+
+/**
+ * The map after a snapshot of machine-owned data from `scope`. `prev` is split
+ * by source: `reconcile` sees only the entries `scope` supplied and returns
+ * their replacement, and every other source's entries are kept whole. A
+ * session the snapshot reports moves to `scope`. Entries with no recorded
+ * source fall back to the session's scope. Needs no session row, so a
+ * snapshot that arrives before the session lists load is merged correctly.
+ */
+export function mergeSourcedSnapshot<T>(
+  prev: Readonly<Record<string, T>>,
+  scope: string | null,
+  sources: SnapshotSources,
+  scopes: SessionHubScopes,
+  reconcile: (owned: Record<string, T>) => Record<string, T>,
+): Record<string, T> {
+  const owned: Record<string, T> = {};
+  const others: Record<string, T> = {};
+  for (const [sessionId, value] of Object.entries(prev)) {
+    if (sourceOf(sessionId, sources, scopes) === scope) owned[sessionId] = value;
+    else others[sessionId] = value;
+  }
+  return { ...others, ...reconcile(owned) };
+}
+
+/**
+ * Record that `scope` reported the sessions of `next`. A session keeps its
+ * last source after its entries finish, so its leftovers stay with it.
+ */
+export function noteSnapshotSources(
+  sources: SnapshotSources,
+  next: Readonly<Record<string, unknown>>,
+  scope: string | null,
+): void {
+  for (const sessionId of Object.keys(next)) sources.set(sessionId, scope);
+}
+
 /** Whether a snapshot from `scope` speaks for this session. */
 export function snapshotCoversSession(
   sessionId: string | null | undefined,

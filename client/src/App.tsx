@@ -4,9 +4,12 @@ import { locateChatMarkdownCode as locateRuleTokens } from './utils/hubChatMarkd
 import {
   eventHubScope,
   mergeScopedSnapshot,
+  mergeSourcedSnapshot,
   noteHubScope,
+  noteSnapshotSources,
   snapshotCoversSession,
   type SessionHubScopes,
+  type SnapshotSources,
 } from './utils/hubScopedSnapshot';
 import HubGatewayOfflineBanner from './components/HubGatewayOfflineBanner';
 import { applyHubGatewayStatus, noteRemoteHubsUpdated } from './utils/hubGatewayStatus';
@@ -478,6 +481,8 @@ import {
 import {
   isSessionConsultModeEnabled,
   hidesSessionShipControls,
+  findKnownSessionRow,
+  isLocalUpdateForRunnerRow,
   sessionWorksInPlace,
   isSessionWorkspaceReady,
   isSessionWorktreeEnabled,
@@ -694,6 +699,7 @@ function HubApp({
   const [activeTasks, setActiveTasks] = useState<Record<string, any>>({});
   // Which linked Hub each relayed session belongs to (snapshots replace per source).
   const sessionHubScopesRef = useRef<SessionHubScopes>(new Map());
+  const backgroundShellSourcesRef = useRef<SnapshotSources>(new Map());
   // Map of sessionId -> { askIds, agentId, sessionName } for sessions that
   // have stopped on an unanswered `agenthub:ask` picker. Populated by the
   // server's `awaiting-input-snapshot` (connect) and `awaiting_input` (live
@@ -1316,6 +1322,11 @@ function HubApp({
   loadedSessionsAgentIdRef.current = loadedSessionsAgentId;
   const sessionsByAgentIdRef = useRef(sessionsByAgentId);
   sessionsByAgentIdRef.current = sessionsByAgentId;
+  const knownSessionRow = useCallback(
+    (sessionId: string | null | undefined) =>
+      findKnownSessionRow(sessionId, sessionsByIdRef.current, sessionsByAgentIdRef.current),
+    [],
+  );
   // Keep the sidebar per-agent cache warm for the agent whose list is loaded into chat state.
   useEffect(() => {
     if (!loadedSessionsAgentId) return;
@@ -3024,6 +3035,14 @@ function HubApp({
           }
           break;
         case 'session-updated':
+          if (
+            isLocalUpdateForRunnerRow({
+              current: knownSessionRow(data.session?.id),
+              incoming: data.session,
+              hubScope: snapshotScope,
+            })
+          )
+            break;
           // Raw `sessions` table row from `getSession` (same columns as list endpoints).
           // Unlike `GET /api/sessions/:id`, this payload is not enriched with
           // `orchestrationMeta` — use snake_case `orchestration_meta` on the row. Spreading
@@ -3051,25 +3070,35 @@ function HubApp({
           // for hours, so every live update during a tab sleep is gone; only a
           // full replacement can also clear sessions whose shells finished
           // while this client was away.
+          // Shells belong to the server that runs them, not to the session's
+          // owner: a Hub session this computer runs has its shells here.
+          const shellSnapshot = applyBackgroundShellSnapshot(data.sessions);
+          const shellSources = new Map(backgroundShellSourcesRef.current);
+          noteSnapshotSources(backgroundShellSourcesRef.current, shellSnapshot, snapshotScope);
           setBackgroundShellsBySession((prev: BackgroundShellsBySession) =>
-            mergeScopedSnapshot(
+            mergeSourcedSnapshot(
               prev,
-              applyBackgroundShellSnapshot(data.sessions),
               snapshotScope,
+              shellSources,
               sessionHubScopesRef.current,
+              () => shellSnapshot,
             ),
           );
           setTerminalJobsBySession((prev: BackgroundShellsBySession) =>
-            mergeScopedSnapshot(
+            mergeSourcedSnapshot(
               prev,
-              applyTerminalJobSnapshot(prev, data.sessions),
               snapshotScope,
+              shellSources,
               sessionHubScopesRef.current,
+              (owned) => applyTerminalJobSnapshot(owned, data.sessions),
             ),
           );
           break;
         }
         case 'background_shell_update': {
+          if (typeof data.shell?.session_id === 'string') {
+            backgroundShellSourcesRef.current.set(data.shell.session_id, snapshotScope);
+          }
           setBackgroundShellsBySession((prev: BackgroundShellsBySession) =>
             applyBackgroundShellUpdate(prev, data.shell),
           );
@@ -3129,6 +3158,14 @@ function HubApp({
           const sid = data.sessionId;
           const patch = sessionStatePatch(data);
           if (!sid || !patch) break;
+          if (
+            isLocalUpdateForRunnerRow({
+              current: knownSessionRow(sid),
+              incoming: null,
+              hubScope: snapshotScope,
+            })
+          )
+            break;
           const current = sessionsByIdRef.current.get(sid);
           if (current) {
             sessionsByIdRef.current.set(sid, { ...current, ...patch });
@@ -4456,6 +4493,7 @@ function HubApp({
       refreshSecurityOpenCounts,
       refreshOpenPullCount,
       kanbanRefreshScheduler,
+      knownSessionRow,
     ],
   );
 
