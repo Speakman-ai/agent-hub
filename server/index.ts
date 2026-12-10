@@ -487,6 +487,7 @@ import createHubGatewayRoutes from './routes/hub-gateway.js';
 import { startLegacyLinkMigration } from './legacy-link-migration.js';
 import {
   createLinkTransferBarrier,
+  ensureLinkTransferSchema,
   runnerAdmissionClosed,
   setRunnerBusySessions,
   createRunnerSessionRow,
@@ -2973,7 +2974,11 @@ app.use(
       null,
   }),
 );
-if (LOCAL_MODE) app.use(createLinkTransferBarrier({ findProject, findAgent }));
+if (LOCAL_MODE) {
+  // Enumerates archives linked before sessions were archived by id, ahead of any request.
+  ensureLinkTransferSchema();
+  app.use(createLinkTransferBarrier({ findProject, findAgent }));
+}
 app.use('/api/projects/:projectId', createProjectVisibilityGate({ findProject }));
 app.use(createOrganizationRuntimeRoutes(routeDeps));
 
