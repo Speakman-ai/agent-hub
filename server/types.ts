@@ -3144,7 +3144,6 @@ export interface Stmts {
    * bound and the timing / verdict columns left at their defaults.
    */
   insertFinalizeRun: Stmt;
-  setFinalizeRunRunner: Stmt;
   /**
    * Promote a finalize run to its terminal `pushed` state and write
    * `ended_at` in one atomic update. Called by the push step (§9) after

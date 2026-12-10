@@ -177,8 +177,6 @@ type KickoffFinalizeRunArgs = {
    * pushed, so it has no unpushed commits yet still has work to ship.
    */
   allowPushedHead?: boolean;
-  /** After a desktop hand-off: the machine run whose approval the Hub run may reuse. */
-  localApprovalRunId?: string | null;
   /** Review with another engine: the engine this run's review uses instead of the reviewer agent's. */
   reviewerEngine?: string | null;
   /** See {@link resolveFinalizeAttempt}. */
@@ -398,7 +396,6 @@ async function kickoffFinalizeRunBody(
       mode,
       attempt,
       signal,
-      localApprovalRunId: args.localApprovalRunId ?? null,
       ...(args.reviewerEngine
         ? { reviewerEngine: { engine: args.reviewerEngine, remember: false } }
         : {}),
@@ -613,7 +610,6 @@ export async function startFinalizeRunBackground(
     triggerSource?: 'ui_button' | 'agent_block';
     triggeredByUserId?: string;
     allowPushedHead?: boolean;
-    localApprovalRunId?: string | null;
     reviewerEngine?: string | null;
     mode?: FinalizeRunMode;
     supersedeParked?: boolean;
@@ -626,7 +622,6 @@ export async function startFinalizeRunBackground(
     triggerSource: args.triggerSource ?? 'agent_block',
     triggeredByUserId: args.triggeredByUserId ?? 'automation',
     allowPushedHead: args.allowPushedHead,
-    localApprovalRunId: args.localApprovalRunId,
     reviewerEngine: args.reviewerEngine ?? null,
     mode: args.mode,
     supersedeParked: args.supersedeParked,

@@ -57,23 +57,6 @@ import {
   type ActiveChatProcess,
 } from '../active-chat-process.js';
 
-/**
- * A Finalize machine review that failed because its engine could not start,
- * by run id, until the machine Finalize posts its stop note with the choice.
- */
-const reviewEngineFailures = new Map<string, EngineStartFailure>();
-
-export function noteReviewEngineFailure(runId: string, failure: EngineStartFailure): void {
-  if (reviewEngineFailures.size > 200) reviewEngineFailures.clear();
-  reviewEngineFailures.set(runId, failure);
-}
-
-export function takeReviewEngineFailure(runId: string): EngineStartFailure | null {
-  const failure = reviewEngineFailures.get(runId) ?? null;
-  reviewEngineFailures.delete(runId);
-  return failure;
-}
-
 /** Default wait for an offline machine before the review gives up. */
 export const DESKTOP_REVIEW_HOLD_MS_DEFAULT = 4 * 60 * 60_000;
 

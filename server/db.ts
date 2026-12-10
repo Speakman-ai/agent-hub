@@ -8697,13 +8697,6 @@ function initDb(dataDir: string): void {
     updateFinalizeRunWorktreePath: db.prepare(
       `UPDATE finalize_runs SET worktree_path = ? WHERE id = ?`,
     ),
-    // Where a run's steps run (machine id + name), or NULL for the Hub, and
-    // the machine approval a Hub run may reuse. Written once, right after insert.
-    setFinalizeRunRunner: db.prepare(
-      `UPDATE finalize_runs
-          SET runner_machine_id = ?, runner_machine_name = ?, local_approval_run_id = ?
-        WHERE id = ?`,
-    ),
     // Push lock (project, base branch)
     // `INSERT OR IGNORE` is the whole mutual exclusion: better-sqlite3
     // serializes writers, so exactly one caller sees `changes === 1` for a

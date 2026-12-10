@@ -114,7 +114,6 @@ import { withAutomation } from '../desktop-runner/cloud-turn.js';
 import {
   collectDesktopReviewDiff,
   DesktopReviewError,
-  noteReviewEngineFailure,
   prepareDesktopReview,
   runDesktopReviewerTurn,
   type DesktopReviewerDeps,
@@ -1014,7 +1013,6 @@ export async function runReviewerTurn(
             );
           }
           if (!onDemand && err instanceof DesktopReviewError && err.engineFailure) {
-            noteReviewEngineFailure(runId, err.engineFailure);
             // Kept on the run, so the timeline, the session strip and the
             // editor can offer the engines that can start there.
             desktopDeps?.reportPhaseDetail?.(runId, {

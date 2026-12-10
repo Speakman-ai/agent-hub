@@ -5358,13 +5358,7 @@ describe('runFinalize — fleet prewarm', () => {
   });
 });
 
-describe('runFinalize — desktop-run sessions', () => {
-  afterEach(() => {
-    setReadyToPushAutomationHook(null);
-  });
-
-  const RUNNER = { machineId: 'machine-1', machineName: 'Ana Mac' };
-
+describe('runFinalize — where a run runs', () => {
   function metadataOf(stmts: ReturnType<typeof makeStmts>): Array<Record<string, unknown>> {
     const calls = (stmts.stmts.addMessage.run as unknown as ReturnType<typeof vi.fn>).mock.calls;
     return calls
@@ -5372,191 +5366,16 @@ describe('runFinalize — desktop-run sessions', () => {
       .filter(Boolean) as Array<Record<string, unknown>>;
   }
 
-  it('runs rebase, review, the fix loop and approval on the machine, in that order', async () => {
-    const order: string[] = [];
-    const rebase = vi.fn(async () => {
-      order.push('rebase');
-      return REBASE_OK;
-    });
+  it('reviews on the Hub with the reviewer agent and names no machine', async () => {
     const review = vi
-      .fn()
-      .mockImplementationOnce(async () => {
-        order.push('review:changes_requested');
-        return { ...REVIEW_OK, verdict: 'changes_requested', threadCount: 1 };
-      })
-      .mockImplementationOnce(async () => {
-        order.push('review:approved');
-        return REVIEW_OK;
-      });
-    const fix = vi.fn(async () => {
-      order.push('fix');
-      return FIX_TURN_ENDED;
-    });
-    // Post-rebase snapshot per round, then the push gate.
-    const heads = ['head-1', 'head-2', 'head-2'];
-    const resolveHeadSha = vi.fn(async () => heads.shift() ?? 'head-2');
-    const ci = fakeRunCi(CI_OK);
-    const steps = fakeRunSteps(STEPS_OK);
-    const hook = vi.fn();
-    setReadyToPushAutomationHook(hook);
-    const setRunner = { run: vi.fn() };
-    const { deps, stmts } = makeDeps({
-      runRebasePhase: rebase as never,
-      runReviewerDispatch: review as never,
-      dispatchFixMessage: fix as never,
-      resolveHeadSha,
-      loadCiConfigFromFile: ci,
-      runJobPhase: steps,
-    });
-    (deps.stmts as Record<string, unknown>).setFinalizeRunRunner = setRunner;
-
-    const result = await runFinalize(
-      deps,
-      baseOpts({ mode: 'review', runner: RUNNER, worktreePath: 'desktop:machine-1' }),
-    );
-
-    expect(result.kind).toBe('ready_to_push');
-    expect(order).toEqual([
-      'rebase',
-      'review:changes_requested',
-      'fix',
-      'rebase',
-      'review:approved',
-    ]);
-    // Recorded as a machine run; no CI config or checks on the machine.
-    expect(setRunner.run).toHaveBeenCalledWith('machine-1', 'Ana Mac', null, 'run-1');
-    expect(ci).not.toHaveBeenCalled();
-    expect(steps).not.toHaveBeenCalled();
-    // The reviewer computes the diff on the machine and acts for the starter.
-    const reviewOpts = review.mock.calls[0][1] as Record<string, unknown>;
-    expect(reviewOpts.actingForUserId).toBe('user-1');
-    expect((reviewOpts.inputs as { unifiedDiff: string }).unifiedDiff).toBe('');
-    // A machine approval never fires push automation.
-    expect(hook).not.toHaveBeenCalled();
-    expect(stmts.rows.get('run-1')?.validated_head_sha).toBe('head-2');
-    // Every timeline step names the machine.
-    const started = metadataOf(stmts).find((m) => m.kind === 'finalize_run_started');
-    expect(started?.ranOn).toEqual({ machine: 'Ana Mac' });
-    expect(metadataOf(stmts).filter((m) => m.kind === 'finalize_ci_absent')).toEqual([]);
-  });
-
-  function seedApproval(
-    stmts: ReturnType<typeof makeStmts>,
-    overrides: Partial<FinalizeRunRow> = {},
-  ): void {
-    const row = {
-      id: 'local-approval',
-      idempotency_key: 'k-local',
-      session_id: 'sess-1',
-      project_id: 'proj-1',
-      runner_machine_id: 'machine-1',
-      runner_machine_name: 'Ana Mac',
-      mode: 'review',
-      status: 'ready_to_push',
-      reviewer_verdict: 'approved',
-      validated_head_sha: 'deadbeefcafebabe',
-      started_at: 1,
-      ...overrides,
-    } as FakeRow;
-    stmts.rows.set(row.id, row);
-  }
-
-  it('skips the Hub review when the head is the commit the machine approved', async () => {
-    const review = fakeRunReview(REVIEW_OK);
-    const steps = fakeRunSteps(STEPS_OK);
-    const { deps, stmts } = makeDeps({ runReviewerDispatch: review, runJobPhase: steps });
-    seedApproval(stmts);
-
-    const result = await runFinalize(deps, baseOpts({ localApprovalRunId: 'local-approval' }));
-
-    expect(result.kind).toBe('ready_to_push');
-    expect(review).not.toHaveBeenCalled();
-    expect(steps).toHaveBeenCalledTimes(1);
-    // The checks round's timeline row says it ran on the Hub.
-    expect((steps as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({
-      ranOn: { hub: true },
-    });
-    // The Hub run carries the verdict the push gate reads.
-    expect(stmts.rows.get('run-1')?.reviewer_verdict).toBe('approved');
-    const reused = metadataOf(stmts).find((m) => m.kind === 'finalize_review_round');
-    expect(reused).toMatchObject({
-      verdict: 'approved',
-      reusedFrom: { machine: 'Ana Mac', runId: 'local-approval' },
-      ranOn: { hub: true },
-    });
-  });
-
-  it('keeps a diff-only machine approval diff-only on the Hub run', async () => {
-    const review = fakeRunReview(REVIEW_OK);
-    const { deps, stmts } = makeDeps({
-      runReviewerDispatch: review,
-      runJobPhase: fakeRunSteps(STEPS_OK),
-    });
-    seedApproval(stmts, { reviewer_diff_only: 'reads_failed' });
-
-    await runFinalize(deps, baseOpts({ localApprovalRunId: 'local-approval' }));
-
-    expect(review).not.toHaveBeenCalled();
-    expect(stmts.rows.get('run-1')?.reviewer_diff_only).toBe('reads_failed');
-    const reused = metadataOf(stmts).find((m) => m.kind === 'finalize_review_round');
-    expect(reused).toMatchObject({ verdict: 'approved', diffOnly: 'reads_failed' });
-  });
-
-  it('reviews on the Hub when the pushed head differs from the approved commit', async () => {
-    const review = fakeRunReview(REVIEW_OK);
-    const { deps, stmts } = makeDeps({
-      runReviewerDispatch: review,
-      resolveHeadSha: vi.fn().mockResolvedValue('0ther0head'),
-    });
-    seedApproval(stmts);
-
-    const result = await runFinalize(deps, baseOpts({ localApprovalRunId: 'local-approval' }));
-
-    expect(result.kind).toBe('ready_to_push');
+      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
+      .mockResolvedValue(REVIEW_OK);
+    const { deps, stmts } = makeDeps({ runReviewerDispatch: review as never });
+    await runFinalize(deps, baseOpts({ mode: 'review' }));
     expect(review).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    ['not a machine run', { runner_machine_id: null }],
-    ['another session', { session_id: 'other-sess' }],
-    ['not approved', { reviewer_verdict: 'changes_requested' }],
-    ['not parked', { status: 'failed' }],
-    ['a full run', { mode: 'full' }],
-  ] as Array<[string, Partial<FinalizeRunRow>]>)(
-    'never skips the review for an approval id that is %s',
-    async (_label, overrides) => {
-      const review = fakeRunReview(REVIEW_OK);
-      const { deps, stmts } = makeDeps({ runReviewerDispatch: review });
-      seedApproval(stmts, overrides);
-      await runFinalize(deps, baseOpts({ localApprovalRunId: 'local-approval' }));
-      expect(review).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it('ends as cancelled when Stop lands during the machine rebase', async () => {
-    const { signal, abort } = createFinalizeRunSignal();
-    const review = fakeRunReview(REVIEW_OK);
-    const rebase = vi.fn(async () => {
-      abort();
-      return {
-        kind: 'failed',
-        failureReason: 'rebase_aborted',
-        detail: 'cancelled',
-        activeSecondsBilled: 0,
-      } as RebasePhaseOutcome;
-    });
-    const { deps } = makeDeps({ runRebasePhase: rebase as never, runReviewerDispatch: review });
-    const result = await runFinalize(deps, baseOpts({ mode: 'review', runner: RUNNER, signal }));
-    expect(result.kind).toBe('cancelled');
-    expect(review).not.toHaveBeenCalled();
-  });
-
-  it('reviews a Hub session as before when no approval is named', async () => {
-    const review = fakeRunReview(REVIEW_OK);
-    const { deps, stmts } = makeDeps({ runReviewerDispatch: review });
-    seedApproval(stmts);
-    await runFinalize(deps, baseOpts());
-    expect(review).toHaveBeenCalledTimes(1);
+    const reviewOpts = review.mock.calls[0]![1] as Record<string, unknown>;
+    expect(reviewOpts).not.toHaveProperty('reviewerEngine');
+    expect(reviewOpts).not.toHaveProperty('actingForUserId');
     expect(metadataOf(stmts).some((m) => 'ranOn' in m)).toBe(false);
   });
 });

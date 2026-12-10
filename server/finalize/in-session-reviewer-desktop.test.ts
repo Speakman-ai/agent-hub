@@ -18,7 +18,7 @@ import { reviewerTransportFor, runReviewerTurn } from './in-session-reviewer.js'
 import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { ReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
 import { runReviewerDispatch } from './reviewer-dispatch.js';
-import { DesktopReviewError, takeReviewEngineFailure } from './desktop-reviewer.js';
+import { DesktopReviewError } from './desktop-reviewer.js';
 import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 import { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
 import type {
@@ -638,7 +638,7 @@ describe('runReviewerTurn on a desktop-run session', () => {
     expect(turn!.review!.rememberEngine).toBe(true);
   });
 
-  it('keeps the engine failure of a Finalize review for its stop note', async () => {
+  it('records the engine failure of a Finalize review on the run', async () => {
     const laptop = makeLaptop((t, reply) =>
       reply({
         type: 'turn-error',
@@ -668,11 +668,6 @@ describe('runReviewerTurn on a desktop-run session', () => {
         ref: null,
       },
     });
-    expect(takeReviewEngineFailure(runArgs.runId)).toMatchObject({
-      engine: 'claude-code',
-      usableEngines: ['codex-cli'],
-    });
-    expect(takeReviewEngineFailure(runArgs.runId)).toBeNull();
   });
 
   it('cuts a raw dump from an older app down to one line before it is shown', async () => {
