@@ -14,6 +14,8 @@ import Database from 'better-sqlite3';
 import { initDb } from './db.js';
 import {
   beginLocalProjectTurn,
+  beginRestore,
+  clearLinkTransfer,
   createRunnerSessionRow,
   getLinkTransfer,
   runnerAdmissionClosed,
@@ -341,21 +343,23 @@ describe('unlink with download', () => {
     delete remoteLink.archiveBundleId;
     await unlink();
     project.remoteLink = remoteLink;
-    // A desktop-runner row for a Hub session, under the local agent.
-    const runnerRow = randomUUID();
-    getStmts().createSession.run(
-      runnerRow,
-      localAgent(),
-      'Cloud session',
-      'claude-code',
-      'auto',
-      0,
-      0,
-      1,
-    );
     db.prepare('DELETE FROM wiki_pages WHERE project_id = ?').run(project.id);
     db.prepare('DELETE FROM kanban_boards WHERE project_id = ?').run(project.id);
-    db.prepare('DELETE FROM sessions WHERE agent_id = ? AND id <> ?').run(localAgent(), runnerRow);
+    db.prepare('DELETE FROM sessions WHERE agent_id = ?').run(localAgent());
+    // A desktop-runner row for a Hub session, under the local agent.
+    const runnerRow = randomUUID();
+    createRunnerSessionRow(project.id, runnerRow, () =>
+      getStmts().createSession.run(
+        runnerRow,
+        localAgent(),
+        'Cloud session',
+        'claude-code',
+        'auto',
+        0,
+        0,
+        1,
+      ),
+    );
     expect(getLinkTransfer(project.id)).toBeNull();
 
     expect(() => unlinkLocalProject({ saveProjects }, project)).toThrow(
@@ -616,19 +620,7 @@ describe('the desktop runner in a project linked by upload', () => {
     expect(() => createRunnerSessionRow(project.id, sessionId, () => {})).toThrow(
       /new session row/,
     );
-    // Ordinary local sessions and turns stay refused.
-    expect(() =>
-      getStmts().createSession.run(
-        randomUUID(),
-        localAgent(),
-        'Local',
-        'claude-code',
-        'auto',
-        0,
-        0,
-        1,
-      ),
-    ).toThrow(/read-only/);
+    // A turn with no session behind it stays refused.
     expect(beginLocalProjectTurn(project.id)).toBeNull();
     expect(beginLocalProjectTurn(project.id, { sessionId, hubRunnerTurn: true })).toBeNull();
     // A runner row is only run by the runner: a local chat without the Hub's prompt is refused.
@@ -669,6 +661,58 @@ describe('the desktop runner in a project linked by upload', () => {
     db.prepare("UPDATE sessions SET name = 'local again' WHERE id = ?").run(restored);
   });
 
+  it('restore replaces an unmarked row that is a session of the download and keeps the rest', () => {
+    const legacyRunner = randomUUID();
+    getStmts().createSession.run(
+      legacyRunner,
+      localAgent(),
+      'Cloud',
+      'claude-code',
+      'auto',
+      0,
+      0,
+      1,
+    );
+    const bundleId = `unlink-${randomUUID()}`;
+    db.prepare(
+      "INSERT INTO project_transfer_import_lines(project_id, bundle_id, export_run, n, line) VALUES (?, ?, 'run', 1, ?)",
+    ).run(
+      project.id,
+      bundleId,
+      JSON.stringify({ n: 1, type: 'session', row: { id: legacyRunner } }),
+    );
+    const state = beginRestore(
+      { db, project, importingUserId: null, userExists: () => false },
+      { hubId: hub.id, hubUrl: hub.url, projectId: target.id } as never,
+      { bundleId, header: {} as never },
+      () => true,
+    );
+    expect(state?.phase).toBe('restoring');
+    expect(getStmts().getSession.get(legacyRunner)).toBeUndefined();
+    expect(getStmts().getSession.get(sessionId)).toBeDefined();
+    db.prepare('DELETE FROM project_transfer_import_lines WHERE bundle_id = ?').run(bundleId);
+    clearLinkTransfer(project.id);
+  });
+
+  it('unlink keeps local sessions started after linking', async () => {
+    await link();
+    const local = randomUUID();
+    getStmts().createSession.run(local, localAgent(), 'Local', 'claude-code', 'auto', 0, 0, 1);
+    db.prepare(
+      "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'kept')",
+    ).run(randomUUID(), local);
+
+    await unlink();
+
+    expect(project.remoteLink).toBeUndefined();
+    expect(getStmts().getSession.get(local)).toMatchObject({ agent_id: localAgent() });
+    expect(messages(local)).toBe(1);
+    // The archive was replaced by the Hub's copy; the local session sits beside it.
+    expect(count('SELECT COUNT(*) n FROM sessions WHERE id = ?', sessionId)).toBe(0);
+    expect(count('SELECT COUNT(*) n FROM sessions WHERE agent_id = ?', localAgent())).toBe(2);
+    db.prepare("UPDATE sessions SET name = 'still local' WHERE id = ?").run(local);
+  });
+
   it('runs Local sessions for a project archived by an older build after a restart', async () => {
     await link();
     const restartDir = mkdtempSync(`${tmpdir()}/link-runner-restart-`);
@@ -679,11 +723,13 @@ describe('the desktop runner in a project linked by upload', () => {
       const old = new Database(`${restartDir}/agent-hub.db`);
       const triggers = old
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%project_link_runner_sessions%'",
+          "SELECT name FROM sqlite_master WHERE type = 'trigger' AND (sql LIKE '%project_link_runner_sessions%' OR sql LIKE '%project_link_archived_sessions%')",
         )
         .all() as { name: string }[];
       for (const { name } of triggers) old.exec(`DROP TRIGGER "${name}"`);
       old.exec('DROP TABLE project_link_runner_sessions');
+      old.exec('DROP TABLE project_link_archived_sessions');
+      old.exec('DROP TABLE project_link_archive_enumerated');
       old.close();
       initDb(restartDir);
       const restarted = getDb();
@@ -711,6 +757,10 @@ describe('the desktop runner in a project linked by upload', () => {
       expect(() =>
         restarted.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(sessionId),
       ).toThrow(/read-only/);
+      // The pre-link history was enumerated at startup; new local sessions are not archive.
+      const local = randomUUID();
+      getStmts().createSession.run(local, localAgent(), 'Local', 'claude-code', 'auto', 0, 0, 1);
+      restarted.prepare("UPDATE sessions SET name = 'y' WHERE id = ?").run(local);
     } finally {
       initDb(originalDir);
       rmSync(restartDir, { recursive: true, force: true });

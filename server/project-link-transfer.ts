@@ -52,28 +52,67 @@ function initialize(db: Database.Database) {
       project_id TEXT NOT NULL, n INTEGER NOT NULL, line TEXT NOT NULL,
       PRIMARY KEY(project_id, n)
     );
+    CREATE TABLE IF NOT EXISTS project_link_archived_sessions (
+      session_id TEXT PRIMARY KEY, project_id TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS project_link_archive_enumerated (
+      project_id TEXT PRIMARY KEY
+    );
   `);
+  db.transaction(() => {
+    backfillArchivedSessions(db);
+    createArchiveTriggers(db);
+  })();
+  initialized.add(db);
+}
+
+/**
+ * Enumerates the archive of projects that took their snapshot before archived
+ * sessions were recorded by id: every session of the project's transfer agents
+ * that is not a runner row is pre-link history. Runs once per project; later
+ * sessions on those agents are local work, not archive.
+ */
+function backfillArchivedSessions(db: Database.Database): void {
+  const projects = db
+    .prepare(
+      `SELECT project_id FROM project_link_transfers
+        WHERE json_extract(state, '$.phase') NOT IN ${WRITABLE_PHASES}
+          AND project_id NOT IN (SELECT project_id FROM project_link_archive_enumerated)`,
+    )
+    .all() as { project_id: string }[];
+  for (const { project_id } of projects) {
+    db.prepare(
+      `INSERT OR IGNORE INTO project_link_archived_sessions(session_id, project_id)
+         SELECT s.id, a.project_id FROM sessions s
+           JOIN project_link_transfer_agents a ON a.agent_id = s.agent_id
+          WHERE a.project_id = ?
+            AND s.id NOT IN (SELECT session_id FROM project_link_runner_sessions)`,
+    ).run(project_id);
+    db.prepare('INSERT INTO project_link_archive_enumerated(project_id) VALUES (?)').run(
+      project_id,
+    );
+  }
+}
+
+function createArchiveTriggers(db: Database.Database): void {
   // Database barriers cover background dispatch, in-flight HTTP writes and
   // direct store callers too, including after a restart. OLD and NEW protect
   // both moving a row out of an archive and moving one into it.
-  // Session rows the desktop runner created for Hub sessions are execution
-  // state, not archive: they are exempt by id, never by agent.
-  const notRunner = (id: string) =>
-    `${id} NOT IN (SELECT session_id FROM project_link_runner_sessions)`;
-  const sessionProject = (id: string) =>
-    `SELECT a.project_id FROM sessions s JOIN project_link_transfer_agents a ON a.agent_id = s.agent_id WHERE s.id = ${id} AND ${notRunner('s.id')}`;
+  // Sessions are archive only when enumerated at snapshot time, so runner rows
+  // and local sessions started after linking stay writable.
+  const archivedProject = (id: string) =>
+    `SELECT project_id FROM project_link_archived_sessions WHERE session_id = ${id}`;
   const boardProject = (id: string) => `SELECT project_id FROM kanban_boards WHERE id = ${id}`;
   const cardProject = (id: string) =>
     `SELECT b.project_id FROM kanban_cards c JOIN kanban_boards b ON b.id = c.board_id WHERE c.id = ${id}`;
   const ownership: Record<string, (r: string) => string> = {
     kanban_boards: (r) => `SELECT ${r}.project_id`,
     wiki_pages: (r) => `SELECT ${r}.project_id`,
-    sessions: (r) =>
-      `SELECT project_id FROM project_link_transfer_agents WHERE agent_id = ${r}.agent_id AND ${notRunner(`${r}.id`)}`,
-    messages: (r) => sessionProject(`${r}.session_id`),
-    session_agents: (r) => sessionProject(`${r}.session_id`),
+    sessions: (r) => archivedProject(`${r}.id`),
+    messages: (r) => archivedProject(`${r}.session_id`),
+    session_agents: (r) => archivedProject(`${r}.session_id`),
     session_events: (r) =>
-      `SELECT a.project_id FROM messages m JOIN sessions s ON s.id = m.session_id JOIN project_link_transfer_agents a ON a.agent_id = s.agent_id WHERE m.id = ${r}.parent_id AND ${r}.parent_kind = 'message' AND ${notRunner('s.id')}`,
+      `SELECT a.project_id FROM messages m JOIN project_link_archived_sessions a ON a.session_id = m.session_id WHERE m.id = ${r}.parent_id AND ${r}.parent_kind = 'message'`,
     kanban_card_comments: (r) => cardProject(`${r}.card_id`),
     kanban_card_blockers: (r) =>
       `${cardProject(`${r}.card_id`)} UNION ${cardProject(`${r}.blocked_by_card_id`)}`,
@@ -118,7 +157,32 @@ function initialize(db: Database.Database) {
   db.exec(`DROP TRIGGER IF EXISTS link_runner_sessions_cleanup`);
   db.exec(`CREATE TRIGGER link_runner_sessions_cleanup AFTER DELETE ON sessions
     BEGIN DELETE FROM project_link_runner_sessions WHERE session_id = OLD.id; END;`);
-  initialized.add(db);
+  // Archived rows are deleted only while restoring; a later row reusing the id is not archive.
+  db.exec(`DROP TRIGGER IF EXISTS link_archived_sessions_cleanup`);
+  db.exec(`CREATE TRIGGER link_archived_sessions_cleanup AFTER DELETE ON sessions
+    BEGIN DELETE FROM project_link_archived_sessions WHERE session_id = OLD.id; END;`);
+}
+
+/** Creates the link tables and runs the one-time archive enumeration. Called at startup. */
+export function ensureLinkTransferSchema(db = getDb()): void {
+  initialize(db);
+}
+
+export function isArchivedSession(sessionId: string, db = getDb()): boolean {
+  initialize(db);
+  return !!db
+    .prepare('SELECT 1 FROM project_link_archived_sessions WHERE session_id = ?')
+    .get(sessionId);
+}
+
+/** Session ids kept on this computer as the project's read-only pre-link archive. */
+export function archivedSessionIds(projectId: string, db = getDb()): string[] {
+  initialize(db);
+  return (
+    db
+      .prepare('SELECT session_id FROM project_link_archived_sessions WHERE project_id = ?')
+      .all(projectId) as { session_id: string }[]
+  ).map((r) => r.session_id);
 }
 
 /**
@@ -212,6 +276,19 @@ export function createRunnerSessionRow(
   })();
 }
 
+/**
+ * A session this computer owns in a linked project: neither the pre-link
+ * archive nor a runner row of a Hub session. A session id with no row yet
+ * counts, since the first turn of a new session may create it.
+ */
+function isLocalSession(sessionId: string, db = getDb()): boolean {
+  initialize(db);
+  return (
+    !isArchivedSession(sessionId, db) &&
+    !db.prepare('SELECT 1 FROM project_link_runner_sessions WHERE session_id = ?').get(sessionId)
+  );
+}
+
 export function isRunnerSession(projectId: string, sessionId: string, db = getDb()): boolean {
   initialize(db);
   return !!db
@@ -284,12 +361,20 @@ const RUNNER_REQUEST_PHASES: ReadonlySet<LinkTransferState['phase']> = new Set([
 
 /**
  * Whether a turn may run with this transfer state. Without a state every turn
- * may; once the snapshot is taken only runner turns in runner rows may.
+ * may; once the snapshot is taken only runner turns in runner rows may, and,
+ * after the link is archived, turns in local sessions outside the archive.
  */
 function admits(projectId: string, origin: LocalTurnOrigin | null, fresh: boolean): boolean {
   const state = getLinkTransfer(projectId);
   if (!state) return true;
   if (!fresh && state.phase === 'waiting') return true;
+  if (
+    state.phase === 'archived' &&
+    origin &&
+    !origin.hubRunnerTurn &&
+    isLocalSession(origin.sessionId)
+  )
+    return true;
   const runnerPhase =
     RUNNER_TURN_PHASES.has(state.phase) || (!fresh && state.phase === 'uploading');
   return runnerPhase && !!origin?.hubRunnerTurn && isRunnerSession(projectId, origin.sessionId);
@@ -411,6 +496,18 @@ export function snapshotLinkTransfer(
     let n = 0;
     // Runner rows are Hub sessions already: uploading them would copy them.
     const excludeSessionIds = runnerSessionIds(project.id, db);
+    // The exported sessions become the read-only archive, enumerated by id so
+    // sessions started on these agents after linking stay local and writable.
+    const agentIds = JSON.stringify((project.agents ?? []).map((a) => a.id));
+    db.prepare(
+      `INSERT OR IGNORE INTO project_link_archived_sessions(session_id, project_id)
+         SELECT id, ? FROM sessions
+          WHERE agent_id IN (SELECT value FROM json_each(?))
+            AND id NOT IN (SELECT value FROM json_each(?))`,
+    ).run(project.id, agentIds, JSON.stringify(excludeSessionIds));
+    db.prepare('INSERT OR IGNORE INTO project_link_archive_enumerated(project_id) VALUES (?)').run(
+      project.id,
+    );
     for (const line of exportProjectBundle({
       db,
       project,
@@ -502,6 +599,9 @@ export async function uploadLinkTransfer(
   }
 }
 
+/** Agent-level creates allowed in an archived project: new local sessions and their folders. */
+const AGENT_SESSION_CREATES = new Set(['sessions', 'session-folders']);
+
 /** Mounted after the gateway: only requests still targeting local data reach it. */
 const PERSONAL_PROJECT_PATHS = new Set(['project-groups']);
 
@@ -526,15 +626,20 @@ export function createLinkTransferBarrier(deps: {
     const db = getDb();
     let projectId: string | undefined;
     const id = parts[2] ? decodeURIComponent(parts[2]) : undefined;
+    /** The existing session a sessions or messages path writes to. */
+    let sessionId: string | undefined;
     if (parts[1] === 'projects') projectId = id;
     if (parts[1] === 'agents' && id) projectId = deps.findAgent(id)?.project.id;
     if ((parts[1] === 'sessions' || parts[1] === 'messages') && id) {
       const sql =
         parts[1] === 'sessions'
-          ? 'SELECT agent_id FROM sessions WHERE id = ?'
-          : 'SELECT s.agent_id FROM sessions s JOIN messages m ON m.session_id = s.id WHERE m.id = ?';
-      const row = db.prepare(sql).get(id) as { agent_id: string } | undefined;
-      if (row) projectId = deps.findAgent(row.agent_id)?.project.id;
+          ? 'SELECT id, agent_id FROM sessions WHERE id = ?'
+          : 'SELECT s.id, s.agent_id FROM sessions s JOIN messages m ON m.session_id = s.id WHERE m.id = ?';
+      const row = db.prepare(sql).get(id) as { id: string; agent_id: string } | undefined;
+      if (row) {
+        projectId = deps.findAgent(row.agent_id)?.project.id;
+        sessionId = row.id;
+      }
     }
     projectId ??= typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
     if (!projectId && typeof req.body?.agentId === 'string')
@@ -573,6 +678,18 @@ export function createLinkTransferBarrier(deps: {
       isRunnerSession(projectId, id, db)
     )
       return next();
+    // After the link is archived the project's local agents start and run
+    // sessions that live only here; only the enumerated pre-link archive is
+    // read-only. Board, wiki and settings writes stay refused.
+    if (state.phase === 'archived') {
+      const createsOnAgent =
+        parts[1] === 'agents' &&
+        parts.length === 4 &&
+        req.method === 'POST' &&
+        AGENT_SESSION_CREATES.has(parts[3]);
+      if (createsOnAgent) return next();
+      if (sessionId && isLocalSession(sessionId, db)) return next();
+    }
     // Existing turns and shells must remain stoppable while waiting for idle.
     // Starting shells or sending them input still counts as new local work.
     const stopsTurn = parts.length === 4 && ['stop', 'cancel'].includes(parts[3]);
@@ -695,9 +812,10 @@ function projectAgentIds(project: Project, db: Database.Database): string[] {
 }
 
 /**
- * Atomically switches the project to `restoring` and removes every local row
- * of it: the read-only archive from linking, and the rows the desktop runner
- * kept for Hub sessions. The Hub's copy replaces them, so nothing exists twice.
+ * Atomically switches the project to `restoring` and removes the local rows
+ * the Hub has a copy of: the read-only archive from linking, and the rows the
+ * desktop runner kept for Hub sessions. The Hub's copy replaces them, so
+ * nothing exists twice. Local sessions started after linking are kept.
  * `stillIdle` runs inside the transaction; returning false aborts it.
  */
 export function beginRestore(
@@ -722,15 +840,27 @@ export function beginRestore(
           unlink,
         };
     saveLinkTransfer(project.id, state, db);
-    const agents = JSON.stringify(projectAgentIds(project, db));
+    // Replaced: the archive, runner rows, and any row of the project's agents
+    // that is a session of the download (a runner row from before markers).
+    // Local sessions started after linking are on no Hub, so they stay.
+    const replaced = `SELECT session_id FROM project_link_archived_sessions WHERE project_id = :project
+      UNION SELECT session_id FROM project_link_runner_sessions WHERE project_id = :project
+      UNION SELECT s.id FROM sessions s
+        JOIN project_transfer_import_lines l
+          ON l.project_id = :project AND l.bundle_id = :bundle
+         AND json_extract(l.line, '$.type') = 'session'
+         AND json_extract(l.line, '$.row.id') = s.id
+       WHERE s.agent_id IN (SELECT value FROM json_each(:agents))`;
+    const params = {
+      project: project.id,
+      bundle: unlink.bundleId,
+      agents: JSON.stringify(projectAgentIds(project, db)),
+    };
     db.prepare(
       `DELETE FROM session_events WHERE parent_kind = 'message' AND parent_id IN (
-         SELECT m.id FROM messages m JOIN sessions s ON s.id = m.session_id
-          WHERE s.agent_id IN (SELECT value FROM json_each(?)))`,
-    ).run(agents);
-    db.prepare('DELETE FROM sessions WHERE agent_id IN (SELECT value FROM json_each(?))').run(
-      agents,
-    );
+         SELECT id FROM messages WHERE session_id IN (${replaced}))`,
+    ).run(params);
+    db.prepare(`DELETE FROM sessions WHERE id IN (${replaced})`).run(params);
     db.prepare('DELETE FROM project_link_runner_sessions WHERE project_id = ?').run(project.id);
     db.prepare('DELETE FROM kanban_boards WHERE project_id = ?').run(project.id);
     db.prepare('DELETE FROM wiki_pages WHERE project_id = ?').run(project.id);
@@ -765,6 +895,8 @@ export function clearLinkTransfer(projectId: string, db = getDb()): void {
     db.prepare('DELETE FROM project_link_transfer_lines WHERE project_id = ?').run(projectId);
     db.prepare('DELETE FROM project_link_transfer_agents WHERE project_id = ?').run(projectId);
     db.prepare('DELETE FROM project_link_runner_sessions WHERE project_id = ?').run(projectId);
+    db.prepare('DELETE FROM project_link_archived_sessions WHERE project_id = ?').run(projectId);
+    db.prepare('DELETE FROM project_link_archive_enumerated WHERE project_id = ?').run(projectId);
     db.prepare('DELETE FROM project_link_transfers WHERE project_id = ?').run(projectId);
   })();
 }

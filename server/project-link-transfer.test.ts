@@ -17,6 +17,9 @@ import {
   getLinkTransfer,
   saveLinkTransfer,
   transferImportQuery,
+  archivedSessionIds,
+  ensureLinkTransferSchema,
+  isArchivedSession,
 } from './project-link-transfer.js';
 import { importProjectBundle } from './project-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
@@ -204,18 +207,7 @@ describe('durable local project upload', () => {
     expect(() => db.prepare('DELETE FROM kanban_cards WHERE id = ?').run(cardId)).toThrow(
       /read-only/,
     );
-    expect(() =>
-      getStmts().createSession.run(
-        randomUUID(),
-        project.agents[0].id,
-        'New',
-        'claude-code',
-        'auto',
-        0,
-        0,
-        1,
-      ),
-    ).toThrow(/read-only/);
+    expect(archivedSessionIds(project.id)).toEqual([sessionId]);
     expect(
       db.prepare('SELECT COUNT(*) n FROM wiki_pages WHERE project_id = ?').get(target.id),
     ).toEqual({ n: 1 });
@@ -590,6 +582,167 @@ describe('durable local project upload', () => {
     barrierOnly.use(barrier);
     barrierOnly.use((_req, res) => res.json({ ok: true }));
     expect((await request(barrierOnly).post(`/api/projects/${project.id}/other`)).status).toBe(409);
+  });
+});
+
+describe('archive protection by enumeration', () => {
+  const newSession = (id = randomUUID()) => {
+    getStmts().createSession.run(id, project.agents[0].id, 'New', 'claude-code', 'auto', 0, 0, 1);
+    return id;
+  };
+  const barrierApp = () => {
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createLinkTransferBarrier({
+        findProject: (id) => (id === project.id ? project : null),
+        findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+      }),
+    );
+    app.use((_req, res) => res.json({ ok: true }));
+    return app;
+  };
+
+  it('refuses writes to archived sessions, messages, session agents and events', async () => {
+    const messageId = (
+      db.prepare('SELECT id FROM messages WHERE session_id = ?').get(sessionId) as { id: string }
+    ).id;
+    db.prepare(
+      "INSERT INTO session_events(parent_kind, parent_id, seq, event_type, payload) VALUES ('message', ?, 0, 'text', '{}')",
+    ).run(messageId);
+    await link();
+    expect(isArchivedSession(sessionId)).toBe(true);
+    for (const sql of [
+      "UPDATE sessions SET name = 'x' WHERE id = ?",
+      'DELETE FROM sessions WHERE id = ?',
+      "INSERT INTO messages(id, session_id, role, content) VALUES (lower(hex(randomblob(8))), ?, 'user', 'x')",
+      "UPDATE messages SET content = 'x' WHERE session_id = ?",
+      "INSERT INTO session_agents(session_id, agent_id) VALUES (?, 'other')",
+    ])
+      expect(() => db.prepare(sql).run(sessionId)).toThrow(/read-only/);
+    expect(() =>
+      db
+        .prepare(
+          "INSERT INTO session_events(parent_kind, parent_id, seq, event_type, payload) VALUES ('message', ?, 1, 'text', '{}')",
+        )
+        .run(messageId),
+    ).toThrow(/read-only/);
+    expect(() =>
+      db
+        .prepare("DELETE FROM session_events WHERE parent_kind = 'message' AND parent_id = ?")
+        .run(messageId),
+    ).toThrow(/read-only/);
+  });
+
+  it('runs a new local session on a local agent of the linked project', async () => {
+    await link();
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    const local = newSession();
+    expect(isArchivedSession(local)).toBe(false);
+    const turn = beginLocalProjectTurn(project.id, { sessionId: local, hubRunnerTurn: false });
+    expect(turn).not.toBeNull();
+    expect(turn!.retain()).not.toBeNull();
+    turn!();
+    const message = randomUUID();
+    db.prepare(
+      "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'hi')",
+    ).run(message, local);
+    db.prepare(
+      "INSERT INTO session_events(parent_kind, parent_id, seq, event_type, payload) VALUES ('message', ?, 0, 'text', '{}')",
+    ).run(message);
+    db.prepare("INSERT INTO session_agents(session_id, agent_id) VALUES (?, 'other')").run(local);
+    db.prepare("UPDATE sessions SET name = 'renamed' WHERE id = ?").run(local);
+    db.prepare('DELETE FROM session_events WHERE parent_id = ?').run(message);
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(local);
+    expect(getStmts().getSession.get(local)).toBeUndefined();
+    // The archive still takes no local turn.
+    expect(beginLocalProjectTurn(project.id, { sessionId, hubRunnerTurn: false })).toBeNull();
+  });
+
+  it('keeps runner rows insertable and routable', async () => {
+    await link();
+    const runnerId = randomUUID();
+    createRunnerSessionRow(project.id, runnerId, () => newSession(runnerId));
+    db.prepare(
+      "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'x')",
+    ).run(randomUUID(), runnerId);
+    expect(isRunnerSessionRow(runnerId)).toBe(true);
+    expect(isArchivedSession(runnerId)).toBe(false);
+    // A runner row is not a local session: a local chat without the Hub's prompt is refused.
+    expect(
+      beginLocalProjectTurn(project.id, { sessionId: runnerId, hubRunnerTurn: false }),
+    ).toBeNull();
+  });
+
+  it('lets an archived project create and write local sessions through the barrier only', async () => {
+    const app = barrierApp();
+    const agentSessions = `/api/agents/${project.agents[0].id}/sessions`;
+    const release = beginLocalProjectTurn(project.id)!;
+    await expect(link()).rejects.toMatchObject({ code: 'sessions_running' });
+    // Waiting is unchanged: no new sessions.
+    expect((await request(app).post(agentSessions)).status).toBe(409);
+    release();
+    await link();
+    expect((await request(app).post(agentSessions).send({ name: 'x' })).status).toBe(200);
+    expect(
+      (await request(app).post(`/api/agents/${project.agents[0].id}/session-folders`)).status,
+    ).toBe(200);
+    const local = newSession();
+    expect((await request(app).put(`/api/sessions/${local}/settings`).send({})).status).toBe(200);
+    expect((await request(app).post(`/api/sessions/${local}/background-shells`)).status).toBe(200);
+    expect((await request(app).delete(`/api/sessions/${local}`)).status).toBe(200);
+    const localMessage = randomUUID();
+    db.prepare(
+      "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'x')",
+    ).run(localMessage, local);
+    expect((await request(app).patch(`/api/messages/${localMessage}`).send({})).status).toBe(200);
+    // The archive, the board, the wiki, settings and agent edits stay refused.
+    const archivedMessage = (
+      db.prepare('SELECT id FROM messages WHERE session_id = ?').get(sessionId) as { id: string }
+    ).id;
+    expect((await request(app).put(`/api/sessions/${sessionId}/settings`).send({})).status).toBe(
+      409,
+    );
+    expect((await request(app).delete(`/api/sessions/${sessionId}`)).status).toBe(409);
+    expect((await request(app).patch(`/api/messages/${archivedMessage}`).send({})).status).toBe(
+      409,
+    );
+    expect((await request(app).delete(agentSessions)).status).toBe(409);
+    expect((await request(app).patch(`/api/agents/${project.agents[0].id}`).send({})).status).toBe(
+      409,
+    );
+    expect((await request(app).post(`/api/projects/${project.id}/board/cards`)).status).toBe(409);
+    expect((await request(app).post(`/api/projects/${project.id}/wiki`)).status).toBe(409);
+    expect((await request(app).put(`/api/projects/${project.id}`).send({ name: 'x' })).status).toBe(
+      409,
+    );
+    // Uploading is unchanged too.
+    saveLinkTransfer(project.id, { ...getLinkTransfer(project.id)!, phase: 'uploading' });
+    expect((await request(app).post(agentSessions)).status).toBe(409);
+    expect((await request(app).put(`/api/sessions/${local}/settings`).send({})).status).toBe(409);
+  });
+
+  it('enumerates an archive linked by an older build once at startup', async () => {
+    await link();
+    // As left by a build that protected the archive by agent.
+    db.prepare('DELETE FROM project_link_archived_sessions WHERE project_id = ?').run(project.id);
+    db.prepare('DELETE FROM project_link_archive_enumerated WHERE project_id = ?').run(project.id);
+    const runnerId = randomUUID();
+    createRunnerSessionRow(project.id, runnerId, () => newSession(runnerId));
+    const first = new Database(db.name);
+    ensureLinkTransferSchema(first);
+    expect(archivedSessionIds(project.id, first)).toEqual([sessionId]);
+    first.close();
+    expect(() => db.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(sessionId)).toThrow(
+      /read-only/,
+    );
+    // Sessions created afterwards are local, also across the next start.
+    const local = newSession();
+    const second = new Database(db.name);
+    ensureLinkTransferSchema(second);
+    expect(archivedSessionIds(project.id, second)).toEqual([sessionId]);
+    second.close();
+    db.prepare("UPDATE sessions SET name = 'local' WHERE id = ?").run(local);
   });
 });
 

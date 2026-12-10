@@ -209,6 +209,29 @@ describe('legacy link migration', () => {
     ).toBeNull();
   });
 
+  it('lets the migrated project start and run new local sessions on its local agents', async () => {
+    expect(await migrateLegacyLink({ saveProjects, broadcast }, project)).toEqual({
+      status: 'migrated',
+    });
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    const fresh = randomUUID();
+    insertSession(fresh, 'After link');
+    db.prepare(
+      "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'assistant', 'reply')",
+    ).run(randomUUID(), fresh);
+    const turn = beginLocalProjectTurn(project.id, { sessionId: fresh, hubRunnerTurn: false });
+    expect(turn).not.toBeNull();
+    turn!();
+    // The pre-link session stays read-only and takes no local turn.
+    expect(
+      beginLocalProjectTurn(project.id, { sessionId: localSession, hubRunnerTurn: false }),
+    ).toBeNull();
+    expect(() =>
+      db.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(localSession),
+    ).toThrow(/read-only/);
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(fresh);
+  });
+
   it("uploads the migrated history as this computer's Local sessions", async () => {
     runnerMachine = { machineId: 'mac-1', machineName: 'Studio Mac' };
     expect(await migrateLegacyLink({ saveProjects, broadcast }, project)).toEqual({
