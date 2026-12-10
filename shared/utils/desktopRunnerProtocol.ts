@@ -93,6 +93,8 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
    * on a turn's `checkoutBranch`.
    */
   'session-adopt',
+  /** Takes the files the user attached to a turn's message (`turn.attachments`). */
+  'turn-attachments',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -1106,6 +1108,33 @@ export interface HubTurnFrame {
    * instead of cutting a new branch. An existing worktree is never moved.
    */
   checkoutBranch?: string | null;
+  /**
+   * The files the user attached to the message, bytes inline, so the agent on
+   * the machine can open them. Sent only to runners that list
+   * `turn-attachments`; a file that does not fit the frame is named in
+   * `message` instead.
+   */
+  attachments?: TurnAttachment[];
+}
+
+/** One file attached to a turn's message, stored under its upload filename. */
+export interface TurnAttachment {
+  filename: string;
+  /** The name the user's file had. */
+  originalName?: string | null;
+  contentType?: string | null;
+  /** The file's bytes, base64. */
+  data: string;
+}
+
+/** The most files one turn carries. */
+export const TURN_ATTACHMENTS_MAX = 20;
+/** An upload filename: no path separators, no leading dot. */
+const ATTACHMENT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+
+/** True when a runner accepts `filename` in `turn.attachments`. */
+export function isTurnAttachmentFilename(filename: string): boolean {
+  return ATTACHMENT_FILENAME_RE.test(filename) && !filename.includes('..');
 }
 
 /** The reviewer prompt pieces, built on the Hub. */
@@ -2350,6 +2379,28 @@ function base64(o: Obj, key: string, max = MAX_TEXT): string {
   return v;
 }
 
+function turnAttachments(v: unknown): TurnAttachment[] {
+  if (!Array.isArray(v) || v.length > TURN_ATTACHMENTS_MAX) {
+    throw new FrameError('attachments must be a short list');
+  }
+  return v.map((e) => {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) {
+      throw new FrameError('attachments entries must be objects');
+    }
+    const a = e as Obj;
+    const filename = text(a, 'filename', 200);
+    if (!isTurnAttachmentFilename(filename)) {
+      throw new FrameError('attachment filename is invalid');
+    }
+    return {
+      filename,
+      originalName: optText(a, 'originalName', 512),
+      contentType: optText(a, 'contentType', 255),
+      data: base64(a, 'data', RUNNER_FRAME_MAX_CHARS),
+    };
+  });
+}
+
 function decode(raw: unknown): Obj {
   let value: unknown = raw;
   if (typeof raw === 'string') {
@@ -2779,6 +2830,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(typeof o.checkoutBranch === 'string' && o.checkoutBranch.trim()
           ? { checkoutBranch: branchName(o, 'checkoutBranch') }
           : {}),
+        ...(o.attachments ? { attachments: turnAttachments(o.attachments) } : {}),
       };
     case 'review-diff':
       return {

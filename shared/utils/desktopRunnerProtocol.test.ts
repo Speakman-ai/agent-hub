@@ -628,6 +628,7 @@ describe('screencast and verify frames', () => {
       'code-files',
       'session-rules',
       'session-adopt',
+      'turn-attachments',
     ]);
   });
 });

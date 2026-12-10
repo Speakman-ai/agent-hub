@@ -25,9 +25,10 @@ import {
 import { failureRef, type EnginePreflight } from './engine-preflight.js';
 import { classifyEngineFailure } from '../engine-failover.js';
 import { createTurnSnapshotter, type TurnSnapshotMessage } from './turn-snapshot.js';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import type { UploadedAttachment } from '../../shared/types/uploads.js';
 import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER,
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
@@ -276,6 +277,8 @@ export interface LocalRunnerHostDeps {
     agentId: string;
     sessionId: string;
     content: string;
+    /** Files the user attached, already in `uploadsDir`. */
+    images?: UploadedAttachment[];
   }): Promise<void>;
   handleCancel(sessionId: string, reason?: 'mode_change'): void;
   /**
@@ -1829,6 +1832,44 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     return JSON.stringify(inlined).length <= RUNNER_FRAME_MAX_CHARS ? inlined : frame;
   }
 
+  /**
+   * Write the turn's attached files to this server's uploads folder, where
+   * the chat turn copies them into the session folder for the agent. A file
+   * that cannot be written is named in the message instead.
+   */
+  function saveTurnAttachments(frame: HubTurnFrame): {
+    images: UploadedAttachment[];
+    notice: string;
+  } {
+    const images: UploadedAttachment[] = [];
+    const failed: string[] = [];
+    for (const a of frame.attachments ?? []) {
+      try {
+        if (!deps.uploadsDir) throw new Error('no uploads folder');
+        mkdirSync(deps.uploadsDir, { recursive: true });
+        writeFileSync(path.join(deps.uploadsDir, a.filename), Buffer.from(a.data, 'base64'));
+        images.push({
+          id: a.filename.replace(/\.[^.]*$/, ''),
+          filename: a.filename,
+          originalName: a.originalName || a.filename,
+          contentType: a.contentType || 'application/octet-stream',
+          url: `/uploads/${encodeURIComponent(a.filename)}`,
+        });
+      } catch (err) {
+        logger.warn(
+          `[desktop-runner] could not save attachment ${a.filename} for turn ${frame.turnId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        failed.push(`"${a.filename}"`);
+      }
+    }
+    const notice = failed.length
+      ? `\n\n[The user attached ${failed.join(', ')}, but this computer could not save them. Tell the user you cannot see them.]`
+      : '';
+    return { images, notice };
+  }
+
   async function runTurn(hub: { hubUrl: string; hubId: string | null }, frame: HubTurnFrame) {
     if (frame.review) return runReviewTurn(hub, frame, frame.review);
     const { turnId, sessionId } = frame;
@@ -2000,7 +2041,14 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         const relayed = { type: 'event' as const, turnId, sessionId, event };
         relay(frame.toolImages ? withInlineToolImages(relayed) : relayed);
       });
-      await deps.handleChat({ type: 'chat', agentId, sessionId, content: frame.message });
+      const attached = saveTurnAttachments(frame);
+      await deps.handleChat({
+        type: 'chat',
+        agentId,
+        sessionId,
+        content: frame.message + attached.notice,
+        ...(attached.images.length ? { images: attached.images } : {}),
+      });
       await waitIdle(sessionId);
       const held = heldError as {
         event: Record<string, unknown>;

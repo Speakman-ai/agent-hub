@@ -35,6 +35,7 @@ import {
 import type { TurnEndDetail } from '../finalize/fix-dispatch.js';
 import type { BroadcastFn, ToolResultEvent } from '../types.js';
 import {
+  RUNNER_FRAME_MAX_CHARS,
   turnRulesFitTransport,
   type DesktopTurnAccess,
   type LocalDevServerSpec,
@@ -52,6 +53,12 @@ import {
   type DesktopRunnerTurn,
 } from './registry.js';
 import { placeholderRunnerSkillPaths, type HubSkillRoots } from './skill-paths.js';
+import {
+  MISSED_NOTICE_RESERVE_CHARS,
+  missedAttachmentsNotice,
+  packTurnAttachments,
+  type LoadedTurnAttachment,
+} from './turn-attachments.js';
 import { fillSessionRulesPlaceholder } from '../rules-resolver.js';
 import {
   desktopRunnerOfflineMessage,
@@ -101,6 +108,11 @@ export interface DesktopTurnArgs {
   message: string;
   /** The stored user message, recorded on the active task. */
   content: string;
+  /**
+   * Files the user attached to the message, already read (`loadTurnAttachments`)
+   * so nothing between the caller's launch gate and the send awaits.
+   */
+  attachments?: LoadedTurnAttachment[];
   systemPrompt: string;
   cliSessionId: string | null;
   /** The branch a new worktree on the machine is cut from; null for the default branch. */
@@ -532,9 +544,14 @@ async function runDesktopRunnerTurnUnsignalled(
       ? placeholderRunnerSkillPaths(systemPrompt, args.skillRoots)
       : null;
 
+  const loadedAttachments = args.attachments ?? [];
+  const takesAttachments =
+    loadedAttachments.length > 0 &&
+    deps.registry.supports(args.ownerUserId, target.machineId, 'turn-attachments');
+
   let turn: DesktopRunnerTurn;
   try {
-    turn = deps.registry.sendTurn(args.ownerUserId, target.machineId, {
+    const request = {
       sessionId,
       remoteProjectId: args.remoteProjectId,
       agentId: args.agent.id,
@@ -561,7 +578,47 @@ async function runDesktopRunnerTurnUnsignalled(
       ...(skillPaths?.skillFiles.length ? { skillFiles: skillPaths.skillFiles } : {}),
       ...(rulesOnMachine && args.rules ? { rules: args.rules.context } : {}),
       ...(deps.uploadsDir ? { toolImages: true } : {}),
-    });
+    };
+    // Synchronous from here to the send: a Stop is judged by the caller's
+    // launch gate, and no cancel handle exists until the turn is sent.
+    if (loadedAttachments.length > 0) {
+      if (takesAttachments) {
+        // The frame must stay under the runner's cap once the registry adds
+        // its fields (the slack) and the missed-file notice is appended.
+        const limit = RUNNER_FRAME_MAX_CHARS - 8192;
+        const baseMessage = request.message;
+        const room = limit - JSON.stringify(request).length - MISSED_NOTICE_RESERVE_CHARS;
+        const packed = packTurnAttachments(loadedAttachments, room);
+        const fits = () => {
+          if (packed.attachments.length > 0) {
+            Object.assign(request, { attachments: packed.attachments });
+          } else {
+            delete (request as { attachments?: unknown }).attachments;
+          }
+          request.message = baseMessage + missedAttachmentsNotice(packed.missed);
+          return JSON.stringify(request).length <= limit;
+        };
+        // The reserve covers the notice; this check backs it up so an
+        // oversized frame never reaches the runner, which would refuse it whole.
+        while (!fits() && packed.attachments.length > 0) {
+          const dropped = packed.attachments.pop()!;
+          packed.missed.push({
+            name: dropped.originalName?.trim() || dropped.filename,
+            reason: 'too_large',
+          });
+        }
+      } else {
+        const notice = missedAttachmentsNotice(
+          loadedAttachments.map(({ ref }) => ({
+            name: ref.originalName?.trim() || ref.filename,
+            reason: 'unreadable' as const,
+          })),
+          !takesAttachments,
+        );
+        if (notice) request.message += notice;
+      }
+    }
+    turn = deps.registry.sendTurn(args.ownerUserId, target.machineId, request);
   } catch (err) {
     const offline = err instanceof DesktopRunnerTurnError && err.code === 'offline';
     if (args.onUndelivered) {

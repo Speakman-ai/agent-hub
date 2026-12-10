@@ -19,6 +19,9 @@ import type {
 import type { Agent, EnrichedAgent, MessageRow, Project } from './types.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
 import { getRequest } from './test/helpers.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 
 const duringPrep = vi.hoisted(() => ({ hook: null as null | (() => void) }));
 
@@ -35,6 +38,22 @@ vi.mock('./wiki-rag.js', async (importOriginal) => {
   };
 });
 
+const uploadRead = vi.hoisted(() => ({
+  pending: null as null | { called: () => void; release: Promise<string> },
+}));
+
+vi.mock('./chat-image-staging.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./chat-image-staging.js')>();
+  return {
+    ...actual,
+    ensureLocalUpload: async (...a: Parameters<typeof actual.ensureLocalUpload>) => {
+      if (!uploadRead.pending) return actual.ensureLocalUpload(...a);
+      uploadRead.pending.called();
+      return uploadRead.pending.release;
+    },
+  };
+});
+
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
   resolveSessionCliSpawnEnv: vi.fn(() => ({})),
@@ -45,6 +64,7 @@ afterEach(() => {
   registration?.unregister();
   registration = null;
   duringPrep.hook = null;
+  uploadRead.pending = null;
 });
 
 function setup(capabilities: DesktopRunnerCapability[] = ['turn-access']) {
@@ -151,6 +171,45 @@ describe('desktop-run turns and mode changes', () => {
       (m) => m.role === 'system' && m.content.includes('session mode changed'),
     );
     expect(lines).toHaveLength(1);
+  }, 20_000);
+
+  it('does not dispatch when Stop lands while an attachment is still being read', async () => {
+    const t = setup(['turn-access', 'turn-attachments']);
+    const dir = mkdtempSync(path.join(tmpdir(), 'dlg-upload-'));
+    const file = path.join(dir, 'a1.png');
+    writeFileSync(file, 'fake-png-bytes');
+    let release!: (p: string) => void;
+    let markCalled!: () => void;
+    const called = new Promise<void>((r) => (markCalled = r));
+    uploadRead.pending = {
+      called: markCalled,
+      release: new Promise<string>((r) => (release = r)),
+    };
+    try {
+      const run = t.handleChat(t.ws as never, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: 'look at this',
+        images: [
+          {
+            id: 'a1',
+            filename: 'a1.png',
+            originalName: 'Shot.png',
+            contentType: 'image/png',
+            url: '/uploads/a1.png',
+          },
+        ],
+      });
+      await called;
+      cancelSessionChatRun({ sessionId: t.sessionId, activeProcesses: t.activeProcesses });
+      release(file);
+      await run;
+      expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+      expect(t.broadcasts.some((b) => b.type === 'interrupted')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 20_000);
 
   it('tells the machine to start a new conversation on the first turn after a switch', async () => {
