@@ -179,6 +179,8 @@ type KickoffFinalizeRunArgs = {
   allowPushedHead?: boolean;
   /** After a desktop hand-off: the machine run whose approval the Hub run may reuse. */
   localApprovalRunId?: string | null;
+  /** Review with another engine: the engine this run's review uses instead of the reviewer agent's. */
+  reviewerEngine?: string | null;
   /** See {@link resolveFinalizeAttempt}. */
   supersedeParked?: boolean;
   onFinalizeStarted?: () => void;
@@ -397,6 +399,9 @@ async function kickoffFinalizeRunBody(
       attempt,
       signal,
       localApprovalRunId: args.localApprovalRunId ?? null,
+      ...(args.reviewerEngine
+        ? { reviewerEngine: { engine: args.reviewerEngine, remember: false } }
+        : {}),
       onRunCreated: (runId) => {
         if (settled) return;
         registeredRunId = runId;
@@ -609,6 +614,7 @@ export async function startFinalizeRunBackground(
     triggeredByUserId?: string;
     allowPushedHead?: boolean;
     localApprovalRunId?: string | null;
+    reviewerEngine?: string | null;
     mode?: FinalizeRunMode;
     supersedeParked?: boolean;
   },
@@ -621,6 +627,7 @@ export async function startFinalizeRunBackground(
     triggeredByUserId: args.triggeredByUserId ?? 'automation',
     allowPushedHead: args.allowPushedHead,
     localApprovalRunId: args.localApprovalRunId,
+    reviewerEngine: args.reviewerEngine ?? null,
     mode: args.mode,
     supersedeParked: args.supersedeParked,
   });

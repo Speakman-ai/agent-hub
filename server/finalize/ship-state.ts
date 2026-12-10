@@ -27,7 +27,6 @@
 import type Database from 'better-sqlite3';
 import { resolveSessionFinalizeAutomation } from './automation.js';
 import { desktopHandoffInFlight } from '../desktop-runner/session-runner.js';
-import { desktopFinalizeInFlight } from './desktop-finalize.js';
 import {
   getDisputeRulingForRun,
   listSettledDisputes,
@@ -782,7 +781,7 @@ export function buildFinalizeShipState(
       handingOff:
         !!run.runner_machine_id &&
         run.status === 'ready_to_push' &&
-        (desktopHandoffInFlight(sessionId) || desktopFinalizeInFlight(sessionId)),
+        desktopHandoffInFlight(sessionId),
       phaseDetail: describeFinalizePhaseDetail(run.phase_detail, run.status),
       reviewEngine: finalizeReviewEngineOffer(run.phase_detail, run.status),
       prMerge: buildPrMerge(db, stmts, run, opts),

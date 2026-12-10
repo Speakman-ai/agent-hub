@@ -16,7 +16,6 @@ import {
   createRunNotifier,
   engineRetryItems,
   finalizePhase,
-  keepEngineItems,
   finalizeStatus,
   levelPickItems,
   mergeEnd,
@@ -25,7 +24,6 @@ import {
   type EngineRetryItem,
   type FinalizeNotice,
   type FinalizeStarting,
-  type KeepEngineItem,
   type LevelPickItem,
 } from './finalize-status.js';
 import type { ShipStateStore } from './ship-state.js';
@@ -172,12 +170,8 @@ export function registerFinalize(context: vscode.ExtensionContext, deps: Finaliz
     );
     if (!picked) return undefined;
     if (!picked.engine) return null;
-    const keep = await vscode.window.showQuickPick<KeepEngineItem & vscode.QuickPickItem>(
-      keepEngineItems(picked.engine, offer.machine),
-      { placeHolder: picked.label, ignoreFocusOut: true },
-    );
-    if (!keep) return undefined;
-    return { engine: picked.engine, remember: keep.keep };
+    // The review runs on the Hub after the hand-off: nothing to keep on the machine.
+    return { engine: picked.engine, remember: false };
   }
 
   async function finalize(): Promise<void> {

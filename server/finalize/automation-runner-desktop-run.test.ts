@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { FinalizeRunRow, RouteDeps, SessionRow } from '../types.js';
 
 // A desktop-run session's code is on its owner's machine. At a level above
-// Build, a finished turn there starts the machine Finalize flow (the same one
+// Build, a finished turn there starts the hand-off to the Hub (the same one
 // the owner's press runs); a Hub-run session keeps the Hub path.
 
 const startFinalizeRunBackground = vi.fn(async () => ({ ok: true }));
@@ -20,10 +20,7 @@ const startDesktop = vi.fn((..._args: unknown[]) => ({ ok: true }) as { ok: bool
 vi.mock('../desktop-runner/finalize-handoff.js', () => ({
   startDesktopFinalizeForAutomation: (...args: unknown[]) => startDesktop(...args),
 }));
-let localInFlight = false;
-vi.mock('./desktop-finalize.js', () => ({
-  desktopFinalizeInFlight: () => localInFlight,
-}));
+import { claimDesktopHandoff, releaseDesktopHandoff } from '../desktop-runner/session-runner.js';
 let ruling: unknown = null;
 vi.mock('./dispute-ruling.js', () => ({
   getDisputeRulingForRun: () => ruling,
@@ -41,7 +38,7 @@ let queued = 0;
 beforeEach(() => {
   startFinalizeRunBackground.mockClear();
   startDesktop.mockClear();
-  localInFlight = false;
+  releaseDesktopHandoff('s1');
   ruling = null;
   latest = undefined;
   queued = 0;
@@ -100,8 +97,8 @@ describe('finalize auto-start on desktop-run sessions', () => {
     expect(startDesktop).not.toHaveBeenCalled();
   });
 
-  it('does not start while a machine run is going (fix turns ending mid-run)', async () => {
-    localInFlight = true;
+  it('does not start while a hand-off to the Hub is going', async () => {
+    claimDesktopHandoff('s1');
     await maybeAutoStartFinalizeForSession('s1');
     expect(startDesktop).not.toHaveBeenCalled();
   });

@@ -1,13 +1,13 @@
 /**
- * Finalize on a desktop-run session: where it starts, and the move to the Hub.
+ * Finalize on a desktop-run session: the move to the Hub.
  *
  * A person presses Finalize on the owning machine, or Finalize automation
  * starts it when a turn there ends at a level above Build
- * (`startDesktopFinalizeForAutomation`). With an app that runs
- * Finalize steps (`finalize-local`), rebase, review and review fixes run on
- * the machine first (`finalize/desktop-finalize.ts`) and the hand-off below
- * happens only after the reviewer approves; the Hub run then reuses that
- * approval for the same commit. An older app hands off first, as before.
+ * (`startDesktopFinalizeForAutomation`). Either way the session moves to the
+ * Hub at once and the Hub runs the whole Finalize pipeline (rebase, review,
+ * review fixes, checks, push, merge) at the chosen level. Nothing of Finalize
+ * runs on the machine, whatever capabilities its app reports. The on-demand
+ * Review button is separate and still runs on the machine.
  *
  * The hand-off: the Hub asks that machine
  * to push the branch its worktree is on (Electron main pushes with the key it
@@ -33,17 +33,8 @@ import type {
   SessionRow,
 } from '../types.js';
 import {
-  claimDesktopFinalize,
-  desktopFinalizeInFlight,
-  postAutomatedNoteOnce,
-  releaseDesktopFinalize,
-  runDesktopFinalize,
-  type DesktopFinalizeOptions,
-} from '../finalize/desktop-finalize.js';
-import {
   finalizeAutomationLabel,
   resolveSessionFinalizeAutomation,
-  shouldAutoPushAfterReady,
   shouldAutoStartFinalize,
 } from '../finalize/automation.js';
 import { finalizeLevelSetBy } from './turn-policy.js';
@@ -55,6 +46,7 @@ import { getSessionOwner } from '../session-ownership.js';
 import { sessionWorktreeIoFor } from '../session-worktree-io.js';
 import { removeWorkspaceAsync } from '../worktree.js';
 import { startFinalizeRunBackground } from '../finalize/trigger-run.js';
+import { beginFinalizeForSession } from '../on-demand-review/finalize-hook.js';
 import {
   checkPushedBranch,
   githubOrigin,
@@ -66,7 +58,6 @@ import { desktopRunnerRegistry, type DesktopRunnerRegistry } from './registry.js
 import { queueDesktopWorktreeCleanup } from './worktree-cleanup.js';
 import {
   claimDesktopHandoff,
-  desktopHandoffInFlight,
   desktopRunnerState,
   desktopRunnerTarget,
   machineLabel,
@@ -75,10 +66,7 @@ import {
 } from './session-runner.js';
 
 export interface DesktopHandoffOptions {
-  registry?: Pick<
-    DesktopRunnerRegistry,
-    'getRunner' | 'supports' | 'requestPush' | 'requestFinalizeGit' | 'on' | 'off'
-  > &
+  registry?: Pick<DesktopRunnerRegistry, 'getRunner' | 'supports' | 'requestPush' | 'on' | 'off'> &
     Partial<Pick<DesktopRunnerRegistry, 'requestReviewDiff'>>;
   ownerOf?: (sessionId: string) => string | null;
   startFinalize?: typeof startFinalizeRunBackground;
@@ -88,17 +76,10 @@ export interface DesktopHandoffOptions {
   /** Ask the machine to remove its worktree once the Hub adopted the session. */
   queueCleanup?: typeof queueDesktopWorktreeCleanup;
   pushTimeoutMs?: number;
-  /** Runs the machine half of Finalize (tests inject a stub). */
-  runLocal?: typeof runDesktopFinalize;
-  /** Passed to the machine half (offline hold, git step timeout). */
-  local?: Pick<
-    DesktopFinalizeOptions,
-    'registry' | 'holdMs' | 'gitTimeoutMs' | 'buildDeps' | 'runFinalize'
-  >;
 }
 
 export type DesktopHandoffStart =
-  | { ok: true; message: string; local?: boolean }
+  | { ok: true; message: string }
   | { ok: false; status: 400 | 403 | 409; error: string; message: string };
 
 /** Push to the Hub's own git host when it hosts the project, else to GitHub through `origin`. */
@@ -139,6 +120,22 @@ function postNote(
   if (row) deps.broadcast({ type: 'message', sessionId, message: row });
 }
 
+const lastAutomatedNote = new Map<string, string>();
+
+/**
+ * Post an automation note unless the same one was the last posted for the
+ * session, so a refusal that holds across turns is said once.
+ */
+export function postAutomatedNoteOnce(
+  deps: Pick<RouteDeps, 'stmts' | 'broadcast'>,
+  sessionId: string,
+  body: string,
+): void {
+  if (lastAutomatedNote.get(sessionId) === body) return;
+  lastAutomatedNote.set(sessionId, body);
+  postNote(deps, sessionId, body);
+}
+
 function broadcastSession(deps: RouteDeps, sessionId: string, project: Project): void {
   const row = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
   if (row) {
@@ -163,22 +160,135 @@ export function branchesNeverPushedTo(
   return [...new Set([defaultBranch, base])].filter(Boolean);
 }
 
-export function forwardedNote(args: {
-  machine: string;
-  branch: string;
-  headSha: string;
-  /** The machine approved this run's review; the Hub goes on to checks. */
-  approvedLocally?: boolean;
-}): string {
-  const next = args.approvedLocally
-    ? `which is starting checks. ${args.machine} approved the review; the Hub reviews again only if the head changes.`
-    : 'which is starting Finalize.';
+export function forwardedNote(args: { machine: string; branch: string; headSha: string }): string {
   return [
     `**Forwarded to the Hub from ${args.machine}.**`,
     '',
-    `Branch \`${args.branch}\` at \`${args.headSha.slice(0, 12)}\` now runs on the Hub, ${next} ` +
+    `Branch \`${args.branch}\` at \`${args.headSha.slice(0, 12)}\` now runs on the Hub, which is starting Finalize. ` +
       'Messages from here on run on the Hub, from any device. The machine removes its worktree for this session, keeping it if it has uncommitted changes.',
   ].join('\n');
+}
+
+function handingOffNote(target: DesktopRunnerTarget): string {
+  return `Handing this session off to the Hub: ${machineLabel(target)} is pushing its branch. The Hub runs Finalize from there.`;
+}
+
+/**
+ * True when the machine reports no changes on the session branch against the
+ * base. Anything it cannot answer counts as work: the hand-off then reports it.
+ */
+async function nothingToShip(
+  registry: NonNullable<DesktopHandoffOptions['registry']>,
+  req: {
+    ownerUserId: string;
+    machineId: string;
+    sessionId: string;
+    remoteProjectId: string;
+    baseBranch: string;
+  },
+): Promise<boolean> {
+  if (!registry.requestReviewDiff) return false;
+  if (!registry.supports(req.ownerUserId, req.machineId, 'review-turn')) return false;
+  const outcome = await registry.requestReviewDiff(req.ownerUserId, req.machineId, {
+    sessionId: req.sessionId,
+    remoteProjectId: req.remoteProjectId,
+    baseBranch: req.baseBranch,
+  });
+  if (!outcome.ok) return false;
+  const { diff } = outcome;
+  return (
+    !diff.fileListUnavailable &&
+    !diff.diffDegraded &&
+    diff.changedFiles.length === 0 &&
+    diff.omittedFileCount === 0 &&
+    diff.unifiedDiff.trim() === ''
+  );
+}
+
+/**
+ * Run the hand-off in the background. The caller holds the
+ * `claimDesktopHandoff` claim; it is released when the hand-off settles. While
+ * it runs, Finalize holds the on-demand review exclusion for the session, so a
+ * review on the machine is cancelled and none starts until the Hub run does.
+ */
+function launchHandoff(
+  deps: RouteDeps,
+  args: {
+    project: Project;
+    card: KanbanCardRow;
+    session: SessionRow;
+    owner: string;
+    target: DesktopRunnerTarget;
+    pushTarget: PushTarget;
+    mode: FinalizeRunMode;
+    triggerSource: 'ui_button' | 'agent_block';
+    /** Set for automation: why it may no longer act, checked right before the push. */
+    automationGate?: () => string | null;
+    reviewerEngine?: string | null;
+  },
+  opts: DesktopHandoffOptions,
+): Promise<void> {
+  const registry = opts.registry ?? desktopRunnerRegistry;
+  const { project, session, owner, target } = args;
+  const releaseReviews = beginFinalizeForSession(session.id);
+  const body = async () => {
+    if (args.automationGate) {
+      // Automation runs at every turn end: a branch with nothing on it stays
+      // on the machine quietly instead of failing a hand-off each turn.
+      const baseBranch =
+        resolveSessionPrBaseBranch(deps.stmts, session) ??
+        (await (opts.originFor ?? defaultOriginFor)(project, owner)).defaultBranch;
+      const nothing = await nothingToShip(registry, {
+        ownerUserId: owner,
+        machineId: target.machineId,
+        sessionId: session.id,
+        remoteProjectId: project.id,
+        baseBranch,
+      });
+      if (nothing) {
+        console.log(
+          `[desktop-handoff] session=${session.id} automation skipped: no changes against ${baseBranch}`,
+        );
+        return;
+      }
+    }
+    lastAutomatedNote.delete(session.id);
+    postNote(deps, session.id, handingOffNote(target));
+    const current = (deps.stmts.getSession.get(session.id) as SessionRow | undefined) ?? session;
+    await runDesktopFinalizeHandoff(
+      deps,
+      {
+        project,
+        card: args.card,
+        session: current,
+        userId: owner,
+        target,
+        pushTarget: args.pushTarget,
+      },
+      {
+        ...opts,
+        registry,
+        mode: args.mode,
+        triggerSource: args.triggerSource,
+        ...(args.automationGate ? { automationGate: args.automationGate } : {}),
+        ...(args.reviewerEngine ? { reviewerEngine: args.reviewerEngine } : {}),
+      },
+    );
+  };
+  return body()
+    .catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[desktop-handoff] session=${session.id} threw: ${message}`);
+      postNote(
+        deps,
+        session.id,
+        `Hand-off to the Hub failed: ${message} The session still runs on ${machineLabel(target)}.`,
+      );
+    })
+    .finally(() => {
+      releaseReviews();
+      releaseDesktopHandoff(session.id);
+    });
 }
 
 /**
@@ -196,10 +306,10 @@ export function startDesktopFinalizeHandoff(
     userId: string | null;
     /** The desktop machine the caller's client says it is on. */
     clientMachineId: string | null;
-    /** The phases asked for: `review` stays on the machine, `checks` needs the Hub. */
+    /** The phases asked for; the Hub run uses them. */
     mode?: FinalizeRunMode;
-    /** Review with another engine: run this review with it, and keep it for the machine if asked. */
-    reviewerEngine?: { engine: string; remember: boolean } | null;
+    /** Review with another engine: the Hub run reviews with this engine. */
+    reviewerEngine?: string | null;
   },
   opts: DesktopHandoffOptions = {},
 ): DesktopHandoffStart {
@@ -218,16 +328,7 @@ export function startDesktopFinalizeHandoff(
       message: `This session runs on ${machineLabel(target)}. Only its owner can hand it off to the Hub.`,
     };
   }
-  // Review with another engine reruns a review that already ran on the
-  // machine, and runs on it again: the owner may pick from any device (the
-  // phone, a browser), as their own automation may start it. Everything else
-  // starts from the desktop app on the machine.
-  const engineRetryOnMachine =
-    !!args.reviewerEngine &&
-    (args.mode ?? 'full') !== 'checks' &&
-    registry.supports(owner, target.machineId, 'finalize-local') &&
-    registry.supports(owner, target.machineId, 'review-turn');
-  if (args.clientMachineId !== target.machineId && !engineRetryOnMachine) {
+  if (args.clientMachineId !== target.machineId) {
     return {
       ok: false,
       status: 409,
@@ -269,49 +370,6 @@ export function startDesktopFinalizeHandoff(
       message: 'A turn is running in this session. Wait for it to finish, then start Finalize.',
     };
   }
-  if (desktopFinalizeInFlight(session.id)) {
-    return {
-      ok: false,
-      status: 409,
-      error: 'finalize_in_progress',
-      message: `Finalize is already running for this session on ${machineLabel(target)}.`,
-    };
-  }
-
-  const mode = args.mode ?? 'full';
-  const local =
-    mode !== 'checks' &&
-    registry.supports(owner, target.machineId, 'finalize-local') &&
-    registry.supports(owner, target.machineId, 'review-turn');
-  if (local) {
-    if (!claimDesktopFinalize(session.id)) {
-      return {
-        ok: false,
-        status: 409,
-        error: 'finalize_in_progress',
-        message: `Finalize is already running for this session on ${machineLabel(target)}.`,
-      };
-    }
-    const message = `Finalize is running on ${machineLabel(target)}: rebase and review run there, and the session moves to the Hub only after the reviewer approves.`;
-    postNote(deps, session.id, message);
-    launchDesktopFinalize(
-      deps,
-      {
-        project,
-        card: args.card,
-        session,
-        owner,
-        target,
-        pushTarget,
-        mode: mode === 'review' ? 'review' : 'full',
-        triggerSource: 'ui_button',
-        ...(args.reviewerEngine ? { reviewerEngine: args.reviewerEngine } : {}),
-      },
-      opts,
-    );
-    return { ok: true, message, local: true };
-  }
-
   if (!claimDesktopHandoff(session.id)) {
     return {
       ok: false,
@@ -320,112 +378,28 @@ export function startDesktopFinalizeHandoff(
       message: 'This session is already being handed off to the Hub.',
     };
   }
-  const message =
-    mode === 'checks'
-      ? `Handing this session off to the Hub: ${machineLabel(target)} is pushing its branch.`
-      : `Handing this session off to the Hub: ${machineLabel(target)} is pushing its branch. The desktop app there cannot run Finalize reviews on the machine, so the Hub reviews it. Update the app to review on ${machineLabel(target)}.`;
-  postNote(deps, session.id, message);
-  void runDesktopFinalizeHandoff(
-    deps,
-    { ...args, userId: owner, target, pushTarget },
-    // A checks-only press stays checks-only on the Hub.
-    { ...opts, mode },
-  ).finally(() => releaseDesktopHandoff(session.id));
-  return { ok: true, message };
-}
-
-/**
- * Run the machine half of Finalize in the background (the caller holds the
- * `claimDesktopFinalize` claim; it is released when the run settles), then
- * hand off after an approval the level carries on from.
- */
-function launchDesktopFinalize(
-  deps: RouteDeps,
-  args: {
-    project: Project;
-    card: KanbanCardRow;
-    session: SessionRow;
-    owner: string;
-    target: DesktopRunnerTarget;
-    pushTarget: PushTarget;
-    mode: 'full' | 'review';
-    triggerSource: 'ui_button' | 'agent_block';
-    /** Set for automation: why it may no longer act, checked before each step. */
-    automationGate?: (forPush?: boolean) => string | null;
-    reviewerEngine?: { engine: string; remember: boolean } | null;
-  },
-  opts: DesktopHandoffOptions,
-): void {
-  const registry = opts.registry ?? desktopRunnerRegistry;
-  const { project, session, owner, target, pushTarget } = args;
-  void (opts.runLocal ?? runDesktopFinalize)(
+  void launchHandoff(
     deps,
     {
       project,
       card: args.card,
       session,
-      ownerUserId: owner,
+      owner,
       target,
       pushTarget,
-      mode: args.mode,
-      triggerSource: args.triggerSource,
-      ...(args.automationGate ? { automated: true, automationGate: args.automationGate } : {}),
-      ...(args.reviewerEngine ? { reviewerEngine: args.reviewerEngine } : {}),
+      mode: args.mode ?? 'full',
+      triggerSource: 'ui_button',
+      reviewerEngine: args.reviewerEngine ?? null,
     },
-    {
-      ...(opts.local ?? {}),
-      registry: opts.local?.registry ?? registry,
-      defaultBranch: async () =>
-        (await (opts.originFor ?? defaultOriginFor)(project, owner)).defaultBranch,
-      handoff: async ({ approvalRunId }) => {
-        if (!claimDesktopHandoff(session.id)) {
-          postNote(deps, session.id, 'This session is already being handed off to the Hub.');
-          return;
-        }
-        try {
-          postNote(
-            deps,
-            session.id,
-            `Handing this session off to the Hub: ${machineLabel(target)} is pushing its branch.`,
-          );
-          const current =
-            (deps.stmts.getSession.get(session.id) as SessionRow | undefined) ?? session;
-          await runDesktopFinalizeHandoff(
-            deps,
-            {
-              project,
-              card: args.card,
-              session: current,
-              userId: owner,
-              target,
-              pushTarget,
-            },
-            {
-              ...opts,
-              registry,
-              localApprovalRunId: approvalRunId,
-              triggerSource: args.triggerSource,
-              ...(args.automationGate ? { automationGate: args.automationGate } : {}),
-            },
-          );
-        } finally {
-          releaseDesktopHandoff(session.id);
-        }
-      },
-    },
-  )
-    .catch((err: unknown) => {
-      console.warn(
-        `[desktop-finalize] session=${session.id} threw: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    })
-    .finally(() => releaseDesktopFinalize(session.id));
+    opts,
+  );
+  return { ok: true, message: handingOffNote(target) };
 }
 
 /**
- * Start Finalize again after a dispute ruling on a desktop-run session: the
- * run goes back to the machine, acting for the session's owner. Refuses when
- * the machine's app cannot run Finalize there.
+ * Start Finalize again after a dispute ruling on a session that still runs on
+ * a machine (a run that started there before Finalize moved to the Hub): the
+ * session moves to the Hub, acting for its owner, and the Hub runs Finalize.
  */
 export function restartDesktopFinalizeForRuling(
   deps: RouteDeps,
@@ -446,34 +420,33 @@ export function restartDesktopFinalizeForRuling(
       message: 'The project names no git repo to push the branch to.',
     };
   }
-  if (
-    registry.getRunner(owner, target.machineId) &&
-    !registry.supports(owner, target.machineId, 'finalize-local')
-  ) {
+  if (!registry.getRunner(owner, target.machineId)) {
+    return {
+      ok: false,
+      error: 'desktop_runner_offline',
+      message: `${machineLabel(target)} is not connected. Open the Agent Hub desktop app there, then start Finalize from it.`,
+    };
+  }
+  if (!registry.supports(owner, target.machineId, 'session-handoff')) {
     return {
       ok: false,
       error: 'desktop_runner_unsupported',
-      message: `The desktop app on ${machineLabel(target)} is too old to run Finalize there. Update it, then start Finalize from it.`,
+      message: `The desktop app on ${machineLabel(target)} is too old to hand sessions off to the Hub. Update it, then start Finalize from it.`,
     };
   }
-  if (!claimDesktopFinalize(args.session.id)) {
+  if (deps.activeProcesses?.has(args.session.id) || !claimDesktopHandoff(args.session.id)) {
     return {
       ok: false,
-      error: 'finalize_in_progress',
-      message: `Finalize is already running for this session on ${machineLabel(target)}.`,
+      error: 'handoff_in_progress',
+      message: 'A turn or a hand-off to the Hub is already running for this session.',
     };
   }
-  postNote(
-    deps,
-    args.session.id,
-    `Finalize is running again on ${machineLabel(target)} after the ruling.`,
-  );
-  launchDesktopFinalize(
+  void launchHandoff(
     deps,
     { ...args, owner, target, pushTarget, mode: 'full', triggerSource: 'agent_block' },
     opts,
   );
-  return { ok: true, runId: '', status: 'finalizing_local' };
+  return { ok: true, runId: '', status: 'handing_off' };
 }
 
 export type DesktopAutomationStart =
@@ -486,26 +459,22 @@ export type DesktopAutomationRefusal =
   | 'no_owner'
   | 'level_not_owners'
   | 'automation_off'
+  | 'desktop_runner_offline'
   | 'desktop_runner_unsupported'
   | 'no_git_host';
 
 /**
  * Whether Finalize automation may act on this session right now, read from
  * the live row and the connected machine. The one permission check for
- * automated Finalize: launch calls it, and so does every later step that
- * would act on the machine or push (`automationGate`), since the level, its
- * setter, the owner or the machine's switch can change while a run waits.
- * `detail` reads after "Finalize automation did not start: " or "stopped: ".
- * A machine that is offline passes: the step waiting for it asks again.
+ * automated Finalize: launch calls it, and so does the hand-off right before
+ * the push (`automationGate`), since the level, its setter, the owner or the
+ * machine's switch can change in between.
+ * `detail` reads after "Finalize automation did not start: " or "did not push the branch: ".
  */
 export function desktopAutomationRefusal(
   deps: Pick<RouteDeps, 'stmts'>,
   sessionId: string,
-  opts: Pick<DesktopHandoffOptions, 'registry' | 'ownerOf'> & {
-    expectedOwner?: string;
-    /** About to push: the level must be one that pushes, not only reviews. */
-    forPush?: boolean;
-  } = {},
+  opts: Pick<DesktopHandoffOptions, 'registry' | 'ownerOf'> & { expectedOwner?: string } = {},
 ): { reason: DesktopAutomationRefusal; detail: string } | null {
   const registry = opts.registry ?? desktopRunnerRegistry;
   const session = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
@@ -516,13 +485,7 @@ export function desktopAutomationRefusal(
   const machine = machineLabel(target);
   const level = resolveSessionFinalizeAutomation(session);
   if (!shouldAutoStartFinalize(level)) {
-    return { reason: 'manual', detail: 'the session is at Build.' };
-  }
-  if (opts.forPush && !shouldAutoPushAfterReady(level)) {
-    return {
-      reason: 'manual',
-      detail: `the session is at ${finalizeAutomationLabel(level)}, which stops after review.`,
-    };
+    return { reason: 'manual', detail: `the session is at ${finalizeAutomationLabel(level)}.` };
   }
   const owner = (opts.ownerOf ?? getSessionOwner)(session.id);
   if (!owner) {
@@ -552,12 +515,9 @@ export function desktopAutomationRefusal(
 
 /**
  * Start Finalize from automation when a turn on the owner's machine ended:
- * the same machine flow a person's press runs, acting for the owner. It may
- * run only while `desktopAutomationRefusal` passes, checked here and again
- * before each later machine step and the push. A machine that is offline
- * does not stop it: the run waits for it to reconnect, with a note, and
- * fails cleanly when the hold runs out. Refusals that hold across turns are
- * posted once.
+ * the same hand-off a person's press starts, acting for the owner. It may run
+ * only while `desktopAutomationRefusal` passes, checked here and again right
+ * before the push. Refusals that hold across turns are posted once.
  */
 export function startDesktopFinalizeForAutomation(
   deps: RouteDeps,
@@ -591,26 +551,22 @@ export function startDesktopFinalizeForAutomation(
       'Finalize automation did not start: the project is not hosted on this Hub and names no GitHub repo, so there is nowhere to push the branch.',
     );
   }
-  if (
-    registry.getRunner(owner, target.machineId) &&
-    !(
-      registry.supports(owner, target.machineId, 'finalize-local') &&
-      registry.supports(owner, target.machineId, 'review-turn')
-    )
-  ) {
+  if (!registry.getRunner(owner, target.machineId)) {
     return refuse(
-      'desktop_runner_unsupported',
-      `Finalize automation did not start: the desktop app on ${machine} is too old to run Finalize there. Update it, or press Finalize.`,
+      'desktop_runner_offline',
+      `Finalize automation did not start: ${machine} is not connected. It starts when the next turn there ends, or press Finalize in the desktop app.`,
     );
   }
-  if (
-    deps.activeProcesses?.has(session.id) ||
-    desktopHandoffInFlight(session.id) ||
-    !claimDesktopFinalize(session.id)
-  ) {
-    return { ok: false, reason: 'busy', message: 'A turn or Finalize is already running.' };
+  if (!registry.supports(owner, target.machineId, 'session-handoff')) {
+    return refuse(
+      'desktop_runner_unsupported',
+      `Finalize automation did not start: the desktop app on ${machine} is too old to hand sessions off to the Hub. Update it, or press Finalize.`,
+    );
   }
-  launchDesktopFinalize(
+  if (deps.activeProcesses?.has(session.id) || !claimDesktopHandoff(session.id)) {
+    return { ok: false, reason: 'busy', message: 'A turn or a hand-off is already running.' };
+  }
+  void launchHandoff(
     deps,
     {
       project,
@@ -621,9 +577,9 @@ export function startDesktopFinalizeForAutomation(
       pushTarget,
       mode: 'full',
       triggerSource: 'agent_block',
-      automationGate: (forPush?: boolean) =>
-        desktopAutomationRefusal(deps, session.id, { ...opts, expectedOwner: owner, forPush })
-          ?.detail ?? null,
+      automationGate: () =>
+        desktopAutomationRefusal(deps, session.id, { ...opts, expectedOwner: owner })?.detail ??
+        null,
     },
     opts,
   );
@@ -654,14 +610,14 @@ export async function runDesktopFinalizeHandoff(
     pushTarget: PushTarget;
   },
   opts: DesktopHandoffOptions & {
-    /** The machine run that approved the branch; the Hub run may reuse it. */
-    localApprovalRunId?: string | null;
     /** The phases the person asked for; the Hub run uses them. Default `full`. */
     mode?: FinalizeRunMode;
     /** Recorded on the Hub run. Default `ui_button`. */
     triggerSource?: 'ui_button' | 'agent_block';
     /** Set for automation: why it may no longer act; checked right before the push. */
-    automationGate?: (forPush?: boolean) => string | null;
+    automationGate?: () => string | null;
+    /** Review with another engine: the Hub run reviews with this engine. */
+    reviewerEngine?: string | null;
     /**
      * The owner moved the session to the Hub: no Finalize starts, and a
      * branch with no commits past its base is fine.
@@ -688,8 +644,8 @@ export async function runDesktopFinalizeHandoff(
     const baseBranch = resolveSessionPrBaseBranch(stmts, session);
     const protectedBranches = branchesNeverPushedTo(stmts, session, origin.defaultBranch);
     // Read right before the push, after the awaits above: the level may have
-    // dropped to one that only reviews, or the machine's switch gone off.
-    const blocked = opts.automationGate?.(true);
+    // dropped to Build, or the machine's switch gone off.
+    const blocked = opts.automationGate?.();
     if (blocked) {
       throw new HandoffFailure(`Finalize automation did not push the branch: ${blocked}`);
     }
@@ -765,7 +721,7 @@ export async function runDesktopFinalizeHandoff(
         'system',
         opts.moveOnly
           ? movedToHubNote({ machine, branch, headSha })
-          : forwardedNote({ machine, branch, headSha, approvedLocally: !!opts.localApprovalRunId }),
+          : forwardedNote({ machine, branch, headSha }),
         null,
         null,
         null,
@@ -775,7 +731,6 @@ export async function runDesktopFinalizeHandoff(
             branch,
             headSha,
             ...(opts.moveOnly ? { moved: true } : {}),
-            ...(opts.localApprovalRunId ? { approvalRunId: opts.localApprovalRunId } : {}),
           },
         }),
         null,
@@ -824,8 +779,8 @@ export async function runDesktopFinalizeHandoff(
       triggeredByUserId: userId,
       // The branch is already pushed, so judge the net diff against base.
       allowPushedHead: true,
-      localApprovalRunId: opts.localApprovalRunId ?? null,
       ...(opts.mode ? { mode: opts.mode } : {}),
+      ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
     });
     if (!started.ok && !(started.error === 'ready_to_push' && started.runId)) {
       postNote(

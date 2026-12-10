@@ -365,15 +365,15 @@ const StartFinalizeRunRequest = registerComponent(
       }),
       machineId: z.string().max(128).optional().openapi({
         description:
-          "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise). With `reviewerEngine`, on a machine that runs Finalize itself, the session owner may send it from any device: it reruns the review on the machine.",
+          "Desktop-run sessions only: the desktop machine the caller's client is on. Finalize hands such a session to the Hub, which starts only when this matches the session's machine (409 `desktop_run_wrong_machine` otherwise), including a Review with another engine pick.",
       }),
       reviewerEngine: z.enum(MACHINE_REVIEW_ENGINES).optional().openapi({
         description:
-          "Desktop-run sessions only: run this Finalize review on the machine with this engine instead of the reviewer agent's (Review with another engine). It must be one of the engines the session's latest failed run reported as able to start there (`reviewEngine.engineChoices` in the ship state): 400 `reviewer_engine_not_local` for a session that does not run on a machine, `invalid_reviewer_engine` for an unknown engine, 409 `reviewer_engine_not_offered` for one the machine did not report.",
+          "Desktop-run sessions only: the engine picked with Review with another engine, offered after a review that ran on the machine could not start its engine. Finalize hands the session to the Hub, and the Hub run reviews with this engine instead of the reviewer agent's. It must be one of the engines the session's latest failed run reported as able to start there (`reviewEngine.engineChoices` in the ship state): 400 `reviewer_engine_not_local` for a session that does not run on a machine, `invalid_reviewer_engine` for an unknown engine, 409 `reviewer_engine_not_offered` for one the machine did not report.",
       }),
       rememberReviewerEngine: z.boolean().optional().openapi({
         description:
-          "With `reviewerEngine`: also save it as the machine's reviewer engine for this Hub.",
+          'Ignored: Finalize reviews on the Hub, so there is no machine reviewer engine to save. Accepted so clients that still send it validate.',
       }),
     })
     .openapi({
@@ -412,9 +412,9 @@ const StartFinalizeRunPending = registerComponent(
         description:
           'Always `null` on the 202 path — the row was not visible within the synchronous poll window. Clients fall back to the WS event stream or `GET /api/sessions/:sessionId/finalize-runs/latest` to discover the id.',
       }),
-      status: z.enum(['queued', 'handing_off', 'finalizing_local']).openapi({
+      status: z.enum(['queued', 'handing_off']).openapi({
         description:
-          '`queued` when the run started but its row was not yet visible. `finalizing_local` for a desktop-run session: rebase, review and review fixes run on its machine, and the session moves to the Hub for checks only after the reviewer approves (at Build and Push or Auto Merge). `handing_off` for a desktop-run session whose desktop app cannot run Finalize on the machine: it pushes the branch, the Hub takes the session over and starts Finalize. Progress and failures are posted in the session.',
+          '`queued` when the run started but its row was not yet visible. `handing_off` for a desktop-run session: its machine pushes the branch, the Hub takes the session over and runs the whole Finalize pipeline at the chosen level. Nothing of Finalize runs on the machine. Progress and failures are posted in the session.',
       }),
       message: z.string().openapi({
         description: 'Human-readable note explaining the fallback.',

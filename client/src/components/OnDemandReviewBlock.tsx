@@ -26,6 +26,7 @@ export function OtherEngineChoice({
   onPick,
   idPrefix = 'on-demand-review',
   emptyText,
+  canRemember = true,
 }: {
   sessionId: string;
   choices: string[];
@@ -37,6 +38,8 @@ export function OtherEngineChoice({
   idPrefix?: string;
   /** What to say when no engine can start there. */
   emptyText?: string;
+  /** Offer to keep the pick as the machine's reviewer engine (only when the review runs there). */
+  canRemember?: boolean;
 }) {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -77,7 +80,7 @@ export function OtherEngineChoice({
           </button>
         ))}
       </div>
-      {machine && (
+      {machine && canRemember && (
         <label className="mt-1 flex items-center gap-1.5 text-[11px] text-gray-400">
           <input
             type="checkbox"

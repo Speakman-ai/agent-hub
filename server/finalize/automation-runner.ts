@@ -647,9 +647,10 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
 }
 
 /**
- * Auto-start for a desktop-run session, with the same gates as Hub sessions.
- * Whether there is committed work is asked of the machine by the flow
- * itself (`runDesktopFinalize` with `automated`), since the code is there.
+ * Auto-start for a desktop-run session, with the same gates as Hub sessions:
+ * the session moves to the Hub, which runs Finalize. Whether there is
+ * committed work is asked of the machine by the hand-off itself, since the
+ * code is there.
  */
 async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void> {
   if (!routeDeps) return;
@@ -658,15 +659,12 @@ async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void>
   if (sessionTurnErrorBlocksAutomation(session, session.id, 'auto-start')) return;
   if (!shouldAutoStartFinalize(resolveSessionFinalizeAutomation(session))) return;
   if (desktopHandoffInFlight(session.id)) return;
-  // Lazy: the machine flow pulls in the orchestrator and the database.
-  const [{ startDesktopFinalizeForAutomation }, { desktopFinalizeInFlight }, disputes, db] =
-    await Promise.all([
-      import('../desktop-runner/finalize-handoff.js'),
-      import('./desktop-finalize.js'),
-      import('./dispute-ruling.js'),
-      import('../db.js'),
-    ]);
-  if (desktopFinalizeInFlight(session.id)) return;
+  // Lazy: the hand-off pulls in the database and the worktree code.
+  const [{ startDesktopFinalizeForAutomation }, disputes, db] = await Promise.all([
+    import('../desktop-runner/finalize-handoff.js'),
+    import('./dispute-ruling.js'),
+    import('../db.js'),
+  ]);
   const latest = deps.stmts.getLatestFinalizeRunForSession.get(session.id) as
     | FinalizeRunRow
     | undefined;

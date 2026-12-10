@@ -11,9 +11,8 @@
  * clients update. Phase and status are left alone: phase ordering, automation
  * and clients that do not know the field are unaffected.
  *
- * One helper for every waiting step: the machine git steps
- * (`desktop-finalize.ts`), the reviewer (`desktop-reviewer.ts`) and held fix
- * turns (`desktop-runner/held-turns.ts`, wired in chat.ts and index.ts).
+ * One helper for every waiting step: the reviewer (`desktop-reviewer.ts`)
+ * and held fix turns (`desktop-runner/held-turns.ts`, wired in chat.ts and index.ts).
  */
 import type { BroadcastFn, FinalizeRunRow } from '../types.js';
 import type { FinalizePhaseDetail } from '../../shared/utils/finalizePhaseDetail.js';

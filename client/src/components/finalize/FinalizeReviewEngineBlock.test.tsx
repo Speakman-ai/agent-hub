@@ -30,17 +30,17 @@ const note = (engineChoices: string[]) => ({
 });
 
 describe('<FinalizeReviewEngineBlock />', () => {
-  it('shows the reason once and restarts Finalize with the picked engine, kept for the machine', async () => {
+  it('shows the reason once and restarts Finalize with the picked engine, with nothing kept on the machine', async () => {
     const { container } = render(<FinalizeReviewEngineBlock message={note(['claude-code'])} />);
     expect(container.textContent!.split('Codex could not start').length - 1).toBe(1);
-    fireEvent.click(screen.getByTestId('finalize-review-remember-engine'));
+    // The review runs on the Hub after the hand-off, so there is no machine setting to keep.
+    expect(screen.queryByTestId('finalize-review-remember-engine')).toBeNull();
     fireEvent.click(screen.getByTestId('finalize-review-engine-claude-code'));
     await waitFor(() =>
       expect(api.startFinalizeRun).toHaveBeenCalledWith('p1', 'c1', {
         mode: 'full',
         machineId: 'mac-1',
         reviewerEngine: 'claude-code',
-        rememberReviewerEngine: true,
       }),
     );
   });

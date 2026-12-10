@@ -1,7 +1,7 @@
 /**
  * Review with another engine on the Finalize start route: the engine must be
  * one the session's machine reported as able to start, and it only applies to
- * a session whose review runs on a machine. The hand-off and the Hub trigger
+ * a desktop-run session. Finalize hands that session to the Hub either way. The hand-off and the Hub trigger
  * are mocked, so no git, runner or CLI runs.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -82,7 +82,7 @@ const post = (app: express.Express, body: Record<string, unknown>) =>
 
 beforeEach(() => {
   startDesktopFinalizeHandoff.mockReset();
-  startDesktopFinalizeHandoff.mockReturnValue({ ok: true, local: true, message: 'running' });
+  startDesktopFinalizeHandoff.mockReturnValue({ ok: true, message: 'handing off' });
   triggerFinalizeRun.mockReset();
   triggerFinalizeRun.mockResolvedValue({
     httpStatus: 200,
@@ -91,7 +91,7 @@ beforeEach(() => {
 });
 
 describe('Finalize start with reviewerEngine', () => {
-  it('passes an engine the machine reported, and the remember flag, to the machine Finalize', async () => {
+  it('hands an offered pick off to the Hub, whose run reviews with it', async () => {
     const app = makeApp(desktopSession, failedRun(['claude-code', 'cursor-agent']));
     const res = await post(app, {
       mode: 'full',
@@ -100,11 +100,10 @@ describe('Finalize start with reviewerEngine', () => {
       rememberReviewerEngine: true,
     });
     expect(res.status).toBe(202);
+    expect(res.body.status).toBe('handing_off');
     expect(startDesktopFinalizeHandoff).toHaveBeenCalledTimes(1);
-    expect(startDesktopFinalizeHandoff.mock.calls[0]![1].reviewerEngine).toEqual({
-      engine: 'claude-code',
-      remember: true,
-    });
+    // The Hub run reviews with the pick; there is no machine setting to keep.
+    expect(startDesktopFinalizeHandoff.mock.calls[0]![1].reviewerEngine).toBe('claude-code');
   });
 
   it('refuses an engine the machine did not report, naming the ones it did', async () => {
@@ -151,6 +150,7 @@ describe('Finalize start with reviewerEngine', () => {
     const app = makeApp(desktopSession, failedRun(['claude-code']));
     const res = await post(app, { machineId: 'mac-1' });
     expect(res.status).toBe(202);
+    expect(res.body.status).toBe('handing_off');
     expect(startDesktopFinalizeHandoff.mock.calls[0]![1].reviewerEngine).toBeNull();
   });
 });

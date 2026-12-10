@@ -2085,13 +2085,13 @@ export async function runFinalize(
                 humanFeedback.comments.length > 0 ? humanFeedback.comments : undefined,
               settledDisputes: readSettledDisputes(deps, sessionId, log),
               ...(reviewerTestSelection ? { testSelection: reviewerTestSelection } : {}),
+              ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
               // A machine run: the reviewer computes the diff there and acts
               // for the user who started the run.
               ...(opts.runner
                 ? {
                     inputs: MACHINE_DIFF_PLACEHOLDER,
                     actingForUserId: opts.triggeredByUserId,
-                    ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
                   }
                 : {}),
             },

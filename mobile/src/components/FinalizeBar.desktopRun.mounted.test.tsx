@@ -140,7 +140,6 @@ describe('FinalizeBar on a desktop-run session', () => {
     });
     expect(startFinalizeRunForSession).toHaveBeenCalledWith('p1', 's1', {
       reviewerEngine: 'claude-code',
-      rememberReviewerEngine: false,
     });
   });
 });

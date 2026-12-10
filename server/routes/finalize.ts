@@ -370,16 +370,6 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     },
   );
 
-  /** Review with another engine, from a Finalize note: a review engine, or null. */
-  const parseReviewerEngineFromBody = (
-    body: unknown,
-  ): { engine: string; remember: boolean } | null => {
-    const b = (body ?? {}) as { reviewerEngine?: unknown; rememberReviewerEngine?: unknown };
-    return isMachineReviewEngine(b.reviewerEngine)
-      ? { engine: b.reviewerEngine, remember: b.rememberReviewerEngine === true }
-      : null;
-  };
-
   /**
    * Review with another engine is a choice among the engines the machine
    * said can start, for a session whose review runs there. Null: allowed, or
@@ -431,9 +421,10 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
   };
 
   /**
-   * A desktop-run session's code is on its owner's machine: Finalize reviews
-   * it there and moves it to the Hub after approval (or hands off first for
-   * an app too old for that). Null for every other session.
+   * A desktop-run session's code is on its owner's machine: Finalize moves it
+   * to the Hub, which runs the whole pipeline. A Review with another engine
+   * pick hands off the same way and the Hub run reviews with that engine.
+   * Null for every other session.
    */
   const desktopHandoff = (
     req: Request,
@@ -444,6 +435,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     if (!desktopRunnerTarget(session)) return null;
     const areq = req as AuthenticatedRequest;
     const rawMachine = (req.body as { machineId?: unknown } | undefined)?.machineId;
+    const rawEngine = (req.body as { reviewerEngine?: unknown } | undefined)?.reviewerEngine;
     const started = startDesktopFinalizeHandoff(deps, {
       project,
       card,
@@ -451,7 +443,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       userId: areq.authViaApiKey ? null : (areq.authUserId ?? null),
       clientMachineId: typeof rawMachine === 'string' ? rawMachine : null,
       mode: parseFinalizeModeFromBody(req.body),
-      reviewerEngine: parseReviewerEngineFromBody(req.body),
+      reviewerEngine: isMachineReviewEngine(rawEngine) ? rawEngine : null,
     });
     if (!started.ok) {
       return { status: started.status, body: { error: started.error, message: started.message } };
@@ -461,8 +453,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       body: {
         ok: true,
         run_id: null,
-        // `finalizing_local`: rebase and review run on the machine first.
-        status: started.local ? 'finalizing_local' : 'handing_off',
+        status: 'handing_off',
         message: started.message,
         card_id: card.id,
       },

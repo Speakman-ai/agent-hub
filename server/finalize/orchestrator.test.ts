@@ -57,12 +57,6 @@ import type { ReviewerDispatchOutcome } from './reviewer-dispatch.js';
 import type { StepRunResult } from './step-runner.js';
 import type { FixDispatchResult } from './fix-dispatch.js';
 import type { CardLifecycle } from './card-lifecycle.js';
-import { desktopOrchestratorDeps } from './desktop-finalize.js';
-import { finalizeTurnEndSubscriber, __testResetFinalizeTurnEndListeners } from './turn-end.js';
-import { DesktopRunnerRegistry } from '../desktop-runner/registry.js';
-import { runDesktopRunnerTurn } from '../desktop-runner/cloud-turn.js';
-import type { ActiveChatProcess } from '../active-chat-process.js';
-import type { HubToRunnerFrame } from '../../shared/utils/desktopRunnerProtocol.js';
 import { FINALIZE_SETTLED_STATUSES } from './terminal-statuses.js';
 import {
   __clearFinalizeRunAbortRegistry,
@@ -1479,119 +1473,6 @@ describe('runFinalize — reviewer requests changes triggers fix dispatch', () =
       .calls[0][1];
     expect(dispatchArgs.trigger.reviewerVerdict).toBe('changes_requested');
   });
-});
-
-describe('runFinalize — desktop-run session re-reviews after a fix commit on the machine', () => {
-  afterEach(() => __testResetFinalizeTurnEndListeners());
-
-  it('reviews the new HEAD once the machine finishes the fix turn, with no nudge', async () => {
-    // The machine: its worktree HEAD moves only when the agent's fix turn ends.
-    let head = 'sha-before-fix';
-    const registry = new DesktopRunnerRegistry();
-    const sent: HubToRunnerFrame[] = [];
-    const runner = registry.register(
-      {
-        userId: 'alice',
-        machineId: 'mac-1',
-        machineName: 'Alice Mac',
-        appVersion: '1',
-        folders: [{ remoteProjectId: 'proj', folderName: 'proj' }],
-      },
-      {
-        send: (f) => {
-          sent.push(f);
-          // The agent fixes the finding, commits and ends its turn.
-          if (f.type === 'turn') {
-            setImmediate(() => {
-              head = 'sha-after-fix';
-              runner.handleFrame({ type: 'turn-done', turnId: f.turnId, sessionId: 'sess-1' });
-            });
-          }
-          return true;
-        },
-        close: () => {},
-      },
-    );
-    const turnDeps = {
-      registry,
-      stmts: {
-        addMessage: { run: vi.fn() },
-        addSessionEvent: { run: vi.fn() },
-        touchSession: { run: vi.fn() },
-        insertActiveTask: { run: vi.fn() },
-        deleteActiveTask: { run: vi.fn() },
-      },
-      broadcast: () => {},
-      activeProcesses: new Map<string, ActiveChatProcess>(),
-      recomputeState: vi.fn(),
-      drainQueue: vi.fn(),
-      logger: { warn: () => {} },
-    };
-
-    const reviewedHeads: string[] = [];
-    const runReview = vi
-      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
-      .mockImplementationOnce(async () => {
-        reviewedHeads.push(head);
-        return {
-          kind: 'success',
-          verdict: 'changes_requested',
-          threadCount: 1,
-          activeSecondsBilled: 30,
-        };
-      })
-      .mockImplementationOnce(async () => {
-        reviewedHeads.push(head);
-        return REVIEW_OK;
-      });
-
-    const { deps: base } = makeDeps({
-      runReviewerDispatch: runReview as never,
-      // The real fix dispatch and turn-end bus: only the machine is faked.
-      dispatchFixMessage: undefined,
-      turnEnd: finalizeTurnEndSubscriber,
-      // What chat.ts does for a desktop-run session: relay the turn to the machine.
-      spawnFixTurn: async ({ sessionId, body }) => {
-        void runDesktopRunnerTurn(turnDeps, {
-          sessionId,
-          ownerUserId: 'alice',
-          target: { kind: 'desktop', machineId: 'mac-1', machineName: 'Alice Mac' },
-          remoteProjectId: 'proj',
-          agent: { id: 'proj-dev', role: 'dev' },
-          engine: 'claude-code',
-          model: 'opus',
-          message: body,
-          content: body,
-          systemPrompt: 'SYSTEM',
-          cliSessionId: null,
-        });
-        return { spawned: true };
-      },
-    });
-    const machineGit = vi.fn(async (op: 'status' | 'rebase') => ({
-      ok: true as const,
-      state: {
-        branch: 'feature/x',
-        headSha: head,
-        dirtyFiles: [],
-        ...(op === 'rebase' ? { rebase: 'up_to_date' as const } : {}),
-      },
-    }));
-    const deps = desktopOrchestratorDeps(base, machineGit as never, {
-      sessionId: 'sess-1',
-      machine: 'Alice Mac',
-    });
-
-    const result = await runFinalize(
-      deps,
-      baseOpts({ mode: 'review', triggerSource: 'agent_block', headSha: 'sha-before-fix' }),
-    );
-
-    expect(sent.filter((f) => f.type === 'turn')).toHaveLength(1);
-    expect(runReview).toHaveBeenCalledTimes(2);
-    expect(reviewedHeads).toEqual(['sha-before-fix', 'sha-after-fix']);
-    expect(result.kind).toBe('ready_to_push');
-  }, 10_000);
 });
 
 describe('runFinalize — non-convergence escalation', () => {
@@ -5677,5 +5558,24 @@ describe('runFinalize — desktop-run sessions', () => {
     await runFinalize(deps, baseOpts());
     expect(review).toHaveBeenCalledTimes(1);
     expect(metadataOf(stmts).some((m) => 'ranOn' in m)).toBe(false);
+  });
+});
+
+describe('runFinalize: Review with another engine on a Hub run', () => {
+  it('passes the picked engine to the reviewer', async () => {
+    const runReview = vi
+      .fn<(...args: unknown[]) => Promise<ReviewerDispatchOutcome>>()
+      .mockResolvedValue(REVIEW_OK);
+    const { deps } = makeDeps({ runReviewerDispatch: runReview as never });
+
+    await runFinalize(
+      deps,
+      baseOpts({ mode: 'review', reviewerEngine: { engine: 'grok-cli', remember: false } }),
+    );
+
+    expect(runReview).toHaveBeenCalled();
+    expect(runReview.mock.calls[0][1]).toMatchObject({
+      reviewerEngine: { engine: 'grok-cli', remember: false },
+    });
   });
 });

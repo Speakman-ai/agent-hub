@@ -38,7 +38,6 @@ import {
 import { execGit } from '../finalize/push-and-create-pr.js';
 import { assertHostedOriginMatchesProject } from '../finalize/push-and-create-pr-agenthub.js';
 import { assertWorktreeOriginMatchesProject } from '../finalize/origin-guard.js';
-import { desktopFinalizeInFlight } from '../finalize/desktop-finalize.js';
 import {
   releaseSessionWorktreeLock,
   tryAcquireSessionWorktreeLock,
@@ -96,7 +95,7 @@ function claimMove(sessionId: string, direction: 'hub' | 'machine'): SessionMove
       'This session is still moving. Wait for that move to finish.',
     );
   }
-  if (desktopHandoffInFlight(sessionId) || desktopFinalizeInFlight(sessionId)) {
+  if (desktopHandoffInFlight(sessionId)) {
     return refuse(409, 'move_in_progress', 'This session is moving to the Hub or in Finalize.');
   }
   if (!tryAcquireSessionWorktreeLock(sessionId, 'session-move')) {
