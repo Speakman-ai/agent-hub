@@ -441,6 +441,21 @@ describe('RemoteLinkBadge', () => {
     );
   });
 
+  it('marks only local sessions as Local in a gateway project', async () => {
+    const { unmount } = render(<RemoteLinkBadge link={{ ...link, gateway: true }} />);
+    expect((await screen.findByTestId('topbar-remote-link')).textContent).toBe(
+      'Linked to Acme on hub.example.com',
+    );
+    expect(screen.queryByTestId('topbar-local-badge')).toBeNull();
+    unmount();
+    render(<RemoteLinkBadge link={{ ...link, gateway: true }} localSession />);
+    expect((await screen.findByTestId('topbar-local-badge')).textContent).toBe('Local');
+    const title = screen.getByTestId('topbar-remote-link').getAttribute('title') ?? '';
+    expect(title).toContain('stays on this computer until you Finalize it');
+    expect(title).toContain('web and mobile cannot see it');
+    expect(title).toContain('only after Finalize moves it to the Hub');
+  });
+
   it('renders nothing without a link', () => {
     const { container } = render(<RemoteLinkBadge link={null} />);
     expect(container.innerHTML).toBe('');

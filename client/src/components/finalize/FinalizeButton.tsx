@@ -97,6 +97,8 @@ export default function FinalizeButton({
    * refused there, so the Push button waits for a passing run.
    */
   ungatedPushAllowed = true,
+  /** False when the session ships only through Finalize (a linked project's local session). */
+  allowPush = true,
 }: any) {
   const { run, steps, phases, status, phase, activeSeconds } = useFinalizeRun({
     sessionId,
@@ -368,7 +370,7 @@ export default function FinalizeButton({
   // GitHub-backed projects still need a connected GitHub account.
   // A desktop-run session's branch lives on its machine, which the Hub's push
   // cannot reach: it ships through Finalize's hand-off instead.
-  const showPush = !!sessionId && !desktopRun && (hosted || githubConnected);
+  const showPush = !!sessionId && allowPush && !desktopRun && (hosted || githubConnected);
   const pushNeedsFinalize = !fullyValidated && !ungatedPushAllowed;
 
   // The machine review could not start the reviewer's engine: offer the ones

@@ -200,6 +200,8 @@ function SessionHeaderActions({
   projectId,
   /** Remote Hub link of the session's local project, when it has one. */
   remoteLink = null,
+  /** The active session is a linked project's local session (desktop app). */
+  localLinkedSession = false,
   desktopRunSession = null,
   /** False in the Code mode panel, whose header carries its own Review action. */
   showOnDemandReview = true,
@@ -362,7 +364,7 @@ function SessionHeaderActions({
                 {activeSessionId && !simple && (
                   <HubChatBacklinks kind="session" targetId={activeSessionId} variant="menu" />
                 )}
-                {!simple && <RemoteLinkBadge link={remoteLink} />}
+                {!simple && <RemoteLinkBadge link={remoteLink} localSession={localLinkedSession} />}
                 {!simple && runsOnLabel(desktopRunSession) && (
                   <span
                     className={`hidden sm:inline-flex flex-shrink min-w-0 max-w-[16rem] items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${

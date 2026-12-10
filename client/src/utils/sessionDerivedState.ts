@@ -46,19 +46,66 @@ export function isSessionWorktreeEnabled(session: any) {
  *   runs (`hub_runner_session`). Its name, mode, Discard and Finalize follow
  *   the Hub, while its worktree, terminal, preview, Code mode and on-demand
  *   Review are on this machine.
- * - `'local'`: a session of the desktop app's own server.
+ * - `'local-linked'`: in the desktop app, a session of the desktop app's own
+ *   server on a project linked to a Hub: its agent is one of the project's
+ *   own agents (`local: true`). It stays on this computer until Finalize moves
+ *   it to the Hub, while its agent's board and wiki are the Hub's.
+ * - `'local'`: any other session of the desktop app's own server.
  *
  * `localMode` is whether the connected server is the desktop app's bundled one.
+ * `project` is the session's project; without it a linked project's local
+ * session reads as `'local'`.
  */
-export type SessionOwnership = 'hub' | 'hub-running-here' | 'local';
+export type SessionOwnership = 'hub' | 'hub-running-here' | 'local-linked' | 'local';
 
-export function sessionOwnership(session: any, localMode: boolean): SessionOwnership {
+type OwnershipProject = {
+  remoteLink?: { gateway?: boolean | null } | null;
+  agents?: ReadonlyArray<{ id: string; local?: boolean | null }>;
+} | null;
+
+export function sessionOwnership(
+  session: any,
+  localMode: boolean,
+  project: OwnershipProject = null,
+): SessionOwnership {
   if (session?.hub_runner_session === true) return 'hub-running-here';
   if (!localMode) return 'hub';
   if (session?.runner_kind) return 'hub';
   const agentId = session?.agent_id;
   if (typeof agentId === 'string' && agentId.startsWith('hub~')) return 'hub';
+  if (
+    project?.remoteLink?.gateway &&
+    project.agents?.some((a) => a.id === agentId && a.local === true)
+  ) {
+    return 'local-linked';
+  }
   return 'local';
+}
+
+/** Tooltip of the Local badge on a linked project's local session. */
+export const LOCAL_LINKED_SESSION_TOOLTIP =
+  'Local session. It stays on this computer until you Finalize it, and web and mobile cannot see it until then. Cards it creates on the Hub board are linked to it only after Finalize moves it to the Hub.';
+
+/** Whether the session shows the Local badge: a linked project's local session. */
+export function isLocalLinkedSession(
+  session: any,
+  project: OwnershipProject,
+  localMode: boolean,
+): boolean {
+  return sessionOwnership(session, localMode, project) === 'local-linked';
+}
+
+/**
+ * Whether the Finalize strip offers its local Push. A linked project's local
+ * session ships only through Finalize, which moves it to the Hub; pushing its
+ * branch from here would leave the session behind on this computer.
+ */
+export function showSessionLocalPush(
+  session: any,
+  project: OwnershipProject,
+  localMode: boolean,
+): boolean {
+  return !isLocalLinkedSession(session, project, localMode);
 }
 
 /**
@@ -82,7 +129,8 @@ export function sessionWorktreeOnMachine(session: any): boolean {
 export function sessionWorksInPlace(session: any, project: any, localMode: boolean) {
   if (!localMode || !session || !project || project.mode === 'workflow') return false;
   if (session.sidebar_parent_id || session.worktree_path) return false;
-  if (sessionOwnership(session, localMode) !== 'local') return false;
+  const owner = sessionOwnership(session, localMode, project);
+  if (owner !== 'local' && owner !== 'local-linked') return false;
   return !isSessionWorktreeEnabled(session);
 }
 

@@ -452,6 +452,14 @@ describe('FinalizeButton', () => {
     expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
   });
 
+  it("hides Push changes for a linked project's local session", async () => {
+    render(<FinalizeButton {...baseProps} hosted allowPush={false} />);
+    await screen.findByTestId('finalize-button');
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('finalize-push-to-github-button')).toBeNull();
+  });
+
   it('shows Push changes for hosted projects even without GitHub OAuth', async () => {
     (fetchMock as any).mockResolvedValue({
       ok: true,

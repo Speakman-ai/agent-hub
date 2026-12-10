@@ -491,6 +491,8 @@ import {
   findKnownSessionRow,
   isLocalUpdateForRunnerRow,
   sessionWorksInPlace,
+  showSessionLocalPush,
+  isLocalLinkedSession,
   isSessionWorkspaceReady,
   isSessionWorktreeEnabled,
   shouldShowSessionChangesButton,
@@ -8424,6 +8426,7 @@ function HubApp({
             hosted={activeChatProject?.gitHost === 'agenthub'}
             isResolveSession={isResolvePrSessionTitle(activeSession?.name)}
             ungatedPushAllowed={sessionAllowsUngatedPush(activeSession)}
+            allowPush={showSessionLocalPush(activeSession, activeChatProject, isDesktopLocalUi())}
             desktopRun={
               activeRunsOnDesktop
                 ? {
@@ -8570,6 +8573,11 @@ function HubApp({
         projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.remoteLink ??
         null
       }
+      localLinkedSession={isLocalLinkedSession(
+        activeSession,
+        activeChatProject,
+        isDesktopLocalUi(),
+      )}
       desktopRunSession={activeSession ?? null}
       showOnDemandReview
       showToast={showToast}
