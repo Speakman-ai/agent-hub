@@ -4,8 +4,10 @@ import { desktopRunControlBlock } from '@shared/utils/desktopRunModes';
 import { onDemandReviewAvailability } from '@shared/utils/onDemandReview';
 import {
   findKnownSessionRow,
+  isLocalLinkedSession,
   isLocalUpdateForRunnerRow,
   sessionOwnership,
+  showSessionLocalPush,
   sessionWorksInPlace,
   shouldShowSessionChangesButton,
   showSessionDiscardAction,
@@ -70,6 +72,17 @@ const localRow = {
   worktree_path: '/projects/p/.worktrees/loc-1',
 };
 const localInPlaceRow = { ...localRow, id: 'loc-2', use_worktree: 0, worktree_path: null };
+// A local session of a project linked to a Hub, on the project's own agent.
+const linkedProject = {
+  id: 'p',
+  mode: 'code',
+  remoteLink: { gateway: true },
+  agents: [
+    { id: 'hub~0123456789ab~dev', local: false },
+    { id: 'local-dev', local: true },
+  ],
+};
+const unlinkedProject = { id: 'p', mode: 'code', agents: [{ id: 'local-dev' }] };
 
 const build = { isWorkflowProject: false, consultActive: false };
 const consult = { isWorkflowProject: false, consultActive: true };
@@ -80,6 +93,18 @@ describe('sessionOwnership', () => {
     expect(sessionOwnership(runnerRow, true)).toBe('hub-running-here');
     expect(sessionOwnership(runnerShadowRow, true)).toBe('hub-running-here');
     expect(sessionOwnership(localRow, true)).toBe('local');
+  });
+
+  it("names a linked project's local session apart from its Hub and runner rows", () => {
+    expect(sessionOwnership(hubRow, true, linkedProject)).toBe('hub');
+    expect(sessionOwnership(runnerRow, true, linkedProject)).toBe('hub-running-here');
+    expect(sessionOwnership(runnerShadowRow, true, linkedProject)).toBe('hub-running-here');
+    expect(sessionOwnership(localRow, true, linkedProject)).toBe('local-linked');
+    expect(sessionOwnership(localRow, true, unlinkedProject)).toBe('local');
+    // A project linked without the gateway runs every session here.
+    expect(sessionOwnership(localRow, true, { ...linkedProject, remoteLink: {} })).toBe('local');
+    // Web and mobile never see these sessions as local.
+    expect(sessionOwnership(localRow, false, linkedProject)).toBe('hub');
   });
 
   it('treats every row on a Hub page as a Hub session', () => {
@@ -272,5 +297,38 @@ describe('findKnownSessionRow', () => {
     expect(findKnownSessionRow('run-1', byId, byAgent)).toBe(runnerRow);
     expect(findKnownSessionRow('nope', byId, byAgent)).toBeNull();
     expect(findKnownSessionRow(null, byId, byAgent)).toBeNull();
+  });
+});
+
+describe("toolbar of a linked project's local session", () => {
+  const localUi = { clientMachineId: MACHINE, localUi: true };
+
+  it('shows the Local badge only on that kind', () => {
+    expect(isLocalLinkedSession(localRow, linkedProject, true)).toBe(true);
+    expect(isLocalLinkedSession(localRow, unlinkedProject, true)).toBe(false);
+    expect(isLocalLinkedSession(hubRow, linkedProject, true)).toBe(false);
+    expect(isLocalLinkedSession(runnerShadowRow, linkedProject, true)).toBe(false);
+    expect(isLocalLinkedSession(localRow, linkedProject, false)).toBe(false);
+  });
+
+  it('keeps Discard, Code mode and Review like an unlinked local session', () => {
+    expect(showSessionDiscardAction({ ...build, session: localRow })).toBe(true);
+    expect(canOpenCodeModeHere(localRow, localUi)).toBe(true);
+    expect(
+      onDemandReviewAvailability(localRow, {
+        surface: 'web',
+        currentUserId: 'u1',
+        clientMachineId: MACHINE,
+        localServer: true,
+      }).show,
+    ).toBe(true);
+    expect(sessionWorksInPlace(localInPlaceRow, linkedProject, true)).toBe(true);
+  });
+
+  it('hides the local Push only for that kind', () => {
+    expect(showSessionLocalPush(localRow, linkedProject, true)).toBe(false);
+    expect(showSessionLocalPush(localRow, unlinkedProject, true)).toBe(true);
+    expect(showSessionLocalPush(hubRow, linkedProject, true)).toBe(true);
+    expect(showSessionLocalPush(localRow, linkedProject, false)).toBe(true);
   });
 });

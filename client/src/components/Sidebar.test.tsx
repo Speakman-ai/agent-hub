@@ -1711,6 +1711,11 @@ describe('Sidebar — selected project only, agents nest their run locations', (
     expect(screen.getByText('Scratch')).toBeInTheDocument();
     const local = await screen.findByTestId(`session-section-${hubDev}-local`);
     expect(within(local).getByText('Local work')).toBeInTheDocument();
+    // Only the local session carries the Local badge.
+    expect(screen.getByTestId('session-local-badge-l1').getAttribute('title')).toMatch(
+      /stays on this computer until you Finalize it/,
+    );
+    expect(screen.queryByTestId('session-local-badge-h1')).not.toBeInTheDocument();
     expect(
       within(screen.getByTestId(`session-section-${hubDev}-cloud`)).getByText('Hub work'),
     ).toBeInTheDocument();

@@ -90,6 +90,8 @@ import { hubPaneFromLegacyView, parseHubPane, type HubWorkspacePane } from '@sha
 import type { OrganizationChatTarget } from './OrganizationAgentsPanel';
 import { hubSidebarSessions } from '../utils/shellMode';
 import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
+import { isLocalLinkedSession, LOCAL_LINKED_SESSION_TOOLTIP } from '../utils/sessionDerivedState';
+import { isDesktopLocalUi } from '../utils/codeMode';
 
 const SESSION_ACTION_BTN =
   'inline-flex w-6 h-6 items-center justify-center rounded text-gray-600 hover:bg-gray-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed';
@@ -1113,6 +1115,20 @@ export default function Sidebar({
                                                       : undefined
                                                 }
                                               />
+                                              {isLocalLinkedSession(
+                                                { agent_id: owner, ...session },
+                                                project,
+                                                isDesktopLocalUi(),
+                                              ) && (
+                                                <span
+                                                  className="flex-shrink-0 rounded bg-emerald-900/60 px-1 text-[9px] font-medium uppercase tracking-wide text-emerald-300"
+                                                  title={LOCAL_LINKED_SESSION_TOOLTIP}
+                                                  aria-label="Local session"
+                                                  data-testid={`session-local-badge-${session.id}`}
+                                                >
+                                                  Local
+                                                </span>
+                                              )}
                                               {isEpicModeSession(session) && (
                                                 <span
                                                   className="flex items-center flex-shrink-0 text-violet-400"
