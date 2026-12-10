@@ -5303,6 +5303,11 @@ export interface WebSocketDeps {
   ) => () => void;
   /** Desktop app: relays session frames and events of Hub-linked projects. */
   hubGateway?: import('./hub-gateway-ws.js').HubGatewayWs;
+  /**
+   * Desktop app: whether a session id is the local runner row of a Hub
+   * session. `broadcast` leaves its UI delivery to the Hub relay.
+   */
+  isRunnerSession?: (sessionId: string) => boolean;
 }
 
 // Route Dependencies
