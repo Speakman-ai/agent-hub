@@ -987,13 +987,18 @@ describe('session, agent and message routing', () => {
         cwd: '/tmp/local-a',
         ahw: '/tmp/local-a',
       },
+      { id: 'stale-local', projectId: 'local-a', local: true },
     ]);
     expect(list.body.find((p: { id: string }) => p.id === 'plain').agents).toEqual([
       { id: 'p-dev', projectId: 'plain' },
     ]);
 
     const agents = await request(app).get('/api/agents');
-    expect(agents.body.map((x: { id: string }) => x.id)).toEqual(['p-dev', `${NS_A}hub-dev`]);
+    expect(agents.body.map((x: { id: string }) => x.id)).toEqual([
+      'p-dev',
+      `${NS_A}hub-dev`,
+      'stale-local',
+    ]);
 
     const created = await request(app).post(`/api/agents/${NS_A}hub-dev/sessions`).send({});
     expect(created.status).toBe(201);

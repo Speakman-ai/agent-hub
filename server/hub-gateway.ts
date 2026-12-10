@@ -4,6 +4,7 @@ import {
   isLocalProjectPatch,
 } from '../shared/utils/settingsScopes.js';
 import { HUB_LEVEL_API_PATH_RE } from '../shared/utils/hubLevelSurfaces.js';
+import { isHubAssistantRole } from '../shared/utils/hub.js';
 /**
  * Desktop Hub gateway: the bundled local server forwards a linked project's
  * REST calls to the Hub project it is linked to, so the desktop window only
@@ -1490,7 +1491,8 @@ async function refreshHubAgents(deps: HubGatewayDeps): Promise<void> {
   if (stale.length) await loadHubAgents(stale, now + HUB_AGENTS_TIMEOUT_MS);
 }
 
-function localAgents(t: GatewayTarget, scope: HubScope): Record<string, unknown>[] {
+/** The Hub project's agents, under ids unique on this machine and the local project. */
+function hubAgentsFor(t: GatewayTarget, scope: HubScope): Record<string, unknown>[] {
   return (hubAgents.get(gatewayLinkKey(t.link))?.agents ?? []).map((a) => ({
     ...(toLocalIds(a, scope, 'agent') as Record<string, unknown>),
     projectId: t.project.id,
@@ -1515,7 +1517,31 @@ function mergeHubProject(
   return merged;
 }
 
-/** A linked project's settings and agents come from its Hub in project lists. */
+/**
+ * The linked project's own agents (projects.json), listed after the Hub's.
+ * Sessions on them are Local sessions: they live on this computer, and their
+ * agent's board, wiki and skill calls reach the Hub through the gateway.
+ */
+function ownAgents(projectId: string, agents: unknown): Record<string, unknown>[] {
+  return (Array.isArray(agents) ? agents : [])
+    .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object')
+    .map((a) => ({ ...a, projectId, local: true }));
+}
+
+/** A project row's own agents as the local agent list shows them. */
+function projectOwnAgents(project: Project): Record<string, unknown>[] {
+  return ownAgents(
+    project.id,
+    (project.agents ?? [])
+      .filter((a) => !isHubAssistantRole(a.role))
+      .map((a) => ({ ...a, projectName: project.name, cwd: project.cwd, ahw: project.ahw })),
+  );
+}
+
+/**
+ * A linked project's settings and its Hub's agents come from the Hub in
+ * project lists; the project's own agents follow the Hub's.
+ */
 function withHubAgents(pathname: string, body: unknown, targets: GatewayTarget[]): unknown {
   if (!Array.isArray(body)) return body;
   const byId = new Map(targets.map((t) => [t.project.id, t]));
@@ -1529,13 +1555,32 @@ function withHubAgents(pathname: string, body: unknown, targets: GatewayTarget[]
       return t
         ? {
             ...mergeHubProject(p, hubAgents.get(gatewayLinkKey(t.link))?.project, scopeOf(t)),
-            agents: localAgents(t, scopeOf(t)),
+            agents: [
+              ...hubAgentsFor(t, scopeOf(t)),
+              ...ownAgents(t.project.id, (p as { agents?: unknown })?.agents),
+            ],
           }
         : p;
     });
   }
-  const kept = body.filter((a) => !byId.has((a as { projectId?: unknown })?.projectId as string));
-  return [...kept, ...targets.flatMap((t) => localAgents(t, scopeOf(t)))];
+  const linkedOf = (a: unknown) => (a as { projectId?: unknown })?.projectId as string;
+  const kept = body.filter((a) => !byId.has(linkedOf(a)));
+  return [
+    ...kept,
+    ...targets.flatMap((t) => [
+      ...hubAgentsFor(t, scopeOf(t)),
+      ...ownAgents(
+        t.project.id,
+        body.filter((a) => linkedOf(a) === t.project.id),
+      ),
+    ]),
+  ];
+}
+
+/** A linked project's agent list from its Hub, with the project's own agents after them. */
+function withOwnAgents(route: GatewayRoute, ok: boolean, body: unknown): unknown {
+  if (!route.filterAgents || !ok || !Array.isArray(body)) return body;
+  return [...body, ...projectOwnAgents(route.target.project)];
 }
 
 // ── middleware ─────────────────────────────────────────────────────────────
@@ -2002,7 +2047,7 @@ export function createHubGatewayMiddleware(
             route.projectSettings && upstream.ok
               ? body
               : markRunnerSessionRows(
-                  toLocalIds(body, scope, route.agentRoot),
+                  withOwnAgents(route, upstream.ok, toLocalIds(body, scope, route.agentRoot)),
                   deps.isRunnerSession,
                 ),
           ),
