@@ -491,6 +491,7 @@ import {
   setRunnerBusySessions,
   createRunnerSessionRow,
   isRunnerSessionRow,
+  runnerSessionProjectId,
 } from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { createHubGatewayWs, type RelayDeliveryOptions } from './hub-gateway-ws.js';
@@ -2958,9 +2959,18 @@ app.use(
     getProjects,
     hasLocalSession: (id) => !!stmts!.getSession.get(id),
     hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
-    sessionProjectId: (id) =>
-      (stmts!.getSession.get(id) as { project_id?: string | null } | undefined)?.project_id ?? null,
+    sessionProjectId: (id) => {
+      // Sessions carry no project column; a runner row records the project
+      // it runs for, any other session belongs to its agent's project.
+      const runnerProject = LOCAL_MODE ? runnerSessionProjectId(id) : null;
+      if (runnerProject) return runnerProject;
+      const session = stmts!.getSession.get(id) as { agent_id?: string } | undefined;
+      return session?.agent_id ? (findAgent(session.agent_id)?.project.id ?? null) : null;
+    },
     isRunnerSession: (id) => LOCAL_MODE && isRunnerSessionRow(id),
+    messageSessionId: (id) =>
+      (stmts!.getMessageById.get(id) as { session_id?: string | null } | undefined)?.session_id ??
+      null,
   }),
 );
 if (LOCAL_MODE) app.use(createLinkTransferBarrier({ findProject, findAgent }));

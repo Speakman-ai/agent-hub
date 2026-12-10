@@ -230,6 +230,15 @@ export function isRunnerSessionRow(sessionId: string, db = getDb()): boolean {
     .get(sessionId);
 }
 
+/** The linked local project a desktop runner row runs for, or null when it is not one. */
+export function runnerSessionProjectId(sessionId: string, db = getDb()): string | null {
+  initialize(db);
+  const row = db
+    .prepare('SELECT project_id FROM project_link_runner_sessions WHERE session_id = ?')
+    .get(sessionId) as { project_id: string } | undefined;
+  return row?.project_id ?? null;
+}
+
 /** A live admission can retain the same interaction across turns and retry delays.
  * The capability stays in host closures, never on a client-supplied chat message.
  */

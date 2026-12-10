@@ -771,7 +771,7 @@ describe('session, agent and message routing', () => {
     expect(calls().map((c) => c.url)).toEqual([`${HUB_B}/api/sessions/s-cold`]);
   });
 
-  it("sends a runner copy's settings and Finalize runs to its Hub, the rest stays local", async () => {
+  it("sends a runner copy's settings and Finalize runs to its Hub, machine surfaces stay local", async () => {
     localSessions.add('r1');
     runnerSessions.add('r1');
     sessionProjects.set('r1', 'local-a');
@@ -805,9 +805,8 @@ describe('session, agent and message routing', () => {
       `GET ${HUB_A}/api/sessions/r1/finalize-runs/latest`,
     ]);
 
-    // The runner's own reads and writes keep using the local row.
+    // Machine-owned surfaces keep using the local row.
     fetchMock.mockClear();
-    expect((await request(app).get('/api/sessions/r1')).body.local).toBe(true);
     expect((await request(app).get('/api/sessions/r1/background-shells')).body.local).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });

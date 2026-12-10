@@ -55,6 +55,7 @@ import {
 import { stripPairingCredentials } from './local-network.js';
 import { REMOTE_PROXY_TIMEOUT_MS, remoteHost } from './linked-remote.js';
 import { isCloudRunLocalSession } from './desktop-runner/turn-context.js';
+import { runnerSessionRouteOwner } from './hub-gateway-session-routes.js';
 import { collapseSessionIdList, isSingleSessionId } from './session-id-list.js';
 import type { AuthenticatedRequest } from './auth.js';
 import type { Project, ProjectRemoteLink } from './types.js';
@@ -62,7 +63,11 @@ import type { Project, ProjectRemoteLink } from './types.js';
 /** Request header naming the local project a session, agent or message id belongs to. */
 export const GATEWAY_PROJECT_HEADER = 'x-agent-hub-project';
 
-export type HubGatewayErrorCode = 'hub_offline' | 'hub_auth' | 'project_ambiguous';
+export type HubGatewayErrorCode =
+  | 'hub_offline'
+  | 'hub_auth'
+  | 'project_ambiguous'
+  | 'session_unlinked';
 export type HubGatewayStatus = 'unknown' | 'ok' | 'offline' | 'signed_out';
 
 export interface GatewayTarget {
@@ -77,10 +82,16 @@ export interface HubGatewayDeps {
   hasLocalSession: (sessionId: string) => boolean;
   /** Whether the id is a message in the local DB. */
   hasLocalMessage: (messageId: string) => boolean;
-  /** The local project of a local session, for an agent's Finalize reads. */
+  /**
+   * The local project of a local session: for a runner row, the linked
+   * project it runs for. Decides the Hub of a runner row and an agent's
+   * Finalize reads.
+   */
   sessionProjectId?: (sessionId: string) => string | null;
   /** Whether a local session row is the desktop runner's copy of a Hub session. */
   isRunnerSession?: (sessionId: string) => boolean;
+  /** The session of a local message, so a runner session's messages reach its Hub. */
+  messageSessionId?: (messageId: string) => string | null;
 }
 
 // ── link lookup ────────────────────────────────────────────────────────────
@@ -332,6 +343,17 @@ function ambiguous(targets: GatewayTarget[]): HubGatewayError {
     null,
     `More than one linked project has this id. Send the project in the ${GATEWAY_PROJECT_HEADER} header.`,
     targets.map((t) => t.project.id),
+  );
+}
+
+/** A Hub session this computer ran whose local project no longer links that Hub. */
+function runnerUnlinked(projectId: string | null): HubGatewayError {
+  return new HubGatewayError(
+    'session_unlinked',
+    409,
+    projectId,
+    null,
+    'This session belongs to a Hub project this computer is no longer linked to. Link the project again to open it.',
   );
 }
 
@@ -836,6 +858,32 @@ function agentCallerSessionId(req: Request): string | null {
 }
 
 /**
+ * Whether an agent's request names its own session (or a message of it) and
+ * that session is a runner row. Such a request follows the runner routing
+ * table like the window's, so the agent sees the Hub's session. A spawn key
+ * only ever reaches its own session this way; other sessions stay local.
+ */
+function agentOwnRunnerSessionPath(deps: HubGatewayDeps, req: Request, pathname: string): boolean {
+  const match = ID_ROUTE_RE.exec(pathname);
+  if (!match || !deps.isRunnerSession) return false;
+  const own = (req as AuthenticatedRequest).authSpawnSessionId?.trim() || agentCallerSessionId(req);
+  if (!own) return false;
+  let id: string;
+  try {
+    id = decodeURIComponent(match[2]);
+  } catch {
+    return false;
+  }
+  const sessionId =
+    match[1] === 'sessions'
+      ? id
+      : deps.hasLocalMessage(id)
+        ? (deps.messageSessionId?.(id) ?? null)
+        : null;
+  return sessionId === own && deps.hasLocalSession(own) && deps.isRunnerSession(own);
+}
+
+/**
  * The JSON body an agent's board call sends to the Hub. A Local session runs
  * under its Hub session id, so a card or epic it creates is linked to it. Any
  * other session id means nothing on the Hub and is dropped.
@@ -900,16 +948,6 @@ export function markRunnerSessionRows<T>(
 
 const ID_ROUTE_RE = /^\/api\/(sessions|messages)\/([^/]+)(\/.*)?$/;
 
-/**
- * Requests on a runner row that the Hub owns: the session's own settings
- * (mode, Finalize level, name) and its Finalize runs. Finalize runs on the
- * Hub, so a level saved only on the local copy would never reach it. The
- * runner's own writes (shells, pollers, artifacts) stay local.
- */
-function runnerRequestOnHub(method: string, tail: string): boolean {
-  if (tail === '' || tail === '/') return method === 'PATCH';
-  return tail === '/finalize-runs' || tail.startsWith('/finalize-runs/');
-}
 const HUB_SESSION_PATH_RE = /^\/api\/me\/hub-session(?:\/clear)?$/;
 const UPLOAD_PATH_RE = /^\/api\/upload(?:\/file)?\/?$/;
 const AGENT_ROUTE_RE = /^\/api\/agents\/([^/]+)(\/.*)?$/;
@@ -1320,16 +1358,33 @@ export async function resolveRoute(
   } catch {
     return null;
   }
+  // A runner row is this computer's copy of a Hub session: the Hub answers
+  // for it, and for its messages, except on the machine-owned routes.
+  const runnerSessionId =
+    root === 'sessions'
+      ? deps.hasLocalSession(id)
+        ? id
+        : null
+      : deps.hasLocalMessage(id)
+        ? (deps.messageSessionId?.(id) ?? null)
+        : null;
   const runnerOnHub =
-    root === 'sessions' &&
-    deps.hasLocalSession(id) &&
-    deps.isRunnerSession?.(id) === true &&
-    runnerRequestOnHub(method, tail);
-  const ownerDeps: HubGatewayDeps = runnerOnHub
-    ? { ...deps, hasLocalSession: (other) => other !== id && deps.hasLocalSession(other) }
-    : deps;
-  const ownerHint = hint ?? (runnerOnHub ? (deps.sessionProjectId?.(id) ?? null) : null);
-  const target = await ownerOfId(ownerDeps, KIND_BY_ROOT[root], id, ownerHint, deadlineAt);
+    runnerSessionId !== null &&
+    deps.isRunnerSession?.(runnerSessionId) === true &&
+    runnerSessionRouteOwner(method, pathname) === 'hub';
+  // The runner row names its project, and that project's Hub owns the
+  // session: no owner lookup, so a Hub that no longer has it answers 404
+  // instead of the request falling through to the local copy.
+  let target: GatewayTarget | null;
+  if (runnerOnHub) {
+    const projectId = deps.sessionProjectId?.(runnerSessionId!) ?? null;
+    const project = projectId ? deps.findProject(projectId) : null;
+    const link = gatewayLinkFor(project);
+    if (!project || !link) throw runnerUnlinked(projectId);
+    target = { project, link };
+  } else {
+    target = await ownerOfId(deps, KIND_BY_ROOT[root], id, hint, deadlineAt);
+  }
   if (!target) return null;
   const base = `/api/${root}/${encodeURIComponent(id)}`;
   // The previewed app's paths are its own: nothing in them is a Hub id.
@@ -1795,8 +1850,12 @@ export function createHubGatewayMiddleware(
       : null;
     // Agents reach a linked project's board and wiki here; every other path
     // they call stays local.
+    const agentOnRunner =
+      isAgentCaller(req) && !agentFinalize && agentOwnRunnerSessionPath(deps, req, pathname);
     const agentRest =
-      isAgentCaller(req) && !agentFinalize ? (PROJECT_ROUTE_RE.exec(pathname)?.[2] ?? '') : null;
+      isAgentCaller(req) && !agentFinalize && !agentOnRunner
+        ? (PROJECT_ROUTE_RE.exec(pathname)?.[2] ?? '')
+        : null;
     // That includes Hub-level surfaces: an agent's are the machine's it runs on.
     if (agentRest !== null && !isAgentGatewayPath(agentRest, req.method)) return next();
     if (

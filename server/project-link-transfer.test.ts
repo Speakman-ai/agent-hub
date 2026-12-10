@@ -13,6 +13,7 @@ import {
   createLinkTransferBarrier,
   createRunnerSessionRow,
   isRunnerSessionRow,
+  runnerSessionProjectId,
   getLinkTransfer,
   saveLinkTransfer,
   transferImportQuery,
@@ -499,6 +500,9 @@ describe('durable local project upload', () => {
     );
     expect(isRunnerSessionRow(runnerId)).toBe(true);
     expect(isRunnerSessionRow(randomUUID())).toBe(false);
+    // The gateway routes a runner row to this project's Hub.
+    expect(runnerSessionProjectId(runnerId)).toBe(project.id);
+    expect(runnerSessionProjectId(randomUUID())).toBeNull();
     const app = express();
     app.use(express.json());
     app.use(
