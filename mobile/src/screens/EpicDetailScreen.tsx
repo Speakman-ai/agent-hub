@@ -1,3 +1,4 @@
+import { DEFAULT_TICKETS_AT_ONCE } from '@shared/utils/epicConcurrency';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
@@ -40,7 +41,7 @@ function phaseFormFromRow(phase: any) {
   return {
     autonomous: phase?.autonomous ? 1 : 0,
     autonomous_interval: phase?.autonomous_interval || 5,
-    autonomous_max_concurrent: phase?.autonomous_max_concurrent || 1,
+    autonomous_max_concurrent: phase?.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE,
     autonomous_model: phase?.autonomous_model || '',
     autonomous_send_it: phase?.autonomous_send_it === 0 ? 0 : 1,
   };
@@ -437,21 +438,23 @@ export function PhaseCard({
                     onFormChange?.(phase.id, {
                       autonomous_max_concurrent: Math.max(
                         1,
-                        (form.autonomous_max_concurrent || 1) - 1,
+                        (form.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE) - 1,
                       ),
                     })
                   }
                 >
                   <Text style={styles.stepBtnText}>−</Text>
                 </TouchableOpacity>
-                <Text style={styles.stepValue}>{form.autonomous_max_concurrent || 1}</Text>
+                <Text style={styles.stepValue}>
+                  {form.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE}
+                </Text>
                 <TouchableOpacity
                   style={styles.stepBtn}
                   onPress={() =>
                     onFormChange?.(phase.id, {
                       autonomous_max_concurrent: Math.min(
                         10,
-                        (form.autonomous_max_concurrent || 1) + 1,
+                        (form.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE) + 1,
                       ),
                     })
                   }

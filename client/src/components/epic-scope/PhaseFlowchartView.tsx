@@ -1,3 +1,4 @@
+import { DEFAULT_TICKETS_AT_ONCE } from '@shared/utils/epicConcurrency';
 import { useState } from 'react';
 import {
   ArrowRight,
@@ -181,7 +182,7 @@ function PhaseColumn({
   });
   const autonomous = !!phaseForm?.autonomous;
   const autoMerge = phaseForm?.autonomous_send_it === 1;
-  const maxConcurrent = phaseForm?.autonomous_max_concurrent ?? 1;
+  const maxConcurrent = phaseForm?.autonomous_max_concurrent ?? DEFAULT_TICKETS_AT_ONCE;
   const selectedModel = phaseForm?.autonomous_model ?? '';
   const modelOptions = autonomousModelOptions(modelConfig);
   const addingTicket = addingTicketPhaseId === phase.id;

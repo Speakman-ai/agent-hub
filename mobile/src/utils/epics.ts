@@ -1,4 +1,5 @@
 // Kanban epic helpers (mobile).
+import { DEFAULT_TICKETS_AT_ONCE } from '@shared/utils/epicConcurrency';
 import { parseCardLabels } from './kanbanLabels';
 
 /** Dedupe (case-insensitive) a comma-separated labels field into the server's
@@ -69,7 +70,7 @@ export const DEFAULT_EPIC_FORM: Record<string, any> = {
   pr_base_branch: '',
   autonomous: 0,
   autonomous_interval: 5,
-  autonomous_max_concurrent: 1,
+  autonomous_max_concurrent: DEFAULT_TICKETS_AT_ONCE,
   autonomous_model: '',
   autonomous_send_it: 0,
 };
@@ -87,7 +88,7 @@ export function epicFormFromRow(epic: any) {
     assigned_user_id: epic.assigned_user_id || '',
     autonomous: epic.autonomous ? 1 : 0,
     autonomous_interval: epic.autonomous_interval || 5,
-    autonomous_max_concurrent: epic.autonomous_max_concurrent || 1,
+    autonomous_max_concurrent: epic.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE,
     autonomous_model: epic.autonomous_model || '',
     autonomous_send_it: epic.autonomous_send_it === 0 ? 0 : 1,
     pr_base_branch: epic.pr_base_branch || '',
@@ -108,7 +109,7 @@ export function epicFormToUpdateBody(form: any) {
     color: form.color || DEFAULT_EPIC_COLOR,
     autonomous: autonomousOn,
     autonomousInterval: form.autonomous_interval || 5,
-    autonomousMaxConcurrent: form.autonomous_max_concurrent || 1,
+    autonomousMaxConcurrent: form.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE,
     autonomousModel,
     autonomousSendIt: autonomousOn && form.autonomous_send_it ? 1 : 0,
     prBaseBranch: prTrim || null,
@@ -202,7 +203,7 @@ export function phaseFormToUpdateBody(form: any) {
     description: form.description || '',
     autonomous: autonomousOn,
     autonomousInterval: form.autonomous_interval || 5,
-    autonomousMaxConcurrent: form.autonomous_max_concurrent || 1,
+    autonomousMaxConcurrent: form.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE,
     autonomousModel: rawModel || null,
     autonomousSendIt: autonomousOn && form.autonomous_send_it ? 1 : 0,
   };

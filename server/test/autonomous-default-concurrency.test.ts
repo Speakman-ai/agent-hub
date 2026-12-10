@@ -1,11 +1,7 @@
 /**
- * Regression: new autonomous epics and phases default to dispatching ONE
- * ticket at a time (`autonomous_max_concurrent = 1`).
- *
- * The default was 2; it was lowered to 1 so autonomous / Run-phase dispatch is
- * conservative by default. The create statements set the value explicitly (not
- * just via the column DEFAULT) so DBs created before the change also start new
- * epics/phases at 1.
+ * New autonomous epics and phases dispatch DEFAULT_TICKETS_AT_ONCE (2) tickets
+ * at a time. The create statements set the value explicitly (not just via the
+ * column DEFAULT) so DBs whose tables carry an older column default agree.
  */
 import type supertest from 'supertest';
 import { getRequest, createProject } from './helpers.js';
@@ -18,7 +14,7 @@ beforeAll(async () => {
 });
 
 describe('autonomous default concurrency', () => {
-  it('defaults a new epic to 1 ticket at once', async () => {
+  it('defaults a new epic to 2 tickets at once', async () => {
     const project = await createProject();
     const projectId = project.id as string;
 
@@ -28,10 +24,10 @@ describe('autonomous default concurrency', () => {
       .expect(200);
     const epic = epicRes.body as KanbanEpicRow;
 
-    expect(epic.autonomous_max_concurrent).toBe(1);
+    expect(epic.autonomous_max_concurrent).toBe(2);
   });
 
-  it('defaults a new phase to 1 ticket at once', async () => {
+  it('defaults a new phase to 2 tickets at once', async () => {
     const project = await createProject();
     const projectId = project.id as string;
 
@@ -47,6 +43,6 @@ describe('autonomous default concurrency', () => {
       .expect(200);
     const phase = phaseRes.body as KanbanPhaseRow;
 
-    expect(phase.autonomous_max_concurrent).toBe(1);
+    expect(phase.autonomous_max_concurrent).toBe(2);
   });
 });
