@@ -1369,6 +1369,16 @@ describe('override-backed advisory floors', () => {
       // inside the vulnerable `< 6.1.5` range.
       parentRange: '6.0.10',
     },
+    {
+      manifest: 'client',
+      pkg: 'katex',
+      min: '0.18.2',
+      advisory: 'GHSA-238p-pmpm-9mq7',
+      // mermaid 11 declares `^0.16.x`. 0.18 only prefixes KaTeX's CSS class
+      // names, and mermaid asks for MathML output unless `legacyMathML` is set,
+      // which MermaidDiagram never does, so the override is safe under mermaid.
+      parentRange: '^0.16.45',
+    },
   ];
 
   for (const { manifest, pkg, min, advisory, parentRange } of OVERRIDE_FLOORS) {
@@ -1500,20 +1510,6 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['roarr'],
       flags: { dev: true, optional: true },
       why: 'no sprintf-js release fixes it; the roarr logger formats its own log templates during Electron packaging, and the copy is dev-only and optional',
-    },
-    // Low severity: an *existing* prototype pollution elsewhere can bypass
-    // KaTeX's `trust` restrictions. Patched in 0.18.2. Mermaid 11 declares
-    // `^0.16.x`; mermaid 12.2 moved to `^0.18.0`, so the exit is a mermaid
-    // major upgrade rather than an override across two minor-as-major 0.x
-    // lines. Not exploitable on its own: it requires a separate pollution
-    // primitive.
-    {
-      workspace: 'client',
-      pkg: 'katex',
-      advisory: ['GHSA-238p-pmpm-9mq7'],
-      vulnerableRange: '< 0.18.2',
-      dependents: ['mermaid'],
-      why: 'the fix is on katex 0.18 and mermaid 11 declares ^0.16.x (only the mermaid 12 major reaches 0.18); the advisory is low severity and needs a pre-existing prototype pollution to matter, so forcing 0.18 under mermaid is the riskier change',
     },
     // Low severity: mergeObject() can return an object whose prototype is
     // poisoned by a `__proto__` key in the source. Vulnerable `>= 4.2.0,
