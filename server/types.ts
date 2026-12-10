@@ -108,6 +108,8 @@ export interface SessionRow {
   runner_branch?: string | null;
   /** Desktop-run sessions: the name (not path) of the folder the session works in. */
   runner_worktree_name?: string | null;
+  /** 1 after a move from the Hub: the next machine turn carries the transcript. */
+  runner_history_pending?: number | null;
   /** Who last set `finalize_automation` through the session PATCH. */
   finalize_automation_set_by?: string | null;
   /** Who last set `session_mode` through the session PATCH. */
@@ -2531,6 +2533,8 @@ export interface Stmts {
   markSessionSimpleChat: Stmt;
   setSessionDesktopRunner: Stmt;
   adoptDesktopRunSession: Stmt;
+  moveSessionToDesktop: Stmt;
+  clearSessionRunnerHistoryPending: Stmt;
   setSessionRunnerWorkspace: Stmt;
   getRecentLiveSessions: Stmt;
   updateSessionName: Stmt;

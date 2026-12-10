@@ -23,6 +23,7 @@ import {
   DESKTOP_RUNNER_IPC_IN,
   DESKTOP_RUNNER_IPC_OUT,
   DESKTOP_RUNNER_IPC_PUSH,
+  DESKTOP_RUNNER_IPC_FETCH,
   DESKTOP_RUNNER_PROTOCOL_VERSION,
   DESKTOP_RUNNER_SUBPROTOCOL,
   DESKTOP_RUNNER_TURNED_OFF_REASON,
@@ -49,6 +50,10 @@ import {
   type RemoteHubService,
 } from './remote-hub-service.js';
 import type { SessionBranchPushRequest, SessionBranchPushResult } from './session-branch-push.js';
+import type {
+  SessionBranchFetchRequest,
+  SessionBranchFetchResult,
+} from './session-branch-fetch.js';
 
 export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
@@ -314,6 +319,8 @@ export interface DesktopRunnerDeps {
    * it holds the Hub key. Absent: the app does not offer `session-handoff`.
    */
   pushBranch?: (req: SessionBranchPushRequest) => Promise<SessionBranchPushResult>;
+  /** Fetch the branch of a session moving here from the Hub into the linked repo. */
+  fetchBranch?: (req: SessionBranchFetchRequest) => Promise<SessionBranchFetchResult>;
   /** The automated turns running here changed (started, ended, stopping, switch flipped). */
   onAutomatedTurnsChange?: () => void;
   /** The first automated turn ran for this Hub on this computer. Called once per Hub, ever. */
@@ -667,6 +674,35 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
         if (!forward(unavailable)) unavailable();
         return;
       }
+      case 'adopt-branch': {
+        const refuse = (code: 'not_linked' | 'local_server_unavailable', message: string) =>
+          send(conn, {
+            type: 'adopt-result',
+            requestId: frame.requestId,
+            sessionId: frame.sessionId,
+            ok: false,
+            code,
+            message,
+          });
+        if (!deps.fetchBranch) {
+          refuse('local_server_unavailable', 'This desktop app cannot take sessions over.');
+          return;
+        }
+        if (!linked(conn, frame.remoteProjectId)) {
+          refuse(
+            'not_linked',
+            `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
+          );
+          return;
+        }
+        const unavailable = () =>
+          refuse(
+            'local_server_unavailable',
+            'The Agent Hub desktop app is not running its local server.',
+          );
+        if (!forward(unavailable)) unavailable();
+        return;
+      }
       case 'review-diff': {
         const refuse = (code: 'not_linked' | 'local_server_unavailable', message: string) =>
           send(conn, {
@@ -898,6 +934,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
           (c) =>
             (c !== 'preview-screencast' || !!deps.screencast) &&
             (c !== 'session-handoff' || !!deps.pushBranch) &&
+            (c !== 'session-adopt' || !!deps.fetchBranch) &&
             // Local Finalize ends in the hand-off push, which main runs.
             (c !== 'finalize-local' || !!deps.pushBranch),
         ),
@@ -1106,11 +1143,58 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     );
   }
 
+  /**
+   * The local server checked the linked repo for a session moving here;
+   * fetch the Hub's branch into it and tell the Hub how it went.
+   */
+  async function runFetch(msg: Record<string, unknown>) {
+    const str = (k: string) => (typeof msg[k] === 'string' ? (msg[k] as string) : '');
+    const hubUrl = str('hubUrl');
+    const requestId = str('requestId');
+    const sessionId = str('sessionId');
+    const target = msg.target === 'hub' || msg.target === 'origin' ? msg.target : null;
+    if (!connections.has(hubUrl) || !requestId || !sessionId || !target || !deps.fetchBranch) {
+      return;
+    }
+    let result: SessionBranchFetchResult;
+    try {
+      result = await deps.fetchBranch({
+        hubUrl,
+        projectId: str('remoteProjectId'),
+        target,
+        cwd: str('cwd'),
+        branch: str('branch'),
+        headSha: str('headSha'),
+      });
+    } catch (err) {
+      result = { ok: false, error: (err as Error)?.message || 'git fetch failed' };
+    }
+    const conn = connections.get(hubUrl);
+    if (!conn) return;
+    send(
+      conn,
+      result.ok
+        ? { type: 'adopt-result', requestId, sessionId, ok: true }
+        : {
+            type: 'adopt-result',
+            requestId,
+            sessionId,
+            ok: false,
+            code: 'fetch_failed',
+            message: result.error.slice(0, 4000),
+          },
+    );
+  }
+
   /** A frame the local server sent for a Hub. */
   function handleServerMessage(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
     if ((raw as { type?: unknown }).type === DESKTOP_RUNNER_IPC_PUSH) {
       void runPush(raw as Record<string, unknown>);
+      return true;
+    }
+    if ((raw as { type?: unknown }).type === DESKTOP_RUNNER_IPC_FETCH) {
+      void runFetch(raw as Record<string, unknown>);
       return true;
     }
     const msg = raw as { type?: unknown; hubUrl?: unknown; frame?: unknown };

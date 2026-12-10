@@ -47,6 +47,7 @@ import {
   shouldAutoStartFinalize,
 } from '../finalize/automation.js';
 import { finalizeLevelSetBy } from './turn-policy.js';
+import { resolveSessionPrBaseBranch } from '../kanban-pr-base.js';
 import { isAgentHubHosted, hostedRepoExists } from '../native-pr/host.js';
 import { githubRepoOfProject } from '../remote-project-link.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
@@ -146,6 +147,20 @@ function broadcastSession(deps: RouteDeps, sessionId: string, project: Project):
       session: enrichSessionForClient(row, deps.stmts, project),
     });
   }
+}
+
+/**
+ * The branches a hand-off or move must never push the session's work onto:
+ * the default branch and the session's effective PR target, including one
+ * inherited from its card or epic. The one place they are worked out.
+ */
+export function branchesNeverPushedTo(
+  stmts: Pick<RouteDeps['stmts'], 'getKanbanCardBySession' | 'getKanbanEpic'>,
+  session: Pick<SessionRow, 'id' | 'pr_base_branch'>,
+  defaultBranch: string,
+): string[] {
+  const base = resolveSessionPrBaseBranch(stmts, session) ?? '';
+  return [...new Set([defaultBranch, base])].filter(Boolean);
 }
 
 export function forwardedNote(args: {
@@ -617,12 +632,22 @@ export function startDesktopFinalizeForAutomation(
 
 class HandoffFailure extends Error {}
 
+export function movedToHubNote(args: { machine: string; branch: string; headSha: string }): string {
+  return [
+    `**Moved to the Hub from ${args.machine}.**`,
+    '',
+    `Branch \`${args.branch}\` at \`${args.headSha.slice(0, 12)}\` now runs on the Hub. ` +
+      'Messages from here on run on the Hub, from any device. The machine removes its worktree for this session, keeping it if it has uncommitted changes.',
+  ].join('\n');
+}
+
 /** The background part. Exported for tests; resolves once the hand-off settled. */
 export async function runDesktopFinalizeHandoff(
   deps: RouteDeps,
   args: {
     project: Project;
-    card: KanbanCardRow;
+    /** Null for a move without Finalize when the session has no card. */
+    card: KanbanCardRow | null;
     session: SessionRow;
     userId: string;
     target: DesktopRunnerTarget;
@@ -637,6 +662,13 @@ export async function runDesktopFinalizeHandoff(
     triggerSource?: 'ui_button' | 'agent_block';
     /** Set for automation: why it may no longer act; checked right before the push. */
     automationGate?: (forPush?: boolean) => string | null;
+    /**
+     * The owner moved the session to the Hub: no Finalize starts, and a
+     * branch with no commits past its base is fine.
+     */
+    moveOnly?: boolean;
+    /** Called instead of failing when the machine answers that it has no folder for the session. */
+    onNoFolder?: () => Promise<void>;
   } = {},
 ): Promise<void> {
   const registry = opts.registry ?? desktopRunnerRegistry;
@@ -653,10 +685,8 @@ export async function runDesktopFinalizeHandoff(
     // Resolved before the push: the machine must refuse a push that would land
     // on the default or base branch, since that publishes the work unreviewed.
     const origin = await (opts.originFor ?? defaultOriginFor)(project, userId);
-    const baseBranch = session.pr_base_branch?.trim() || null;
-    const protectedBranches = [...new Set([origin.defaultBranch, baseBranch ?? ''])].filter(
-      Boolean,
-    );
+    const baseBranch = resolveSessionPrBaseBranch(stmts, session);
+    const protectedBranches = branchesNeverPushedTo(stmts, session, origin.defaultBranch);
     // Read right before the push, after the awaits above: the level may have
     // dropped to one that only reviews, or the machine's switch gone off.
     const blocked = opts.automationGate?.(true);
@@ -674,11 +704,19 @@ export async function runDesktopFinalizeHandoff(
       },
       opts.pushTimeoutMs,
     );
+    // The machine says it never opened a folder for the session: there is
+    // nothing to push, and the caller (a move) takes it from here.
+    if (!pushed.ok && pushed.code === 'no_worktree' && opts.onNoFolder) {
+      await opts.onNoFolder();
+      return;
+    }
     if (!pushed.ok) throw new HandoffFailure(`${machine} did not push: ${pushed.message}`);
     ({ branch, headSha } = pushed);
 
     const verdict = await checkPushedBranch(origin, { branch, headSha, baseBranch });
-    if ('status' in verdict) throw new HandoffFailure(verdict.message ?? verdict.error);
+    if ('status' in verdict && !(opts.moveOnly && verdict.error === 'empty_branch')) {
+      throw new HandoffFailure(verdict.message ?? verdict.error);
+    }
 
     // Still desktop-run while the clone runs: turns are held by the claim.
     const current = stmts.getSession.get(session.id) as SessionRow | undefined;
@@ -725,7 +763,9 @@ export async function runDesktopFinalizeHandoff(
         noteId,
         session.id,
         'system',
-        forwardedNote({ machine, branch, headSha, approvedLocally: !!opts.localApprovalRunId }),
+        opts.moveOnly
+          ? movedToHubNote({ machine, branch, headSha })
+          : forwardedNote({ machine, branch, headSha, approvedLocally: !!opts.localApprovalRunId }),
         null,
         null,
         null,
@@ -734,6 +774,7 @@ export async function runDesktopFinalizeHandoff(
             machine,
             branch,
             headSha,
+            ...(opts.moveOnly ? { moved: true } : {}),
             ...(opts.localApprovalRunId ? { approvalRunId: opts.localApprovalRunId } : {}),
           },
         }),
@@ -745,11 +786,13 @@ export async function runDesktopFinalizeHandoff(
       // The Hub has the work now: the card no longer waits for a Finalize
       // press. Kept until here so a failed hand-off leaves the worker's
       // reminder and its released machine slot as they were.
-      stmts.setKanbanCardMachineWait?.run(null, null, args.card.id);
-      stmts.setKanbanCardMachineWaitOwner?.run(null, null, null, args.card.id);
+      if (args.card) {
+        stmts.setKanbanCardMachineWait?.run(null, null, args.card.id);
+        stmts.setKanbanCardMachineWaitOwner?.run(null, null, null, args.card.id);
+      }
     })();
     adopted = true;
-    if (args.card.machine_wait) deps.broadcast({ type: 'kanban_update', projectId: project.id });
+    if (args.card?.machine_wait) deps.broadcast({ type: 'kanban_update', projectId: project.id });
     // Only now: a hand-off that failed anywhere above leaves the laptop alone.
     (opts.queueCleanup ?? queueDesktopWorktreeCleanup)(beforeFlip, 'handoff', {
       pushedSha: headSha,
@@ -765,11 +808,12 @@ export async function runDesktopFinalizeHandoff(
     postNote(
       deps,
       session.id,
-      `Hand-off to the Hub failed: ${message} The session still runs on ${machine}.`,
+      `${opts.moveOnly ? 'Move' : 'Hand-off'} to the Hub failed: ${message} The session still runs on ${machine}.`,
     );
     return;
   }
 
+  if (opts.moveOnly || !args.card) return;
   const adoptedRow = stmts.getSession.get(session.id) as SessionRow;
   try {
     const started = await (opts.startFinalize ?? startFinalizeRunBackground)(deps, {

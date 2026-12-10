@@ -7,7 +7,42 @@
  * in chat mode: a seed that auto-starts would be a turn nobody sent, and the
  * other modes need Hub-side workspaces or automation.
  */
+import { desktopRunModeRefusal } from '../../shared/utils/desktopRunModes.js';
+import type { Stmts } from '../types.js';
 import { desktopRunnerRegistry, type DesktopRunnerRegistry } from './registry.js';
+
+/** Shown when an agent of this kind cannot run on a desktop machine. */
+export const DESKTOP_RUN_AGENT_REFUSAL = 'This agent cannot run sessions on a desktop machine.';
+/** Shown when a session with advisors would run on a desktop machine; chat refuses its turns. */
+export const DESKTOP_RUN_ADVISORS_REFUSAL =
+  'Advisors are not available in a session that runs on a desktop machine.';
+
+/**
+ * Why an existing session cannot run its turns on a desktop machine, or
+ * null. The one list of what a desktop-run session cannot be: the agent
+ * kind, the project kind, the mode, and advisors (chat refuses every turn of
+ * a desktop-run session that has them). Creating a session and moving one
+ * to a machine both check it; chat checks advisors again at each turn.
+ */
+export function desktopRunSessionRefusal(
+  stmts: Pick<Stmts, 'getSessionAgents'>,
+  input: {
+    sessionId: string | null;
+    agentRole: string | null;
+    workflowProject: boolean;
+    sessionMode: string | null | undefined;
+  },
+): string | null {
+  if (input.workflowProject || input.agentRole === 'qa' || input.agentRole === 'reviewer') {
+    return DESKTOP_RUN_AGENT_REFUSAL;
+  }
+  const closed = desktopRunModeRefusal(input.sessionMode);
+  if (closed) return closed;
+  if (input.sessionId && (stmts.getSessionAgents.all(input.sessionId) as unknown[]).length > 0) {
+    return DESKTOP_RUN_ADVISORS_REFUSAL;
+  }
+  return null;
+}
 
 export interface DesktopRunnerCreateInput {
   callerUserId: string | null;
@@ -37,7 +72,7 @@ export function checkDesktopRunnerCreate(
   }
   if (!input.projectId) return { status: 404, error: 'Agent not found' };
   if (input.workflowProject || input.agentRole === 'qa' || input.agentRole === 'reviewer') {
-    return { status: 400, error: 'This agent cannot run sessions on a desktop machine.' };
+    return { status: 400, error: DESKTOP_RUN_AGENT_REFUSAL };
   }
   if (input.seedMessage?.trim() || input.autoStart) {
     return {

@@ -120,6 +120,7 @@ import { createAiModelGateway } from './ai-model-gateway.js';
 import { createAiUsageStore } from './ai-usage-store.js';
 import { registerAiProviderIpc } from './ai-provider-ipc.js';
 import { pushSessionBranch } from './session-branch-push.js';
+import { fetchSessionBranch } from './session-branch-fetch.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
 import { createHubLoginWindows, HUB_LOGIN_TOKEN_CHANNEL } from './hub-login-window.js';
 import {
@@ -443,6 +444,21 @@ const desktopRunner = createDesktopRunner({
             cwd: opts.cwd,
             env: opts.env,
             stdio: ['ignore', 'ignore', 'pipe'],
+            windowsHide: true,
+          }),
+      },
+      req,
+    ),
+  fetchBranch: (req) =>
+    fetchSessionBranch(
+      {
+        env: { ...process.env, PATH: mergeElectronServerPath(process.env.PATH) },
+        getKey: (url) => remoteHubService.getKey({ url }).key,
+        spawnGit: (args, opts) =>
+          spawn('git', args, {
+            cwd: opts.cwd,
+            env: opts.env,
+            stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
           }),
       },

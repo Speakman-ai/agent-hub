@@ -7,6 +7,8 @@ import {
   desktopRunnerTurnAccessFor,
   setDesktopRunnerSystemPrompt,
 } from './turn-context.js';
+import { MovedBranchMissingError } from './local-worktree.js';
+import { memoryAdoptedBranchStore } from './adopted-branches.js';
 import {
   createLocalRunnerHost,
   DESKTOP_RUNNER_IPC_IN,
@@ -18,6 +20,7 @@ import {
 import {
   DESKTOP_RUNNER_IPC_HUB_CLOSED,
   DESKTOP_RUNNER_IPC_PUSH,
+  DESKTOP_RUNNER_IPC_FETCH,
   type HubTurnFrame,
   RUNNER_FRAME_MAX_CHARS,
   parseRunnerToHubFrame,
@@ -815,6 +818,113 @@ describe('hand-off push requests', () => {
     });
   });
 
+  it('reports a folder the push check made before the push, on every round trip', async () => {
+    const store = memoryAdoptedBranchStore();
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      sessionWorktreeExists: () => false,
+      prepareWorktree: vi.fn(async () => ({
+        kind: 'worktree' as const,
+        path: '/Users/me/wt/session-cloud-s1',
+        branch: 'feat/moved',
+        created: true,
+        note: null,
+      })),
+      currentBranch: vi.fn(async () => 'feat/moved'),
+      handoffReadiness: vi.fn(async () => ({
+        kind: 'ready' as const,
+        branch: 'feat/moved',
+        headSha: sha,
+      })),
+      removeWorktree: vi.fn(async () => ({
+        outcome: 'removed' as const,
+        branch: 'feat/moved',
+        branchKept: null,
+      })),
+    });
+    // The session ran here before, so its local row exists.
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    const host = createLocalRunnerHost(t.deps);
+    const kinds = () =>
+      (t.sent as any[]).map((m) => (m.type === DESKTOP_RUNNER_IPC_PUSH ? 'push' : m.frame?.type));
+    const adopt = (requestId: string) =>
+      host.handleMessage(
+        inbound({
+          type: 'adopt-branch',
+          requestId,
+          sessionId: 'cloud-s1',
+          remoteProjectId: 'cloud-proj',
+          target: 'hub',
+          branch: 'feat/moved',
+          headSha: sha,
+        }),
+      );
+
+    for (const round of [1, 2]) {
+      const before = t.sent.length;
+      adopt(`adopt-${round}`);
+      // Moved straight back to Cloud: the push check makes the folder.
+      host.handleMessage(inbound({ ...pushFrame, requestId: `push-${round}` }));
+      await vi.waitFor(() => expect(kinds().slice(before)).toContain('push'));
+      const order = kinds().slice(before);
+      expect(order.indexOf('workspace')).toBeGreaterThan(-1);
+      expect(order.indexOf('workspace')).toBeLessThan(order.indexOf('push'));
+      expect(
+        (t.sent as any[]).slice(before).find((m) => m.frame?.type === 'workspace')?.frame,
+      ).toMatchObject({ folderName: 'session-cloud-s1', branch: 'feat/moved' });
+      // The Hub adopted the session and cleans the folder up.
+      host.handleMessage(
+        inbound({
+          type: 'worktree-cleanup',
+          cleanupId: `c-${round}`,
+          sessionId: 'cloud-s1',
+          remoteProjectId: 'cloud-proj',
+          worktreeName: 'session-cloud-s1',
+          pushedSha: sha,
+        }),
+      );
+      await vi.waitFor(() => expect(kinds().slice(before)).toContain('worktree-cleanup-result'));
+    }
+  });
+
+  it('answers no_worktree when the moved branch and its folder are both gone', async () => {
+    const store = memoryAdoptedBranchStore();
+    store.set('cloud-s1', 'feat/gone');
+    const prepareWorktree = vi.fn(async () => {
+      throw new MovedBranchMissingError('feat/gone');
+    });
+    const handoff = vi.fn();
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      prepareWorktree,
+      handoffReadiness: handoff,
+    });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(pushFrame));
+    await vi.waitFor(() => expect(results(t.sent)).toHaveLength(1));
+    expect(prepareWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ checkoutBranch: 'feat/gone' }),
+    );
+    expect(results(t.sent)[0]).toMatchObject({ ok: false, code: 'no_worktree' });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(t.sent.some((m: any) => m.type === DESKTOP_RUNNER_IPC_PUSH)).toBe(false);
+  });
+
+  it('still fails other folder errors during a push check', async () => {
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      prepareWorktree: vi.fn(async () => {
+        throw new Error('fatal: something broke');
+      }),
+    });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(pushFrame));
+    await vi.waitFor(() => expect(results(t.sent)).toHaveLength(1));
+    expect(results(t.sent)[0]).toMatchObject({ ok: false, code: 'failed' });
+  });
+
   it('refuses a folder on the default or base branch without handing main a push', async () => {
     for (const branch of ['main', 'release']) {
       const { t, host } = setup({ kind: 'ready', branch, headSha: sha });
@@ -852,6 +962,418 @@ describe('hand-off push requests', () => {
     fresh.host.handleMessage(inbound(pushFrame));
     await vi.waitFor(() => expect(results(fresh.t.sent)).toHaveLength(1));
     expect(results(fresh.t.sent)[0]).toMatchObject({ ok: false, code: 'no_worktree' });
+  });
+});
+
+describe('moving a session here from the Hub', () => {
+  const sha = 'c'.repeat(40);
+  const adoptFrame = {
+    type: 'adopt-branch',
+    requestId: 'req-a',
+    sessionId: 'cloud-s1',
+    remoteProjectId: 'cloud-proj',
+    target: 'hub',
+    branch: 'agent-hub/dev/session-cloud',
+    headSha: sha,
+  };
+  const linkedProjects = () => [
+    {
+      id: 'local-proj',
+      cwd: '/Users/me/code/app',
+      agents: [{ id: 'local-proj-dev', role: 'dev', engine: 'claude-code' }],
+      remoteLink: { hubId: 'hub-1', hubUrl: HUB, projectId: 'cloud-proj' },
+    },
+  ];
+  const results = (sent: unknown[]) =>
+    (sent as HostOutboundMessage[])
+      .filter((m) => m.frame?.type === 'adopt-result')
+      .map((m) => m.frame);
+
+  it('forgets the local CLI conversation and hands main the fetch into the linked repo', async () => {
+    const t = makeDeps({ getProjects: linkedProjects, sessionWorktreeExists: () => false });
+    t.sessions.set('cloud-s1', {
+      id: 'cloud-s1',
+      agent_id: 'local-proj-dev',
+      engine_session_id: 'old-resume',
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(adoptFrame));
+    await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+    expect(t.sessions.get('cloud-s1')?.engine_session_id).toBeNull();
+    expect(t.sent).toEqual([
+      {
+        type: DESKTOP_RUNNER_IPC_FETCH,
+        hubUrl: HUB,
+        requestId: 'req-a',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        target: 'hub',
+        cwd: '/Users/me/code/app',
+        branch: 'agent-hub/dev/session-cloud',
+        headSha: sha,
+      },
+    ]);
+  });
+
+  it('refuses what a turn would refuse: a session deleted here, a project being unlinked', async () => {
+    const deleted = makeDeps({ getProjects: linkedProjects, sessionWorktreeExists: () => false });
+    deleted.sessions.set('cloud-s1', {
+      id: 'cloud-s1',
+      agent_id: 'local-proj-dev',
+      deleted_at: '2026-12-01 10:00:00',
+    });
+    const host = createLocalRunnerHost(deleted.deps);
+    host.handleMessage(inbound(adoptFrame));
+    await vi.waitFor(() => expect(results(deleted.sent)).toHaveLength(1));
+    expect(results(deleted.sent)[0]).toMatchObject({
+      ok: false,
+      code: 'failed',
+      message: expect.stringContaining('deleted on this computer'),
+    });
+    expect(deleted.sent.some((m: any) => m.type === DESKTOP_RUNNER_IPC_FETCH)).toBe(false);
+    // The same row refuses a turn, which is why the move must not be accepted.
+    host.handleMessage(inbound(turn({ turnId: 't-del' })));
+    await settle(deleted.sent, 't-del');
+    expect(
+      (deleted.sent as any[]).find((m) => m.frame?.type === 'turn-error')?.frame.message,
+    ).toContain('deleted on this computer');
+
+    const unlinking = makeDeps({
+      getProjects: linkedProjects,
+      runnerAdmissionClosed: () => 'This project is being unlinked on this computer.',
+    });
+    createLocalRunnerHost(unlinking.deps).handleMessage(inbound(adoptFrame));
+    await vi.waitFor(() => expect(results(unlinking.sent)).toHaveLength(1));
+    expect(results(unlinking.sent)[0]).toMatchObject({ ok: false, code: 'busy' });
+  });
+
+  it('takes a session with nothing to fetch after the same checks, and fetches nothing', async () => {
+    const store = memoryAdoptedBranchStore();
+    store.set('cloud-s1', 'feat/stale');
+    const bare = {
+      type: 'adopt-branch',
+      requestId: 'req-bare',
+      sessionId: 'cloud-s1',
+      remoteProjectId: 'cloud-proj',
+    };
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      sessionWorktreeExists: () => false,
+    });
+    t.sessions.set('cloud-s1', {
+      id: 'cloud-s1',
+      agent_id: 'local-proj-dev',
+      engine_session_id: 'old-resume',
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(bare));
+    await vi.waitFor(() => expect(results(t.sent)).toHaveLength(1));
+    expect(results(t.sent)[0]).toMatchObject({ ok: true, requestId: 'req-bare' });
+    expect(t.sent.some((m: any) => m.type === DESKTOP_RUNNER_IPC_FETCH)).toBe(false);
+    expect(t.sessions.get('cloud-s1')?.engine_session_id).toBeNull();
+    // A fresh session: no moved branch for its first folder.
+    expect(store.get('cloud-s1')).toBeNull();
+
+    const leftover = makeDeps({ getProjects: linkedProjects, sessionWorktreeExists: () => true });
+    createLocalRunnerHost(leftover.deps).handleMessage(inbound(bare));
+    await vi.waitFor(() => expect(results(leftover.sent)).toHaveLength(1));
+    expect(results(leftover.sent)[0]).toMatchObject({ ok: false, code: 'folder_exists' });
+  });
+
+  it('refuses when an old folder for the session is still here, or a turn runs', async () => {
+    const old = makeDeps({ getProjects: linkedProjects, sessionWorktreeExists: () => true });
+    createLocalRunnerHost(old.deps).handleMessage(inbound(adoptFrame));
+    await vi.waitFor(() => expect(results(old.sent)).toHaveLength(1));
+    expect(results(old.sent)).toEqual([
+      expect.objectContaining({ ok: false, code: 'folder_exists', requestId: 'req-a' }),
+    ]);
+
+    const busy = makeDeps({ getProjects: linkedProjects });
+    busy.setBusy(true);
+    createLocalRunnerHost(busy.deps).handleMessage(inbound(adoptFrame));
+    await vi.waitFor(() => expect(results(busy.sent)).toHaveLength(1));
+    expect(results(busy.sent)).toEqual([expect.objectContaining({ ok: false, code: 'busy' })]);
+  });
+
+  it('fails the turn with the retry hint when the moved branch is gone', async () => {
+    const prepareWorktree = vi.fn(async () => {
+      throw new MovedBranchMissingError('agent-hub/dev/session-cloud');
+    });
+    const t = makeDeps({ getProjects: linkedProjects, prepareWorktree });
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound(turn({ checkoutBranch: 'agent-hub/dev/session-cloud' })),
+    );
+    await settle(t.sent);
+    const error = t.sent.map((m) => m.frame).find((f) => f.type === 'turn-error');
+    expect(error).toMatchObject({
+      message: expect.stringContaining('Move the session to Cloud and back'),
+    });
+    expect(t.deps.handleChat).not.toHaveBeenCalled();
+  });
+
+  it('refuses an adoption while a folder for the session is being made on another branch', async () => {
+    const store = memoryAdoptedBranchStore();
+    let folderMade = false;
+    let finish!: () => void;
+    const prepareWorktree = vi.fn(
+      () =>
+        new Promise<{
+          kind: 'worktree';
+          path: string;
+          branch: string;
+          created: boolean;
+          note: null;
+        }>((resolve) => {
+          finish = () => {
+            folderMade = true;
+            resolve({
+              kind: 'worktree',
+              path: '/Users/me/wt/session-cloud',
+              branch: 'agent-hub/dev/old',
+              created: true,
+              note: null,
+            });
+          };
+        }),
+    );
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      prepareWorktree,
+      sessionWorktreeExists: () => folderMade,
+    });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    t.deps.ptyHost = {
+      attach: vi.fn(async () => ({ snapshot: '', detach: vi.fn() })),
+      get: vi.fn(() => ({ write: vi.fn(), resize: vi.fn(), onExit: () => () => {} })),
+    };
+    const host = createLocalRunnerHost(t.deps);
+    // The terminal starts making the folder on the old branch, slowly.
+    host.handleMessage(
+      inbound({
+        type: 'pty-open',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        cols: 80,
+        rows: 24,
+      }),
+    );
+    await vi.waitFor(() => expect(prepareWorktree).toHaveBeenCalled());
+    expect(prepareWorktree).toHaveBeenCalledWith(
+      expect.not.objectContaining({ checkoutBranch: expect.anything() }),
+    );
+
+    host.handleMessage(inbound({ ...adoptFrame, branch: 'feat/moved' }));
+    await vi.waitFor(() => expect(results(t.sent)).toHaveLength(1));
+    expect(results(t.sent)[0]).toMatchObject({ ok: false, code: 'busy' });
+    expect(t.sent.some((m: any) => m.type === DESKTOP_RUNNER_IPC_FETCH)).toBe(false);
+    expect(store.get('cloud-s1')).toBeNull();
+
+    // Once that folder exists on the old branch, a move here is refused for it.
+    finish();
+    await vi.waitFor(() => expect(t.deps.ptyHost.attach).toHaveBeenCalled());
+    host.handleMessage(inbound({ ...adoptFrame, requestId: 'req-b', branch: 'feat/moved' }));
+    await vi.waitFor(() => expect(results(t.sent)).toHaveLength(2));
+    expect(results(t.sent)[1]).toMatchObject({ ok: false, code: 'folder_exists' });
+  });
+
+  it('refuses an adoption while the previous folder cleanup is still running', async () => {
+    const store = memoryAdoptedBranchStore();
+    let finishCleanup!: () => void;
+    const removeWorktree = vi.fn(
+      () =>
+        new Promise<{ outcome: 'removed'; branch: string; branchKept: null }>((resolve) => {
+          // The folder is gone; pruning and branch deletion are still running.
+          finishCleanup = () =>
+            resolve({ outcome: 'removed', branch: 'feat/old', branchKept: null });
+        }),
+    );
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      removeWorktree,
+      sessionWorktreeExists: () => false,
+    });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(
+      inbound({
+        type: 'worktree-cleanup',
+        cleanupId: 'c1',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        worktreeName: 'session-cloud-s1',
+        pushedSha: sha,
+      }),
+    );
+    await vi.waitFor(() => expect(removeWorktree).toHaveBeenCalled());
+
+    // Moved straight back while that cleanup is still running.
+    host.handleMessage(inbound({ ...adoptFrame, branch: 'feat/moved' }));
+    await vi.waitFor(() => expect(results(t.sent)).toHaveLength(1));
+    expect(results(t.sent)[0]).toMatchObject({
+      ok: false,
+      code: 'busy',
+      message: expect.stringContaining('still removing the folder'),
+    });
+    expect(store.get('cloud-s1')).toBeNull();
+    expect(t.sent.some((m: any) => m.type === DESKTOP_RUNNER_IPC_FETCH)).toBe(false);
+
+    // Once it settled the move goes through, and its branch stays recorded.
+    finishCleanup();
+    await vi.waitFor(() =>
+      expect((t.sent as any[]).some((m) => m.frame?.type === 'worktree-cleanup-result')).toBe(true),
+    );
+    host.handleMessage(inbound({ ...adoptFrame, requestId: 'req-2', branch: 'feat/moved' }));
+    await vi.waitFor(() =>
+      expect(t.sent.some((m: any) => m.type === DESKTOP_RUNNER_IPC_FETCH)).toBe(true),
+    );
+    expect(store.get('cloud-s1')).toBe('feat/moved');
+  });
+
+  it('opens the moved branch when the terminal comes first, even after a restart', async () => {
+    const store = memoryAdoptedBranchStore();
+    const prepareWorktree = vi.fn(async () => ({
+      kind: 'worktree' as const,
+      path: '/Users/me/wt/session-cloud',
+      branch: 'feat/work',
+      created: true,
+      note: null,
+    }));
+    const first = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      sessionWorktreeExists: () => false,
+    });
+    first.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    createLocalRunnerHost(first.deps).handleMessage(
+      inbound({ ...adoptFrame, branch: 'feat/work' }),
+    );
+    await vi.waitFor(() => expect(first.sent).toHaveLength(1));
+    expect(store.get('cloud-s1')).toBe('feat/work');
+
+    // The app restarted: a new host, the same store on disk.
+    const t = makeDeps({ getProjects: linkedProjects, adoptedBranches: store, prepareWorktree });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    t.deps.ptyHost = {
+      attach: vi.fn(async () => ({ snapshot: '', detach: vi.fn() })),
+      get: vi.fn(() => ({ write: vi.fn(), resize: vi.fn(), onExit: () => () => {} })),
+    };
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound({
+        type: 'pty-open',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        cols: 80,
+        rows: 24,
+      }),
+    );
+    await vi.waitFor(() => expect(prepareWorktree).toHaveBeenCalled());
+    expect(prepareWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'cloud-s1', checkoutBranch: 'feat/work' }),
+    );
+    // Kept: a replacement for this folder must reopen the moved branch too.
+    expect(store.get('cloud-s1')).toBe('feat/work');
+  });
+
+  it('reopens the moved branch after its folder was removed and the app restarted', async () => {
+    const store = memoryAdoptedBranchStore();
+    store.set('cloud-s1', 'feat/work');
+    const made = (branch: string) => ({
+      kind: 'worktree' as const,
+      path: '/Users/me/wt/session-cloud',
+      branch,
+      created: true,
+      note: null,
+    });
+    // First stint: a turn creates the folder on the moved branch.
+    const first = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      prepareWorktree: vi.fn(async () => made('feat/work')),
+    });
+    createLocalRunnerHost(first.deps).handleMessage(inbound(turn()));
+    await settle(first.sent);
+
+    // The folder was deleted by hand and the app restarted.
+    const prepareWorktree = vi.fn(async () => made('feat/work'));
+    const t = makeDeps({ getProjects: linkedProjects, adoptedBranches: store, prepareWorktree });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    t.deps.ptyHost = {
+      attach: vi.fn(async () => ({ snapshot: '', detach: vi.fn() })),
+      get: vi.fn(() => ({ write: vi.fn(), resize: vi.fn(), onExit: () => () => {} })),
+    };
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound({
+        type: 'pty-open',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        cols: 80,
+        rows: 24,
+      }),
+    );
+    await vi.waitFor(() => expect(prepareWorktree).toHaveBeenCalled());
+    expect(prepareWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ checkoutBranch: 'feat/work' }),
+    );
+  });
+
+  it('forgets the moved branch once the session folder here is cleaned up for good', async () => {
+    const store = memoryAdoptedBranchStore();
+    store.set('cloud-s1', 'feat/work');
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      adoptedBranches: store,
+      removeWorktree: vi.fn(async () => ({
+        outcome: 'removed' as const,
+        branch: 'feat/work',
+        branchKept: null,
+      })),
+    });
+    t.sessions.set('cloud-s1', { id: 'cloud-s1', agent_id: 'local-proj-dev' });
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound({
+        type: 'worktree-cleanup',
+        cleanupId: 'c1',
+        sessionId: 'cloud-s1',
+        remoteProjectId: 'cloud-proj',
+        worktreeName: 'session-cloud-s1',
+        pushedSha: null,
+      }),
+    );
+    await vi.waitFor(() => expect(store.get('cloud-s1')).toBeNull());
+  });
+
+  it('keeps the moved branch recorded when its worktree could not be made', async () => {
+    const store = memoryAdoptedBranchStore();
+    store.set('cloud-s1', 'feat/work');
+    const prepareWorktree = vi.fn(async () => {
+      throw new MovedBranchMissingError('feat/work');
+    });
+    const t = makeDeps({ getProjects: linkedProjects, adoptedBranches: store, prepareWorktree });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(turn()));
+    await settle(t.sent);
+    expect(prepareWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ checkoutBranch: 'feat/work' }),
+    );
+    expect(store.get('cloud-s1')).toBe('feat/work');
+  });
+
+  it('passes the moved branch to the first worktree of a turn', async () => {
+    const prepareWorktree = vi.fn(async () => ({
+      kind: 'worktree' as const,
+      path: '/Users/me/wt/session-cloud',
+      branch: 'agent-hub/dev/session-cloud',
+      created: true,
+      note: null,
+    }));
+    const t = makeDeps({ getProjects: linkedProjects, prepareWorktree });
+    createLocalRunnerHost(t.deps).handleMessage(
+      inbound(turn({ checkoutBranch: 'agent-hub/dev/session-cloud' })),
+    );
+    await settle(t.sent);
+    expect(prepareWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ checkoutBranch: 'agent-hub/dev/session-cloud' }),
+    );
   });
 });
 

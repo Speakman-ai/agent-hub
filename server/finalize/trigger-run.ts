@@ -556,6 +556,20 @@ async function kickoffFinalizeRunExclusive(
       finalizeLockBaselineRunIds.delete(current.id);
       return { kind: 'error', error: 'session_not_found', message: 'Session not found.' };
     }
+    // A session move may have held the lock: the checkout this kickoff
+    // waited for is gone (now run on a machine) or replaced.
+    if (
+      desktopRunnerTarget(refreshed) !== null ||
+      refreshed.worktree_path !== current.worktree_path
+    ) {
+      releaseSessionWorktreeLock(current.id, 'finalize');
+      finalizeLockBaselineRunIds.delete(current.id);
+      return {
+        kind: 'error',
+        error: 'session_moved',
+        message: 'The session moved while Finalize waited for its worktree. Start Finalize again.',
+      };
+    }
     session = refreshed;
   }
 

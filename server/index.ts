@@ -456,8 +456,10 @@ import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
 import { createDesktopSitePolicyHub } from './desktop-runner/hub-site-policy.js';
 import { createDesktopFlowSecretsHub } from './desktop-runner/hub-flow-secrets.js';
 import { createDesktopWorkspaceHub } from './desktop-runner/hub-workspace.js';
+import { createAdoptedBranchStore } from './desktop-runner/adopted-branches.js';
 import {
   ensureLocalSessionWorktree,
+  localSessionWorktreePath,
   removeLocalSessionWorktree,
 } from './desktop-runner/local-worktree.js';
 import {
@@ -3942,6 +3944,17 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         provisionDependencies: (repoDir, worktreeDir) =>
           provisionCheckoutDependencies(repoDir, worktreeDir),
       }),
+    adoptedBranches: createAdoptedBranchStore(
+      path.join(config.dataDir, 'runner-adopted-branches.json'),
+    ),
+    sessionWorktreeExists: (projectId, sessionId) =>
+      existsSync(
+        localSessionWorktreePath(
+          path.join(config.dataDir, 'runner-worktrees'),
+          projectId,
+          sessionId,
+        ),
+      ),
     removeWorktree: (args) =>
       removeLocalSessionWorktree({
         ...args,

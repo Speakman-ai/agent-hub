@@ -56,6 +56,8 @@ export function redactSecret(text: string, secret: string): string {
 }
 
 export interface GitChildLike {
+  /** Present when the caller piped stdout. */
+  stdout?: { on(event: 'data', listener: (chunk: Buffer | string) => void): unknown } | null;
   stderr: { on(event: 'data', listener: (chunk: Buffer | string) => void): unknown } | null;
   on(event: 'close', listener: (code: number | null) => void): unknown;
   on(event: 'error', listener: (err: Error) => void): unknown;

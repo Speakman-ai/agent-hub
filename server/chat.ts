@@ -58,6 +58,7 @@ import {
   desktopTurnNeverRan,
 } from './desktop-runner/cloud-turn.js';
 import { desktopTurnAccess } from './desktop-runner/turn-access.js';
+import { DESKTOP_RUN_ADVISORS_REFUSAL } from './desktop-runner/session-create.js';
 import { DEFAULT_SKILLS_DIR } from './routes/skills.js';
 import {
   DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE,
@@ -81,6 +82,10 @@ import {
 } from './desktop-runner/turn-policy.js';
 import { pollerSkipFromDecision } from './session-pollers/session-poller-scheduler.js';
 import { historyForBootstrap } from './session-handoff-messages.js';
+import {
+  SESSION_MOVE_IN_FLIGHT_MESSAGE,
+  sessionMoveInFlight,
+} from './desktop-runner/session-move.js';
 import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
 import { organizationSessionCwd } from './organization-sessions.js';
@@ -3507,6 +3512,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         }
         reportUserMessagePersisted(false);
       };
+      // For the whole move, in either direction and through its cleanup after
+      // the switch: the session's folder is held on both sides until then.
+      if (sessionMoveInFlight(sessionId)) {
+        console.info(`[session-move] refused turn for ${sessionId}: moving`);
+        if (msg._desktopTurnSource?.kind === 'poller') {
+          skipPollerTurn('moving', SESSION_MOVE_IN_FLIGHT_MESSAGE);
+          return;
+        }
+        if (ws) {
+          ws.send(
+            JSON.stringify({ type: 'error', sessionId, error: SESSION_MOVE_IN_FLIGHT_MESSAGE }),
+          );
+        }
+        reportUserMessagePersisted(false);
+        return;
+      }
       if (desktopTarget) {
         const desktopOwnerId = getSessionOwner(sessionId);
         const decision = desktopTurnDecision(
@@ -3674,7 +3695,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           return;
         }
         if (sessionHasAdvisors(stmts!, sessionId)) {
-          const error = 'Advisors are not available in a session that runs on a desktop machine.';
+          const error = DESKTOP_RUN_ADVISORS_REFUSAL;
           if (msg._desktopTurnSource?.kind === 'poller') {
             skipPollerTurn('advisors', error);
             return;
@@ -4837,10 +4858,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (stoppedBeforeLaunch()) return;
         // The reset this turn delivers, read now (past the gate); a switch made
         // while it runs counts up again and stays due.
-        const deliveredReset = Number(
-          (stmts.getSession.get(sessionId) as SessionRow | undefined)?.conversation_reset_pending ??
-            0,
-        );
+        const desktopRow = stmts.getSession.get(sessionId) as SessionRow | undefined;
+        const deliveredReset = Number(desktopRow?.conversation_reset_pending ?? 0);
+        // Moved here from the Hub: the machine's CLI has never seen this
+        // session, so the first turn there carries its transcript.
+        const historyPending = Number(desktopRow?.runner_history_pending ?? 0) > 0;
+        const desktopMessage = historyPending
+          ? buildHistoryBootstrapPrompt(
+              historyForBootstrap(priorMessages),
+              cliContent,
+              SAFE_ARG_STRLEN_BYTES,
+            ).prompt
+          : cliContent;
         const desktopOwner = getSessionOwner(sessionId);
         if (!desktopOwner) {
           if (msg._desktopTurnSource?.kind === 'poller') {
@@ -4904,7 +4933,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             },
             engine,
             model: model || null,
-            message: cliContent,
+            message: desktopMessage,
             content,
             systemPrompt: enrichedPrompt,
             ...(desktopRules ? { rules: desktopRules } : {}),
@@ -4918,11 +4947,28 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 stmts.clearSessionConversationResetPending.run(sessionId, deliveredReset);
               } catch {}
             },
+            // The transcript reached the machine's CLI only once it answered:
+            // a turn refused by preflight or worktree setup keeps it pending
+            // for the retry.
+            ...(historyPending
+              ? {
+                  onAgentReply: () => {
+                    try {
+                      stmts.clearSessionRunnerHistoryPending.run(sessionId);
+                    } catch {}
+                  },
+                }
+              : {}),
             sessionMode: normalizeSessionMode(session!.session_mode),
             cliSessionId: session!.engine_session_id || null,
             // A new worktree on the machine starts from the PR target, as a
             // Hub worktree does.
             baseBranch: resolveSessionPrBaseBranch(stmts as Stmts, session!),
+            // Moved here from the Hub: the first worktree on the machine opens
+            // on the branch it fetched, until the machine reports its folder.
+            checkoutBranch: desktopRow?.runner_worktree_name
+              ? null
+              : (desktopRow?.runner_branch ?? null),
             devServer: localDevServerSpecFromConfig((project as Project).prEnv?.devServer),
             // The machine applies the mode's read-only flags and git block;
             // the prompt alone does not enforce them.

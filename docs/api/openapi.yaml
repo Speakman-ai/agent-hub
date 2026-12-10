@@ -24863,6 +24863,30 @@ components:
         - path
         - size
         - mtime
+    SessionMoveRequest:
+      oneOf:
+        - type: object
+          properties:
+            to:
+              type: string
+              enum:
+                - cloud
+          required:
+            - to
+        - type: object
+          properties:
+            to:
+              type: string
+              enum:
+                - machine
+            machineId:
+              type: string
+              minLength: 1
+              maxLength: 256
+              description: One of the caller's connected machines with a folder linked to the project.
+          required:
+            - to
+            - machineId
     SessionFileWriteRequest:
       type: object
       properties:
@@ -34469,6 +34493,67 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/move:
+    post:
+      tags:
+        - Sessions
+      summary: Move a session between the Hub and one of its owner's machines
+      description: "Owner only, signed in (agent keys are refused). `to: cloud` moves a desktop-run session to the Hub: the machine pushes the session's branch (everything must be committed) and the Hub checks it out into its own worktree; no Finalize starts. `to: machine` moves a Hub session to the caller's connected machine: the Hub pushes its worktree's branch (everything must be committed), the machine fetches it into its linked repo, and the session becomes desktop-run; its next turn there starts a new CLI conversation seeded with the transcript. The move runs in the background; progress and failures are posted in the session."
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionMoveRequest"
+      responses:
+        "202":
+          description: Move started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  message:
+                    type: string
+                required:
+                  - ok
+                  - message
+        "400":
+          description: Bad body, already where asked, a mode or agent that cannot run on a machine, or no git host.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "403":
+          description: Not signed in, or not the session owner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "404":
+          description: Session or agent not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "409":
+          description: Machine offline, not linked or too old, a turn is running, or a move or Finalize is in progress.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
   /api/sessions/{sessionId}/ship:
     post:
       tags:
@@ -35187,7 +35272,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "409":
-          description: "Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), an agent turn is running in the folder and may be writing files (`agent_running`), or a background shell the agent started is still running in the folder (`background_shell_running`)."
+          description: "Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), an agent turn is running in the folder and may be writing files (`agent_running`), a background shell the agent started is still running in the folder (`background_shell_running`), or the session is moving between Cloud and a computer (`session_moving`)."
           content:
             application/json:
               schema:
@@ -35199,6 +35284,7 @@ paths:
                       - stale_version
                       - agent_running
                       - background_shell_running
+                      - session_moving
                   message:
                     type: string
                   currentVersion:

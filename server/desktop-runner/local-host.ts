@@ -43,9 +43,12 @@ import {
   DESKTOP_RUNNER_IPC_PREVIEW_RESULT,
   parsePreviewExclusionsMessage,
   DESKTOP_RUNNER_IPC_PUSH,
+  DESKTOP_RUNNER_IPC_FETCH,
   DESKTOP_RUNNER_IPC_TURN_SNAPSHOT_RESULT,
   parseHubToRunnerFrame,
   type DesktopRunnerPushRequest,
+  type DesktopRunnerFetchRequest,
+  type HubAdoptBranchFrame,
   type HubPushBranchFrame,
   type HubPreviewStartFrame,
   type HubPreviewStopFrame,
@@ -95,9 +98,11 @@ import type {
   LocalPreviewDriveResult,
   LocalPreviewManager,
 } from './local-preview.js';
+import type { AdoptedBranchStore } from './adopted-branches.js';
 import {
   currentBranch,
   gitFailureReason,
+  MovedBranchMissingError,
   handoffReadiness,
   type HandoffReadiness,
   type LocalWorktreeArgs,
@@ -328,6 +333,7 @@ export interface LocalRunnerHostDeps {
       | HostPreviewOpMessage
       | HostDevtoolsOpMessage
       | DesktopRunnerPushRequest
+      | DesktopRunnerFetchRequest
       | HostCodeModeFolderResult
       | TurnSnapshotMessage
       | {
@@ -358,9 +364,27 @@ export interface LocalRunnerHostDeps {
   prepareWorktree?: (
     args: Pick<
       LocalWorktreeArgs,
-      'repoDir' | 'projectId' | 'agentId' | 'sessionId' | 'reuseOnly' | 'baseBranch'
+      | 'repoDir'
+      | 'projectId'
+      | 'agentId'
+      | 'sessionId'
+      | 'reuseOnly'
+      | 'baseBranch'
+      | 'checkoutBranch'
     >,
   ) => Promise<LocalWorktreeResult>;
+  /**
+   * Whether this machine still has a worktree folder for the session (from
+   * an earlier stint here). A session moving here from the Hub is refused
+   * then, since the old folder would be opened instead of the Hub's branch.
+   */
+  sessionWorktreeExists?: (projectId: string, sessionId: string) => boolean;
+  /**
+   * The branch each session moved here on (`adopt-branch`), until its
+   * worktree exists. Every folder this host creates for such a session opens
+   * that branch. Absent: only a turn's `checkoutBranch` is used.
+   */
+  adoptedBranches?: AdoptedBranchStore;
   /**
    * Create a local-server session's own worktree before its first turn, for
    * Code mode. Absent: such sessions are refused until a turn has made one.
@@ -518,6 +542,8 @@ class HostError extends Error {
   constructor(
     readonly code: 'not_linked' | 'busy' | 'invalid' | 'engine_unavailable' | 'failed',
     message: string,
+    /** The folder could not be made because the branch the session moved here on is gone. */
+    readonly movedBranchMissing = false,
   ) {
     super(message);
   }
@@ -776,6 +802,37 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   }
 
   /** The linked project, and the session row for `sessionId` under it (created when missing). */
+  /**
+   * Whether a Hub session may run on this machine, without changing
+   * anything: the project is linked and open for new work, and the
+   * session's local copy, if any, is live and belongs to that project. The
+   * one check both a turn (`ensureSession`) and a move here (adoption) apply,
+   * so a move is never accepted for a session whose turns would be refused.
+   */
+  function admitSession(
+    hub: { hubUrl: string; hubId: string | null },
+    args: { sessionId: string; remoteProjectId: string },
+  ): { project: HostProject; existing: HostSessionRow | null } {
+    const project = findLinkedProject(deps.getProjects(), hub, args.remoteProjectId);
+    if (!project) {
+      throw new HostError(
+        'not_linked',
+        `No folder on this computer is linked to ${args.remoteProjectId}.`,
+      );
+    }
+    const closed = deps.runnerAdmissionClosed?.(project.id);
+    if (closed) throw new HostError('busy', closed);
+    const existing = deps.getSession(args.sessionId);
+    if (existing?.deleted_at) {
+      throw new HostError('invalid', 'This session was deleted on this computer.');
+    }
+    // Never let a cloud id take over a session of another project.
+    if (existing && !project.agents.some((a) => a.id === existing.agent_id)) {
+      throw new HostError('invalid', 'This session id belongs to another local project.');
+    }
+    return { project, existing: existing ?? null };
+  }
+
   function ensureSession(
     hub: { hubUrl: string; hubId: string | null },
     args: {
@@ -787,21 +844,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       model?: string | null;
     },
   ): { project: HostProject; agentId: string } {
-    const project = findLinkedProject(deps.getProjects(), hub, args.remoteProjectId);
-    if (!project) {
-      throw new HostError(
-        'not_linked',
-        `No folder on this computer is linked to ${args.remoteProjectId}.`,
-      );
-    }
-    const closed = deps.runnerAdmissionClosed?.(project.id);
-    if (closed) throw new HostError('busy', closed);
-    const existing = deps.getSession(args.sessionId);
-    if (existing && !existing.deleted_at) {
-      // Never let a cloud id take over a session of another project.
-      if (!project.agents.some((a) => a.id === existing.agent_id)) {
-        throw new HostError('invalid', 'This session id belongs to another local project.');
-      }
+    const { project, existing } = admitSession(hub, args);
+    if (existing) {
       const model = args.engine ? args.model || deps.defaultModel(args.engine) : null;
       if (args.engine && model && (existing.engine !== args.engine || existing.model !== model)) {
         deps.setSessionEngine(args.sessionId, args.engine, model);
@@ -812,7 +856,6 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       return { project, agentId: existing.agent_id };
     }
-    if (existing) throw new HostError('invalid', 'This session was deleted on this computer.');
     const agent = chooseRunnerAgent(project, args.agentId, args.agentRole);
     if (!agent) throw new HostError('not_linked', 'The linked local project has no agent.');
     const engine = args.engine ?? agent.engine ?? 'claude-code';
@@ -885,6 +928,24 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
    * folder there, unless it already has a worktree or branch.
    */
   /** The session's folder when no git work is needed, so callers can stay synchronous. */
+  /**
+   * What is still running for a session on this machine, or null: a turn,
+   * a folder being made, or a folder cleanup. The one list adoption and
+   * cleanup both wait on, so neither starts on top of the others.
+   */
+  function sessionWorkInFlight(sessionId: string): string | null {
+    if (busySessions.has(sessionId) || deps.isSessionBusy(sessionId)) {
+      return 'A turn is running for this session on this computer.';
+    }
+    if (preparing.has(sessionId)) {
+      return 'This computer is opening a folder for this session right now.';
+    }
+    if (cleaning.has(sessionId)) {
+      return 'This computer is still removing the folder this session used before.';
+    }
+    return null;
+  }
+
   function knownFolder(project: HostProject, sessionId: string): ResolvedFolder | null {
     const repoDir = project.cwd || null;
     // A folderless linked project gets its checkout in resolveFolder.
@@ -928,6 +989,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     agentId: string,
     reuseOnly: boolean,
     baseBranch: string | null = null,
+    checkoutBranch: string | null = null,
   ): Promise<ResolvedFolder> {
     for (let removal = cleaning.get(sessionId); removal; removal = cleaning.get(sessionId)) {
       await removal;
@@ -948,6 +1010,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     }
     const prepare = deps.prepareWorktree;
     if (!prepare) return { folder: repoDir, note: null };
+    // Recorded on adoption and kept for as long as the session has a folder
+    // here: the first folder (a turn, the terminal, Code mode, the preview,
+    // before or after a restart) and any replacement for a folder removed by
+    // hand open the moved branch, never a newly cut one.
+    const adopted = deps.adoptedBranches?.get(sessionId) ?? checkoutBranch;
     const promise = (async (): Promise<ResolvedFolder> => {
       let result: LocalWorktreeResult;
       try {
@@ -958,12 +1025,16 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
           sessionId,
           reuseOnly,
           ...(baseBranch ? { baseBranch } : {}),
+          ...(adopted ? { checkoutBranch: adopted } : {}),
         });
       } catch (err) {
         // Git's message names local paths; only a fixed reason goes to the Hub.
         logger.warn(
           `[desktop-runner] session worktree for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
         );
+        if (err instanceof MovedBranchMissingError) {
+          throw new HostError('failed', err.message, true);
+        }
         throw new HostError(
           'failed',
           `Could not create the session worktree: ${gitFailureReason(err)}. Details are in the desktop app's log.`,
@@ -1009,6 +1080,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const hubKey = hubKeyOf({ hubUrl });
     // Checked after the await too: the connection may have ended meanwhile.
     if (closedHubs.has(hubKey)) return;
+    // A moved session follows the branch its folder is on, so a replacement
+    // folder reopens the branch the work went to.
+    if (branch && deps.adoptedBranches) {
+      const recorded = deps.adoptedBranches.get(sessionId);
+      if (recorded && recorded !== branch) deps.adoptedBranches.set(sessionId, branch);
+    }
     const folderName = path.basename(folder);
     const value = `${folderName}\n${branch ?? ''}`;
     const last = reported.get(sessionId);
@@ -1869,7 +1946,14 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       const { folder, note } =
         knownFolder(project, sessionId) ??
-        (await resolveFolder(project, sessionId, agentId, reuseOnly, frame.baseBranch ?? null));
+        (await resolveFolder(
+          project,
+          sessionId,
+          agentId,
+          reuseOnly,
+          frame.baseBranch ?? null,
+          frame.checkoutBranch ?? null,
+        ));
       state.folder = folder;
       if (!state.detached && deps.prepareWorktree) {
         await reportWorkspace(hub.hubUrl, sessionId, folder, note);
@@ -2462,6 +2546,86 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   }
 
   /**
+   * The Hub is moving a session to this machine. Check that the linked repo
+   * can take it (no turn running, no old folder for the session), forget the
+   * local CLI conversation, then hand the fetch to main, which holds the Hub
+   * key and answers the Hub itself.
+   */
+  function adoptBranch(hub: { hubUrl: string; hubId: string | null }, frame: HubAdoptBranchFrame) {
+    const { requestId, sessionId } = frame;
+    const fail = (code: 'not_linked' | 'busy' | 'folder_exists' | 'failed', message: string) =>
+      out(hub.hubUrl, {
+        type: 'adopt-result',
+        requestId,
+        sessionId,
+        ok: false,
+        code,
+        message: redact(message),
+      });
+    let project: HostProject;
+    let existing: HostSessionRow | null;
+    try {
+      ({ project, existing } = admitSession(hub, frame));
+    } catch (err) {
+      const e = err as HostError;
+      fail(
+        e.code === 'not_linked' ? 'not_linked' : e.code === 'busy' ? 'busy' : 'failed',
+        e.message || 'This computer cannot take the session.',
+      );
+      return;
+    }
+    if (!project.cwd) {
+      fail('not_linked', `No folder on this computer is linked to ${frame.remoteProjectId}.`);
+      return;
+    }
+    // Anything still settling for this session here would finish on the
+    // state from before this adoption: a folder being made read the branch
+    // it opens, and a cleanup still running drops the recorded branch when it
+    // ends. Refused until it settles; work started after this point reads
+    // the adopted branch recorded below.
+    const inFlight = sessionWorkInFlight(sessionId);
+    if (inFlight) {
+      fail('busy', `${inFlight} Wait for it to finish, then move again.`);
+      return;
+    }
+    const cached = worktrees.get(sessionId);
+    if ((cached && existsSync(cached)) || deps.sessionWorktreeExists?.(project.id, sessionId)) {
+      fail(
+        'folder_exists',
+        'This computer still has a folder for this session from before, with changes that were never moved. Remove it (or commit and move them first), then try again.',
+      );
+      return;
+    }
+    // Its next turn starts a new conversation seeded by the Hub.
+    if (existing) deps.setEngineSessionId(sessionId, null);
+    // The Hub starts this session with no folder recorded for this machine:
+    // the next folder report must go out even if it matches an earlier one.
+    reported.delete(sessionId);
+    if (!frame.branch) {
+      // Nothing to fetch: the first folder is cut fresh, as for a new session.
+      deps.adoptedBranches?.delete(sessionId);
+      out(hub.hubUrl, { type: 'adopt-result', requestId, sessionId, ok: true });
+      return;
+    }
+    deps.adoptedBranches?.set(sessionId, frame.branch);
+    try {
+      deps.send({
+        type: DESKTOP_RUNNER_IPC_FETCH,
+        hubUrl: hub.hubUrl,
+        requestId,
+        sessionId,
+        remoteProjectId: frame.remoteProjectId,
+        target: frame.target,
+        cwd: project.cwd,
+        branch: frame.branch,
+        headSha: frame.headSha,
+      });
+    } catch (err) {
+      fail('failed', (err as Error)?.message || 'Could not reach the desktop app.');
+    }
+  }
+
+  /**
    * The Hub wants the session's branch for Finalize. Check the folder here
    * (no turn running, everything committed, a branch checked out), then hand
    * the push to main, which holds the Hub key and answers the Hub itself.
@@ -2525,6 +2689,16 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       readiness = await (deps.handoffReadiness ?? handoffReadiness)(folder);
     } catch (err) {
+      // No folder here and the branch it would open is gone: there is no
+      // work on this computer to push. Saying so (not a failure) lets the Hub
+      // move the session over from the branch it still has.
+      if (err instanceof HostError && err.movedBranchMissing) {
+        fail(
+          'no_worktree',
+          'This session has no folder on this computer and the branch it moved here on is gone, so there is nothing to push.',
+        );
+        return;
+      }
       logger.warn(
         `[desktop-runner] hand-off check for ${sessionId} failed: ${(err as Error)?.message ?? err}`,
       );
@@ -2553,6 +2727,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       );
       return;
     }
+    // The check may have just made the folder (a session moved here that ran
+    // no turn yet). The Hub learns of it before the push result, on the same
+    // connection, so the hand-off queues the folder's cleanup.
+    await reportWorkspace(hub.hubUrl, sessionId, folder);
     // The checks awaited git: a turn may have started meanwhile.
     if (isBusy()) {
       fail('busy', 'A turn is running for this session on this computer. Wait for it to finish.');
@@ -2759,11 +2937,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       reply('refused', 'This session id belongs to another local project.');
       return;
     }
-    const inUse = () =>
-      cleaning.has(sessionId) ||
-      busySessions.has(sessionId) ||
-      deps.isSessionBusy(sessionId) ||
-      preparing.has(sessionId);
+    const inUse = () => sessionWorkInFlight(sessionId) !== null;
     if (inUse()) {
       reply('busy', 'A turn or setup is running in this session on this computer.');
       return;
@@ -2844,6 +3018,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         return;
       case 'missing':
       case 'removed': {
+        // The session's folder here is gone for good (archived, deleted or
+        // moved away); a later move here records its branch anew.
+        deps.adoptedBranches?.delete(sessionId);
         if (result.outcome === 'missing') {
           reply('missing', `${worktreeName} was already gone.`);
           return;
@@ -2964,6 +3141,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         break;
       case 'review-diff':
         void reviewDiff(hub, frame);
+        break;
+      case 'adopt-branch':
+        adoptBranch(hub, frame);
         break;
       case 'review-branches':
         void reviewBranches(hub, frame);

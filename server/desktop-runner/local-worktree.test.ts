@@ -10,6 +10,7 @@ import {
   handoffReadiness,
   localSessionBranchName,
   localSessionWorktreePath,
+  MovedBranchMissingError,
 } from './local-worktree.js';
 
 const SESSION = '1234abcd-0000-4000-8000-000000000000';
@@ -232,6 +233,51 @@ describe('ensureLocalSessionWorktree', () => {
       kind: 'in-place',
       reason: 'not-git',
     });
+  });
+
+  it('opens the worktree on the branch a session moved here on', async () => {
+    git(upstream, 'checkout', '-q', '-b', 'agent-hub/proj-dev/session-hubwork');
+    commit(upstream, 'hub.txt', 'from the hub');
+    git(upstream, 'push', '-q', 'origin', 'agent-hub/proj-dev/session-hubwork');
+    // What main's fetch on `adopt-branch` leaves: a local branch of that name.
+    git(
+      linked,
+      'fetch',
+      '-q',
+      'origin',
+      'refs/heads/agent-hub/proj-dev/session-hubwork:refs/heads/agent-hub/proj-dev/session-hubwork',
+    );
+    const r = await ensureLocalSessionWorktree(
+      args({ checkoutBranch: 'agent-hub/proj-dev/session-hubwork' }),
+    );
+    expect(r).toMatchObject({
+      kind: 'worktree',
+      created: true,
+      branch: 'agent-hub/proj-dev/session-hubwork',
+    });
+    if (r.kind !== 'worktree') throw new Error('expected a worktree');
+    expect(existsSync(path.join(r.path, 'hub.txt'))).toBe(true);
+    await expect(currentBranch(r.path)).resolves.toBe('agent-hub/proj-dev/session-hubwork');
+  });
+
+  it('fetches the moved branch again from origin when the local copy was deleted', async () => {
+    const moved = localSessionBranchName(AGENT, SESSION);
+    git(upstream, 'checkout', '-q', '-b', moved);
+    commit(upstream, 'moved.txt', 'moved work');
+    git(upstream, 'push', '-q', 'origin', moved);
+    const r = await ensureLocalSessionWorktree(args({ checkoutBranch: moved }));
+    expect(r).toMatchObject({ kind: 'worktree', branch: moved, created: true });
+    if (r.kind !== 'worktree') throw new Error('expected a worktree');
+    expect(existsSync(path.join(r.path, 'moved.txt'))).toBe(true);
+  });
+
+  it('refuses instead of opening a new branch when the moved branch is nowhere', async () => {
+    const moved = localSessionBranchName(AGENT, SESSION);
+    await expect(ensureLocalSessionWorktree(args({ checkoutBranch: moved }))).rejects.toThrow(
+      MovedBranchMissingError,
+    );
+    expect(existsSync(localSessionWorktreePath(root, 'proj', SESSION))).toBe(false);
+    expect(() => git(linked, 'rev-parse', '--verify', `refs/heads/${moved}`)).toThrow();
   });
 
   it('reuse-only never cuts a new branch', async () => {

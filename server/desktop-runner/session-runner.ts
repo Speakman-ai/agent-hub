@@ -313,4 +313,4 @@ export function desktopHandoffInFlight(sessionId: string): boolean {
 }
 
 export const DESKTOP_HANDOFF_IN_FLIGHT_MESSAGE =
-  'This session is being handed off to the Hub for Finalize. Wait for the hand-off to finish.';
+  'This session is moving to the Hub. Wait for the move to finish.';

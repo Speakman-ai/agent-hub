@@ -4072,6 +4072,14 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE sessions ADD COLUMN runner_worktree_name TEXT DEFAULT NULL');
   }
 
+  // A session moved from the Hub to a machine: its next machine turn carries
+  // the Hub transcript, since the machine's CLI has never seen it.
+  try {
+    db.prepare('SELECT runner_history_pending FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE sessions ADD COLUMN runner_history_pending INTEGER NOT NULL DEFAULT 0');
+  }
+
   // Every desktop machine a session or an epic was ever tied to, and every
   // epic a session was ever tied to, so text written while a machine was
   // current (an epic manager's wake naming the run target) keeps being
@@ -6395,6 +6403,17 @@ function initDb(dataDir: string): void {
     // Guarded on the machine so a raced second adoption changes nothing.
     adoptDesktopRunSession: db.prepare(
       "UPDATE sessions SET runner_kind = NULL, runner_machine_id = NULL, runner_branch = NULL, runner_worktree_name = NULL, engine_session_id = NULL, updated_at = datetime('now') WHERE id = ? AND runner_kind = 'desktop' AND runner_machine_id = ?",
+    ),
+    // A Hub session moves to the owner's machine. The Hub worktree columns are
+    // cleared (the clone is removed after this), the branch the machine
+    // fetched becomes the one its worktree opens on, and the next machine
+    // turn starts a new CLI conversation seeded with the transcript. Guarded
+    // so a session that is already desktop-run or archived does not change.
+    moveSessionToDesktop: db.prepare(
+      "UPDATE sessions SET runner_kind = 'desktop', runner_machine_id = ?, runner_machine_name = ?, runner_branch = ?, runner_worktree_name = NULL, runner_history_pending = 1, engine_session_id = NULL, conversation_reset_pending = conversation_reset_pending + 1, use_worktree = 0, worktree_path = NULL, worktree_branch = NULL, worktree_checkout_branch = NULL, updated_at = datetime('now') WHERE id = ? AND runner_kind IS NULL AND deleted_at IS NULL",
+    ),
+    clearSessionRunnerHistoryPending: db.prepare(
+      'UPDATE sessions SET runner_history_pending = 0 WHERE id = ?',
     ),
     // Used by the awaiting-input snapshot to bound the scan: only sessions a
     // user has plausibly touched in the last week can be "blocked waiting for

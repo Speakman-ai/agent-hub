@@ -987,6 +987,42 @@ features:
       - shared/utils/desktopRunWorkspace.ts
       - mobile/src/screens/ChatScreen.tsx
 
+  - id: session-move
+    name: Move a session between Cloud and your computer
+    aliases:
+      [
+        move to cloud,
+        move to computer,
+        move to this computer,
+        convert cloud session to local,
+        convert local session to cloud,
+        session move,
+      ]
+    description: >-
+      The owner of a session can move it between the Hub (Cloud) and one of their own computers without Finalize, keeping its transcript, card links and Finalize settings. In the session header (web and the desktop app) a desktop-run session shows "Move to Cloud"; a Hub session shows "Move to computer", which lists the owner's connected computers that have the project linked ("Move to this computer" first in the desktop app) or says how to connect one. Mobile shows the same actions under the composer. Only committed work moves. To Cloud: the machine pushes the session's branch, the Hub checks it out into its own worktree, a "Moved to the Hub from <machine>" note appears and the "Runs on" label goes away; the machine then removes its worktree (kept if it has uncommitted files). A session that never opened a folder on the machine moves at once. To a computer: the Hub pushes its worktree's branch, the computer fetches it into the linked repo, a "Moved to <machine>" note appears, the header reads "Runs on <machine>" and the Hub worktree is removed; the next turn on the computer opens its worktree on that branch and starts a new CLI conversation that gets the transcript as context. Uncommitted changes, a detached HEAD, the default or base branch, an offline or too old desktop app, no linked folder, a running turn, a leftover folder for the session on the computer, or a mode computers do not run refuse the move with the reason; a failed move leaves the session where it was. Messages sent while a move runs are refused with "This session is moving ...".
+    route: /#/chat
+    steps:
+      - In the desktop app, sign in to a Hub with "Allow local sessions" on and a folder linked to the project
+      - Open a Cloud session whose agent committed a change, and press Move to computer, then Move to this computer
+      - Send a message in the moved session
+      - Press Move to Cloud in its header, then send a message from a plain browser
+      - On a Cloud session with an uncommitted file, press Move to computer and pick the computer
+    proof:
+      - After moving to the computer the session shows "Moved to <machine>", its header reads "Runs on <machine>" and shows the Hub branch, and the session row sits in this computer's section
+      - The reply to the next message comes from the local CLI, refers to the earlier conversation, and the worktree contains the committed change
+      - After Move to Cloud the session shows "Moved to the Hub from <machine>", the "Runs on" label is gone and the browser's message gets a reply from the Hub
+      - The move with an uncommitted file posts "Move to <machine> failed" naming the uncommitted change and the session stays in Cloud
+    paths:
+      - server/desktop-runner/session-move.ts
+      - server/routes/sessions.ts
+      - server/routes/sessions.openapi.ts
+      - server/desktop-runner/local-host.ts
+      - server/desktop-runner/local-worktree.ts
+      - electron/session-branch-fetch.ts
+      - shared/utils/sessionMove.ts
+      - client/src/components/SessionMoveButton.tsx
+      - mobile/src/components/SessionMoveAction.tsx
+
   - id: devtools-agent-tool
     name: Agent devtools tool (inspect and drive the Code mode debug browser)
     aliases:

@@ -16,9 +16,15 @@ import {
   saveConversationAsNote,
 } from '../utils/export';
 import { CodeXml, GitBranch, Laptop, Radio } from 'lucide-react';
-import { codeModeAvailable, codeModeElsewhereReason, openCodeMode } from '../utils/codeMode';
+import {
+  codeModeAvailable,
+  codeModeElsewhereReason,
+  isDesktopLocalUi,
+  openCodeMode,
+} from '../utils/codeMode';
 import { getAuthRecord } from '../utils/auth';
 import OnDemandReviewButton from './OnDemandReviewButton';
+import SessionMoveButton from './SessionMoveButton';
 import { api } from '../utils/api';
 import { computerToolResetLabel, computerToolSourceLabel } from '@shared/utils/computerTool';
 import SessionStateIcon from './SessionStateIcon';
@@ -414,6 +420,17 @@ function SessionHeaderActions({
                     <CodeXml size={11} className="flex-shrink-0" />
                     Code mode: {codeModeElsewhereReason(desktopRunSession)}
                   </button>
+                )}
+                {!simple && activeSessionId && (
+                  <span className="hidden sm:inline-flex">
+                    <SessionMoveButton
+                      session={desktopRunSession}
+                      projectId={projectId}
+                      currentUserId={getAuthRecord()?.user?.id ?? null}
+                      available={!isDesktopLocalUi() || !!remoteLink?.gateway}
+                      showToast={showToast}
+                    />
+                  </span>
                 )}
                 {!simple && showOnDemandReview && (
                   <span className="hidden sm:inline-flex">

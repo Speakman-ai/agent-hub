@@ -41,6 +41,7 @@ import {
   PutSessionAgentModelRequestSchema,
   PutSessionAgentEngineRequestSchema,
   SessionFileWriteBody,
+  SessionMoveBody,
 } from './sessions.openapi.js';
 import {
   normalizeSessionMode,
@@ -212,6 +213,12 @@ import { enrichSessionWithAgents } from '../session-agents.js';
 import { getDesign } from '../designs-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
+import {
+  sessionMoveInFlight,
+  startMoveToHub,
+  startMoveToMachine,
+} from '../desktop-runner/session-move.js';
+
 import { CODEX_AUTO_MODEL } from '../codex-auth.js';
 import {
   readCodexModelsCacheForUser,
@@ -1665,6 +1672,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     // sessions share their project folder.
     const folder = target.io.hostPath;
     const writerActive = (): ActiveWriter | null => {
+      // A move checks, pushes and then removes this checkout: a save now
+      // would not move with the session.
+      if (sessionMoveInFlight(session.id)) return 'session_move';
       if (
         folderHasActiveWriter(
           folder,
@@ -4504,6 +4514,43 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       console.error('Follow-up session error:', err);
       res.status(500).json({ error: (err as Error).message });
     }
+  });
+
+  // Move a session between the Hub and one of its owner's machines. The
+  // work runs in the background and reports in the session stream.
+  router.post('/api/sessions/:sessionId/move', (req: Request, res: Response) => {
+    const sessionId = req.params.sessionId as string;
+    const parsed = SessionMoveBody.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ error: 'Send { to: "cloud" } or { to: "machine", machineId }.' });
+    }
+    const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+    if (!session || session.deleted_at) return res.status(404).json({ error: 'Session not found' });
+    const found = findAgent(session.agent_id);
+    if (!found) return res.status(404).json({ error: 'Agent not found' });
+    const userId = desktopCallerUserId(req);
+    const moveOpts = { teardownHubRuntime: teardownSessionRuntime };
+    const result =
+      parsed.data.to === 'cloud'
+        ? startMoveToHub(deps, { project: found.project, session, userId }, moveOpts)
+        : startMoveToMachine(
+            deps,
+            {
+              project: found.project,
+              session,
+              userId,
+              machineId: parsed.data.machineId,
+              agentRole: (found.agent as { role?: string | null }).role ?? null,
+              workflowProject: isWorkflowProject(found.project),
+            },
+            moveOpts,
+          );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.message, code: result.error });
+    }
+    return res.status(202).json({ ok: true, message: result.message });
   });
 
   router.post('/api/sessions/:sessionId/ship', async (req: Request, res: Response) => {
