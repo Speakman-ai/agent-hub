@@ -44,6 +44,7 @@ import SessionActionsMenuSheet from '../components/SessionActionsMenuSheet';
 import FinalizeBar from '../components/FinalizeBar';
 import SessionBranchControl from '../components/SessionBranchControl';
 import { OnDemandReviewAction, onDemandAskAgent } from '../components/OnDemandReview';
+import { SessionMoveAction } from '../components/SessionMoveAction';
 import SpawnedSessionsSheet from '../components/SpawnedSessionsSheet';
 import SessionDesignFilesPanel from '../components/SessionDesignFilesPanel';
 import SessionArtifactsPanel from '../components/SessionArtifactsPanel';
@@ -948,6 +949,13 @@ export default function ChatScreen({
             {!simple && !hubSession ? (
               <OnDemandReviewAction
                 session={activeSession}
+                currentUserId={getAuthRecord()?.user?.id ?? null}
+              />
+            ) : null}
+            {!simple && !hubSession ? (
+              <SessionMoveAction
+                session={activeSession}
+                projectId={activeProject?.id ?? null}
                 currentUserId={getAuthRecord()?.user?.id ?? null}
               />
             ) : null}

@@ -1764,6 +1764,45 @@ registerPath({
   },
 });
 
+export const SessionMoveBody = z
+  .discriminatedUnion('to', [
+    z.object({ to: z.literal('cloud') }),
+    z.object({
+      to: z.literal('machine'),
+      machineId: z.string().min(1).max(256).openapi({
+        description: "One of the caller's connected machines with a folder linked to the project.",
+      }),
+    }),
+  ])
+  .openapi('SessionMoveRequest');
+
+registerPath({
+  method: 'post',
+  path: '/api/sessions/{sessionId}/move',
+  tags: ['Sessions'],
+  summary: "Move a session between the Hub and one of its owner's machines",
+  description:
+    "Owner only, signed in (agent keys are refused). `to: cloud` moves a desktop-run session to the Hub: the machine pushes the session's branch (everything must be committed) and the Hub checks it out into its own worktree; no Finalize starts. `to: machine` moves a Hub session to the caller's connected machine: the Hub pushes its worktree's branch (everything must be committed), the machine fetches it into its linked repo, and the session becomes desktop-run; its next turn there starts a new CLI conversation seeded with the transcript. The move runs in the background; progress and failures are posted in the session.",
+  request: {
+    params: sessionIdParams,
+    body: { content: jsonContent(SessionMoveBody), required: true },
+  },
+  responses: {
+    202: {
+      description: 'Move started.',
+      content: jsonContent(z.object({ ok: z.literal(true), message: z.string() })),
+    },
+    400: errorResponse(
+      'Bad body, already where asked, a mode or agent that cannot run on a machine, or no git host.',
+    ),
+    403: errorResponse('Not signed in, or not the session owner.'),
+    404: errorResponse('Session or agent not found.'),
+    409: errorResponse(
+      'Machine offline, not linked or too old, a turn is running, or a move or Finalize is in progress.',
+    ),
+  },
+});
+
 registerPath({
   method: 'post',
   path: '/api/sessions/{sessionId}/ship',
@@ -2230,10 +2269,15 @@ registerPath({
     404: errorResponse('Session not found or has no worktree.'),
     409: {
       description:
-        'Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), an agent turn is running in the folder and may be writing files (`agent_running`), or a background shell the agent started is still running in the folder (`background_shell_running`).',
+        'Not saved: the file changed (or was deleted) since it was read (`stale_version`, with the current version), an agent turn is running in the folder and may be writing files (`agent_running`), a background shell the agent started is still running in the folder (`background_shell_running`), or the session is moving between Cloud and a computer (`session_moving`).',
       content: jsonContent(
         z.object({
-          error: z.enum(['stale_version', 'agent_running', 'background_shell_running']),
+          error: z.enum([
+            'stale_version',
+            'agent_running',
+            'background_shell_running',
+            'session_moving',
+          ]),
           message: z.string(),
           currentVersion: z.string().nullable().optional(),
         }),

@@ -8,7 +8,9 @@ import { getRequest, createSession } from './helpers.js';
 import { getDb } from '../db.js';
 import { routeDeps } from '../index.js';
 import { HostWorktreeIo } from '../session-env/worktree-io.js';
-import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
+import { DesktopRunnerRegistry, desktopRunnerRegistry } from '../desktop-runner/registry.js';
+import { sessionMoveInFlight, startMoveToMachine } from '../desktop-runner/session-move.js';
+import type { Project, SessionRow } from '../types.js';
 import { contentVersion } from '../session-code-files.js';
 
 let request: supertest.Agent;
@@ -96,6 +98,78 @@ describe('browser editor routes on a Hub worktree', () => {
       expect(res.body.error).toBe('agent_running');
     } finally {
       routeDeps.activeProcesses.delete(id);
+    }
+  });
+
+  it('refuses a save while the session is moving to a computer', async () => {
+    // Earlier tests leave edits behind; a move needs a clean checkout.
+    execFileSync('git', ['checkout', '--', '.'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['clean', '-fdq'], { cwd: repo, stdio: 'ignore' });
+    const session = await worktreeSession();
+    const id = session.id as string;
+    const read = await request.get(`/api/sessions/${id}/file?path=a.txt`).expect(200);
+    const registry = new DesktopRunnerRegistry();
+    registry.register(
+      {
+        userId: 'user-1',
+        machineId: 'mac-1',
+        machineName: 'Mac',
+        appVersion: '1',
+        folders: [{ remoteProjectId: 'p-move', folderName: 'app' }],
+        capabilities: ['session-adopt'],
+      },
+      { send: () => true, close: () => {} },
+    );
+    let finishFetch!: (ok: boolean) => void;
+    const fetching = new Promise<boolean>((resolve) => {
+      finishFetch = resolve;
+    });
+    const requestAdopt = vi
+      .spyOn(registry, 'requestAdopt')
+      .mockImplementation(async () =>
+        (await fetching)
+          ? { ok: true }
+          : { ok: false, code: 'failed', message: 'stopped by the test' },
+      );
+    const started = startMoveToMachine(
+      routeDeps,
+      {
+        project: {
+          id: 'p-move',
+          name: 'P',
+          githubRepo: 'owner/repo',
+          agents: [],
+        } as unknown as Project,
+        session: getDb().prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow,
+        userId: 'user-1',
+        machineId: 'mac-1',
+        agentRole: null,
+        workflowProject: false,
+      },
+      {
+        registry,
+        ownerOf: () => 'user-1',
+        originFor: async () => ({
+          where: 'test',
+          defaultBranch: 'trunk',
+          branchSha: async () => null,
+          aheadBy: async () => 0,
+        }),
+        pushHubBranch: async () => {},
+      },
+    );
+    expect(started).toMatchObject({ ok: true });
+    try {
+      await vi.waitFor(() => expect(requestAdopt).toHaveBeenCalled());
+      const res = await request
+        .put(`/api/sessions/${id}/file`)
+        .send({ path: 'a.txt', content: 'mid-move\n', version: read.body.version })
+        .expect(409);
+      expect(res.body.error).toBe('session_moving');
+      expect(readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\n');
+    } finally {
+      finishFetch(false);
+      await vi.waitFor(() => expect(sessionMoveInFlight(id)).toBe(false));
     }
   });
 

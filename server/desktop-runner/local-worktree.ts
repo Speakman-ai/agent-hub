@@ -47,6 +47,12 @@ export interface LocalWorktreeArgs {
    * when origin has no such branch.
    */
   baseBranch?: string | null;
+  /**
+   * The session moved here from the Hub on this branch, which the machine
+   * already fetched into the linked repo: open the worktree on it instead of
+   * cutting a new branch. Ignored when the repo has no such branch.
+   */
+  checkoutBranch?: string | null;
   /** Link or install dependencies in a new worktree (not awaited). */
   provisionDependencies?: (repoDir: string, worktreeDir: string) => Promise<void> | void;
   fetchTimeoutMs?: number;
@@ -152,6 +158,19 @@ function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' || process.platform === 'darwin'
     ? x.toLowerCase() === y.toLowerCase()
     : x === y;
+}
+
+/**
+ * The branch a session moved here on is gone from the linked repo and origin
+ * does not have it. The message names no local path, so it can go to the Hub.
+ */
+export class MovedBranchMissingError extends Error {
+  constructor(readonly branch: string) {
+    super(
+      `The branch ${branch} this session moved here on is not in the linked repo, and origin does not have it. Move the session to Cloud and back to fetch it again, then send your message again.`,
+    );
+    this.name = 'MovedBranchMissingError';
+  }
 }
 
 /** Same short id Hub session branches and folders use. */
@@ -298,6 +317,32 @@ export async function ensureLocalSessionWorktree(
   // A worktree folder deleted by hand leaves a stale registration that blocks re-adding it.
   await gitOk(repoDir, ['worktree', 'prune']);
 
+  // The session moved here on this branch, and its committed work exists
+  // nowhere else on this machine: open it, fetch it again from origin when
+  // the local copy went missing, or refuse. Never fall back to a new branch,
+  // which would run the session without the work it moved with.
+  const moved = args.checkoutBranch?.trim() || null;
+  if (moved) {
+    if (moved.startsWith('-')) throw new MovedBranchMissingError(moved);
+    const ref = `refs/heads/${moved}`;
+    if (!(await gitOk(repoDir, ['rev-parse', '--verify', '--quiet', ref]))) {
+      try {
+        await git(
+          repoDir,
+          ['fetch', '--quiet', '--no-tags', 'origin', `${ref}:${ref}`],
+          args.fetchTimeoutMs ?? FETCH_TIMEOUT_MS,
+        );
+      } catch (err) {
+        logGitFailure('fetch of the moved branch failed', err);
+      }
+      if (!(await gitOk(repoDir, ['rev-parse', '--verify', '--quiet', ref]))) {
+        throw new MovedBranchMissingError(moved);
+      }
+    }
+    await git(repoDir, ['worktree', 'add', wtPath, moved]);
+    provision(args, wtPath);
+    return { kind: 'worktree', path: wtPath, branch: moved, created: true, note: null };
+  }
   if (await gitOk(repoDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
     await git(repoDir, ['worktree', 'add', wtPath, branch]);
     provision(args, wtPath);

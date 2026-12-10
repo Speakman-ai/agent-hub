@@ -4587,6 +4587,11 @@ export const api = {
     fetchJSON<{ runners: SectionRunner[] }>(
       `/projects/${encodeURIComponent(projectId)}/desktop-runners`,
     ),
+  moveSession: (sessionId: string, body: { to: 'cloud' } | { to: 'machine'; machineId: string }) =>
+    fetchJSON<{ ok: true; message: string }>(`/sessions/${encodeURIComponent(sessionId)}/move`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getEpics: (projectId: any) => fetchJSON(`/projects/${projectId}/board/epics`),
   createEpic: (projectId: any, data: any) =>
     fetchJSON(`/projects/${projectId}/board/epics`, { method: 'POST', body: JSON.stringify(data) }),

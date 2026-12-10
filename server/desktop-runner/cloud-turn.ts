@@ -105,6 +105,8 @@ export interface DesktopTurnArgs {
   cliSessionId: string | null;
   /** The branch a new worktree on the machine is cut from; null for the default branch. */
   baseBranch?: string | null;
+  /** The branch the session moved here on; sent only to runners that list `session-adopt`. */
+  checkoutBranch?: string | null;
   /** The project's dev server, so the agent's `preview` start can run it on the machine. */
   devServer?: LocalDevServerSpec | null;
   /** Workspace access from the session's mode; null or absent runs unrestricted. */
@@ -123,6 +125,13 @@ export interface DesktopTurnArgs {
    * can reach the machine and still be refused before it applies one.
    */
   onConversationReset?: () => void;
+  /**
+   * Called once, when the machine's CLI first answers this turn (streamed
+   * text or an assistant message). Unlike a conversation reset, which the
+   * machine reports before its preflight and worktree setup, this means the
+   * CLI received the turn's message.
+   */
+  onAgentReply?: () => void;
   /** What started the turn when automation did; sent to the machine and stored on replies. */
   automation?: TurnAutomation | null;
   /** For a typed message: the device it came from, sent to the machine for its notice. */
@@ -236,6 +245,9 @@ export function desktopTurnNoReplyMessage(target: DesktopRunnerTarget): string {
 /** Event a desktop app sends on a turn's stream once it has dropped its conversation id. */
 export const CONVERSATION_RESET_EVENT = 'conversation_reset';
 
+/** How an error is written into the transcript as an assistant row. */
+const ERROR_ROW_PREFIX = '⚠️ Error: ';
+
 export type DesktopRunnerTurnOutcome =
   | { status: 'completed' }
   | { status: 'cancelled'; terminationReason?: ProcessTerminationReason }
@@ -311,6 +323,14 @@ async function runDesktopRunnerTurnUnsignalled(
   // Set only by text the machine sent, stored or streamed: an empty message or
   // stream event is not a reply, so a turn that ends empty is told apart.
   let replied = false;
+  let agentReplied = false;
+  const noteAgentReply = () => {
+    if (agentReplied) return;
+    agentReplied = true;
+    try {
+      args.onAgentReply?.();
+    } catch {}
+  };
 
   const storeMessage = (row: Record<string, unknown>) => {
     const id = str(row.id);
@@ -391,7 +411,7 @@ async function runDesktopRunnerTurnUnsignalled(
 
   const storeError = (messageId: string, text: string) => {
     if (stored.has(messageId)) return;
-    storeMessage({ id: messageId, role: 'assistant', content: `⚠️ Error: ${text}` });
+    storeMessage({ id: messageId, role: 'assistant', content: `${ERROR_ROW_PREFIX}${text}` });
   };
 
   let errored = false;
@@ -422,7 +442,10 @@ async function runDesktopRunnerTurnUnsignalled(
     }
     if (type === 'stream') {
       // An empty stream event is not output; only text counts as a reply.
-      if (str(event.content) || str(event.chunk)) replied = true;
+      if (str(event.content) || str(event.chunk)) {
+        replied = true;
+        noteAgentReply();
+      }
       const messageId = str(event.messageId);
       if (messageId) {
         const so = partials.get(messageId) ?? '';
@@ -441,6 +464,12 @@ async function runDesktopRunnerTurnUnsignalled(
     if (type === 'session-event') storeSessionEvent(event);
     if (MESSAGE_EVENTS.has(type) && message) {
       if (message.role === 'user') return;
+      // Only the machine's own answer counts; error rows (stored as assistant
+      // rows on both ends) do not mean the CLI received the message.
+      const content = str(message.content);
+      if (message.role === 'assistant' && content && !content.startsWith(ERROR_ROW_PREFIX)) {
+        noteAgentReply();
+      }
       storeMessage(message);
     }
     if (type === 'error') {
@@ -516,6 +545,10 @@ async function runDesktopRunnerTurnUnsignalled(
       systemPrompt: skillPaths?.systemPrompt ?? systemPrompt,
       cliSessionId: args.cliSessionId,
       ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}),
+      ...(args.checkoutBranch &&
+      deps.registry.supports(args.ownerUserId, target.machineId, 'session-adopt')
+        ? { checkoutBranch: args.checkoutBranch }
+        : {}),
       ...(args.devServer ? { devServer: args.devServer } : {}),
       ...(args.access ? { access: args.access } : {}),
       ...(args.newConversation ? { newConversation: true } : {}),

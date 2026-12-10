@@ -87,6 +87,12 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
    * (the owner's personal rules, the linked card's description).
    */
   'session-rules',
+  /**
+   * Takes a session over from the Hub: fetches the branch the Hub pushed
+   * (`adopt-branch`) into the linked repo, and opens the session's worktree
+   * on a turn's `checkoutBranch`.
+   */
+  'session-adopt',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -115,6 +121,12 @@ export const DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT = 'agenthub:desktop-runner:devto
  * Main holds the Hub key, so main runs the push and answers the Hub itself.
  */
 export const DESKTOP_RUNNER_IPC_PUSH = 'agenthub:desktop-runner:push';
+/**
+ * Server to main: fetch a branch the Hub pushed into the linked repo
+ * (`DesktopRunnerFetchRequest`). Main holds the Hub key, so main fetches and
+ * answers the Hub itself.
+ */
+export const DESKTOP_RUNNER_IPC_FETCH = 'agenthub:desktop-runner:fetch';
 /**
  * Main to server: the folder Code mode opens for a desktop-run session
  * (`{ type, id, hubUrl, hubId, sessionId, remoteProjectId }`). The path never
@@ -445,6 +457,56 @@ export interface RunnerPushResultFrame {
   headSha?: string;
   code?: PushErrorCode;
   message?: string;
+}
+
+export type AdoptErrorCode =
+  | 'not_linked'
+  | 'busy'
+  | 'folder_exists'
+  | 'fetch_failed'
+  | 'local_server_unavailable'
+  | 'failed';
+
+/**
+ * The Hub moves a session to this machine. The machine checks it can take
+ * it (linked folder, local server up, no turn running, no folder left for the
+ * session) and forgets any earlier local conversation. With a branch it also
+ * fetches `branch` (at `headSha`) from `target` into the linked repo as a
+ * local branch of the same name, which the session's first folder opens.
+ * Every move to a machine sends one, with or without a branch, and the Hub
+ * switches the session only after it succeeded.
+ */
+export type HubAdoptBranchFrame = {
+  type: 'adopt-branch';
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+} & (
+  | { target: PushTarget; branch: string; headSha: string }
+  | { target?: undefined; branch?: undefined; headSha?: undefined }
+);
+
+/** The outcome of an `adopt-branch`. */
+export interface RunnerAdoptResultFrame {
+  type: 'adopt-result';
+  requestId: string;
+  sessionId: string;
+  ok: boolean;
+  code?: AdoptErrorCode;
+  message?: string;
+}
+
+/** IPC from the local server to main: fetch the adopted branch into `cwd`, the linked repo. */
+export interface DesktopRunnerFetchRequest {
+  type: typeof DESKTOP_RUNNER_IPC_FETCH;
+  hubUrl: string;
+  requestId: string;
+  sessionId: string;
+  remoteProjectId: string;
+  target: PushTarget;
+  cwd: string;
+  branch: string;
+  headSha: string;
 }
 
 /**
@@ -1038,6 +1100,12 @@ export interface HubTurnFrame {
    * existing worktree is never moved.
    */
   baseBranch?: string | null;
+  /**
+   * The session moved here from the Hub on this branch: a new session
+   * worktree checks it out (the machine fetched it on `adopt-branch`)
+   * instead of cutting a new branch. An existing worktree is never moved.
+   */
+  checkoutBranch?: string | null;
 }
 
 /** The reviewer prompt pieces, built on the Hub. */
@@ -1442,6 +1510,7 @@ export type RunnerToHubFrame =
   | RunnerVerifyEvidenceFrame
   | RunnerWorkspaceFrame
   | RunnerPushResultFrame
+  | RunnerAdoptResultFrame
   | RunnerWorktreeCleanupResultFrame
   | RunnerWorktreeCleanupConfirmFrame
   | RunnerReviewDiffResultFrame
@@ -1473,6 +1542,7 @@ export type HubToRunnerFrame =
   | HubScreencastNavigateFrame
   | HubVerifyReplyFrame
   | HubPushBranchFrame
+  | HubAdoptBranchFrame
   | HubWorktreeCleanupFrame
   | HubWorktreeCleanupConfirmedFrame
   | HubReviewDiffFrame
@@ -1529,6 +1599,14 @@ const FINALIZE_GIT_MAX_FILES = 500;
 /** Changed paths a review diff may list; the prompt renders far fewer. */
 const REVIEW_DIFF_MAX_FILES = 20_000;
 
+const ADOPT_ERROR_CODES = [
+  'not_linked',
+  'busy',
+  'folder_exists',
+  'fetch_failed',
+  'local_server_unavailable',
+  'failed',
+] as const satisfies readonly AdoptErrorCode[];
 const PUSH_ERROR_CODES = [
   'not_linked',
   'no_worktree',
@@ -2543,6 +2621,20 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         message: text(o, 'message', 4096),
       };
     }
+    case 'adopt-result': {
+      const ok = bool(o, 'ok');
+      const requestId = id(o, 'requestId');
+      const sessionId = id(o, 'sessionId');
+      if (ok) return { type: 'adopt-result', requestId, sessionId, ok };
+      return {
+        type: 'adopt-result',
+        requestId,
+        sessionId,
+        ok,
+        code: oneOf(o, 'code', ADOPT_ERROR_CODES),
+        message: text(o, 'message', 4096),
+      };
+    }
     case 'review-diff-result': {
       const ok = bool(o, 'ok');
       const requestId = id(o, 'requestId');
@@ -2683,6 +2775,9 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.toolImages === true ? { toolImages: true } : {}),
         ...(typeof o.baseBranch === 'string' && o.baseBranch.trim()
           ? { baseBranch: branchName(o, 'baseBranch') }
+          : {}),
+        ...(typeof o.checkoutBranch === 'string' && o.checkoutBranch.trim()
+          ? { checkoutBranch: branchName(o, 'checkoutBranch') }
           : {}),
       };
     case 'review-diff':
@@ -2881,6 +2976,24 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(error !== null ? { error } : {}),
         ...(recordedId !== null ? { recordedId } : {}),
         evidence: list.map(evidenceEntry),
+      };
+    }
+    case 'adopt-branch': {
+      const base = {
+        type: 'adopt-branch' as const,
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        remoteProjectId: id(o, 'remoteProjectId'),
+      };
+      // No branch: a move that carries no work still gets the machine's checks.
+      if (o.branch === undefined || o.branch === null) return base;
+      const headSha = text(o, 'headSha', 64);
+      if (!SHA_RE.test(headSha)) throw new FrameError('headSha must be a commit id');
+      return {
+        ...base,
+        target: oneOf(o, 'target', ['hub', 'origin'] as const),
+        branch: branchName(o, 'branch'),
+        headSha,
       };
     }
     case 'push-branch':

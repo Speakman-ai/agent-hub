@@ -8,7 +8,8 @@ export type SessionWorktreeLockOwner =
   | 'multi-agent-round'
   | 'finalize'
   | 'discard'
-  | 'sibling-rebase';
+  | 'sibling-rebase'
+  | 'session-move';
 
 const owners = new Map<string, SessionWorktreeLockOwner>();
 const waiters = new Map<string, Array<() => void>>();
@@ -69,6 +70,7 @@ let releasedHook: ((sessionId: string) => void) | null = null;
 const DRAINS_QUEUE_ON_RELEASE: ReadonlySet<SessionWorktreeLockOwner> = new Set([
   'push',
   'branch-follow',
+  'session-move',
 ]);
 
 /**

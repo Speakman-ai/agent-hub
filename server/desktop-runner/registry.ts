@@ -17,6 +17,7 @@ import type {
   HubToRunnerFrame,
   HubTurnFrame,
   PushErrorCode,
+  AdoptErrorCode,
   PushTarget,
   PtyDataFrame,
   ReviewDiffErrorCode,
@@ -165,6 +166,20 @@ interface PendingPush {
   resolve(outcome: DesktopRunnerPushOutcome): void;
 }
 
+/** Whether the machine fetched a branch the Hub pushed for a session moving to it. */
+export type DesktopRunnerAdoptOutcome =
+  | { ok: true }
+  | {
+      ok: false;
+      code: AdoptErrorCode | 'offline' | 'unsupported' | 'disconnected' | 'timeout';
+      message: string;
+    };
+
+interface PendingAdopt {
+  sessionId: string;
+  resolve(outcome: DesktopRunnerAdoptOutcome): void;
+}
+
 /** The review diff the machine computed, or why it could not. */
 export type DesktopRunnerReviewDiffOutcome =
   | { ok: true; diff: ReviewDiffPayload }
@@ -247,6 +262,7 @@ interface Entry {
   transport: RunnerTransport;
   turns: Map<string, PendingTurn>;
   pushes: Map<string, PendingPush>;
+  adopts: Map<string, PendingAdopt>;
   reviewDiffs: Map<string, PendingReviewDiff>;
   reviewBranches: Map<string, PendingReviewBranches>;
   finalizeGits: Map<string, PendingFinalizeGit>;
@@ -321,6 +337,56 @@ export interface RunnerRegistration {
   unregister(opts?: { turnedOff?: boolean }): void;
 }
 
+/**
+ * Sessions whose run location is changing (a session move). While held, no
+ * frame that could open, write or run anything in the session's folder on a
+ * machine leaves the Hub: turns, the terminal, the preview and its
+ * screencast, Code view reads and writes, and Finalize's git and review
+ * steps. Only the move's own frames and teardown (cancel, closing a
+ * terminal, stopping a preview, cleanup) pass. Checked at the transport, the
+ * one place every frame to a machine goes through.
+ */
+const heldSessions = new Set<string>();
+
+const FRAMES_ALLOWED_WHILE_HELD: ReadonlySet<HubToRunnerFrame['type']> = new Set<
+  HubToRunnerFrame['type']
+>([
+  'push-branch',
+  'adopt-branch',
+  'cancel',
+  'pty-close',
+  'preview-stop',
+  'screencast-stop',
+  'worktree-cleanup',
+  'worktree-cleanup-confirmed',
+]);
+
+export function holdDesktopSession(sessionId: string): void {
+  heldSessions.add(sessionId);
+}
+
+export function releaseDesktopSessionHold(sessionId: string): void {
+  heldSessions.delete(sessionId);
+}
+
+export function desktopSessionHeld(sessionId: string): boolean {
+  return heldSessions.has(sessionId);
+}
+
+/** Whether `frame` may go to a machine now. Frames that name no session always may. */
+export function frameAllowedByHolds(frame: HubToRunnerFrame): boolean {
+  const sessionId = (frame as { sessionId?: unknown }).sessionId;
+  if (typeof sessionId !== 'string' || !heldSessions.has(sessionId)) return true;
+  return FRAMES_ALLOWED_WHILE_HELD.has(frame.type);
+}
+
+function heldTransport(transport: RunnerTransport): RunnerTransport {
+  return {
+    send: (frame) => frameAllowedByHolds(frame) && transport.send(frame),
+    close: (code, reason) => transport.close(code, reason),
+  };
+}
+
 export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEvents> {
   readonly #byUser = new Map<string, Map<string, Entry>>();
   #sessionName: ((sessionId: string) => string | null) | null = null;
@@ -358,9 +424,10 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         ...(info.capabilities ? { capabilities: [...info.capabilities] } : {}),
         connectedAt: new Date().toISOString(),
       },
-      transport,
+      transport: heldTransport(transport),
       turns: new Map(),
       pushes: new Map(),
+      adopts: new Map(),
       reviewDiffs: new Map(),
       reviewBranches: new Map(),
       finalizeGits: new Map(),
@@ -408,6 +475,14 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       });
     }
     entry.pushes.clear();
+    for (const adopt of entry.adopts.values()) {
+      adopt.resolve({
+        ok: false,
+        code: 'disconnected',
+        message: `${entry.info.machineName} disconnected before it fetched the branch.`,
+      });
+    }
+    entry.adopts.clear();
     for (const diff of entry.reviewDiffs.values()) {
       diff.resolve({
         ok: false,
@@ -575,6 +650,21 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
                 ok: false,
                 code: frame.code ?? 'failed',
                 message: frame.message || 'The push failed.',
+              },
+        );
+        return;
+      }
+      case 'adopt-result': {
+        const adopt = entry.adopts.get(frame.requestId);
+        if (!adopt || adopt.sessionId !== frame.sessionId) return;
+        entry.adopts.delete(frame.requestId);
+        adopt.resolve(
+          frame.ok
+            ? { ok: true }
+            : {
+                ok: false,
+                code: frame.code ?? 'failed',
+                message: frame.message || 'The machine could not fetch the branch.',
               },
         );
         return;
@@ -849,6 +939,81 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
           message: 'Could not reach the machine.',
         });
         entry.pushes.delete(requestId);
+      }
+    });
+  }
+
+  /**
+   * Ask `machineId` to fetch the branch the Hub pushed for a session moving
+   * to it, and wait for the answer. Never throws: offline, too old, not
+   * linked, a dropped connection and no answer within `timeoutMs` all come
+   * back as `ok: false`.
+   */
+  requestAdopt(
+    userId: string,
+    machineId: string,
+    req: {
+      sessionId: string;
+      remoteProjectId: string;
+      /** Absent for a move that carries no branch: the machine only checks it can take the session. */
+      fetch?: { target: PushTarget; branch: string; headSha: string } | null;
+    },
+    timeoutMs = 10 * 60_000,
+  ): Promise<DesktopRunnerAdoptOutcome> {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    if (!entry) {
+      return Promise.resolve({
+        ok: false,
+        code: 'offline',
+        message: `Machine ${machineId} is not connected.`,
+      });
+    }
+    if (!entry.info.capabilities?.includes('session-adopt')) {
+      return Promise.resolve({
+        ok: false,
+        code: 'unsupported',
+        message: `The desktop app on ${entry.info.machineName} is too old to take sessions over from the Hub. Update it and try again.`,
+      });
+    }
+    if (!entry.info.folders.some((f) => f.remoteProjectId === req.remoteProjectId)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'not_linked',
+        message: `${entry.info.machineName} has no folder linked to ${req.remoteProjectId}.`,
+      });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!entry.adopts.delete(requestId)) return;
+        resolve({
+          ok: false,
+          code: 'timeout',
+          message: `${entry.info.machineName} did not fetch the branch in time.`,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+      entry.adopts.set(requestId, {
+        sessionId: req.sessionId,
+        resolve: (outcome) => {
+          clearTimeout(timer);
+          resolve(outcome);
+        },
+      });
+      const base = {
+        type: 'adopt-branch' as const,
+        requestId,
+        sessionId: req.sessionId,
+        remoteProjectId: req.remoteProjectId,
+      };
+      const sent = entry.transport.send(req.fetch ? { ...base, ...req.fetch } : base);
+      if (!sent) {
+        entry.adopts.get(requestId)?.resolve({
+          ok: false,
+          code: 'disconnected',
+          message: 'Could not reach the machine.',
+        });
+        entry.adopts.delete(requestId);
       }
     });
   }

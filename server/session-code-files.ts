@@ -87,7 +87,7 @@ export interface CodeFilesTarget {
 }
 
 /** A writer the Hub knows about and a save waits for. */
-export type ActiveWriter = 'agent' | 'background_shell';
+export type ActiveWriter = 'agent' | 'background_shell' | 'session_move';
 
 /** An HTTP status and JSON body, so the Hub can answer with a machine's reply as is. */
 export interface CodeFilesReply {
@@ -242,9 +242,19 @@ const backgroundShellReply: CodeFilesReply = {
 };
 
 /** The refusal for the writer `check` reports, or null when none is active. */
+const sessionMoveReply: CodeFilesReply = {
+  status: 409,
+  body: {
+    error: 'session_moving',
+    message:
+      'This session is moving between Cloud and your computer. Save again once the move finished, where it runs then.',
+  },
+};
+
 function activeWriterReply(check: () => ActiveWriter | boolean | null): CodeFilesReply | null {
   const writer = check();
   if (!writer) return null;
+  if (writer === 'session_move') return sessionMoveReply;
   return writer === 'background_shell' ? backgroundShellReply : agentRunningReply;
 }
 

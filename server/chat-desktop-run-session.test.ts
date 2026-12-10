@@ -14,7 +14,12 @@ import type {
   DesktopRunnerCapability,
   HubToRunnerFrame,
 } from '../shared/utils/desktopRunnerProtocol.js';
-import type { Agent, EnrichedAgent, MessageRow, Project } from './types.js';
+import type { Agent, EnrichedAgent, MessageRow, Project, RouteDeps, SessionRow } from './types.js';
+import {
+  SESSION_MOVE_IN_FLIGHT_MESSAGE,
+  sessionMoveInFlight,
+  startMoveToMachine,
+} from './desktop-runner/session-move.js';
 import { getDb } from './db.js';
 import {
   attachHeldTurnDelivery,
@@ -187,6 +192,160 @@ describe('handleChat on a desktop-run session', () => {
         }),
       ],
     ]);
+  }, 20_000);
+
+  it('seeds the first turn after a move from the Hub with the transcript and its branch', async () => {
+    const t = setup();
+    registration?.unregister();
+    connectRunner(t.projectId, t.sent, undefined, ['turn-mode', 'session-adopt']);
+    t.stmts.addMessage.run(
+      randomUUID(),
+      t.sessionId,
+      'user',
+      'earlier question on the Hub',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    );
+    // The row as a move to the machine leaves it.
+    getDb()
+      .prepare(
+        "UPDATE sessions SET runner_branch = 'agent-hub/dev/session-x', runner_worktree_name = NULL, runner_history_pending = 1, conversation_reset_pending = 1 WHERE id = ?",
+      )
+      .run(t.sessionId);
+    const run = t.handleChat(t.ws('alice') as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'carry on',
+    });
+    await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+      timeout: 10_000,
+    });
+    const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    expect(turn.message).toContain('earlier question on the Hub');
+    expect(turn.message).toContain('carry on');
+    expect(turn.checkoutBranch).toBe('agent-hub/dev/session-x');
+    expect(turn.newConversation).toBe(true);
+    // The machine resets its conversation, then fails before its CLI runs
+    // (an engine preflight or worktree failure): the transcript stays due.
+    registration!.handleFrame({
+      type: 'event',
+      turnId: turn.turnId,
+      sessionId: t.sessionId,
+      event: { type: 'conversation_reset', sessionId: t.sessionId },
+    });
+    registration!.handleFrame({
+      type: 'turn-error',
+      turnId: turn.turnId,
+      sessionId: t.sessionId,
+      code: 'failed',
+      message: 'Could not create the session worktree.',
+    });
+    await run;
+    const pending = () =>
+      (t.stmts.getSession.get(t.sessionId) as { runner_history_pending: number })
+        .runner_history_pending;
+    expect(pending()).toBe(1);
+
+    // The retry carries the transcript again; the CLI's reply clears it.
+    const retry = t.handleChat(t.ws('alice') as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: t.sessionId,
+      content: 'try again',
+    });
+    await vi.waitFor(
+      () => expect(t.sent.filter((f) => f.type === 'turn').length).toBeGreaterThan(1),
+      { timeout: 10_000 },
+    );
+    const second = t.sent.filter((f) => f.type === 'turn').at(-1) as Extract<
+      HubToRunnerFrame,
+      { type: 'turn' }
+    >;
+    expect(second.message).toContain('earlier question on the Hub');
+    expect(second.message).toContain('try again');
+    registration!.handleFrame({
+      type: 'event',
+      turnId: second.turnId,
+      sessionId: t.sessionId,
+      event: { type: 'stream', sessionId: t.sessionId, chunk: 'On it.' },
+    });
+    registration!.handleFrame({ type: 'turn-done', turnId: second.turnId, sessionId: t.sessionId });
+    await retry;
+    expect(pending()).toBe(0);
+  }, 30_000);
+
+  it('refuses messages while a move to the machine is still cleaning up after the switch', async () => {
+    const t = setup();
+    registration?.unregister();
+    connectRunner(t.projectId, t.sent, undefined, ['turn-mode', 'session-adopt']);
+    // A Hub session that never opened its worktree: the move needs no git work.
+    const hubId = `${t.sessionId}-hub`;
+    t.stmts.createSession.run(hubId, t.agentId, 'cloud', 'claude-code', 'opus', 1, 0, 1);
+    setSessionOwner(hubId, 'alice');
+    let finishTeardown!: () => void;
+    const teardown = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishTeardown = resolve;
+        }),
+    );
+    const started = startMoveToMachine(
+      {
+        stmts: t.stmts,
+        broadcast: () => {},
+        activeProcesses: t.activeProcesses,
+      } as unknown as RouteDeps,
+      {
+        project: { id: t.projectId, name: 'p', agents: [] } as unknown as Project,
+        session: t.stmts.getSession.get(hubId) as SessionRow,
+        userId: 'alice',
+        machineId: 'mac-1',
+        agentRole: 'dev',
+        workflowProject: false,
+      },
+      { ownerOf: () => 'alice', teardownHubRuntime: teardown },
+    );
+    expect(started).toMatchObject({ ok: true });
+    // The machine agrees to take the session (nothing to fetch).
+    await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'adopt-branch')).toBe(true));
+    const adopt = t.sent.find((f) => f.type === 'adopt-branch') as Extract<
+      HubToRunnerFrame,
+      { type: 'adopt-branch' }
+    >;
+    registration!.handleFrame({
+      type: 'adopt-result',
+      requestId: adopt.requestId,
+      sessionId: hubId,
+      ok: true,
+    });
+    // Switched to the machine, cleanup still running.
+    await vi.waitFor(() => expect(teardown).toHaveBeenCalled());
+    expect((t.stmts.getSession.get(hubId) as SessionRow).runner_machine_id).toBe('mac-1');
+
+    const owner = t.ws('alice');
+    await t.handleChat(owner as never, {
+      type: 'chat',
+      agentId: t.agentId,
+      sessionId: hubId,
+      content: 'are you there?',
+    });
+    expect(errorsSent(owner).map((e) => e.error)).toEqual([SESSION_MOVE_IN_FLIGHT_MESSAGE]);
+    expect(t.sent.some((f) => f.type === 'turn')).toBe(false);
+    expect(t.stmts.getMessages.all(hubId) as MessageRow[]).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ content: 'are you there?' })]),
+    );
+
+    finishTeardown();
+    await vi.waitFor(() => expect(sessionMoveInFlight(hubId)).toBe(false));
   }, 20_000);
 
   it('queues a message the machine refused as busy instead of dropping it', async () => {
