@@ -61,6 +61,7 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "postcss-selector-parser": "^6.1.5"
+    "postcss-selector-parser": "^6.1.5",
+    "katex": "^0.18.2"
   }
 }
