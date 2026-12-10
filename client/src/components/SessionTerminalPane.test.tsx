@@ -432,6 +432,21 @@ describe('SessionTerminalPane', () => {
     });
   });
 
+  it('shows a turned-off terminal without a reconnect button', () => {
+    render(<SessionTerminalPane sessionId="session-1" />);
+    act(() => {
+      MockWebSocket.instances[0].open();
+      MockWebSocket.instances[0].receive({
+        type: 'error',
+        code: 'terminal_disabled',
+        message: 'The terminal is turned off on this server.',
+      });
+    });
+    expect(screen.getByTestId('session-terminal-status')).toHaveTextContent('Turned off');
+    expect(screen.getByText('The terminal is turned off on this server.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Reconnect terminal')).not.toBeInTheDocument();
+  });
+
   it('embedded variant fills the parent and omits the pane close button', () => {
     const onClose = vi.fn();
     render(<SessionTerminalPane embedded sessionId="session-embed" onClose={onClose} />);

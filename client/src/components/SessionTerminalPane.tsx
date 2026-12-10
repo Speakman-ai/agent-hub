@@ -17,7 +17,13 @@ import {
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 10_000];
 const defaultWebSocketFactory = (url: string) => new WebSocket(url);
 
-type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'exited' | 'error';
+type ConnectionStatus =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'exited'
+  | 'error'
+  | 'disabled';
 
 function encodeTerminalData(data: string): string {
   const bytes = new TextEncoder().encode(data);
@@ -392,7 +398,7 @@ export default function SessionTerminalPane({
             return;
           }
           if (frame.type === 'error') {
-            setStatus('error');
+            setStatus(frame.code === 'terminal_disabled' ? 'disabled' : 'error');
             setError(frame.message || 'Terminal connection failed');
           }
         } catch {
@@ -476,7 +482,9 @@ export default function SessionTerminalPane({
           ? 'Exited'
           : status === 'error'
             ? 'Connection error'
-            : 'Connecting…';
+            : status === 'disabled'
+              ? 'Turned off'
+              : 'Connecting…';
 
   const rootClassName = embedded
     ? 'flex h-full min-h-0 w-full flex-col bg-gray-950'
