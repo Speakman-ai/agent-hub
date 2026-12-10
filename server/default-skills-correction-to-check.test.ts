@@ -18,6 +18,7 @@ import matter from 'gray-matter';
 import { validateAndComposeSkill, ALLOWED_SKILL_CATEGORIES } from './skill-write.js';
 import { parseEvals, gradeOutput } from './skill-evals.js';
 import { parseCiConfig } from './finalize/ci-config.js';
+import { parseRuleFrontmatter, ruleMode } from './project-rules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.join(__dirname, 'default-skills', 'correction-to-check');
@@ -67,6 +68,22 @@ describe('correction-to-check — body', () => {
     ].map((r) => ladder.indexOf(r));
     expect(rungs.every((i) => i > -1)).toBe(true);
     expect([...rungs].sort((a, b) => a - b)).toEqual(rungs);
+  });
+
+  it('writes a prose rule as a scoped .agent-hub/rules file, not a CLAUDE.md line', () => {
+    const ladder = body.slice(body.indexOf('## Step 2'), body.indexOf('## Step 3'));
+    const rung4 = ladder.slice(ladder.indexOf('**Only then: a prose rule.**'));
+    expect(rung4).toContain('`.agent-hub/rules/<name>.md`');
+    expect(rung4).toContain('`globs`');
+    expect(rung4).toMatch(/not as a new line appended to `CLAUDE\.md`/);
+    expect(rung4).toContain('personal rule');
+    // The example rule must be one the Hub parser accepts as glob-scoped.
+    const example = rung4.match(/```markdown\n([\s\S]*?)```/);
+    expect(example).not.toBeNull();
+    const dedented = example![1].replace(/^ {3}/gm, '');
+    const fm = parseRuleFrontmatter(dedented);
+    expect(fm.parseError).toBeNull();
+    expect(ruleMode(fm)).toBe('auto');
   });
 
   it('requires rule, agent-facing message, test, cleanup, and a backtest', () => {

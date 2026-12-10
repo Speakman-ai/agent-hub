@@ -84,10 +84,30 @@ Answer each rung in your report, even the ones you skip. Stop at the first
 3. **Can the agent verify it by running the app?** A Vitest/pytest/go test
    that exercises the behavior, an e2e step, or a smoke script the CI runs.
    Use this when the mistake is about behavior a static check cannot see.
-4. **Only then: a prose rule.** One line, in the file the agent already reads
-   for this area (`CLAUDE.md`, `AGENTS.md`, a `.cursor/rules` file). State the
-   bad shape, the good shape, and which rung failed and why. Never more than
-   one line per correction.
+4. **Only then: a prose rule.** Write it as a project rule file,
+   `.agent-hub/rules/<name>.md`, not as a new line appended to `CLAUDE.md`,
+   `AGENTS.md` or another always-loaded file. Scope it with `globs` to the
+   code it is about, so it loads only when that code is in play. Set
+   `alwaysApply: true` only when the rule truly applies to every change. The
+   body states the bad shape, the good shape, and which rung failed and why,
+   in a few lines at most:
+
+   ```markdown
+   ---
+   description: Server code logs through the request logger
+   globs:
+     - 'server/**/*.ts'
+   alwaysApply: false
+   ---
+
+   Bad: `console.log(...)` in server code. Good: `logger.info(...)` from the
+   logger module, so each line carries the request id. Rung 2 failed: test
+   fixtures print on purpose, so a lint rule would flag correct code.
+   ```
+
+   When the correction is one person's preference rather than a team rule
+   (their tone, their workflow), suggest a personal rule in Project settings >
+   Rules instead of committing anything. It applies only to their sessions.
 
 A design-shaped correction ("you keep building the URL by hand in three
 places", "this state belongs in the store, not in each component") usually
@@ -198,8 +218,8 @@ full schema.
   broad or the correction belongs on a different rung.
 - No broad patterns. A rule that flags correct code teaches agents to work
   around it.
-- No prose rule when a lower rung works, and no prose rule longer than one
-  line.
+- No prose rule when a lower rung works, no prose rule longer than a few
+  lines, and no prose rule appended to `CLAUDE.md` or `AGENTS.md`.
 
 ## In this repo (agent-hub)
 

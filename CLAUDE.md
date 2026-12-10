@@ -188,6 +188,14 @@ Create a kanban card when picking up significant work (pass
 update the project wiki rather than duplicating pages. When a tool failure
 blocks you, append a one-line record with `log-tool-error.sh`.
 
+## Project Rules
+
+Prose rules for agents go in `.agent-hub/rules/<name>.md`, one rule per file, with Cursor-style frontmatter: `description`, `globs` (Claude's `paths` also works) and `alwaysApply`. Prefer a check over a rule (`correction-to-check` skill); don't append rules to this file. The Hub also reads `.cursor/rules/**/*.mdc`, `.claude/rules/**/*.md`, root `CLAUDE.md` and root `AGENTS.md` without writing them. Parsing is `shared/utils/projectRules.ts` and `server/project-rules.ts`; selection is `server/rules-resolver.ts`.
+
+- **Modes**: `alwaysApply: true` is inlined every turn. With `globs`, inlined when the session diff, the user message or the linked card names a matching path, otherwise listed in the Rules index. Description only: listed in the index, loaded with `{"tool":"rule","name":"..."}`. Neither: loaded only by `@rule-name` in the composer. Bad frontmatter loads as manual with a parse error.
+- **Personal rules**: per user in the Hub DB (`/api/me/rules`, Project settings > Rules), for one project or all of the user's projects, applied only to sessions that user owns, never committed.
+- **Engine dedup**: the Hub skips what the engine loads itself (claude-code: `CLAUDE.md`, `.claude/rules`; cursor-agent: `.cursor/rules`, `AGENTS.md`; codex-cli: `AGENTS.md`). Always-on rules over 12 KB raise a warning.
+
 ## Git Workflow — One Session, One Worktree
 
 Commit in the session worktree, then stop: rebase on `origin/main`, commit, and let **Finalize Code Changes** push, open the PR and merge. The session follows whatever branch its worktree has checked out (`server/session-branch-follow.ts` records HEAD at each turn end), so `git switch <pr-branch>` to change an existing PR and `git switch -c <name>` for new work both ship through Finalize, which updates an open PR for that branch in place. It never follows the base branch, and Finalize refuses to push it. The session git guard (`server/finalize/spawn-guards/git`) refuses `git worktree add`, `git push`, and `git commit --no-verify`, each with an error that says what to do. In a Manual session a human can push the checked-out branch from the session's Push button without running Finalize. Never merge your own PR.
@@ -371,7 +379,7 @@ Every `router.<verb>(...)` needs a `registry.registerPath(...)`, inline or in a 
 ## Checks That Enforce Agent Rules
 
 These fail with a message that says what to do instead. Fix the code; a comment that disables a guardrail rule is itself an error.
-Every prompt and CLAUDE.md rule, classified by how it is enforced, is in `docs/agent-rule-enforcement.md`; add new enforceable rules there and to the mechanism it names.
+Every prompt and CLAUDE.md rule, classified by how it is enforced, is in `docs/agent-rule-enforcement.md`; add new enforceable rules there and to the mechanism it names, and new prose rules to `.agent-hub/rules/`.
 
 | Rule                                                                                                     | Check                                                                   |
 | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
