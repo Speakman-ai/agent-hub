@@ -1,6 +1,7 @@
 // Kanban epic helpers (web). Form state is snake_case; the PUT route wants camelCase.
 // Without this translation, UI changes arrive as undefined and the old value sticks.
 
+import { DEFAULT_TICKETS_AT_ONCE } from '@shared/utils/epicConcurrency';
 import { parseCardLabels } from './kanbanLabels';
 
 export function normalizeEpicLabels(raw: string | null | undefined): string | null {
@@ -87,7 +88,7 @@ export function epicFormToUpdateBody(form: any) {
     color: form.color || DEFAULT_EPIC_COLOR,
     autonomous: autonomousOn,
     autonomousInterval: form.autonomous_interval || 5,
-    autonomousMaxConcurrent: form.autonomous_max_concurrent || 1,
+    autonomousMaxConcurrent: form.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE,
     autonomousModel,
     autonomousSendIt: autonomousOn && form.autonomous_send_it ? 1 : 0,
     prBaseBranch: prTrim || null,
@@ -109,7 +110,7 @@ export function autonomousFormFromRow(row: any) {
   return {
     autonomous: row.autonomous || 0,
     autonomous_interval: row.autonomous_interval || 5,
-    autonomous_max_concurrent: row.autonomous_max_concurrent || 1,
+    autonomous_max_concurrent: row.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE,
     autonomous_model: row.autonomous_model || '',
     autonomous_send_it: row.autonomous_send_it === 0 ? 0 : 1,
     pr_base_branch: row.pr_base_branch || '',
@@ -181,7 +182,7 @@ export function phaseFormToUpdateBody(form: any) {
     description: form.description || '',
     autonomous: autonomousOn,
     autonomousInterval: form.autonomous_interval || 5,
-    autonomousMaxConcurrent: form.autonomous_max_concurrent || 1,
+    autonomousMaxConcurrent: form.autonomous_max_concurrent || DEFAULT_TICKETS_AT_ONCE,
     autonomousModel: rawModel || null,
     autonomousSendIt: autonomousOn && form.autonomous_send_it ? 1 : 0,
   };

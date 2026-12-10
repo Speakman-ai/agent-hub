@@ -280,12 +280,9 @@ describe('epicFormToUpdateBody', () => {
   });
 
   it('applies sensible fallbacks when autonomous fields are missing', () => {
-    // Default "tickets at once" is 1 — dispatch one card at a time unless the
-    // operator raises it. (Was 2; lowered so autonomous/run-phase dispatch is
-    // conservative by default.)
     const body = epicFormToUpdateBody({ name: 'x', autonomous: 1 });
     expect(body.autonomousInterval).toBe(5);
-    expect(body.autonomousMaxConcurrent).toBe(1);
+    expect(body.autonomousMaxConcurrent).toBe(2);
     expect(body.autonomousModel).toBe(null);
   });
 
@@ -304,9 +301,9 @@ describe('epicFormToUpdateBody', () => {
 });
 
 describe('phaseFormToUpdateBody', () => {
-  it('defaults "tickets at once" (max concurrent) to 1 when unset', () => {
+  it('defaults "tickets at once" (max concurrent) to 2 when unset', () => {
     const body = phaseFormToUpdateBody({ name: 'Build', autonomous: 1 });
-    expect(body.autonomousMaxConcurrent).toBe(1);
+    expect(body.autonomousMaxConcurrent).toBe(2);
     expect(body.autonomousInterval).toBe(5);
   });
 

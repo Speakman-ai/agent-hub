@@ -111,6 +111,7 @@ import { reconcileSchema } from './schema-reconcile.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
 import { initRumEventsDb, migrateLegacyRumEventsFromPrimary } from './replays/rum-events-db.js';
+import { DEFAULT_TICKETS_AT_ONCE } from '../shared/utils/epicConcurrency.js';
 
 let db: Database.Database | undefined;
 let stmts: Stmts | undefined;
@@ -977,7 +978,7 @@ function initDb(dataDir: string): void {
       color TEXT NOT NULL DEFAULT '#6366F1',
       autonomous INTEGER NOT NULL DEFAULT 0,
       autonomous_interval INTEGER NOT NULL DEFAULT 5,
-      autonomous_max_concurrent INTEGER NOT NULL DEFAULT 1,
+      autonomous_max_concurrent INTEGER NOT NULL DEFAULT 2,
       autonomous_model TEXT DEFAULT NULL,
       position INTEGER NOT NULL DEFAULT 0,
       -- Timestamp the epic reached state='done' (NULL = not completed).
@@ -3685,7 +3686,7 @@ function initDb(dataDir: string): void {
         -- stalls. The per-phase toggle is now an opt-out ("pause this phase").
         autonomous INTEGER NOT NULL DEFAULT 1,
         autonomous_interval INTEGER NOT NULL DEFAULT 5,
-        autonomous_max_concurrent INTEGER NOT NULL DEFAULT 1,
+        autonomous_max_concurrent INTEGER NOT NULL DEFAULT 2,
         autonomous_model TEXT DEFAULT NULL,
         autonomous_enabled_by TEXT DEFAULT NULL,
         autonomous_send_it INTEGER NOT NULL DEFAULT 1,
@@ -7617,10 +7618,10 @@ function initDb(dataDir: string): void {
     ),
     getKanbanEpic: db.prepare('SELECT * FROM kanban_epics WHERE id = ?'),
     createKanbanEpic: db.prepare(
-      // Default autonomous_max_concurrent to 1 explicitly (not just via the
-      // column DEFAULT) so existing DBs created before the default dropped from
-      // 2 → 1 also start new epics at 1 ticket-at-once.
-      `INSERT INTO kanban_epics (id, board_id, name, description, color, position, autonomous_max_concurrent, labels) VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+      // Set autonomous_max_concurrent explicitly (not just via the column
+      // DEFAULT) so DBs whose table carries an older column default also start
+      // new epics at DEFAULT_TICKETS_AT_ONCE.
+      `INSERT INTO kanban_epics (id, board_id, name, description, color, position, autonomous_max_concurrent, labels) VALUES (?, ?, ?, ?, ?, ?, ${DEFAULT_TICKETS_AT_ONCE}, ?)`,
     ),
     updateKanbanEpic: db.prepare(
       `UPDATE kanban_epics SET name = ?, description = ?, color = ?, autonomous = ?, autonomous_interval = ?, autonomous_max_concurrent = ?, autonomous_model = ?, orchestration_budgets_json = ?, pr_base_branch = ?, labels = ?, updated_at = datetime('now') WHERE id = ?`,
@@ -7730,7 +7731,7 @@ function initDb(dataDir: string): void {
       // DEFAULT 0). This is what makes a freshly created phase participate in the
       // sequential cascade and merge its PRs by default. autonomous_max_concurrent
       // is also set explicitly (see createKanbanEpic).
-      `INSERT INTO kanban_phases (id, epic_id, board_id, name, description, position, autonomous_max_concurrent, autonomous, autonomous_send_it) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1)`,
+      `INSERT INTO kanban_phases (id, epic_id, board_id, name, description, position, autonomous_max_concurrent, autonomous, autonomous_send_it) VALUES (?, ?, ?, ?, ?, ?, ${DEFAULT_TICKETS_AT_ONCE}, 1, 1)`,
     ),
     updateKanbanPhase: db.prepare(
       // autonomous_send_it is written here (the canonical phase-update path) so
