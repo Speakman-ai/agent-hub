@@ -876,7 +876,12 @@ describe('machine runs of desktop-run sessions', () => {
       await import('../desktop-runner/session-runner.js');
     const sessionId = seedSession();
     const runId = seedRun(sessionId, 'ready_to_push', { phase: null });
-    getStmts().setFinalizeRunRunner.run('machine-1', 'Ana Mac', null, runId);
+    getDb()
+      .prepare(
+        `UPDATE finalize_runs SET runner_machine_id = 'machine-1', runner_machine_name = 'Ana Mac'
+           WHERE id = ?`,
+      )
+      .run(runId);
     const shipRun = () => buildFinalizeShipState(getDb(), getStmts(), sessionId).run;
 
     // Stopped at approval, or a hand-off that failed: nothing is running.
