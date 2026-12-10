@@ -33,10 +33,8 @@ function shell() {
         onProblems: (cb: (v: ProblemsView) => void) => (onProblems = cb),
         browserCommand,
         browserChromeFocus: vi.fn(),
-        browserDragEnd() {},
         retry() {},
         retryPanel() {},
-        dragStart() {},
         dragEnd() {},
       };
       window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -182,11 +180,7 @@ describe('the Problems drawer in the window page', () => {
 });
 
 describe('the browser layout with the Problems drawer', () => {
-  const split = {
-    visible: true,
-    orientation: 'bottom' as const,
-    sizes: { side: 560, bottom: 500 },
-  };
+  const split = { rect: { x: 0, y: 400, width: 1600, height: 500 } };
 
   it('gives the drawer room under the page', () => {
     const closed = codeModeLayout({ width: 1600, height: 900 }, split).browser!;
@@ -210,11 +204,7 @@ describe('the browser layout with the Problems drawer', () => {
   it('keeps some of the page in a short browser', () => {
     const open = codeModeLayout(
       { width: 1600, height: 500 },
-      {
-        ...split,
-        sizes: { side: 560, bottom: 200 },
-        problems: true,
-      },
+      { rect: { x: 0, y: 300, width: 1600, height: 200 }, problems: true },
     ).browser!;
     expect(open.problems!.height).toBe(200 - BROWSER_CHROME_HEIGHT - 60);
     expect(open.content.height).toBe(60);

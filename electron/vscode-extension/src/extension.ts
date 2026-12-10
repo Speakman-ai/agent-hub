@@ -17,7 +17,8 @@ import { watchEditorState } from './editor-state.js';
  * `Agent Hub: Edit selection` rewrites the selected lines with the user's own
  * AI provider key, previewed in place until accepted.
  * A setting from the user's settings.json that Code mode overrides is
- * explained once.
+ * explained once. `Agent Hub: Open browser` opens the app's debug browser as
+ * an editor tab.
  */
 import * as vscode from 'vscode';
 import type {
@@ -26,6 +27,8 @@ import type {
   EditorPanelTab,
 } from '../../code-mode-editor-protocol.js';
 import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
+import { registerBrowserTab } from './browser-tab.js';
+import { BROWSER_TAB_COMMANDS } from '../../code-mode-editor-protocol.js';
 import { automatedTurnStatus, STOP_AUTOMATED_TURN_COMMAND } from './automated-turn.js';
 import { CI_COMMANDS, registerCiFailures, type FailedChecks } from './ci-diagnostics.js';
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
@@ -70,6 +73,8 @@ export const COMMANDS = {
   ...REVIEW_CHANGES_COMMANDS,
   ...CI_COMMANDS,
   ...COMPLETION_COMMANDS,
+  browserShow: BROWSER_TAB_COMMANDS.show,
+  browserClose: BROWSER_TAB_COMMANDS.close,
 } as const;
 
 const CONTEXT_REFRESH_MS = 60_000;
@@ -273,6 +278,7 @@ export function activate(
   const shipStateLog = shipState.onDidChange((next, previous) => {
     for (const line of describeShipStateChange(previous, next)) output.appendLine(line);
   });
+  registerBrowserTab(context);
   registerFinalize(context, { send, shipState, focusChat: () => focus('chat') });
   const failures = registerCiFailures(context, { send, folder, store: shipState });
   const review = registerReviewFindings(context, { send, folder, store: shipState, failures });

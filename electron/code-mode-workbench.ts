@@ -1,25 +1,32 @@
 /**
  * One session's Code mode workbench: the shell page (code-mode-shell.html)
- * with its status area, dividers and the browser pane's toolbar, the editor
- * view over the status area, and the debug browser's tab views beside or
- * below it. It fills the main window's hosted rectangle; the client's normal
+ * with its status area and the browser's toolbar, the editor view over the
+ * status area, and the debug browser's tab views over the editor's Browser
+ * tab. It fills the main window's hosted rectangle; the client's normal
  * session chat sits outside that rectangle.
  *
  * The editor is a WebContentsView in its own persistent partition, so
  * code-server's cookie and storage never mix with the Hub UI's; it is laid
  * over the status area once it has loaded. The debug browser (debug-browser.ts)
  * draws its tab strip and address bar in the shell page, and the active tab's
- * WebContentsView is laid over the area under them. Hidden, it takes no room
- * and its tabs are detached but keep running until the workbench is disposed.
+ * WebContentsView is laid over the area under them.
  *
- * A WebContentsView sits above the page and takes the mouse, so while a
- * divider is dragged the views are hidden and the page tracks the pointer;
- * the final size is saved under userData.
+ * The browser has no place of its own: the editor extension opens a Browser
+ * editor tab, the editor page reports where that tab is
+ * (code-view-editor-preload.cjs), and while it is on screen the shell page is
+ * raised over the editor at that rectangle with the page view on top. With
+ * the tab closed, in the background or under an editor menu, the browser is
+ * hidden and its tabs are detached but keep running until the workbench is
+ * disposed.
  */
 import { View, WebContentsView, dialog, shell as electronShell } from 'electron';
 import type { BrowserWindow, WebContents } from 'electron';
 import type { CodeModeStatus } from './code-mode-sessions.js';
-import type { ComposerInsert, EditorCommandId } from './code-mode-editor-protocol.js';
+import {
+  BROWSER_TAB_COMMANDS,
+  type ComposerInsert,
+  type EditorCommandId,
+} from './code-mode-editor-protocol.js';
 import {
   routeKey,
   type BrowserKeyAction,
@@ -30,12 +37,10 @@ import {
 import {
   CODE_MODE_SHELL_CHANNELS,
   DIVIDER_WIDTH,
-  clampBrowserSplitSize,
+  browserTabRect,
   codeModeLayout,
   flowBarHeight,
-  memoryBrowserSplit,
-  type BrowserLayout,
-  type BrowserSplitStore,
+  offsetLayout,
   type Rect,
 } from './code-mode-layout.js';
 import {
@@ -77,7 +82,6 @@ import {
 import { captureSiteOf } from '../shared/utils/devtoolsCapture.js';
 import type { FlowSiteSealer } from './flow-site-seal.js';
 import { routeCodeViewKey, type SessionView } from './code-view-shortcuts.js';
-import { createNativeDivider, type DividerPlacement } from './code-mode-divider.js';
 import { palette, colors } from '../shared/designTokens.js';
 
 /** Shell keys the surface handles itself; the rest go to `onAppShortcut`. */
@@ -87,8 +91,6 @@ export type WorkbenchShellAction = 'switchFocus' | 'togglePanel' | 'toggleBrowse
 export interface WorkbenchOptions {
   sessionId: string;
   hostedShortcuts?: { allowed(): boolean; showView(view: SessionView): void };
-  /** The browser split; without it the split lives in memory only. */
-  browserSplit?: Pick<BrowserSplitStore, 'get' | 'setSize' | 'setOrientation'>;
   /** The app's own loopback ports, which the browser refuses to open. */
   internalPorts?: () => readonly number[];
   /**
@@ -154,6 +156,11 @@ export interface WorkbenchSurface {
   editorIndex: number;
   /** The shell page. */
   shell: WebContents;
+  /**
+   * Put the shell page over the editor at `rect` (the Browser tab), under the
+   * browser's tab views; null puts it back under the editor, filling the area.
+   */
+  placeShell(rect: Rect | null): void;
   /** Size of the area the workbench fills, in window content coordinates. */
   size(): { width: number; height: number };
   /** Where the shell page's top left corner is in the window's content area. */
@@ -204,25 +211,22 @@ export function createWorkbench(
 
   let editorOrigin: string | null = null;
   let editorAttached = false;
-  let dragging = false;
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
-  // The pane with keyboard focus (null while the shell page has it), and the
-  // last one that had it, which gets focus back after a dialog.
+  // The pane with keyboard focus (null while the shell page has it).
   let pane: CodeModePane | null = null;
-  let lastPane: CodeModePane = 'editor';
   let focusedNativeContents: { focus(): void; isDestroyed(): boolean } | null = null;
   let browserShown = false;
   // The browser's address bar or tab strip (in the shell page) has focus.
   let browserChromeFocused = false;
-  let browserLayout: BrowserLayout | null = null;
   let editorRectNow: Rect | null = null;
-  const browserSplit = opts.browserSplit ?? memoryBrowserSplit();
+  // The Browser tab as the editor page last reported it (editor CSS pixels).
+  let tabReport: { rect: unknown; covered: boolean } = { rect: null, covered: false };
+  // Where the shell page is raised to, or null while it sits under the editor.
+  let shellRaisedAt: Rect | null = null;
+  // The browser was asked to open: it takes focus once its tab shows.
+  let focusWhenShown = false;
   let disposed = false;
-  let browserDivider: ReturnType<typeof createNativeDivider> | null = null;
-  const raiseDividers = () => {
-    browserDivider?.raise();
-  };
 
   // The person's choice of sites shown unmasked; the recorder only reads it.
   const masking = opts.masking ?? createMaskingStore(null, { log });
@@ -261,10 +265,7 @@ export function createWorkbench(
       return view as unknown as TabView;
     },
     attach: (view) => {
-      if (!dead()) {
-        surface.container.addChildView(view as unknown as WebContentsView);
-        raiseDividers();
-      }
+      if (!dead()) surface.container.addChildView(view as unknown as WebContentsView);
     },
     detach: (view) => {
       if (!dead()) surface.container.removeChildView(view as unknown as WebContentsView);
@@ -272,9 +273,9 @@ export function createWorkbench(
     internalPorts: () => opts.internalPorts?.() ?? [],
     ...(opts.loadFavicon ? { loadFavicon: opts.loadFavicon } : {}),
     onState: (state) => {
-      // The last tab went (closed, or closed by its own page): hide the browser.
+      // The last tab went (closed, or closed by its own page): close the Browser tab.
       if (browserShown && state.tabs.length === 0) toggleBrowser(false);
-      else sendBrowserState(state);
+      sendBrowserState(state);
     },
     onFocus: () => {
       focusedNativeContents = browser.activeWebContents();
@@ -392,10 +393,7 @@ export function createWorkbench(
       return view as unknown as OverlayView;
     },
     attach: (v) => {
-      if (!dead()) {
-        surface.container.addChildView(v as unknown as WebContentsView);
-        raiseDividers();
-      }
+      if (!dead()) surface.container.addChildView(v as unknown as WebContentsView);
     },
     detach: (v) => {
       if (!dead()) surface.container.removeChildView(v as unknown as WebContentsView);
@@ -449,31 +447,28 @@ export function createWorkbench(
       })
     : [];
 
-  browserDivider = createNativeDivider({
-    container: surface.container,
-    start: startDrag,
-    log,
-    end: (size, restoreFocus) => {
-      if (size !== null) saveBrowserSize(size);
-      endDrag();
-      if (restoreFocus) restorePaneFocus();
-    },
-  });
+  /** Where the Browser tab is on screen now, in workbench coordinates; null when hidden. */
+  function tabRect(): Rect | null {
+    if (tabReport.covered) return null;
+    const { width, height } = surface.size();
+    const zoom = editor.webContents.getZoomFactor?.() ?? 1;
+    return browserTabRect(tabReport.rect, { x: 0, y: 0, width, height }, zoom);
+  }
   const layout = () => {
     if (dead()) return;
     const { width, height } = surface.size();
-    const split = browserShown
-      ? {
-          visible: true,
-          ...browserSplit.get(),
-          chromeExtra: lastFlowBar,
-          problems: problems.isOpen(),
-        }
-      : null;
-    const bounds = codeModeLayout({ width, height }, split);
-    browserLayout = bounds.browser;
+    const rect = browserShown ? tabRect() : null;
+    const bounds = codeModeLayout(
+      { width, height },
+      rect ? { rect, chromeExtra: lastFlowBar, problems: problems.isOpen() } : null,
+    );
     editorRectNow = bounds.editor;
     editor.setBounds(bounds.editor);
+    const raise = bounds.browser?.rect ?? null;
+    if (JSON.stringify(raise) !== JSON.stringify(shellRaisedAt)) {
+      shellRaisedAt = raise;
+      surface.placeShell(raise);
+    }
     browser.setBounds(bounds.browser?.content ?? null);
     browserContentBounds = bounds.browser?.content ?? null;
     browser.setVisible(browserShown);
@@ -500,31 +495,16 @@ export function createWorkbench(
       : [];
     focusEdges.forEach((edge, i) => {
       surface.container.addChildView(edge);
-      edge.setVisible(!!focusRect && !dragging);
+      edge.setVisible(!!focusRect);
       if (edges[i]) edge.setBounds(edges[i]);
     });
-    const placement = (rect: Rect, axis: 'x' | 'y', size: number): DividerPlacement => ({
-      rect,
-      axis,
-      size,
-      surface: { width, height },
-    });
-    browserDivider?.update(
-      bounds.browser
-        ? placement(
-            bounds.browser.divider,
-            bounds.browser.orientation === 'side' ? 'x' : 'y',
-            bounds.browser.orientation === 'side'
-              ? bounds.browser.rect.width
-              : bounds.browser.rect.height,
-          )
-        : null,
-    );
+    // The shell page is drawn at the Browser tab while raised: its layout is relative to it.
+    const shellLayout = shellRaisedAt ? offsetLayout(bounds, shellRaisedAt) : bounds;
     shellWc.send(CODE_MODE_SHELL_CHANNELS.layout, {
       divider: DIVIDER_WIDTH,
       focused: pane === 'panel' ? null : pane,
-      editor: bounds.editor,
-      browser: bounds.browser,
+      editor: shellLayout.editor,
+      browser: shellLayout.browser,
     });
   };
   function sendBrowserState(state: BrowserState = browser.state()) {
@@ -563,8 +543,10 @@ export function createWorkbench(
     const state = browser.state();
     const active = state.tabs.find((t) => t.id === state.activeId);
     const site = active ? captureSiteOf(active.url) || null : null;
-    // The shell page may sit inside the window; the menu is placed in window coordinates.
-    const at = surface.origin();
+    // The shell page may sit inside the window, and over the Browser tab; the
+    // menu is placed in window coordinates.
+    const origin = surface.origin();
+    const at = { x: origin.x + (shellRaisedAt?.x ?? 0), y: origin.y + (shellRaisedAt?.y ?? 0) };
     ui.menu(
       win,
       maskingMenuItems(site, masking),
@@ -586,7 +568,6 @@ export function createWorkbench(
   };
 
   function setPane(next: CodeModePane | null) {
-    if (next) lastPane = next;
     if (pane === next) return;
     pane = next;
     layout();
@@ -632,28 +613,48 @@ export function createWorkbench(
     shellWc.focus();
   }
 
-  // Back from a dialog or a panel toggle, the pane that had focus gets it
-  // again, so typing never lands on the shell page.
-  function restorePaneFocus() {
-    if (dead()) return;
-    if (editor.webContents.isFocused() || panel.isFocused()) return;
-    if (browser.activeWebContents()?.isFocused?.()) return;
-    if (focusPane(lastPane)) return;
-    for (const other of ['editor', 'panel'] as const) if (focusPane(other)) return;
-  }
-
+  /** Open or bring forward the editor's Browser tab, or close it. */
   function toggleBrowser(show = !browserShown) {
-    if (dead() || show === browserShown) return;
-    browserShown = show;
-    if (show && browser.listTabs().length === 0) browser.newTab();
-    layout();
-    sendBrowserState();
-    if (show) focusPane('browser');
-    else if (pane === 'browser' || browserChromeFocused) {
-      browserChromeFocused = false;
-      if (!focusPane('editor') && !focusPane('panel')) shellWc.focus();
+    if (dead()) return;
+    if (show) {
+      if (browser.listTabs().length === 0) browser.newTab();
+      if (browserShown) {
+        focusPane('browser');
+        return;
+      }
+      focusWhenShown = true;
+      opts.runCommand?.(BROWSER_TAB_COMMANDS.show);
+    } else {
+      focusWhenShown = false;
+      opts.runCommand?.(BROWSER_TAB_COMMANDS.close);
     }
   }
+
+  /** The editor page reported the Browser tab moved, hid, showed or was covered. */
+  function onTabReport(report: { rect: unknown; covered: boolean }) {
+    if (dead()) return;
+    tabReport = report;
+    const wasShown = browserShown;
+    browserShown = tabRect() !== null;
+    if (browserShown && browser.listTabs().length === 0) browser.newTab();
+    layout();
+    if (browserShown !== wasShown) sendBrowserState();
+    if (browserShown && !wasShown && focusWhenShown) {
+      focusWhenShown = false;
+      focusPane('browser');
+    } else if (!browserShown && wasShown && !report.covered) {
+      // The tab closed or went to the back: keys go back to the editor.
+      if (pane === 'browser' || browserChromeFocused) {
+        browserChromeFocused = false;
+        if (!focusPane('editor') && !focusPane('panel')) shellWc.focus();
+      }
+    }
+  }
+  editor.webContents.ipc.on('code-view:browser-tab', (event, raw: unknown) => {
+    if (event.senderFrame !== editor.webContents.mainFrame) return;
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    onTabReport({ rect: r.rect ?? null, covered: r.covered === true });
+  });
 
   function runBrowserKey(action: BrowserKeyAction) {
     switch (action) {
@@ -751,40 +752,6 @@ export function createWorkbench(
   shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.retry, () => {
     for (const l of retryListeners) l();
   });
-  function startDrag() {
-    dragging = true;
-    focusEdges.forEach((edge) => edge.setVisible(false));
-    if (editorAttached) editor.setVisible(false);
-    browser.setSuspended(true);
-    raiseDividers();
-  }
-  shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.dragStart, startDrag);
-  function endDrag() {
-    dragging = false;
-    layout();
-    browser.setSuspended(false);
-    if (editorAttached) editor.setVisible(true);
-    raiseDividers();
-  }
-  function saveBrowserSize(size: unknown) {
-    const current = browserLayout;
-    if (current) {
-      // The saved size belongs to the orientation on screen.
-      const work = {
-        width:
-          current.orientation === 'side' ? current.rect.x + current.rect.width : current.rect.width,
-        height: surface.size().height,
-      };
-      const next = clampBrowserSplitSize(size, current.orientation, work);
-      browserSplit.setSize(current.orientation, next).catch((err: unknown) => {
-        log(`[code-mode] saving browser size failed: ${(err as Error)?.message ?? err}`);
-      });
-    }
-  }
-  shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.browserDragEnd, (_e, size: unknown) => {
-    saveBrowserSize(size);
-    endDrag();
-  });
   shellWc.ipc.on(CODE_MODE_SHELL_CHANNELS.browserChromeFocus, (_e, focused: unknown) => {
     browserChromeFocused = focused === true;
     if (browserChromeFocused) setPane('browser');
@@ -864,17 +831,6 @@ export function createWorkbench(
       case 'hide':
         toggleBrowser(false);
         break;
-      case 'orientation': {
-        const { orientation } = browserSplit.get();
-        // Flip what is on screen: a narrow area already shows side as bottom.
-        const shown = browserLayout?.orientation ?? orientation;
-        const next = shown === 'side' ? 'bottom' : 'side';
-        browserSplit.setOrientation(next).catch((err: unknown) => {
-          log(`[code-mode] saving browser orientation failed: ${(err as Error)?.message ?? err}`);
-        });
-        layout();
-        break;
-      }
     }
   });
 
@@ -932,14 +888,19 @@ export function createWorkbench(
   function detachEditor() {
     if (!editorAttached) return;
     editorAttached = false;
+    tabReport = { rect: null, covered: false };
     if (!dead()) surface.container.removeChildView(editor);
+    if (browserShown) {
+      browserShown = false;
+      layout();
+      sendBrowserState();
+    }
   }
 
   /** The surface went away: stop everything the workbench started. */
   function dispose() {
     if (disposed) return;
     disposed = true;
-    browserDivider?.dispose();
     control?.dispose();
     browserDebugger?.dispose();
     recorder.dispose();
@@ -998,8 +959,8 @@ export function createWorkbench(
       openOpts?: { newTab?: boolean },
     ): { ok: true } | { ok: false; message: string } {
       if (dead()) return { ok: false, message: 'The Code mode workbench is closed.' };
-      if (!browserShown) toggleBrowser(true);
       const opened = browser.open(url, openOpts);
+      if (!browserShown) toggleBrowser(true);
       if (opened.ok) focusBrowserPage();
       return opened.ok ? { ok: true } : opened;
     },
@@ -1013,16 +974,18 @@ export function createWorkbench(
     focusEditorView() {
       if (!dead() && editorAttached) editor.webContents.focus();
     },
-    /** What is on screen in the workbench, as images in shell page coordinates. */
+    /** What is on screen in the workbench, as images in workbench coordinates. */
     async snapshot(): Promise<Array<Rect & { dataUrl: string }>> {
       if (dead()) return [];
       const { width, height } = surface.size();
-      const parts: Array<{ rect: Rect; wc: { capturePage(): Promise<Electron.NativeImage> } }> = [
-        { rect: { x: 0, y: 0, width, height }, wc: shellWc },
-      ];
+      type Part = { rect: Rect; wc: { capturePage(): Promise<Electron.NativeImage> } };
+      const shellPart: Part = { rect: shellRaisedAt ?? { x: 0, y: 0, width, height }, wc: shellWc };
+      // Painted in stacking order: the raised shell page sits over the editor.
+      const parts: Part[] = shellRaisedAt ? [] : [shellPart];
       if (editorAttached && editorRectNow) {
         parts.push({ rect: editorRectNow, wc: editor.webContents });
       }
+      if (shellRaisedAt) parts.push(shellPart);
       const active = browser.activeWebContents() as unknown as {
         capturePage?(): Promise<Electron.NativeImage>;
       } | null;

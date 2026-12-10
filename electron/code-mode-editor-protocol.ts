@@ -360,12 +360,25 @@ export type EditorBridgeEventBody =
 export const CLOSE_EDITOR_OR_WINDOW = 'agentHub.closeEditorOrWindow';
 
 /**
+ * The debug browser's editor tab. The extension opens one webview tab of this
+ * type; the editor page reports where it sits and main draws the browser over
+ * it (code-view-editor-preload.cjs).
+ */
+export const BROWSER_TAB_VIEW_TYPE = 'agentHub.browser';
+export const BROWSER_TAB_COMMANDS = {
+  show: 'agentHub.browser.show',
+  close: 'agentHub.browser.close',
+} as const;
+
+/**
  * The only editor commands main may ask the extension to run. Main sends
  * them for the Code mode menu bar and routed shortcuts; anything else is
  * refused on both sides, so the bridge is never a general command runner.
  */
 export const EDITOR_COMMANDS = [
   CLOSE_EDITOR_OR_WINDOW,
+  BROWSER_TAB_COMMANDS.show,
+  BROWSER_TAB_COMMANDS.close,
   'workbench.action.closeActiveEditor',
   'undo',
   'redo',

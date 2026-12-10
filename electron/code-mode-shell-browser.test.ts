@@ -44,7 +44,6 @@ const tab = (id: number, extra: Partial<Tab> = {}): Tab => ({
 function shell() {
   let onBrowser: (state: unknown) => void = () => {};
   const browserCommand = vi.fn();
-  const browserDragEnd = vi.fn();
   const layouts: Array<(layout: unknown) => void> = [];
   const dom = new JSDOM(html, {
     runScripts: 'dangerously',
@@ -59,11 +58,8 @@ function shell() {
         onProblems() {},
         browserCommand,
         browserChromeFocus: vi.fn(),
-        browserDragEnd,
         retry() {},
         retryPanel() {},
-        dragStart() {},
-        dragEnd() {},
       };
       // jsdom has no layout.
       window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -79,40 +75,40 @@ function shell() {
     push,
     tabEl,
     browserCommand,
-    browserDragEnd,
     layout: (value: unknown) => layouts.forEach((cb) => cb(value)),
   };
 }
 
-describe('the browser hairline resize handle', () => {
-  it.each(['side', 'bottom'])(
-    'resizes %s with the keyboard through the persisted split API',
-    (orientation) => {
-      const { dom, doc, layout, browserDragEnd } = shell();
-      layout({
-        panelWidth: 0,
-        divider: 1,
-        collapsed: true,
-        focused: 'browser',
-        browser: {
-          orientation,
-          rect: { x: 400, y: 0, width: 560, height: 360 },
-          chrome: { height: 70 },
-          divider: { x: 399, y: 0, width: 1, height: 360 },
-        },
-      });
-      const handle = doc.getElementById('browser-divider')!;
-      expect(handle.tabIndex).toBe(0);
-      handle.dispatchEvent(
-        new dom.window.KeyboardEvent('keydown', {
-          key: orientation === 'bottom' ? 'ArrowUp' : 'ArrowLeft',
-          bubbles: true,
-        }),
-      );
-      expect(browserDragEnd).toHaveBeenCalledWith(orientation === 'bottom' ? 376 : 576);
-      dom.window.close();
-    },
-  );
+describe('the browser drawn over the editor tab', () => {
+  it('places the toolbar where main says and has no divider or orientation control', () => {
+    const { dom, doc, layout } = shell();
+    layout({
+      divider: 1,
+      focused: 'browser',
+      editor: { x: -400, y: -35, width: 1000, height: 700 },
+      browser: {
+        rect: { x: 0, y: 0, width: 600, height: 665 },
+        chrome: { x: 0, y: 0, width: 600, height: 70 },
+        content: { x: 0, y: 70, width: 600, height: 595 },
+        problems: null,
+      },
+    });
+    const area = doc.getElementById('browser')!;
+    expect(area.hidden).toBe(false);
+    expect(area.style.left).toBe('0px');
+    expect(area.style.width).toBe('600px');
+    expect(doc.getElementById('browser-divider')).toBeNull();
+    expect(doc.getElementById('browser-orientation')).toBeNull();
+    expect(doc.getElementById('browser-hide')!.title).toBe('Close the browser');
+    layout({
+      divider: 1,
+      focused: 'editor',
+      editor: { x: 0, y: 0, width: 1000, height: 700 },
+      browser: null,
+    });
+    expect(area.hidden).toBe(true);
+    dom.window.close();
+  });
 });
 
 describe('the browser tab strip in the window page', () => {

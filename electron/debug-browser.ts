@@ -1069,19 +1069,10 @@ export type BrowserCommand =
   /** Open the credentials menu for the active tab's site, at `anchor` in the window page. */
   | { op: 'masking'; anchor: { x: number; y: number } | null }
   | {
-      op: 'back' | 'forward' | 'reload' | 'stop' | 'devtools' | 'hide' | 'orientation' | 'capture';
+      op: 'back' | 'forward' | 'reload' | 'stop' | 'devtools' | 'hide' | 'capture';
     };
 
-const SIMPLE_OPS = new Set([
-  'back',
-  'forward',
-  'reload',
-  'stop',
-  'devtools',
-  'hide',
-  'orientation',
-  'capture',
-]);
+const SIMPLE_OPS = new Set(['back', 'forward', 'reload', 'stop', 'devtools', 'hide', 'capture']);
 
 /** Validate a command from the shell page; anything malformed is null. */
 export function parseBrowserCommand(raw: unknown): BrowserCommand | null {

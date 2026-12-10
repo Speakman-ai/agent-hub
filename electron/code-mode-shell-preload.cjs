@@ -1,6 +1,6 @@
 /**
  * Preload for the hosted workbench's shell page (code-mode-shell.html). The
- * page only shows status, Retry, the browser divider and
+ * page only shows status, Retry and
  * the browser's tab strip, address bar and Problems drawer; it gets no other API.
  */
 
@@ -14,8 +14,6 @@ contextBridge.exposeInMainWorld('codeModeShell', {
     ipcRenderer.on('code-mode-shell:layout', (_event, layout) => callback(layout));
   },
   retry: () => ipcRenderer.send('code-mode-shell:retry'),
-  dragStart: () => ipcRenderer.send('code-mode-shell:drag-start'),
-  browserDragEnd: (size) => ipcRenderer.send('code-mode-shell:browser-drag-end', size),
   onBrowser: (callback) => {
     ipcRenderer.on('code-mode-shell:browser', (_event, state) => callback(state));
   },

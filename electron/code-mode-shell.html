@@ -329,26 +329,6 @@
       [hidden] {
         display: none !important;
       }
-      #browser-divider {
-        position: absolute;
-        background: var(--ah-color-border-muted);
-        cursor: col-resize;
-        z-index: 2;
-      }
-      #browser-divider.bottom {
-        cursor: row-resize;
-      }
-      /* Native divider views own the wider pointer target above the panes.
-         These shell separators retain keyboard resizing and focus styling. */
-      #browser-divider:is(:hover, :focus-visible, .dragging) {
-        background: var(--ah-color-accent);
-      }
-      body.dragging {
-        cursor: col-resize;
-      }
-      body.dragging-rows {
-        cursor: row-resize;
-      }
       #browser {
         position: absolute;
         display: flex;
@@ -877,16 +857,6 @@
           <button id="retry" type="button" hidden>Retry</button>
         </div>
       </section>
-      <div
-        id="browser-divider"
-        class="code-pane-divider"
-        tabindex="0"
-        aria-label="Resize the browser"
-        role="separator"
-        aria-orientation="vertical"
-        title="Drag to resize"
-        hidden
-      ></div>
       <section id="browser" data-testid="code-mode-browser" aria-label="Browser" hidden>
         <div id="browser-chrome">
           <div id="browser-tabs-row" class="code-pane-tabs">
@@ -978,15 +948,7 @@
             <button id="browser-devtools" class="icon-button" type="button" title="Open DevTools">
               DevTools
             </button>
-            <button
-              id="browser-orientation"
-              class="icon-button"
-              type="button"
-              title="Move the browser below the editor"
-            >
-              &#8615;
-            </button>
-            <button id="browser-hide" class="icon-button" type="button" title="Hide the browser">
+            <button id="browser-hide" class="icon-button" type="button" title="Close the browser">
               &#215;
             </button>
           </form>
@@ -1117,7 +1079,6 @@
 
         const editorArea = document.getElementById('editor');
         const browserArea = document.getElementById('browser');
-        const browserDivider = document.getElementById('browser-divider');
 
         const chromeEl = document.getElementById('browser-chrome');
         function place(el, rect) {
@@ -1138,18 +1099,9 @@
           if (layout.editor) place(editorArea, layout.editor);
           const b = layout.browser;
           browserArea.hidden = !b;
-          browserDivider.hidden = !b;
           if (b) {
             place(browserArea, b.rect);
             chromeEl.style.height = b.chrome.height + 'px';
-            place(browserDivider, b.divider);
-            const bottom = b.orientation === 'bottom';
-            browserDivider.classList.toggle('bottom', bottom);
-            browserDivider.setAttribute('aria-orientation', bottom ? 'horizontal' : 'vertical');
-            orientationButton.innerHTML = bottom ? '&#8614;' : '&#8615;';
-            orientationButton.title = bottom
-              ? 'Move the browser beside the editor'
-              : 'Move the browser below the editor';
           }
         });
         retry.addEventListener('click', () => {
@@ -1157,60 +1109,6 @@
           api.retry();
         });
 
-        // While a divider drags, main hides the views; only the divider moves until it drops.
-        function drag(el, e, opts) {
-          e.preventDefault();
-          el.setPointerCapture(e.pointerId);
-          el.classList.add('dragging');
-          document.body.classList.add(opts.rows ? 'dragging-rows' : 'dragging');
-          api.dragStart();
-          let value = opts.initial;
-          const move = (ev) => {
-            value = Math.max(0, Math.round(opts.value(ev)));
-            opts.show(ev);
-          };
-          const up = () => {
-            el.removeEventListener('pointermove', move);
-            el.removeEventListener('pointerup', up);
-            el.removeEventListener('pointercancel', up);
-            el.classList.remove('dragging');
-            document.body.classList.remove('dragging', 'dragging-rows');
-            opts.end(value);
-          };
-          el.addEventListener('pointermove', move);
-          el.addEventListener('pointerup', up);
-          el.addEventListener('pointercancel', up);
-        }
-
-        browserDivider.addEventListener('pointerdown', (e) => {
-          const b = lastLayout && lastLayout.browser;
-          if (!b) return;
-          const bottom = b.orientation === 'bottom';
-          drag(browserDivider, e, {
-            rows: bottom,
-            initial: bottom ? b.rect.height : b.rect.width,
-            value: (ev) =>
-              bottom ? b.rect.y + b.rect.height - ev.clientY : b.rect.x + b.rect.width - ev.clientX,
-            show: (ev) => {
-              if (bottom) browserDivider.style.top = `${ev.clientY}px`;
-              else browserDivider.style.left = `${ev.clientX}px`;
-            },
-            end: (value) => api.browserDragEnd(value),
-          });
-        });
-
-        browserDivider.addEventListener('keydown', (event) => {
-          const b = lastLayout && lastLayout.browser;
-          if (!b) return;
-          const bottom = b.orientation === 'bottom';
-          const grow = bottom ? 'ArrowUp' : 'ArrowLeft';
-          const shrink = bottom ? 'ArrowDown' : 'ArrowRight';
-          if (event.key !== grow && event.key !== shrink) return;
-          event.preventDefault();
-          api.browserDragEnd(
-            (bottom ? b.rect.height : b.rect.width) + (event.key === grow ? 16 : -16),
-          );
-        });
         // The browser's tab strip and address bar. Main owns the tabs; this draws them.
         const tabsEl = document.getElementById('browser-tabs');
         const address = document.getElementById('browser-address');
@@ -1241,7 +1139,6 @@
         const controlReset = document.getElementById('browser-control-reset');
         const pausedEl = document.getElementById('browser-paused');
         const pausedLabel = document.getElementById('browser-paused-label');
-        const orientationButton = document.getElementById('browser-orientation');
         const empty = document.getElementById('browser-empty');
         const crashed = document.getElementById('browser-crashed');
         const crashedTitle = document.getElementById('browser-crashed-title');
@@ -1631,7 +1528,6 @@
           const r = maskingButton.getBoundingClientRect();
           send({ op: 'masking', anchor: { x: r.left, y: r.bottom } });
         });
-        orientationButton.addEventListener('click', () => send({ op: 'orientation' }));
         document.getElementById('browser-hide').addEventListener('click', () => {
           send({ op: 'hide' });
         });
