@@ -27,6 +27,10 @@
  */
 
 import { isUpgradeClaimed } from '../upgrade-claim.js';
+import {
+  HOSTED_TERMINAL_DISABLED_CODE,
+  HOSTED_TERMINAL_DISABLED_MESSAGE,
+} from './hosted-terminal.js';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { IncomingMessage } from 'node:http';
@@ -122,6 +126,12 @@ export interface TerminalWebSocketDeps {
       machineId: string | null;
     },
   ) => boolean;
+  /**
+   * Whether a shell may open for this session. When false the socket stays
+   * open and each attach answers a `terminal_disabled` error, so the client
+   * shows why instead of reconnecting.
+   */
+  mayOpenShell?: (sessionId: string) => boolean;
   maxPayloadBytes?: number;
   maxBufferedBytes?: number;
   maxInputBytes?: number;
@@ -316,6 +326,10 @@ export function attachTerminalWebSocket(
     const handleAttach = async (cols: number, rows: number): Promise<void> => {
       if (state !== 'detached') {
         sendError('already_attached', 'This connection already has a terminal attachment');
+        return;
+      }
+      if (deps.mayOpenShell && !deps.mayOpenShell(sessionId)) {
+        sendError(HOSTED_TERMINAL_DISABLED_CODE, HOSTED_TERMINAL_DISABLED_MESSAGE);
         return;
       }
       state = 'attaching';

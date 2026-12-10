@@ -52,6 +52,7 @@ import {
 } from './browser-screenshot-store.js';
 import { localDevServerSpecFromConfig } from './desktop-runner/hub-preview.js';
 import { desktopRunnerRegistry } from './desktop-runner/registry.js';
+import { isHostedTerminalEnabled } from './terminal/hosted-terminal.js';
 import {
   runDesktopRunnerTurn,
   type DesktopRunnerTurnOutcome,
@@ -625,6 +626,11 @@ interface SlashSkillResult {
 
 interface BuildEnrichedPromptOptions {
   useWorktree?: boolean;
+  /**
+   * Whether this session can have a shared terminal, so the prompt lists the
+   * `terminal` tool. Defaults to whether this server opens hosted shells.
+   */
+  terminalAvailable?: boolean;
   /** Session engine id; decides which repo rule files the engine loads itself. */
   engine?: string;
   /**
@@ -1456,6 +1462,7 @@ ${skillsList.join('\n')}`;
   }
 
   const previewEnabledForPrompt = isDevServerConfigured(project.prEnv?.devServer);
+  const terminalToolOn = options.terminalAvailable ?? isHostedTerminalEnabled();
   const computerToolOn =
     options.computerToolAuthorized !== false &&
     effectiveComputerToolEnabled(agent as Agent, {
@@ -1475,7 +1482,9 @@ ${skillsList.join('\n')}`;
       ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. You cannot stop the preview — ask the human to use **Stop preview**.${inspectLine('preview')}`
       : '';
     const computerToolLines = computerToolOn ? `\n${COMPUTER_TOOL_PROMPT_LINE}` : '';
-    const terminalToolLines = `\n- \`terminal\` — co-observe and take a turn on **this session's shared terminal** the human opened (field: \`op\`). \`state\` — is a shell running, is it at an idle prompt. \`read\` — the current terminal screen + scrollback. \`inject\` (\`command\`) — run ONE command line at an idle prompt through the shared single-writer queue; it lands only when the shell is output-quiet and no human keystrokes are in flight (turn-taking), otherwise it's deferred with a retryable reason. The command is one line (no embedded newlines; the trailing newline is added for you). You cannot open or kill the shell — if none is running, ask the human to open the **Terminal** tab. This is for deliberate co-observation, not your primary command path — use your normal Bash tool for scripted work.`;
+    const terminalToolLines = !terminalToolOn
+      ? ''
+      : `\n- \`terminal\` — co-observe and take a turn on **this session's shared terminal** the human opened (field: \`op\`). \`state\` — is a shell running, is it at an idle prompt. \`read\` — the current terminal screen + scrollback. \`inject\` (\`command\`) — run ONE command line at an idle prompt through the shared single-writer queue; it lands only when the shell is output-quiet and no human keystrokes are in flight (turn-taking), otherwise it's deferred with a retryable reason. The command is one line (no embedded newlines; the trailing newline is added for you). You cannot open or kill the shell — if none is running, ask the human to open the **Terminal** tab. This is for deliberate co-observation, not your primary command path — use your normal Bash tool for scripted work.`;
 
     prompt += `\n\n## ReAct Loop
 When you need extra context mid-answer, use a host-mediated ReAct action block (emit as a naked XML tag — do NOT wrap it in backtick/code fences):
@@ -1502,9 +1511,9 @@ The host executes actions, appends a compact observation + loaded context, and m
     // The tool list must mirror the first-message section's advertised set
     // exactly (see the `follow-up reminder advertises no tool the first-message
     // section withholds` test): `browser` and `preview` are config-gated there,
-    // `terminal` is not — it ships unconditionally because its availability is a
-    // *runtime* fact (has the human opened a shell), which the host reports as a
-    // `no_terminal` / `runtime_unwired` observation rather than a rejection.
+    // `terminal` follows whether this server opens a shell for the session at
+    // all; whether the human has opened one yet is a runtime fact the host
+    // reports as a `no_terminal` observation.
     const toolNames = [
       '`wiki`',
       '`skill`',
@@ -1517,7 +1526,7 @@ The host executes actions, appends a compact observation + loaded context, and m
     if (browserToolsOn) toolNames.push('`browser`');
     if (previewEnabledForPrompt) toolNames.push('`preview`');
     if (computerToolOn) toolNames.push('`computer`');
-    toolNames.push('`terminal`');
+    if (terminalToolOn) toolNames.push('`terminal`');
     const exampleAction = browserToolsOn
       ? '{"tool":"browser","op":"navigate","url":"https://example.com"}'
       : previewEnabledForPrompt
@@ -1528,9 +1537,15 @@ The host executes actions, appends a compact observation + loaded context, and m
       : previewEnabledForPrompt
         ? `\n**Browser tools** are turned off for this agent — omit \`browser\` entries from the \`actions\` array. You can still verify the running preview with \`{"tool":"preview","op":"screenshot"}\`.`
         : `\n**Browser tools** are turned off for this agent — omit \`browser\` entries from the \`actions\` array.`;
-    const humanStartedLine = previewEnabledForPrompt
-      ? `\n\`preview\` can boot via \`{"tool":"preview","op":"start"}\` (same as toolbar **Start preview**), then observe/drive; stop stays human-only. \`terminal\` acts on a shell the human opened (the **Terminal** tab) — you cannot open one yourself.`
-      : `\n\`terminal\` acts on a shell the human has already opened (the **Terminal** tab) — you cannot open one yourself, and you'll get a "not running" observation when none is up.`;
+    const previewStartLine = previewEnabledForPrompt
+      ? `\n\`preview\` can boot via \`{"tool":"preview","op":"start"}\` (same as toolbar **Start preview**), then observe/drive; stop stays human-only.`
+      : '';
+    const terminalLine = !terminalToolOn
+      ? ''
+      : previewEnabledForPrompt
+        ? ` \`terminal\` acts on a shell the human opened (the **Terminal** tab) — you cannot open one yourself.`
+        : `\n\`terminal\` acts on a shell the human has already opened (the **Terminal** tab) — you cannot open one yourself, and you'll get a "not running" observation when none is up.`;
+    const humanStartedLine = `${previewStartLine}${terminalLine}`;
     const designReminder = `\n\`design\` renders HTML/CSS/JS inline — \`{"tool":"design","op":"render","html":"…"}\` — whenever the user asks for a chart/graph/mockup/diagram. Always available, no design mode needed.\n\`approval\` — \`{"tool":"approval","op":"request","action":"send","target":"…","details":"…"}\` is required before any send, submit, delete, purchase or publish; the turn pauses for the human's answer. Never act on a denial.`;
     prompt += `\n\n## ReAct Loop (host tools)
 Still available mid-answer: emit a naked \`<agenthub:react>{"actions":[${exampleAction}]}</agenthub:react>\` block (valid JSON, never inside a code fence). Tools: ${toolNames.join(', ')}.${browserReminder}${computerToolOn ? COMPUTER_TOOL_REMINDER : ''}${humanStartedLine}${designReminder}`;
@@ -4421,6 +4436,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           serverAgentSkills,
           sessionComputerToolEnabled: session!.computer_tool_enabled ?? null,
           computerToolAuthorized: agentComputerDenial(sessionId) === null,
+          terminalAvailable: isHostedTerminalEnabled() || desktopRunnerTarget(session) !== null,
           orchestrationPhase: session!.orchestration_phase ?? null,
           orchestrationMetaJson: session!.orchestration_meta ?? null,
           branchPrUrl: resolvedBranchPrUrl,

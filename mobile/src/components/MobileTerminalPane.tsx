@@ -25,7 +25,7 @@ import {
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 10000];
 
-type TerminalStatus = 'connecting' | 'connected' | 'reconnecting' | 'exited' | 'error';
+type TerminalStatus = 'connecting' | 'connected' | 'reconnecting' | 'exited' | 'error' | 'disabled';
 
 const SPECIAL_KEYS = [
   { label: 'Ctrl-C', data: '\u0003' },
@@ -43,6 +43,7 @@ function statusLabel(status: TerminalStatus): string {
   if (status === 'reconnecting') return 'Reconnecting…';
   if (status === 'exited') return 'Exited';
   if (status === 'error') return 'Connection error';
+  if (status === 'disabled') return 'Turned off';
   return 'Connecting…';
 }
 
@@ -170,7 +171,7 @@ export default function MobileTerminalPane({
         }
         if (frame.type === 'error') {
           attachedRef.current = false;
-          setStatus('error');
+          setStatus(frame.code === 'terminal_disabled' ? 'disabled' : 'error');
           setError(frame.message || 'Terminal connection failed');
           postToWebView(frame);
         }

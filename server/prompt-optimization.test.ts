@@ -399,24 +399,40 @@ describe('buildEnrichedPrompt — first message gating', () => {
       });
     }
 
-    // `terminal` has no config gate anywhere in the codebase — its availability
-    // is runtime-only (has the human opened a shell), which the host reports as
-    // a `no_terminal` / `runtime_unwired` observation. Both branches therefore
-    // advertise it unconditionally; this pins that so a future gate added to
-    // one branch alone fails here.
-    it('advertises terminal on both branches for every config, with the human-opened caveat', () => {
+    // `terminal` is gated by whether this server opens a shell for the session
+    // (`terminalAvailable`, defaulting to the hosted-terminal switch). Both
+    // branches must agree, so a gate added to one branch alone fails here.
+    it('advertises terminal on both branches when available, with the human-opened caveat', () => {
       for (const { agent, project } of MATRIX) {
         const first = buildEnrichedPrompt(makeProject(project), makeAgent(agent), {
           isFirstMessage: true,
+          terminalAvailable: true,
         });
         const subsequent = buildEnrichedPrompt(makeProject(project), makeAgent(agent), {
           isFirstMessage: false,
+          terminalAvailable: true,
         });
         expect(firstTurnTools(first)).toContain('terminal');
         expect(followUpTools(subsequent)).toContain('terminal');
         // The follow-up reminder must not imply the agent can open a shell.
         expect(subsequent).toMatch(/cannot open one yourself|human has already (started|opened)/i);
         expect(subsequent).toMatch(/Terminal.*tab|not running/i);
+      }
+    });
+
+    it('advertises terminal on neither branch when the server has hosted shells off', () => {
+      for (const { agent, project } of MATRIX) {
+        const first = buildEnrichedPrompt(makeProject(project), makeAgent(agent), {
+          isFirstMessage: true,
+          terminalAvailable: false,
+        });
+        const subsequent = buildEnrichedPrompt(makeProject(project), makeAgent(agent), {
+          isFirstMessage: false,
+          terminalAvailable: false,
+        });
+        expect(firstTurnTools(first)).not.toContain('terminal');
+        expect(followUpTools(subsequent)).not.toContain('terminal');
+        expect(subsequent).not.toMatch(/\*\*Terminal\*\* tab/);
       }
     });
   });

@@ -602,6 +602,7 @@ import { PtySession } from './terminal/pty-session.js';
 import { buildTerminalShellEnv } from './terminal/terminal-shell-env.js';
 import { sandboxTerminalLaunch } from './terminal/terminal-sandbox.js';
 import { attachTerminalWebSocket } from './terminal/terminal-websocket.js';
+import { isHostedTerminalEnabled } from './terminal/hosted-terminal.js';
 import { attachBrowserScreencastWebSocket } from './browser-screencast-websocket.js';
 import { installCloudCapture } from './browser-devtools.js';
 import { browserDemoRecorder, demoRecordingFilename } from './browser-demo-recorder.js';
@@ -3368,6 +3369,10 @@ const desktopRunnerPtyHost = createDesktopRunnerPtyHost({
 });
 const terminalWebSocket = attachTerminalWebSocket(server, {
   ptyHost: routeDesktopPtyHost(ptyHost, desktopRunnerPtyHost),
+  // A desktop-run session's shell is on its machine; only a Hub-hosted shell is gated.
+  mayOpenShell: (sessionId) =>
+    isHostedTerminalEnabled() ||
+    desktopRunnerTarget(stmts!.getSession.get(sessionId) as SessionRow | undefined) !== null,
   mayAttach: (sessionId, caller) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
     const target = desktopRunnerTarget(session);

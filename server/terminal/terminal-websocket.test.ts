@@ -271,6 +271,18 @@ describe('terminal WebSocket route', () => {
     expect(host.detachCount).toBe(1);
   });
 
+  it('answers attach with terminal_disabled and never opens a shell when the server has it off', async () => {
+    const { url, host } = await makeHarness({ mayOpenShell: () => false });
+    const ws = await connect(url);
+    const frames = collectFrames(ws);
+    ws.send(JSON.stringify({ type: 'attach', cols: 80, rows: 24 }));
+    await waitForFrames(frames, 1);
+    expect(frames[0]).toMatchObject({ type: 'error', code: 'terminal_disabled' });
+    expect(host.attachCalls).toHaveLength(0);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    ws.close();
+  });
+
   it('detaches automatically when the socket closes', async () => {
     const { url, host } = await makeHarness();
     const ws = await connect(url);
