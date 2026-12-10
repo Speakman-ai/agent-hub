@@ -395,6 +395,12 @@ export interface LocalRunnerHostDeps {
   prepareLocalSessionWorktree?: (sessionId: string) => Promise<unknown>;
   /** How long a local Code mode lookup waits on a worktree being made (default 110 s). */
   localWorktreeReplyMs?: number;
+  /**
+   * Whether a local row is the copy this app runs a Hub session's turns in.
+   * Code mode opened on one from the local window gets the runner's worktree,
+   * which the row never records.
+   */
+  isRunnerSession?: (sessionId: string) => boolean;
   /** Point the session's chat spawns, terminal and background shells at its worktree. */
   setSessionWorktree?: (sessionId: string, worktreePath: string | null) => void;
   /** The branch checked out in a folder (null when detached). */
@@ -2866,6 +2872,28 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   });
 
   /**
+   * Code mode from the local window on a Hub session this app runs: the
+   * runner's folder for it, found as a turn would find it (reusing, never
+   * cutting, a branch for a conversation already under way). Null for any
+   * other session.
+   */
+  async function runnerSessionFolder(
+    sessionId: string,
+  ): Promise<{ ok: true; folder: string } | { ok: false; error: string } | null> {
+    const session = deps.getSession(sessionId);
+    if (!session || session.deleted_at || !deps.isRunnerSession?.(sessionId)) return null;
+    const project = deps
+      .getProjects()
+      .find((p) => p.remoteLink && p.agents.some((a) => a.id === session.agent_id));
+    if (!project) return { ok: false, error: 'The linked local project for this session is gone.' };
+    const resolved =
+      knownFolder(project, sessionId) ??
+      (await resolveFolder(project, sessionId, session.agent_id, !!session.engine_session_id));
+    if (!resolved.folder) return { ok: false, error: 'The linked local project has no folder.' };
+    return { ok: true, folder: resolved.folder };
+  }
+
+  /**
    * Code mode for a session of this local server: its worktree (made now when
    * a new session has none yet) or, working in place, its project folder.
    */
@@ -2875,9 +2903,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
     let result: { ok: true; folder: string } | { ok: false; error: string };
     try {
-      result = sessionId
-        ? await localFolders.resolve(sessionId)
-        : { ok: false, error: 'Malformed Code mode request.' };
+      if (!sessionId) result = { ok: false, error: 'Malformed Code mode request.' };
+      else
+        result = (await runnerSessionFolder(sessionId)) ?? (await localFolders.resolve(sessionId));
     } catch (err) {
       result = {
         ok: false,

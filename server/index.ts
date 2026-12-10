@@ -3968,6 +3968,7 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         rootDir: path.join(config.dataDir, 'runner-worktrees'),
       }),
     setSessionWorktree: setDesktopRunnerWorktree,
+    isRunnerSession: (sessionId) => isRunnerSessionRow(sessionId),
     // Finalize reviews of desktop-run sessions: the diff and the reviewer CLI run here.
     collectReviewDiff: (args) => collectLocalReviewDiff(args),
     // The branches an on-demand review can compare against, read here.

@@ -135,6 +135,76 @@ describe('local Code mode folder over the runner IPC channel', () => {
   });
 });
 
+describe('local Code mode folder for a Hub session this app runs', () => {
+  // The runner's local row never records worktree_path and has use_worktree 0,
+  // so the local-session lookup alone refused it.
+  function host(opts: { runner: boolean }) {
+    const sent: Array<Record<string, unknown>> = [];
+    const prepareWorktree = vi.fn(async (args: { sessionId: string }) => ({
+      kind: 'worktree' as const,
+      path: `/data/runner-worktrees/p1/session-${args.sessionId}`,
+      note: null,
+    }));
+    const deps = {
+      getProjects: () => [
+        {
+          id: 'p1',
+          cwd: '/repo/p1',
+          agents: [{ id: 'dev' }],
+          remoteLink: { hubUrl: 'https://hub.test', projectId: 'p1' },
+        },
+      ],
+      getSession: (id: string) =>
+        id === 'cloud-1'
+          ? {
+              id,
+              agent_id: 'dev',
+              worktree_path: null,
+              use_worktree: 0,
+              engine_session_id: 'cli-1',
+            }
+          : undefined,
+      isRunnerSession: (id: string) => opts.runner && id === 'cloud-1',
+      prepareWorktree,
+      isDirectory: () => true,
+      addBroadcastTap: () => () => {},
+      send: (msg: unknown) => sent.push(msg as Record<string, unknown>),
+      logger: { warn: () => {} },
+    } as unknown as LocalRunnerHostDeps;
+    return { host: createLocalRunnerHost(deps), sent, prepareWorktree };
+  }
+
+  it("opens the runner's worktree for the session", async () => {
+    const t = host({ runner: true });
+    t.host.handleMessage({
+      type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
+      id: 'q1',
+      sessionId: 'cloud-1',
+    });
+    await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+    expect(t.sent[0]).toEqual({
+      type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+      id: 'q1',
+      ok: true,
+      folder: '/data/runner-worktrees/p1/session-cloud-1',
+    });
+    expect(t.prepareWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ repoDir: '/repo/p1', sessionId: 'cloud-1', reuseOnly: true }),
+    );
+  });
+
+  it('leaves a session that is not a runner session to the local lookup', async () => {
+    const t = host({ runner: false });
+    t.host.handleMessage({
+      type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
+      id: 'q1',
+      sessionId: 'cloud-1',
+    });
+    await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+    expect(t.prepareWorktree).not.toHaveBeenCalled();
+  });
+});
+
 describe('local Code mode folder for a new worktree session', () => {
   const project = { id: 'app', cwd: '/repo/app' };
 
