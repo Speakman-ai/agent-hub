@@ -199,6 +199,9 @@ function authOwnerRequest(auth: WsAuthResult): OwnerResolvable {
     // have no per-user id. Mirror the chat WS localBypass behavior so their
     // full-privilege handshake remains usable under strict ownership code.
     authViaApiKey: Boolean(auth.viaApiKey) || !auth.userId,
+    // The bundled-local handshake names the signed-in user when auth.json has
+    // one, but the desktop runner's session rows carry no owner.
+    authLocalOrgBypass: Boolean(auth.localBypass),
   };
 }
 
