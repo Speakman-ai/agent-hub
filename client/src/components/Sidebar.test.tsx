@@ -1648,6 +1648,260 @@ describe('Sidebar — selected project only, agents nest their run locations', (
     expect(onNewSession).toHaveBeenLastCalledWith(AGENT_ID);
   });
 
+  it("lists a linked project's local agent inside its Hub agent's row, never twice", async () => {
+    codeModeFlags.localUi = true;
+    const hubDev = 'hub~0123456789ab~dev';
+    const onNewSession = vi.fn();
+    const onExpandAgent = vi.fn();
+    const onFocusSession = vi.fn();
+    const onRestoreSession = vi.fn();
+    const onLoadSessionFolders = vi.fn();
+    const onMoveSessionToFolder = vi.fn();
+    const localFolder = {
+      id: 'f-local',
+      agentId: 'dev',
+      name: 'Local folder',
+      position: 0,
+      createdAt: '2026-01-01 00:00:00',
+    };
+    render(
+      <Sidebar
+        {...buildProps({
+          onLoadSessionFolders,
+          onMoveSessionToFolder,
+          onCreateSessionFolder: vi.fn(),
+          onRenameSessionFolder: vi.fn(),
+          onDeleteSessionFolder: vi.fn(),
+          sessionFoldersByAgentId: {
+            [hubDev]: { folders: [], assignments: {} },
+            dev: { folders: [localFolder], assignments: {} },
+          },
+          onNewSession,
+          onExpandAgent,
+          onFocusSession,
+          onRestoreSession,
+          restoringSessionIds: new Set(),
+          archivedSessionsByAgentId: {
+            dev: [{ id: 'l-old', name: 'Old local work', deleted_at: new Date().toISOString() }],
+          },
+          activeAgentId: 'dev',
+          loadedSessionsAgentId: null,
+          loadedArchivedAgentId: null,
+          projects: [
+            {
+              id: PROJECT_ID,
+              name: 'Linked',
+              color: '#fff',
+              remoteLink: { gateway: true },
+              agents: [
+                { id: hubDev, name: 'Dev', active: true },
+                { id: 'dev', name: 'Dev', active: true, local: true },
+                { id: 'scratch', name: 'Scratch', active: true, local: true },
+              ],
+            },
+          ],
+          sessionsByAgentId: {
+            [hubDev]: [{ id: 'h1', name: 'Hub work' }],
+            dev: [{ id: 'l1', name: 'Local work' }],
+          },
+        })}
+      />,
+    );
+    expect(screen.getAllByText('Dev')).toHaveLength(1);
+    expect(screen.getByText('Scratch')).toBeInTheDocument();
+    const local = await screen.findByTestId(`session-section-${hubDev}-local`);
+    expect(within(local).getByText('Local work')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId(`session-section-${hubDev}-cloud`)).getByText('Hub work'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('session-section-dev-local')).not.toBeInTheDocument();
+    await act(async () =>
+      fireEvent.click(within(local).getByRole('button', { name: 'New session in Local' })),
+    );
+    expect(onNewSession).toHaveBeenLastCalledWith('dev', { place: 'local' });
+    fireEvent.click(within(local).getByText('Local work'));
+    expect(onFocusSession).toHaveBeenLastCalledWith('dev', 'l1');
+    fireEvent.click(
+      within(screen.getByTestId(`session-section-${hubDev}-cloud`)).getByText('Hub work'),
+    );
+    expect(onFocusSession).toHaveBeenLastCalledWith(hubDev, 'h1');
+    // Local sessions are filed in the local agent's folders.
+    expect(onLoadSessionFolders).toHaveBeenCalledWith('dev');
+    expect(within(local).getByTestId('session-folder-f-local')).toBeInTheDocument();
+    fireEvent.mouseEnter(within(local).getByText('Local work').closest('.group') as Element);
+    fireEvent.click(screen.getByTestId('session-folder-move-l1'));
+    fireEvent.click(within(screen.getByTestId('session-folder-menu-l1')).getByText('Local folder'));
+    expect(onMoveSessionToFolder).toHaveBeenCalledWith('dev', 'l1', 'f-local');
+    // The local agent has no row of its own, so its archived sessions recover here.
+    const archived = screen.getByTestId('archived-sessions-section');
+    fireEvent.click(within(archived).getByText(/Archived \(1\)/));
+    expect(within(archived).getByText('Old local work')).toBeInTheDocument();
+    fireEvent.click(within(archived).getByTitle('Restore session'));
+    expect(onRestoreSession).toHaveBeenCalledWith('l-old');
+    fireEvent.click(screen.getByLabelText('Expand Scratch sessions'));
+    expect(screen.getByTestId('session-section-scratch-local')).toBeInTheDocument();
+    expect(screen.queryByTestId('session-section-scratch-cloud')).not.toBeInTheDocument();
+  });
+
+  const linkedProject = (hubDev: string) => ({
+    id: PROJECT_ID,
+    name: 'Linked',
+    color: '#fff',
+    remoteLink: { gateway: true },
+    agents: [
+      { id: hubDev, name: 'Dev', active: true },
+      { id: 'dev', name: 'Dev', active: true, local: true },
+    ],
+  });
+
+  it("loads the local agent's sessions and folders when its Hub row opens by itself", () => {
+    codeModeFlags.localUi = true;
+    const hubDev = 'hub~0123456789ab~dev';
+    const onExpandAgent = vi.fn();
+    const onLoadSessionFolders = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onExpandAgent,
+          onLoadSessionFolders,
+          activeAgentId: hubDev,
+          loadedSessionsAgentId: hubDev,
+          loadedArchivedAgentId: hubDev,
+          projects: [linkedProject(hubDev)],
+          sessionsByAgentId: {},
+        })}
+      />,
+    );
+    expect(onExpandAgent).toHaveBeenCalledWith('dev');
+    expect(onLoadSessionFolders).toHaveBeenCalledWith('dev');
+    expect(onLoadSessionFolders).toHaveBeenCalledWith(hubDev);
+  });
+
+  it('loads the Hub agent of a row opened because its local agent is active', () => {
+    codeModeFlags.localUi = true;
+    const hubDev = 'hub~0123456789ab~dev';
+    const onExpandAgent = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onExpandAgent,
+          activeAgentId: 'dev',
+          loadedSessionsAgentId: 'dev',
+          loadedArchivedAgentId: 'dev',
+          projects: [linkedProject(hubDev)],
+          sessionsByAgentId: {},
+        })}
+      />,
+    );
+    expect(onExpandAgent).toHaveBeenCalledWith(hubDev);
+    expect(onExpandAgent).toHaveBeenCalledWith('dev');
+  });
+
+  it('opens the Hub row of the active local agent once the projects arrive', () => {
+    codeModeFlags.localUi = true;
+    const hubDev = 'hub~0123456789ab~dev';
+    const onExpandAgent = vi.fn();
+    const props = buildProps({
+      onExpandAgent,
+      activeAgentId: 'dev',
+      loadedSessionsAgentId: null,
+      loadedArchivedAgentId: null,
+      projects: [],
+      sessionsByAgentId: { dev: [{ id: 'l1', name: 'Local work' }] },
+    });
+    const view = render(<Sidebar {...props} />);
+    view.rerender(<Sidebar {...props} projects={[linkedProject(hubDev)]} />);
+    expect(screen.getByLabelText('Collapse Dev sessions')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId(`session-section-${hubDev}-local`)).getByText('Local work'),
+    ).toBeInTheDocument();
+    expect(onExpandAgent).toHaveBeenCalledWith(hubDev);
+
+    // Collapsing it sticks across later renders.
+    fireEvent.click(screen.getByLabelText('Collapse Dev sessions'));
+    view.rerender(<Sidebar {...props} projects={[linkedProject(hubDev)]} />);
+    expect(screen.getByLabelText('Expand Dev sessions')).toBeInTheDocument();
+  });
+
+  it('keeps every agent on its own row outside the desktop app', () => {
+    const hubDev = 'hub~0123456789ab~dev';
+    const onExpandAgent = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onExpandAgent,
+          activeAgentId: 'dev',
+          loadedSessionsAgentId: null,
+          loadedArchivedAgentId: null,
+          projects: [linkedProject(hubDev)],
+          sessionsByAgentId: { dev: [{ id: 'l1', name: 'Local work' }] },
+        })}
+      />,
+    );
+    expect(screen.getAllByText('Dev')).toHaveLength(2);
+    expect(screen.getByText('Local work')).toBeInTheDocument();
+    expect(screen.queryByTestId(`session-section-${hubDev}-local`)).not.toBeInTheDocument();
+    expect(onExpandAgent).not.toHaveBeenCalledWith('dev');
+  });
+
+  it("clears the local agent's sessions with the Hub agent's from the merged row", async () => {
+    codeModeFlags.localUi = true;
+    const hubDev = 'hub~0123456789ab~dev';
+    const onClearAllSessions = vi.fn().mockResolvedValue(undefined);
+    render(
+      <Sidebar
+        {...buildProps({
+          onClearAllSessions,
+          activeAgentId: hubDev,
+          loadedSessionsAgentId: null,
+          loadedArchivedAgentId: null,
+          projects: [linkedProject(hubDev)],
+          sessionsByAgentId: {
+            [hubDev]: [{ id: 'h1', name: 'Hub work' }],
+            dev: [{ id: 'l1', name: 'Local work' }],
+          },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByTestId(`session-clear-all-${hubDev}`));
+    expect(screen.getByText(/Delete all 2 sessions/)).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByText('Delete All')));
+    expect(onClearAllSessions.mock.calls).toEqual([['dev'], [hubDev]]);
+  });
+
+  it('still clears Local sessions when the Hub refuses, and says what failed', async () => {
+    codeModeFlags.localUi = true;
+    const hubDev = 'hub~0123456789ab~dev';
+    const onClearAllSessions = vi.fn(async (id: string) => {
+      if (id === hubDev) throw new Error('hub.example.com is unreachable.');
+    });
+    const showToast = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onClearAllSessions,
+          showToast,
+          activeAgentId: hubDev,
+          loadedSessionsAgentId: null,
+          loadedArchivedAgentId: null,
+          projects: [linkedProject(hubDev)],
+          sessionsByAgentId: {
+            [hubDev]: [{ id: 'h1', name: 'Hub work' }],
+            dev: [{ id: 'l1', name: 'Local work' }],
+          },
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByTestId(`session-clear-all-${hubDev}`));
+    await act(async () => fireEvent.click(screen.getByText('Delete All')));
+    expect(onClearAllSessions).toHaveBeenCalledWith('dev');
+    expect(showToast).toHaveBeenCalledWith(
+      'Some sessions were not deleted. Hub: hub.example.com is unreachable.',
+      'error',
+      6000,
+    );
+  });
+
   it('marks Epic mode sessions with an icon and no longer lists running epics', async () => {
     const getEpics = vi.spyOn(api, 'getEpics').mockResolvedValue([
       {

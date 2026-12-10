@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { sessionRunSections } from './sessionRunSections';
+import {
+  defaultSessionPlace,
+  hubAgentBaseId,
+  hubUnavailableReason,
+  pairLinkedAgents,
+  sessionRunSections,
+} from './sessionRunSections';
 import { applyDesktopRunnerStatus } from './desktopRunSession';
 
 const cloud = { id: 'cloud' };
@@ -49,7 +55,7 @@ describe('sessionRunSections', () => {
     });
     expect(sections.map((s) => s.key)).toEqual(['cloud', 'machine:mac', 'machine:pc']);
     expect(sections[1]).toMatchObject({
-      label: 'Local this machine',
+      label: 'This computer',
       sessions: [local],
       createOptions: { runner: { kind: 'desktop', machineId: 'mac' } },
       blockedReason: null,
@@ -98,5 +104,93 @@ describe('sessionRunSections', () => {
       runnerError: 'Hub unreachable',
     });
     expect(sections[1].blockedReason).toBe('Hub unreachable');
+  });
+
+  it('offers Hub, Hub on this computer and Local on a linked desktop project', () => {
+    const own = { id: 'own' };
+    const sections = sessionRunSections({
+      clientMachineId: 'mac',
+      sessions: [cloud, local],
+      runners: [machine],
+      linkedDesktop: true,
+      localAgent: { agentId: 'dev', sessions: [own] },
+    });
+    expect(sections.map((s) => [s.key, s.label])).toEqual([
+      ['cloud', 'Hub'],
+      ['machine:mac', 'Hub, on this computer'],
+      ['local', 'Local'],
+    ]);
+    expect(sections[0].createOptions).toEqual({ place: 'hub' });
+    expect(sections[1].createOptions).toEqual({
+      place: 'hub',
+      runner: { kind: 'desktop', machineId: 'mac' },
+    });
+    expect(sections[2]).toMatchObject({
+      sessions: [own],
+      createOptions: { place: 'local', agentId: 'dev' },
+      blockedReason: null,
+    });
+  });
+
+  it('gives a linked local agent with no Hub counterpart only a Local section', () => {
+    const sections = sessionRunSections({
+      localOnly: true,
+      linkedDesktop: true,
+      sessions: [cloud],
+    });
+    expect(sections).toHaveLength(1);
+    expect(sections[0].createOptions).toEqual({ place: 'local' });
+  });
+
+  it('blocks Hub places with the offline message while Local stays open', () => {
+    const reason = hubUnavailableReason('offline', 'hub.example.com');
+    const sections = sessionRunSections({
+      clientMachineId: 'mac',
+      runners: [machine],
+      linkedDesktop: true,
+      localAgent: { agentId: 'dev', sessions: [] },
+      hubUnavailable: reason,
+    });
+    expect(reason).toBe(
+      'hub.example.com is unreachable. This project is offline until it answers.',
+    );
+    expect(sections.map((s) => s.blockedReason)).toEqual([reason, reason, null]);
+  });
+
+  it('adds no Local section and keeps Cloud on web, mobile and unlinked rows', () => {
+    const sections = sessionRunSections({
+      sessions: [cloud],
+      runners: [machine],
+      localAgent: { agentId: 'dev', sessions: [] },
+      hubUnavailable: 'offline',
+    });
+    expect(sections.map((s) => s.label)).toEqual(['Cloud', 'Ryan Mac']);
+    expect(sections[0]).toMatchObject({ createOptions: {}, blockedReason: null });
+  });
+
+  it('defaults to the Hub unless it is offline or signed out', () => {
+    expect(defaultSessionPlace('ok')).toBe('hub');
+    expect(defaultSessionPlace('unknown')).toBe('hub');
+    expect(defaultSessionPlace(null)).toBe('hub');
+    expect(defaultSessionPlace('offline')).toBe('local');
+    expect(defaultSessionPlace('signed_out')).toBe('local');
+    expect(hubUnavailableReason('ok', 'h')).toBeNull();
+    expect(hubUnavailableReason('signed_out', 'h')).toBe(
+      'Signed out of h. Sign in again to use this project.',
+    );
+  });
+
+  it('pairs each Hub agent with its local agent and keeps unmatched local agents', () => {
+    const hubDev = { id: 'hub~0123456789ab~dev' };
+    const hubQa = { id: 'hub~0123456789ab~qa' };
+    const dev = { id: 'dev', local: true };
+    const extra = { id: 'scratch', local: true };
+    expect(hubAgentBaseId(hubDev.id)).toBe('dev');
+    expect(hubAgentBaseId('dev')).toBeNull();
+    expect(pairLinkedAgents([hubDev, hubQa, dev, extra])).toEqual([
+      { agent: hubDev, localAgent: dev },
+      { agent: hubQa, localAgent: null },
+      { agent: extra, localAgent: null },
+    ]);
   });
 });

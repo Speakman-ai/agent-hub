@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { publishDesktopRunnerStatus } from '@shared/utils/desktopRunSession';
 import ProjectSessionSections from './ProjectSessionSections';
+import { applyHubGatewayStatus, resetHubGatewayStatusesForTest } from '../utils/hubGatewayStatus';
 
 const state = vi.hoisted(() => ({
   localUi: false,
@@ -31,6 +32,7 @@ const props = () => ({
     ),
 });
 beforeEach(() => {
+  resetHubGatewayStatusesForTest();
   state.localUi = false;
   state.machineId = null;
   state.getProjectDesktopRunners.mockReset().mockResolvedValue({ runners: [mac] });
@@ -45,22 +47,23 @@ describe('project run sections', () => {
     await waitFor(() =>
       expect(screen.queryByText('Checking connected machines...')).not.toBeInTheDocument(),
     );
-    const cloud = screen.getByRole('region', { name: 'Cloud' });
-    const local = screen.getByRole('region', { name: 'Local this machine' });
+    const cloud = screen.getByRole('region', { name: 'Hub' });
+    const local = screen.getByRole('region', { name: 'Hub, on this computer' });
     expect(within(cloud).queryByText('local')).not.toBeInTheDocument();
     expect(within(local).getByText('local')).toBeInTheDocument();
     await act(async () =>
       fireEvent.click(
-        within(local).getByRole('button', { name: 'New session in Local this machine' }),
+        within(local).getByRole('button', { name: 'New session in Hub, on this computer' }),
       ),
     );
     expect(p.onNewSession).toHaveBeenLastCalledWith('dev', {
+      place: 'hub',
       runner: { kind: 'desktop', machineId: 'mac' },
     });
     await act(async () =>
-      fireEvent.click(within(cloud).getByRole('button', { name: 'New session in Cloud' })),
+      fireEvent.click(within(cloud).getByRole('button', { name: 'New session in Hub' })),
     );
-    expect(p.onNewSession).toHaveBeenLastCalledWith('dev');
+    expect(p.onNewSession).toHaveBeenLastCalledWith('dev', { place: 'hub' });
   });
 
   it('shows Local only on an unlinked desktop and never requests Hub machines', async () => {
@@ -156,23 +159,98 @@ describe('project run sections', () => {
     await waitFor(() =>
       expect(within(docs).queryByText('Checking connected machines...')).not.toBeInTheDocument(),
     );
-    const docsCloud = within(docs).getByRole('region', { name: 'Cloud' });
-    const docsLocal = within(docs).getByRole('region', { name: 'Local this machine' });
+    const docsCloud = within(docs).getByRole('region', { name: 'Hub' });
+    const docsLocal = within(docs).getByRole('region', { name: 'Hub, on this computer' });
     expect(within(docsCloud).getByText('docs-cloud')).toBeInTheDocument();
     expect(within(docsLocal).getByText('docs-local')).toBeInTheDocument();
     expect(within(docs).queryByText(/^dev-/)).not.toBeInTheDocument();
     await act(async () =>
       fireEvent.click(
-        within(docsLocal).getByRole('button', { name: 'New session in Local this machine' }),
+        within(docsLocal).getByRole('button', { name: 'New session in Hub, on this computer' }),
       ),
     );
     expect(onNewSession).toHaveBeenLastCalledWith('docs', {
+      place: 'hub',
       runner: { kind: 'desktop', machineId: 'mac' },
     });
-    const devCloud = within(screen.getByTestId('agent-dev')).getByRole('region', { name: 'Cloud' });
+    const devCloud = within(screen.getByTestId('agent-dev')).getByRole('region', { name: 'Hub' });
     await act(async () =>
-      fireEvent.click(within(devCloud).getByRole('button', { name: 'New session in Cloud' })),
+      fireEvent.click(within(devCloud).getByRole('button', { name: 'New session in Hub' })),
     );
-    expect(onNewSession).toHaveBeenLastCalledWith('dev');
+    expect(onNewSession).toHaveBeenLastCalledWith('dev', { place: 'hub' });
+  });
+
+  const hubDev = 'hub~0123456789ab~dev';
+  const renderLinked = (onNewSession = vi.fn()) => {
+    render(
+      <ProjectSessionSections
+        project={{ id: 'p', remoteLink: { gateway: true } }}
+        scopeKey="alice"
+        onNewSession={onNewSession}
+      >
+        {(forAgent) => {
+          const run = forAgent(hubDev, [{ id: 'hub-session' }], {
+            localAgent: { agentId: 'dev', sessions: [{ id: 'own-session' }] },
+          });
+          return (
+            <>
+              <button type="button" onClick={run.createDefault}>
+                New session
+              </button>
+              {run.render((section) => section.sessions.map((s) => <span key={s.id}>{s.id}</span>))}
+            </>
+          );
+        }}
+      </ProjectSessionSections>,
+    );
+    return onNewSession;
+  };
+
+  it("creates a Local session on the project's own agent from a Hub agent row", async () => {
+    state.localUi = true;
+    state.machineId = 'mac';
+    const onNewSession = renderLinked();
+    await waitFor(() =>
+      expect(screen.queryByText('Checking connected machines...')).not.toBeInTheDocument(),
+    );
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual([
+      'Hub',
+      'Hub, on this computer',
+      'Local',
+    ]);
+    const local = screen.getByRole('region', { name: 'Local' });
+    expect(within(local).getByText('own-session')).toBeInTheDocument();
+    await act(async () =>
+      fireEvent.click(within(local).getByRole('button', { name: 'New session in Local' })),
+    );
+    expect(onNewSession).toHaveBeenLastCalledWith('dev', { place: 'local' });
+  });
+
+  it('defaults to the Hub while it answers and to Local while it is offline', async () => {
+    state.localUi = true;
+    state.machineId = 'mac';
+    const onNewSession = renderLinked();
+    await act(async () => applyHubGatewayStatus('p', 'ok'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New session' })));
+    expect(onNewSession).toHaveBeenLastCalledWith(hubDev, { place: 'hub' });
+    await act(async () => applyHubGatewayStatus('p', 'offline'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New session' })));
+    expect(onNewSession).toHaveBeenLastCalledWith('dev', { place: 'local' });
+    // An explicit Hub session while offline says why instead of calling the Hub.
+    onNewSession.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'New session in Hub' }));
+    expect(onNewSession).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('offline until it answers');
+  });
+
+  it('shows no Local section on the hosted web app', async () => {
+    const onNewSession = renderLinked();
+    await waitFor(() =>
+      expect(screen.queryByText('Checking connected machines...')).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole('region', { name: 'Local' })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Cloud' })).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New session' })));
+    expect(onNewSession).toHaveBeenLastCalledWith(hubDev);
   });
 });
