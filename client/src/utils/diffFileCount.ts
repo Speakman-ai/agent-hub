@@ -46,10 +46,14 @@ export function isWorktreeSession(session: any) {
 
 /**
  * True for sessions whose Changes pane has something to diff: a worktree
- * session, or a session that edits a local folder in place (diffed vs HEAD).
+ * session, a Hub session this computer runs, or a session that edits a local
+ * folder in place (diffed vs HEAD).
  * `worksInPlace` is resolved by the caller, which knows the session's project.
  */
 export function isChangesCountableSession(session: any, worksInPlace: boolean) {
+  // A Hub session this computer runs: its Hub row has no worktree, but the
+  // runner's is here and the local server answers `/changes` for it.
+  if (session?.hub_runner_session === true) return true;
   return isWorktreeSession(session) || (!!session && worksInPlace);
 }
 

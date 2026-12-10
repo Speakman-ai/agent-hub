@@ -77,6 +77,8 @@ export function desktopRunControlBlock(
   session: DesktopRunSessionFields | null | undefined,
   optionValue: string,
 ): string | null {
-  if (!isDesktopRunSession(session) || SHIP_LEVELS.has(optionValue)) return null;
+  // A runner row may still carry the local copy's fields, without `runner_kind`.
+  const onMachine = isDesktopRunSession(session) || session?.hub_runner_session === true;
+  if (!onMachine || SHIP_LEVELS.has(optionValue)) return null;
   return desktopRunModeRefusal(optionValue);
 }

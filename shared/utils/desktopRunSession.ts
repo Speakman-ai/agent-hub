@@ -19,6 +19,11 @@ export interface DesktopRunSessionFields {
   runner_online?: boolean | null;
   /** Offline because its owner turned "Allow local sessions" off for this Hub. */
   runner_local_sessions_off?: boolean | null;
+  /**
+   * Desktop app only: the row of a Hub session this computer runs. Its
+   * worktree, terminal and preview are on this machine.
+   */
+  hub_runner_session?: boolean | null;
 }
 
 export const OTHER_PERSONS_COMPUTER = "another person's computer";
@@ -122,7 +127,7 @@ export function desktopRunMachineBoundReason(
   s: DesktopRunSessionFields | null | undefined,
   clientMachineId: string | null,
 ): string | null {
-  if (!s || !isDesktopRunSession(s)) return null;
+  if (!s || !isDesktopRunSession(s) || s.hub_runner_session === true) return null;
   if (clientMachineId && s.runner_machine_id && clientMachineId === s.runner_machine_id)
     return null;
   return `Opens on ${machineName(s)}`;
@@ -183,6 +188,9 @@ export function canOpenCodeModeHere(
   here: { clientMachineId: string | null; localUi: boolean },
 ): boolean {
   if (!s) return false;
+  // The desktop app's own row of a Hub session it runs: the worktree is here.
+  if (s.hub_runner_session === true)
+    return here.localUi || canOpenCodeMode(s, here.clientMachineId);
   if (isDesktopRunSession(s)) return canOpenCodeMode(s, here.clientMachineId);
   if (!here.localUi || s.runner_kind) return false;
   if (s.worktree_path) return true;
