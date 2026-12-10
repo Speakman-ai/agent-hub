@@ -75,19 +75,8 @@ import type {
   ProjectRuleResponse,
   ProjectRulesResponse,
   RuleMatchResponse,
+  PersonalRuleInput,
 } from '@shared/utils/projectRules';
-
-/** Body for creating a personal rule; `projectId` null means all of the caller's projects. */
-export interface PersonalRuleInput {
-  projectId?: string | null;
-  name: string;
-  description?: string | null;
-  /** A list, or one comma-separated string the server splits (commas inside `{}` stay). */
-  globs?: string | string[];
-  alwaysApply?: boolean;
-  body: string;
-  enabled?: boolean;
-}
 
 interface CreateDeployTriggerBody {
   event: DeployTriggerEvent;

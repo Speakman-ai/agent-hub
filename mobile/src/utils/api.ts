@@ -30,7 +30,14 @@ import type {
   QaReleaseSweepWire,
 } from '@shared/utils/qaReleaseSweep';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
-import type { PersonalRulesResponse, ProjectRulesResponse } from '@shared/utils/projectRules';
+import type {
+  PersonalRule,
+  PersonalRuleInput,
+  PersonalRulesResponse,
+  ProjectRuleResponse,
+  ProjectRulesResponse,
+  RuleMatchResponse,
+} from '@shared/utils/projectRules';
 import type { RoutineDraftWire } from '@shared/utils/routineFromRecording';
 import { getApiBaseUrl, getAuthHeaders } from './config';
 import { buildNotesListUrl, buildNoteUrl } from './notesUrl';
@@ -254,8 +261,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         name,
-        ...(options.consultMode ? { session_mode: 'consult' } : {}),
+        ...(options.consultMode
+          ? { session_mode: 'consult' }
+          : options.buildMode
+            ? { session_mode: 'chat' }
+            : {}),
         ...(options.seedMessage ? { seedMessage: options.seedMessage } : {}),
+        ...(options.seedMessage && options.autoStart ? { autoStart: true } : {}),
         ...(options.simpleChat ? { simpleChat: true } : {}),
         ...(options.runner ? { runner: options.runner } : {}),
       }),
@@ -1105,6 +1117,40 @@ export const api = {
   /** The caller's rules for this project plus their all-project rules. */
   listPersonalRules: (projectId: string): Promise<PersonalRulesResponse> =>
     fetchJSON(`/me/rules?projectId=${encodeURIComponent(projectId)}`),
+  /** One committed rule with its body; `/` in the name stays a path separator. */
+  getProjectRule: (projectId: string, name: string): Promise<ProjectRuleResponse> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/rules/${name.split('/').map(encodeURIComponent).join('/')}`,
+    ),
+  /** Rules that attach when `filePath` is in play. */
+  matchProjectRules: (projectId: string, filePath: string): Promise<RuleMatchResponse> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/rule-match?path=${encodeURIComponent(filePath)}`,
+    ),
+  /*
+   * Personal rule writes name the project whose settings they come from, the
+   * same `?projectId` the list used, so a linked project's rules are edited
+   * on the Hub that holds them.
+   */
+  createPersonalRule: (contextProjectId: string, input: PersonalRuleInput): Promise<PersonalRule> =>
+    fetchJSON(`/me/rules?projectId=${encodeURIComponent(contextProjectId)}`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updatePersonalRule: (
+    contextProjectId: string,
+    id: string,
+    patch: Partial<Omit<PersonalRuleInput, 'projectId'>>,
+  ): Promise<PersonalRule> =>
+    fetchJSON(
+      `/me/rules/${encodeURIComponent(id)}?projectId=${encodeURIComponent(contextProjectId)}`,
+      { method: 'PUT', body: JSON.stringify(patch) },
+    ),
+  deletePersonalRule: (contextProjectId: string, id: string): Promise<void> =>
+    fetchJSON(
+      `/me/rules/${encodeURIComponent(id)}?projectId=${encodeURIComponent(contextProjectId)}`,
+      { method: 'DELETE' },
+    ),
   getFeatureMap: (projectId: string): Promise<FeatureMapResponse> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/features`),
   /** Admin only. A 400 `feature_map_invalid` carries `line` / `path` on the thrown error's `body`. */

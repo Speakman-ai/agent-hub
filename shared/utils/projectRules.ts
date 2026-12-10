@@ -118,6 +118,18 @@ export interface PersonalRule {
   updatedAt: string;
 }
 
+/** Body for creating a personal rule; `projectId` null means all of the caller's projects. */
+export interface PersonalRuleInput {
+  projectId?: string | null;
+  name: string;
+  description?: string | null;
+  /** A list, or one comma-separated string the server splits (commas inside `{}` stay). */
+  globs?: string | string[];
+  alwaysApply?: boolean;
+  body: string;
+  enabled?: boolean;
+}
+
 /** `GET /api/me/rules` response. */
 export interface PersonalRulesResponse {
   rules: PersonalRule[];
@@ -214,4 +226,46 @@ export function proposeRuleSessionPrompt(
     `If \`${file.path}\` already exists, stop and tell me instead of overwriting it.`,
     'Check that the frontmatter parses (GET /api/projects/<projectId>/rules?sessionId=<this session> lists the rule with no parseError), then commit the file on this session branch with a short message. Change nothing else.',
   ].join('\n');
+}
+
+/**
+ * Total bytes of always-on rules a session in this project carries: committed
+ * ones plus the caller's enabled personal ones. A project rule and an
+ * all-project rule with the same name count once, as the session does.
+ */
+export function alwaysOnBytes(
+  committed: readonly ProjectRuleSummary[],
+  personal: readonly PersonalRule[],
+): number {
+  let total = 0;
+  for (const r of committed) if (r.mode === 'always') total += r.bytes;
+  const byName = new Map<string, PersonalRule>();
+  for (const r of personal) {
+    if (!r.enabled) continue;
+    const seen = byName.get(r.name);
+    if (!seen || (seen.projectId === null && r.projectId !== null)) byName.set(r.name, r);
+  }
+  for (const r of byName.values()) if (r.mode === 'always') total += utf8Bytes(r.body);
+  return total;
+}
+
+const NON_BUILD_ROLES = new Set(['qa', 'reviewer', 'docs', 'skill-builder']);
+
+/**
+ * The agent a Propose to project Build session runs as: the dev agent, else
+ * the first agent whose role builds. Null on a workflow project, which has no
+ * Build sessions, or when no agent qualifies.
+ */
+export function proposeAgentIdFor(
+  project:
+    | { mode?: string | null; agents?: { id: string; role?: string | null }[] | null }
+    | null
+    | undefined,
+): string | null {
+  if (!project || project.mode === 'workflow') return null;
+  const agents = project.agents ?? [];
+  const role = (a: { role?: string | null }) => (a.role ?? '').trim().toLowerCase();
+  const dev = agents.find((a) => role(a) === 'dev');
+  if (dev) return dev.id;
+  return agents.find((a) => !NON_BUILD_ROLES.has(role(a)))?.id ?? null;
 }

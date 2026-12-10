@@ -330,7 +330,7 @@ features:
     description: Committed rules from the repo and the user's own personal rules, in project settings.
     route: /#/settings
     steps:
-      - Open Settings (gear in the top bar), then the project's settings
+      - Open Settings (gear in the top bar), then the project's settings, or on mobile the project's Project Configuration screen
       - Find the "Rules" section; click a committed rule's name to read its body
       - Click "New rule", fill in name, scope, description, globs or Always apply, and the text, then Create rule
       - Type a file path under "Test a path" and click Test
@@ -351,6 +351,7 @@ features:
       - server/routes/project-rules*.ts
       - server/routes/user-rules*.ts
       - client/src/components/RulesSettingsSection.tsx
+      - mobile/src/components/RulesSettings*.ts*
       - shared/utils/ruleMentions.ts
       - shared/hooks/useComposerRules.ts
 
