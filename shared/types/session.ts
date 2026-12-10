@@ -74,5 +74,7 @@ export interface SessionWire {
   runner_online?: boolean | null;
   /** Desktop-run sessions: offline because its owner turned local sessions off for this Hub. */
   runner_local_sessions_off?: boolean | null;
+  /** Desktop app only: the runner's copy of a Hub session this computer runs. */
+  hub_runner_session?: boolean;
   [key: string]: unknown;
 }

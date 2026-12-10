@@ -88,6 +88,12 @@ export type SessionWireRow = SessionRow & {
   runner_online: boolean | null;
   /** Desktop-run sessions: offline because its owner turned local sessions off for this Hub. */
   runner_local_sessions_off: boolean | null;
+  /**
+   * Desktop app only: this local row is the runner's copy of a Hub session
+   * this computer runs. The session, its worktree and its Finalize belong to
+   * the Hub, so it is not a session that works in the project folder.
+   */
+  hub_runner_session: boolean;
 };
 
 /**
@@ -231,6 +237,17 @@ export function setSessionProjectResolver(fn: SessionProjectResolver | null): vo
   projectForSessionResolver = fn;
 }
 
+/**
+ * Whether a local row is the desktop runner's copy of a Hub session. Installed
+ * by `index.ts` in the desktop app; absent everywhere else (always false).
+ */
+let runnerSessionResolver: ((sessionId: string) => boolean) | null = null;
+
+/** Install the runner-row check. Pass null to clear (test teardown). */
+export function setRunnerSessionResolver(fn: ((sessionId: string) => boolean) | null): void {
+  runnerSessionResolver = fn;
+}
+
 /** The session's owning project through the installed resolver, or null. */
 export function resolveSessionProject(row: SessionRow): Project | null {
   return projectForSessionResolver?.(row) ?? null;
@@ -272,6 +289,7 @@ export function enrichSessionForClient(
     can_design_mode: sessionCanUseDesignMode(row, resolvedProject),
     runner_online: desktopRunnerOnline(row),
     runner_local_sessions_off: desktopRunnerLocalSessionsOff(row),
+    hub_runner_session: runnerSessionResolver?.(row.id) === true,
   };
 }
 

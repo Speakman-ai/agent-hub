@@ -111,6 +111,10 @@ export const SessionComponent = registerComponent(
         description:
           'Desktop-run sessions: true while the machine is offline because its owner turned "Allow local sessions" off for this Hub in the desktop app; messages are refused rather than queued. Null for other sessions. Live changes arrive as `desktop_runner_status` WebSocket events (`localSessionsOff`).',
       }),
+      hub_runner_session: z.boolean().optional().openapi({
+        description:
+          "Desktop app only: true when this local row is the runner's copy of a Hub session this computer runs. Its worktree and Finalize belong to the Hub, so clients treat it as a Hub session, not one that works in the project folder.",
+      }),
       worktree_path: z.string().nullable().optional(),
       worktree_branch: z.string().nullable().optional(),
       worktree_checkout_branch: z.string().nullable().optional(),

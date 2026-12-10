@@ -79,6 +79,8 @@ export interface HubGatewayDeps {
   hasLocalMessage: (messageId: string) => boolean;
   /** The local project of a local session, for an agent's Finalize reads. */
   sessionProjectId?: (sessionId: string) => string | null;
+  /** Whether a local session row is the desktop runner's copy of a Hub session. */
+  isRunnerSession?: (sessionId: string) => boolean;
 }
 
 // ── link lookup ────────────────────────────────────────────────────────────
@@ -864,7 +866,50 @@ export function agentGatewayBody(
   return out;
 }
 
+/**
+ * Put the desktop runner marker back on the Hub's copy of a session this
+ * computer runs. The Hub never sets `hub_runner_session` (only the desktop app
+ * knows its runner rows), and clients merge a Hub answer or event over the
+ * local row, so without this the local window would take the session for an
+ * ordinary Hub session it can discard. Mutates `value`; returns it.
+ */
+export function markRunnerSessionRows<T>(
+  value: T,
+  isRunnerSession: ((sessionId: string) => boolean) | undefined,
+  depth = 0,
+): T {
+  if (!isRunnerSession || depth > 4 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    for (const item of value) markRunnerSessionRows(item, isRunnerSession, depth + 1);
+    return value;
+  }
+  const obj = value as Record<string, unknown>;
+  if (
+    typeof obj.id === 'string' &&
+    ('agent_id' in obj || 'hub_runner_session' in obj) &&
+    isRunnerSession(obj.id)
+  ) {
+    obj.hub_runner_session = true;
+  }
+  for (const child of Object.values(obj)) {
+    if (child && typeof child === 'object')
+      markRunnerSessionRows(child, isRunnerSession, depth + 1);
+  }
+  return value;
+}
+
 const ID_ROUTE_RE = /^\/api\/(sessions|messages)\/([^/]+)(\/.*)?$/;
+
+/**
+ * Requests on a runner row that the Hub owns: the session's own settings
+ * (mode, Finalize level, name) and its Finalize runs. Finalize runs on the
+ * Hub, so a level saved only on the local copy would never reach it. The
+ * runner's own writes (shells, pollers, artifacts) stay local.
+ */
+function runnerRequestOnHub(method: string, tail: string): boolean {
+  if (tail === '' || tail === '/') return method === 'PATCH';
+  return tail === '/finalize-runs' || tail.startsWith('/finalize-runs/');
+}
 const HUB_SESSION_PATH_RE = /^\/api\/me\/hub-session(?:\/clear)?$/;
 const UPLOAD_PATH_RE = /^\/api\/upload(?:\/file)?\/?$/;
 const AGENT_ROUTE_RE = /^\/api\/agents\/([^/]+)(\/.*)?$/;
@@ -1275,7 +1320,16 @@ export async function resolveRoute(
   } catch {
     return null;
   }
-  const target = await ownerOfId(deps, KIND_BY_ROOT[root], id, hint, deadlineAt);
+  const runnerOnHub =
+    root === 'sessions' &&
+    deps.hasLocalSession(id) &&
+    deps.isRunnerSession?.(id) === true &&
+    runnerRequestOnHub(method, tail);
+  const ownerDeps: HubGatewayDeps = runnerOnHub
+    ? { ...deps, hasLocalSession: (other) => other !== id && deps.hasLocalSession(other) }
+    : deps;
+  const ownerHint = hint ?? (runnerOnHub ? (deps.sessionProjectId?.(id) ?? null) : null);
+  const target = await ownerOfId(ownerDeps, KIND_BY_ROOT[root], id, ownerHint, deadlineAt);
   if (!target) return null;
   const base = `/api/${root}/${encodeURIComponent(id)}`;
   // The previewed app's paths are its own: nothing in them is a Hub id.
@@ -1886,7 +1940,12 @@ export function createHubGatewayMiddleware(
       res.send(
         Buffer.from(
           JSON.stringify(
-            route.projectSettings && upstream.ok ? body : toLocalIds(body, scope, route.agentRoot),
+            route.projectSettings && upstream.ok
+              ? body
+              : markRunnerSessionRows(
+                  toLocalIds(body, scope, route.agentRoot),
+                  deps.isRunnerSession,
+                ),
           ),
         ),
       );

@@ -133,12 +133,16 @@ let currentKey: string | null;
 let bridgeOps: Array<{ op: string; args: Record<string, unknown> }>;
 let logSpies: Array<ReturnType<typeof vi.spyOn>>;
 
-function makeGateway(opts: Parameters<typeof createHubGatewayWs>[1] = {}) {
+function makeGateway(
+  opts: Parameters<typeof createHubGatewayWs>[1] = {},
+  extra: Partial<Parameters<typeof createHubGatewayWs>[0]> = {},
+) {
   gw = createHubGatewayWs(
     {
+      ...extra,
       findProject: (id) => projects.find((p) => p.id === id) ?? null,
       getProjects: () => projects,
-      hasLocalSession: () => false,
+      hasLocalSession: extra.hasLocalSession ?? (() => false),
       hasLocalMessage: () => false,
       deliver: (e, o) => {
         delivered.push(e);
@@ -320,6 +324,27 @@ describe('hub gateway websocket relay', () => {
     expect(await gw.forward(client, { type: 'chat', agentId: 'local-dev', sessionId: 's1' })).toBe(
       false,
     );
+  });
+
+  it("keeps the runner marker on the Hub's events about a session this computer runs", async () => {
+    makeGateway({}, { isRunnerSession: (id) => id === 's1' }).sync();
+    await waitFor(() => hub.sockets.length === 1);
+    await gw.forward({ send: vi.fn() }, { type: 'cancel', sessionId: 's1' });
+    await waitFor(() => hub.frames.length === 1);
+    // What the Hub sends: its own wire row, where the marker is always false.
+    const hubRow = (id: string) => ({
+      id,
+      agent_id: 'dev',
+      use_worktree: 1,
+      finalize_automation: 'merge',
+      hub_runner_session: false,
+    });
+    hub.send({ type: 'session_updated', sessionId: 's1', session: hubRow('s1') });
+    const [event] = await waitFor(() => {
+      const got = relayed('session_updated');
+      return got.length ? got : undefined;
+    });
+    expect((event.session as Record<string, unknown>).hub_runner_session).toBe(true);
   });
 
   it('queues a frame sent before the upstream is open', async () => {

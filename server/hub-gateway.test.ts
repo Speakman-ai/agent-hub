@@ -68,6 +68,7 @@ function linked(id: string, hubUrl: string, remote: string, gateway = true): Pro
 let projects: Project[];
 let localLists: { projects: unknown[]; agents: unknown[] } | null;
 let localSessions: Set<string>;
+let runnerSessions: Set<string>;
 let sessionProjects: Map<string, string>;
 let db: Database.Database;
 let prevBridge: RemoteHubBridge;
@@ -140,6 +141,7 @@ function makeApp(opts: { agentCaller?: boolean; timeoutMs?: number } = {}) {
         hasLocalSession: (id) => localSessions.has(id),
         hasLocalMessage: () => false,
         sessionProjectId: (id) => sessionProjects.get(id) ?? null,
+        isRunnerSession: (id) => runnerSessions.has(id),
       },
       { timeoutMs: opts.timeoutMs },
     ),
@@ -163,6 +165,7 @@ beforeEach(() => {
     { id: 'plain', name: 'plain', cwd: '/tmp/plain', agents: [] } as unknown as Project,
   ];
   localSessions = new Set();
+  runnerSessions = new Set();
   sessionProjects = new Map();
   bridgeSignedOut = new Set();
   db = new Database(':memory:');
@@ -766,6 +769,57 @@ describe('session, agent and message routing', () => {
     fetchMock.mockClear();
     await request(app).patch('/api/sessions/s-cold').send({ name: 'y' });
     expect(calls().map((c) => c.url)).toEqual([`${HUB_B}/api/sessions/s-cold`]);
+  });
+
+  it("sends a runner copy's settings and Finalize runs to its Hub, the rest stays local", async () => {
+    localSessions.add('r1');
+    runnerSessions.add('r1');
+    sessionProjects.set('r1', 'local-a');
+    await rememberHubSession('r1');
+    let patched: unknown;
+    fakeHubs({
+      [HUB_A]: {
+        'PATCH /api/sessions/r1': (init) => {
+          patched = JSON.parse(String(init.body));
+          // The Hub's own wire row: it never knows this computer's runner rows.
+          return json({
+            id: 'r1',
+            agent_id: 'dev',
+            use_worktree: 1,
+            finalize_automation: 'merge',
+            hub_runner_session: false,
+          });
+        },
+        'GET /api/sessions/r1/finalize-runs/latest': () => json({ run: null }),
+      },
+    });
+    const app = makeApp();
+    const res = await request(app).patch('/api/sessions/r1').send({ automation: 'merge' });
+    expect(res.body).toMatchObject({ id: 'r1', finalize_automation: 'merge' });
+    // Clients merge this over the local row, so the marker must survive.
+    expect(res.body.hub_runner_session).toBe(true);
+    expect(patched).toEqual({ automation: 'merge' });
+    await request(app).get('/api/sessions/r1/finalize-runs/latest').expect(200);
+    expect(calls().map((c) => `${c.method} ${c.url}`)).toEqual([
+      `PATCH ${HUB_A}/api/sessions/r1`,
+      `GET ${HUB_A}/api/sessions/r1/finalize-runs/latest`,
+    ]);
+
+    // The runner's own reads and writes keep using the local row.
+    fetchMock.mockClear();
+    expect((await request(app).get('/api/sessions/r1')).body.local).toBe(true);
+    expect((await request(app).get('/api/sessions/r1/background-shells')).body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps settings of a plain local session local', async () => {
+    localSessions.add('s-local');
+    fakeHubs({});
+    const res = await request(makeApp())
+      .patch('/api/sessions/s-local')
+      .send({ automation: 'merge' });
+    expect(res.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps local sessions and unknown ids local', async () => {

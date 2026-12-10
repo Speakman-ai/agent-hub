@@ -133,6 +133,7 @@ import { setSessionWorktreeIoResolver } from './session-worktree-io.js';
 import {
   enrichSessionForClient as enrichSessionForClientForEpic,
   setSessionProjectResolver,
+  setRunnerSessionResolver,
 } from './session-checkpoint-rewind.js';
 import { resolveSessionStartupCommands } from './session-env/session-startup-hooks.js';
 import {
@@ -2400,6 +2401,8 @@ setSessionWorktreeIoResolver(resolveSessionWorktreeIo);
 // owning project here so client capability flags (can_design_mode) stay authoritative instead of assuming a non-workflow
 // project. See enrichSessionForClient.
 setSessionProjectResolver((row) => findAgent(row.agent_id)?.project ?? null);
+// Runner rows exist only in the desktop app, which links projects to a Hub.
+if (LOCAL_MODE) setRunnerSessionResolver((sessionId) => isRunnerSessionRow(sessionId));
 // A message queued while the session worktree lock was held starts once it is released.
 // Through routeDeps, the one drain entry point the routes use too.
 setSessionWorktreeLockReleasedHook((sessionId) => routeDeps.drainSessionQueue?.(sessionId));
@@ -2957,6 +2960,7 @@ app.use(
     hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
     sessionProjectId: (id) =>
       (stmts!.getSession.get(id) as { project_id?: string | null } | undefined)?.project_id ?? null,
+    isRunnerSession: (id) => LOCAL_MODE && isRunnerSessionRow(id),
   }),
 );
 if (LOCAL_MODE) app.use(createLinkTransferBarrier({ findProject, findAgent }));
