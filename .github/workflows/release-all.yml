@@ -582,15 +582,31 @@ jobs:
           append_tf_var TF_VAR_agent_hub_image_registry "${ECR_REGISTRY}"
 
       # Backend values are non-secret; passed inline so no backend.hcl is needed.
+      # registry.terraform.io intermittently stalls past Terraform's 10s
+      # client timeout, which fails init before any plan runs. Init is safe to
+      # repeat, so retry the whole step with a longer timeout and more retries.
       - name: Terraform init
+        env:
+          TF_REGISTRY_CLIENT_TIMEOUT: '60'
+          TF_REGISTRY_DISCOVERY_RETRY: '5'
         run: |
           set -euo pipefail
-          terraform init -input=false \
-            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
-            -backend-config="key=prod/terraform.tfstate" \
-            -backend-config="region=${{ env.AWS_REGION }}" \
-            -backend-config="dynamodb_table=${{ vars.TF_STATE_LOCK_TABLE }}" \
-            -backend-config="encrypt=true"
+          for attempt in 1 2 3; do
+            if terraform init -input=false \
+              -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+              -backend-config="key=prod/terraform.tfstate" \
+              -backend-config="region=${{ env.AWS_REGION }}" \
+              -backend-config="dynamodb_table=${{ vars.TF_STATE_LOCK_TABLE }}" \
+              -backend-config="encrypt=true"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::terraform init failed (attempt ${attempt}/3); retrying in $((attempt * 30))s"
+              sleep $((attempt * 30))
+            fi
+          done
+          echo "::error::terraform init failed after 3 attempts"
+          exit 1
 
       # Override finalize_runner_ami_id so apply cannot undo the bake pin.
       # GitHub Variable FINALIZE_RUNNER_AMI_ID is the fallback; bake/SSM wins.

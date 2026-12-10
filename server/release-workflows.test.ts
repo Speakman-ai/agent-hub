@@ -30,6 +30,18 @@ function withoutComments(workflow: string): string {
 }
 
 describe('release workflows', () => {
+  it('retries prod terraform init with a longer registry timeout', () => {
+    const release = parseYaml(readWorkflow('release-all.yml'));
+    const init = release.jobs['terraform-apply'].steps.find(
+      (step: { name?: string }) => step.name === 'Terraform init',
+    );
+
+    expect(Number(init.env.TF_REGISTRY_CLIENT_TIMEOUT)).toBeGreaterThan(10);
+    expect(Number(init.env.TF_REGISTRY_DISCOVERY_RETRY)).toBeGreaterThan(1);
+    expect(init.run).toMatch(/for attempt in 1 2 3; do\n\s+if terraform init -input=false/);
+    expect(init.run).toContain('exit 1');
+  });
+
   it('release-all.yml regenerates and commits OpenAPI docs after bumping the app version', () => {
     const workflow = readWorkflow('release-all.yml');
     const installServerDeps = workflow.indexOf('\n        run: cd server && npm ci --include=dev');
