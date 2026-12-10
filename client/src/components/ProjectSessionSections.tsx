@@ -1,8 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { createUseSessionRunSections } from '@shared/hooks/useSessionRunSections';
 import {
+  defaultSessionPlace,
+  hubUnavailableReason,
   sessionRunSections,
+  type SectionLocalAgent,
   type SectionSession,
   type SessionRunSection,
   type SectionCreateOptions,
@@ -10,12 +13,26 @@ import {
 import { api } from '../utils/api';
 import { clientMachineId } from '../utils/clientMachine';
 import { isDesktopLocalUi } from '../utils/codeMode';
+import { isLinkedDesktopProject } from '../utils/linkedAgents';
+import { hubGatewayState, subscribeHubGatewayStatus } from '../utils/hubGatewayStatus';
 
 const useSessionRunSections = createUseSessionRunSections({ useState, useEffect });
 
+/** How a linked desktop project lays out one agent row. */
+export interface AgentRowLocal {
+  /** The project's own agent matching this Hub agent: its sessions go in the row's Local section. */
+  localAgent?: SectionLocalAgent<SectionSession> | null;
+  /** A local agent with no Hub counterpart: its row has only a Local section. */
+  localOnly?: boolean;
+}
+
 export interface AgentRunSections {
   sections: SessionRunSection[];
-  /** Starts a session for this agent in its first section (the default place). */
+  /**
+   * Starts a session for this agent in its default place: the first section,
+   * or in a linked desktop project the Local section while the Hub is offline
+   * or signed out.
+   */
   createDefault: () => void;
   /**
    * The agent's Cloud / Local / machine sections, each with a + that starts a
@@ -44,21 +61,37 @@ export default function ProjectSessionSections({
   refreshKey?: unknown;
   onNewSession: (agentId: string, options?: SectionCreateOptions) => unknown;
   children: (
-    forAgent: (agentId: string, sessions: SectionSession[]) => AgentRunSections,
+    forAgent: (
+      agentId: string,
+      sessions: SectionSession[],
+      row?: AgentRowLocal,
+    ) => AgentRunSections,
   ) => ReactNode;
 }) {
+  const linkedDesktop = isLinkedDesktopProject(project);
   const localOnly = isDesktopLocalUi() && !project.remoteLink?.gateway;
   const data = useSessionRunSections(api, project.id, localOnly, scopeKey, refreshKey);
+  const hubState = useSyncExternalStore(subscribeHubGatewayStatus, () =>
+    linkedDesktop ? hubGatewayState(project.id) : null,
+  );
+  const hubUnavailable = hubUnavailableReason(hubState?.status, hubState?.hub);
   const [error, setError] = useState<{ agentId: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const machineId = clientMachineId();
 
-  const forAgent = (agentId: string, sessions: SectionSession[]): AgentRunSections => {
+  const forAgent = (
+    agentId: string,
+    sessions: SectionSession[],
+    row: AgentRowLocal = {},
+  ): AgentRunSections => {
     const sections = sessionRunSections({
       ...data,
       sessions,
-      localOnly,
+      localOnly: localOnly || (linkedDesktop && !!row.localOnly),
       clientMachineId: machineId,
+      linkedDesktop,
+      localAgent: linkedDesktop ? row.localAgent : null,
+      hubUnavailable,
     });
     const create = async (section: SessionRunSection) => {
       if (busy) return;
@@ -69,8 +102,9 @@ export default function ProjectSessionSections({
       setBusy(true);
       setError(null);
       try {
-        if (section.createOptions.runner) await onNewSession(agentId, section.createOptions);
-        else await onNewSession(agentId);
+        const { agentId: owner, ...options } = section.createOptions;
+        if (options.runner || options.place) await onNewSession(owner ?? agentId, options);
+        else await onNewSession(owner ?? agentId);
       } catch (err) {
         setError({
           agentId,
@@ -83,7 +117,9 @@ export default function ProjectSessionSections({
     return {
       sections,
       createDefault: () => {
-        if (sections[0]) void create(sections[0]);
+        const preferLocal = linkedDesktop && defaultSessionPlace(hubState?.status) === 'local';
+        const section = (preferLocal && sections.find((s) => s.key === 'local')) || sections[0];
+        if (section) void create(section);
       },
       render: (renderSessions, visible) => (
         <>

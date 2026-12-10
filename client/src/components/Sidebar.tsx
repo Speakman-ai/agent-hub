@@ -1,6 +1,11 @@
 import ChangesSidebar from './codeview/ChangesTree';
 import ProjectSessionSections, { type AgentRunSections } from './ProjectSessionSections';
-import type { SessionRunSection } from '@shared/utils/sessionRunSections';
+import { pairLinkedAgents, type SessionRunSection } from '@shared/utils/sessionRunSections';
+import {
+  hubRowForLocalAgent,
+  isLinkedDesktopProject,
+  pairedLocalAgentId,
+} from '../utils/linkedAgents';
 import type { SidebarContent } from '../utils/sidebarContent';
 import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
@@ -263,12 +268,24 @@ export default function Sidebar({
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, any>>({});
   /** Agent rows whose session list is expanded in the sidebar (independent of the open chat). */
   const [expandedAgents, setExpandedAgents] = useState<Record<string, any>>({});
+  // Every expanded row loads what it shows: its folders, and in a linked
+  // desktop project the sessions of both agents it holds and the local
+  // agent's folders. Both
+  // loaders skip what they already have, so this runs on any expansion
+  // (chevron or automatic) and when the project's agents arrive.
   useEffect(() => {
-    if (!onLoadSessionFolders) return;
     for (const [agentId, open] of Object.entries(expandedAgents)) {
-      if (open) onLoadSessionFolders(agentId);
+      if (!open) continue;
+      onLoadSessionFolders?.(agentId);
+      const local = pairedLocalAgentId(projects, agentId);
+      if (!local) continue;
+      // A merged row can open because its local agent became active, so load
+      // both of its agents here rather than relying on the chevron.
+      onExpandAgent?.(agentId);
+      onExpandAgent?.(local);
+      onLoadSessionFolders?.(local);
     }
-  }, [expandedAgents, onLoadSessionFolders]);
+  }, [expandedAgents, onLoadSessionFolders, onExpandAgent, projects]);
   /**
    * Organization → project grouping. Null until a non-empty organization list
    * loads; the sidebar stays a flat project list in that case.
@@ -417,12 +434,17 @@ export default function Sidebar({
   const [serverVersion, setServerVersion] = useState<any>(null);
   const [serverGitHash, setServerGitHash] = useState<any>(null);
   const renameSavedRef = useRef(false);
+  // The row the active agent shows in: a linked project's local agent sits in
+  // its Hub agent's row. Keyed on the resolved row, so the row opens once when
+  // the agent changes or when projects arrive and pair it, and a row the
+  // person collapsed stays collapsed otherwise.
+  const activeRowId = activeAgentId
+    ? (hubRowForLocalAgent(projects, activeAgentId) ?? activeAgentId)
+    : null;
   useEffect(() => {
-    if (!activeAgentId) return;
-    setExpandedAgents((prev: any) =>
-      prev[activeAgentId] ? prev : { ...prev, [activeAgentId]: true },
-    );
-  }, [activeAgentId]);
+    if (!activeRowId) return;
+    setExpandedAgents((prev: any) => (prev[activeRowId] ? prev : { ...prev, [activeRowId]: true }));
+  }, [activeRowId]);
 
   const focusSession = (agentId: any, sessionId: any) => {
     if (onFocusSession) {
@@ -812,10 +834,30 @@ export default function Sidebar({
                         (a: any) => !isSidebarHiddenAgent(a),
                       );
                       const renderAgent = (agent: any, run: AgentRunSections) => {
-                        const agentArchived = archivedForAgent(agent.id);
-                        const isActive = activeAgentId === agent.id;
                         const isExpanded = !!expandedAgents[agent.id];
                         const allAgentSessions = sessionsForAgent(agent.id);
+                        // The Local section of a linked project's Hub agent lists the
+                        // matching local agent's sessions.
+                        const localSectionAgentId = run.sections.find((s) => s.key === 'local')
+                          ?.createOptions.agentId;
+                        const localSectionSessions = localSectionAgentId
+                          ? sessionsForAgent(localSectionAgentId)
+                          : [];
+                        // The row stands for both agents: highlight, counts and bulk
+                        // clears cover the local agent's sessions too.
+                        const isActive =
+                          activeAgentId === agent.id ||
+                          (!!localSectionAgentId && activeAgentId === localSectionAgentId);
+                        const rowSessions = [...allAgentSessions, ...localSectionSessions];
+                        const agentArchived = [
+                          ...archivedForAgent(agent.id),
+                          ...(localSectionAgentId ? archivedForAgent(localSectionAgentId) : []),
+                        ];
+                        // Who owns a section's sessions: the local agent for Local.
+                        const sectionOwner = (section: SessionRunSection) =>
+                          section.key === 'local' && localSectionAgentId
+                            ? localSectionAgentId
+                            : agent.id;
                         const isTopLevel = true;
                         const isLead = agent.role === 'lead';
 
@@ -920,7 +962,7 @@ export default function Sidebar({
                                 const agentCollapsed = !!collapsedAgents[agent.id];
                                 const sectionSessions = (section: SessionRunSection) => {
                                   const ids = new Set(section.sessions.map((s) => s.id));
-                                  return allAgentSessions.filter(
+                                  return rowSessions.filter(
                                     (s: any) =>
                                       ids.has(s.id) && (!agentCollapsed || isSessionActionable(s)),
                                   );
@@ -930,356 +972,371 @@ export default function Sidebar({
                                 if (agentCollapsed && !run.sections.some(sectionHasContent)) {
                                   return null;
                                 }
-                                const folderListing: SessionFolderListingWire | undefined =
+                                const foldersOf = (
+                                  owner: string,
+                                ): SessionFolderListingWire | undefined =>
                                   onCreateSessionFolder
-                                    ? sessionFoldersByAgentId[agent.id]
+                                    ? sessionFoldersByAgentId[owner]
                                     : undefined;
-                                const renderSessionRow = (session: any) => {
-                                  const sessionState = deriveSessionState(session, {
-                                    activeTaskSessionIds,
-                                    finalizeStatusBySession,
-                                    needsInputBySession,
-                                    backgroundShellsBySession,
-                                  });
-                                  const isEditing = editingSessionId === session.id;
-                                  const prReady = changesReadyBySession[session.id];
-                                  const resolvePrHref =
-                                    prReady && isResolvePrSessionTitle(session.name)
-                                      ? inferPrUrlFromSessionTitle(
-                                          session.name,
-                                          project.githubRepo,
-                                          {
-                                            gitHost: project.gitHost,
-                                            projectId: project.id,
-                                          },
-                                        )
-                                      : null;
-                                  const resolvePrNative = parseNativePrUrl(resolvePrHref);
-                                  return (
-                                    <div
-                                      key={session.id}
-                                      onMouseEnter={() => setHoveredSession(session.id)}
-                                      onMouseLeave={() => setHoveredSession(null)}
-                                      className={`group relative flex items-center rounded-md mb-0.5 transition-colors ${
-                                        activeSessionId === session.id
-                                          ? 'bg-gray-800 text-white'
-                                          : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
-                                      }`}
-                                    >
-                                      {isEditing ? (
-                                        <input
-                                          autoFocus
-                                          value={editingSessionName}
-                                          onChange={(e: any) =>
-                                            setEditingSessionName(e.target.value)
-                                          }
-                                          onKeyDown={(e: any) => {
-                                            if (e.key === 'Enter' && editingSessionName.trim()) {
-                                              renameSavedRef.current = true;
-                                              onRenameSession(
-                                                session.id,
-                                                editingSessionName.trim(),
-                                              );
+                                const sessionRowRenderer = (
+                                  owner: string,
+                                  folderListing: SessionFolderListingWire | undefined,
+                                ) =>
+                                  function renderSessionRow(session: any) {
+                                    const sessionState = deriveSessionState(session, {
+                                      activeTaskSessionIds,
+                                      finalizeStatusBySession,
+                                      needsInputBySession,
+                                      backgroundShellsBySession,
+                                    });
+                                    const isEditing = editingSessionId === session.id;
+                                    const prReady = changesReadyBySession[session.id];
+                                    const resolvePrHref =
+                                      prReady && isResolvePrSessionTitle(session.name)
+                                        ? inferPrUrlFromSessionTitle(
+                                            session.name,
+                                            project.githubRepo,
+                                            {
+                                              gitHost: project.gitHost,
+                                              projectId: project.id,
+                                            },
+                                          )
+                                        : null;
+                                    const resolvePrNative = parseNativePrUrl(resolvePrHref);
+                                    return (
+                                      <div
+                                        key={session.id}
+                                        onMouseEnter={() => setHoveredSession(session.id)}
+                                        onMouseLeave={() => setHoveredSession(null)}
+                                        className={`group relative flex items-center rounded-md mb-0.5 transition-colors ${
+                                          activeSessionId === session.id
+                                            ? 'bg-gray-800 text-white'
+                                            : 'text-gray-500 hover:bg-gray-800/50 hover:text-gray-300'
+                                        }`}
+                                      >
+                                        {isEditing ? (
+                                          <input
+                                            autoFocus
+                                            value={editingSessionName}
+                                            onChange={(e: any) =>
+                                              setEditingSessionName(e.target.value)
+                                            }
+                                            onKeyDown={(e: any) => {
+                                              if (e.key === 'Enter' && editingSessionName.trim()) {
+                                                renameSavedRef.current = true;
+                                                onRenameSession(
+                                                  session.id,
+                                                  editingSessionName.trim(),
+                                                );
+                                                setEditingSessionId(null);
+                                              } else if (e.key === 'Escape') {
+                                                renameSavedRef.current = true;
+                                                setEditingSessionId(null);
+                                              }
+                                            }}
+                                            onBlur={() => {
+                                              if (renameSavedRef.current) {
+                                                renameSavedRef.current = false;
+                                                return;
+                                              }
+                                              if (
+                                                editingSessionName.trim() &&
+                                                editingSessionName.trim() !== session.name
+                                              ) {
+                                                onRenameSession(
+                                                  session.id,
+                                                  editingSessionName.trim(),
+                                                );
+                                              }
                                               setEditingSessionId(null);
-                                            } else if (e.key === 'Escape') {
-                                              renameSavedRef.current = true;
-                                              setEditingSessionId(null);
-                                            }
-                                          }}
-                                          onBlur={() => {
-                                            if (renameSavedRef.current) {
-                                              renameSavedRef.current = false;
-                                              return;
-                                            }
-                                            if (
-                                              editingSessionName.trim() &&
-                                              editingSessionName.trim() !== session.name
-                                            ) {
-                                              onRenameSession(
-                                                session.id,
-                                                editingSessionName.trim(),
-                                              );
-                                            }
-                                            setEditingSessionId(null);
-                                          }}
-                                          className="flex-1 text-xs bg-gray-700 text-gray-200 px-2 py-1.5 md:py-1 rounded outline-none focus:ring-1 focus:ring-indigo-500 mx-1"
-                                        />
-                                      ) : (
-                                        <>
-                                          {resolvePrHref && (
+                                            }}
+                                            className="flex-1 text-xs bg-gray-700 text-gray-200 px-2 py-1.5 md:py-1 rounded outline-none focus:ring-1 focus:ring-indigo-500 mx-1"
+                                          />
+                                        ) : (
+                                          <>
+                                            {resolvePrHref && (
+                                              <button
+                                                type="button"
+                                                data-testid="resolve-pr-external-link"
+                                                className="flex-shrink-0 p-1 mr-0.5 rounded text-sky-400 hover:text-sky-300 hover:bg-gray-700/50"
+                                                title={`Open existing PR on ${
+                                                  resolvePrNative ? 'Agent Hub' : 'GitHub'
+                                                }`}
+                                                onClick={(e: any) => {
+                                                  e.stopPropagation();
+                                                  // Native PR URLs are in-app
+                                                  // routes — window.open would
+                                                  // miss the hash router.
+                                                  if (resolvePrNative) {
+                                                    onOpenPrDetail?.(
+                                                      resolvePrNative.projectId,
+                                                      resolvePrNative.number,
+                                                    );
+                                                    return;
+                                                  }
+                                                  window.open(
+                                                    resolvePrHref,
+                                                    '_blank',
+                                                    'noopener,noreferrer',
+                                                  );
+                                                }}
+                                              >
+                                                <ExternalLink size={11} />
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
-                                              data-testid="resolve-pr-external-link"
-                                              className="flex-shrink-0 p-1 mr-0.5 rounded text-sky-400 hover:text-sky-300 hover:bg-gray-700/50"
-                                              title={`Open existing PR on ${
-                                                resolvePrNative ? 'Agent Hub' : 'GitHub'
-                                              }`}
-                                              onClick={(e: any) => {
+                                              onClick={() => focusSession(owner, session.id)}
+                                              onDoubleClick={(e: any) => {
                                                 e.stopPropagation();
-                                                // Native PR URLs are in-app
-                                                // routes — window.open would
-                                                // miss the hash router.
-                                                if (resolvePrNative) {
-                                                  onOpenPrDetail?.(
-                                                    resolvePrNative.projectId,
-                                                    resolvePrNative.number,
-                                                  );
-                                                  return;
-                                                }
-                                                window.open(
-                                                  resolvePrHref,
-                                                  '_blank',
-                                                  'noopener,noreferrer',
-                                                );
+                                                setEditingSessionId(session.id);
+                                                setEditingSessionName(session.name);
                                               }}
+                                              className="flex-1 min-w-0 text-left px-2 py-2 md:py-1.5 pr-7 truncate text-xs flex items-center gap-1.5 cursor-pointer"
                                             >
-                                              <ExternalLink size={11} />
-                                            </button>
-                                          )}
-                                          <button
-                                            type="button"
-                                            onClick={() => focusSession(agent.id, session.id)}
-                                            onDoubleClick={(e: any) => {
-                                              e.stopPropagation();
-                                              setEditingSessionId(session.id);
-                                              setEditingSessionName(session.name);
-                                            }}
-                                            className="flex-1 min-w-0 text-left px-2 py-2 md:py-1.5 pr-7 truncate text-xs flex items-center gap-1.5 cursor-pointer"
-                                          >
-                                            <SessionStateIcon
-                                              state={sessionState}
-                                              size={12}
-                                              testId={`session-state-icon-${session.id}`}
-                                              pollerNextRunAt={session.poller_next_run_at}
-                                              label={
-                                                sessionState === 'needs_input'
-                                                  ? needsInputLabel(
-                                                      sessionNeedsInputKind(session, {
-                                                        needsInputBySession,
-                                                      }),
-                                                    )
-                                                  : sessionState === 'waiting_on_background'
-                                                    ? backgroundStateLabel(
-                                                        backgroundShellsBySession[session.id],
+                                              <SessionStateIcon
+                                                state={sessionState}
+                                                size={12}
+                                                testId={`session-state-icon-${session.id}`}
+                                                pollerNextRunAt={session.poller_next_run_at}
+                                                label={
+                                                  sessionState === 'needs_input'
+                                                    ? needsInputLabel(
+                                                        sessionNeedsInputKind(session, {
+                                                          needsInputBySession,
+                                                        }),
                                                       )
-                                                    : undefined
-                                              }
-                                            />
-                                            {isEpicModeSession(session) && (
-                                              <span
-                                                className="flex items-center flex-shrink-0 text-violet-400"
-                                                title="Epic mode"
-                                                aria-label="Epic mode"
-                                                data-testid={`session-epic-icon-${session.id}`}
-                                              >
-                                                <Target size={10} />
-                                              </span>
-                                            )}
-                                            {subagentsBySession[session.id]?.running > 0 && (
-                                              <span
-                                                className="flex items-center gap-0.5 text-[9px] text-indigo-400 flex-shrink-0"
-                                                title={`${subagentsBySession[session.id].running} subagent${subagentsBySession[session.id].running === 1 ? '' : 's'} running`}
-                                              >
-                                                <GitFork size={10} />
-                                                {subagentsBySession[session.id].running}
-                                              </span>
-                                            )}
-                                            {(() => {
-                                              // The state icon already shows it.
-                                              if (sessionState === 'waiting_on_background') {
-                                                return null;
-                                              }
-                                              const watch = deriveWatchIndicator(
-                                                backgroundShellsBySession[session.id],
-                                              );
-                                              if (!watch) return null;
-                                              return (
+                                                    : sessionState === 'waiting_on_background'
+                                                      ? backgroundStateLabel(
+                                                          backgroundShellsBySession[session.id],
+                                                        )
+                                                      : undefined
+                                                }
+                                              />
+                                              {isEpicModeSession(session) && (
                                                 <span
-                                                  className={`flex items-center gap-0.5 text-[9px] flex-shrink-0 ${
-                                                    watch.watching > 0
-                                                      ? 'text-amber-400'
-                                                      : 'text-gray-500'
-                                                  }`}
-                                                  title={watchIndicatorTitle(watch)}
-                                                  data-testid={`session-watch-pill-${session.id}`}
+                                                  className="flex items-center flex-shrink-0 text-violet-400"
+                                                  title="Epic mode"
+                                                  aria-label="Epic mode"
+                                                  data-testid={`session-epic-icon-${session.id}`}
                                                 >
-                                                  <Radio
-                                                    size={10}
-                                                    className={
-                                                      watch.watching > 0 ? 'animate-pulse' : ''
-                                                    }
-                                                  />
-                                                  {watch.watching > 0
-                                                    ? watch.watching
-                                                    : watch.running}
+                                                  <Target size={10} />
                                                 </span>
-                                              );
-                                            })()}
-                                            {(() => {
-                                              const preview = derivePreviewIndicator(
-                                                previewEventBySession[session.id],
-                                                !!previewStartingBySession[session.id],
-                                              );
-                                              if (!preview) return null;
-                                              const building = preview.status === 'building';
-                                              return (
+                                              )}
+                                              {subagentsBySession[session.id]?.running > 0 && (
+                                                <span
+                                                  className="flex items-center gap-0.5 text-[9px] text-indigo-400 flex-shrink-0"
+                                                  title={`${subagentsBySession[session.id].running} subagent${subagentsBySession[session.id].running === 1 ? '' : 's'} running`}
+                                                >
+                                                  <GitFork size={10} />
+                                                  {subagentsBySession[session.id].running}
+                                                </span>
+                                              )}
+                                              {(() => {
+                                                // The state icon already shows it.
+                                                if (sessionState === 'waiting_on_background') {
+                                                  return null;
+                                                }
+                                                const watch = deriveWatchIndicator(
+                                                  backgroundShellsBySession[session.id],
+                                                );
+                                                if (!watch) return null;
+                                                return (
+                                                  <span
+                                                    className={`flex items-center gap-0.5 text-[9px] flex-shrink-0 ${
+                                                      watch.watching > 0
+                                                        ? 'text-amber-400'
+                                                        : 'text-gray-500'
+                                                    }`}
+                                                    title={watchIndicatorTitle(watch)}
+                                                    data-testid={`session-watch-pill-${session.id}`}
+                                                  >
+                                                    <Radio
+                                                      size={10}
+                                                      className={
+                                                        watch.watching > 0 ? 'animate-pulse' : ''
+                                                      }
+                                                    />
+                                                    {watch.watching > 0
+                                                      ? watch.watching
+                                                      : watch.running}
+                                                  </span>
+                                                );
+                                              })()}
+                                              {(() => {
+                                                const preview = derivePreviewIndicator(
+                                                  previewEventBySession[session.id],
+                                                  !!previewStartingBySession[session.id],
+                                                );
+                                                if (!preview) return null;
+                                                const building = preview.status === 'building';
+                                                return (
+                                                  <span
+                                                    className={`flex items-center flex-shrink-0 ${
+                                                      building ? 'text-sky-400' : 'text-emerald-400'
+                                                    }`}
+                                                    title={previewIndicatorTitle(preview)}
+                                                    data-testid={`session-preview-pill-${session.id}`}
+                                                  >
+                                                    <MonitorPlay
+                                                      size={10}
+                                                      className={building ? 'animate-pulse' : ''}
+                                                    />
+                                                  </span>
+                                                );
+                                              })()}
+                                              {isSessionPinned(session) && (
+                                                <Pin
+                                                  size={10}
+                                                  className="flex-shrink-0 text-gray-500"
+                                                  aria-label="Pinned"
+                                                  data-testid={`session-pinned-icon-${session.id}`}
+                                                />
+                                              )}
+                                              {runsOnLabel(session) && (
                                                 <span
                                                   className={`flex items-center flex-shrink-0 ${
-                                                    building ? 'text-sky-400' : 'text-emerald-400'
+                                                    session.runner_online === false
+                                                      ? 'text-gray-600'
+                                                      : 'text-sky-400'
                                                   }`}
-                                                  title={previewIndicatorTitle(preview)}
-                                                  data-testid={`session-preview-pill-${session.id}`}
+                                                  title={
+                                                    desktopRunOfflineReason(session) ??
+                                                    runsOnLabel(session) ??
+                                                    undefined
+                                                  }
+                                                  aria-label={runsOnLabel(session) ?? undefined}
+                                                  data-testid={`session-runs-on-${session.id}`}
                                                 >
-                                                  <MonitorPlay
-                                                    size={10}
-                                                    className={building ? 'animate-pulse' : ''}
-                                                  />
+                                                  <Laptop size={10} />
                                                 </span>
-                                              );
-                                            })()}
-                                            {isSessionPinned(session) && (
-                                              <Pin
-                                                size={10}
-                                                className="flex-shrink-0 text-gray-500"
-                                                aria-label="Pinned"
-                                                data-testid={`session-pinned-icon-${session.id}`}
-                                              />
-                                            )}
-                                            {runsOnLabel(session) && (
-                                              <span
-                                                className={`flex items-center flex-shrink-0 ${
-                                                  session.runner_online === false
-                                                    ? 'text-gray-600'
-                                                    : 'text-sky-400'
-                                                }`}
-                                                title={
-                                                  desktopRunOfflineReason(session) ??
-                                                  runsOnLabel(session) ??
-                                                  undefined
-                                                }
-                                                aria-label={runsOnLabel(session) ?? undefined}
-                                                data-testid={`session-runs-on-${session.id}`}
-                                              >
-                                                <Laptop size={10} />
-                                              </span>
-                                            )}
-                                            <span className="truncate">{session.name}</span>
-                                            {session.advisor_count > 0 && (
-                                              <span
-                                                className="flex-shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-900/50 text-indigo-300 border border-indigo-800/50"
-                                                title={`${session.advisor_count} advisor${session.advisor_count !== 1 ? 's' : ''}`}
-                                              >
-                                                +{session.advisor_count}
-                                              </span>
-                                            )}
-                                          </button>
-                                        </>
-                                      )}
-                                      {deletingSessionIds.has(session.id) ? (
-                                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500 text-xs animate-spin pointer-events-none">
-                                          ⟳
-                                        </span>
-                                      ) : hoveredSession === session.id && !isEditing ? (
-                                        <div className="absolute right-1 top-1/2 -translate-y-1/2 z-10 flex items-center rounded bg-gray-800">
-                                          {onCreateSessionFolder && onMoveSessionToFolder && (
-                                            <button
-                                              type="button"
-                                              onClick={(e: any) => {
-                                                e.stopPropagation();
-                                                setFolderMenuSessionId((cur) =>
-                                                  cur === session.id ? null : session.id,
-                                                );
-                                              }}
-                                              className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
-                                              title="Move to folder"
-                                              aria-haspopup="menu"
-                                              data-testid={`session-folder-move-${session.id}`}
-                                            >
-                                              <FolderInput size={11} />
-                                            </button>
-                                          )}
-                                          {onTogglePinSession && (
-                                            <button
-                                              type="button"
-                                              onClick={(e: any) => {
-                                                e.stopPropagation();
-                                                onTogglePinSession(
-                                                  session.id,
-                                                  !isSessionPinned(session),
-                                                );
-                                              }}
-                                              className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
-                                              title={
-                                                isSessionPinned(session)
-                                                  ? 'Unpin session'
-                                                  : 'Pin session to top'
-                                              }
-                                              data-testid={`session-pin-toggle-${session.id}`}
-                                            >
-                                              {isSessionPinned(session) ? (
-                                                <PinOff size={11} />
-                                              ) : (
-                                                <Pin size={11} />
+                                              )}
+                                              <span className="truncate">{session.name}</span>
+                                              {session.advisor_count > 0 && (
+                                                <span
+                                                  className="flex-shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-900/50 text-indigo-300 border border-indigo-800/50"
+                                                  title={`${session.advisor_count} advisor${session.advisor_count !== 1 ? 's' : ''}`}
+                                                >
+                                                  +{session.advisor_count}
+                                                </span>
                                               )}
                                             </button>
-                                          )}
-                                          <button
-                                            type="button"
-                                            onClick={(e: any) => {
-                                              e.stopPropagation();
-                                              onDeleteSession(session.id);
-                                            }}
-                                            className="p-1.5 text-gray-600 hover:text-red-400 text-xs rounded hover:bg-gray-700/80"
-                                            title="Delete session"
-                                          >
-                                            ✕
-                                          </button>
-                                        </div>
-                                      ) : null}
-                                      {folderMenuSessionId === session.id &&
-                                        onMoveSessionToFolder && (
-                                          <MoveToFolderMenu
-                                            sessionId={session.id}
-                                            folders={folderListing?.folders ?? []}
-                                            currentFolderId={
-                                              folderListing?.assignments[session.id] ?? null
-                                            }
-                                            onClose={() => setFolderMenuSessionId(null)}
-                                            onMove={(folderId) => {
-                                              setFolderMenuSessionId(null);
-                                              onMoveSessionToFolder(agent.id, session.id, folderId);
-                                            }}
-                                            onCreateAndMove={async (name) => {
-                                              setFolderMenuSessionId(null);
-                                              const folder: SessionFolderWire | null =
-                                                await onCreateSessionFolder?.(agent.id, name);
-                                              if (folder) {
-                                                onMoveSessionToFolder(
-                                                  agent.id,
-                                                  session.id,
-                                                  folder.id,
-                                                );
-                                              }
-                                            }}
-                                          />
+                                          </>
                                         )}
-                                    </div>
-                                  );
-                                };
+                                        {deletingSessionIds.has(session.id) ? (
+                                          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500 text-xs animate-spin pointer-events-none">
+                                            ⟳
+                                          </span>
+                                        ) : hoveredSession === session.id && !isEditing ? (
+                                          <div className="absolute right-1 top-1/2 -translate-y-1/2 z-10 flex items-center rounded bg-gray-800">
+                                            {onCreateSessionFolder && onMoveSessionToFolder && (
+                                              <button
+                                                type="button"
+                                                onClick={(e: any) => {
+                                                  e.stopPropagation();
+                                                  setFolderMenuSessionId((cur) =>
+                                                    cur === session.id ? null : session.id,
+                                                  );
+                                                }}
+                                                className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
+                                                title="Move to folder"
+                                                aria-haspopup="menu"
+                                                data-testid={`session-folder-move-${session.id}`}
+                                              >
+                                                <FolderInput size={11} />
+                                              </button>
+                                            )}
+                                            {onTogglePinSession && (
+                                              <button
+                                                type="button"
+                                                onClick={(e: any) => {
+                                                  e.stopPropagation();
+                                                  onTogglePinSession(
+                                                    session.id,
+                                                    !isSessionPinned(session),
+                                                  );
+                                                }}
+                                                className="p-1.5 text-gray-600 hover:text-gray-200 rounded hover:bg-gray-700/80"
+                                                title={
+                                                  isSessionPinned(session)
+                                                    ? 'Unpin session'
+                                                    : 'Pin session to top'
+                                                }
+                                                data-testid={`session-pin-toggle-${session.id}`}
+                                              >
+                                                {isSessionPinned(session) ? (
+                                                  <PinOff size={11} />
+                                                ) : (
+                                                  <Pin size={11} />
+                                                )}
+                                              </button>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={(e: any) => {
+                                                e.stopPropagation();
+                                                onDeleteSession(session.id);
+                                              }}
+                                              className="p-1.5 text-gray-600 hover:text-red-400 text-xs rounded hover:bg-gray-700/80"
+                                              title="Delete session"
+                                            >
+                                              ✕
+                                            </button>
+                                          </div>
+                                        ) : null}
+                                        {folderMenuSessionId === session.id &&
+                                          onMoveSessionToFolder && (
+                                            <MoveToFolderMenu
+                                              sessionId={session.id}
+                                              folders={folderListing?.folders ?? []}
+                                              currentFolderId={
+                                                folderListing?.assignments[session.id] ?? null
+                                              }
+                                              onClose={() => setFolderMenuSessionId(null)}
+                                              onMove={(folderId) => {
+                                                setFolderMenuSessionId(null);
+                                                onMoveSessionToFolder(owner, session.id, folderId);
+                                              }}
+                                              onCreateAndMove={async (name) => {
+                                                setFolderMenuSessionId(null);
+                                                const folder: SessionFolderWire | null =
+                                                  await onCreateSessionFolder?.(owner, name);
+                                                if (folder) {
+                                                  onMoveSessionToFolder(
+                                                    owner,
+                                                    session.id,
+                                                    folder.id,
+                                                  );
+                                                }
+                                              }}
+                                            />
+                                          )}
+                                      </div>
+                                    );
+                                  };
                                 return (
                                   <div className="ml-5 mb-2" data-testid="agent-sessions-list">
                                     {run.render(
                                       (section) => {
+                                        const owner = sectionOwner(section);
+                                        const folderListing = foldersOf(owner);
+                                        const renderSessionRow = sessionRowRenderer(
+                                          owner,
+                                          folderListing,
+                                        );
                                         const grouped = groupSessionsByFolder(
                                           sectionSessions(section) as any[],
                                           folderListing,
                                         );
-                                        // A folder shows where its sessions run;
-                                        // an empty one only under the first place.
+                                        // A folder shows where its sessions run; an
+                                        // empty one only under its owner's first place.
+                                        const firstOfOwner =
+                                          section ===
+                                          run.sections.find((s) => sectionOwner(s) === owner);
                                         const folderGroups = grouped.folders.filter(
                                           (g) =>
                                             g.sessions.length > 0 ||
-                                            (!agentCollapsed && section === run.sections[0]),
+                                            (!agentCollapsed && firstOfOwner),
                                         );
                                         return (
                                           <>
@@ -1297,13 +1354,13 @@ export default function Sidebar({
                                                 }
                                                 onRename={(name) =>
                                                   onRenameSessionFolder?.(
-                                                    agent.id,
+                                                    owner,
                                                     group.folder.id,
                                                     name,
                                                   )
                                                 }
                                                 onDelete={() =>
-                                                  onDeleteSessionFolder?.(agent.id, group.folder.id)
+                                                  onDeleteSessionFolder?.(owner, group.folder.id)
                                                 }
                                               >
                                                 {group.sessions.map(renderSessionRow)}
@@ -1355,7 +1412,7 @@ export default function Sidebar({
                                                 </button>
                                               </Tooltip>
                                             ))}
-                                          {allAgentSessions.length > 0 && (
+                                          {rowSessions.length > 0 && (
                                             <div className="ml-auto flex items-center gap-0.5 pr-1">
                                               {/* Clears sessions whose work has
                                                   merged; users call that state
@@ -1484,7 +1541,7 @@ export default function Sidebar({
                                           <div className="mx-1 mt-1 p-2 bg-gray-800 border border-gray-700 rounded-lg">
                                             <p className="text-xs text-gray-300 mb-2">
                                               {confirmAction === 'clear-all'
-                                                ? `Delete all ${allAgentSessions.length} session${allAgentSessions.length !== 1 ? 's' : ''}? This applies to this agent across all run locations and cannot be undone.`
+                                                ? `Delete all ${rowSessions.length} session${rowSessions.length !== 1 ? 's' : ''}? This applies to this agent across all run locations and cannot be undone.`
                                                 : `Delete all sessions with pushed changes? This applies to this agent across all run locations. Sessions in any other state will be kept.`}
                                             </p>
                                             <div className="flex gap-2 justify-end">
@@ -1496,11 +1553,44 @@ export default function Sidebar({
                                               </button>
                                               <button
                                                 onClick={async () => {
-                                                  const targetAgentId = confirmAgentId || agent.id;
-                                                  if (confirmAction === 'clear-all') {
-                                                    await onClearAllSessions(targetAgentId);
-                                                  } else {
-                                                    await onClearMergedSessions(targetAgentId);
+                                                  // Each owner is cleared on its own, the local one
+                                                  // first: a Hub that is offline must not keep this
+                                                  // computer's sessions from being cleared.
+                                                  const targets = [
+                                                    ...(localSectionAgentId
+                                                      ? [
+                                                          {
+                                                            id: localSectionAgentId,
+                                                            label: 'Local',
+                                                          },
+                                                        ]
+                                                      : []),
+                                                    {
+                                                      id: confirmAgentId || agent.id,
+                                                      label: 'Hub',
+                                                    },
+                                                  ];
+                                                  const failed: string[] = [];
+                                                  for (const target of targets) {
+                                                    try {
+                                                      if (confirmAction === 'clear-all') {
+                                                        await onClearAllSessions(target.id);
+                                                      } else {
+                                                        await onClearMergedSessions(target.id);
+                                                      }
+                                                    } catch (err) {
+                                                      if (targets.length === 1) throw err;
+                                                      failed.push(
+                                                        `${target.label}: ${err instanceof Error ? err.message : 'failed'}`,
+                                                      );
+                                                    }
+                                                  }
+                                                  if (failed.length) {
+                                                    showToast?.(
+                                                      `Some sessions were not deleted. ${failed.join('; ')}`,
+                                                      'error',
+                                                      6000,
+                                                    );
                                                   }
                                                   setConfirmAction(null);
                                                   setConfirmAgentId(null);
@@ -1538,17 +1628,34 @@ export default function Sidebar({
                           refreshKey={kanbanRefreshKey}
                           onNewSession={onNewSession}
                         >
-                          {(forAgent) =>
-                            visibleAgents.map((agent: any) =>
+                          {(forAgent) => {
+                            const agentSessions = (id: string) => [
+                              ...sessionsForAgent(id),
+                              ...archivedForAgent(id),
+                            ];
+                            // A linked project lists its own agents after the Hub's;
+                            // each sits in its Hub agent's Local section, so no agent
+                            // shows twice.
+                            if (!isLinkedDesktopProject(project)) {
+                              return visibleAgents.map((agent: any) =>
+                                renderAgent(agent, forAgent(agent.id, agentSessions(agent.id))),
+                              );
+                            }
+                            return pairLinkedAgents(visibleAgents).map(({ agent, localAgent }) =>
                               renderAgent(
                                 agent,
-                                forAgent(agent.id, [
-                                  ...sessionsForAgent(agent.id),
-                                  ...archivedForAgent(agent.id),
-                                ]),
+                                forAgent(agent.id, agentSessions(agent.id), {
+                                  localOnly: !!agent.local,
+                                  localAgent: localAgent
+                                    ? {
+                                        agentId: localAgent.id,
+                                        sessions: agentSessions(localAgent.id),
+                                      }
+                                    : null,
+                                }),
                               ),
-                            )
-                          }
+                            );
+                          }}
                         </ProjectSessionSections>
                       );
                     })()}

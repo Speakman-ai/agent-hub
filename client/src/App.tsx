@@ -12,7 +12,14 @@ import {
   type SnapshotSources,
 } from './utils/hubScopedSnapshot';
 import HubGatewayOfflineBanner from './components/HubGatewayOfflineBanner';
-import { applyHubGatewayStatus, noteRemoteHubsUpdated } from './utils/hubGatewayStatus';
+import {
+  applyHubGatewayStatus,
+  hubGatewayState,
+  noteRemoteHubsUpdated,
+} from './utils/hubGatewayStatus';
+import { resolveNewSessionTarget } from './utils/linkedSessionPlace';
+import { isLinkedDesktopProject } from './utils/linkedAgents';
+import type { SessionPlace } from '@shared/utils/sessionRunSections';
 import HubSignInPrompt from './components/HubSignInPrompt';
 import {
   launchChoiceApplies,
@@ -6001,10 +6008,36 @@ function HubApp({
   // where it opens (the session is already in the sidebar).
   const handleNewSession = async (
     agentIdOverride?: any,
-    opts: { runner?: { kind: 'desktop'; machineId: string }; openInChat?: boolean } = {},
+    opts: {
+      runner?: { kind: 'desktop'; machineId: string };
+      place?: SessionPlace;
+      openInChat?: boolean;
+    } = {},
   ): Promise<any> => {
-    const agentId = agentIdOverride || activeAgentId;
-    if (!agentId) return;
+    const requestedAgentId = agentIdOverride || activeAgentId;
+    if (!requestedAgentId) return;
+    // In a linked project on the desktop app, a session lives on the Hub or
+    // only on this computer; with no place named it follows Hub reachability.
+    const linkedProject = projects.find(
+      (p: any) =>
+        isLinkedDesktopProject(p) && p.agents?.some((a: any) => a.id === requestedAgentId),
+    );
+    const hubState = linkedProject ? hubGatewayState(linkedProject.id) : null;
+    const target = resolveNewSessionTarget({
+      agentId: requestedAgentId,
+      agents: linkedProject?.agents ?? [],
+      linkedDesktop: !!linkedProject,
+      hubStatus: hubState?.status,
+      hub: hubState?.hub,
+      place: opts.runner ? 'hub' : opts.place,
+    });
+    if (target.blocked) {
+      // The sidebar's sections show this themselves; other entry points get a toast.
+      if (opts.place) throw new Error(target.blocked);
+      showToast(target.blocked, 'info', 5000);
+      return;
+    }
+    const agentId = target.agentId;
     const agent = agents.find((a: any) => a.id === agentId);
     if (agent?.role === 'reviewer') {
       showToast(
@@ -6033,7 +6066,8 @@ function HubApp({
       !opts.runner &&
       session?.id &&
       isDesktopLocalUi() &&
-      !projects.find((p: any) => p.id === agent?.projectId)?.remoteLink?.gateway &&
+      (target.place === 'local' ||
+        !projects.find((p: any) => p.id === agent?.projectId)?.remoteLink?.gateway) &&
       opensLocalSessionsInCodeMode(session, { workflowProject: agentIsInWorkflowProject(agentId) })
     ) {
       void openLocalSessionHere(agentId, session, { created: true });

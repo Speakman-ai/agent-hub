@@ -936,6 +936,24 @@ features:
       - shared/utils/hubLevelSurfaces.ts
       - client/src/hooks/useGatewayHubScope.ts
 
+  - id: linked-session-place
+    name: Hub or Local session in a linked project
+    aliases: [hub session, local session, session place, hub on this computer, offline session]
+    description: >-
+      Desktop app only. In a project linked to a Hub, each Hub agent row in the sidebar has three sections with a + each: "Hub" (a session on the Hub), "Hub, on this computer" (a Hub session that runs on this machine) and "Local" (a session that lives only on this computer, on the project's own agent of the same id). The project's own agents never get a second row; one with no Hub counterpart gets a row with only a Local section. The New session button, the top bar, shortcuts and the app menu start a Hub session while the Hub answers, and a Local session while it is offline or signed out. A Hub session asked for while offline is refused with "<hub> is unreachable. This project is offline until it answers." Unlinked projects, the web app and mobile are unchanged.
+    route: /#/chat
+    steps:
+      - In the desktop app, open a project linked to a Hub and expand an agent in the sidebar
+      - Press + in the Local section and send a message
+      - Disconnect from the network and press New session under the same agent
+    proof:
+      - The agent row shows Hub, Hub, on this computer and Local sections, and the agent is listed once
+      - The new Local session appears in the Local section and its reply streams from this computer
+      - With the Hub offline, New session creates another Local session and the Hub section reads the offline message
+    paths:
+      - shared/utils/sessionRunSections.ts
+      - client/src/components/ProjectSessionSections.tsx
+      - client/src/utils/linkedSessionPlace.ts
   - id: new-local-session
     name: Desktop-run sessions (runs on this computer)
     aliases:

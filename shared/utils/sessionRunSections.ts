@@ -12,8 +12,24 @@ export interface SectionRunner {
   machineName: string;
   linked: boolean;
 }
+/**
+ * Where a session lives in a project linked to a Hub, as the desktop app
+ * offers it: `hub` (on the Hub, run there or on a connected machine) or
+ * `local` (only on this computer, on the project's own agent).
+ */
+export type SessionPlace = 'hub' | 'local';
+
 export interface SectionCreateOptions {
   runner?: { kind: 'desktop'; machineId: string };
+  /** Set in a linked desktop project, so the create path never re-picks the place. */
+  place?: SessionPlace;
+  /** The agent that owns the new session, when it is not the row's agent. */
+  agentId?: string;
+}
+/** The project's own agent matching a Hub agent row, with its sessions. */
+export interface SectionLocalAgent<S> {
+  agentId: string;
+  sessions: S[];
 }
 export interface SessionRunSection<S = SectionSession> {
   key: string;
@@ -30,22 +46,34 @@ export function sessionRunSections<S extends SectionSession>({
   localOnly = false,
   clientMachineId = null,
   runnerError = null,
+  linkedDesktop = false,
+  localAgent = null,
+  hubUnavailable = null,
 }: {
   sessions?: S[];
   runners?: SectionRunner[];
   localOnly?: boolean;
   clientMachineId?: string | null;
   runnerError?: string | null;
+  /** The desktop app's own window on a project linked to a Hub. */
+  linkedDesktop?: boolean;
+  /** Linked desktop only: the project's own agent this Hub agent row also offers. */
+  localAgent?: SectionLocalAgent<S> | null;
+  /** Linked desktop only: why the Hub cannot take a new session right now. */
+  hubUnavailable?: string | null;
 }): SessionRunSection<S>[] {
   if (localOnly) {
-    return [{ key: 'local', label: 'Local', sessions, createOptions: {}, blockedReason: null }];
+    const createOptions: SectionCreateOptions = linkedDesktop ? { place: 'local' } : {};
+    return [{ key: 'local', label: 'Local', sessions, createOptions, blockedReason: null }];
   }
+  const hubPlace: SectionCreateOptions = linkedDesktop ? { place: 'hub' } : {};
+  const hubBlocked = linkedDesktop ? hubUnavailable : null;
   const cloud: SessionRunSection<S> = {
     key: 'cloud',
-    label: 'Cloud',
+    label: linkedDesktop ? 'Hub' : 'Cloud',
     sessions: [],
-    createOptions: {},
-    blockedReason: null,
+    createOptions: hubPlace,
+    blockedReason: hubBlocked,
   };
   const machines = new Map<string, SessionRunSection<S>>();
   const machine = (id: string, name?: string | null) => {
@@ -55,10 +83,12 @@ export function sessionRunSections<S extends SectionSession>({
     const label = runner?.machineName || name || (id === clientMachineId ? 'this machine' : id);
     const section: SessionRunSection<S> = {
       key: `machine:${id}`,
-      label: id === clientMachineId ? 'Local this machine' : label,
+      label:
+        id !== clientMachineId ? label : linkedDesktop ? 'Hub, on this computer' : 'This computer',
       sessions: [],
-      createOptions: { runner: { kind: 'desktop', machineId: id } },
+      createOptions: { ...hubPlace, runner: { kind: 'desktop', machineId: id } },
       blockedReason:
+        hubBlocked ||
         runnerError ||
         (!runner
           ? `Offline: ${label} is not connected`
@@ -81,9 +111,84 @@ export function sessionRunSections<S extends SectionSession>({
       !isOtherPersonsMachine(session);
     const section = mine ? machine(session.runner_machine_id!, session.runner_machine_name) : cloud;
     section.sessions.push(session);
-    if (mine && !runnerError && !runners.some((r) => r.machineId === session.runner_machine_id)) {
+    if (
+      mine &&
+      !hubBlocked &&
+      !runnerError &&
+      !runners.some((r) => r.machineId === session.runner_machine_id)
+    ) {
       section.blockedReason = desktopRunOfflineReason(session) || section.blockedReason;
     }
   }
-  return [cloud, ...machines.values()];
+  const sections = [cloud, ...machines.values()];
+  if (linkedDesktop && localAgent) {
+    sections.push({
+      key: 'local',
+      label: 'Local',
+      sessions: localAgent.sessions,
+      createOptions: { place: 'local', agentId: localAgent.agentId },
+      blockedReason: null,
+    });
+  }
+  return sections;
+}
+
+const HUB_AGENT_ID_RE = /^hub~[0-9a-f]{12}~(.+)$/;
+
+/**
+ * The project's own agent id behind a Hub agent id as the desktop gateway
+ * names it (`hub~<hub key>~<agent>`), or null for any other id.
+ */
+export function hubAgentBaseId(agentId: string | null | undefined): string | null {
+  const m = agentId ? HUB_AGENT_ID_RE.exec(agentId) : null;
+  return m ? m[1] : null;
+}
+
+/**
+ * A linked project's agent rows: each Hub agent with the local agent of the
+ * same id (shown in its Local section), then local agents with no Hub
+ * counterpart on their own rows. A matched local agent gets no row of its own.
+ */
+export function pairLinkedAgents<A extends { id: string; local?: boolean | null }>(
+  agents: readonly A[],
+): Array<{ agent: A; localAgent: A | null }> {
+  const locals = new Map(agents.filter((a) => a.local).map((a) => [a.id, a]));
+  const paired = new Set<string>();
+  const rows: Array<{ agent: A; localAgent: A | null }> = [];
+  for (const agent of agents) {
+    if (agent.local) continue;
+    const base = hubAgentBaseId(agent.id);
+    const localAgent = (base && locals.get(base)) || null;
+    if (localAgent) paired.add(localAgent.id);
+    rows.push({ agent, localAgent });
+  }
+  for (const agent of locals.values()) {
+    if (!paired.has(agent.id)) rows.push({ agent, localAgent: null });
+  }
+  return rows;
+}
+
+/** Hub reachability of a linked project, as the desktop app's gateway reports it. */
+export type LinkedHubStatus = 'unknown' | 'ok' | 'offline' | 'signed_out';
+
+/**
+ * Where a new session goes when nobody picked: on the Hub while it answers
+ * (or before its state is known), on this computer while it is offline or
+ * signed out.
+ */
+export function defaultSessionPlace(status: LinkedHubStatus | null | undefined): SessionPlace {
+  return status === 'offline' || status === 'signed_out' ? 'local' : 'hub';
+}
+
+/** Why a Hub session cannot be started now, in the gateway's own words; null when it can. */
+export function hubUnavailableReason(
+  status: LinkedHubStatus | null | undefined,
+  hub: string | null | undefined,
+): string | null {
+  const host = hub || 'The Hub';
+  if (status === 'offline')
+    return `${host} is unreachable. This project is offline until it answers.`;
+  if (status === 'signed_out')
+    return `Signed out of ${hub || 'the Hub'}. Sign in again to use this project.`;
+  return null;
 }
