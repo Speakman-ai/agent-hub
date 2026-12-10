@@ -45,6 +45,9 @@ export function isSessionWorktreeEnabled(session: any) {
 export function sessionWorksInPlace(session: any, project: any, localMode: boolean) {
   if (!localMode || !session || !project || project.mode === 'workflow') return false;
   if (session.sidebar_parent_id || session.worktree_path) return false;
+  // A Hub session this computer runs: its row has no worktree, but the runner
+  // keeps one and Finalize runs on the Hub.
+  if (session.hub_runner_session === true) return false;
   return !isSessionWorktreeEnabled(session);
 }
 
@@ -82,6 +85,8 @@ export function showSessionDiscardAction(args: {
   if (args.isWorkflowProject || args.consultActive) return false;
   if (!args.session?.id) return false;
   if (args.session.session_mode === 'scoping') return false;
+  // The runner's worktree is on this computer, not on the Hub that discards.
+  if (args.session.hub_runner_session === true) return false;
   return !isResolvePrSessionTitle(args.session.name);
 }
 

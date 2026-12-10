@@ -636,6 +636,15 @@ describe('showSessionDiscardAction', () => {
     expect(showSessionDiscardAction({ ...base, session: { id: 's1', name: 'Fix x' } })).toBe(true);
   });
 
+  it("hides on the runner's copy of a Hub session: the Hub cannot reach its worktree", () => {
+    expect(
+      showSessionDiscardAction({
+        ...base,
+        session: { id: 's1', name: 'Fix x', hub_runner_session: true },
+      }),
+    ).toBe(false);
+  });
+
   it('hides on workflow projects, Consult, and Resolve-PR sessions', () => {
     const session = { id: 's1', name: 'Fix x' };
     expect(showSessionDiscardAction({ ...base, isWorkflowProject: true, session })).toBe(false);
@@ -740,5 +749,10 @@ describe('sessionWorksInPlace', () => {
     expect(
       sessionWorksInPlace({ id: 's', use_worktree: 0, sidebar_parent_id: 'p' }, project, true),
     ).toBe(false);
+  });
+
+  it("never matches the runner's copy of a Hub session, whose worktree the runner keeps", () => {
+    const runnerRow = { id: 's', use_worktree: 0, worktree_path: null, hub_runner_session: true };
+    expect(sessionWorksInPlace(runnerRow, project, true)).toBe(false);
   });
 });

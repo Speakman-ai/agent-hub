@@ -58,6 +58,7 @@ import {
   setHubGatewayLinksListener,
   hubGatewayRejectedSignIns,
   setHubGatewayStatusListener,
+  markRunnerSessionRows,
   toLocalIds,
   toRemoteIds,
   type GatewayTarget,
@@ -660,7 +661,12 @@ export function createHubGatewayWs(
       if (sessionId) {
         await rememberGatewayIds(target, [{ kind: 'session', id: sessionId }]).catch(() => {});
       }
-      out.push(toLocalIds(entry, hubScope(deps.getProjects, target)) as Record<string, unknown>);
+      out.push(
+        markRunnerSessionRows(
+          toLocalIds(entry, hubScope(deps.getProjects, target)),
+          deps.isRunnerSession,
+        ) as Record<string, unknown>,
+      );
     }
     return out;
   }
@@ -717,7 +723,10 @@ export function createHubGatewayWs(
     if (sessionId)
       await rememberGatewayIds(target, [{ kind: 'session', id: sessionId }]).catch(() => {});
     deps.deliver({
-      ...(toLocalIds(e, hubScope(deps.getProjects, target)) as Record<string, unknown>),
+      ...(markRunnerSessionRows(
+        toLocalIds(e, hubScope(deps.getProjects, target)),
+        deps.isRunnerSession,
+      ) as Record<string, unknown>),
       [GATEWAY_SCOPE_FIELD]: hubKey(up.baseUrl),
     });
   }

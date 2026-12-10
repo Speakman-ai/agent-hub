@@ -4,6 +4,7 @@ import {
   enrichSessionForClient,
   broadcastSessionCreated,
   setSessionProjectResolver,
+  setRunnerSessionResolver,
 } from './session-checkpoint-rewind.js';
 import type { SessionRow, Stmts } from './types.js';
 
@@ -92,6 +93,21 @@ describe('enrichSessionForClient', () => {
       );
     } finally {
       setSessionProjectResolver(null);
+    }
+  });
+
+  it('marks the desktop runner copy of a Hub session through the installed check', () => {
+    expect(enrichSessionForClient(minimalSession({})).hub_runner_session).toBe(false);
+    try {
+      setRunnerSessionResolver((id) => id === 'runner-row');
+      expect(enrichSessionForClient(minimalSession({ id: 'runner-row' })).hub_runner_session).toBe(
+        true,
+      );
+      expect(enrichSessionForClient(minimalSession({ id: 'plain' })).hub_runner_session).toBe(
+        false,
+      );
+    } finally {
+      setRunnerSessionResolver(null);
     }
   });
 
