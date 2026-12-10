@@ -102,11 +102,6 @@ export function pendingHubProjectReady(input: {
   return !hubProjectMarkers(input)[input.pendingProjectId];
 }
 
-/**
- * The saved sign-ins with the Hub of `project` checked now. At launch nothing
- * has reached the Hub yet, so a revoked key still reads as signed in; a short
- * verify settles it. A Hub that does not answer in time counts as offline.
- */
 /** The saved sign-in of the Hub a gateway project lives on. */
 function projectHub(
   hubs: RemoteHubWire[],
@@ -121,21 +116,10 @@ function projectHub(
 }
 
 /**
- * The saved sign-ins with what the gateway learned about `project`'s Hub
- * this run. The gateway reports a rejected key before the saved record is
- * updated, and the picker's markers trust a saved record over the gateway, so
- * a newer `signed_out` is written into the snapshot.
+ * The saved sign-ins with the Hub of `project` checked now. At launch nothing
+ * has reached the Hub yet, so a revoked key still reads as signed in; a short
+ * verify settles it. A Hub that does not answer in time counts as offline.
  */
-export function withLearnedSignOut(
-  hubs: RemoteHubWire[],
-  project: StartupProject | undefined,
-  learned: string | undefined,
-): RemoteHubWire[] {
-  const saved = projectHub(hubs, project);
-  if (learned !== 'signed_out' || !saved || saved.status === 'signed_out') return hubs;
-  return hubs.map((h) => (h.id === saved.id ? { ...h, status: 'signed_out' } : h));
-}
-
 export async function verifyProjectHub(
   hubs: RemoteHubWire[],
   project: StartupProject | undefined,
@@ -166,7 +150,12 @@ export async function verifyProjectHub(
 export interface StartupHubApi {
   listRemoteHubs: () => Promise<{ available?: boolean; hubs: RemoteHubWire[] }>;
   listHubGatewayProjects: () => Promise<{
-    projects?: Array<{ projectId?: unknown; status?: unknown; hub?: unknown }>;
+    projects?: Array<{
+      projectId?: unknown;
+      status?: unknown;
+      hub?: unknown;
+      rejectedSignIns?: unknown;
+    }>;
   }>;
   verifyRemoteHub: (hubId: string) => Promise<{ hub: RemoteHubWire }>;
 }
@@ -222,10 +211,10 @@ async function chooseDesktopStartupProject(
     const saved = hubsBody.available === false ? null : hubsBody.hubs;
     // A status the gateway already learned this run needs no new check.
     const learned = hubGatewayState(last.id)?.status;
-    const hubs = !saved
-      ? saved
-      : learned === 'signed_out' || learned === 'ok'
-        ? withLearnedSignOut(saved, last, learned)
+    // A rejection of the saved sign-in's key is applied by the markers.
+    const hubs =
+      !saved || learned === 'signed_out' || learned === 'ok'
+        ? saved
         : await verifyProjectHub(saved, last, api.verifyRemoteHub);
     const choice = chooseStartupProject({
       lastProjectId: last.id,

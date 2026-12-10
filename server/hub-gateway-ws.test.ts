@@ -128,6 +128,7 @@ let gw: HubGatewayWs;
 let db: Database.Database;
 let prevBridge: RemoteHubBridge;
 let prevMode: string | undefined;
+let currentHubId = 'h1';
 let currentKey: string | null;
 let bridgeOps: Array<{ op: string; args: Record<string, unknown> }>;
 let logSpies: Array<ReturnType<typeof vi.spyOn>>;
@@ -178,6 +179,7 @@ beforeEach(async () => {
   clearHubGatewayNotOwners();
   clearHubGatewayAgents();
   currentKey = KEY;
+  currentHubId = 'h1';
   bridgeOps = [];
   prevBridge = setRemoteHubBridge({
     available: () => true,
@@ -185,7 +187,7 @@ beforeEach(async () => {
       bridgeOps.push({ op, args });
       if (op === 'getKey') {
         if (!currentKey) throw new RemoteHubBridgeError('signed_out', 'signed out');
-        return { url: args.url, hubId: 'h1', key: currentKey };
+        return { url: args.url, hubId: currentHubId, key: currentKey };
       }
       if (op === 'markSignedOut') {
         currentKey = null;
@@ -423,6 +425,7 @@ describe('hub gateway websocket relay', () => {
       type: 'hub_gateway_status',
       projectId: 'local-a',
       status: 'offline',
+      rejectedSignIns: [],
     });
     await waitFor(() => hub.sockets.length === 2 && hub.sockets[1].readyState === 1);
     await waitFor(() => hubGatewayStatus(target()) === 'ok');
@@ -512,6 +515,7 @@ describe('hub gateway websocket relay', () => {
       type: 'hub_gateway_status',
       projectId: 'local-a',
       status: 'unknown',
+      rejectedSignIns: [],
     });
   });
 
@@ -897,6 +901,40 @@ describe('hub gateway websocket relay', () => {
     await waitFor(() => hub.sockets.length === 1);
     await waitFor(() => hubGatewayStatus(target()) === 'ok');
     expect(hub.requests[1].headers['x-api-key']).toBe(NEW_KEY);
+  });
+
+  it('reconnects with the new key when a new sign-in replaced the rejected one', async () => {
+    hub.rejectWith = 4401;
+    // The person signs in again while the old key's connection is refused.
+    hub.wss.once('connection', () => {
+      currentKey = NEW_KEY;
+      currentHubId = 'h2';
+      hub.rejectWith = null;
+    });
+    makeGateway().sync();
+    await waitFor(() => hub.sockets.length === 1);
+    await waitFor(() => hubGatewayStatus(target()) === 'ok');
+    expect(hub.requests.map((r) => r.headers['x-api-key'])).toEqual([KEY, NEW_KEY]);
+    expect(delivered.some((e) => e.status === 'signed_out')).toBe(false);
+    expect(bridgeOps.some((o) => o.op === 'markSignedOut')).toBe(false);
+  });
+
+  it('reports each rejected sign-in when consecutive keys are refused', async () => {
+    hub.rejectWith = 4401;
+    makeGateway().sync();
+    await waitFor(() => hubGatewayStatus(target()) === 'signed_out');
+    expect(delivered.at(-1)).toMatchObject({ status: 'signed_out', rejectedSignIns: ['h1'] });
+    // A new sign-in whose key the Hub refuses as well.
+    currentKey = NEW_KEY;
+    currentHubId = 'h2';
+    gw.sync();
+    await waitFor(() => hub.requests.length === 2);
+    await waitFor(() =>
+      delivered.some(
+        (e) => e.status === 'signed_out' && JSON.stringify(e.rejectedSignIns) === '["h2"]',
+      ),
+    );
+    expect(hubGatewayStatus(target())).toBe('signed_out');
   });
 
   it('clears a REST sign-in failure once a new key connects', async () => {

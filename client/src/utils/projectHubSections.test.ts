@@ -1,11 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildProjectHubSections,
   labelGroupIdsOf,
   type HubSectionProject,
   type SavedHubSignIn,
 } from './projectHubSections';
-import type { HubGatewayProjectState } from './hubGatewayStatus';
+import {
+  applyHubGatewayStatus,
+  clearHubSignedOut,
+  hubGatewaySeedToken,
+  hubGatewayState,
+  resetHubGatewayStatusesForTest,
+  seedHubGatewayStatuses,
+  type HubGatewayProjectState,
+} from './hubGatewayStatus';
 
 const A = 'https://hub.acme-corp.dev';
 const B = 'https://other-hub.io';
@@ -79,6 +87,87 @@ describe('buildProjectHubSections', () => {
     });
     expect(sections[1].hub?.status).toBe('signed_in');
     expect(markers['agent-hub']).toBeUndefined();
+  });
+
+  describe('saved sign-in against a gateway sign-out', () => {
+    // A new sign-in replaces the record with a new id.
+    const signedIn = (id = 'h1'): SavedHubSignIn[] => [{ ...hubs[0], id }, hubs[1]];
+    const live = (id = 'h1') => build({ hubs: signedIn(id), gateway: hubGatewayState });
+
+    beforeEach(() => resetHubGatewayStatusesForTest());
+    afterEach(() => resetHubGatewayStatusesForTest());
+
+    it('marks the whole Hub when the gateway saw its saved key rejected', () => {
+      // One project is enough: the key is the Hub's, not the project's.
+      applyHubGatewayStatus('agent-hub', 'signed_out', ['h1']);
+      const { sections, markers } = live();
+      expect(sections[1].hub?.status).toBe('signed_out');
+      expect(markers).toMatchObject({ 'agent-hub': 'signed_out', billing: 'signed_out' });
+    });
+
+    it('marks it from a seeded project list', () => {
+      seedHubGatewayStatuses(
+        [
+          {
+            projectId: 'billing',
+            status: 'signed_out',
+            hub: 'hub.acme-corp.dev',
+            rejectedSignIns: ['h1'],
+          },
+        ],
+        hubGatewaySeedToken(),
+      );
+      const { sections, markers } = live();
+      expect(sections[1].hub?.status).toBe('signed_out');
+      expect(markers['agent-hub']).toBe('signed_out');
+    });
+
+    it('clears the markers once a new sign-in replaces the rejected key', () => {
+      applyHubGatewayStatus('agent-hub', 'signed_out', ['h1']);
+      const { sections, markers } = live('h1-new');
+      expect(sections[1].hub?.status).toBe('signed_in');
+      expect(markers['agent-hub']).toBeUndefined();
+      expect(markers.billing).toBeUndefined();
+    });
+
+    it('stays signed in when a list requested after the sign-in still holds the old rejection', () => {
+      applyHubGatewayStatus('agent-hub', 'signed_out', ['h1']);
+      clearHubSignedOut('hub.acme-corp.dev');
+      // The gateway has not reconnected with the new key yet.
+      seedHubGatewayStatuses(
+        [
+          {
+            projectId: 'agent-hub',
+            status: 'signed_out',
+            hub: 'hub.acme-corp.dev',
+            rejectedSignIns: ['h1'],
+          },
+        ],
+        hubGatewaySeedToken(),
+      );
+      expect(live('h1-new').sections[1].hub?.status).toBe('signed_in');
+    });
+
+    it('marks the Hub again when the new key is rejected with no ok between', () => {
+      applyHubGatewayStatus('agent-hub', 'signed_out', ['h1']);
+      expect(live('h1-new').sections[1].hub?.status).toBe('signed_in');
+      applyHubGatewayStatus('agent-hub', 'signed_out', ['h1', 'h1-new']);
+      expect(live('h1-new').sections[1].hub?.status).toBe('signed_out');
+    });
+
+    it('leaves the saved record in charge when the gateway does not name a key', () => {
+      applyHubGatewayStatus('agent-hub', 'signed_out');
+      expect(live().sections[1].hub?.status).toBe('signed_in');
+    });
+
+    it('leaves an offline project as offline', () => {
+      applyHubGatewayStatus('agent-hub', 'offline');
+      applyHubGatewayStatus('billing', 'ok');
+      const { sections, markers } = live();
+      expect(sections[1].hub?.status).toBe('signed_in');
+      expect(markers['agent-hub']).toBe('offline');
+      expect(markers.billing).toBeUndefined();
+    });
   });
 
   it('marks offline Hubs and offline projects', () => {

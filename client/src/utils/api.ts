@@ -1591,7 +1591,12 @@ export const api = {
   listRemoteHubs: () => fetchJSON<RemoteHubsListWire>('/local/remote-hubs'),
   listHubGatewayProjects: () =>
     fetchJSON<{
-      projects: Array<{ projectId: string; hub: string; status: string }>;
+      projects: Array<{
+        projectId: string;
+        hub: string;
+        status: string;
+        rejectedSignIns?: string[];
+      }>;
     }>('/local/hub-gateway/projects'),
   getLocalNetwork: () => fetchJSON<LocalNetworkStatusWire>('/local-network'),
   updateLocalNetwork: (body: { networkAccess?: boolean; dismissUpgradeNotice?: boolean }) =>

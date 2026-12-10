@@ -46,7 +46,12 @@ import type { NextFunction, Request, Response } from 'express';
 import type Database from 'better-sqlite3';
 import { isLocalBundledServer } from './local-mode.js';
 import { isAgentCaller } from './routes/approvals.js';
-import { RemoteHubBridgeError, remoteHubFetch, remoteKeyRejected } from './remote-hubs.js';
+import {
+  RemoteHubBridgeError,
+  remoteHubCredentialSuperseded,
+  remoteHubFetchAs,
+  remoteKeyRejected,
+} from './remote-hubs.js';
 import { stripPairingCredentials } from './local-network.js';
 import { REMOTE_PROXY_TIMEOUT_MS, remoteHost } from './linked-remote.js';
 import { isCloudRunLocalSession } from './desktop-runner/turn-context.js';
@@ -149,16 +154,29 @@ export type HubGatewayTransport = 'rest' | 'live';
 // on; after a relink it no longer counts. REST calls and the live WebSocket
 // each keep their own status, so a REST call that succeeds while the live
 // connection is down does not report the project as fine.
+// A `signed_out` entry also names the saved sign-in (`hubId`) whose key the
+// Hub refused, when known.
 const statuses = new Map<
   string,
-  { transport: HubGatewayTransport; status: HubGatewayStatus; link: string; at: string }
+  {
+    transport: HubGatewayTransport;
+    status: HubGatewayStatus;
+    link: string;
+    rejected: string | null;
+  }
 >();
-let statusListener: ((projectId: string, status: HubGatewayStatus) => void) | null = null;
+type HubGatewayStatusListener = (
+  projectId: string,
+  status: HubGatewayStatus,
+  rejectedSignIns: string[],
+) => void;
+let statusListener: HubGatewayStatusListener | null = null;
 
-/** Called when a linked project's reachability changes (for the WebSocket relay and UI). */
-export function setHubGatewayStatusListener(
-  fn: ((projectId: string, status: HubGatewayStatus) => void) | null,
-): void {
+/**
+ * Called when a linked project's reachability, or the set of sign-ins it saw
+ * rejected, changes (for the WebSocket relay and UI).
+ */
+export function setHubGatewayStatusListener(fn: HubGatewayStatusListener | null): void {
   statusListener = fn;
 }
 
@@ -200,16 +218,38 @@ export function hubGatewayStatus(target: GatewayTarget): HubGatewayStatus {
 }
 
 /**
+ * The saved sign-ins (Electron keystore ids) whose key the Hub refused, for a
+ * signed-out project; empty otherwise or when no transport knew which key it
+ * sent. A new sign-in gets a new id, so the desktop UI can tell a rejection of
+ * the key in use now from one of a key it has since replaced.
+ */
+export function hubGatewayRejectedSignIns(target: GatewayTarget): string[] {
+  if (hubGatewayStatus(target) !== 'signed_out') return [];
+  const link = gatewayLinkKey(target.link);
+  const ids = new Set<string>();
+  for (const transport of ['rest', 'live'] as const) {
+    const entry = statuses.get(statusKey(target.project.id, transport));
+    if (entry?.link === link && entry.status === 'signed_out' && entry.rejected) {
+      ids.add(entry.rejected);
+    }
+  }
+  return [...ids].sort();
+}
+
+/**
  * Record what one transport saw. `null` forgets it (the live connection was
- * closed on purpose, so it no longer says anything).
+ * closed on purpose, so it no longer says anything). `rejected` is the saved
+ * sign-in whose key a `signed_out` came from.
  */
 export function setHubGatewayStatus(
   target: GatewayTarget,
   status: HubGatewayStatus | null,
   transport: HubGatewayTransport = 'rest',
+  rejected: string | null = null,
 ): void {
   const projectId = target.project.id;
   const prev = hubGatewayStatus(target);
+  const prevRejected = hubGatewayRejectedSignIns(target).join(',');
   const key = statusKey(projectId, transport);
   if (status === null) statuses.delete(key);
   else {
@@ -217,13 +257,16 @@ export function setHubGatewayStatus(
       transport,
       status,
       link: gatewayLinkKey(target.link),
-      at: new Date().toISOString(),
+      rejected: status === 'signed_out' ? rejected : null,
     });
   }
   const next = hubGatewayStatus(target);
-  if (prev !== next) {
+  const nextRejected = hubGatewayRejectedSignIns(target);
+  // A rejection of another key changes what the UI must know while the
+  // status stays signed out.
+  if (prev !== next || prevRejected !== nextRejected.join(',')) {
     try {
-      statusListener?.(projectId, next);
+      statusListener?.(projectId, next, nextRejected);
     } catch {}
   }
 }
@@ -248,7 +291,7 @@ export function forgetHubGatewayProject(projectId: string): void {
   // The UI drops a warning it showed for the old link.
   if (held) {
     try {
-      statusListener?.(projectId, 'unknown');
+      statusListener?.(projectId, 'unknown', []);
     } catch {}
   }
   if (linksListener) queueMicrotask(() => linksListener?.());
@@ -314,6 +357,17 @@ export function hubOffline(target: GatewayTarget): HubGatewayError {
 
 // ── fetch ──────────────────────────────────────────────────────────────────
 
+function replayableBody(body: RequestInit['body']): boolean {
+  return (
+    body === undefined ||
+    body === null ||
+    typeof body === 'string' ||
+    body instanceof Uint8Array ||
+    body instanceof ArrayBuffer ||
+    body instanceof URLSearchParams
+  );
+}
+
 /**
  * Call the target's Hub as the user. The key lookup and the response headers
  * share one deadline (`REMOTE_PROXY_TIMEOUT_MS`); the body read keeps it until
@@ -354,36 +408,54 @@ export async function hubGatewayFetch(
     opts.signal?.removeEventListener('abort', onAbort);
   };
   let res: globalThis.Response;
-  try {
-    const call = opts.anonymous
-      ? fetch(`${target.link.hubUrl.replace(/\/+$/, '')}${path}`, {
-          ...init,
-          redirect: 'manual',
-          signal: ctrl.signal,
-        })
-      : remoteHubFetch(target.link.hubUrl, path, {
-          ...init,
-          redirect: 'manual',
-          signal: ctrl.signal,
-        });
-    res = await Promise.race([call, deadline]);
-  } catch (err) {
-    done();
-    if (
-      err instanceof RemoteHubBridgeError &&
-      (err.code === 'signed_out' || err.code === 'unknown_hub')
-    ) {
-      setHubGatewayStatus(target, 'signed_out');
-      throw hubAuth(target);
+  // A key replaced by a new sign-in while the request was out: its rejection
+  // is not news about the Hub. A body that can be sent again is retried once
+  // with the new key.
+  for (let attempt = 0; ; attempt += 1) {
+    let hubId: string | undefined;
+    try {
+      const call = opts.anonymous
+        ? fetch(`${target.link.hubUrl.replace(/\/+$/, '')}${path}`, {
+            ...init,
+            redirect: 'manual',
+            signal: ctrl.signal,
+          }).then((r) => ({ res: r, hubId: undefined }))
+        : remoteHubFetchAs(target.link.hubUrl, path, {
+            ...init,
+            redirect: 'manual',
+            signal: ctrl.signal,
+          });
+      ({ res, hubId } = await Promise.race([call, deadline]));
+    } catch (err) {
+      done();
+      if (
+        err instanceof RemoteHubBridgeError &&
+        (err.code === 'signed_out' || err.code === 'unknown_hub')
+      ) {
+        setHubGatewayStatus(target, 'signed_out');
+        throw hubAuth(target);
+      }
+      setHubGatewayStatus(target, 'offline');
+      throw hubOffline(target);
     }
-    setHubGatewayStatus(target, 'offline');
-    throw hubOffline(target);
-  }
-  // Without a key there is no saved sign-in to reject; a 401 belongs to the
-  // request's own credential and goes back to the caller.
-  if (!opts.anonymous && (await remoteKeyRejected(res))) {
+    // Without a key there is no saved sign-in to reject; a 401 belongs to the
+    // request's own credential and goes back to the caller.
+    if (opts.anonymous || !(await remoteKeyRejected(res))) break;
+    const superseded = await Promise.race([
+      remoteHubCredentialSuperseded(target.link.hubUrl, hubId),
+      deadline,
+    ]).catch(() => null);
+    if (superseded === null) {
+      done();
+      setHubGatewayStatus(target, 'offline');
+      throw hubOffline(target);
+    }
+    if (superseded && attempt === 0 && replayableBody(init.body)) {
+      await res.body?.cancel().catch(() => {});
+      continue;
+    }
     done();
-    setHubGatewayStatus(target, 'signed_out');
+    if (!superseded) setHubGatewayStatus(target, 'signed_out', 'rest', hubId ?? null);
     throw hubAuth(target);
   }
   setHubGatewayStatus(target, 'ok');
@@ -1835,5 +1907,6 @@ export function listGatewayProjects(getProjects: () => Project[]) {
     hubUrl: link.hubUrl.replace(/\/+$/, ''),
     remoteProjectId: link.projectId,
     status: hubGatewayStatus({ project, link }),
+    rejectedSignIns: hubGatewayRejectedSignIns({ project, link }),
   }));
 }
