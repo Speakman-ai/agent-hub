@@ -167,6 +167,7 @@ import type { ServerAgentPrefs } from './user-preferences-store.js';
 import { isDevServerConfigured } from './dev-server-config.js';
 import { createUploadStore } from './upload-store.js';
 import { ensureLocalUpload } from './chat-image-staging.js';
+import { loadTurnAttachments, turnAttachmentRefs } from './desktop-runner/turn-attachments.js';
 import type { SessionEnv } from './session-env/session-env.js';
 import type { SessionEnvEnsureOpts } from './session-env/session-env-manager.js';
 import { emitSessionWorkspaceProgress } from './session-env/session-env-progress.js';
@@ -4871,6 +4872,35 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       }
       // Desktop-run session: the owner's machine runs the turn with this prompt.
       if (desktopTarget) {
+        // Everything the turn awaits runs before the launch gate: a Stop or
+        // mode switch during it is caught by the gate, and from the gate to
+        // the send nothing yields, since no cancel handle exists until then.
+        // A machine with `session-rules` resolves project rules against its
+        // own checkout and gets the owner's personal rules from here; an older
+        // one gets the rules resolved on the Hub's copy of the checkout.
+        let desktopRules: { context: TurnRulesContext; hubRulesPrompt: string } | undefined;
+        if (enrichedPrompt.includes(SESSION_RULES_PLACEHOLDER)) {
+          const hubRules = await resolveRules(
+            session!.worktree_path?.trim() || (project as ProjectWithCommands).cwd || '',
+            !!session!.worktree_path?.trim(),
+          );
+          const cardText = linkedCardForPr?.description ?? '';
+          desktopRules = {
+            context: {
+              personalRules: hubRules?.personalRules ?? [],
+              // Only the path-like words matter, and they keep the frame small.
+              cardDescription: cardText ? pathCandidates(cardText).join('\n') : null,
+            },
+            hubRulesPrompt: hubRules?.selfContainedPrompt ?? '',
+          };
+        }
+        const desktopAttachments = await loadTurnAttachments(
+          turnAttachmentRefs(images),
+          async (filename) =>
+            readFileSync(
+              await ensureLocalUpload(createUploadStore(config, uploadsDir), uploadsDir, filename),
+            ),
+        );
         if (stoppedBeforeLaunch()) return;
         // The reset this turn delivers, read now (past the gate); a switch made
         // while it runs counts up again and stays due.
@@ -4907,25 +4937,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           recomputeSessionState(stmts, sessionId, { agentId, broadcast });
           return;
         }
-        // A machine with `session-rules` resolves project rules against its
-        // own checkout and gets the owner's personal rules from here; an older
-        // one gets the rules resolved on the Hub's copy of the checkout.
-        let desktopRules: { context: TurnRulesContext; hubRulesPrompt: string } | undefined;
-        if (enrichedPrompt.includes(SESSION_RULES_PLACEHOLDER)) {
-          const hubRules = await resolveRules(
-            session!.worktree_path?.trim() || (project as ProjectWithCommands).cwd || '',
-            !!session!.worktree_path?.trim(),
-          );
-          const cardText = linkedCardForPr?.description ?? '';
-          desktopRules = {
-            context: {
-              personalRules: hubRules?.personalRules ?? [],
-              // Only the path-like words matter, and they keep the frame small.
-              cardDescription: cardText ? pathCandidates(cardText).join('\n') : null,
-            },
-            hubRulesPrompt: hubRules?.selfContainedPrompt ?? '',
-          };
-        }
         const desktopOutcome = await runDesktopRunnerTurn(
           {
             registry: desktopRunnerRegistry,
@@ -4951,6 +4962,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             model: model || null,
             message: desktopMessage,
             content,
+            attachments: desktopAttachments,
             systemPrompt: enrichedPrompt,
             ...(desktopRules ? { rules: desktopRules } : {}),
             // The mode changed since the machine's last turn: it starts a new

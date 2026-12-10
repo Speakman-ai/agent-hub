@@ -10,11 +10,14 @@ import {
 } from './cloud-turn.js';
 import {
   parseHubToRunnerFrame,
+  RUNNER_FRAME_MAX_CHARS,
   turnRulesFitTransport,
+  type DesktopRunnerCapability,
   type HubToRunnerFrame,
   type TurnRulesContext,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { ActiveChatProcess } from '../active-chat-process.js';
+import { loadTurnAttachments } from './turn-attachments.js';
 import { SESSION_RULES_PLACEHOLDER } from '../rules-resolver.js';
 import { buildSessionRules } from '../session-rules.js';
 import { mkdtempSync, readdirSync, rmSync } from 'fs';
@@ -23,7 +26,7 @@ import path from 'path';
 
 const target = { kind: 'desktop' as const, machineId: 'mac-1', machineName: 'Alice Mac' };
 
-function setup(opts: { connect?: boolean; capabilities?: Array<'turn-access'> } = {}) {
+function setup(opts: { connect?: boolean; capabilities?: DesktopRunnerCapability[] } = {}) {
   const registry = new DesktopRunnerRegistry();
   const sent: HubToRunnerFrame[] = [];
   let reg: RunnerRegistration | null = null;
@@ -76,6 +79,89 @@ function setup(opts: { connect?: boolean; capabilities?: Array<'turn-access'> } 
 }
 
 const tick = () => new Promise((r) => setImmediate(r));
+
+describe('runDesktopRunnerTurn attachments', () => {
+  const png = Buffer.from('fake-png-bytes');
+  const refs = [{ filename: 'a1.png', originalName: 'Screenshot.png', contentType: 'image/png' }];
+  const sentTurn = (t: ReturnType<typeof setup>) =>
+    t.sent.find((f) => f.type === 'turn') as Extract<HubToRunnerFrame, { type: 'turn' }>;
+
+  it('sends the attached files inline, without yielding between call and send', async () => {
+    const t = setup({ capabilities: ['turn-attachments'] });
+    const attachments = await loadTurnAttachments(refs, async () => png);
+    void runDesktopRunnerTurn(t.deps, { ...t.args, attachments });
+    // No tick: the caller's launch gate is the last check before the send,
+    // so nothing may await in between.
+    const turn = sentTurn(t);
+    expect(turn).toBeDefined();
+    expect(turn.message).toBe('hello plus hub context');
+    expect(parseHubToRunnerFrame(JSON.stringify(turn))).toMatchObject({
+      ok: true,
+      frame: {
+        attachments: [
+          {
+            filename: 'a1.png',
+            originalName: 'Screenshot.png',
+            contentType: 'image/png',
+            data: png.toString('base64'),
+          },
+        ],
+      },
+    });
+  });
+
+  it('tells the agent the files did not arrive when the app is too old to take them', async () => {
+    const t = setup();
+    const attachments = await loadTurnAttachments(refs, async () => png);
+    void runDesktopRunnerTurn(t.deps, { ...t.args, attachments });
+    const turn = sentTurn(t);
+    expect(turn.attachments).toBeUndefined();
+    expect(turn.message).toContain('"Screenshot.png"');
+    expect(turn.message).toContain('too old to receive attachments');
+  });
+
+  it('keeps the frame under the cap with a nearly full payload and many missed files', async () => {
+    // Names that grow under JSON escaping, long enough to blow a fixed slack.
+    const longName = (i: number) => `${i}"\\\u0001`.padEnd(255, 'x');
+    const missedRefs = Array.from({ length: 40 }, (_, i) => ({
+      filename: `gone${i}.png`,
+      originalName: longName(i),
+    }));
+    // From what fit the old fixed budget down past the notice reserve.
+    const oldRoomBytes = Math.floor((RUNNER_FRAME_MAX_CHARS - 8192 - 600) / 4) * 3;
+    for (const step of [0, 1, 2, 4, 8, 16, 32]) {
+      const t = setup({ capabilities: ['turn-attachments'] });
+      const big = Buffer.alloc(oldRoomBytes - step * 1024);
+      const attachments = await loadTurnAttachments(
+        [{ filename: 'big.png' }, ...missedRefs],
+        async (name) => (name === 'big.png' ? big : null),
+      );
+      void runDesktopRunnerTurn(t.deps, { ...t.args, attachments });
+      const turn = sentTurn(t);
+      const raw = JSON.stringify(turn);
+      expect(raw.length).toBeLessThanOrEqual(RUNNER_FRAME_MAX_CHARS);
+      expect(parseHubToRunnerFrame(raw).ok).toBe(true);
+      expect(turn.message).toContain('did not reach this computer');
+      expect(turn.message).toContain('more files');
+      if (!turn.attachments) expect(turn.message).toContain('"big.png" (too large');
+    }
+  });
+
+  it('names a file too large for the frame instead of sending a frame the machine refuses', async () => {
+    const t = setup({ capabilities: ['turn-attachments'] });
+    const huge = Buffer.alloc(RUNNER_FRAME_MAX_CHARS);
+    const attachments = await loadTurnAttachments(
+      [...refs, { filename: 'big.png', originalName: 'Big.png' }],
+      async (name) => (name === 'big.png' ? huge : png),
+    );
+    void runDesktopRunnerTurn(t.deps, { ...t.args, attachments });
+    const turn = sentTurn(t);
+    expect(JSON.stringify(turn).length).toBeLessThanOrEqual(RUNNER_FRAME_MAX_CHARS);
+    expect(turn.attachments?.map((a) => a.filename)).toEqual(['a1.png']);
+    expect(turn.message).toContain('"Big.png" (too large to send to this computer)');
+    expect(parseHubToRunnerFrame(JSON.stringify(turn)).ok).toBe(true);
+  });
+});
 
 describe('runDesktopRunnerTurn', () => {
   it('sends the turn, relays chat events, stores assistant messages and drops local state', async () => {

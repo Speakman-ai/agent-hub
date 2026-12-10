@@ -180,6 +180,58 @@ describe('local desktop runner host', () => {
     expect(t.sessions.get('fresh')).toMatchObject({ engine: 'codex', model: 'codex-default' });
   });
 
+  it("saves the turn's attached files to the uploads folder and hands them to the chat", async () => {
+    const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-uploads-'));
+    try {
+      const t = makeDeps({ uploadsDir });
+      const host = createLocalRunnerHost(t.deps);
+      const bytes = Buffer.from('fake-png-bytes');
+      host.handleMessage(
+        inbound(
+          turn({
+            attachments: [
+              {
+                filename: 'a1.png',
+                originalName: 'Screenshot.png',
+                contentType: 'image/png',
+                data: bytes.toString('base64'),
+              },
+            ],
+          }),
+        ),
+      );
+      await settle(t.sent);
+      expect(fs.readFileSync(path.join(uploadsDir, 'a1.png'))).toEqual(bytes);
+      expect(t.deps.handleChat).toHaveBeenCalledWith({
+        type: 'chat',
+        agentId: 'local-proj-dev',
+        sessionId: 'cloud-s1',
+        content: 'fix the bug',
+        images: [
+          {
+            id: 'a1',
+            filename: 'a1.png',
+            originalName: 'Screenshot.png',
+            contentType: 'image/png',
+            url: '/uploads/a1.png',
+          },
+        ],
+      });
+    } finally {
+      fs.rmSync(uploadsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tells the agent about attached files this computer could not save', async () => {
+    const t = makeDeps({ uploadsDir: undefined });
+    const host = createLocalRunnerHost(t.deps);
+    host.handleMessage(inbound(turn({ attachments: [{ filename: 'a1.png', data: 'AAAA' }] })));
+    await settle(t.sent);
+    const msg = (t.deps.handleChat as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(msg.images).toBeUndefined();
+    expect(msg.content).toContain('"a1.png", but this computer could not save them');
+  });
+
   it('runs a turn through handleChat in the linked project with the Hub prompt and relays only that session', async () => {
     const t = makeDeps();
     const host = createLocalRunnerHost(t.deps);
