@@ -219,6 +219,17 @@ export function isRunnerSession(projectId: string, sessionId: string, db = getDb
     .get(sessionId, projectId);
 }
 
+/**
+ * Whether this local row is the copy the desktop runner runs a Hub session's
+ * turns in, in any project. The session itself lives on the Hub.
+ */
+export function isRunnerSessionRow(sessionId: string, db = getDb()): boolean {
+  initialize(db);
+  return !!db
+    .prepare('SELECT 1 FROM project_link_runner_sessions WHERE session_id = ?')
+    .get(sessionId);
+}
+
 /** A live admission can retain the same interaction across turns and retry delays.
  * The capability stays in host closures, never on a client-supplied chat message.
  */

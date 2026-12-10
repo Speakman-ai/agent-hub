@@ -25,7 +25,8 @@
  * on that Hub; the local server's own go only to the other sockets.
  *
  * Outbound: `chat`, `cancel`, `dequeue` and `edit_queue_item` frames for a
- * session of a linked project go to its Hub with ids made the Hub's. Other
+ * session of a linked project go to its Hub with ids made the Hub's, including
+ * a desktop-run session whose turns this machine runs in a local copy. Other
  * frames, and frames for local sessions, stay local.
  *
  * A dropped upstream reconnects with capped backoff and the project shows
@@ -48,6 +49,7 @@ import {
   linkedTargetForHubAgent,
   lookupGatewayOwners,
   normHub,
+  parseLocalAgentId,
   rememberGatewayIds,
   resolveRoute,
   hubGatewayStatus,
@@ -117,6 +119,11 @@ export interface HubGatewayWsDeps extends HubGatewayDeps {
   deliver: (event: Record<string, unknown>, opts?: RelayDeliveryOptions) => void;
   /** Whether any UI socket is open on the local server. */
   hasLocalClients: () => boolean;
+  /**
+   * Whether a local session row is only the runner's copy of a Hub session
+   * (created when this machine first runs one of its turns).
+   */
+  isRunnerSession?: (sessionId: string) => boolean;
 }
 
 export interface HubGatewayWsOptions {
@@ -739,6 +746,19 @@ export function createHubGatewayWs(
     } catch {}
   }
 
+  /**
+   * A desktop-run session has a local row once this machine ran a turn, but
+   * the UI still sees the Hub's session and names the Hub's agent
+   * (`hub~<key>~<agent>`), which the local registry does not have. Its frames
+   * belong to the Hub, which sends the turn back to this machine. A chat
+   * naming a local agent stays local.
+   */
+  function hubSessionRunHere(sessionId: string, msg: Record<string, unknown>): boolean {
+    if (!deps.isRunnerSession?.(sessionId)) return false;
+    if (msg.type !== 'chat' || msg.agentId === undefined) return true;
+    return typeof msg.agentId === 'string' && parseLocalAgentId(msg.agentId) !== null;
+  }
+
   async function forward(
     client: { send(data: string): void },
     msg: Record<string, unknown>,
@@ -749,11 +769,18 @@ export function createHubGatewayWs(
     const sessionId = msg.sessionId;
     if (typeof sessionId !== 'string' || !sessionId) return false;
     if (!gatewayTargets(deps.getProjects).length) return false;
-    if (deps.hasLocalSession(sessionId)) return false;
+    let routeDeps: HubGatewayDeps = deps;
+    if (deps.hasLocalSession(sessionId)) {
+      if (!hubSessionRunHere(sessionId, msg)) return false;
+      routeDeps = {
+        ...deps,
+        hasLocalSession: (id) => id !== sessionId && deps.hasLocalSession(id),
+      };
+    }
     let target: GatewayTarget;
     try {
       const route = await resolveRoute(
-        deps,
+        routeDeps,
         'GET',
         `/api/sessions/${encodeURIComponent(sessionId)}`,
         new URLSearchParams(),

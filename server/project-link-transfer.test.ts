@@ -12,6 +12,7 @@ import {
   beginLocalProjectTurn,
   createLinkTransferBarrier,
   createRunnerSessionRow,
+  isRunnerSessionRow,
   getLinkTransfer,
   saveLinkTransfer,
   transferImportQuery,
@@ -496,6 +497,8 @@ describe('durable local project upload', () => {
         1,
       ),
     );
+    expect(isRunnerSessionRow(runnerId)).toBe(true);
+    expect(isRunnerSessionRow(randomUUID())).toBe(false);
     const app = express();
     app.use(express.json());
     app.use(
