@@ -477,6 +477,8 @@ export async function uploadLinkTransfer(
 }
 
 /** Mounted after the gateway: only requests still targeting local data reach it. */
+const PERSONAL_PROJECT_PATHS = new Set(['project-groups']);
+
 export function createLinkTransferBarrier(deps: {
   findProject: (id: string) => Project | null;
   findAgent: (id: string) => { project: Project } | null;
@@ -488,6 +490,9 @@ export function createLinkTransferBarrier(deps: {
   ) => {
     const parts = req.path.split('/').filter(Boolean);
     if (parts[0] !== 'api') return next();
+    // A group label is the caller's own switcher layout, not project data: it
+    // is neither in the transfer bundle nor under the archive triggers.
+    if (parts[1] === 'me' && PERSONAL_PROJECT_PATHS.has(parts[2])) return next();
     if (parts[1] === 'local') {
       if (parts[2] === 'projects' && parts[4] === 'remote-link') return next();
       parts.splice(1, 1);
