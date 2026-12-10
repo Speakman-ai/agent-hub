@@ -286,6 +286,42 @@ describe('hub gateway websocket relay', () => {
     expect(await gw.forward(client, { type: 'cancel', sessionId: 's1' })).toBe(false);
   });
 
+  it('sends frames for a desktop-run session with a local runner row to the Hub', async () => {
+    gw = createHubGatewayWs(
+      {
+        findProject: (id) => projects.find((p) => p.id === id) ?? null,
+        getProjects: () => projects,
+        hasLocalSession: (id) => id === 's1',
+        isRunnerSession: (id) => id === 's1',
+        hasLocalMessage: () => false,
+        deliver: () => {},
+        hasLocalClients: () => true,
+      },
+      { syncIntervalMs: 0 },
+    );
+    gw.sync();
+    await waitFor(() => hub.sockets.length === 1);
+    const client = { send: vi.fn() };
+    expect(
+      await gw.forward(client, {
+        type: 'chat',
+        agentId: localAgentId(hub.url, 'dev'),
+        sessionId: 's1',
+        content: 'second turn',
+      }),
+    ).toBe(true);
+    expect(await gw.forward(client, { type: 'cancel', sessionId: 's1' })).toBe(true);
+    await waitFor(() => hub.frames.length === 2);
+    expect(hub.frames).toEqual([
+      { type: 'chat', agentId: 'dev', sessionId: 's1', content: 'second turn' },
+      { type: 'cancel', sessionId: 's1' },
+    ]);
+    // A chat naming a local agent is the local server's.
+    expect(await gw.forward(client, { type: 'chat', agentId: 'local-dev', sessionId: 's1' })).toBe(
+      false,
+    );
+  });
+
   it('queues a frame sent before the upstream is open', async () => {
     makeGateway();
     const client = { send: vi.fn() };

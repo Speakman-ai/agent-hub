@@ -489,6 +489,7 @@ import {
   runnerAdmissionClosed,
   setRunnerBusySessions,
   createRunnerSessionRow,
+  isRunnerSessionRow,
 } from './project-link-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
 import { createHubGatewayWs, type RelayDeliveryOptions } from './hub-gateway-ws.js';
@@ -3312,6 +3313,7 @@ const hubGatewayWs = LOCAL_MODE
       hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
       deliver: (event, opts) => relayToUi?.(event, opts),
       hasLocalClients: () => localUiSockets?.() ?? false,
+      isRunnerSession: (id) => isRunnerSessionRow(id),
     })
   : undefined;
 
