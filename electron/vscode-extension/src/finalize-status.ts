@@ -276,7 +276,7 @@ function statusFor(
         const machine = literal(oneLine(run.ranOn, 80));
         return {
           text: `$(check) Finalize: approved on ${machine}`,
-          tooltip: `Agent Hub: the review passed on ${machine}; nothing was pushed. Run Agent Hub: Finalize to hand the session to the Hub for checks.`,
+          tooltip: `Agent Hub: the review passed on ${machine}; nothing was pushed. Run Agent Hub: Finalize to move the session to the Hub, which finalizes it.`,
           tone: 'success',
           clickStarts: true,
         };
@@ -383,18 +383,6 @@ export function engineRetryItems(offer: ShipReviewEngine): EngineRetryItem[] {
   ];
 }
 
-export interface KeepEngineItem {
-  label: string;
-  keep: boolean;
-}
-
-export function keepEngineItems(engine: string, machine: string): KeepEngineItem[] {
-  return [
-    { label: 'Just this Finalize', keep: false },
-    { label: `Use ${engineLabel(engine)} for every review on ${machine}`, keep: true },
-  ];
-}
-
 /** What to tell the user once a run has finished; null for a cancelled run (the user stopped it). */
 export function finishedNotice(run: ShipRun): FinalizeNotice | null {
   const reason = run.failureReason ? `: ${oneLine(run.failureReason)}` : '.';
@@ -428,7 +416,7 @@ export function finishedNotice(run: ShipRun): FinalizeNotice | null {
       if (run.status === 'ready_to_push' && run.ranOn) {
         return {
           severity: 'info',
-          message: `Agent Hub: the review passed on ${oneLine(run.ranOn, 80)}. Run Finalize again to hand the session to the Hub for checks.`,
+          message: `Agent Hub: the review passed on ${oneLine(run.ranOn, 80)}. Run Finalize again to move the session to the Hub, which finalizes it.`,
           prUrl: null,
         };
       }

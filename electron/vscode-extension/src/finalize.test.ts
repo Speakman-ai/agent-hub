@@ -556,21 +556,21 @@ describe('Finalize after a machine review could not start its engine', () => {
       },
     });
 
-  it('offers the engines, then restarts Finalize at the current level with the pick, kept for the machine', async () => {
+  it('offers the engines, then restarts Finalize at the current level with the pick', async () => {
     const { item, shipState, sent, runCommand } = harness();
     shipState.set(state(failed(['claude-code'])));
     expect(item.command).toBe(FINALIZE_COMMAND);
-    window.showQuickPick
-      .mockImplementationOnce(
-        async (items: unknown[]) => (items as Array<{ engine: string | null }>)[0],
-      )
-      .mockImplementationOnce(async (items: unknown[]) => (items as Array<{ keep: boolean }>)[1]);
+    window.showQuickPick.mockImplementationOnce(
+      async (items: unknown[]) => (items as Array<{ engine: string | null }>)[0],
+    );
     await runCommand();
+    // One pick: the review runs on the Hub, so there is no machine setting to keep.
+    expect(window.showQuickPick).toHaveBeenCalledTimes(1);
     expect(sent.find((m) => m.type === 'startFinalize')).toEqual({
       type: 'startFinalize',
       level: 'push',
       reviewerEngine: 'claude-code',
-      rememberReviewerEngine: true,
+      rememberReviewerEngine: false,
     });
   });
 

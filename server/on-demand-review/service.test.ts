@@ -406,6 +406,30 @@ describe('on-demand review service', () => {
     expect(service.latest(sessionId)?.ranOn).toBe('Laptop');
   });
 
+  it('still runs on the machine now that Finalize hands desktop-run sessions to the Hub', async () => {
+    // Every capability an app reports, including the ones Finalize used to run on.
+    const { registry, requestReviewDiff } = fakeRegistry(true, [
+      'session-handoff',
+      'review-turn',
+      'review-working-tree',
+      'finalize-local',
+    ]);
+    const { service, runReviewer, collectLocalDiff } = setup({
+      isLocalServer: () => false,
+      desktop: { registry, defaultBranch: async () => 'main' },
+    });
+    const sessionId = seedSession({ desktop: true });
+    const result = service.start({ sessionId, userId: OWNER });
+    expect(result).toHaveProperty('done');
+    await (result as { done: Promise<void> }).done;
+    expect(collectLocalDiff).not.toHaveBeenCalled();
+    expect(requestReviewDiff).toHaveBeenCalledWith(OWNER, 'mac-1', expect.anything());
+    expect(runReviewer).toHaveBeenCalledTimes(1);
+    expect(runReviewer.mock.calls[0][0].onDemand.desktop).not.toBeNull();
+    expect(service.latest(sessionId)?.ranOn).toBe('Laptop');
+    expect(finalizeRunCount(sessionId)).toBe(0);
+  });
+
   it('records why a review read only the diff, on the Hub and on a machine', async () => {
     const diffOnlyReviewer = (reason: 'no_access' | 'reads_failed') =>
       vi.fn(

@@ -75,17 +75,14 @@ describe('Finalize Review with another engine (mobile)', () => {
     expect(byTestId(renderer, 'finalize-review-engine-cursor-agent')).toHaveLength(1);
   });
 
-  it('restarts Finalize with the picked engine, kept for the machine', async () => {
+  it('restarts Finalize with the picked engine, with nothing kept on the machine', async () => {
     const renderer = render(<FinalizeReviewEngineBlock message={note(['claude-code'])} />);
-    await act(async () => {
-      byTestId(renderer, 'finalize-review-remember-engine')[0].props.onPress();
-    });
+    expect(byTestId(renderer, 'finalize-review-remember-engine')).toHaveLength(0);
     await act(async () => {
       byTestId(renderer, 'finalize-review-engine-claude-code')[0].props.onPress();
     });
     expect(startFinalizeRun).toHaveBeenCalledWith('p1', 'c1', {
       reviewerEngine: 'claude-code',
-      rememberReviewerEngine: true,
     });
   });
 
@@ -104,7 +101,6 @@ describe('Finalize Review with another engine (mobile)', () => {
     });
     expect(startFinalizeRunForSession).toHaveBeenCalledWith('p1', 's1', {
       reviewerEngine: 'grok-cli',
-      rememberReviewerEngine: false,
     });
   });
 

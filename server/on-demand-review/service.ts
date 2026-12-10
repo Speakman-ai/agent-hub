@@ -46,7 +46,6 @@ import {
   machineLabel,
   type DesktopRunnerTarget,
 } from '../desktop-runner/session-runner.js';
-import { desktopFinalizeInFlight } from '../finalize/desktop-finalize.js';
 import { FINALIZE_TERMINAL_STATUSES } from '../finalize/terminal-statuses.js';
 import {
   DesktopReviewError,
@@ -398,7 +397,7 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
    * parked at `ready_to_push` or ended): it reviews these changes itself.
    */
   function finalizeActive(session: SessionRow): boolean {
-    if (finalizeStartingForSession(session.id) || desktopFinalizeInFlight(session.id)) return true;
+    if (finalizeStartingForSession(session.id)) return true;
     const run = deps.stmts.getLatestFinalizeRunForSession.get(session.id) as
       | { status?: string; ended_at?: number | null }
       | undefined;

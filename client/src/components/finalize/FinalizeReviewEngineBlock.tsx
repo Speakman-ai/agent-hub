@@ -8,20 +8,19 @@ import { clientMachineId } from '../../utils/clientMachine';
 import { OtherEngineChoice } from '../OnDemandReviewBlock';
 
 /**
- * Start Finalize again for a session with the engine a person picked for its
- * machine review, optionally kept as the machine's reviewer engine.
+ * Start Finalize again for a session after a machine review could not start
+ * its engine. Finalize hands a desktop-run session to the Hub, and the Hub
+ * run reviews with the picked engine.
  */
 export function restartFinalizeWithEngine(
   target: { projectId: string; cardId: string | null; sessionId: string },
   engine: string,
-  remember: boolean,
   machineId?: string | null,
 ) {
   const body = {
     mode: 'full',
     machineId: machineId ?? clientMachineId() ?? undefined,
     reviewerEngine: engine,
-    rememberReviewerEngine: remember,
   };
   return target.cardId
     ? api.startFinalizeRun(target.projectId, target.cardId, body)
@@ -56,8 +55,10 @@ export function FinalizeEngineChoice({
       machine={machine}
       idPrefix="finalize-review"
       emptyText={noUsableReviewEngineText(machine)}
-      onPick={(engine, remember) =>
-        restartFinalizeWithEngine({ projectId, cardId, sessionId }, engine, remember, machineId)
+      // The review runs on the Hub, so there is no machine setting to keep.
+      canRemember={false}
+      onPick={(engine) =>
+        restartFinalizeWithEngine({ projectId, cardId, sessionId }, engine, machineId)
       }
     />
   );

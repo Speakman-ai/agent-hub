@@ -146,7 +146,7 @@ describe('starting Finalize from the editor', () => {
     const { finalize, calls } = setup({
       'GET /api/sessions/desk-1': () => json({ id: 'desk-1', finalize_automation: 'push' }),
       'POST /api/projects/agent-hub/sessions/desk-1/finalize': () =>
-        json({ ok: true, run_id: null, status: 'finalizing_local', message: 'running' }, 202),
+        json({ ok: true, run_id: null, status: 'handing_off', message: 'handing off' }, 202),
     });
     const result = await finalize.start(REMOTE, 'push', { engine: 'claude-code', remember: true });
     expect(result.ok).toBe(true);

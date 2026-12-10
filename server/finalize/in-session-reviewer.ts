@@ -587,8 +587,13 @@ export async function runReviewerTurn(
       agentId: reviewer.id,
     });
     // An engine the person picked for this review, or saved for the machine,
-    // replaces the reviewer's, with that engine's default model.
-    const engineChoice = desktopReview?.engine ?? onDemand?.engine ?? null;
+    // replaces the reviewer's, with that engine's default model. A Hub run
+    // gets a Finalize pick through `reviewerEngine` (Review with another
+    // engine, carried over by the hand-off from the machine).
+    const engineChoice =
+      desktopReview?.engine ??
+      onDemand?.engine ??
+      (desktopTarget ? null : (args.reviewerEngine?.engine ?? null));
     if (engineChoice && engineChoice !== engine) {
       engine = normalizeSessionMultiEngine(engineChoice);
       model = resolveEffectiveModel(config, engine, { ownerUserId: roomOwnerId });
@@ -1008,7 +1013,6 @@ export async function runReviewerTurn(
               reviewerModelAccessMessage(engine, model || null, err.providerError),
             );
           }
-          // Finalize's stop note offers the engines that can run it (desktop-finalize.ts).
           if (!onDemand && err instanceof DesktopReviewError && err.engineFailure) {
             noteReviewEngineFailure(runId, err.engineFailure);
             // Kept on the run, so the timeline, the session strip and the

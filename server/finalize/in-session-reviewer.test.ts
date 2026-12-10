@@ -724,6 +724,31 @@ describe('runReviewerTurn — happy path (approved)', () => {
     );
   });
 
+  it('reviews a Hub run with the engine picked by Review with another engine', async () => {
+    const assistantText = `Looks fine.
+
+<agenthub:review-verdict>
+{"verdict":"approved","threads":[]}
+</agenthub:review-verdict>`;
+    const { spawnFn, capturedArgs } = makeGrokSpawnFake(assistantText);
+    // The reviewer agent is configured for Claude; the pick replaces it for this review.
+    const { deps } = makeDeps(spawnFn);
+
+    const result = await runReviewerTurn(deps, {
+      runId: 'run-picked-engine',
+      worktreePath: '/tmp/wt',
+      card: fakeCard,
+      project: fakeProject,
+      inputs: fakeInputs,
+      sessionId: 'sess-1',
+      reviewerEngine: { engine: 'grok-cli', remember: false },
+    });
+
+    expect(result.verdict).toBe('approved');
+    expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/grok']);
+    expect(result.reviewedBy).toMatchObject({ engine: 'grok-cli', fallback: false });
+  });
+
   it('lets Codex pick its own model when the account has no models cache', async () => {
     readCodexModelsCacheForUser.mockReturnValue(null);
     const assistantText = `Looks fine.
