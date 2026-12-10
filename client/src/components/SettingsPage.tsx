@@ -54,7 +54,8 @@ import ContextFilePanel from './ContextFilePanel';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
 import ChatTriggersSection from './ChatTriggersSection';
 import FeatureMapSettingsSection from './FeatureMapSettingsSection';
-import RulesSettingsSection, { proposeAgentIdFor } from './RulesSettingsSection';
+import RulesSettingsSection from './RulesSettingsSection';
+import { proposeAgentIdFor } from '@shared/utils/projectRules';
 import { AVATAR_ICON_NAMES, buildIconAvatar, isIconAvatar } from '../utils/avatar';
 import {
   agentAcceptsAutonomousTickets,

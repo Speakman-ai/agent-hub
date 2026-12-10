@@ -1240,3 +1240,54 @@ describe('api PR preview helpers — URL + method + body parity with web client'
     ]);
   });
 });
+
+describe('api project rules helpers', () => {
+  it('keeps / in a rule name as a path separator and encodes the rest', async () => {
+    await api.getProjectRule('p 1', 'style/re act');
+    expect(lastCall()[0]).toBe('https://example.test/api/projects/p%201/rules/style/re%20act');
+  });
+
+  it('tests a path through rule-match', async () => {
+    await api.matchProjectRules('p1', 'src/a b.tsx');
+    expect(lastCall()[0]).toBe(
+      'https://example.test/api/projects/p1/rule-match?path=src%2Fa%20b.tsx',
+    );
+  });
+
+  it('writes personal rules with the settings project as context', async () => {
+    await api.createPersonalRule('p1', { name: 'n', body: 'b', projectId: null });
+    let [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/me/rules?projectId=p1');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ name: 'n', body: 'b', projectId: null });
+
+    mockFetch.mockClear();
+    await api.updatePersonalRule('p1', 'r/1', { enabled: false });
+    [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/me/rules/r%2F1?projectId=p1');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body)).toEqual({ enabled: false });
+
+    mockFetch.mockClear();
+    await api.deletePersonalRule('p1', 'r1');
+    [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/me/rules/r1?projectId=p1');
+    expect(init.method).toBe('DELETE');
+  });
+
+  it('starts an auto-started Build session for Propose to project', async () => {
+    await api.createSession('dev', 'Add rule n', {
+      seedMessage: 'go',
+      autoStart: true,
+      buildMode: true,
+    });
+    const [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/agents/dev/sessions');
+    expect(JSON.parse(init.body)).toEqual({
+      name: 'Add rule n',
+      session_mode: 'chat',
+      seedMessage: 'go',
+      autoStart: true,
+    });
+  });
+});

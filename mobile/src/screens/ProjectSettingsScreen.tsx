@@ -22,6 +22,8 @@ import PrePushHookSection from '../components/settings/PrePushHookSection';
 import ReflectorSection from '../components/settings/ReflectorSection';
 import FindingCheckThresholdSection from '../components/settings/FindingCheckThresholdSection';
 import FeatureMapSection from '../components/settings/FeatureMapSection';
+import RulesSettingsSection from '../components/RulesSettingsSection';
+import { proposeAgentIdFor } from '@shared/utils/projectRules';
 const PROJECT_COLORS = [
   '#6366f1',
   '#ef4444',
@@ -34,7 +36,7 @@ const PROJECT_COLORS = [
 ];
 export default function ProjectSettingsScreen({ route, navigation }: any) {
   const { projectId, project: routeProject } = route.params || {};
-  const { projects, refreshProjects } = useApp();
+  const { projects, refreshProjects, setActiveAgentId, setActiveSessionId } = useApp();
   const project = projects?.find((p: any) => p.id === projectId) || routeProject;
   const [name, setName] = useState(project?.name || '');
   const [color, setColor] = useState(project?.color || '#6366f1');
@@ -227,6 +229,18 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
             <FeatureMapSection projectId={projectId} />
           </View>
         )}
+
+        <View style={{ marginTop: 16 }}>
+          <RulesSettingsSection
+            projectId={projectId}
+            proposeAgentId={proposeAgentIdFor(project)}
+            onSessionStarted={(session) => {
+              setActiveAgentId(session.agent_id);
+              setActiveSessionId(session.id);
+              navigation.navigate('Chat');
+            }}
+          />
+        </View>
 
         <View style={{ marginTop: 12 }}>
           <ProjectDefaultAutomationSection projectId={projectId} />
