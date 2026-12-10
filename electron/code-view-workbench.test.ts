@@ -153,11 +153,9 @@ vi.mock('electron', () => ({
 }));
 
 const { createCodeViewWorkbench } = await import('./code-view-workbench.js');
-const { DIVIDER_INPUT, DIVIDER_STATE } = await import('./code-mode-divider.js');
 const { EDITOR_UI_FONT_CSS } = await import('./editor-ui-font.js');
 const { codeModeMenuTemplate } = await import('./code-mode-shortcuts.js');
-const { CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT } =
-  await import('./code-mode-layout.js');
+const { CODE_MODE_SHELL_CHANNELS, BROWSER_CHROME_HEIGHT } = await import('./code-mode-layout.js');
 
 function open(onTextFocus = vi.fn()) {
   FakeView.all = [];
@@ -171,7 +169,6 @@ function open(onTextFocus = vi.fn()) {
     close: vi.fn(),
     focusChat: vi.fn(() => true),
   };
-  const setBrowserSize = vi.fn(async () => {});
   const wb = createCodeViewWorkbench({
     sessionId: 's-1',
     onTextFocus,
@@ -181,20 +178,27 @@ function open(onTextFocus = vi.fn()) {
     shellHtml: '/shell.html',
     shellPreload: '/shell-preload.cjs',
     events,
-    browserSplit: {
-      get: () => ({ orientation: 'side', sizes: { side: 400, bottom: 300 } }),
-      setSize: setBrowserSize,
-      setOrientation: async () => {},
-    },
     platform: 'darwin',
   });
   const [shellView, editor] = FakeView.all;
   const container = FakeContainer.all[0];
+  // The extension opens the Browser tab on the right 400 px of a 1000 x 700
+  // area; the editor page reports it as code-view-editor-preload.cjs does.
+  const reportTab = (rect: unknown) =>
+    editor.webContents.ipc.emit(
+      'code-view:browser-tab',
+      { senderFrame: editor.webContents.mainFrame },
+      { rect, covered: false },
+    );
+  runCommand.mockImplementation((command: string) => {
+    if (command === 'agentHub.browser.show') reportTab({ x: 600, y: 0, width: 400, height: 700 });
+    else if (command === 'agentHub.browser.close') reportTab(null);
+  });
   const tabs = () =>
     FakeView.all.filter(
       (v) => v.options.webPreferences.partition === 'persist:agent-hub-debug-browser',
     );
-  return { wb, main, events, shellView, editor, container, tabs, runCommand, setBrowserSize };
+  return { wb, main, events, shellView, editor, container, tabs, runCommand, reportTab };
 }
 
 function lastLayout(shell: FakeView) {
@@ -241,14 +245,15 @@ describe('Code view workbench in the main window', () => {
     expect(shellView.webContents.insertCSS).not.toHaveBeenCalled();
   });
 
-  it('splits the rectangle with the browser when shown, and gives it back when hidden', async () => {
+  it('draws the browser over the Browser tab and gives the area back when it closes', async () => {
     const { wb, shellView, editor, container, tabs } = open();
     wb.setBounds({ x: 240, y: 40, width: 1000, height: 700 });
     wb.attach();
     await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
     wb.toggleBrowser();
-    const editorWidth = 1000 - 400 - DIVIDER_WIDTH;
-    expect(editor.bounds).toEqual({ x: 0, y: 0, width: editorWidth, height: 700 });
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+    expect(shellView.bounds).toEqual({ x: 600, y: 0, width: 400, height: 700 });
+    expect(container.children.slice(0, 2)).toEqual([editor, shellView]);
     expect(tabs()).toHaveLength(1);
     // The shell page's address bar opens a page; the tab goes into the container.
     shellView.webContents.ipc.emit(
@@ -258,105 +263,37 @@ describe('Code view workbench in the main window', () => {
     );
     expect(container.children).toContain(tabs()[0]);
     expect(tabs()[0].bounds).toEqual({
-      x: editorWidth + DIVIDER_WIDTH,
+      x: 600,
       y: BROWSER_CHROME_HEIGHT,
       width: 400,
       height: 700 - BROWSER_CHROME_HEIGHT,
     });
+    // A smaller area keeps the raised shell page at the tab, inside the editor.
+    wb.setBounds({ x: 240, y: 40, width: 1000, height: 600 });
+    expect(shellView.bounds).toEqual({ x: 600, y: 0, width: 400, height: 600 });
     wb.toggleBrowser();
-    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 600 });
+    expect(shellView.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 600 });
+    expect(container.children.slice(0, 2)).toEqual([shellView, editor]);
     expect(lastLayout(shellView).browser).toBeNull();
     expect(container.children).not.toContain(tabs()[0]);
   });
 
-  it('keeps a native 7px resize target above mounted pages, through focus, tab changes and drags', async () => {
-    const { wb, shellView, editor, container, tabs, setBrowserSize } = open();
-    wb.setBounds({ x: 240, y: 40, width: 1000, height: 700 });
-    wb.attach();
-    await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
-    wb.toggleBrowser();
-    const divider = FakeView.all.find((v) =>
-      String(v.options.webPreferences.preload).endsWith('code-mode-divider-preload.cjs'),
-    )!;
-    expect(divider).toBeDefined();
-    // Native panes still reserve just one pixel, but input overlaps both by three.
-    expect(editor.bounds).toMatchObject({ width: 599 });
-    expect(divider.bounds).toEqual({ x: 596, y: 0, width: 7, height: 700 });
-    expect(container.children.at(-1)).toBe(divider);
-    shellView.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserCommand, {}, { op: 'newTab' });
-    expect(tabs()).toHaveLength(2);
-    shellView.webContents.ipc.emit(
-      CODE_MODE_SHELL_CHANNELS.browserCommand,
-      {},
-      { op: 'navigate', url: 'localhost:3000' },
-    );
-    tabs().at(-1)!.webContents.emit('focus');
-    expect(container.children).toContain(tabs().at(-1));
-    expect(container.children.at(-1)).toBe(divider);
-    editor.webContents.focus();
-    const beforeFocus = editor.webContents.focused;
-    vi.spyOn(divider.webContents, 'isFocused').mockReturnValue(true);
-    divider.webContents.emit('did-finish-load');
-    const input = (phase: string, x: number) =>
-      divider.webContents.ipc.emit(
-        DIVIDER_INPUT,
-        { senderFrame: divider.webContents.mainFrame },
-        { phase, x, y: 400 },
-      );
-    input('start', 837);
-    expect(editor.visible).toBe(false);
-    expect(divider.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
-    input('move', 857);
-    expect(divider.webContents.lastSent(DIVIDER_STATE)).toMatchObject({
-      dragging: true,
-      line: { x: 619, width: 1 },
-    });
-    input('end', 877);
-    expect(setBrowserSize).toHaveBeenCalledWith('side', 360);
-    expect(editor.webContents.focused).toBe(beforeFocus + 1);
-    expect(editor.visible).toBe(true);
-    expect(container.children.at(-1)).toBe(divider);
-    expect(divider.bounds).toMatchObject({ width: 7 });
-    wb.dispose();
-    expect(divider.webContents.closed).toBe(true);
-    expect(container.children).not.toContain(divider);
-  });
-
-  it('rejects foreign resize input and restores native panes on cancellation', async () => {
-    const { wb, editor, setBrowserSize } = open();
+  it('snapshots the raised shell page over the editor, with the page on top', async () => {
+    const { wb, shellView, editor, tabs } = open();
     wb.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
     wb.attach();
     await wb.loadEditor('http://127.0.0.1:4100/?folder=x');
-    wb.toggleBrowser();
-    const divider = FakeView.all.find((v) =>
-      String(v.options.webPreferences.preload).endsWith('code-mode-divider-preload.cjs'),
-    )!;
-    divider.webContents.ipc.emit(
-      DIVIDER_INPUT,
-      { senderFrame: {} },
-      { phase: 'start', x: 598, y: 200 },
-    );
-    expect(editor.visible).toBe(true);
-    for (const cancel of ['blur', 'render-process-gone', 'ipc', 'hide']) {
-      divider.webContents.ipc.emit(
-        DIVIDER_INPUT,
-        { senderFrame: divider.webContents.mainFrame },
-        { phase: 'start', x: 598, y: 200 },
-      );
-      expect(editor.visible).toBe(false);
-      if (cancel === 'ipc')
-        divider.webContents.ipc.emit(
-          DIVIDER_INPUT,
-          { senderFrame: divider.webContents.mainFrame },
-          { phase: 'cancel' },
-        );
-      else if (cancel === 'hide') wb.toggleBrowser();
-      else divider.webContents.emit(cancel);
-      expect(editor.visible).toBe(true);
-      expect(setBrowserSize).not.toHaveBeenCalled();
-    }
-    expect(divider.visible).toBe(false);
-    wb.dispose();
+    wb.openInBrowser('localhost:3000');
+    const parts = await wb.snapshot();
+    expect(parts.map(({ x, y, width, height }) => ({ x, y, width, height }))).toEqual([
+      { x: 0, y: 0, width: 1000, height: 700 },
+      { x: 600, y: 0, width: 400, height: 700 },
+      { x: 600, y: BROWSER_CHROME_HEIGHT, width: 400, height: 700 - BROWSER_CHROME_HEIGHT },
+    ]);
+    expect(editor.webContents.capturePage).toHaveBeenCalled();
+    expect(shellView.webContents.capturePage).toHaveBeenCalled();
+    expect(tabs()[0].webContents.capturePage).toHaveBeenCalled();
   });
 
   it('lays out again when the rectangle changes size', async () => {

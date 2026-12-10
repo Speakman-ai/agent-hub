@@ -242,7 +242,6 @@ import { createEditorOnDemandReview } from './code-mode-on-demand-review.js';
 import { createHubFindingReplies, createReviewActions } from './code-mode-review-actions.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
-import { createBrowserSplitStore } from './code-mode-layout.js';
 import {
   DEBUG_BROWSER_PARTITION,
   configureDebugBrowserSession,
@@ -535,10 +534,6 @@ const codeModeFolders = createCodeModeFolderClient({
     return true;
   },
 });
-// Which webContents are Code mode panels, and the Hub each one shows.
-const codeModeBrowserSplit = createBrowserSplitStore(
-  path.join(USER_DATA, 'code-mode-browser.json'),
-);
 // Debug browser sites whose credentials the agent may see; this machine only.
 const debugBrowserMasking = createMaskingStore(
   path.join(USER_DATA, 'code-mode-browser-masking.json'),
@@ -616,7 +611,6 @@ function workbenchOptions(sessionId: string, folder: string | undefined): Workbe
     // The Problems drawer's frame links: the same path as panel chat's file links.
     openFile: (req) => codeModeSessions.openFile(sessionId, req),
     copyText: (text) => clipboard.writeText(text),
-    browserSplit: codeModeBrowserSplit,
     masking: debugBrowserMasking,
     maskingUi: debugBrowserMaskingUi,
     flowSealer: flowSiteSealer,

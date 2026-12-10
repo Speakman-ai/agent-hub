@@ -1,18 +1,14 @@
 /**
- * Hosted workbench geometry: the editor and debug browser share the native
- * rectangle. The client lays out chat separately. Only browser split settings
- * are persisted here; the old native chat width is migrated by the host.
+ * Hosted workbench geometry: the editor fills the native rectangle and the
+ * debug browser is drawn over the editor's Browser tab, wherever the editor
+ * shows it. The client lays out chat separately.
  */
-import { promises as fsp, readFileSync } from 'fs';
-import path from 'path';
 import { layout } from '../shared/designTokens.js';
 
 export const CODE_MODE_SHELL_CHANNELS = {
   status: 'code-mode-shell:status',
   layout: 'code-mode-shell:layout',
   retry: 'code-mode-shell:retry',
-  dragStart: 'code-mode-shell:drag-start',
-  browserDragEnd: 'code-mode-shell:browser-drag-end',
   browser: 'code-mode-shell:browser',
   browserCommand: 'code-mode-shell:browser-command',
   browserChromeFocus: 'code-mode-shell:browser-chrome-focus',
@@ -22,7 +18,6 @@ export const CODE_MODE_SHELL_CHANNELS = {
 
 export const CODE_MODE_PARTITION = 'persist:code-mode';
 export const DIVIDER_WIDTH = layout.divider;
-const MIN_EDITOR_WIDTH = 360;
 
 export interface Rect {
   x: number;
@@ -30,8 +25,6 @@ export interface Rect {
   width: number;
   height: number;
 }
-
-export type BrowserOrientation = 'side' | 'bottom';
 
 /** The shell's #browser-bar: navigation buttons and the address field. */
 export const BROWSER_ADDRESS_BAR_HEIGHT = layout.tabStrip;
@@ -65,18 +58,10 @@ export function flowBarHeight(view: {
 export const PROBLEMS_DRAWER_HEIGHT = 180;
 /** The page keeps at least this much height when the drawer opens. */
 const MIN_PAGE_WITH_DRAWER = 60;
-export const MIN_BROWSER_WIDTH = 320;
-export const MIN_BROWSER_HEIGHT = 200;
-const MIN_EDITOR_HEIGHT = 160;
-export const DEFAULT_BROWSER_SIZE: Record<BrowserOrientation, number> = { side: 560, bottom: 360 };
 
-/** The browser's place in the window: shown or not, its split orientation and its size along it. */
-export interface BrowserSplit {
-  visible: boolean;
-  /** The orientation the user chose. */
-  orientation: BrowserOrientation;
-  /** Saved width beside the editor and height below it. */
-  sizes: Record<BrowserOrientation, number>;
+/** Where the browser goes: the editor's Browser tab, in workbench coordinates. */
+export interface BrowserPlacement {
+  rect: Rect;
   /** Height the toolbar grows by for the flow recording bar. */
   chromeExtra?: number;
   /** The Problems drawer is open under the page. */
@@ -84,8 +69,6 @@ export interface BrowserSplit {
 }
 
 export interface BrowserLayout {
-  /** The orientation used: side falls back to bottom when the editor and browser cannot both fit. */
-  orientation: BrowserOrientation;
   rect: Rect;
   /** Tab strip and address bar, drawn by the window's page. */
   chrome: Rect;
@@ -93,7 +76,6 @@ export interface BrowserLayout {
   content: Rect;
   /** The Problems drawer under the page, when open. */
   problems: Rect | null;
-  divider: Rect;
 }
 
 export interface CodeModeLayout {
@@ -101,61 +83,34 @@ export interface CodeModeLayout {
   browser: BrowserLayout | null;
 }
 
-function clampBrowserSize(size: unknown, orientation: BrowserOrientation, room: number): number {
-  const fallback = DEFAULT_BROWSER_SIZE[orientation];
-  const n = typeof size === 'number' && Number.isFinite(size) ? size : fallback;
-  const min = orientation === 'side' ? MIN_BROWSER_WIDTH : MIN_BROWSER_HEIGHT;
-  const minEditor = orientation === 'side' ? MIN_EDITOR_WIDTH : MIN_EDITOR_HEIGHT;
-  const max = Math.max(min, room - DIVIDER_WIDTH - minEditor);
-  return Math.round(Math.min(Math.max(n, min), max));
+/**
+ * The Browser tab's rectangle as the editor page reported it (CSS pixels in
+ * the editor view), in workbench coordinates and inside the editor. Null when
+ * nothing of it is left on screen.
+ */
+export function browserTabRect(reported: unknown, editor: Rect, zoomFactor = 1): Rect | null {
+  if (!reported || typeof reported !== 'object') return null;
+  const r = reported as Record<string, unknown>;
+  const nums = [r.x, r.y, r.width, r.height];
+  if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
+  const zoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  const [x, y, width, height] = nums as number[];
+  const left = Math.max(editor.x, editor.x + Math.round(x * zoom));
+  const top = Math.max(editor.y, editor.y + Math.round(y * zoom));
+  const right = Math.min(editor.x + editor.width, editor.x + Math.round((x + width) * zoom));
+  const bottom = Math.min(editor.y + editor.height, editor.y + Math.round((y + height) * zoom));
+  if (right - left < 1 || bottom - top < 1) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** Whether the browser can sit beside the editor in a work area `width` wide. */
-export function browserFitsBeside(width: number): boolean {
-  return width >= MIN_EDITOR_WIDTH + DIVIDER_WIDTH + MIN_BROWSER_WIDTH;
-}
-
-/** Clamp a browser size for `orientation` in the hosted workbench area. */
-export function clampBrowserSplitSize(
-  size: unknown,
-  orientation: BrowserOrientation,
-  work: { width: number; height: number },
-): number {
-  return clampBrowserSize(size, orientation, orientation === 'side' ? work.width : work.height);
-}
-
-/** Editor and debug browser share the hosted rectangle; chat is laid out by the client. */
+/** The editor fills the hosted rectangle; the browser sits over its Browser tab. */
 export function codeModeLayout(
   size: { width: number; height: number },
-  browser: BrowserSplit | null = null,
+  browser: BrowserPlacement | null = null,
 ): CodeModeLayout {
-  const height = Math.max(0, size.height);
-  const width = Math.max(0, size.width);
-  const workWidth = width;
-  if (!browser?.visible) {
-    return { editor: { x: 0, y: 0, width: workWidth, height }, browser: null };
-  }
-  const orientation: BrowserOrientation =
-    browser.orientation === 'side' && browserFitsBeside(workWidth) ? 'side' : 'bottom';
-  // Each orientation has its own saved size, so a narrow window showing the
-  // browser below uses (and a drag there saves) the bottom size.
-  const wanted = browser.sizes[orientation];
-  let editor: Rect;
-  let rect: Rect;
-  let divider: Rect;
-  if (orientation === 'side') {
-    const w = clampBrowserSize(wanted, 'side', workWidth);
-    const editorWidth = Math.max(0, workWidth - w - DIVIDER_WIDTH);
-    editor = { x: 0, y: 0, width: editorWidth, height };
-    divider = { x: editorWidth, y: 0, width: DIVIDER_WIDTH, height };
-    rect = { x: editorWidth + DIVIDER_WIDTH, y: 0, width: w, height };
-  } else {
-    const h = clampBrowserSize(wanted, 'bottom', height);
-    const editorHeight = Math.max(0, height - h - DIVIDER_WIDTH);
-    editor = { x: 0, y: 0, width: workWidth, height: editorHeight };
-    divider = { x: 0, y: editorHeight, width: workWidth, height: DIVIDER_WIDTH };
-    rect = { x: 0, y: editorHeight + DIVIDER_WIDTH, width: workWidth, height: h };
-  }
+  const editor = { x: 0, y: 0, width: Math.max(0, size.width), height: Math.max(0, size.height) };
+  if (!browser) return { editor, browser: null };
+  const rect = browser.rect;
   const chromeHeight = Math.min(BROWSER_CHROME_HEIGHT + (browser.chromeExtra ?? 0), rect.height);
   const drawerHeight = browser.problems
     ? Math.max(
@@ -167,9 +122,7 @@ export function codeModeLayout(
   return {
     editor,
     browser: {
-      orientation,
       rect,
-      divider,
       chrome: { x: rect.x, y: rect.y, width: rect.width, height: chromeHeight },
       content: {
         x: rect.x,
@@ -189,64 +142,18 @@ export function codeModeLayout(
   };
 }
 
-/**
- * The browser split every Code view shares: orientation and a size per
- * orientation, saved as JSON so switching between side and bottom keeps each.
- */
-export function createBrowserSplitStore(filePath: string) {
-  type Saved = { orientation: BrowserOrientation; side: number; bottom: number };
-  let cached: Saved | null = null;
-  const num = (v: unknown, fallback: number) =>
-    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
-  function read(): Saved {
-    if (cached) return cached;
-    let parsed: Record<string, unknown> = {};
-    try {
-      parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
-    } catch {
-      parsed = {};
-    }
-    cached = {
-      orientation: parsed.orientation === 'bottom' ? 'bottom' : 'side',
-      side: num(parsed.side, DEFAULT_BROWSER_SIZE.side),
-      bottom: num(parsed.bottom, DEFAULT_BROWSER_SIZE.bottom),
-    };
-    return cached;
-  }
-  async function write(next: Saved): Promise<void> {
-    cached = next;
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, JSON.stringify(next));
-  }
+/** A layout moved so `origin` is (0, 0): the shell page drawn over the Browser tab. */
+export function offsetLayout(l: CodeModeLayout, origin: { x: number; y: number }): CodeModeLayout {
+  const move = (r: Rect): Rect => ({ ...r, x: r.x - origin.x, y: r.y - origin.y });
   return {
-    get(): { orientation: BrowserOrientation; sizes: Record<BrowserOrientation, number> } {
-      const s = read();
-      return { orientation: s.orientation, sizes: { side: s.side, bottom: s.bottom } };
-    },
-    setSize(orientation: BrowserOrientation, size: number): Promise<void> {
-      return write({ ...read(), [orientation]: size });
-    },
-    setOrientation(orientation: BrowserOrientation): Promise<void> {
-      return write({ ...read(), orientation });
-    },
-  };
-}
-
-export type BrowserSplitStore = ReturnType<typeof createBrowserSplitStore>;
-
-export function memoryBrowserSplit(): Pick<
-  BrowserSplitStore,
-  'get' | 'setSize' | 'setOrientation'
-> {
-  let orientation: BrowserOrientation = 'side';
-  const sizes = { ...DEFAULT_BROWSER_SIZE };
-  return {
-    get: () => ({ orientation, sizes: { ...sizes } }),
-    setSize: async (o, size) => {
-      sizes[o] = size;
-    },
-    setOrientation: async (o) => {
-      orientation = o;
-    },
+    editor: move(l.editor),
+    browser: l.browser
+      ? {
+          rect: move(l.browser.rect),
+          chrome: move(l.browser.chrome),
+          content: move(l.browser.content),
+          problems: l.browser.problems ? move(l.browser.problems) : null,
+        }
+      : null,
   };
 }

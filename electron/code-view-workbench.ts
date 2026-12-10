@@ -4,7 +4,9 @@ import path from 'node:path';
  * view, see code-view-host.ts). Everything sits in one container View the
  * host puts over the page's rectangle: the shell page (code-mode-shell.html)
  * as a WebContentsView at the bottom, the editor above it, and the debug
- * browser's tab views and agent cover above that. Child bounds are relative
+ * browser's tab views and agent cover above that. While the editor's Browser
+ * tab is on screen the shell page moves over the editor at that tab, so the
+ * browser's toolbar shows there. Child bounds are relative
  * to the container, so the shared workbench (code-mode-workbench.ts) lays out
  * from (0, 0), with no native panel column: the
  * page's chat stands in for the panel outside the rectangle.
@@ -72,6 +74,8 @@ export function createCodeViewWorkbench(
   let size = { width: 0, height: 0 };
   let attached = false;
   let disposed = false;
+  // The Browser tab the shell page is raised over, or null while it fills the area.
+  let shellAt: Rect | null = null;
   let overlayFocus: (() => void) | null = null;
   let prePageFocus: { focus(): void; isDestroyed(): boolean } | null = null;
   const dead = () => disposed || main.isDestroyed();
@@ -96,6 +100,15 @@ export function createCodeViewWorkbench(
       // Above the shell page, below the browser tabs and the cover.
       editorIndex: 1,
       shell: shellView.webContents,
+      placeShell(rect) {
+        if (dead()) return;
+        shellAt = rect;
+        // Re-adding moves the view: over the editor (index 1 once the editor
+        // is in), or back to the bottom.
+        container.removeChildView(shellView);
+        container.addChildView(shellView, rect ? 1 : 0);
+        placeShellView();
+      },
       size: () => size,
       origin: () => (bounds ? { x: bounds.x, y: bounds.y } : { x: 0, y: 0 }),
       isDestroyed: dead,
@@ -143,8 +156,12 @@ export function createCodeViewWorkbench(
     container.setVisible(true);
     const changed = next.width !== size.width || next.height !== size.height;
     size = { width: next.width, height: next.height };
-    shellView.setBounds({ x: 0, y: 0, width: size.width, height: size.height });
+    placeShellView();
     if (changed) workbench.layout();
+  }
+
+  function placeShellView() {
+    shellView.setBounds(shellAt ?? { x: 0, y: 0, width: size.width, height: size.height });
   }
 
   return {

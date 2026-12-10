@@ -1,186 +1,99 @@
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
-import os from 'os';
+import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   BROWSER_CHROME_HEIGHT,
   CODE_MODE_SHELL_CHANNELS,
-  DEFAULT_BROWSER_SIZE,
-  DIVIDER_WIDTH,
-  MIN_BROWSER_HEIGHT,
-  MIN_BROWSER_WIDTH,
+  PROBLEMS_DRAWER_HEIGHT,
+  browserTabRect,
   codeModeLayout,
-  createBrowserSplitStore,
+  offsetLayout,
   FLOW_BAR_HEIGHT,
   FLOW_PROMPT_ROW_HEIGHT,
   FLOW_PROMPT_VISIBLE_ROWS,
   flowBarHeight,
-  type Rect,
 } from './code-mode-layout.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-function overlaps(a: Rect, b: Rect): boolean {
-  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-}
-
-describe('Code mode layout with the browser', () => {
+describe('Code mode layout with the browser in an editor tab', () => {
   const size = { width: 1600, height: 900 };
+  const tab = { x: 800, y: 35, width: 800, height: 843 };
 
-  it('takes no room while hidden', () => {
-    const l = codeModeLayout(size, {
-      visible: false,
-      orientation: 'side',
-      sizes: { side: 500, bottom: 500 },
+  it('gives the editor the whole area, with or without the browser', () => {
+    expect(codeModeLayout(size)).toEqual({
+      editor: { x: 0, y: 0, width: 1600, height: 900 },
+      browser: null,
     });
-    expect(l.browser).toBeNull();
-    expect(l.editor).toEqual({ x: 0, y: 0, width: 1600, height: 900 });
-    expect(codeModeLayout(size)).toEqual(l);
-  });
-
-  it('sits beside the editor, with the tab strip above the page', () => {
-    const l = codeModeLayout(size, {
-      visible: true,
-      orientation: 'side',
-      sizes: { side: 500, bottom: 500 },
-    });
-    const work = 1600;
-    expect(l.browser!.orientation).toBe('side');
-    expect(l.browser!.rect).toEqual({ x: work - 500, y: 0, width: 500, height: 900 });
-    expect(l.editor).toEqual({ x: 0, y: 0, width: work - 500 - DIVIDER_WIDTH, height: 900 });
-    expect(l.browser!.divider).toEqual({
-      x: work - 500 - DIVIDER_WIDTH,
+    expect(codeModeLayout(size, { rect: tab }).editor).toEqual({
+      x: 0,
       y: 0,
-      width: DIVIDER_WIDTH,
+      width: 1600,
       height: 900,
     });
-    expect(l.browser!.chrome.height).toBe(BROWSER_CHROME_HEIGHT);
-    expect(l.browser!.content).toEqual({
-      x: work - 500,
-      y: BROWSER_CHROME_HEIGHT,
-      width: 500,
-      height: 900 - BROWSER_CHROME_HEIGHT,
-    });
-    expect(overlaps(l.editor, l.browser!.rect)).toBe(false);
   });
 
-  it('sits below the editor in the bottom orientation', () => {
-    const l = codeModeLayout(size, {
-      visible: true,
-      orientation: 'bottom',
-      sizes: { side: 300, bottom: 300 },
+  it('draws the toolbar at the top of the tab and the page under it', () => {
+    const b = codeModeLayout(size, { rect: tab }).browser!;
+    expect(b.rect).toEqual(tab);
+    expect(b.chrome).toEqual({ x: 800, y: 35, width: 800, height: BROWSER_CHROME_HEIGHT });
+    expect(b.content).toEqual({
+      x: 800,
+      y: 35 + BROWSER_CHROME_HEIGHT,
+      width: 800,
+      height: 843 - BROWSER_CHROME_HEIGHT,
     });
-    const work = 1600;
-    expect(l.browser!.rect).toEqual({ x: 0, y: 900 - 300, width: work, height: 300 });
-    expect(l.editor).toEqual({ x: 0, y: 0, width: work, height: 900 - 300 - DIVIDER_WIDTH });
-    expect(l.browser!.divider).toEqual({
-      x: 0,
-      y: 900 - 300 - DIVIDER_WIDTH,
-      width: work,
-      height: DIVIDER_WIDTH,
-    });
+    expect(b.problems).toBeNull();
   });
 
-  it('keeps the minimum sizes and never lets a view collapse to nothing', () => {
-    // Too small asked: minimums.
-    const side = codeModeLayout(size, {
-      visible: true,
-      orientation: 'side',
-      sizes: { side: 10, bottom: 10 },
+  it('grows the toolbar for the flow bar and fits the Problems drawer under the page', () => {
+    const b = codeModeLayout(size, {
+      rect: tab,
+      chromeExtra: FLOW_BAR_HEIGHT,
+      problems: true,
+    }).browser!;
+    expect(b.chrome.height).toBe(BROWSER_CHROME_HEIGHT + FLOW_BAR_HEIGHT);
+    expect(b.problems).toEqual({
+      x: 800,
+      y: 35 + 843 - PROBLEMS_DRAWER_HEIGHT,
+      width: 800,
+      height: PROBLEMS_DRAWER_HEIGHT,
     });
-    expect(side.browser!.rect.width).toBe(MIN_BROWSER_WIDTH);
-    const bottom = codeModeLayout(size, {
-      visible: true,
-      orientation: 'bottom',
-      sizes: { side: 10, bottom: 10 },
-    });
-    expect(bottom.browser!.rect.height).toBe(MIN_BROWSER_HEIGHT);
-    // Too large asked: the editor keeps its minimum.
-    const wide = codeModeLayout(size, {
-      visible: true,
-      orientation: 'side',
-      sizes: { side: 5000, bottom: 5000 },
-    });
-    expect(wide.editor.width).toBe(360);
-    const tall = codeModeLayout(size, {
-      visible: true,
-      orientation: 'bottom',
-      sizes: { side: 5000, bottom: 5000 },
-    });
-    expect(tall.editor.height).toBe(160);
+    expect(b.content.y + b.content.height).toBe(b.problems!.y);
   });
 
-  it('falls back to below the editor when the window is too narrow for side by side', () => {
-    const narrow = { width: 640, height: 500 };
-    const l = codeModeLayout(narrow, {
-      visible: true,
-      orientation: 'side',
-      sizes: { side: 500, bottom: 500 },
-    });
-    expect(l.browser!.orientation).toBe('bottom');
-    // The bottom default does not fit a 500 px window; the editor keeps its 160 px.
-    expect(l.browser!.rect.height).toBe(500 - DIVIDER_WIDTH - 160);
-    expect(l.editor.height).toBe(160);
-    expect(l.editor.width).toBeGreaterThanOrEqual(360);
-    // A height saved for below is used while the window is too narrow for beside.
-    const saved = codeModeLayout(narrow, {
-      visible: true,
-      orientation: 'side',
-      sizes: { side: 500, bottom: 250 },
-    });
-    expect(saved.browser!.orientation).toBe('bottom');
-    expect(saved.browser!.rect.height).toBe(250);
-  });
-
-  it('fits editor and browser at the minimum window size in both orientations', () => {
-    const min = { width: 800, height: 500 };
-    for (const orientation of ['side', 'bottom'] as const) {
-      for (const width of [640, 800]) {
-        const l = codeModeLayout(
-          { ...min, width },
-          {
-            visible: true,
-            orientation,
-            sizes: { side: 9999, bottom: 9999 },
-          },
-        );
-        const b = l.browser!;
-        expect(b.content.height, `${orientation} ${width}`).toBeGreaterThan(0);
-        expect(b.rect.width).toBeGreaterThanOrEqual(MIN_BROWSER_WIDTH);
-        expect(l.editor.width).toBeGreaterThan(0);
-        expect(l.editor.height).toBeGreaterThan(0);
-        expect(overlaps(l.editor, b.rect)).toBe(false);
-      }
-    }
+  it('moves a layout so the Browser tab is the origin, for the raised shell page', () => {
+    const moved = offsetLayout(codeModeLayout(size, { rect: tab }), tab);
+    expect(moved.browser!.rect).toEqual({ x: 0, y: 0, width: 800, height: 843 });
+    expect(moved.browser!.content.y).toBe(BROWSER_CHROME_HEIGHT);
+    expect(moved.editor).toMatchObject({ x: -800, y: -35 });
   });
 });
 
-describe('browser split store', () => {
-  let dir: string;
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+describe('browserTabRect', () => {
+  const editor = { x: 0, y: 0, width: 1000, height: 700 };
 
-  it('defaults to side, then keeps a size per orientation and the orientation across restarts', async () => {
-    dir = mkdtempSync(path.join(os.tmpdir(), 'code-mode-browser-'));
-    const file = path.join(dir, 'code-mode-browser.json');
-    const store = createBrowserSplitStore(file);
-    expect(store.get()).toEqual({ orientation: 'side', sizes: DEFAULT_BROWSER_SIZE });
-    await store.setSize('side', 640);
-    await store.setOrientation('bottom');
-    expect(store.get()).toEqual({
-      orientation: 'bottom',
-      sizes: { side: 640, bottom: DEFAULT_BROWSER_SIZE.bottom },
+  it('scales by the editor zoom and stays inside the editor', () => {
+    expect(browserTabRect({ x: 400, y: 35, width: 600, height: 665 }, editor)).toEqual({
+      x: 400,
+      y: 35,
+      width: 600,
+      height: 665,
     });
-    await store.setSize('bottom', 420);
-    const reopened = createBrowserSplitStore(file);
-    expect(reopened.get()).toEqual({ orientation: 'bottom', sizes: { side: 640, bottom: 420 } });
-    await reopened.setOrientation('side');
-    expect(reopened.get()).toEqual({ orientation: 'side', sizes: { side: 640, bottom: 420 } });
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
-      orientation: 'side',
-      side: 640,
-      bottom: 420,
+    expect(browserTabRect({ x: 200, y: 20, width: 300, height: 400 }, editor, 2)).toEqual({
+      x: 400,
+      y: 40,
+      width: 600,
+      height: 660,
     });
+  });
+
+  it('is null for a missing, malformed or off-screen report', () => {
+    expect(browserTabRect(null, editor)).toBeNull();
+    expect(browserTabRect({ x: 1, y: 2 }, editor)).toBeNull();
+    expect(browserTabRect({ x: 'a', y: 0, width: 10, height: 10 }, editor)).toBeNull();
+    expect(browserTabRect({ x: 2000, y: 0, width: 300, height: 300 }, editor)).toBeNull();
   });
 });
 

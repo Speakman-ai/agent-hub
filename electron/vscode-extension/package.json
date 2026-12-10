@@ -97,6 +97,16 @@
     },
     "commands": [
       {
+        "command": "agentHub.browser.show",
+        "title": "Open browser",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.browser.close",
+        "title": "Close browser",
+        "category": "Agent Hub"
+      },
+      {
         "command": "agentHub.focusChat",
         "title": "Focus chat",
         "category": "Agent Hub"

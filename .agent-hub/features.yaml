@@ -146,7 +146,18 @@ features:
 
   - id: top-bar
     name: Top bar (Hub | Chat | Code | Board | Epics, settings) and sidebar project pages
-    aliases: [top bar, hub button, view switch, chat code board, epics tab, project pages, sidebar pages, session picker, cmd 1 2 3 4]
+    aliases:
+      [
+        top bar,
+        hub button,
+        view switch,
+        chat code board,
+        epics tab,
+        project pages,
+        sidebar pages,
+        session picker,
+        cmd 1 2 3 4,
+      ]
     description: >-
       One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Hub | Chat | Code | Board | Epics switch and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Epics opens the project's epic list and stays marked on each epic's page. Each session remembers its last view in this browser or machine. Below the agents, the sessions sidebar lists every other project page in collapsible groups (Git, Planning, Support, AI, Settings; a group stays open once opened and while it holds the open page): (Repository, Pulls, Deployments, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules, with the open-pulls, unread-issues, security and pending-lesson badges. Cmd/Ctrl+1/2/3/4 switch views. Hub, first in the switch, opens the Server Agent and stays marked on every Hub pane; the sidebar then lists only Server Agent, Chat, Google Chat (when connected), Todos, Reminders, Calendar, Mail and Server, and the project sidebars no longer show them. The mobile drawer does the same on the Hub screen. Mobile shows Hub | Chat | Code | Board | Epics tabs on the chat, changes, board and epics screens, and the drawer holds the other project pages.
     route: /#/chat
@@ -571,7 +582,8 @@ features:
 
   - id: sync-default-branch
     name: Keep default branch up to date (local desktop app)
-    aliases: [sync default branch, auto pull main, keep main up to date, fast-forward default branch]
+    aliases:
+      [sync default branch, auto pull main, keep main up to date, fast-forward default branch]
     description: On the local desktop app, a project setting keeps the project folder's default branch fast-forwarded to its remote, for GitHub remotes (the person's own git setup) and Hub-hosted remotes of a linked project (the saved Remote Hub key, for that command only). The server checks every two minutes with ls-remote and fetches only when the head moved. A branch with local commits, a checked-out branch with uncommitted changes, or a merge or rebase in progress is left alone and reported. Hosted Hubs refuse the setting.
     route: /#/settings
     steps:
@@ -590,7 +602,15 @@ features:
 
   - id: desktop-first-run-setup
     name: First-run setup (desktop app, no Hub)
-    aliases: [first run setup, set up agent hub, desktop setup, onboarding checklist, agent chat readiness, help set up]
+    aliases:
+      [
+        first run setup,
+        set up agent hub,
+        desktop setup,
+        onboarding checklist,
+        agent chat readiness,
+        help set up,
+      ]
     description: In the desktop app's local UI, first launch with no project and no signed-in Hub shows a setup screen with two paths, Open a folder (local, no account) and Connect to a Hub (Settings, Remote Hubs), and a checklist of what agent chat needs on this computer. The Agent CLI and Signed in rows come from the same engine start check local reviews use (GET /api/desktop-setup/engines, recheck=1 reruns it); each missing piece shows the exact install or sign-in step with Recheck. A CLI with no sign-in status command shows unknown with a Test button that sends one short request only when pressed. Editor AI (a provider key in AI providers for Tab completions and inline edit) is a separate optional row that says it is not needed for agent chat. The import from Cursor or VS Code appears here when an editor is found and shares the shown-once flag with the first Code view. The engine picked here is used for new Open Folder projects. Skip is remembered; Help > Set Up Agent Hub reopens it with current status. In a local-server session whose engine does not start or is signed out, the chat shows the same row above a disabled composer.
     route: /#/chat
     steps:
@@ -675,7 +695,15 @@ features:
 
   - id: desktop-auto-update
     name: Desktop app auto-update
-    aliases: [auto update, check for updates, app updates, electron-updater, update feed, restart to update]
+    aliases:
+      [
+        auto update,
+        check for updates,
+        app updates,
+        electron-updater,
+        update feed,
+        restart to update,
+      ]
     description: The installed desktop app checks the release feed pinned in electron/update-feed.mjs (s3 desktop/stable/latest-mac.yml on macOS, latest.yml on Windows, latest-linux.yml on Linux) about 90 seconds after launch and every 4 hours plus or minus 30 minutes, downloads a newer version in the background with electron-updater, then asks Restart now or Later (Later offers it again after a day and installs on the next quit). Help, Check for Updates and Settings, General, App updates run a check on demand. Restart asks Code mode editors to save unsaved files and offers to wait for agent turns running on this machine (GET /api/local/running-turns); a normal quit with an update staged asks before stopping a running turn. Updates run for a Developer ID signed Mac app in Applications, a signed Windows install (its app-update.yml names the publisher electron-updater checks the new installer's signature against) and the Linux AppImage. Development runs, ad hoc or unsigned Mac builds (checked with codesign), unsigned Windows builds, deb installs (App updates says to install the new .deb with the package manager), Linux runs that are not the AppImage, AGENT_HUB_DISABLE_AUTO_UPDATE=1, Macs outside Applications and platforms without a feed skip with one log line and no dialogs, and the download notice links them to their installer instead. Older versions are never installed. The release scripts publish the installers under v<version>/ and write the feed file last, release-mac.mjs only for Developer ID builds, release-desktop.mjs for signed Windows builds and every Linux build (the feed lists the AppImage only).
     route: /#/settings
     steps:
@@ -708,7 +736,8 @@ features:
 
   - id: desktop-installers
     name: Desktop installers for macOS, Windows and Linux
-    aliases: [windows installer, linux appimage, deb package, nsis, desktop downloads, release workflow]
+    aliases:
+      [windows installer, linux appimage, deb package, nsis, desktop downloads, release workflow]
     description: Each release builds the desktop app for macOS (arm64 and x64 DMGs, release-mac.mjs), Windows (x64 NSIS installer, per-user, Agent Hub-<version>-x64-setup.exe) and Linux (x64 AppImage and deb, Agent Hub-<version>-x86_64.AppImage and Agent Hub-<version>-amd64.deb) in parallel jobs (desktop-installers.yml, called from release-all.yml); one platform failing does not stop the others or the server rollout. Before uploading, the Windows and Linux jobs start the packaged app (packaged-smoke.mjs) and check the bundled server's /api/health, node-pty running a command in a pseudo terminal and better-sqlite3. Installers go to s3 v<version>/, then the list-installers job adds a Desktop downloads section to the GitHub release linking every installer the bucket has and marking missing ones not published. Windows builds are unsigned (SmartScreen warns) unless WIN_CSC_LINK or the Azure Trusted Signing secrets are set. The deb depends on git and libsecret, recommends gnome-keyring, and installs the AppArmor profile Ubuntu 24.04 needs. On Windows and Linux the menu has File > Exit (Quit on Linux) and Help > About instead of the macOS app menu, a second launch focuses the running app, and Code mode runs the pinned code-server build for the platform (Windows on Arm uses the x64 editor under emulation); where no editor build exists Code mode is left out of the menus and session headers.
     route: /
     steps:
@@ -867,7 +896,8 @@ features:
 
   - id: remote-mode-migration
     name: Upgrade from desktop remote mode
-    aliases: [remote mode, connect to server, saved servers, desktop upgrade, migrate remote connection]
+    aliases:
+      [remote mode, connect to server, saved servers, desktop upgrade, migrate remote connection]
     description: Desktop app only. The window always shows the bundled local server; there is no Connect to server screen, no server list on the login page and no Settings, Servers. On the first launch after upgrading from a build that was connected to a remote Hub, each Hub saved by that build (the connection, its sign-in, saved servers) becomes a Hub sign-in under Settings, Remote Hubs (the saved sign-in mints a personal key, or a saved personal key is reused), and every project the user can see on that Hub is added to the project picker without a folder. The app opens on the project that was open in remote mode. A Hub whose saved sign-in expired or was refused is listed as signed out, its projects missing until the user signs in; an offline Hub is retried on the next launches. The window opens after at most 20 seconds even when Hubs are slow. Once done, connection.json, auth-token.json, remote-orgs.json and active-org.json are removed from the app's data folder.
     route: /#/hub
     steps:
@@ -958,7 +988,24 @@ features:
 
   - id: devtools-agent-tool
     name: Agent devtools tool (inspect and drive the Code mode debug browser)
-    aliases: [devtools tool, debug browser inspect, agent console errors, agent network requests, inspect browser, agent drives debug browser, request interception, stub api response, emulate device, throttle network, evaluate javascript, javascript debugger, breakpoints, logpoints, agent paused page]
+    aliases:
+      [
+        devtools tool,
+        debug browser inspect,
+        agent console errors,
+        agent network requests,
+        inspect browser,
+        agent drives debug browser,
+        request interception,
+        stub api response,
+        emulate device,
+        throttle network,
+        evaluate javascript,
+        javascript debugger,
+        breakpoints,
+        logpoints,
+        agent paused page,
+      ]
     description: >-
       Desktop app only. When a session has a Code view open on this machine, its prompt documents
       the `devtools` ReAct tool and the agent can read the window's debug browser: open tabs, console
@@ -1049,7 +1096,16 @@ features:
 
   - id: debug-browser-flows
     name: Record and replay browser flows (Code mode debug browser)
-    aliases: [record flow, replay flow, browser flows, flow_run, recorded steps, export playwright test, flow recorder]
+    aliases:
+      [
+        record flow,
+        replay flow,
+        browser flows,
+        flow_run,
+        recorded steps,
+        export playwright test,
+        flow recorder,
+      ]
     description: >-
       Desktop app only. The Record button in the Code mode Browser view toolbar records the person's
       navigation, clicks, typing, selections, checkbox changes, file choices and Enter or Escape in the
@@ -1092,7 +1148,16 @@ features:
 
   - id: debug-browser-problems
     name: Problems drawer and source-mapped stacks (Code mode debug browser)
-    aliases: [problems drawer, browser problems, console errors in browser view, failed requests list, source mapped stack frames, open error in editor, stack frame to source file]
+    aliases:
+      [
+        problems drawer,
+        browser problems,
+        console errors in browser view,
+        failed requests list,
+        source mapped stack frames,
+        open error in editor,
+        stack frame to source file,
+      ]
     description: >-
       Desktop app only. The Browser view's toolbar has a Problems button with a count of the active
       tab's console errors, uncaught exceptions and failed or blocked requests (HTTP 4xx and 5xx
@@ -1130,7 +1195,15 @@ features:
 
   - id: cloud-browser-inspect
     name: Inspection ops on the agent browser and preview (cloud sessions)
-    aliases: [browser console, preview console, browser network, preview errors, cloud devtools, inspect preview]
+    aliases:
+      [
+        browser console,
+        preview console,
+        browser network,
+        preview errors,
+        cloud devtools,
+        inspect preview,
+      ]
     description: >-
       The `browser` and `preview` ReAct tools read what their page recorded, with the same op names,
       arguments and observation format as the desktop `devtools` tool: console, errors, network,
@@ -1185,21 +1258,21 @@ features:
       for this session, Deny); only the owner's answer grants it, and site policy still applies.
     route: /#/chat
     steps:
-      - "Run `npm run build:chrome-extension` and load chrome-extension/dist with Load unpacked on chrome://extensions"
+      - 'Run `npm run build:chrome-extension` and load chrome-extension/dist with Load unpacked on chrome://extensions'
       - Open the extension's options, enter the Hub address, email and password, and sign in
       - Open a page, click the Agent Hub toolbar button and share the tab with a session
       - In that session, ask the agent to read the page with the chrome tool
       - Answer the approval card with Allow for this session
       - Ask the agent to type into the page's search box, submit it, then go back
     proof:
-      - "Before the first chrome op runs, the session shows an approval card with Allow once, Allow for this session and Deny"
-      - "After Allow for this session, later chrome ops in that session run without another card"
+      - 'Before the first chrome op runs, the session shows an approval card with Allow once, Allow for this session and Deny'
+      - 'After Allow for this session, later chrome ops in that session run without another card'
       - The options page says "Connected to <hub>"
       - "The shared tab sits in an 'Agent Hub: <session>' tab group and Chrome shows its debugging bar"
       - "The agent's reply quotes what the page shows, and its observation ends with 'Surface: chrome'"
-      - "The search box in the shared tab fills in, the results page loads, and back returns to the first page"
+      - 'The search box in the shared tab fills in, the results page loads, and back returns to the first page'
       - "While you type in the tab yourself, the agent's next op answers that the human is using this tab"
-      - "GET /api/chrome-extension/status returns connected: true for the user"
+      - 'GET /api/chrome-extension/status returns connected: true for the user'
     paths:
       - chrome-extension/**
       - server/chrome-extension/**
@@ -1225,14 +1298,14 @@ features:
     route: /#/chat
     steps:
       - Sign the Chrome extension out (or close Chrome)
-      - "In a session, ask the agent: use my own browser to open my GitHub notifications"
+      - 'In a session, ask the agent: use my own browser to open my GitHub notifications'
       - The Connect your Chrome card appears above the composer
       - Open the extension's options and sign in to the Hub address the card shows
     proof:
-      - "The card lists the Load unpacked steps and the Hub address, and says it is waiting for your Chrome"
+      - 'The card lists the Load unpacked steps and the Hub address, and says it is waiting for your Chrome'
       - "After signing in from the extension the card closes and the agent's observation says 'Their Chrome is connected'"
       - "Pressing Cancel instead closes the card and the agent's observation says the human cancelled connecting their Chrome"
-      - "GET /api/sessions/<id>/chrome-connect returns the open request while the card shows"
+      - 'GET /api/sessions/<id>/chrome-connect returns the open request while the card shows'
     paths:
       - server/chrome-extension/chrome-connect-handoff.ts
       - server/routes/chrome-extension.ts
@@ -1243,7 +1316,8 @@ features:
 
   - id: browser-login-use-chrome
     name: Use my Chrome instead on the sign-in card
-    aliases: [use my chrome instead, request_login chrome, sign in with my chrome, login handoff chrome]
+    aliases:
+      [use my chrome instead, request_login chrome, sign in with my chrome, login handoff chrome]
     description: >-
       The Agent browser pane's sign-in card (the browser op request_login) has Done, Cancel and "Use my
       Chrome instead". The button is enabled while the session owner's Chrome extension is connected and
@@ -1255,14 +1329,14 @@ features:
     route: /#/chat
     steps:
       - Connect the Chrome extension and sign it in to this Hub
-      - "In a session, ask the agent to open https://github.com/login in its browser and request a sign-in"
+      - 'In a session, ask the agent to open https://github.com/login in its browser and request a sign-in'
       - Open "Session actions", then "Agent browser"; the sign-in card shows
       - Click "Use my Chrome instead", then answer the Chrome approval card with Allow for this session
     proof:
       - "The card shows Done, Cancel and an enabled 'Use my Chrome instead'"
       - "After pressing it the card closes and the agent's observation says the human chose to continue in their own Chrome, naming a chrome new_tab at https://github.com/login"
       - "The agent's next chrome op raises the Chrome approval card before it runs"
-      - "With the extension signed out, the button is disabled and the card lists the connect steps"
+      - 'With the extension signed out, the button is disabled and the card lists the connect steps'
     paths:
       - server/browser-login-handoff.ts
       - server/browser-screencast-websocket.ts
@@ -1272,7 +1346,19 @@ features:
 
   - id: devtools-agent-perf
     name: Agent devtools tool measures performance and memory (trace, heap, coverage)
-    aliases: [performance trace, agent trace, heap snapshot, memory leak, detached dom, js coverage, css coverage, lcp, cls, long tasks]
+    aliases:
+      [
+        performance trace,
+        agent trace,
+        heap snapshot,
+        memory leak,
+        detached dom,
+        js coverage,
+        css coverage,
+        lcp,
+        cls,
+        long tasks,
+      ]
     description: >-
       Desktop app only, through the `devtools` ReAct tool on a session's Code mode debug browser.
       `trace` reloads the tab (or loads a URL) and records a performance trace until load plus a settle
@@ -1317,7 +1403,7 @@ features:
       - Start a local session on a remote Hub, then open a bundled local-server project and start a session
       - Wait for editor startup, edit a file and send a message from the normal chat column
       - Click a file reference, send an editor selection to chat, and pick a file or symbol with @
-      - Show and resize the debug browser; switch sessions and return
+      - Open the debug browser (CmdOrCtrl+Alt+U or the Agent Hub Open browser command); drag its Browser editor tab to another group, switch to another editor tab and back, open Quick Open over it, close the tab; switch sessions and return
       - Open five distinct sessions with an unsaved file in the least recently shown session
       - Seed an old native panel width, open Code, restart and check the chat width; repeat with an existing chat layout
       - Load a new Hub on an older desktop without codeView, then an older Hub on a new desktop
@@ -1325,7 +1411,8 @@ features:
     proof:
       - Session actions use the main window and never open a second session window
       - Editor actions reach the selected session through its bridge; chat and file references remain usable
-      - Browser tabs and terminals survive switching sessions; native divider dragging and focus restoration work
+      - The browser opens only as a Browser editor tab (never beside or below the editor), follows the tab when it moves, steps aside for Quick Open and menus, and its pages stay loaded while the tab is in the background or closed
+      - Browser tabs and terminals survive switching sessions
       - Refusing the unsaved-file close prevents a fifth session from starting
       - Existing chat layout is preserved; a missing layout inherits the native width and only the obsolete width file is removed
       - The old-desktop action calls openCodeMode and its loaded page selects the requested session, opens file references, receives editor selections and offers reference search; the old Hub receives an Update the Hub error
@@ -1336,7 +1423,6 @@ features:
       - electron/code-mode-workbench.ts
       - electron/code-mode-layout.ts
       - electron/code-mode-shell*
-      - electron/code-mode-divider*
       - electron/code-server-*.ts
       - electron/code-mode-editor-*.ts
       - electron/vscode-extension/**
@@ -1513,7 +1599,8 @@ features:
 
   - id: code-view-web
     name: Code view in the browser (diff viewer and editor)
-    aliases: [web code view, web diff viewer, browser editor, light editor, edit a file in the browser]
+    aliases:
+      [web code view, web diff viewer, browser editor, light editor, edit a file in the browser]
     description: >-
       Web app, and the desktop app for sessions it cannot host in its editor. Code shows the
       session's Changes, Commits and a collapsed All files rail beside a side-by-side or inline diff
@@ -1599,7 +1686,19 @@ features:
 
   - id: security
     name: Security
-    aliases: [security scanner, security audit, secrets scan, sast, iac scan, workflow scan, compose scan, cloud posture, dependency audit, vulnerabilities]
+    aliases:
+      [
+        security scanner,
+        security audit,
+        secrets scan,
+        sast,
+        iac scan,
+        workflow scan,
+        compose scan,
+        cloud posture,
+        dependency audit,
+        vulnerabilities,
+      ]
     description: Per-project security findings in one list with category tabs (All, Dependencies, Secrets, Code, IaC, Cloud), each with open counts by severity. Each category shows its last scan time, status and tool version, and says plainly when a scanner is not installed on this Hub, when a scan failed, and which cloud checks were not evaluated. Scan now runs every enabled category (or the current tab's), with progress from the security_scan_update event. A finding expands into rule, CWE, CIS and SOC 2 control chips, a file:line link into the Repository view or the AWS resource and region, the fix hint, and the AI triage verdict when present, with Dismiss (with a reason) and Fix with agent (not for cloud). The Secrets tab has an Allowlist section, off by default, with Hub-side path and secret regexes and stopwords, and an opt-in to the repo's .gitleaks.toml [allowlist] with a warning; validated on save (patterns that match everything are refused), it marks matching secret findings Dismissed with an "allowlisted:" reason on the next scan and shows how many each entry suppresses; mobile shows when it is active. Per-category "Include in automatic scans" toggles and the AI triage switch (off by default, marked Not active yet until scans read it) save to the project's securityScan config. Dependency findings keep Rescan, Autofix, Fix all and per-row Fix. The mobile Security screen has the same category chips, run states, toggles and Scan now; a scanner finding opens a detail sheet, and Fix with agent offers to open the new session. Both clients share their rules through shared/utils/securityScanner.ts.
     route: /#/security/agent-hub
     steps:
@@ -1679,7 +1778,6 @@ features:
       - client/src/components/LoginScreen.tsx
       - server/auth.ts
       - server/routes/auth.ts
-
 
   - id: code-view-status-bar
     name: One desktop status bar

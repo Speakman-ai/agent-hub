@@ -188,7 +188,7 @@ vi.mock('electron', () => ({
   shell: { openExternal: (url: string) => openExternal(url) },
 }));
 
-const { CODE_MODE_SHELL_CHANNELS, DIVIDER_WIDTH, BROWSER_CHROME_HEIGHT, PROBLEMS_DRAWER_HEIGHT } =
+const { CODE_MODE_SHELL_CHANNELS, BROWSER_CHROME_HEIGHT, PROBLEMS_DRAWER_HEIGHT } =
   await import('./code-mode-layout.js');
 const { createCodeViewWorkbench } = await import('./code-view-workbench.js');
 const { DEBUG_BROWSER_PARTITION, INTERNAL_PORT_MESSAGE } = await import('./debug-browser.js');
@@ -199,15 +199,13 @@ type MaskingAction = Extract<MaskingMenuItem, { type: 'action' }>['action'];
 const HUB = 'https://example.com/hub';
 
 const runCommand = vi.fn();
+const TAB = { x: 900, y: 0, width: 500, height: 900 };
 
 function open(
   platform: NodeJS.Platform = 'darwin',
   extra: Partial<Parameters<typeof createCodeViewWorkbench>[0]> = {},
 ) {
   FakeView.all = [];
-  const saved: Array<[string, unknown]> = [];
-  let orientation: 'side' | 'bottom' = 'side';
-  const sizes = { side: 500, bottom: 300 };
   const main = new FakeWindow({});
   const handle = createCodeViewWorkbench({
     mainWindow: main as never,
@@ -222,17 +220,6 @@ function open(
     projectId: 'proj',
     shellHtml: '/shell.html',
     shellPreload: '/shell-preload.cjs',
-    browserSplit: {
-      get: () => ({ orientation, sizes: { ...sizes } }),
-      setSize: async (o, size) => {
-        sizes[o] = size;
-        saved.push([o, size]);
-      },
-      setOrientation: async (o) => {
-        orientation = o;
-        saved.push(['orientation', o]);
-      },
-    },
     internalPorts: () => [4100],
     platform,
     editorConnected: () => true,
@@ -241,6 +228,18 @@ function open(
   });
   const [shell, editor] = FakeView.all;
   const panel = { webContents: main.webContents };
+  // The editor page reports its Browser tab, as code-view-editor-preload.cjs does.
+  const reportTab = (
+    rect: unknown,
+    covered = false,
+    senderFrame: unknown = editor.webContents.mainFrame,
+  ) => editor.webContents.ipc.emit('code-view:browser-tab', { senderFrame }, { rect, covered });
+  // The extension opens the tab on the right half and closes it on request.
+  runCommand.mockReset();
+  runCommand.mockImplementation((command: string) => {
+    if (command === 'agentHub.browser.show') reportTab(TAB);
+    else if (command === 'agentHub.browser.close') reportTab(null);
+  });
   handle.attach();
   handle.setBounds({ x: 0, y: 0, width: FakeWindow.size[0], height: FakeWindow.size[1] });
   const win = {
@@ -255,7 +254,7 @@ function open(
     FakeView.all.filter(
       (v) => v.options.webPreferences.partition === 'persist:agent-hub-debug-browser',
     );
-  return { handle, editor, panel, tabs, win, saved };
+  return { handle, editor, panel, tabs, win, shell, container, reportTab };
 }
 
 function command(win: ReturnType<typeof open>['win'], payload: unknown) {
@@ -296,17 +295,23 @@ describe('Code view debug browser in the main window', () => {
     });
   });
 
-  it('shows beside the editor with a new tab, hardened and in its own partition', async () => {
-    const { handle, editor, tabs, win } = open();
+  it("opens in the editor's Browser tab with a new tab, hardened and in its own partition", async () => {
+    const { handle, editor, tabs, win, shell, container } = open();
     await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
     handle.toggleBrowser();
+    expect(runCommand).toHaveBeenCalledWith('agentHub.browser.show');
     expect(tabs()).toHaveLength(1);
     const prefs = tabs()[0].options.webPreferences;
     expect(prefs.partition).toBe(DEBUG_BROWSER_PARTITION);
     expect(prefs.preload).toBeUndefined();
     expect(prefs).toMatchObject({ contextIsolation: true, sandbox: true, nodeIntegration: false });
-    const work = 1400;
-    expect(editor.bounds).toEqual({ x: 0, y: 0, width: work - 500 - DIVIDER_WIDTH, height: 900 });
+    // The editor keeps the whole area; the toolbar's page is raised over it at the tab.
+    expect(editor.bounds).toEqual({ x: 0, y: 0, width: 1400, height: 900 });
+    expect(shell.bounds).toEqual(TAB);
+    expect(container.children.indexOf(shell)).toBeGreaterThan(container.children.indexOf(editor));
+    expect(win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout)).toMatchObject({
+      browser: { rect: { x: 0, y: 0, width: 500, height: 900 } },
+    });
     expect(lastBrowser(win)).toMatchObject({ visible: true, activeId: 1 });
     // The empty tab shows the hint, and the address bar gets focus.
     expect(win.children).not.toContain(tabs()[0]);
@@ -318,17 +323,22 @@ describe('Code view debug browser in the main window', () => {
     expect(tabs()[0].webContents.loads).toEqual(['http://localhost:3000/']);
     expect(win.children).toContain(tabs()[0]);
     expect(tabs()[0].bounds).toEqual({
-      x: work - 500,
+      x: 900,
       y: BROWSER_CHROME_HEIGHT,
       width: 500,
       height: 900 - BROWSER_CHROME_HEIGHT,
     });
+    expect(container.children.indexOf(tabs()[0])).toBeGreaterThan(
+      container.children.indexOf(shell),
+    );
 
-    // Hidden: detached, still alive; shown again: same tab.
+    // Closed: the editor tab closes, pages detach but stay alive; opened again: same page.
     handle.toggleBrowser();
+    expect(runCommand).toHaveBeenLastCalledWith('agentHub.browser.close');
     expect(win.children).not.toContain(tabs()[0]);
     expect(tabs()[0].webContents.closed).toBe(false);
-    expect(editor.bounds).toEqual({ x: 0, y: 0, width: work, height: 900 });
+    expect(shell.bounds).toEqual({ x: 0, y: 0, width: 1400, height: 900 });
+    expect(container.children.indexOf(shell)).toBe(0);
     handle.toggleBrowser();
     expect(tabs()).toHaveLength(1);
     expect(win.children).toContain(tabs()[0]);
@@ -354,35 +364,83 @@ describe('Code view debug browser in the main window', () => {
     expect(handle.debugBrowser()?.activeWebContents()).toBe(tabs().at(-1)!.webContents);
   });
 
-  it('switches to the bottom and saves the dragged size for the orientation on screen', () => {
-    const { handle, win, saved } = open();
-    handle.toggleBrowser();
-    command(win, { op: 'orientation' });
-    expect(saved).toContainEqual(['orientation', 'bottom']);
-    const layout = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout) as any;
-    expect(layout.browser.orientation).toBe('bottom');
-    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.dragStart, {});
-    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserDragEnd, {}, 420);
-    expect(saved).toContainEqual(['bottom', 420]);
-    win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserDragEnd, {}, 99999);
-    expect(saved.at(-1)).toEqual(['bottom', 900 - DIVIDER_WIDTH - 160]);
+  it('follows the tab as the editor moves it, and hides while it is in the background or covered', async () => {
+    const { handle, tabs, win, shell, reportTab, editor } = open();
+    await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+    handle.openInBrowser('localhost:3000');
+    const page = tabs()[0];
+    // Split into the lower group: the page follows.
+    reportTab({ x: 0, y: 500, width: 1400, height: 400 });
+    expect(shell.bounds).toEqual({ x: 0, y: 500, width: 1400, height: 400 });
+    expect(page.bounds).toMatchObject({ x: 0, y: 500 + BROWSER_CHROME_HEIGHT, width: 1400 });
+    // Another editor tab comes to the front: the page detaches, still loaded.
+    reportTab(null);
+    expect(lastBrowser(win).visible).toBe(false);
+    expect(win.children).not.toContain(page);
+    expect(page.webContents.closed).toBe(false);
+    expect(handle.pane()).toBe('editor');
+    reportTab({ x: 0, y: 500, width: 1400, height: 400 });
+    expect(win.children).toContain(page);
+    // Quick open over the tab: the page steps aside so the editor's widget shows.
+    reportTab({ x: 0, y: 500, width: 1400, height: 400 }, true);
+    expect(win.children).not.toContain(page);
+    // A report from another frame of the editor page is ignored.
+    reportTab({ x: 0, y: 0, width: 10, height: 10 }, false, {});
+    expect(win.children).not.toContain(page);
+    reportTab({ x: 0, y: 500, width: 1400, height: 400 });
+    expect(win.children).toContain(page);
+    // The editor goes away: the browser goes with it.
+    editor.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(lastBrowser(win).visible).toBe(false);
+    expect(shell.bounds).toEqual({ x: 0, y: 0, width: 1400, height: 900 });
   });
 
-  it('saves and uses the height dragged while a narrow window shows the side browser below', () => {
-    FakeWindow.size = [640, 900];
-    try {
-      const { handle, win, saved } = open();
-      handle.toggleBrowser();
-      let layout = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout) as any;
-      expect(layout.browser.orientation).toBe('bottom');
-      win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.dragStart, {});
-      win.webContents.ipc.emit(CODE_MODE_SHELL_CHANNELS.browserDragEnd, {}, 450);
-      expect(saved).toContainEqual(['bottom', 450]);
-      layout = win.webContents.lastSent(CODE_MODE_SHELL_CHANNELS.layout) as any;
-      expect(layout.browser.rect.height).toBe(450);
-    } finally {
-      FakeWindow.size = [1400, 900];
-    }
+  it('opens the credentials menu under the button, in window coordinates, over the tab', () => {
+    const anchors: unknown[] = [];
+    const { handle, win } = open('darwin', {
+      maskingUi: { menu: (_w, _items, _pick, at) => anchors.push(at), confirm: async () => true },
+    });
+    handle.openInBrowser('localhost:3000');
+    command(win, { op: 'masking', anchor: { x: 10, y: 40 } });
+    expect(anchors).toEqual([{ x: TAB.x + 10, y: TAB.y + 40 }]);
+  });
+
+  it('takes every native view off the editor while an editor tab is dragged, and puts them back on drop', async () => {
+    const { handle, tabs, shell, editor, container, reportTab } = open();
+    await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+    handle.openInBrowser('localhost:3000');
+    const page = tabs()[0];
+    // Native views stacked above the editor that overlap the Browser tab take the pointer there.
+    const overEditor = () =>
+      container.children
+        .slice(container.children.indexOf(editor) + 1)
+        .filter((v) => v instanceof FakeView && v.visible)
+        .filter((v) => {
+          const b = v.bounds as { x: number; y: number; width: number; height: number } | null;
+          return (
+            !!b &&
+            b.x < TAB.x + TAB.width &&
+            TAB.x < b.x + b.width &&
+            b.y < TAB.y + TAB.height &&
+            TAB.y < b.y + b.height
+          );
+        });
+    expect(overEditor()).toEqual(expect.arrayContaining([shell, page]));
+    // dragstart in the editor page: reported covered for the whole drag.
+    reportTab(TAB, true);
+    expect(overEditor()).toEqual([]);
+    expect(container.children.indexOf(shell)).toBe(0);
+    expect(page.webContents.closed).toBe(false);
+    // Drop or cancel: back over the tab, same page.
+    reportTab(TAB);
+    expect(overEditor()).toEqual(expect.arrayContaining([shell, page]));
+  });
+
+  it('opens a tab when the person opens the Browser tab from the editor itself', () => {
+    const { tabs, win, reportTab } = open();
+    reportTab(TAB);
+    expect(tabs()).toHaveLength(1);
+    expect(lastBrowser(win).visible).toBe(true);
   });
 
   it('opens DevTools for the current tab from the toolbar', () => {
@@ -558,13 +616,6 @@ describe('Code view debug browser in the main window', () => {
     );
     expect(cover).toBeDefined();
     expect(win.children.indexOf(cover!)).toBeGreaterThan(win.children.indexOf(tab));
-    expect(
-      win.children
-        .slice(win.children.indexOf(cover!) + 1)
-        .every((v) =>
-          String(v.options.webPreferences.preload).endsWith('code-mode-divider-preload.cjs'),
-        ),
-    ).toBe(true);
     // The page takes focus (the window came back to the front): the cover takes it back.
     const before = cover!.webContents.focused;
     tab.webContents.focus();

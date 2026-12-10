@@ -6,7 +6,7 @@ import postcss from 'postcss';
 import tailwindcss from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig';
 import { codeModeChromeCss } from '@shared/codeModeChrome';
-import { codeModeLayout, flowBarHeight } from '../../../../electron/code-mode-layout';
+import { codeModeLayout, flowBarHeight, offsetLayout } from '../../../../electron/code-mode-layout';
 import CodeViewFrame from './CodeViewFrame';
 import type { CodeViewController } from './useCodeView';
 
@@ -95,7 +95,12 @@ it('keeps shell chrome and native page bounds aligned for recording and long pro
     await page.setContent(
       readFileSync(`${process.cwd()}/../electron/code-mode-shell.html`, 'utf8'),
     );
-    for (const orientation of ['side', 'bottom'] as const) {
+    // The Browser editor tab as a full group and as the lower half of a split.
+    const placements = {
+      group: { x: 680, y: 35, width: 760, height: 865 },
+      split: { x: 0, y: 540, width: 1440, height: 360 },
+    };
+    for (const [name, rect] of Object.entries(placements)) {
       for (const count of [0, 2, 6]) {
         const flow = {
           state: count ? 'idle' : 'recording',
@@ -103,7 +108,7 @@ it('keeps shell chrome and native page bounds aligned for recording and long pro
           message: null,
           prompt: count
             ? {
-                runId: `${orientation}-${count}`,
+                runId: `${name}-${count}`,
                 flow: 'Sign in',
                 fields: Array.from({ length: count }, (_, i) => ({
                   name: `f${i}`,
@@ -112,15 +117,13 @@ it('keeps shell chrome and native page bounds aligned for recording and long pro
               }
             : null,
         };
-        const layout = codeModeLayout(
-          { width: 1440, height: 900 },
-          {
-            visible: true,
-            orientation,
-            sizes: { side: 760, bottom: 360 },
-            chromeExtra: flowBarHeight(flow),
-            problems: true,
-          },
+        // The shell page is raised over the tab, so main sends the layout relative to it.
+        const layout = offsetLayout(
+          codeModeLayout(
+            { width: 1440, height: 900 },
+            { rect, chromeExtra: flowBarHeight(flow), problems: true },
+          ),
+          rect,
         );
         await page.evaluate(
           ({ layout, flow }) => {
