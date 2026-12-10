@@ -18,6 +18,7 @@ import {
 } from './project-link-transfer.js';
 import { importProjectBundle } from './project-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
+import createProjectGroupRoutes from './routes/project-groups.js';
 import { setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
 import type { Project } from './types.js';
 
@@ -515,6 +516,37 @@ describe('durable local project upload', () => {
     }
     saveLinkTransfer(project.id, { ...getLinkTransfer(project.id)!, phase: 'restoring' });
     expect((await post(runnerId, 'background-shells')).status).toBe(409);
+  });
+
+  it("lets the caller set an archived linked project's group label", async () => {
+    await link();
+    expect(getLinkTransfer(project.id)?.phase).toBe('archived');
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createLinkTransferBarrier({
+        findProject: (id) => (id === project.id ? project : null),
+        findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+      }),
+    );
+    app.use((req, _res, next) => {
+      (req as unknown as { authLocalOrgBypass: boolean }).authLocalOrgBypass = true;
+      next();
+    });
+    app.use(
+      createProjectGroupRoutes({
+        getProjects: () => [project],
+        findProject: (id) => (id === project.id ? project : null),
+      }),
+    );
+    const res = await request(app)
+      .put('/api/me/project-groups')
+      .send({ projectId: project.id, label: 'Work' });
+    expect(res.status).toBe(200);
+    expect(res.body.projects[project.id]).toBe('Work');
+    expect((await request(app).put(`/api/projects/${project.id}`).send({ name: 'x' })).status).toBe(
+      409,
+    );
   });
 
   it('lets the folder sync of an archived linked project through the gateway and barrier', async () => {
