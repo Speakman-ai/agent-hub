@@ -298,6 +298,9 @@ function authOwnerRequest(auth: WsAuthResult): OwnerResolvable {
     // Global API key, bundled-local, and fully-open installs have no per-user
     // id. Mirror the chat WS localBypass so their handshake stays usable.
     authViaApiKey: Boolean(auth.viaApiKey) || !auth.userId,
+    // The bundled-local handshake names the signed-in user when auth.json has
+    // one, but the desktop runner's session rows carry no owner.
+    authLocalOrgBypass: Boolean(auth.localBypass),
   };
 }
 

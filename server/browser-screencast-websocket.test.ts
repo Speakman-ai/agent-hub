@@ -161,6 +161,40 @@ describe('agent browser WebSocket route', () => {
     expect(host.attached).toEqual([]);
   });
 
+  it('passes the bundled-local bypass to ownership when the handshake names a user', async () => {
+    const owns = vi.fn((req: { authLocalOrgBypass?: boolean } | undefined) =>
+      Boolean(req?.authLocalOrgBypass),
+    );
+    const { url } = await makeHarness({
+      authenticate: () => ({
+        ok: true,
+        subject: 'local',
+        role: 'Owner',
+        userId: 'user-1',
+        localBypass: true,
+      }),
+      userOwnsSession: owns,
+    });
+    const ws = await connect(url);
+    ws.close();
+    expect(owns).toHaveBeenCalledWith(
+      expect.objectContaining({ authUserId: 'user-1', authLocalOrgBypass: true }),
+      'owned',
+    );
+  });
+
+  it('does not grant the local bypass to an ordinary signed-in user', async () => {
+    const owns = vi.fn((req: { authLocalOrgBypass?: boolean } | undefined) =>
+      Boolean(req?.authLocalOrgBypass),
+    );
+    const { url } = await makeHarness({ userOwnsSession: owns });
+    await expect(rejectedStatus(url)).resolves.toBe(404);
+    expect(owns).toHaveBeenCalledWith(
+      expect.objectContaining({ authUserId: 'user-1', authLocalOrgBypass: false }),
+      'owned',
+    );
+  });
+
   it('masks a foreign session as 404', async () => {
     const { url, host } = await makeHarness({ userOwnsSession: () => false });
     await expect(rejectedStatus(url)).resolves.toBe(404);
