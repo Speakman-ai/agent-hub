@@ -16,6 +16,10 @@ import {
   resolveRoute,
   HubGatewayError,
   hubGatewayStatus,
+  hubGatewayRejectedSignIns,
+  hubGatewayTransportStatus,
+  setHubGatewayStatus,
+  setHubGatewayStatusListener,
   localAgentId,
   localRedirectLocation,
   lookupGatewayOwners,
@@ -1589,6 +1593,7 @@ describe('status route and helpers', () => {
         hubUrl: HUB_A,
         remoteProjectId: 'acme',
         status: 'offline',
+        rejectedSignIns: [],
       },
       {
         projectId: 'local-b',
@@ -1596,8 +1601,69 @@ describe('status route and helpers', () => {
         hubUrl: HUB_B,
         remoteProjectId: 'beta',
         status: 'unknown',
+        rejectedSignIns: [],
       },
     ]);
+  });
+
+  it('ignores a rejection of a key a new sign-in replaced, and retries with the new key', async () => {
+    {
+      const target = { project: projects[0], link: projects[0].remoteLink! };
+      setHubGatewayStatus(target, 'signed_out', 'live', 'old');
+      let hubId = 'old';
+      const marked: string[] = [];
+      setRemoteHubBridge({
+        available: () => true,
+        request: (async (op: string, args: { url: string; hubId?: string }) => {
+          if (op === 'getKey') return { url: args.url, hubId, key: `key-${hubId}` };
+          if (op === 'markSignedOut') {
+            marked.push(args.hubId ?? '');
+            return {};
+          }
+          throw new Error(`unexpected op ${op}`);
+        }) as RemoteHubBridge['request'],
+      });
+      fakeHubs({
+        [HUB_A]: {
+          'GET /api/projects/acme/board': (init) => {
+            if (new Headers(init.headers).get('X-API-Key') === 'key-new') return json({ ok: 1 });
+            // The person signs in while the old key's request is out.
+            hubId = 'new';
+            return json({ error: 'no' }, 401);
+          },
+        },
+      });
+      const res = await request(makeApp()).get('/api/projects/local-a/board');
+      expect(res.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(marked).toEqual(['old']);
+      // Only the live rejection of the old key is held.
+      expect(hubGatewayRejectedSignIns(target)).toEqual(['old']);
+      expect(hubGatewayTransportStatus(target, 'rest')).toBe('ok');
+    }
+  });
+
+  it('names the rejected sign-in and tells the UI when another key is rejected', () => {
+    const events: Array<[string, string, string[]]> = [];
+    try {
+      const target = { project: projects[0], link: projects[0].remoteLink! };
+      setHubGatewayStatusListener((id, status, ids) => events.push([id, status, ids]));
+      setHubGatewayStatus(target, 'signed_out', 'live', 'h1');
+      // The person signs in again (h2) and that key is refused too, with no ok between.
+      setHubGatewayStatus(target, 'signed_out', 'live', 'h2');
+      setHubGatewayStatus(target, 'signed_out', 'rest', 'h2');
+      expect(hubGatewayRejectedSignIns(target)).toEqual(['h2']);
+      expect(events).toEqual([
+        ['local-a', 'signed_out', ['h1']],
+        ['local-a', 'signed_out', ['h2']],
+      ]);
+      setHubGatewayStatus(target, 'ok', 'live');
+      setHubGatewayStatus(target, 'ok', 'rest');
+      expect(hubGatewayRejectedSignIns(target)).toEqual([]);
+      expect(events.at(-1)).toEqual(['local-a', 'ok', []]);
+    } finally {
+      setHubGatewayStatusListener(null);
+    }
   });
 
   it('rewrites nested ids and leaves other projects alone', () => {

@@ -3749,7 +3749,7 @@ function HubApp({
           break;
 
         case 'hub_gateway_status':
-          applyHubGatewayStatus(data.projectId, data.status);
+          applyHubGatewayStatus(data.projectId, data.status, data.rejectedSignIns);
           break;
 
         case 'remote_hubs_updated':

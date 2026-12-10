@@ -270,6 +270,16 @@ export async function remoteHubFetch(
   init: RequestInit = {},
   fetchImpl: typeof fetch = fetch,
 ): Promise<Response> {
+  return (await remoteHubFetchAs(hubUrl, path, init, fetchImpl)).res;
+}
+
+/** `remoteHubFetch`, plus the id of the saved sign-in whose key was sent. */
+export async function remoteHubFetchAs(
+  hubUrl: string,
+  path: string,
+  init: RequestInit = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ res: Response; hubId?: string }> {
   const base = hubUrl.replace(/\/+$/, '');
   const { key, hubId } = await getRemoteHubCredential(base);
   const headers = new Headers(init.headers);
@@ -288,7 +298,25 @@ export async function remoteHubFetch(
       hubId,
     ).catch(() => {});
   }
-  return res;
+  return { res, hubId };
+}
+
+/**
+ * True when the key of sign-in `hubId` has since been replaced by a new
+ * sign-in to the Hub, so a rejection of it says nothing about the Hub now.
+ * False when unsure (no id, or no usable sign-in now).
+ */
+export async function remoteHubCredentialSuperseded(
+  url: string,
+  hubId: string | undefined,
+): Promise<boolean> {
+  if (!hubId) return false;
+  try {
+    const current = await getRemoteHubCredential(url.replace(/\/+$/, ''));
+    return !!current.hubId && current.hubId !== hubId;
+  } catch {
+    return false;
+  }
 }
 
 /**

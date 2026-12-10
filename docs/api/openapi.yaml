@@ -50365,12 +50365,18 @@ paths:
                             - offline
                             - signed_out
                           description: Result of the last forwarded call; `unknown` before the first.
+                        rejectedSignIns:
+                          type: array
+                          items:
+                            type: string
+                          description: "For `signed_out`: ids of the saved sign-ins (`GET /api/local/remote-hubs`) whose key the Hub refused, when known. A new sign-in gets a new id. Empty for other statuses."
                       required:
                         - projectId
                         - hub
                         - hubUrl
                         - remoteProjectId
                         - status
+                        - rejectedSignIns
                 required:
                   - projects
         "404":

@@ -9,6 +9,11 @@ export interface HubGatewayProjectState {
   status: HubGatewayStatus;
   /** Hub host, when the project list said it. */
   hub: string | null;
+  /**
+   * For `signed_out`: ids of the saved sign-ins whose key the Hub refused,
+   * when the local server knew them. A new sign-in gets a new id.
+   */
+  rejectedSignIns?: string[];
 }
 
 const STATUSES = new Set<HubGatewayStatus>(['unknown', 'ok', 'offline', 'signed_out']);
@@ -34,15 +39,36 @@ export function hubGatewayState(
   return projectId ? (states.get(projectId) ?? null) : null;
 }
 
+function idsOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+function stateOf(
+  status: HubGatewayStatus,
+  hub: string | null,
+  rejectedSignIns: unknown,
+): HubGatewayProjectState {
+  const ids = status === 'signed_out' ? idsOf(rejectedSignIns) : [];
+  return ids.length ? { status, hub, rejectedSignIns: ids } : { status, hub };
+}
+
+const sameIds = (a: string[] | undefined, b: string[] | undefined) =>
+  (a ?? []).join(',') === (b ?? []).join(',');
+
 /** A `hub_gateway_status` event. Unknown shapes are ignored. */
-export function applyHubGatewayStatus(projectId: unknown, status: unknown): void {
+export function applyHubGatewayStatus(
+  projectId: unknown,
+  status: unknown,
+  rejectedSignIns?: unknown,
+): void {
   if (typeof projectId !== 'string' || !STATUSES.has(status as HubGatewayStatus)) return;
   liveVersion += 1;
   liveAt.set(projectId, liveVersion);
   const prev = states.get(projectId);
-  if (prev?.status === status) return;
+  const next = stateOf(status as HubGatewayStatus, prev?.hub ?? null, rejectedSignIns);
+  if (prev?.status === next.status && sameIds(prev.rejectedSignIns, next.rejectedSignIns)) return;
   states = new Map(states);
-  states.set(projectId, { status: status as HubGatewayStatus, hub: prev?.hub ?? null });
+  states.set(projectId, next);
   emit();
 }
 
@@ -58,7 +84,12 @@ export function hubGatewaySeedToken(): number {
  * the request keeps that status (and stays, as it was linked after).
  */
 export function seedHubGatewayStatuses(
-  projects: Array<{ projectId?: unknown; status?: unknown; hub?: unknown }>,
+  projects: Array<{
+    projectId?: unknown;
+    status?: unknown;
+    hub?: unknown;
+    rejectedSignIns?: unknown;
+  }>,
   token: number,
 ): void {
   const newer = (projectId: string) => (liveAt.get(projectId) ?? 0) > token;
@@ -70,10 +101,14 @@ export function seedHubGatewayStatuses(
     if (typeof p.projectId !== 'string' || !STATUSES.has(p.status as HubGatewayStatus)) continue;
     const hub = typeof p.hub === 'string' ? p.hub : null;
     const prev = states.get(p.projectId);
-    next.set(p.projectId, {
-      status: newer(p.projectId) && prev ? prev.status : (p.status as HubGatewayStatus),
-      hub: hub ?? prev?.hub ?? null,
-    });
+    if (newer(p.projectId) && prev) {
+      next.set(p.projectId, { ...prev, hub: hub ?? prev.hub });
+      continue;
+    }
+    next.set(
+      p.projectId,
+      stateOf(p.status as HubGatewayStatus, hub ?? prev?.hub ?? null, p.rejectedSignIns),
+    );
   }
   states = next;
   emit();
@@ -111,7 +146,7 @@ export function clearHubSignedOut(host: string | null | undefined): void {
   const next = new Map(states);
   for (const [projectId, state] of states) {
     if (state.status !== 'signed_out' || state.hub?.toLowerCase() !== want) continue;
-    next.set(projectId, { ...state, status: 'unknown' });
+    next.set(projectId, { status: 'unknown', hub: state.hub });
     changed = true;
   }
   if (!changed) return;

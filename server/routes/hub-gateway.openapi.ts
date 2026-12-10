@@ -40,6 +40,10 @@ const GatewayProject = z.object({
   status: z.enum(['unknown', 'ok', 'offline', 'signed_out']).openapi({
     description: 'Result of the last forwarded call; `unknown` before the first.',
   }),
+  rejectedSignIns: z.array(z.string()).openapi({
+    description:
+      'For `signed_out`: ids of the saved sign-ins (`GET /api/local/remote-hubs`) whose key the Hub refused, when known. A new sign-in gets a new id. Empty for other statuses.',
+  }),
 });
 
 registerPath({

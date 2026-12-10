@@ -74,11 +74,24 @@ function hubLabel(url: string, label?: string | null): string {
 }
 
 /**
- * The header status of a Hub. The saved sign-in decides signed in or out (it
- * is refreshed after every sign-in and every rejected key), so a stale
- * gateway `signed_out` from before a new sign-in does not hold the Hub
- * signed out. Offline comes from the gateway's live view, or from the saved
- * record when no project has reached the Hub since.
+ * Whether the gateway saw the Hub refuse the key of `saved` itself. The
+ * gateway reports a rejected key before the saved record is updated, so this
+ * marks the Hub at once; a rejection of a key a new sign-in has replaced names
+ * the old sign-in's id and leaves the new one alone.
+ */
+export function gatewayRejectedSignIn(
+  saved: Pick<SavedHubSignIn, 'id'>,
+  state: HubGatewayProjectState | null,
+): boolean {
+  return state?.status === 'signed_out' && !!state.rejectedSignIns?.includes(saved.id);
+}
+
+/**
+ * The header status of a Hub. The saved sign-in decides signed in or out,
+ * except that a gateway `signed_out` for any of its projects that names this
+ * sign-in's key marks the whole Hub signed out (the saved record catches up a
+ * moment later). Offline comes from the gateway's live view, or from the
+ * saved record when no project has reached the Hub since.
  */
 function headerStatus(
   saved: SavedHubSignIn | null,
@@ -89,6 +102,7 @@ function headerStatus(
   const anyOffline = states.some((s) => s?.status === 'offline');
   if (saved) {
     if (saved.status === 'signed_out') return 'signed_out';
+    if (states.some((s) => gatewayRejectedSignIn(saved, s))) return 'signed_out';
     if (!anyOk && (anyOffline || saved.status === 'unreachable')) return 'offline';
     return 'signed_in';
   }

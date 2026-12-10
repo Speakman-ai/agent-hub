@@ -54,6 +54,7 @@ import {
   hubGatewayTransportStatus,
   setHubGatewayStatus,
   setHubGatewayLinksListener,
+  hubGatewayRejectedSignIns,
   setHubGatewayStatusListener,
   toLocalIds,
   toRemoteIds,
@@ -65,6 +66,7 @@ import { eventSessionId } from './event-project-resolver.js';
 import {
   getRemoteHubCredential,
   markRemoteHubSignedOut,
+  remoteHubCredentialSuperseded,
   RemoteHubBridgeError,
 } from './remote-hubs.js';
 
@@ -169,6 +171,8 @@ interface Upstream {
    * project linked to this Hub later (or relinked) gets it too.
    */
   health: HubGatewayStatus;
+  /** For a `signed_out` health: the saved sign-in whose key was refused, when known. */
+  rejectedSignIn: string | null;
 }
 
 interface Sender {
@@ -229,8 +233,8 @@ export function createHubGatewayWs(
   const notLinked = new Map<string, number>();
   let closed = false;
 
-  setHubGatewayStatusListener((projectId: string, status: HubGatewayStatus) => {
-    deps.deliver({ type: HUB_GATEWAY_STATUS_EVENT, projectId, status });
+  setHubGatewayStatusListener((projectId, status, rejectedSignIns) => {
+    deps.deliver({ type: HUB_GATEWAY_STATUS_EVENT, projectId, status, rejectedSignIns });
   });
 
   setHubGatewayLinksListener(() => {
@@ -264,17 +268,25 @@ export function createHubGatewayWs(
     gatewayTargets(deps.getProjects).filter((t) => normHub(t.link.hubUrl) === key);
 
   // The live connection's own status; REST calls keep theirs (`hub-gateway.ts`).
-  const setStatus = (up: Upstream, status: HubGatewayStatus | null) => {
+  const setStatus = (
+    up: Upstream,
+    status: HubGatewayStatus | null,
+    rejectedSignIn: string | null = null,
+  ) => {
     up.health = status ?? 'unknown';
-    for (const t of targetsOnHub(up.key)) setHubGatewayStatus(t, status, 'live');
+    up.rejectedSignIn = status === 'signed_out' ? rejectedSignIn : null;
+    for (const t of targetsOnHub(up.key)) {
+      setHubGatewayStatus(t, status, 'live', up.rejectedSignIn);
+    }
   };
 
-  /** Give every project now linked to the Hub the connection's current health. */
+  /**
+   * Give every project now linked to the Hub the connection's current health
+   * (a no-op, with no event, where it already has it).
+   */
   const applyHealth = (up: Upstream) => {
     for (const t of targetsOnHub(up.key)) {
-      if (hubGatewayTransportStatus(t, 'live') !== up.health) {
-        setHubGatewayStatus(t, up.health, 'live');
-      }
+      setHubGatewayStatus(t, up.health, 'live', up.rejectedSignIn);
     }
   };
 
@@ -317,7 +329,7 @@ export function createHubGatewayWs(
     up.state = 'signed_out';
     if (rejected) up.rejectedKey = rejected;
     failQueue(up);
-    setStatus(up, 'signed_out');
+    setStatus(up, 'signed_out', hubId ?? null);
     if (rejected) {
       void markRemoteHubSignedOut(
         up.baseUrl,
@@ -351,7 +363,7 @@ export function createHubGatewayWs(
     if (!isCurrent(up)) return;
     const hash = keyHash(key);
     if (up.rejectedKey === hash) {
-      signedOut(up, null);
+      signedOut(up, null, hubId);
       return;
     }
     let authRejected = false;
@@ -421,7 +433,19 @@ export function createHubGatewayWs(
       }
       // The Hub accepts the upgrade and then closes 4401 for a dead key.
       if (authRejected || code === 4401) {
-        signedOut(up, hash, hubId);
+        // A key replaced by a new sign-in meanwhile: connect with the new one
+        // instead of reporting the Hub signed out.
+        up.state = 'retrying';
+        void remoteHubCredentialSuperseded(up.baseUrl, hubId).then((superseded) => {
+          if (!isCurrent(up) || up.state !== 'retrying') return;
+          if (!superseded) {
+            signedOut(up, hash, hubId);
+            return;
+          }
+          up.state = 'idle';
+          up.attempt = 0;
+          void connect(up);
+        });
         return;
       }
       up.state = 'retrying';
@@ -450,6 +474,7 @@ export function createHubGatewayWs(
         rejectedKey: null,
         checkingKey: false,
         health: 'unknown',
+        rejectedSignIn: null,
       };
       upstreams.set(key, up);
       void connect(up);
@@ -802,6 +827,7 @@ export function createHubGatewayWs(
         type: HUB_GATEWAY_STATUS_EVENT,
         projectId: t.project.id,
         status: hubGatewayStatus(t),
+        rejectedSignIns: hubGatewayRejectedSignIns(t),
       })),
     close() {
       closed = true;

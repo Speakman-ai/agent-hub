@@ -287,7 +287,14 @@ describe('loadDesktopStartupChoice', () => {
     // The Hub rejected the key over the live connection; the saved record
     // still reads ok because it is updated after the status is published.
     deps.listHubGatewayProjects.mockResolvedValue({
-      projects: [{ projectId: 'billing', status: 'signed_out', hub: 'hub.acme.dev' }],
+      projects: [
+        {
+          projectId: 'billing',
+          status: 'signed_out',
+          hub: 'hub.acme.dev',
+          rejectedSignIns: ['h1'],
+        },
+      ],
     });
     expect(await loadDesktopStartupChoice(projects, null, deps)).toEqual({
       kind: 'fallback',
