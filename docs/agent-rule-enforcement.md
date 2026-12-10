@@ -23,6 +23,11 @@ new enforceable rules to the existing mechanisms: ESLint rules in
 `server/finalize/spawn-guards/git` (never a repo git hook, so platform git
 calls are unaffected).
 
+A rule that stays prose goes in `.agent-hub/rules/<name>.md`, scoped with
+`globs` to the code it covers, not appended to CLAUDE.md, which every turn
+pays for. The Hub inlines such a rule only when its files are in play and
+lists it in the Rules index otherwise (`server/rules-resolver.ts`).
+
 ## Git and shipping
 
 | Rule                                                               | Source                    | Class  | Enforced by                                                 |
