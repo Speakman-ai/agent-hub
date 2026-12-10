@@ -3338,6 +3338,7 @@ const {
   wss: chatWss,
 } = createWebSocket(server, {
   hubGateway: hubGatewayWs,
+  isRunnerSession: LOCAL_MODE ? (id) => isRunnerSessionRow(id) : undefined,
   getProjects,
   handleChat: (ws: unknown, msg: ChatMessage) => handleChat!(ws as WebSocketLike | null, msg),
   handleCancel,

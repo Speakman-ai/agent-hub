@@ -219,15 +219,21 @@ export function isRunnerSession(projectId: string, sessionId: string, db = getDb
     .get(sessionId, projectId);
 }
 
+const runnerRowStmts = new WeakMap<Database.Database, Database.Statement>();
+
 /**
  * Whether this local row is the copy the desktop runner runs a Hub session's
  * turns in, in any project. The session itself lives on the Hub.
  */
 export function isRunnerSessionRow(sessionId: string, db = getDb()): boolean {
-  initialize(db);
-  return !!db
-    .prepare('SELECT 1 FROM project_link_runner_sessions WHERE session_id = ?')
-    .get(sessionId);
+  // Called for every live event in the desktop app, so the statement is reused.
+  let stmt = runnerRowStmts.get(db);
+  if (!stmt) {
+    initialize(db);
+    stmt = db.prepare('SELECT 1 FROM project_link_runner_sessions WHERE session_id = ?');
+    runnerRowStmts.set(db, stmt);
+  }
+  return !!stmt.get(sessionId);
 }
 
 /** The linked local project a desktop runner row runs for, or null when it is not one. */

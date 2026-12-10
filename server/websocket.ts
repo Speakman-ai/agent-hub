@@ -57,6 +57,7 @@ import {
   type RelayDeliveryOptions,
 } from './hub-gateway-ws.js';
 import { gatewayHubOfProject } from './hub-gateway.js';
+import { relayedSessionId } from './hub-gateway-ws.js';
 import { ACTIVE_PROJECT_FRAME, HUB_LEVEL_EVENT_TYPES } from '../shared/utils/hubLevelSurfaces.js';
 
 function isSharedReadableSession(sessionId: string): boolean {
@@ -81,6 +82,18 @@ import { subscribeLogTail } from './logs/log-tail.js';
 import { incLogMetric } from './logs/log-metrics.js';
 
 /** Per-client cap: a slow subscriber can never grow an unbounded JS queue. */
+/**
+ * Events about state on this machine (background shells, the dev preview),
+ * which a runner session still sends to the window from its local row. The
+ * terminal has its own socket and sends nothing through `broadcast`.
+ */
+export const MACHINE_OWNED_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'background_shell_update',
+  'background_shell_log',
+  'background-shells-snapshot',
+  'agenthub_preview',
+]);
+
 export const MAX_LOG_TAIL_BUFFER_RECORDS = 1_000;
 /** Stop calling ws.send when the underlying socket is already backpressured. */
 export const MAX_LOG_TAIL_SOCKET_BUFFERED_BYTES = 1_000_000;
@@ -200,6 +213,7 @@ export default function createWebSocket(
     getBackgroundShellSnapshotRuntime,
     subscribeLogTail: subscribeCommittedLogs = subscribeLogTail,
     hubGateway,
+    isRunnerSession,
   } = deps;
 
   // The writer invokes this only after its SQLite transaction commits. One
@@ -505,10 +519,21 @@ export default function createWebSocket(
     return row?.hidden === 1;
   });
 
+  // A Hub session run on this machine reaches the window through the Hub
+  // relay (`deliverRelayed`). Its local runner row would otherwise stream the
+  // same turn a second time, untagged. Only state that lives on this machine
+  // stays local.
+  const isRunnerSessionOnlyFromHub = (data: Record<string, unknown>): boolean => {
+    if (!isRunnerSession) return false;
+    if (typeof data.type === 'string' && MACHINE_OWNED_EVENT_TYPES.has(data.type)) return false;
+    const sessionId = relayedSessionId(data);
+    return !!sessionId && isRunnerSession(sessionId);
+  };
+
   function broadcast(rawData: Record<string, unknown>): void {
     const data = tagSidebarBroadcast(rawData);
     const msg = JSON.stringify(data);
-    if (data.suppressWebSocket !== true) {
+    if (data.suppressWebSocket !== true && !isRunnerSessionOnlyFromHub(data)) {
       const perViewer = viewerSerializer(data, msg);
       const hubLevel = typeof data.type === 'string' && HUB_LEVEL_EVENT_TYPES.has(data.type);
       wss.clients.forEach((client: WsClient) => {
