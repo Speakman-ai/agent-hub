@@ -4611,8 +4611,13 @@ export const api = {
 
   // Epics
   getProjectDesktopRunners: (projectId: string) =>
-    fetchJSON<{ runners: SectionRunner[] }>(
+    fetchJSON<{ runners: SectionRunner[]; detachedMachineIds?: string[] }>(
       `/projects/${encodeURIComponent(projectId)}/desktop-runners`,
+    ),
+  detachProjectMachine: (projectId: string, machineId: string) =>
+    fetchJSON<{ ok: true; machineId: string }>(
+      `/projects/${encodeURIComponent(projectId)}/desktop-runners/${encodeURIComponent(machineId)}/detach`,
+      { method: 'POST' },
     ),
   moveSession: (sessionId: string, body: { to: 'cloud' } | { to: 'machine'; machineId: string }) =>
     fetchJSON<{ ok: true; message: string }>(`/sessions/${encodeURIComponent(sessionId)}/move`, {

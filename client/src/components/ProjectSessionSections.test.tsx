@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   localUi: false,
   machineId: null as string | null,
   getProjectDesktopRunners: vi.fn(),
+  detachProjectMachine: vi.fn(),
 }));
 vi.mock('../utils/api', () => ({ api: state }));
 vi.mock('../utils/codeMode', () => ({ isDesktopLocalUi: () => state.localUi }));
@@ -36,9 +37,37 @@ beforeEach(() => {
   state.localUi = false;
   state.machineId = null;
   state.getProjectDesktopRunners.mockReset().mockResolvedValue({ runners: [mac] });
+  state.detachProjectMachine.mockReset().mockResolvedValue({ ok: true, machineId: 'mac' });
 });
 
 describe('project run sections', () => {
+  it('detaches an offline machine and moves its sessions under Cloud', async () => {
+    state.getProjectDesktopRunners.mockResolvedValue({ runners: [], detachedMachineIds: [] });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<ProjectSessionSections {...props()} />);
+    const machine = await screen.findByRole('region', { name: 'Ryan Mac' });
+    state.getProjectDesktopRunners.mockResolvedValue({ runners: [], detachedMachineIds: ['mac'] });
+    await act(async () =>
+      fireEvent.click(
+        within(machine).getByRole('button', { name: 'Detach Ryan Mac from this project' }),
+      ),
+    );
+    expect(confirm.mock.calls[0][0]).toContain('session stays and moves under Cloud');
+    expect(state.detachProjectMachine).toHaveBeenCalledWith('p', 'mac');
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Ryan Mac' })).not.toBeInTheDocument(),
+    );
+    expect(within(screen.getByRole('region', { name: 'Cloud' })).getByText('local')).toBeTruthy();
+    confirm.mockRestore();
+  });
+
+  it('offers no Detach on a connected machine with a linked folder', async () => {
+    render(<ProjectSessionSections {...props()} />);
+    const machine = await screen.findByRole('region', { name: 'Ryan Mac' });
+    await waitFor(() => expect(within(machine).queryByText(/not connected/)).toBeNull());
+    expect(within(machine).queryByRole('button', { name: /Detach/ })).toBeNull();
+  });
+
   it('creates a Hub session targeted at this desktop without a picker', async () => {
     state.localUi = true;
     state.machineId = 'mac';

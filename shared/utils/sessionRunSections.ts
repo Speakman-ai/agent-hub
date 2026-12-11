@@ -37,6 +37,12 @@ export interface SessionRunSection<S = SectionSession> {
   sessions: S[];
   createOptions: SectionCreateOptions;
   blockedReason: string | null;
+  /**
+   * The machine this section's Detach action removes from the project, or
+   * null when it cannot be detached (not a machine, or connected with a
+   * folder linked to the project).
+   */
+  detachMachineId: string | null;
 }
 
 /**
@@ -60,9 +66,12 @@ export function sessionRunSections<S extends SectionSession>({
   linkedDesktop = false,
   localAgent = null,
   hubUnavailable = null,
+  detachedMachineIds = [],
 }: {
   sessions?: S[];
   runners?: SectionRunner[];
+  /** Machines the viewer detached from the project: no section, their sessions go under Cloud. */
+  detachedMachineIds?: readonly string[];
   localOnly?: boolean;
   clientMachineId?: string | null;
   runnerError?: string | null;
@@ -82,6 +91,7 @@ export function sessionRunSections<S extends SectionSession>({
         sessions: linkedDesktop ? ownLocalSessions(sessions) : sessions,
         createOptions,
         blockedReason: null,
+        detachMachineId: null,
       },
     ];
   }
@@ -93,7 +103,9 @@ export function sessionRunSections<S extends SectionSession>({
     sessions: [],
     createOptions: hubPlace,
     blockedReason: hubBlocked,
+    detachMachineId: null,
   };
+  const detached = new Set(detachedMachineIds);
   const machines = new Map<string, SessionRunSection<S>>();
   const machine = (id: string, name?: string | null) => {
     const existing = machines.get(id);
@@ -114,12 +126,15 @@ export function sessionRunSections<S extends SectionSession>({
           : !runner.linked
             ? `${label} has no folder linked to this project. Link one in the desktop app first.`
             : null),
+      detachMachineId: runner?.linked ? null : id,
     };
     machines.set(id, section);
     return section;
   };
-  if (clientMachineId) machine(clientMachineId);
-  for (const runner of runners) machine(runner.machineId, runner.machineName);
+  if (clientMachineId && !detached.has(clientMachineId)) machine(clientMachineId);
+  for (const runner of runners) {
+    if (!detached.has(runner.machineId)) machine(runner.machineId, runner.machineName);
+  }
   // Machine sections are the viewer's own machines only. The Hub withholds
   // another person's machine (no id, `*_other_person` set), so whatever runs
   // there is listed under Cloud and never adds a section.
@@ -127,6 +142,7 @@ export function sessionRunSections<S extends SectionSession>({
     const mine =
       session.runner_kind === 'desktop' &&
       !!session.runner_machine_id &&
+      !detached.has(session.runner_machine_id) &&
       !isOtherPersonsMachine(session);
     const section = mine ? machine(session.runner_machine_id!, session.runner_machine_name) : cloud;
     section.sessions.push(session);
@@ -147,6 +163,7 @@ export function sessionRunSections<S extends SectionSession>({
       sessions: ownLocalSessions(localAgent.sessions),
       createOptions: { place: 'local', agentId: localAgent.agentId },
       blockedReason: null,
+      detachMachineId: null,
     });
   }
   return sections;

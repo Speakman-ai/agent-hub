@@ -79,6 +79,34 @@ describe('sessionRunSections', () => {
     expect(sections[2].blockedReason).toBe('Local sessions are turned off on Ryan Mac');
   });
 
+  it('offers Detach only on machines that are offline or have no linked folder', () => {
+    const offline = { ...local, id: 'offline', runner_machine_id: 'old' };
+    const sections = sessionRunSections({
+      sessions: [cloud, offline],
+      runners: [machine, { machineId: 'pc', machineName: 'PC', linked: false }],
+    });
+    expect(sections.map((s) => [s.key, s.detachMachineId])).toEqual([
+      ['cloud', null],
+      ['machine:mac', null],
+      ['machine:pc', 'pc'],
+      ['machine:old', 'old'],
+    ]);
+  });
+
+  it('drops detached machines and lists their sessions under Cloud', () => {
+    const offline = { ...local, id: 'offline', runner_machine_id: 'old' };
+    const sections = sessionRunSections({
+      clientMachineId: 'pc',
+      sessions: [cloud, local, offline],
+      runners: [machine, { machineId: 'pc', machineName: 'PC', linked: false }],
+      detachedMachineIds: ['old', 'pc'],
+    });
+    expect(sections.map((s) => s.key)).toEqual(['cloud', 'machine:mac']);
+    expect(sections[0].sessions).toEqual([cloud, offline]);
+    expect(sections[0].blockedReason).toBeNull();
+    expect(sections[1].sessions).toEqual([local]);
+  });
+
   it("never adds a section for another person's machine", () => {
     // As the Hub sends them to a viewer who does not own the machine.
     const theirSession = {

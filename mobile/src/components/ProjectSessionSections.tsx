@@ -1,5 +1,5 @@
 import React, { useEffect, useState, type ReactNode } from 'react';
-import { View, Text, TouchableOpacity } from 'react-native';
+import { Alert, View, Text, TouchableOpacity } from 'react-native';
 import { createUseSessionRunSections } from '@shared/hooks/useSessionRunSections';
 import {
   sessionRunSections,
@@ -71,6 +71,38 @@ export default function ProjectSessionSections({
         setBusy(false);
       }
     };
+    const detach = (section: SessionRunSection) => {
+      const machine = section.detachMachineId;
+      if (busy || !machine) return;
+      const count = section.sessions.length;
+      const moved = count
+        ? ` Its ${count === 1 ? 'session stays and moves' : `${count} sessions stay and move`} under Cloud.`
+        : '';
+      Alert.alert(
+        `Detach ${section.label}?`,
+        `Remove it from this project.${moved} It comes back if it connects with a folder linked to this project.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Detach',
+            style: 'destructive',
+            onPress: () => {
+              setBusy(true);
+              setError(null);
+              data
+                .detach(machine)
+                .catch((err: unknown) =>
+                  setError({
+                    agentId,
+                    message: err instanceof Error ? err.message : 'Could not detach the machine.',
+                  }),
+                )
+                .finally(() => setBusy(false));
+            },
+          },
+        ],
+      );
+    };
     return {
       sections,
       createDefault: () => {
@@ -94,6 +126,18 @@ export default function ProjectSessionSections({
                   <Text style={{ flex: 1, fontSize: 11, color: colors.gray500 }}>
                     {section.label}
                   </Text>
+                  {section.detachMachineId && (
+                    <TouchableOpacity
+                      disabled={busy}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Detach ${section.label} from this project`}
+                      testID={`session-section-detach-${agentId}-${section.key}`}
+                      onPress={() => detach(section)}
+                      style={{ padding: 10 }}
+                    >
+                      <Text style={{ color: colors.gray400, fontSize: 11 }}>Detach</Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     disabled={busy}
                     accessibilityRole="button"
