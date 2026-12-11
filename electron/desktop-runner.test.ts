@@ -275,45 +275,6 @@ describe('desktop runner (Electron main)', () => {
     expect(socket.closedReason).toBe('Disconnected');
   });
 
-  describe('turns sent from another device', () => {
-    const typedTurn = {
-      type: 'turn' as const,
-      turnId: 't-1',
-      sessionId: 's1',
-      remoteProjectId: 'proj',
-      agentId: 'a',
-      engine: 'claude-code',
-      model: null,
-      message: 'hi',
-      systemPrompt: 'sys',
-    };
-
-    it('shows one notice for a message typed elsewhere, none for this machine or automation', async () => {
-      const onTurnFromOtherDevice = vi.fn();
-      const t = setup({ onTurnFromOtherDevice });
-      t.runner.sync();
-      const socket = await connected(t);
-      socket.receive({ ...typedTurn, sentFrom: { machineId: null, sessionName: 'Fix build' } });
-      expect(onTurnFromOtherDevice).toHaveBeenCalledTimes(1);
-      expect(onTurnFromOtherDevice).toHaveBeenCalledWith({
-        hubUrl: HUB.url,
-        sessionId: 's1',
-        sessionName: 'Fix build',
-      });
-      socket.receive({ ...typedTurn, turnId: 't-2', sentFrom: { machineId: 'machine-2' } });
-      expect(onTurnFromOtherDevice).toHaveBeenCalledTimes(2);
-
-      socket.receive({ ...typedTurn, turnId: 't-3', sentFrom: { machineId: 'machine-1' } });
-      socket.receive({ ...typedTurn, turnId: 't-4' });
-      socket.receive({
-        ...typedTurn,
-        turnId: 't-5',
-        automation: { source: 'poller', actingForUserId: 'u1' },
-      });
-      expect(onTurnFromOtherDevice).toHaveBeenCalledTimes(2);
-    });
-  });
-
   it('skips signed-out Hubs', async () => {
     const t = setup({ hubs: () => [{ ...HUB, status: 'signed_out' }] });
     t.runner.sync();

@@ -365,17 +365,6 @@ export interface DesktopRunnerDeps {
    * unsaved buffers for the folder, so a worktree removal waits until it closes.
    */
   isCodeModeOpen?: (sessionId: string) => boolean;
-  /**
-   * A turn the owner typed on another device (web, mobile, another machine)
-   * is starting here. Main shows a notice so someone at this machine is not
-   * surprised. Called once per turn, never for this machine's own messages
-   * or for automation.
-   */
-  onTurnFromOtherDevice?: (turn: {
-    hubUrl: string;
-    sessionId: string;
-    sessionName: string | null;
-  }) => void;
 }
 
 export type HubScreencastFrame = Extract<
@@ -595,22 +584,6 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             message: `No folder on ${deps.machineName()} is linked to ${frame.remoteProjectId}.`,
           });
           return;
-        }
-        if (
-          frame.sentFrom &&
-          !frame.automation &&
-          !frame.review &&
-          frame.sentFrom.machineId !== deps.settings.machineId()
-        ) {
-          try {
-            deps.onTurnFromOtherDevice?.({
-              hubUrl: conn.hub.url,
-              sessionId: frame.sessionId,
-              sessionName: frame.sentFrom.sessionName ?? null,
-            });
-          } catch (err) {
-            logger.warn(`[desktop-runner] turn notice failed: ${(err as Error).message}`);
-          }
         }
         {
           const unavailable = () => {

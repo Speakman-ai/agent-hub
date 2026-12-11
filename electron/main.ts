@@ -32,11 +32,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile, fork, spawn, type ChildProcess } from 'child_process';
 import { mkdirSync, createWriteStream, type WriteStream, readFileSync, statSync } from 'fs';
-import {
-  createNotificationHandlers,
-  showNotification,
-  turnFromOtherDeviceNotice,
-} from './notifications.js';
+import { createNotificationHandlers, showNotification } from './notifications.js';
 import {
   createServerSupervisor,
   localServerBannerText,
@@ -435,8 +431,6 @@ const desktopRunner = createDesktopRunner({
   appVersion: () => app.getVersion(),
   // Read at call time: the Code view sessions are created further down.
   isCodeModeOpen: (sessionId) => codeModeSessions.sessions().includes(sessionId),
-  onTurnFromOtherDevice: ({ sessionName }) =>
-    showNotification(turnFromOtherDeviceNotice(sessionName, mainWindow)),
   pushBranch: (req) =>
     pushSessionBranch(
       {
@@ -1187,6 +1181,9 @@ function launchServerProcess() {
     // Loopback unless the owner turned on network access in Settings.
     AGENT_HUB_HOST: desktopServerHost(USER_DATA, process.env.AGENT_HUB_HOST),
     AGENT_HUB_SERVE_CLIENT: isDev ? '' : path.join(ROOT, 'client', 'dist'),
+    // The Hub gateway tags its upstream socket with it, so a message typed here
+    // is recorded on the Hub as coming from this machine.
+    AGENT_HUB_DESKTOP_MACHINE_ID: desktopRunnerSettings.machineId(),
   };
 
   let proc: ChildProcess;

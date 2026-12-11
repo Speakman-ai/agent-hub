@@ -1,11 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-  dedupKey,
-  pruneRecent,
-  recentNotifications,
-  DEDUP_WINDOW_MS,
-  turnFromOtherDeviceNotice,
-} from './notifications.js';
+import { dedupKey, pruneRecent, recentNotifications, DEDUP_WINDOW_MS } from './notifications.js';
 
 // We test the pure utility functions here. The Electron Notification class
 // is not available outside the Electron main process, so showNotification
@@ -60,15 +54,5 @@ describe('pruneRecent', () => {
   it('handles empty map', () => {
     expect(() => pruneRecent()).not.toThrow();
     expect(recentNotifications.size).toBe(0);
-  });
-});
-
-describe('turnFromOtherDeviceNotice', () => {
-  it('names the session and says the message came from another device', () => {
-    expect(turnFromOtherDeviceNotice('Fix build')).toMatchObject({
-      title: 'Fix build is running on this computer',
-      body: 'A message sent from another device started a turn here.',
-    });
-    expect(turnFromOtherDeviceNotice('  ').title).toBe('A session is running on this computer');
   });
 });
