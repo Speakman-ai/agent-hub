@@ -152,6 +152,11 @@ export function parseWsClientMachineId(url: string | undefined): string | null {
   return value && CLIENT_MACHINE_ID_RE.test(value) ? value : null;
 }
 
+/** A desktop machine id if it is well formed, else null. */
+export function validClientMachineId(value: string | null | undefined): string | null {
+  return value && CLIENT_MACHINE_ID_RE.test(value) ? value : null;
+}
+
 export function setWsClientMachineId(ws: AuthStampedWs, machineId: string | null): void {
   if (machineId) ws._clientMachineId = machineId;
 }

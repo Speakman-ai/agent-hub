@@ -125,6 +125,11 @@ export interface HubGatewayWsDeps extends HubGatewayDeps {
    * (created when this machine first runs one of its turns).
    */
   isRunnerSession?: (sessionId: string) => boolean;
+  /**
+   * This desktop machine's id. Every frame relayed upstream was typed here, so
+   * the Hub must record this machine as the sender rather than another device.
+   */
+  machineId?: () => string | null;
 }
 
 export interface HubGatewayWsOptions {
@@ -197,9 +202,10 @@ function keyHash(key: string): string {
   return createHash('sha256').update(key).digest('hex');
 }
 
-/** The Hub's chat socket URL for its base URL. */
-export function upstreamWsUrl(baseUrl: string): string {
-  return `${baseUrl.replace(/\/+$/, '').replace(/^http/i, 'ws')}/ws`;
+/** The Hub's chat socket URL for its base URL, tagged with this machine's id when known. */
+export function upstreamWsUrl(baseUrl: string, machineId?: string | null): string {
+  const url = `${baseUrl.replace(/\/+$/, '').replace(/^http/i, 'ws')}/ws`;
+  return machineId ? `${url}?machineId=${encodeURIComponent(machineId)}` : url;
 }
 
 /**
@@ -376,7 +382,7 @@ export function createHubGatewayWs(
     }
     let authRejected = false;
     let opened = false;
-    const ws = new WebSocket(upstreamWsUrl(up.baseUrl), {
+    const ws = new WebSocket(upstreamWsUrl(up.baseUrl, deps.machineId?.() ?? null), {
       headers: { 'X-API-Key': key },
       handshakeTimeout: connectTimeoutMs,
       followRedirects: false,

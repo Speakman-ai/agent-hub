@@ -1030,6 +1030,12 @@ describe('hub gateway websocket relay', () => {
     }
   });
 
+  it("tags the upstream with this machine's id so local messages are not from another device", async () => {
+    makeGateway({}, { machineId: () => 'machine-1' }).sync();
+    await waitFor(() => hub.sockets.length === 1);
+    expect(hub.requests[0].url).toBe('/ws?machineId=machine-1');
+  });
+
   it('closes the upstream when no UI socket is open', async () => {
     let clients = true;
     gw = createHubGatewayWs(

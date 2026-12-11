@@ -709,7 +709,7 @@ import {
   resumeEpicDispatchOnRunnerChanges,
 } from './autonomous.js';
 import { EpicManager, setEpicManager } from './epic-manager.js';
-import { getSessionOwner, setSessionOwner } from './session-ownership.js';
+import { getSessionOwner, setSessionOwner, validClientMachineId } from './session-ownership.js';
 import { configureReflector } from './reflector.js';
 import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { setEpicWorkerStarter } from './epic-worker-dispatch.js';
@@ -3348,6 +3348,7 @@ const hubGatewayWs = LOCAL_MODE
       deliver: (event, opts) => relayToUi?.(event, opts),
       hasLocalClients: () => localUiSockets?.() ?? false,
       isRunnerSession: (id) => isRunnerSessionRow(id),
+      machineId: () => validClientMachineId(process.env.AGENT_HUB_DESKTOP_MACHINE_ID),
     })
   : undefined;
 
