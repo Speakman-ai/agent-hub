@@ -35,6 +35,13 @@ describe('SessionSummarySidebar variant prop', () => {
     expect(screen.getByTestId('session-summary-toggle')).toHaveAttribute('aria-expanded', 'false');
   });
 
+  it('menu variant has no toggle and always shows the cards', async () => {
+    render(<SessionSummarySidebar sessionId="s-menu" isLive={false} variant="menu" />);
+    expect(screen.queryByTestId('session-summary-toggle')).not.toBeInTheDocument();
+    expect(await screen.findByText(/No PR linked/)).toBeInTheDocument();
+    expect(screen.getByTestId('session-summary-body').className).toMatch(/space-y-3/);
+  });
+
   it('sidebar variant uses flex flex-col w-full (no hidden)', () => {
     const { container } = render(
       <SessionSummarySidebar sessionId="s3" isLive={false} variant="sidebar" />,

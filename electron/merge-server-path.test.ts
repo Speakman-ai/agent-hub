@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import path from 'path';
-import { extraPathSegmentsForPlatform, mergeElectronServerPath } from './merge-server-path.js';
+import {
+  extraPathSegmentsForPlatform,
+  mergeElectronServerPath,
+  resolveDevNodeBinary,
+} from './merge-server-path.js';
 
 describe('extraPathSegmentsForPlatform', () => {
   it('includes Homebrew and user-local Unix paths', () => {
@@ -57,5 +61,34 @@ describe('mergeElectronServerPath', () => {
     const parts = merged.split(':');
     const optCount = parts.filter((p) => p === '/opt/homebrew/bin').length;
     expect(optCount).toBe(1);
+  });
+});
+
+describe('resolveDevNodeBinary', () => {
+  it('returns the first node found on the inherited PATH, not the merged one', () => {
+    const nvm = '/Users/u/.nvm/versions/node/v22.14.0/bin';
+    const exists = (p: string) =>
+      p === path.posix.join(nvm, 'node') || p === '/opt/homebrew/bin/node';
+    const resolved = resolveDevNodeBinary(`${nvm}:/opt/homebrew/bin:/usr/bin`, exists, 'darwin');
+    expect(resolved).toBe(path.posix.join(nvm, 'node'));
+  });
+
+  it('skips PATH entries without a node binary', () => {
+    const exists = (p: string) => p === '/usr/local/bin/node';
+    expect(resolveDevNodeBinary('/nowhere/bin:/usr/local/bin', exists, 'linux')).toBe(
+      '/usr/local/bin/node',
+    );
+  });
+
+  it('falls back to a bare "node" when nothing on PATH has one', () => {
+    expect(resolveDevNodeBinary('/a:/b', () => false, 'linux')).toBe('node');
+    expect(resolveDevNodeBinary(undefined, () => false, 'linux')).toBe('node');
+  });
+
+  it('looks for node.exe on Windows', () => {
+    const exists = (p: string) => p === path.win32.join('C:\\nodejs', 'node.exe');
+    expect(resolveDevNodeBinary('C:\\nodejs;C:\\other', exists, 'win32')).toBe(
+      path.win32.join('C:\\nodejs', 'node.exe'),
+    );
   });
 });

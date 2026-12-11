@@ -325,13 +325,6 @@ export default function CodeViewFrame({
         data-code-mode-files={active && controller.openFile ? '' : undefined}
         onClickCapture={onColumnClick}
       >
-        {active && chatFocused && !held && (
-          <div
-            data-testid="chat-focus-ring"
-            aria-hidden
-            className="pointer-events-none absolute inset-0 z-20 border-2 border-gh-accent"
-          />
-        )}
         {active ? (
           <div
             className="code-pane-tabs relative flex flex-shrink-0 items-stretch"

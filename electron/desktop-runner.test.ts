@@ -1,5 +1,5 @@
 import type { MachineReviewEngine } from '../shared/utils/engineStartFailure.js';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,7 @@ import {
   type DesktopRunnerSettings,
   type RunnerSocket,
 } from './desktop-runner.js';
+import { localSessionsTransportRefusal } from './hub-transport.js';
 import type { RemoteHubService } from './remote-hub-service.js';
 
 const KEY = `ahub_${'k'.repeat(43)}`;
@@ -76,6 +77,7 @@ class FakeSocket implements RunnerSocket {
 }
 
 function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
+  const off = new Set<string>();
   const allow = new Set(allowed);
   const automationOff = new Set<string>();
   const unsent = new Set<string>();
@@ -94,11 +96,13 @@ function memorySettings(allowed: string[] = []): DesktopRunnerSettings {
       if (cap === null) caps.delete(url);
       else caps.set(url, cap);
     },
-    isAllowed: (url) => allow.has(url),
+    // On by default, as the real settings are; a public plain-HTTP Hub is never on.
+    isAllowed: (url) => !off.has(url) && !localSessionsTransportRefusal(url),
     setAllowed: (url, on) => {
-      if (on) allow.add(url);
-      else allow.delete(url);
+      if (on) off.delete(url);
+      else off.add(url);
     },
+    migrateAllow: () => {},
     automatedTurnsAllowed: (url) => !automationOff.has(url),
     setAutomatedTurnsAllowed: (url, on) => {
       if (on) automationOff.delete(url);
@@ -160,11 +164,15 @@ async function connected(t: ReturnType<typeof setup>, index = 0): Promise<FakeSo
 }
 
 describe('desktop runner (Electron main)', () => {
-  it('opens no connection unless the user allowed local sessions for that Hub', async () => {
+  it('connects to a signed-in Hub by default and stops when the user turns local sessions off', async () => {
     const t = setup({ settings: memorySettings([]) });
     t.runner.sync();
+    await connected(t);
+    await vi.waitFor(() =>
+      expect(t.runner.status(HUB.url)).toMatchObject({ allowed: true, state: 'connected' }),
+    );
+    t.runner.setAllowed(HUB.url, false);
     await new Promise((r) => setTimeout(r, 5));
-    expect(t.sockets).toHaveLength(0);
     expect(t.runner.status(HUB.url)).toEqual({
       allowed: false,
       automatedTurns: true,
@@ -176,14 +184,56 @@ describe('desktop runner (Electron main)', () => {
     });
 
     t.runner.setAllowed(HUB.url, true);
-    const socket = await connected(t);
-    expect(t.runner.status(HUB.url)).toMatchObject({ allowed: true, state: 'connected' });
+    // The first socket was closed when the switch went off; this is the new one.
+    const socket = await connected(t, 1);
+    await vi.waitFor(() =>
+      expect(t.runner.status(HUB.url)).toMatchObject({ allowed: true, state: 'connected' }),
+    );
 
     t.runner.setAllowed(HUB.url, false);
     expect(socket.closedWith).toBe(1000);
     // The Hub reads this reason to refuse messages instead of queueing them.
     expect(socket.closedReason).toBe(DESKTOP_RUNNER_TURNED_OFF_REASON);
     expect(t.runner.status(HUB.url).state).toBe('off');
+  });
+
+  it('fails the turns the local server was running to the Hub when the server dies', async () => {
+    const t = setup();
+    t.runner.sync();
+    const socket = await connected(t);
+    const turn = (turnId: string) => ({
+      type: 'turn' as const,
+      turnId,
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      agentId: 'dev',
+      engine: 'claude-code',
+      model: null,
+      message: 'hi',
+      systemPrompt: 'sys',
+    });
+    socket.receive(turn('t1'));
+    socket.receive(turn('t2'));
+    // t1 finished normally before the server died.
+    t.runner.handleServerMessage({
+      type: DESKTOP_RUNNER_IPC_OUT,
+      hubUrl: HUB.url,
+      frame: { type: 'turn-done', turnId: 't1', sessionId: 's1' },
+    });
+    t.runner.localServerGone('exited with code 1');
+    const errors = socket.sent.filter((f) => f.type === 'turn-error');
+    expect(errors).toEqual([
+      expect.objectContaining({
+        turnId: 't2',
+        sessionId: 's1',
+        code: 'local_server_unavailable',
+        message: expect.stringMatching(/exited with code 1 during this turn/),
+      }),
+    ]);
+    for (const frame of socket.sent) expect(parseRunnerToHubFrame(frame).ok).toBe(true);
+    // Nothing is left to fail a second time.
+    t.runner.localServerGone('exited with code 1');
+    expect(socket.sent.filter((f) => f.type === 'turn-error')).toHaveLength(1);
   });
 
   it('refuses to allow local sessions for a public Hub over plain HTTP', () => {
@@ -195,7 +245,7 @@ describe('desktop runner (Electron main)', () => {
     t.runner.setAllowed(insecure.url, false);
   });
 
-  it('does not send the key to a public plain HTTP Hub that was already allowed', async () => {
+  it('never connects to, or sends the key to, a public plain HTTP Hub', async () => {
     const insecure = { ...HUB, url: 'http://hub.example.com' };
     const getKey = vi.fn(() => KEY);
     const t = setup({ settings: memorySettings([insecure.url]), hubs: () => [insecure], getKey });
@@ -203,8 +253,8 @@ describe('desktop runner (Electron main)', () => {
     await new Promise((r) => setTimeout(r, 5));
     expect(t.sockets).toHaveLength(0);
     expect(getKey).not.toHaveBeenCalled();
-    expect(t.runner.status(insecure.url)).toMatchObject({ state: 'stopped' });
-    expect(t.runner.status(insecure.url).message).toMatch(/plain HTTP/);
+    // Local sessions are off for it, whatever the settings file says.
+    expect(t.runner.status(insecure.url)).toMatchObject({ allowed: false, state: 'off' });
   });
 
   it('connects to a private-network Hub over plain HTTP', async () => {
@@ -1091,17 +1141,48 @@ describe('desktop runner settings', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('persists one machine id and the per-Hub opt-in, off by default', () => {
+  it('persists one machine id and local sessions per Hub, on by default and off once turned off', () => {
     let n = 0;
     const settings = createDesktopRunnerSettings(dir, () => `id-${++n}`);
     expect(settings.machineId()).toBe('id-1');
     expect(createDesktopRunnerSettings(dir, () => 'other').machineId()).toBe('id-1');
-    expect(settings.isAllowed('https://hub.example.com')).toBe(false);
-    settings.setAllowed('https://hub.example.com/', true);
-    expect(createDesktopRunnerSettings(dir).isAllowed('https://hub.example.com')).toBe(true);
-    settings.setAllowed('https://hub.example.com', false);
-    expect(settings.isAllowed('https://hub.example.com')).toBe(false);
+    expect(settings.isAllowed('https://hub.example.com')).toBe(true);
+    settings.setAllowed('https://hub.example.com/', false);
+    expect(createDesktopRunnerSettings(dir).isAllowed('https://hub.example.com')).toBe(false);
+    settings.setAllowed('https://hub.example.com', true);
+    expect(settings.isAllowed('https://hub.example.com')).toBe(true);
+    // A public Hub over plain HTTP stays off whatever the file says.
+    expect(settings.isAllowed('http://hub.example.com')).toBe(false);
     expect(readFileSync(path.join(dir, 'desktop-runner.json'), 'utf8')).not.toContain('ahub_');
+  });
+
+  it('keeps a Hub turned off under the old off-by-default settings off after upgrading', () => {
+    const file = path.join(dir, 'desktop-runner.json');
+    // What the previous release wrote: the user turned on one Hub, then
+    // turned off another (which deleted its entry).
+    writeFileSync(
+      file,
+      JSON.stringify({ machineId: 'm-1', allow: { 'https://on.example.com': true } }),
+    );
+    const settings = createDesktopRunnerSettings(dir);
+    // Before the migration runs, the old meaning still holds.
+    expect(settings.isAllowed('https://off.example.com')).toBe(false);
+    expect(settings.isAllowed('https://on.example.com')).toBe(true);
+    settings.migrateAllow(['https://off.example.com/', 'https://on.example.com']);
+    const after = createDesktopRunnerSettings(dir);
+    expect(after.isAllowed('https://off.example.com')).toBe(false);
+    expect(after.isAllowed('https://on.example.com')).toBe(true);
+    // A Hub signed in after the upgrade gets the new default.
+    expect(after.isAllowed('https://new.example.com')).toBe(true);
+    // Migrating again changes nothing, and switches work in the new format.
+    after.migrateAllow(['https://new.example.com']);
+    expect(after.isAllowed('https://new.example.com')).toBe(true);
+    after.setAllowed('https://off.example.com', true);
+    expect(after.isAllowed('https://off.example.com')).toBe(true);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
+      machineId: 'm-1',
+      allowFormat: 2,
+    });
   });
 
   it('keeps automated turns on by default and stores turning them off per Hub', () => {

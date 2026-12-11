@@ -95,8 +95,8 @@ function fakeWindow(log: string[]): FakeWindow {
     togglePanel: () => {
       w.panelCalls.push('toggle');
     },
-    toggleBrowser: () => {
-      w.panelCalls.push('toggle-browser');
+    toggleBrowser: (show?: boolean) => {
+      w.panelCalls.push(show === undefined ? 'toggle-browser' : `toggle-browser:${show}`);
     },
     openInBrowser: (url) => {
       w.panelCalls.push(`browse ${url}`);
@@ -234,6 +234,17 @@ describe('Code views', () => {
     h.windows[0].hasFocus = true;
     expect(h.manager.toggleBrowser()).toBe(true);
     expect(h.windows[0].panelCalls).toEqual(['toggle-browser']);
+  });
+
+  it("shows the session window's browser once its editor is up", async () => {
+    const h = setup();
+    expect(h.manager.showBrowser('s-1')).toEqual({
+      ok: false,
+      error: 'The Code view for this session is closed.',
+    });
+    await h.manager.open(TARGET);
+    expect(h.manager.showBrowser('s-1')).toEqual({ ok: true });
+    expect(h.windows[0].panelCalls).toContain('toggle-browser:true');
   });
 
   it("opens a suggested URL in the session window's browser", async () => {
@@ -637,6 +648,27 @@ describe('editor bridge registration', () => {
     );
     windows[0].close();
     expect(workspaces.remove).toHaveBeenCalledWith('/data/w.code-workspace');
+  });
+
+  it("gives a local session's window the editor's own sidebar through its workspace file", async () => {
+    const b = bridge(Promise.resolve({ 'agentHub.bridge.token': 'tok' }));
+    const workspaces = {
+      write: vi.fn(async () => '/data/w.code-workspace'),
+      remove: vi.fn(async () => {}),
+    };
+    const { manager } = setup({ editorBridge: { register: b.register }, workspaces });
+    expect(await manager.open({ ...TARGET, hub: 'local', waitForEditor: true })).toEqual({
+      ok: true,
+    });
+    expect(workspaces.write).toHaveBeenCalledWith({
+      key: owner('s-1'),
+      folder: FOLDER,
+      settings: {
+        'agentHub.bridge.token': 'tok',
+        'workbench.activityBar.location': 'default',
+        'agentHub.editorSidebar': 'editor',
+      },
+    });
   });
 
   it('revokes the token when the window closes', async () => {
@@ -1151,6 +1183,20 @@ describe('Code view close, quit and routed commands', () => {
     expect(windows[0].panelCalls).toContain('editor');
   });
 
+  it('runs a background command without focusing the editor', async () => {
+    const { manager, windows, push } = guarded();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    windows[0].panelCalls.length = 0;
+    expect(
+      await manager.runCommand('s-1', 'agentHub.browser.showInBackground', { focus: false }),
+    ).toEqual({ ok: true });
+    expect(push).toHaveBeenCalledWith('s-1', {
+      type: 'runCommand',
+      command: 'agentHub.browser.showInBackground',
+    });
+    expect(windows[0].panelCalls).not.toContain('editor');
+  });
+
   it('refuses a command not on the allowlist without pushing', async () => {
     const { manager, push } = guarded();
     await manager.open({ ...TARGET, waitForEditor: true });
@@ -1192,9 +1238,14 @@ describe('Code views: debug browser lookup for agent tools', () => {
     expect(h.manager.debugBrowserFor('s-1', 'https://other.example.com')).toBeNull();
     expect(h.manager.debugBrowserFor('s-1', null)).toBeNull();
     expect(h.manager.debugBrowserFor('s-2', TARGET.hubUrl)).toBeNull();
-    // A local session's window is found without a Hub, and only that way.
+    // A window the local UI opened answers for its session without a Hub, and
+    // for the Hub the local server says the session runs for (a Hub session
+    // opened from the local UI).
     expect(h.manager.debugBrowserFor('s-local', null)?.browser).toBe(browsers[1]);
-    expect(h.manager.debugBrowserFor('s-local', TARGET.hubUrl)).toBeNull();
+    expect(h.manager.debugBrowserFor('s-local', TARGET.hubUrl)?.browser).toBe(browsers[1]);
+    expect(h.manager.debugBrowserFor('s-local', 'https://other.example.com')?.browser).toBe(
+      browsers[1],
+    );
     h.windows[0].close();
     expect(h.manager.debugBrowserFor('s-1', TARGET.hubUrl)).toBeNull();
   });

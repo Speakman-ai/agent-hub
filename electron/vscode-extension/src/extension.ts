@@ -31,6 +31,7 @@ import { registerBrowserTab } from './browser-tab.js';
 import { BROWSER_TAB_COMMANDS } from '../../code-mode-editor-protocol.js';
 import { automatedTurnStatus, STOP_AUTOMATED_TURN_COMMAND } from './automated-turn.js';
 import { CI_COMMANDS, registerCiFailures, type FailedChecks } from './ci-diagnostics.js';
+import { revealEditorSidebar } from './editor-sidebar.js';
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
 import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
@@ -74,6 +75,7 @@ export const COMMANDS = {
   ...CI_COMMANDS,
   ...COMPLETION_COMMANDS,
   browserShow: BROWSER_TAB_COMMANDS.show,
+  browserShowInBackground: BROWSER_TAB_COMMANDS.showInBackground,
   browserClose: BROWSER_TAB_COMMANDS.close,
 } as const;
 
@@ -148,6 +150,14 @@ export function activate(
       (message) => void vscode.window.showInformationMessage(message),
     ).catch(() => {});
   }
+
+  // A local session's window shows the editor's own sidebar; ah3 starts with
+  // it hidden, so the first open of the workspace reveals the Explorer.
+  void revealEditorSidebar({
+    setting: options.setting ?? ((key) => vscode.workspace.getConfiguration().get(key)),
+    seen: context.workspaceState,
+    executeCommand: (command) => vscode.commands.executeCommand(command),
+  }).catch(() => {});
 
   let card: StatusCard = null;
   let branch: string | null = null;

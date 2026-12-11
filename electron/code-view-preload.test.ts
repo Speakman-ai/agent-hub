@@ -78,11 +78,13 @@ describe('preload codeView API', () => {
       'onState',
       'onToggleChat',
       'openFile',
+      'openUrl',
       'searchRefs',
       'setOverlayHidden',
       'setRect',
       'setShortcutsBlocked',
       'show',
+      'showBrowser',
       'snapshot',
     ]);
   });

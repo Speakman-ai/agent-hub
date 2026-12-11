@@ -143,7 +143,8 @@ export type CodeModeFolderResult = { ok: true; folder: string } | { ok: false; e
 /** A desktop-run session of a remote Hub, or (`local`) a session of the bundled server. */
 export type CodeModeFolderQuery =
   | { hubUrl: string; hubId: string | null; sessionId: string; remoteProjectId: string }
-  | { local: true; sessionId: string };
+  /** `projectId` is the local project the page showed the session under: a linked one names its Hub. */
+  | { local: true; sessionId: string; projectId?: string };
 
 /**
  * Asks the local server for a session's folder over the fork IPC channel.
@@ -175,7 +176,12 @@ export function createCodeModeFolderClient(deps: {
       try {
         sent = deps.send(
           'local' in query
-            ? { type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER, id, sessionId: query.sessionId }
+            ? {
+                type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
+                id,
+                sessionId: query.sessionId,
+                ...(query.projectId ? { projectId: query.projectId } : {}),
+              }
             : { type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER, id, ...query },
         );
       } catch {

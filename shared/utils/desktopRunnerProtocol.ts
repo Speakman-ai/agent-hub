@@ -3109,9 +3109,23 @@ export function parseHubToRunnerFrame(raw: unknown): ParseResult<HubToRunnerFram
 }
 
 /**
+ * Ports a listening app process holds that are never its page: debugger
+ * attach ports (debugpy, Node's inspector, JDWP) and the ephemeral range,
+ * which debug adapters and tooling pick at random. They stay in the ports
+ * list, but never become the preview's primary while another port exists.
+ */
+const NON_PAGE_PORTS = new Set([5678, 9229, 9230, 5005]);
+const EPHEMERAL_PORT_START = 49152;
+
+export function isLikelyPagePort(port: number): boolean {
+  return !NON_PAGE_PORTS.has(port) && port < EPHEMERAL_PORT_START;
+}
+
+/**
  * The port a desktop-run session's preview is on, or null when it is not
  * ready. With a configured dev-server port only that port counts (an API on
- * another port is not the preview); without one, the lowest listening port.
+ * another port is not the preview); without one, the lowest listening port
+ * that looks like a page (see isLikelyPagePort), else the lowest of all.
  * The runner, its agent tool and the Hub all decide readiness with this.
  */
 export function localPreviewPort(
@@ -3119,7 +3133,9 @@ export function localPreviewPort(
   configuredPort: number | null,
 ): number | null {
   if (configuredPort !== null) return ports.includes(configuredPort) ? configuredPort : null;
-  return ports.length > 0 ? Math.min(...ports) : null;
+  if (ports.length === 0) return null;
+  const pages = ports.filter(isLikelyPagePort);
+  return Math.min(...(pages.length > 0 ? pages : ports));
 }
 
 /**

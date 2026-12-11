@@ -150,17 +150,21 @@ import { ActiveTaskSessionsProvider } from './components/ActiveTaskSessionsConte
 import { sendCommandToTerminal } from './utils/terminalCommandBus';
 import LinkDesignModal from './components/LinkDesignModal';
 import SessionPreviewStartButton from './components/SessionPreviewStartButton';
+import CodeViewOpenBrowserButton from './components/CodeViewOpenBrowserButton';
 import SessionBranchPicker from './components/SessionBranchPicker';
 import { sessionAllowsUngatedPush } from './utils/finalizeAutomation';
 import AwsSsoLoginMenu from './components/AwsSsoLoginMenu';
 import SessionActionsMenu from './components/SessionActionsMenu';
 import useMediaQuery, { NARROW_VIEWPORT_QUERY } from './hooks/useMediaQuery';
 import SessionContextUsagePanel from './components/SessionContextUsagePanel';
+import { fetchPreviewRouting } from './utils/previewRouting';
 import {
   paneOpenStorageKey,
   clearSessionPreviewStorage,
   previewIdFromEvent,
   shouldShowSessionPreviewPane,
+  previewUrlForCodeView,
+  resolvePreviewBrowsingOrigin,
   previewStateApiPath,
   resolvePreviewHydration,
   LOCAL_PREVIEW_POLL_MS,
@@ -476,7 +480,11 @@ import {
 } from './components/codeview/LegacyCodeModePage';
 import { useCodeModePanelBridge } from './hooks/useCodeModePanelBridge';
 import { panelClickCapture } from './components/codeview/chatColumn';
-import { withoutSidePanes, type MainViewTarget } from './components/codeview/codeViewModel';
+import {
+  withoutSidePanes,
+  type MainViewTarget,
+  codeViewUsesEditorSidebar,
+} from './components/codeview/codeViewModel';
 import CodeViewTerminalDock from './components/codeview/CodeViewTerminalDock';
 import { ON_DEMAND_REVIEW_WINDOW_EVENT } from './hooks/useOnDemandReview';
 import { ON_DEMAND_REVIEW_EVENT } from '@shared/utils/onDemandReview';
@@ -943,6 +951,8 @@ function HubApp({
   const previewStartSeqRef = useRef<Record<string, any>>({});
   /** Sessions where the user clicked Stop — ignore late preview_failed WS noise. */
   const previewUserStoppedBySessionRef = useRef<Record<string, any>>({});
+  /** The preview address each session's Code view Browser tab was last opened on, so a running preview opens there once. */
+  const codeViewPreviewOpenedRef = useRef<Record<string, string>>({});
   const tearDownSessionPreviewRef = useRef<any>(null);
   // Tracks which agenthub:ask prompts the user has already answered in this
   // tab, so the picker renders as "Submitted" immediately after click. This is
@@ -4399,6 +4409,7 @@ function HubApp({
           }
           if (data.kind === 'preview_stopped') {
             delete previewUserStoppedBySessionRef.current[sid];
+            delete codeViewPreviewOpenedRef.current[sid];
             setPreviewEventBySession((prev: any) => {
               if (!prev[sid]) return prev;
               const next = { ...prev };
@@ -5785,6 +5796,37 @@ function HubApp({
     (codeView.changesOnScreen && activeChatProject?.id
       ? { projectId: activeChatProject.id }
       : null);
+  // A Code view has no preview pane beside it, so a ready preview opens in the
+  // session's Browser tab instead, once per address, the way the pane opens in
+  // Chat. The entry is cleared when the preview stops, so a restart reopens it.
+  useEffect(() => {
+    const ref = codeView.session;
+    const openUrl = codeView.openUrl;
+    if (!codeView.onScreen || !ref || !openUrl) return;
+    const sid = ref.sessionId;
+    const event = previewEventBySession[sid];
+    if (!event || event.kind !== 'preview') return;
+    let cancelled = false;
+    void fetchPreviewRouting().then((routing) => {
+      if (cancelled) return;
+      const url = previewUrlForCodeView(event, {
+        origin: resolvePreviewBrowsingOrigin(),
+        ...routing,
+      });
+      if (!url || codeViewPreviewOpenedRef.current[sid] === url) return;
+      codeViewPreviewOpenedRef.current[sid] = url;
+      void openUrl(url, { focus: false }).then((result) => {
+        if (result.ok) return;
+        // Not opened: a later change (the editor coming up) tries again.
+        if (codeViewPreviewOpenedRef.current[sid] === url)
+          delete codeViewPreviewOpenedRef.current[sid];
+        console.warn('[code-view] the preview did not open in the Browser tab:', result.error);
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [codeView.onScreen, codeView.session, codeView.openUrl, previewEventBySession]);
   /** Bumped when the board changes in the Code view's project: a card or epic target moves its base. */
   const [codeViewBoardTick, setCodeViewBoardTick] = useState(0);
   // The old preload is tied to one session. Never attach its editor to another chat.
@@ -8263,10 +8305,18 @@ function HubApp({
     sessionView: codeView.view,
   });
   const hubOnScreen = isHubRoute(currentView);
+  // A local session's editor shows its own sidebar, so the Hub keeps the sessions list.
+  const codeViewEditorSidebar =
+    codeView.onScreen &&
+    codeViewUsesEditorSidebar(codeView.session, {
+      localUi: isDesktopLocalUi(),
+      pageOrigin: typeof window !== 'undefined' ? window.location.origin : null,
+    });
   const sidebarContent = sidebarContentFor({
     view: topBarView,
     hasCodeSession: codeView.onScreen || codeView.changesOnScreen,
     hubActive: hubOnScreen,
+    codeSessionUsesEditorSidebar: codeViewEditorSidebar,
   });
   // The bar's project comes from the route, else from the active agent. Every
   // project choice must therefore land on an agent of that project or on a
@@ -8530,6 +8580,36 @@ function HubApp({
       ) : null}
     </>
   );
+  const openLinkedCard = (projectId: any, cardId: any) => {
+    if (!projectId) return;
+    if (cardId) setKanbanFocusCardId(cardId);
+    setCurrentView(`kanban:${projectId}`);
+    setSidebarOpen(false);
+  };
+  // With the desktop title bar the session summary (ticket, linked PR, skills)
+  // lives in its Session menu instead of a second header row.
+  const sessionSummaryMenu = desktopSessionBar ? (
+    <div className="border-t border-gh-borderMuted" data-testid="session-menu-summary">
+      <SessionSummarySidebar
+        sessionId={activeSessionId}
+        isLive={Boolean(streamingMsgId || activeTasks[activeSessionId])}
+        variant="menu"
+        onOpenPrDetail={handleOpenPrDetail}
+        onOpenCard={openLinkedCard}
+      />
+    </div>
+  ) : null;
+  // The Code view's Browser tab, opened from the title bar while the view is on screen.
+  const codeViewBrowserAction =
+    codeView.onScreen && codeView.showBrowser ? (
+      <CodeViewOpenBrowserButton
+        variant="toolbar"
+        previewEvent={previewEventBySession[activeSessionId]}
+        openUrl={codeView.openUrl}
+        showBrowser={codeView.showBrowser}
+        onError={(msg: string) => showToast(msg, 'error', 6000)}
+      />
+    ) : null;
   const sessionTopBar = (
     <TopBar
       desktopTitleBar={
@@ -8541,6 +8621,8 @@ function HubApp({
               finalizeAction: sessionFinalizeAction,
               finalizeStatus:
                 finalizeStatusBySession[activeSessionId] ?? activeSession?.finalize_status,
+              menuExtras: sessionSummaryMenu,
+              browserAction: codeViewBrowserAction,
             }
           : null
       }
@@ -8651,7 +8733,7 @@ function HubApp({
 
       <div className="flex w-full min-h-0 min-w-0 max-w-full flex-1 overflow-x-hidden">
         {/* Mobile sidebar overlay */}
-        {sidebarOpen && (
+        {sidebarOpen && !codeViewEditorSidebar && (
           <div
             {...workbenchOverlay}
             className="fixed inset-0 bg-black/50 z-40 md:hidden"
@@ -8662,7 +8744,7 @@ function HubApp({
         {/* Collapsed rail (desktop only) — lets users re-open the sidebar from
             any view after collapsing it. Hidden on mobile, which uses the
             slide-out drawer instead. */}
-        {shellMode === 'hub' && sidebarCollapsed && (
+        {shellMode === 'hub' && sidebarCollapsed && !codeViewEditorSidebar && (
           <div className="hidden md:flex flex-col items-center w-10 flex-shrink-0 border-r border-gray-800 bg-gray-900 pt-2.5 electron-no-drag">
             <BrandLogo variant="mark" size="sm" className="mb-2" />
             <button
@@ -8695,13 +8777,13 @@ function HubApp({
           </div>
         )}
 
-        {/* Sidebar */}
+        {/* Sidebar. A local session's Code view shows the editor's own sidebar, so the Hub's is not drawn at all. */}
         <div
           className={`${codeView.onScreen ? 'code-view-surface code-view-rail' : ''} fixed md:relative inset-y-0 left-0 z-50 md:z-auto flex h-dvh max-h-dvh max-w-full md:h-full md:max-h-none overflow-hidden transition-transform duration-200 ${
             sidebarResizing ? 'select-none' : ''
           } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'} ${
             shellMode === 'hub' && sidebarCollapsed ? 'md:hidden' : ''
-          }`}
+          } ${codeViewEditorSidebar ? 'hidden' : ''}`}
           style={
             shellMode === 'hub'
               ? ({ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties)
@@ -8981,18 +9063,13 @@ function HubApp({
                     />
                   )}
 
-                  {shellMode === 'hub' && (
+                  {shellMode === 'hub' && !desktopSessionBar && (
                     <SessionSummarySidebar
                       sessionId={activeSessionId}
                       isLive={Boolean(streamingMsgId || activeTasks[activeSessionId])}
                       variant="top"
                       onOpenPrDetail={handleOpenPrDetail}
-                      onOpenCard={(projectId: any, cardId: any) => {
-                        if (!projectId) return;
-                        if (cardId) setKanbanFocusCardId(cardId);
-                        setCurrentView(`kanban:${projectId}`);
-                        setSidebarOpen(false);
-                      }}
+                      onOpenCard={openLinkedCard}
                     />
                   )}
                 </>

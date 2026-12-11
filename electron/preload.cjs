@@ -283,6 +283,19 @@ function codeViewApi() {
      */
     openFile: (payload) => ipcRenderer.invoke('code-view:open-file', payload),
     /**
+     * Open a web address in a loaded session's Browser tab, such as its dev
+     * preview. `focus: false` shows the tab without moving keyboard focus.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string, url: string, focus?: boolean }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    openUrl: (payload) => ipcRenderer.invoke('code-view:open-url', payload),
+    /**
+     * Show a loaded session's Browser tab, with an empty tab when it has none.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    showBrowser: (payload) => ipcRenderer.invoke('code-view:show-browser', payload),
+    /**
      * Search a loaded session's worktree files and symbols through its editor,
      * for the composer's `@` picker. Paths are worktree-relative.
      * @param {{ hubUrl: string, projectId: string, sessionId: string, query: string, kind?: 'all' | 'file' | 'symbol', limit?: number }} payload

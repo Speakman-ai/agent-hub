@@ -2,8 +2,9 @@
  * Desktop runner: lets a cloud Hub run session turns and terminals on this
  * machine, in folders linked to its projects.
  *
- * Main keeps one outbound WebSocket per signed-in Hub the user opted in for
- * ("Allow local sessions from <Hub>", off by default). The personal `ahub_`
+ * Main keeps one outbound WebSocket per signed-in Hub with local sessions on
+ * ("Allow local sessions from <Hub>", on by default, off per Hub when the user
+ * turns it off; never for a public Hub over plain HTTP). The personal `ahub_`
  * key is read from the keystore here in main and offered as a WebSocket
  * subprotocol; it never reaches the local server or an agent process.
  *
@@ -61,8 +62,14 @@ export { DESKTOP_RUNNER_IPC_IN, DESKTOP_RUNNER_IPC_OUT };
 
 interface SettingsFile {
   machineId?: string;
-  /** Normalized Hub URL -> allowed. Absent means off. */
+  /**
+   * Normalized Hub URL -> allowed. With `allowFormat` 2, absent means on and
+   * false is the user's choice to turn it off. Without it (a file from before
+   * local sessions were on by default), only true is on: turning a Hub off
+   * deleted its entry, so absence there can be the user's off.
+   */
   allow?: Record<string, boolean>;
+  allowFormat?: number;
   /** Normalized Hub URL -> automated turns allowed. Absent means on. */
   automatedTurns?: Record<string, boolean>;
   /**
@@ -97,6 +104,11 @@ export interface DesktopRunnerSettings {
   machineId(): string;
   isAllowed(hubUrl: string): boolean;
   setAllowed(hubUrl: string, allowed: boolean): void;
+  /**
+   * Move a file from before local sessions were on by default to the current
+   * format, keeping every Hub in `existingHubUrls` as it was. No-op once done.
+   */
+  migrateAllow(existingHubUrls: string[]): void;
   /** Whether automation the owner set up on that Hub may start turns here; on by default. */
   automatedTurnsAllowed(hubUrl: string): boolean;
   setAutomatedTurnsAllowed(hubUrl: string, allowed: boolean): void;
@@ -121,6 +133,8 @@ export function normalizeReviewerEngine(raw: unknown): MachineReviewEngine | nul
 }
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** `allow` where absence means on. */
+const ALLOW_FORMAT = 2;
 
 export function createDesktopRunnerSettings(
   dataDir: string,
@@ -129,7 +143,8 @@ export function createDesktopRunnerSettings(
   const file = path.join(dataDir, 'desktop-runner.json');
 
   function read(): SettingsFile {
-    if (!existsSync(file)) return {};
+    // A fresh install starts in the current format; its first write records it.
+    if (!existsSync(file)) return { allowFormat: ALLOW_FORMAT };
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
       return parsed && typeof parsed === 'object' ? (parsed as SettingsFile) : {};
@@ -157,16 +172,35 @@ export function createDesktopRunnerSettings(
     },
     isAllowed(hubUrl) {
       const base = normalizeRemoteBase(hubUrl);
-      return !!base && read().allow?.[base] === true;
+      if (!base || localSessionsTransportRefusal(base)) return false;
+      const current = read();
+      // On unless turned off; a public Hub over plain HTTP can never be on (see setAllowed).
+      if (current.allowFormat === ALLOW_FORMAT) return current.allow?.[base] !== false;
+      return current.allow?.[base] === true;
     },
     setAllowed(hubUrl, allowed) {
       const base = normalizeRemoteBase(hubUrl);
       if (!base) throw new Error('Not a Hub URL.');
       const current = read();
       const allow = { ...(current.allow ?? {}) };
-      if (allowed) allow[base] = true;
+      if (current.allowFormat === ALLOW_FORMAT) {
+        if (allowed) delete allow[base];
+        else allow[base] = false;
+      } else if (allowed) allow[base] = true;
       else delete allow[base];
       write({ ...current, allow });
+    },
+    migrateAllow(existingHubUrls) {
+      const current = read();
+      if (current.allowFormat === ALLOW_FORMAT) return;
+      // Hubs this install already knew keep what they had: off unless the user
+      // turned them on. Hubs added later get the on-by-default.
+      const allow: Record<string, boolean> = {};
+      for (const url of existingHubUrls) {
+        const base = normalizeRemoteBase(url);
+        if (base && current.allow?.[base] !== true) allow[base] = false;
+      }
+      write({ ...current, allow, allowFormat: ALLOW_FORMAT });
     },
     automatedTurnsAllowed(hubUrl) {
       const base = normalizeRemoteBase(hubUrl);
@@ -431,6 +465,9 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   const maxMs = deps.backoffMaxMs ?? 60_000;
   const logger = deps.logger ?? { info: console.info, warn: console.warn };
   const connections = new Map<string, Connection>();
+  // Turns forwarded to the local server and not yet answered, per Hub: turnId -> sessionId.
+  // If the server dies, the Hub is told each one failed; otherwise it would wait forever.
+  const inflight = new Map<string, Map<string, string>>();
   // Why a Hub's runner stopped (rejected key, version mismatch, no key). A
   // stop is terminal for routine syncs; only a user action that can fix the
   // cause (sign in, re-verify, toggle local sessions) retries it, through
@@ -590,6 +627,12 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             unavailable();
             return;
           }
+          let turns = inflight.get(conn.hub.url);
+          if (!turns) {
+            turns = new Map();
+            inflight.set(conn.hub.url, turns);
+          }
+          turns.set(frame.turnId, frame.sessionId);
           if (frame.automation) {
             automated.start({
               hubUrl: conn.hub.url,
@@ -1033,7 +1076,33 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     notify();
   }
 
+  /**
+   * The local server stopped (it crashed, or was restarted): every turn it
+   * was running is lost. Each Hub is told so at once, so its session ends the
+   * turn and sends what was queued behind it, instead of waiting for a
+   * `turn-done` that will never come.
+   */
+  function localServerGone(how: string) {
+    for (const [url, turns] of inflight) {
+      inflight.delete(url);
+      const conn = connections.get(url);
+      for (const [turnId, sessionId] of turns) {
+        automated.end(url, turnId);
+        if (!conn) continue;
+        send(conn, {
+          type: 'turn-error',
+          turnId,
+          sessionId,
+          code: 'local_server_unavailable',
+          message: `The Agent Hub local server on ${deps.machineName()} ${how} during this turn, so the turn was lost. Send the message again.`,
+        });
+      }
+    }
+    notify();
+  }
+
   function hubClosed(conn: Connection) {
+    inflight.delete(conn.hub.url);
     automated.hubClosed(conn.hub.url);
     try {
       deps.screencast?.hubClosed(conn.hub.url);
@@ -1055,7 +1124,10 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
   function sync(opts: { retryStopped?: boolean } = {}) {
     if (opts.retryStopped) stopped.clear();
     const wanted = new Map<string, RunnerHub>();
-    for (const hub of deps.hubs()) {
+    const hubs = deps.hubs();
+    // Before any Hub is judged, so a Hub turned off under the old default stays off.
+    deps.settings.migrateAllow(hubs.map((h) => h.url));
+    for (const hub of hubs) {
       if (hub.status !== 'signed_out' && deps.settings.isAllowed(hub.url)) wanted.set(hub.url, hub);
     }
     for (const url of [...connections.keys()]) {
@@ -1224,6 +1296,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
     }
     let frame = parsed.frame;
     if (frame.type === 'turn-done' || frame.type === 'turn-error') {
+      inflight.get(conn.hub.url)?.delete(frame.turnId);
       const tracked = automated.get(conn.hub.url, frame.turnId);
       automated.end(conn.hub.url, frame.turnId);
       if (frame.type === 'turn-done' && frame.cancelled && tracked?.stopping) {
@@ -1370,6 +1443,7 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
       for (const url of [...connections.keys()]) stop(url);
     },
     handleServerMessage,
+    localServerGone,
     refreshFolders,
     status,
     setAllowed,

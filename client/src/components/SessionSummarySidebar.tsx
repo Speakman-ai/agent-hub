@@ -34,6 +34,7 @@ function readCollapsedPreference(sessionId: any) {
  * `variant="top"` (default) — full-width strip under the chat TopBar; collapsible.
  * `variant="sidebar"` — inline block for embedding inside the left sidebar.
  * `variant="bottom"` / `panel` — aliases of `top`.
+ * `variant="menu"` — stacked cards inside the desktop title bar's Session menu; no toggle, always expanded.
  *
  * `onOpenPrDetail(projectId, prNumber)` — navigate to in-app PR detail (Pull Requests view).
  * `onOpenCard(projectId, cardId)` — navigate to the linked kanban ticket's board.
@@ -201,7 +202,9 @@ export default function SessionSummarySidebar({
 
   const showSummarySkeleton = summaryInitialLoading && !loadError;
   const isSidebar = variant === 'sidebar';
+  const isMenu = variant === 'menu';
   const isTop = variant === 'top' || variant === 'bottom' || variant === 'panel';
+  const expanded = isMenu || !collapsed;
 
   const sectionClass = isTop
     ? 'rounded-lg border border-gray-800/80 bg-gray-900/40 p-2.5 shrink-0 min-w-[10rem] max-h-full overflow-y-auto'
@@ -210,7 +213,7 @@ export default function SessionSummarySidebar({
   return (
     <aside
       className={
-        isSidebar
+        isSidebar || isMenu
           ? 'flex flex-col min-h-0 w-full'
           : isTop
             ? 'w-full shrink-0 flex flex-col border-b border-gray-800/80 bg-gray-950/40'
@@ -218,59 +221,64 @@ export default function SessionSummarySidebar({
       }
       aria-label="Session summary"
     >
-      <button
-        type="button"
-        data-testid="session-summary-toggle"
-        onClick={toggleCollapsed}
-        aria-expanded={!collapsed}
-        className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-gray-900/50 transition-colors shrink-0"
-      >
-        <ChevronDown
-          size={14}
-          className={`shrink-0 text-gray-500 transition-transform ${collapsed ? '-rotate-90' : ''}`}
-          aria-hidden
-        />
-        <div className="min-w-0 flex-1">
-          <p className="hidden text-[10px] uppercase tracking-wide text-gray-500 md:block">
-            Session
-          </p>
-          <p
-            className="truncate text-sm font-semibold leading-5 text-gray-100"
-            title={summary?.session?.name}
-          >
-            {summary?.session?.name || (showSummarySkeleton ? 'Loading…' : '—')}
-          </p>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
-          {collapsed && linkedPrUrl && prStatus ? (
-            <span
-              data-testid="linked-pr-status-pill-collapsed"
-              className={`text-[10px] px-1.5 py-0.5 rounded border border-gray-700/40 ${prStatus.color} ${prStatus.bg}`}
+      {!isMenu && (
+        <button
+          type="button"
+          data-testid="session-summary-toggle"
+          onClick={toggleCollapsed}
+          aria-expanded={!collapsed}
+          className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-gray-900/50 transition-colors shrink-0"
+        >
+          <ChevronDown
+            size={14}
+            className={`shrink-0 text-gray-500 transition-transform ${collapsed ? '-rotate-90' : ''}`}
+            aria-hidden
+          />
+          <div className="min-w-0 flex-1">
+            <p className="hidden text-[10px] uppercase tracking-wide text-gray-500 md:block">
+              Session
+            </p>
+            <p
+              className="truncate text-sm font-semibold leading-5 text-gray-100"
+              title={summary?.session?.name}
             >
-              {prNum ? `#${prNum} · ` : ''}
-              {prStatus.label}
-            </span>
-          ) : null}
-          {collapsed && skills.length > 0 && (
-            <span className="text-[10px] text-gray-400 tabular-nums">
-              {skills.length} skill{skills.length === 1 ? '' : 's'}
-            </span>
-          )}
-          {isLive && (
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-emerald-300 border border-emerald-500/30 bg-emerald-500/10 rounded-full px-2 py-0.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Live
-            </span>
-          )}
-        </div>
-      </button>
+              {summary?.session?.name || (showSummarySkeleton ? 'Loading…' : '—')}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            {collapsed && linkedPrUrl && prStatus ? (
+              <span
+                data-testid="linked-pr-status-pill-collapsed"
+                className={`text-[10px] px-1.5 py-0.5 rounded border border-gray-700/40 ${prStatus.color} ${prStatus.bg}`}
+              >
+                {prNum ? `#${prNum} · ` : ''}
+                {prStatus.label}
+              </span>
+            ) : null}
+            {collapsed && skills.length > 0 && (
+              <span className="text-[10px] text-gray-400 tabular-nums">
+                {skills.length} skill{skills.length === 1 ? '' : 's'}
+              </span>
+            )}
+            {isLive && (
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-emerald-300 border border-emerald-500/30 bg-emerald-500/10 rounded-full px-2 py-0.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                Live
+              </span>
+            )}
+          </div>
+        </button>
+      )}
 
-      {!collapsed && (
+      {expanded && (
         <div
+          data-testid="session-summary-body"
           className={
             isTop
               ? 'flex gap-3 px-3 pb-3 overflow-x-auto text-xs items-stretch max-h-[min(9rem,24vh)]'
-              : `p-3 space-y-3 text-xs ${isSidebar ? '' : 'flex-1 min-h-0 overflow-y-auto'}`
+              : isMenu
+                ? 'p-3 space-y-3 text-xs max-h-[60vh] overflow-y-auto'
+                : `p-3 space-y-3 text-xs ${isSidebar ? '' : 'flex-1 min-h-0 overflow-y-auto'}`
           }
         >
           {loadError && (

@@ -147,10 +147,12 @@ export default function TopBar(props: any) {
     props.desktopTitleBar &&
     !props.simple
   ) {
+    // Extra menu content (the session summary cards) sits under the header actions.
+    const { menuExtras = null, ...desktopTitleBar } = props.desktopTitleBar;
     return (
       <DesktopSessionTitleBar
         key={props.activeSessionId}
-        {...props.desktopTitleBar}
+        {...desktopTitleBar}
         session={props.desktopRunSession}
         projectId={props.projectId}
         viewToggle={props.viewToggle}
@@ -166,6 +168,7 @@ export default function TopBar(props: any) {
         }
       >
         <SessionHeaderActions {...props} overflow viewToggle={null} showOnDemandReview={false} />
+        {menuExtras}
       </DesktopSessionTitleBar>
     );
   }

@@ -121,6 +121,7 @@ describe('manifest', () => {
       'Agent Hub: Open AI providers settings',
       'Agent Hub: Open board',
       'Agent Hub: Open browser',
+      'Agent Hub: Open browser without focusing it',
       'Agent Hub: Open card in panel',
       'Agent Hub: Open changes',
       'Agent Hub: Open epic in panel',

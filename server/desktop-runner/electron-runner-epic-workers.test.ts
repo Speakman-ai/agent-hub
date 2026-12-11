@@ -199,6 +199,7 @@ function electronRunner(projectId: string) {
       machineId: () => 'mac-1',
       isAllowed: () => true,
       setAllowed: () => {},
+      migrateAllow: () => {},
       automatedTurnsAllowed: () => true,
       setAutomatedTurnsAllowed: () => {},
       automatedTurnsOffUnsent: () => false,

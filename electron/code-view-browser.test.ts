@@ -237,7 +237,8 @@ function open(
   // The extension opens the tab on the right half and closes it on request.
   runCommand.mockReset();
   runCommand.mockImplementation((command: string) => {
-    if (command === 'agentHub.browser.show') reportTab(TAB);
+    if (command === 'agentHub.browser.show' || command === 'agentHub.browser.showInBackground')
+      reportTab(TAB);
     else if (command === 'agentHub.browser.close') reportTab(null);
   });
   handle.attach();
@@ -362,6 +363,23 @@ describe('Code view debug browser in the main window', () => {
     expect(lastBrowser(win).visible).toBe(true);
     expect(tabs().at(-1)!.webContents.loads).toEqual(['http://localhost:5173/']);
     expect(handle.debugBrowser()?.activeWebContents()).toBe(tabs().at(-1)!.webContents);
+  });
+
+  it('opens the dev preview without moving keyboard focus off the chat', async () => {
+    const { handle, tabs, editor, win } = open();
+    await handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+    const editorFocus = editor.webContents.focused;
+    expect(handle.openInBrowser('http://localhost:3000/', { focus: false })).toEqual({ ok: true });
+    // The extension is told to show the tab in the background, and main is
+    // told not to focus the editor before it runs the command.
+    expect(runCommand).toHaveBeenCalledWith('agentHub.browser.showInBackground', { focus: false });
+    expect(runCommand).not.toHaveBeenCalledWith('agentHub.browser.show');
+    expect(lastBrowser(win).visible).toBe(true);
+    expect(tabs()[0].webContents.focused).toBe(0);
+    expect(editor.webContents.focused).toBe(editorFocus);
+    // A second automatic open while it shows still leaves focus alone.
+    handle.openInBrowser('http://localhost:3000/', { focus: false });
+    expect(tabs()[0].webContents.focused).toBe(0);
   });
 
   it('follows the tab as the editor moves it, and hides while it is in the background or covered', async () => {

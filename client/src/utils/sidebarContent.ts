@@ -13,15 +13,21 @@ export function sidebarContentFor({
   view,
   hasCodeSession,
   hubActive = false,
+  codeSessionUsesEditorSidebar = false,
 }: {
   view: ProjectView | null;
   /** A session's Code view is on screen (editor or diff viewer). */
   hasCodeSession: boolean;
   /** A Hub pane is on screen. */
   hubActive?: boolean;
+  /** The Code view on screen shows the editor's own sidebar (a local session), so the sessions list stays. */
+  codeSessionUsesEditorSidebar?: boolean;
 }): SidebarContent {
   if (hubActive) return 'hub';
-  if (view === 'code') return hasCodeSession ? 'code-changes' : 'code-pick';
+  if (view === 'code') {
+    if (!hasCodeSession) return 'code-pick';
+    return codeSessionUsesEditorSidebar ? 'sessions' : 'code-changes';
+  }
   if (view === 'board' || view === 'epics') return 'board';
   return 'sessions';
 }

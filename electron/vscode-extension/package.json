@@ -47,6 +47,16 @@
           "scope": "window",
           "description": "Set by the Agent Hub desktop app for this Code mode window."
         },
+        "agentHub.editorSidebar": {
+          "type": "string",
+          "enum": [
+            "hub",
+            "editor"
+          ],
+          "default": "hub",
+          "scope": "window",
+          "description": "Set by the Agent Hub desktop app for this Code mode window: hub keeps the Agent Hub Files and Changes panel, editor shows the editor's own activity bar and side bar."
+        },
         "agentHub.ai.skipGitIgnored": {
           "type": "boolean",
           "default": true,
@@ -99,6 +109,11 @@
       {
         "command": "agentHub.browser.show",
         "title": "Open browser",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.browser.showInBackground",
+        "title": "Open browser without focusing it",
         "category": "Agent Hub"
       },
       {

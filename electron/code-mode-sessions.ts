@@ -27,6 +27,7 @@ import type {
   EditorPanelTarget,
 } from './code-mode-editor-protocol.js';
 import { codeModeWorkspaceUrl, type CodeModeWorkspaces } from './code-mode-workspace.js';
+import { editorSidebarWorkspaceSettings } from './code-mode-editor-sidebar.js';
 import {
   resolveWorktreePath,
   resolveWorktreeTarget,
@@ -71,11 +72,11 @@ export interface CodeModeSessionHandle {
   /** Move keyboard focus to the next of editor, browser and panel. */
   switchFocus(): void;
   /** Show the debug browser (with a new tab when it has none), or hide it. */
-  toggleBrowser(): void;
-  /** Show the debug browser and open `url` in its active tab, or a new one. */
+  toggleBrowser(show?: boolean): void;
+  /** Show the debug browser and open `url` in its active tab, or a new one; `focus: false` leaves the keyboard where it is. */
   openInBrowser(
     url: string,
-    opts?: { newTab?: boolean },
+    opts?: { newTab?: boolean; focus?: boolean },
   ): { ok: true } | { ok: false; message: string };
   /** The window's debug browser, for tools that inspect its tabs; null once closed. */
   debugBrowser(): DebugBrowser | null;
@@ -289,7 +290,8 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
         entry.workspaceFile = await deps.workspaces.write({
           key: entry.key,
           folder: entry.folder,
-          settings: settings ?? {},
+          // A local session shows the editor's own sidebar; a Hub session keeps the Agent Hub panel.
+          settings: { ...(settings ?? {}), ...editorSidebarWorkspaceSettings(entry.hub) },
         });
         if (entry.closed) {
           void removeWorkspace(entry);
@@ -539,6 +541,15 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     return true;
   }
 
+  /** Show the session's Browser tab (an empty tab when it has none), e.g. from the page's Open browser button. */
+  function showBrowser(sessionId: string): { ok: true } | { ok: false; error: string } {
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
+    if (entry.outcome?.ok !== true) return { ok: false, error: 'The editor is not ready yet.' };
+    entry.win.toggleBrowser(true);
+    return { ok: true };
+  }
+
   /**
    * Open `url` in the debug browser of the session's window, e.g. a dev
    * server main detected. Refused when the window is closed or the address is not allowed.
@@ -546,10 +557,12 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
   function openInBrowser(
     sessionId: string,
     url: string,
-    opts?: { newTab?: boolean },
+    opts?: { newTab?: boolean; focus?: boolean },
   ): { ok: true } | { ok: false; error: string } {
     const entry = liveEntry(sessionId);
     if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
+    // The Browser tab is shown through the editor, so nothing can open before it is up.
+    if (entry.outcome?.ok !== true) return { ok: false, error: 'The editor is not ready yet.' };
     const opened = entry.win.openInBrowser(url, opts);
     return opened.ok ? opened : { ok: false, error: opened.message };
   }
@@ -585,7 +598,12 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     const key = hubUrl ? codeModeSessionKey(hubUrl, sessionId) : null;
     for (const entry of windows.values()) {
       if (entry.sessionId !== sessionId || !isLive(entry)) continue;
-      if (key ? entry.hub !== 'remote' || entry.key !== key : entry.hub !== 'local') continue;
+      // A window opened from a Hub page answers only for that Hub. A window
+      // the local UI opened answers for its session whatever Hub the local
+      // server names: session ids are the Hub's own and a local session never
+      // shares one with a desktop-run session, so the window is that session's,
+      // including a Hub session the local UI opened before its first turn.
+      if (entry.hub === 'remote' && (!key || entry.key !== key)) continue;
       const browser = entry.win.debugBrowser();
       return browser
         ? {
@@ -764,8 +782,15 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     return true;
   }
 
-  /** Ask the session's editor to run an allowlisted command; the window's editor gets focus. */
-  async function runCommand(sessionId: string, command: EditorCommandId): Promise<OpenResult> {
+  /**
+   * Ask the session's editor to run an allowlisted command. The window's
+   * editor gets focus unless `focus` is false (an automatic browser open).
+   */
+  async function runCommand(
+    sessionId: string,
+    command: EditorCommandId,
+    opts: { focus?: boolean } = {},
+  ): Promise<OpenResult> {
     if (!isEditorCommand(command))
       return { ok: false, error: 'That editor command is not allowed.' };
     const entry = liveEntry(sessionId);
@@ -773,7 +798,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     const push = deps.editorBridge?.push;
     if (!push) return { ok: false, error: 'The editor is not connected to Agent Hub.' };
     if (entry.outcome?.ok !== true) return { ok: false, error: 'The editor is not ready yet.' };
-    entry.win.focusEditor();
+    if (opts.focus !== false) entry.win.focusEditor();
     const result = await push(sessionId, { type: 'runCommand', command });
     return result.ok ? { ok: true } : result;
   }
@@ -800,6 +825,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     focusLast,
     togglePanel,
     toggleBrowser,
+    showBrowser,
     openInBrowser,
     browserOf,
     captureOf,

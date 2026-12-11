@@ -24,6 +24,7 @@ import {
   writeCodeViewLayout,
   type CodeViewApi,
 } from './codeViewModel';
+import { codeViewUsesEditorSidebar } from './codeViewModel';
 
 function fakeApi(): CodeViewApi {
   return {
@@ -199,5 +200,20 @@ describe('workbench holds and side panes', () => {
       'Downloading the editor 25%',
     );
     expect(describeCodeViewStatus({ state: 'error', message: 'boom' })).toBe('boom');
+  });
+});
+
+describe('codeViewUsesEditorSidebar', () => {
+  const env = { localUi: true, pageOrigin: 'http://localhost:3051' };
+
+  it("is true only for the local UI's own sessions", () => {
+    expect(codeViewUsesEditorSidebar({ hubUrl: 'http://localhost:3051' }, env)).toBe(true);
+    expect(codeViewUsesEditorSidebar({ hubUrl: 'http://localhost:3051/' }, env)).toBe(true);
+    expect(codeViewUsesEditorSidebar({ hubUrl: 'https://hub.test' }, env)).toBe(false);
+    expect(
+      codeViewUsesEditorSidebar({ hubUrl: 'http://localhost:3051' }, { ...env, localUi: false }),
+    ).toBe(false);
+    expect(codeViewUsesEditorSidebar(null, env)).toBe(false);
+    expect(codeViewUsesEditorSidebar({ hubUrl: 'not a url' }, env)).toBe(false);
   });
 });

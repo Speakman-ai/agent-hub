@@ -129,7 +129,7 @@ export interface WorkbenchOptions {
   /** Whether the editor extension is connected, so a routed key can reach it. */
   editorConnected?: () => boolean;
   /** Run an allowlisted editor command through the extension. */
-  runCommand?: (command: EditorCommandId) => void;
+  runCommand?: (command: EditorCommandId, opts?: { focus?: boolean }) => void;
   /** Keys that act on the app rather than this workbench (Cloud mode, Code mode, Quit). */
   onAppShortcut?: (action: Exclude<CodeModeShellAction, WorkbenchShellAction>) => void;
   /** Keyboard focus moved between the editor, the browser and the panel. */
@@ -614,16 +614,19 @@ export function createWorkbench(
   }
 
   /** Open or bring forward the editor's Browser tab, or close it. */
-  function toggleBrowser(show = !browserShown) {
+  function toggleBrowser(show = !browserShown, focus = true) {
     if (dead()) return;
     if (show) {
       if (browser.listTabs().length === 0) browser.newTab();
       if (browserShown) {
-        focusPane('browser');
+        if (focus) focusPane('browser');
         return;
       }
-      focusWhenShown = true;
-      opts.runCommand?.(BROWSER_TAB_COMMANDS.show);
+      focusWhenShown = focus;
+      // An automatic open must leave the keyboard where the person has it,
+      // so neither main nor the extension may move focus to the editor.
+      if (focus) opts.runCommand?.(BROWSER_TAB_COMMANDS.show);
+      else opts.runCommand?.(BROWSER_TAB_COMMANDS.showInBackground, { focus: false });
     } else {
       focusWhenShown = false;
       opts.runCommand?.(BROWSER_TAB_COMMANDS.close);
@@ -953,15 +956,18 @@ export function createWorkbench(
       layout();
       editor.webContents.focus();
     },
-    toggleBrowser: () => toggleBrowser(),
+    toggleBrowser: (show?: boolean) => toggleBrowser(show),
     openInBrowser(
       url: string,
-      openOpts?: { newTab?: boolean },
+      openOpts?: { newTab?: boolean; focus?: boolean },
     ): { ok: true } | { ok: false; message: string } {
       if (dead()) return { ok: false, message: 'The Code mode workbench is closed.' };
-      const opened = browser.open(url, openOpts);
-      if (!browserShown) toggleBrowser(true);
-      if (opened.ok) focusBrowserPage();
+      const opened = browser.open(url, { newTab: openOpts?.newTab });
+      // An automatic open (the dev preview coming up) shows the tab but leaves
+      // the keyboard where the person has it.
+      const focus = openOpts?.focus !== false;
+      if (!browserShown) toggleBrowser(true, focus);
+      if (opened.ok && focus) focusBrowserPage();
       return opened.ok ? { ok: true } : opened;
     },
     debugBrowser: (): DebugBrowser | null => (dead() ? null : browser),

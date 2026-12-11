@@ -9,7 +9,7 @@ import * as vscode from 'vscode';
 import { BROWSER_TAB_COMMANDS, BROWSER_TAB_VIEW_TYPE } from '../../code-mode-editor-protocol.js';
 
 export interface BrowserTabPanel {
-  reveal(): void;
+  reveal(preserveFocus: boolean): void;
   dispose(): void;
   onDidDispose(listener: () => void): unknown;
 }
@@ -21,15 +21,16 @@ export const BROWSER_TAB_HTML = `<!doctype html>
 <style>html,body{margin:0;height:100%;background:var(--vscode-editor-background);color:var(--vscode-descriptionForeground);font:13px var(--vscode-font-family);display:flex;align-items:center;justify-content:center}</style>
 </head><body>Opening the browser</body></html>`;
 
-export function createBrowserTab(createPanel: () => BrowserTabPanel) {
+export function createBrowserTab(createPanel: (preserveFocus: boolean) => BrowserTabPanel) {
   let panel: BrowserTabPanel | null = null;
   return {
-    show() {
+    /** `preserveFocus` keeps keyboard focus where it is (VS Code's own contract). */
+    show(preserveFocus = false) {
       if (panel) {
-        panel.reveal();
+        panel.reveal(preserveFocus);
         return;
       }
-      const opened = createPanel();
+      const opened = createPanel(preserveFocus);
       panel = opened;
       opened.onDidDispose(() => {
         if (panel === opened) panel = null;
@@ -42,16 +43,16 @@ export function createBrowserTab(createPanel: () => BrowserTabPanel) {
   };
 }
 
-function vscodePanel(): BrowserTabPanel {
+function vscodePanel(preserveFocus: boolean): BrowserTabPanel {
   const p = vscode.window.createWebviewPanel(
     BROWSER_TAB_VIEW_TYPE,
     'Browser',
-    { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+    { viewColumn: vscode.ViewColumn.Active, preserveFocus },
     { enableScripts: false },
   );
   p.webview.html = BROWSER_TAB_HTML;
   return {
-    reveal: () => p.reveal(undefined, false),
+    reveal: (keep) => p.reveal(undefined, keep),
     dispose: () => p.dispose(),
     onDidDispose: (listener) => p.onDidDispose(listener),
   };
@@ -59,11 +60,12 @@ function vscodePanel(): BrowserTabPanel {
 
 export function registerBrowserTab(
   context: { subscriptions: Array<{ dispose(): unknown }> },
-  createPanel: () => BrowserTabPanel = vscodePanel,
+  createPanel: (preserveFocus: boolean) => BrowserTabPanel = vscodePanel,
 ) {
   const tab = createBrowserTab(createPanel);
   context.subscriptions.push(
-    vscode.commands.registerCommand(BROWSER_TAB_COMMANDS.show, () => tab.show()),
+    vscode.commands.registerCommand(BROWSER_TAB_COMMANDS.show, () => tab.show(false)),
+    vscode.commands.registerCommand(BROWSER_TAB_COMMANDS.showInBackground, () => tab.show(true)),
     vscode.commands.registerCommand(BROWSER_TAB_COMMANDS.close, () => tab.close()),
     { dispose: () => tab.close() },
   );

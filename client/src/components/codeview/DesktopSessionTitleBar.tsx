@@ -27,6 +27,7 @@ export default function DesktopSessionTitleBar({
   finalizeAction,
   finalizeStatus,
   reviewAction,
+  browserAction,
   showToast,
   embedded = false,
   children,
@@ -39,6 +40,8 @@ export default function DesktopSessionTitleBar({
   finalizeAction?: ReactNode;
   finalizeStatus?: string | null;
   reviewAction?: ReactNode;
+  /** Opens the Code view's Browser tab; shown beside Review, in the menu at narrow widths. */
+  browserAction?: ReactNode;
   showToast?: (text: string, kind: string) => void;
   /**
    * A session row under the app top bar instead of the window's title bar:
@@ -142,6 +145,7 @@ export default function DesktopSessionTitleBar({
         className="electron-no-drag flex min-w-0 items-center justify-end gap-1 xl:gap-2"
         style={{ paddingRight: insets.paddingRight - 12 }}
       >
+        {!narrow ? browserAction : null}
         {finalizeStatus ? (
           <span
             data-testid="desktop-finalize-status"
@@ -160,9 +164,10 @@ export default function DesktopSessionTitleBar({
           icon={<MoreHorizontal size={18} />}
         >
           {children}
-          {reviewInMenu && reviewAction ? (
+          {(narrow && browserAction) || (reviewInMenu && reviewAction) ? (
             <div className="flex flex-col items-stretch gap-2 border-t border-gh-borderMuted p-3">
-              {reviewAction}
+              {narrow ? browserAction : null}
+              {reviewInMenu ? reviewAction : null}
             </div>
           ) : null}
         </TitleBarMenu>

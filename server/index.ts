@@ -166,6 +166,7 @@ import { applySessionCommitIdentity } from './commit-identity.js';
 import { handleWorktreeFailure } from './worktree-failure.js';
 import { installShutdownHandlers, registerShutdownTask } from './process-groups.js';
 import { installUnhandledRejectionLogger } from './unhandled-rejection.js';
+import { installFetchDispatcher } from './fetch-dispatcher.js';
 import { closeAllBrowserSessions } from './browser.js';
 import { markSessionTermination } from './process-termination.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
@@ -454,6 +455,7 @@ import {
   setDesktopPreviewHub,
 } from './desktop-runner/hub-preview.js';
 import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
+import { hubDevServerSpecOf } from './desktop-runner/hub-dev-server-spec.js';
 import { createDesktopSitePolicyHub } from './desktop-runner/hub-site-policy.js';
 import { createDesktopFlowSecretsHub } from './desktop-runner/hub-flow-secrets.js';
 import { createDesktopWorkspaceHub } from './desktop-runner/hub-workspace.js';
@@ -494,7 +496,7 @@ import {
   isRunnerSessionRow,
   runnerSessionProjectId,
 } from './project-link-transfer.js';
-import { createHubGatewayMiddleware } from './hub-gateway.js';
+import { createHubGatewayMiddleware, hubGatewayFetch } from './hub-gateway.js';
 import { createHubGatewayWs, type RelayDeliveryOptions } from './hub-gateway-ws.js';
 import { createHubUploadFallback } from './hub-gateway-uploads.js';
 import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-hubs.js';
@@ -4001,6 +4003,21 @@ const localRunnerHost = attachLocalRunnerHostIpc(
       }),
     setSessionWorktree: setDesktopRunnerWorktree,
     isRunnerSession: (sessionId) => isRunnerSessionRow(sessionId),
+    hubDevServerSpec: (hostProject) => {
+      const project = findProject(hostProject.id);
+      const link = project?.remoteLink;
+      if (!project || !link?.hubUrl) return Promise.resolve(undefined);
+      return hubDevServerSpecOf(link.projectId, async (p) => {
+        const { res, done } = await hubGatewayFetch({ project, link }, p, {
+          headers: { Accept: 'application/json' },
+        });
+        try {
+          return res.ok ? await res.json() : undefined;
+        } finally {
+          done();
+        }
+      });
+    },
     // Finalize reviews of desktop-run sessions: the diff and the reviewer CLI run here.
     collectReviewDiff: (args) => collectLocalReviewDiff(args),
     // The branches an on-demand review can compare against, read here.
@@ -4106,6 +4123,7 @@ if (localRunnerHost?.preview) {
   setLocalPreviewContext({
     manager: localPreview,
     drive: localRunnerHost.drivePreview,
+    watchForWindow: localRunnerHost.watchPreviewForWindow,
     verification: localRunnerHost.verification,
   });
   process.once('exit', () => localPreview.stopAll());
@@ -4366,6 +4384,7 @@ app.use(jsonBodyErrorHandler);
 export { app, server };
 
 if (!process.env.AGENT_HUB_TEST_MODE) {
+  installFetchDispatcher();
   // Capture the login shell's PATH up-front so the first spawn already sees
   // everything the shell rc files expose (aws, gh, nvm shims, etc.). Running
   // this synchronously at startup trades ~50–200ms of boot time for one fewer

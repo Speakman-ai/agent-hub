@@ -49,7 +49,7 @@ import {
   devServerCommandDialogOptions,
   parseDevServerCommandConfirm,
 } from './dev-server-command-dialog.js';
-import { mergeElectronServerPath } from './merge-server-path.js';
+import { mergeElectronServerPath, resolveDevNodeBinary } from './merge-server-path.js';
 import { resolveElectronDevUserDataDir } from './resolve-user-data-dir.js';
 import { resolveEffectiveArch } from './effective-arch.js';
 import {
@@ -209,11 +209,14 @@ import {
   CODE_VIEW_UPDATE_HUB_MESSAGE,
 } from './code-view-open.js';
 import { createCodeModeSessions } from './code-mode-sessions.js';
+import { parseBrowserOpenRequest } from './code-view-open-url.js';
 import {
   CODE_VIEW_ALLOWED_CHANNEL,
   CODE_VIEW_CLOSE_CHANNEL,
   CODE_VIEW_ACTIVE_REF_CHANNEL,
   CODE_VIEW_OPEN_FILE_CHANNEL,
+  CODE_VIEW_OPEN_URL_CHANNEL,
+  CODE_VIEW_SHOW_BROWSER_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
   CODE_VIEW_SEARCH_REFS_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
@@ -648,7 +651,7 @@ function workbenchOptions(sessionId: string, folder: string | undefined): Workbe
       ),
     // Read at call time: the bridge is created below.
     editorConnected: () => editorBridge.connected(sessionId),
-    runCommand: (command) => void codeModeSessions.runCommand(sessionId, command),
+    runCommand: (command, opts) => void codeModeSessions.runCommand(sessionId, command, opts),
     onAppShortcut: runAppShortcut,
     log: (message) => console.log(message),
   };
@@ -737,7 +740,7 @@ const codeModeSessions = createCodeModeSessions({
   resolveFolder: (target) =>
     codeModeFolders.request(
       target.hub === 'local'
-        ? { local: true, sessionId: target.sessionId }
+        ? { local: true, sessionId: target.sessionId, projectId: target.projectId }
         : {
             hubUrl: target.hubUrl,
             hubId:
@@ -1192,7 +1195,9 @@ function launchServerProcess() {
       // In dev, use the system Node binary to avoid native module ABI mismatches
       // between Electron's embedded Node and the system Node that compiled them.
       // 'ipc' matches the production fork so the remote Hub bridge works in dev.
-      proc = spawn('node', [tsxCli, 'index.ts'], {
+      // Resolve node from the shell's PATH, not the merged one, so a Homebrew Node
+      // newer than the pinned nvm Node cannot shadow the one that built the modules.
+      proc = spawn(resolveDevNodeBinary(process.env.PATH), [tsxCli, 'index.ts'], {
         cwd: serverDir,
         env,
         stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
@@ -1296,7 +1301,11 @@ function launchServerProcess() {
 function serverGone(proc: ChildProcess | null, how: string) {
   console.log('[server]', how);
   writeServerLog(`----- ${new Date().toISOString()} server ${how} -----\n`);
-  if (proc && serverProcess === proc) serverProcess = null;
+  if (proc && serverProcess === proc) {
+    serverProcess = null;
+    // Its turns are gone with it; the Hubs must not wait for them.
+    desktopRunner.localServerGone(how);
+  }
   if (firstBoot) {
     firstBoot.reject(new Error(`Server ${how}`));
     firstBoot = null;
@@ -1896,6 +1905,34 @@ ipcMain.handle(CODE_VIEW_OPEN_FILE_CHANNEL, async (event, payload): Promise<Code
       return { ok: false, error: 'The editor for this session is not open.' };
     }
     return await codeModeSessions.openFile(sessionId, file.value);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// The page's dev preview, once ready, opens in the session's Browser tab the
+// way the preview pane opens beside the chat; the browser's address policy
+// still refuses the app's own listeners.
+ipcMain.handle(CODE_VIEW_OPEN_URL_CHANNEL, (event, payload): CodeModeOpenResult => {
+  try {
+    const loaded = loadedCodeViewSessionId(event, payload);
+    if (!loaded.ok) return loaded;
+    const request = parseBrowserOpenRequest(payload);
+    if (!request.ok) return request;
+    const { url, focus } = request.value;
+    return codeModeSessions.openInBrowser(loaded.sessionId, url, { focus });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// The page's Open browser button: the Browser tab, empty when nothing has
+// opened in it yet, so the person can type an address.
+ipcMain.handle(CODE_VIEW_SHOW_BROWSER_CHANNEL, (event, payload): CodeModeOpenResult => {
+  try {
+    const loaded = loadedCodeViewSessionId(event, payload);
+    if (!loaded.ok) return loaded;
+    return codeModeSessions.showBrowser(loaded.sessionId);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

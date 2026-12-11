@@ -599,7 +599,7 @@ describe('session views in the main window', () => {
   });
 });
 
-it('keyboard focus reveals chat and focuses its composer, with a ring only for chat', async () => {
+it('keyboard focus reveals chat and focuses its composer, marking the column focused only for chat', async () => {
   const { api, emit } = fakeCodeView();
   render(
     <Harness
@@ -626,11 +626,14 @@ it('keyboard focus reveals chat and focuses its composer, with a ring only for c
     emit('paneFocus', { ...REF, pane: 'panel' });
   });
   await waitFor(() => expect(composer).toHaveFocus());
-  expect(screen.getByTestId('chat-focus-ring')).toBeTruthy();
+  const column = () => screen.getByTestId('code-view-chat-column');
+  expect(column()).toHaveAttribute('data-chat-focused');
+  // No visible ring: the column is marked for state only.
+  expect(column().querySelector('.border-gh-accent')).toBeNull();
   act(() => emit('paneFocus', { ...REF, sessionId: 'other', pane: 'editor' }));
-  expect(screen.getByTestId('chat-focus-ring')).toBeTruthy();
+  expect(column()).toHaveAttribute('data-chat-focused');
   act(() => emit('paneFocus', { ...REF, pane: 'editor' }));
-  expect(screen.queryByTestId('chat-focus-ring')).toBeNull();
+  expect(column()).not.toHaveAttribute('data-chat-focused');
 });
 
 it('native view requests share title-bar navigation and keep the session on Board and Wiki', async () => {

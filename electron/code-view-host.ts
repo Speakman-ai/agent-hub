@@ -52,6 +52,10 @@ export const CODE_VIEW_OVERLAY_CHANNEL = 'code-view:overlay';
 export const CODE_VIEW_PAGE_FOCUS_CHANNEL = 'code-view:confirm-page-focus';
 /** Page to main: open a worktree file in a loaded session's editor, at a line. */
 export const CODE_VIEW_OPEN_FILE_CHANNEL = 'code-view:open-file';
+/** Page to main: open a web address in a loaded session's Browser tab, such as its dev preview. */
+export const CODE_VIEW_OPEN_URL_CHANNEL = 'code-view:open-url';
+/** Page to main: show a loaded session's Browser tab, with an empty tab when it has none. */
+export const CODE_VIEW_SHOW_BROWSER_CHANNEL = 'code-view:show-browser';
 /** Page to main: search a loaded session's worktree files and symbols for the composer's `@` picker. */
 export const CODE_VIEW_SEARCH_REFS_CHANNEL = 'code-view:search-refs';
 /** Page to main: a loaded session's active editor file and selection, read now. */
@@ -126,10 +130,11 @@ export interface HostedWorkbench {
   onRetry(listener: () => void): void;
   switchFocus(): void;
   pageKey?(event: { preventDefault(): void }, input: KeyInput): void;
-  toggleBrowser(): void;
+  /** Toggle the Browser tab, or show/hide it when `show` is given. */
+  toggleBrowser(show?: boolean): void;
   openInBrowser(
     url: string,
-    opts?: { newTab?: boolean },
+    opts?: { newTab?: boolean; focus?: boolean },
   ): { ok: true } | { ok: false; message: string };
   debugBrowser(): DebugBrowser | null;
   browserCapture(): CaptureRecorder | null;
@@ -688,7 +693,7 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
         if (live(slot)) sendToPage(slot, { ...ref, type: 'toggleChat' });
       },
       switchFocus: () => wb.switchFocus(),
-      toggleBrowser: () => wb.toggleBrowser(),
+      toggleBrowser: (show) => wb.toggleBrowser(show),
       openInBrowser: (url, o) =>
         live(slot) ? wb.openInBrowser(url, o) : { ok: false, message: 'The Code view is closed.' },
       debugBrowser: () => (live(slot) ? wb.debugBrowser() : null),
