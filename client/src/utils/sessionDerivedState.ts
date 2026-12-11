@@ -292,6 +292,32 @@ export function isLocalUpdateForRunnerRow(args: {
   return args.current?.hub_runner_session === true || args.incoming?.hub_runner_session === true;
 }
 
+const WORKSPACE_FIELDS = [
+  'worktree_path',
+  'worktree_branch',
+  'worktree_checkout_branch',
+  'git_worktree_detected',
+  'cwd',
+] as const;
+
+/**
+ * The row to keep after a workspace-ensure answer (REST reply or
+ * `session_workspace_ready`). For a Hub session this computer runs, the answer
+ * comes from the local server's copy, whose name, agent and runner fields are
+ * placeholders, so only the folder fields are taken from it.
+ */
+export function mergeWorkspaceAnswer(current: any, incoming: any): any {
+  if (!current || !incoming) return incoming ?? current;
+  if (current.hub_runner_session !== true && incoming.hub_runner_session !== true) {
+    return incoming;
+  }
+  const next = { ...current };
+  for (const key of WORKSPACE_FIELDS) {
+    if (key in incoming) next[key] = incoming[key];
+  }
+  return next;
+}
+
 /** The client's current row for a session: the id index, then each agent's list. */
 export function findKnownSessionRow(
   sessionId: string | null | undefined,

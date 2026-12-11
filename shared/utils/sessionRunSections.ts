@@ -152,6 +152,33 @@ export function sessionRunSections<S extends SectionSession>({
   return sections;
 }
 
+/**
+ * The rows a section draws, in its own order. A Hub session this computer
+ * runs has the same id in the Hub agent's list and in the local agent's list
+ * (the runner's 'Cloud session' copy), so each section reads one list: Local
+ * the local rows, every other section the Hub rows. Duplicate ids keep the
+ * first row.
+ */
+export function sectionRowsFor<R extends { id: string }>({
+  section,
+  hubRows,
+  localRows,
+}: {
+  section: Pick<SessionRunSection<{ id: string }>, 'key' | 'sessions'>;
+  hubRows: R[];
+  localRows: R[];
+}): R[] {
+  const ids = new Set(section.sessions.map((s) => s.id));
+  const seen = new Set<string>();
+  const out: R[] = [];
+  for (const row of section.key === 'local' ? localRows : hubRows) {
+    if (!ids.has(row.id) || seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  return out;
+}
+
 const HUB_AGENT_ID_RE = /^hub~[0-9a-f]{12}~(.+)$/;
 
 /**

@@ -261,6 +261,67 @@ describe('Sidebar — session action icon row', () => {
       machines.mockRestore();
     }
   });
+  it('lists a local-only project agent sessions under Local', async () => {
+    codeModeFlags.localUi = true;
+    render(<Sidebar {...buildProps()} />);
+    const local = await screen.findByRole('region', { name: 'Local' });
+    expect(within(local).getByText('Idle session')).toBeInTheDocument();
+  });
+
+  it('lists a linked project local agent without a Hub pair under Local', async () => {
+    codeModeFlags.localUi = true;
+    const props = buildProps({
+      projects: [
+        {
+          id: PROJECT_ID,
+          name: 'Test Project',
+          color: '#22d3ee',
+          remoteLink: { gateway: true },
+          agents: [
+            { id: AGENT_ID, name: 'Local Agent', color: '#22d3ee', active: true, local: true },
+          ],
+        },
+      ],
+    });
+    render(<Sidebar {...props} />);
+    const local = await screen.findByRole('region', { name: 'Local' });
+    expect(within(local).getByText('Idle session')).toBeInTheDocument();
+  });
+
+  it('draws a Hub session run on this computer once, with its Hub name', async () => {
+    codeModeFlags.localUi = true;
+    const hubAgentId = 'hub~abcdefabcdef~dev';
+    const props = buildProps({
+      activeAgentId: hubAgentId,
+      loadedSessionsAgentId: hubAgentId,
+      sessions: [],
+      projects: [
+        {
+          id: PROJECT_ID,
+          name: 'Test Project',
+          color: '#22d3ee',
+          remoteLink: { gateway: true },
+          agents: [
+            { id: hubAgentId, name: 'Dev', color: '#22d3ee', active: true },
+            { id: 'dev', name: 'Dev', color: '#22d3ee', active: true, local: true },
+          ],
+        },
+      ],
+      sessionsByAgentId: {
+        [hubAgentId]: [{ id: 'shared', name: 'Fix login' }],
+        dev: [
+          { id: 'shared', name: 'Cloud session', hub_runner_session: true },
+          { id: 'mine', name: 'Local work' },
+        ],
+      },
+    });
+    render(<Sidebar {...props} />);
+    const local = await screen.findByRole('region', { name: 'Local' });
+    expect(within(local).getByText('Local work')).toBeInTheDocument();
+    expect(screen.getAllByText('Fix login')).toHaveLength(1);
+    expect(screen.queryByText('Cloud session')).not.toBeInTheDocument();
+  });
+
   it('renders icon buttons whose accessible names match their tooltips', () => {
     render(<Sidebar {...buildProps({ onCreateSessionFolder: vi.fn() })} />);
     const expected: Array<[string, string]> = [
