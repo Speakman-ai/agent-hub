@@ -13,9 +13,12 @@ import {
   tryAcquireSessionWorktreeLock,
 } from '../session-worktree-lock.js';
 import { createLocalRunnerHost, type LocalRunnerHostDeps } from './local-host.js';
+import { createLocalPreviewManager } from './local-preview.js';
+import { localRunnerPreviewEvent } from './local-preview-state.js';
 import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
   DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
+  type LocalDevServerSpec,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 
 const onDisk = (dirs: string[]) => (dir: string) => dirs.includes(dir);
@@ -59,6 +62,27 @@ describe('localCodeModeFolder for a session that works in place', () => {
     ).toEqual({ ok: true, folder: '/home/me/app' });
   });
 
+  it("finds the project through the session's agent, as session rows name no project", () => {
+    const byAgent = { agent_id: 'folder-dev', worktree_path: null, use_worktree: 0 };
+    const getProjectForAgent = (id: string) => (id === 'folder-dev' ? project : undefined);
+    expect(
+      localCodeModeFolder(byAgent, { getProjectForAgent, isDirectory: onDisk(['/home/me/app']) }),
+    ).toEqual({ ok: true, folder: '/home/me/app' });
+    // An agent of no project, or a row naming neither, has no folder here.
+    expect(
+      localCodeModeFolder(
+        { ...byAgent, agent_id: 'stranger' },
+        { getProjectForAgent, isDirectory: () => true },
+      ),
+    ).toEqual({ ok: false, error: 'This session has no worktree on this computer.' });
+    expect(
+      localCodeModeFolder(
+        { worktree_path: null, use_worktree: 0 },
+        { getProjectForAgent, isDirectory: () => true },
+      ).ok,
+    ).toBe(false);
+  });
+
   it('keeps opening the worktree for a session that has one', () => {
     expect(
       localCodeModeFolder(
@@ -99,7 +123,7 @@ describe('local Code mode folder over the runner IPC channel', () => {
   function host(sessions: Record<string, Record<string, unknown>>) {
     const sent: Array<Record<string, unknown>> = [];
     const deps = {
-      getProjects: () => [{ id: 'p1', cwd: '/ws/s1', agents: [] }],
+      getProjects: () => [{ id: 'p1', cwd: '/ws/s1', agents: [{ id: 'p1-dev' }] }],
       getSession: (id: string) =>
         sessions[id] ? { id, agent_id: 'a', ...sessions[id] } : undefined,
       isDirectory: onDisk(['/ws/s1']),
@@ -114,23 +138,27 @@ describe('local Code mode folder over the runner IPC channel', () => {
       s1: { worktree_path: '/ws/s1' },
       s2: { worktree_path: null },
       s3: { worktree_path: null, project_id: 'p1', use_worktree: 0 },
+      // A real row: no project column, the agent names the project.
+      s4: { worktree_path: null, agent_id: 'p1-dev', use_worktree: 0 },
     });
     for (const [id, sessionId] of [
       ['q1', 's1'],
       ['q2', 's2'],
       ['q3', 'nope'],
       ['q4', 's3'],
+      ['q5', 's4'],
     ]) {
       expect(
         t.host.handleMessage({ type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER, id, sessionId }),
       ).toBe(true);
     }
-    await vi.waitFor(() => expect(t.sent).toHaveLength(4));
+    await vi.waitFor(() => expect(t.sent).toHaveLength(5));
     expect(t.sent).toEqual([
       { type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT, id: 'q1', ok: true, folder: '/ws/s1' },
       expect.objectContaining({ id: 'q2', ok: false }),
       expect.objectContaining({ id: 'q3', ok: false }),
       { type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT, id: 'q4', ok: true, folder: '/ws/s1' },
+      { type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT, id: 'q5', ok: true, folder: '/ws/s1' },
     ]);
   });
 });
@@ -171,7 +199,7 @@ describe('local Code mode folder for a Hub session this app runs', () => {
       send: (msg: unknown) => sent.push(msg as Record<string, unknown>),
       logger: { warn: () => {} },
     } as unknown as LocalRunnerHostDeps;
-    return { host: createLocalRunnerHost(deps), sent, prepareWorktree };
+    return { host: createLocalRunnerHost(deps), sent, prepareWorktree, deps };
   }
 
   it("opens the runner's worktree for the session", async () => {
@@ -191,6 +219,151 @@ describe('local Code mode folder for a Hub session this app runs', () => {
     expect(t.prepareWorktree).toHaveBeenCalledWith(
       expect.objectContaining({ repoDir: '/repo/p1', sessionId: 'cloud-1', reuseOnly: true }),
     );
+  });
+
+  it('makes the runner row and worktree for a Hub session the local window opens before its first turn', async () => {
+    const t = host({ runner: false });
+    const created: unknown[] = [];
+    const deps = t.deps;
+    deps.createSession = vi.fn((row: unknown) => created.push(row));
+    deps.defaultModel = () => 'default-model';
+    t.host.handleMessage({
+      type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
+      id: 'q1',
+      sessionId: 'cloud-2',
+      projectId: 'p1',
+    });
+    // The host also reports the workspace to the Hub; only the reply is checked.
+    const reply = () => t.sent.find((m) => m.type === DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT);
+    await vi.waitFor(() => expect(reply()).toBeTruthy());
+    expect(reply()).toEqual({
+      type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
+      id: 'q1',
+      ok: true,
+      folder: '/data/runner-worktrees/p1/session-cloud-2',
+    });
+    expect(created).toEqual([
+      expect.objectContaining({ id: 'cloud-2', agentId: 'dev', name: 'Cloud session' }),
+    ]);
+    expect(t.prepareWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ repoDir: '/repo/p1', sessionId: 'cloud-2', reuseOnly: false }),
+    );
+  });
+
+  it('leaves an unlinked project, or a session the server already has, to the local lookup', async () => {
+    const t = host({ runner: false });
+    t.host.handleMessage({
+      type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
+      id: 'q1',
+      sessionId: 'cloud-2',
+      projectId: 'unlinked',
+    });
+    await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+    expect(t.sent[0]).toMatchObject({ id: 'q1', ok: false });
+    expect(t.prepareWorktree).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The real port detector, finding an API on 3000 and the frontend on 4200,
+   * with the project's dev server configured for 4200 on the Hub.
+   */
+  function watchOnlyPreview(hubSpec: () => Promise<LocalDevServerSpec | null | undefined>) {
+    const t = host({ runner: true });
+    const deps = t.deps as unknown as Record<string, unknown>;
+    deps.createPreview = () =>
+      createLocalPreviewManager({
+        platform: 'linux',
+        detect: async () => ({ ports: [3000, 4200], owned: new Map(), listeners: [] }),
+        devServers: {
+          start: () => 'sh1',
+          stop: async () => {},
+          status: () => null,
+          logTail: () => [],
+          onEnded: () => () => {},
+        },
+        send: () => {},
+        setInterval: () => 1,
+        clearInterval: () => {},
+      });
+    const hubDevServerSpec = vi.fn(hubSpec);
+    deps.hubDevServerSpec = hubDevServerSpec;
+    const h = createLocalRunnerHost(t.deps);
+    const event = () =>
+      localRunnerPreviewEvent(
+        'cloud-1',
+        {
+          refresh: (id) => h.preview!.refresh(id),
+          watchForWindow: h.watchPreviewForWindow,
+        },
+        { machineId: 'm-1', machineName: 'Laptop' },
+      );
+    return { h, event, hubDevServerSpec };
+  }
+
+  const frontendSpec: LocalDevServerSpec = {
+    startCommand: 'npm run dev',
+    buildCommand: null,
+    cwd: null,
+    env: {},
+    port: 4200,
+  };
+
+  it("opens the project's configured primary port on a watch the window started, as the Hub does", async () => {
+    const { event, hubDevServerSpec } = watchOnlyPreview(async () => frontendSpec);
+    expect(await event()).toMatchObject({ kind: 'preview', port: 4200 });
+    // Learned once; later polls do not ask the Hub again.
+    expect(await event()).toMatchObject({ port: 4200 });
+    expect(hubDevServerSpec).toHaveBeenCalledTimes(1);
+  });
+
+  it('learns the spec for a session already watched after a local server restart', async () => {
+    const { h, event, hubDevServerSpec } = watchOnlyPreview(async () => frontendSpec);
+    // A Hub preview-watch frame tracked it with no spec, as after a restart.
+    h.preview!.watch('cloud-1', 'https://hub.test', '/data/runner-worktrees/p1/session-cloud-1');
+    expect(await event()).toMatchObject({ port: 4200 });
+    expect(hubDevServerSpec).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks the Hub again on the next poll when it could not answer, and keeps a turn spec', async () => {
+    let answer: LocalDevServerSpec | null | undefined = undefined;
+    const { h, event, hubDevServerSpec } = watchOnlyPreview(async () => answer);
+    expect(await event()).toMatchObject({ port: 3000 });
+    answer = frontendSpec;
+    expect(await event()).toMatchObject({ port: 4200 });
+    expect(hubDevServerSpec).toHaveBeenCalledTimes(2);
+    // A turn's spec is the project's newest word; the window never overrides it.
+    h.preview!.setSpec('cloud-1', 'https://hub.test', '/data/runner-worktrees/p1/session-cloud-1', {
+      ...frontendSpec,
+      port: 3000,
+    });
+    expect(await event()).toMatchObject({ port: 3000 });
+    expect(hubDevServerSpec).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts the port detector's watch for the local window on a runner session", async () => {
+    const watch = vi.fn();
+    const t = host({ runner: true });
+    const deps = t.deps as unknown as {
+      createPreview?: unknown;
+      getSession: (id: string) => unknown;
+    };
+    deps.createPreview = () => ({
+      hubUrlOf: () => null,
+      folderOf: () => null,
+      specKnown: () => false,
+      setSpecIfUnknown: vi.fn(),
+      watch,
+    });
+    const h = createLocalRunnerHost(t.deps);
+    expect(await h.watchPreviewForWindow('cloud-1')).toBe(true);
+    expect(watch).toHaveBeenCalledWith(
+      'cloud-1',
+      'https://hub.test',
+      '/data/runner-worktrees/p1/session-cloud-1',
+    );
+    // Not a runner session, or no local preview: nothing to watch.
+    expect(await h.watchPreviewForWindow('other')).toBe(false);
+    expect(await t.host.watchPreviewForWindow('cloud-1')).toBe(false);
   });
 
   it('leaves a session that is not a runner session to the local lookup', async () => {
@@ -306,6 +479,26 @@ describe('local Code mode folder for a new worktree session', () => {
     expect(localCodeModeNeedsWorktree(fresh, { ...project, organizationId: 'org' })).toBe(false);
     expect(localCodeModeNeedsWorktree(fresh, { ...project, cwd: ' ' })).toBe(false);
     expect(localCodeModeNeedsWorktree(undefined, project)).toBe(false);
+  });
+
+  it('makes the worktree for a real row that names its agent, not a project', async () => {
+    const byAgent: LocalCodeModeSessionRow = {
+      agent_id: 'app-dev',
+      worktree_path: null,
+      use_worktree: 1,
+    };
+    const sessions: Record<string, LocalCodeModeSessionRow> = { s1: byAgent };
+    const folders = createLocalCodeModeFolders({
+      getSession: (id) => sessions[id],
+      getProject: () => null,
+      getProjectForAgent: (id) => (id === 'app-dev' ? project : null),
+      isDirectory: (dir) => dir.startsWith('/ws/'),
+      prepareWorktree: async (id) => {
+        sessions[id] = { ...sessions[id], worktree_path: `/ws/session-${id}` };
+      },
+    });
+    await expect(folders.resolve('s1')).resolves.toEqual({ ok: true, folder: '/ws/session-s1' });
+    expect(localCodeModeNeedsWorktree(byAgent, project)).toBe(true);
   });
 
   it('reports the reason when creation fails', async () => {

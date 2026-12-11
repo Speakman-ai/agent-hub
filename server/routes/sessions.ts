@@ -179,6 +179,11 @@ import {
   type StartSessionPreviewDeps,
 } from '../preview/start-session-preview.js';
 import { getDesktopPreviewHub } from '../desktop-runner/hub-preview.js';
+import { getLocalPreviewContext } from '../desktop-runner/local-preview.js';
+import {
+  localRunnerPreviewEvent,
+  readLocalPreviewMachine,
+} from '../desktop-runner/local-preview-state.js';
 import { createPreviewProxyHandler } from '../preview/preview-proxy.js';
 import { getSessionPreviewPort } from '../preview/session-preview-port.js';
 import {
@@ -3577,7 +3582,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
   router.get(
     '/api/sessions/:sessionId/preview/state',
     requireRole('User'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const sessionId = req.params.sessionId as string;
       if (!userOwnsSession(req as AuthenticatedRequest, sessionId)) {
         return res.status(404).json({ error: 'Session not found' });
@@ -3594,6 +3599,20 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           ),
         });
       }
+      // A Hub session this machine runs, asked by the app's own window: the
+      // local port detector's answer, in the Hub's event shape.
+      const localPreview = getLocalPreviewContext();
+      const local = await localRunnerPreviewEvent(
+        sessionId,
+        localPreview
+          ? {
+              refresh: (id) => localPreview.manager.refresh(id),
+              watchForWindow: localPreview.watchForWindow,
+            }
+          : null,
+        readLocalPreviewMachine(config.dataDir),
+      );
+      if (local !== undefined) return res.json({ event: local });
       const runtime = deps.getDevServerRuntime?.() as SessionPreviewStateRuntime | null | undefined;
       const event = getSessionPreviewStateEvent(runtime, sessionId);
       return res.json({ event });

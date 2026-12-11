@@ -15,6 +15,10 @@ export function codeModeChromeCss(includeTokens = true): string {
   outline: var(--ah-divider-width) solid var(--ah-color-accent);
   outline-offset: -1px;
 }
+/* Text fields show focus with their caret and keep their own border, as the composer does. */
+.code-view-surface :is(textarea, input, [contenteditable='true']):focus-visible {
+  outline: none;
+}
 .code-view-surface ::-webkit-scrollbar {
   width: var(--ah-space-1_5);
   height: var(--ah-space-1_5);

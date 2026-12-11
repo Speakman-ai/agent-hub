@@ -16,6 +16,7 @@
  */
 import path from 'path';
 import os from 'os';
+import { statSync } from 'fs';
 
 export function extraPathSegmentsForPlatform(platform: NodeJS.Platform, env: NodeJS.ProcessEnv) {
   const e = env || process.env;
@@ -78,4 +79,36 @@ export function mergeElectronServerPath(
     }
   }
   return out.join(delim);
+}
+
+/**
+ * The `node` binary a development launch should spawn the server with.
+ *
+ * The merged PATH puts Homebrew and other install dirs ahead of the shell's own
+ * PATH, so a Homebrew Node newer than the repo's pinned version would shadow the
+ * nvm Node that compiled the server's native modules and the server would fail
+ * to load them. Resolve `node` from the inherited PATH first, so the Node the
+ * developer launched the app with is the one the server runs on.
+ */
+export function resolveDevNodeBinary(
+  processPath = process.env.PATH,
+  exists: (p: string) => boolean = (p) => {
+    try {
+      return statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  },
+  platform = process.platform,
+) {
+  const delim = platform === 'win32' ? path.win32.delimiter : path.posix.delimiter;
+  const bin = platform === 'win32' ? 'node.exe' : 'node';
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  for (const seg of (processPath || '').split(delim)) {
+    const dir = seg.trim();
+    if (!dir) continue;
+    const candidate = join(dir, bin);
+    if (exists(candidate)) return candidate;
+  }
+  return 'node';
 }

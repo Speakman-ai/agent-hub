@@ -43,6 +43,23 @@ describe('the browser editor tab', () => {
     expect(panels).toHaveLength(2);
   });
 
+  it('opens and reveals in the background without taking focus', async () => {
+    const created: boolean[] = [];
+    const panel = fakePanel();
+    const context = { subscriptions: [] as Array<{ dispose(): unknown }> };
+    registerBrowserTab(context, (preserveFocus) => {
+      created.push(preserveFocus);
+      return panel;
+    });
+    await mockState.commands.get('agentHub.browser.showInBackground')!();
+    expect(created).toEqual([true]);
+    await mockState.commands.get('agentHub.browser.showInBackground')!();
+    expect(panel.reveal).toHaveBeenLastCalledWith(true);
+    await mockState.commands.get('agentHub.browser.show')!();
+    expect(panel.reveal).toHaveBeenLastCalledWith(false);
+    for (const d of context.subscriptions) d.dispose();
+  });
+
   it('registers show and close as commands the app can run', async () => {
     const panel = fakePanel();
     const context = { subscriptions: [] as Array<{ dispose(): unknown }> };

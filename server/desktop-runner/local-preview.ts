@@ -156,6 +156,8 @@ interface SessionState {
   server: LocalPreviewServerStatus;
   message: string | null;
   spec: LocalDevServerSpec | null;
+  /** `spec` came from the project (a turn, a start, or the Hub), not the empty default. */
+  specKnown: boolean;
   /** The dev server's background shell, from start until it finishes. */
   shellId: string | null;
   /** Kept after the shell finishes so the boot log stays readable. */
@@ -417,6 +419,7 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
       server: 'idle',
       message: null,
       spec: null,
+      specKnown: false,
       shellId: null,
       lastShellId: null,
       stopping: false,
@@ -559,6 +562,27 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
       const s = track(sessionId, hubUrl, folder, projectId);
       // A project whose dev server was removed must not keep the old command.
       s.spec = spec;
+      s.specKnown = true;
+    },
+    /**
+     * Track the session, and set the spec only when nothing set one yet.
+     * `undefined` only tracks.
+     */
+    setSpecIfUnknown(
+      sessionId: string,
+      hubUrl: string,
+      folder: string,
+      spec: LocalDevServerSpec | null | undefined,
+      projectId?: string | null,
+    ) {
+      const s = track(sessionId, hubUrl, folder, projectId);
+      if (spec === undefined || s.specKnown) return;
+      s.spec = spec;
+      s.specKnown = true;
+    },
+    /** Whether the session's dev server spec has been learned. */
+    specKnown(sessionId: string): boolean {
+      return sessions.get(sessionId)?.specKnown ?? false;
     },
     start(
       sessionId: string,
@@ -570,7 +594,10 @@ export function createLocalPreviewManager(deps: LocalPreviewManagerDeps) {
         return { ok: false, error: 'No linked folder is known for this session yet.' };
       }
       const s = place ? track(sessionId, place.hubUrl, place.folder, place.projectId) : existing!;
-      if (spec) s.spec = spec;
+      if (spec) {
+        s.spec = spec;
+        s.specKnown = true;
+      }
       return startDevServer(s);
     },
     /** Human stop from the Hub. The shell runtime ends the process group. */
@@ -675,6 +702,8 @@ export type LocalPreviewDriveFn = (
 export interface LocalPreviewContext {
   manager: LocalPreviewManager;
   drive: LocalPreviewDriveFn;
+  /** Start watching a Hub session this machine runs that no turn has tracked yet; true when watched. */
+  watchForWindow?: (sessionId: string) => Promise<boolean>;
   /** Records verify evidence on the session's Hub. */
   verification?: LocalVerifyClient;
 }

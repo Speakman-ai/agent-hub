@@ -142,6 +142,12 @@ interface CodeViewApi {
   openFile?(
     payload: CodeViewSessionRef & import('./utils/fileRef').FileRef & { preview?: boolean },
   ): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Open a web address in a loaded session's Browser tab, such as its dev preview. `focus: false` leaves the keyboard where it is. Absent in older desktop apps. */
+  openUrl?(
+    payload: CodeViewSessionRef & { url: string; focus?: boolean },
+  ): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Show a loaded session's Browser tab, with an empty tab when it has none. Absent in older desktop apps. */
+  showBrowser?(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Search a loaded session's worktree files and symbols for the composer's `@` picker. Absent in older desktop apps. */
   searchRefs?(
     payload: CodeViewSessionRef & {

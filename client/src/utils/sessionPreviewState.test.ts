@@ -28,6 +28,7 @@ import {
   PREVIEW_DEVICE_PRESETS,
   previewAccess,
   nextLocalPreviewEvents,
+  previewUrlForCodeView,
 } from './sessionPreviewState';
 
 describe('derivePaneState', () => {
@@ -1070,5 +1071,55 @@ describe('parseTerminalHeightPreference', () => {
     expect(parseTerminalHeightPreference(null)).toBe(DEFAULT_TERMINAL_HEIGHT);
     expect(parseTerminalHeightPreference('Infinity')).toBe(DEFAULT_TERMINAL_HEIGHT);
     expect(parseTerminalHeightPreference('x')).toBe(DEFAULT_TERMINAL_HEIGHT);
+  });
+});
+
+describe('previewUrlForCodeView', () => {
+  const ready = (extra: Record<string, unknown>) => ({
+    type: 'agenthub_preview',
+    kind: 'preview',
+    sessionId: 's1',
+    previewId: 'g1',
+    ...extra,
+  });
+
+  it('answers null until a preview is ready with an address', () => {
+    expect(previewUrlForCodeView(null)).toBeNull();
+    expect(previewUrlForCodeView({ kind: 'preview_starting', sessionId: 's1' })).toBeNull();
+    expect(previewUrlForCodeView(ready({ fullUrl: '' }))).toBeNull();
+  });
+
+  it('opens a direct-port preview as the pane does, rewriting a bare loopback host', () => {
+    const event = ready({ fullUrl: 'http://localhost:4200', previewUrl: 'http://localhost:4200' });
+    expect(previewUrlForCodeView(event, { origin: 'http://localhost:3050' })).toBe(
+      'http://localhost:4200',
+    );
+    expect(previewUrlForCodeView(event, { origin: 'http://192.168.50.127:8080' })).toBe(
+      'http://192.168.50.127:4200/',
+    );
+  });
+
+  it("keeps a desktop-run preview's own localhost address", () => {
+    const event = ready({
+      fullUrl: 'http://localhost:5173',
+      runsOn: { machineId: 'm1', machineName: 'Laptop' },
+    });
+    expect(previewUrlForCodeView(event, { origin: 'http://192.168.50.127:8080' })).toBe(
+      'http://localhost:5173',
+    );
+  });
+
+  it('resolves a Hub-proxied preview against the Hub origin, with the subdomain base when published', () => {
+    const sid = '123e4567-e89b-12d3-a456-426614174000';
+    const event = ready({ sessionId: sid, fullUrl: `/api/sessions/${sid}/preview/proxy/` });
+    expect(previewUrlForCodeView(event, { origin: 'https://hub.test' })).toBe(
+      `https://hub.test/api/sessions/${sid}/preview/proxy/`,
+    );
+    const sub = previewUrlForCodeView(event, {
+      origin: 'https://hub.test',
+      subdomainBase: 'preview.hub.test',
+    });
+    expect(sub).toContain(sid);
+    expect(sub).toContain('preview.hub.test');
   });
 });

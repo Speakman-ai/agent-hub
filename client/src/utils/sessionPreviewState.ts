@@ -659,6 +659,38 @@ export function shouldShowSessionPreviewPane({
   return true;
 }
 
+/**
+ * The address the Code view's Browser tab opens for a ready preview event, or
+ * null while there is nothing to show. It follows the pane's iframe address:
+ * a desktop-run preview as the owner's `http://localhost:<port>`, a direct-port
+ * Hub preview with a bare loopback host rewritten to the browsing host, and a
+ * Hub-proxied one resolved against the Hub origin (the subdomain base when the
+ * Hub publishes one). The browser still applies its own address policy.
+ */
+export function previewUrlForCodeView(
+  event: any,
+  routing: { origin?: string | null; subdomainBase?: string | null; insecure?: boolean } = {},
+): string | null {
+  if (!event || typeof event !== 'object' || event.kind !== 'preview') return null;
+  const raw =
+    typeof event.fullUrl === 'string' && event.fullUrl
+      ? event.fullUrl
+      : typeof event.previewUrl === 'string'
+        ? event.previewUrl
+        : '';
+  if (!raw) return null;
+  if (localPreviewMachine(event)) return raw;
+  const origin = routing.origin || undefined;
+  const resolved = previewProxySessionIdFromUrl(raw)
+    ? resolvePreviewBrowserUrl(raw, {
+        origin,
+        subdomainBase: routing.subdomainBase || undefined,
+        insecure: routing.insecure === true,
+      })
+    : rewriteLoopbackPreviewUrl(raw, origin);
+  return typeof resolved === 'string' && resolved ? resolved : null;
+}
+
 /** The machine a desktop-run session's preview runs on, or null for a Hub preview. */
 export function localPreviewMachine(
   event: any,

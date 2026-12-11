@@ -194,13 +194,22 @@ export function useCodeView(params: UseCodeViewParams) {
   // Sessions whose editor is loaded in the host, as one key string so a status
   // change (download progress) that leaves the set alone does not re-render.
   const [loadedKeys, setLoadedKeys] = useState('');
+  // The loaded sessions whose editor is up, for opens that need its Browser tab to show.
+  const [readyKeys, setReadyKeys] = useState('');
   const searchable =
     !!api && typeof api.searchRefs === 'function' && typeof api.activeEditorRef === 'function';
   useEffect(() => {
-    if (!api || !searchable) return undefined;
+    if (
+      !api ||
+      !(searchable || typeof api.openUrl === 'function' || typeof api.showBrowser === 'function')
+    )
+      return undefined;
     let live = true;
     const take = (state: CodeViewState | null) => {
-      if (live && state) setLoadedKeys(loadedSessionKeys(state));
+      if (live && state) {
+        setLoadedKeys(loadedSessionKeys(state));
+        setReadyKeys(readySessionKeys(state));
+      }
     };
     let receivedEvent = false;
     const off = api.onState((state) => {
@@ -219,6 +228,7 @@ export function useCodeView(params: UseCodeViewParams) {
     };
   }, [api, searchable]);
   const editorLoaded = !!ref && loadedKeys.split('\n').includes(sessionKey(ref));
+  const editorReady = !!ref && readyKeys.split('\n').includes(sessionKey(ref));
   // The composer's `@` picker searches this session's editor whenever it is
   // loaded in the host, in the Chat view as well as the Code view.
   const refSearchApi = useMemo(
@@ -311,6 +321,25 @@ export function useCodeView(params: UseCodeViewParams) {
     notify: (message) => latest.current.notify(message),
   });
 
+  // The session's dev preview and other web addresses open in its Browser tab,
+  // once the editor is up: before that the tab could not be shown.
+  const openUrlApi = api?.openUrl;
+  const openUrl = useMemo(
+    () =>
+      onScreen && ref && editorReady && typeof openUrlApi === 'function'
+        ? (url: string, opts?: { focus?: boolean }) => openUrlApi({ ...ref, url, ...opts })
+        : null,
+    [onScreen, ref, editorReady, openUrlApi],
+  );
+  const showBrowserApi = api?.showBrowser;
+  const showBrowser = useMemo(
+    () =>
+      onScreen && ref && editorReady && typeof showBrowserApi === 'function'
+        ? () => showBrowserApi({ ...ref })
+        : null,
+    [onScreen, ref, editorReady, showBrowserApi],
+  );
+
   return {
     api,
     /** The desktop editor can host the active session's Code view. */
@@ -339,6 +368,10 @@ export function useCodeView(params: UseCodeViewParams) {
     refSearchApi,
     /** Opens a file reference in the editor; only while the Code view is on screen. */
     openFile: onScreen ? openFile : null,
+    /** Opens a web address in this session's Browser tab; null off screen or when the app lacks it. */
+    openUrl,
+    /** Shows this session's Browser tab, empty when nothing has opened in it; null off screen or when the app lacks it. */
+    showBrowser,
   };
 }
 
@@ -366,4 +399,11 @@ function sessionKey(ref: { hubUrl: string; sessionId: string }): string {
 
 function loadedSessionKeys(state: CodeViewState): string {
   return (state.loaded ?? []).map(sessionKey).join('\n');
+}
+
+function readySessionKeys(state: CodeViewState): string {
+  return (state.loaded ?? [])
+    .filter((session) => session.status?.state === 'ready')
+    .map(sessionKey)
+    .join('\n');
 }

@@ -9,6 +9,19 @@ describe('sidebarContentFor', () => {
     expect(sidebarContentFor({ view: 'board', hasCodeSession: true })).toBe('board');
   });
 
+  it('keeps the sessions list beside a Code view that shows the editor sidebar', () => {
+    expect(
+      sidebarContentFor({ view: 'code', hasCodeSession: true, codeSessionUsesEditorSidebar: true }),
+    ).toBe('sessions');
+    expect(
+      sidebarContentFor({
+        view: 'code',
+        hasCodeSession: false,
+        codeSessionUsesEditorSidebar: true,
+      }),
+    ).toBe('code-pick');
+  });
+
   it('shows the Hub destinations while a Hub pane is open', () => {
     expect(sidebarContentFor({ view: null, hasCodeSession: false, hubActive: true })).toBe('hub');
     expect(sidebarContentFor({ view: 'chat', hasCodeSession: false, hubActive: false })).toBe(

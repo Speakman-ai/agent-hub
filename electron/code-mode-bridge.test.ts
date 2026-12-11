@@ -179,9 +179,14 @@ describe('createCodeModeFolderClient', () => {
       send: (msg) => sent.push(msg) > 0,
       newId: () => 'r2',
     });
-    const result = client.request({ local: true, sessionId: 'abc-123' });
+    const result = client.request({ local: true, sessionId: 'abc-123', projectId: 'proj' });
     expect(sent).toEqual([
-      { type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER, id: 'r2', sessionId: 'abc-123' },
+      {
+        type: DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
+        id: 'r2',
+        sessionId: 'abc-123',
+        projectId: 'proj',
+      },
     ]);
     client.handleServerMessage({
       type: DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,

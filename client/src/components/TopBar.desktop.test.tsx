@@ -97,6 +97,56 @@ describe('desktop session title bar', () => {
     }
   });
 
+  it('shows the browser action on the bar, and in the Session menu at narrow widths', () => {
+    window.electronAPI = { isElectron: true, platform: 'darwin' };
+    const width = window.innerWidth;
+    try {
+      window.innerWidth = 1600;
+      const wide = header({
+        desktopTitleBar: {
+          projectName: 'Project',
+          onRename: vi.fn(),
+          browserAction: <button>Open browser</button>,
+        },
+      });
+      expect(screen.getByRole('button', { name: 'Open browser' })).toBeInTheDocument();
+      wide.unmount();
+      window.innerWidth = 800;
+      header({
+        desktopTitleBar: {
+          projectName: 'Project',
+          onRename: vi.fn(),
+          browserAction: <button>Open browser</button>,
+        },
+      });
+      expect(screen.queryByRole('button', { name: 'Open browser' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Session menu' }));
+      expect(
+        within(screen.getByRole('dialog', { name: 'Session actions' })).getByRole('button', {
+          name: 'Open browser',
+        }),
+      ).toBeInTheDocument();
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+
+  it('shows extra menu content, such as the session summary, inside the Session menu', () => {
+    window.electronAPI = { isElectron: true, platform: 'darwin' };
+    header({
+      desktopTitleBar: {
+        projectName: 'Project',
+        onRename: vi.fn(),
+        menuExtras: <div data-testid="menu-extra">Linked PR</div>,
+      },
+    });
+    expect(screen.queryByTestId('menu-extra')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Session menu' }));
+    expect(
+      within(screen.getByRole('dialog', { name: 'Session actions' })).getByTestId('menu-extra'),
+    ).toHaveTextContent('Linked PR');
+  });
+
   it('keeps the browser header unchanged even when desktop props are supplied', () => {
     delete window.electronAPI;
     header({ viewToggle: null });

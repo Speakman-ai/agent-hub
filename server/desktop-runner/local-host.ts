@@ -80,6 +80,7 @@ import {
   type FlowSecretSourceRequest,
   type HubWorktreeCleanupFrame,
   type HubWorktreeCleanupConfirmedFrame,
+  type LocalDevServerSpec,
   WORKTREE_CLEANUP_CONFIRM_TIMEOUT_MS,
   RUNNER_FRAME_MAX_CHARS,
   type PtyDataFrame,
@@ -402,6 +403,12 @@ export interface LocalRunnerHostDeps {
    * which the row never records.
    */
   isRunnerSession?: (sessionId: string) => boolean;
+  /**
+   * The Hub project's dev server, asked of the Hub for a linked project: null
+   * when it has none, undefined when the Hub could not be asked. A preview the
+   * window opens before any turn needs it to pick the configured primary port.
+   */
+  hubDevServerSpec?: (project: HostProject) => Promise<LocalDevServerSpec | null | undefined>;
   /** Point the session's chat spawns, terminal and background shells at its worktree. */
   setSessionWorktree?: (sessionId: string, worktreePath: string | null) => void;
   /** The branch checked out in a folder (null when detached). */
@@ -2862,6 +2869,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   const localFolders = createLocalCodeModeFolders({
     getSession: (sessionId) => deps.getSession(sessionId),
     getProject: (projectId) => deps.getProjects().find((p) => p.id === projectId),
+    // Session rows name their agent, not their project.
+    getProjectForAgent: (agentId) =>
+      deps.getProjects().find((p) => p.agents.some((a) => a.id === agentId)),
     ...(deps.isDirectory ? { isDirectory: deps.isDirectory } : {}),
     ...(deps.prepareLocalSessionWorktree
       ? { prepareWorktree: deps.prepareLocalSessionWorktree }
@@ -2900,18 +2910,107 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   }
 
   /**
+   * Code mode from the local window on a Hub session this computer runs that
+   * has had no turn here yet, so the runner has no row for it. The window
+   * showed it under a linked local project, which names its Hub; the row is
+   * made now the way a first turn would make it, and its folder prepared.
+   * Null when the project is not linked.
+   */
+  async function linkedSessionFolder(
+    sessionId: string,
+    projectId: string,
+  ): Promise<{ ok: true; folder: string } | { ok: false; error: string } | null> {
+    const linked = deps.getProjects().find((p) => p.id === projectId);
+    const link = linked?.remoteLink;
+    if (!linked || !link?.hubUrl || !link.projectId) return null;
+    const hub = { hubUrl: link.hubUrl, hubId: link.hubId ?? null };
+    const reuseOnly = !!deps.getSession(sessionId)?.engine_session_id;
+    const { project, agentId } = ensureSession(hub, {
+      sessionId,
+      remoteProjectId: link.projectId,
+      agentId: '',
+    });
+    const resolved =
+      knownFolder(project, sessionId) ??
+      (await resolveFolder(project, sessionId, agentId, reuseOnly));
+    if (!resolved.folder) return { ok: false, error: 'The linked local project has no folder.' };
+    void reportWorkspace(hub.hubUrl, sessionId, resolved.folder, resolved.note);
+    return { ok: true, folder: resolved.folder };
+  }
+
+  /**
+   * The app's own window asked for a Hub session's preview state. If this
+   * machine runs the session but the port detector does not watch it yet (no
+   * turn since the server started), start a watch on its folder, found as a
+   * turn would find it. True when the detector watches the session.
+   */
+  async function watchPreviewForWindow(sessionId: string): Promise<boolean> {
+    if (!preview) return false;
+    const session = deps.getSession(sessionId);
+    if (!session || session.deleted_at || !deps.isRunnerSession?.(sessionId)) {
+      return !!preview.hubUrlOf(sessionId);
+    }
+    const project = deps
+      .getProjects()
+      .find((p) => !!p.remoteLink?.hubUrl && p.agents.some((a) => a.id === session.agent_id));
+    const hubUrl = project?.remoteLink?.hubUrl;
+    if (preview.hubUrlOf(sessionId)) {
+      if (project) await learnPreviewSpec(sessionId, project);
+      return true;
+    }
+    if (!project || !hubUrl) return false;
+    const found = await runnerSessionFolder(sessionId);
+    if (!found?.ok) return false;
+    // Tracked before the spec is asked for, so a turn's spec set meanwhile wins.
+    preview.setSpecIfUnknown(sessionId, hubUrl, found.folder, undefined, project.id);
+    await learnPreviewSpec(sessionId, project);
+    preview.watch(sessionId, hubUrl, found.folder);
+    return true;
+  }
+
+  /**
+   * A watch the window started has no turn frame to carry the project's dev
+   * server, so its configured primary port would be unknown and the preview
+   * could open the first port found (an API) instead of the frontend. Ask the
+   * Hub once; a failed ask is retried on the next poll.
+   */
+  async function learnPreviewSpec(sessionId: string, project: HostProject): Promise<void> {
+    if (!preview || !deps.hubDevServerSpec || preview.specKnown(sessionId)) return;
+    let spec: LocalDevServerSpec | null | undefined;
+    try {
+      spec = await deps.hubDevServerSpec(project);
+    } catch {
+      spec = undefined;
+    }
+    if (spec === undefined) return;
+    const hubUrl = preview.hubUrlOf(sessionId);
+    const folder = preview.folderOf(sessionId);
+    if (!hubUrl || !folder) return;
+    preview.setSpecIfUnknown(sessionId, hubUrl, folder, spec, project.id);
+  }
+
+  /**
    * Code mode for a session of this local server: its worktree (made now when
-   * a new session has none yet) or, working in place, its project folder.
+   * a new session has none yet) or, working in place, its project folder. A
+   * Hub session shown under a linked project that is not on this server yet
+   * gets its runner row first.
    */
   async function localSessionFolder(raw: Record<string, unknown>): Promise<void> {
     const id = typeof raw.id === 'string' ? raw.id : null;
     if (!id) return;
     const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
+    const projectId = typeof raw.projectId === 'string' ? raw.projectId : '';
     let result: { ok: true; folder: string } | { ok: false; error: string };
     try {
       if (!sessionId) result = { ok: false, error: 'Malformed Code mode request.' };
-      else
-        result = (await runnerSessionFolder(sessionId)) ?? (await localFolders.resolve(sessionId));
+      else {
+        result =
+          (await runnerSessionFolder(sessionId)) ??
+          (projectId && !deps.getSession(sessionId)
+            ? await linkedSessionFolder(sessionId, projectId)
+            : null) ??
+          (await localFolders.resolve(sessionId));
+      }
     } catch (err) {
       result = {
         ok: false,
@@ -3281,6 +3380,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     verification,
     /** The local preview manager, when preview is wired. */
     preview,
+    /** Start the port detector's watch on a Hub session this machine runs, for the app's own window. */
+    watchPreviewForWindow,
     /** Turn ids in flight (tests and diagnostics). */
     activeTurns: () => [...turns.values()].map((t) => t.turnId),
     /** Drop every terminal viewer, e.g. when the IPC parent goes away. */

@@ -58,6 +58,7 @@ function runnerFor(key: string) {
       machineId: () => 'mac-1',
       isAllowed: () => true,
       setAllowed: () => {},
+      migrateAllow: () => {},
       automatedTurnsAllowed: () => true,
       setAutomatedTurnsAllowed: () => {},
       automatedTurnsOffUnsent: () => false,

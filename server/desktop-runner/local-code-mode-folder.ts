@@ -12,6 +12,9 @@ import {
 } from '../session-worktree-lock.js';
 
 export interface LocalCodeModeSessionRow {
+  /** Session rows carry no project column; the project is the one whose agent this is. */
+  agent_id?: string | null;
+  /** Set only by callers that already know the project; must then match it. */
   project_id?: string | null;
   worktree_path?: string | null;
   use_worktree?: number | null;
@@ -28,6 +31,38 @@ export interface LocalCodeModeProject {
 }
 
 export type LocalCodeModeFolderResult = { ok: true; folder: string } | { ok: false; error: string };
+
+/** How a session's project is found: by a known id, or as the project that owns its agent. */
+export interface LocalCodeModeProjectLookup {
+  /** Looks up a project by id. */
+  getProject?: (projectId: string) => LocalCodeModeProject | null | undefined;
+  /** The project whose agents include this agent. */
+  getProjectForAgent?: (agentId: string) => LocalCodeModeProject | null | undefined;
+}
+
+/**
+ * The session's own project. Session rows have no project column: the project
+ * is the one whose agents include the session's agent. A row that names a
+ * project (callers that already resolved it) is looked up by that id.
+ */
+export function localCodeModeProjectOf(
+  session: LocalCodeModeSessionRow | null | undefined,
+  lookup: LocalCodeModeProjectLookup,
+): LocalCodeModeProject | null {
+  if (!session) return null;
+  if (session.project_id) return lookup.getProject?.(session.project_id) ?? null;
+  if (session.agent_id) return lookup.getProjectForAgent?.(session.agent_id) ?? null;
+  return null;
+}
+
+/** The project is the session's own: the one it names, or the one found through its agent. */
+function ownProject(
+  session: LocalCodeModeSessionRow,
+  project: LocalCodeModeProject | null | undefined,
+): project is LocalCodeModeProject {
+  if (!project) return false;
+  return session.project_id ? project.id === session.project_id : true;
+}
 
 function isDirectory(dir: string): boolean {
   try {
@@ -56,9 +91,7 @@ function worksInPlace(
 
 export function localCodeModeFolder(
   session: LocalCodeModeSessionRow | undefined,
-  deps: {
-    /** Looks up the session's own project by id. */
-    getProject?: (projectId: string) => LocalCodeModeProject | null | undefined;
+  deps: LocalCodeModeProjectLookup & {
     isDirectory?: (dir: string) => boolean;
   } = {},
 ): LocalCodeModeFolderResult {
@@ -73,8 +106,8 @@ export function localCodeModeFolder(
     }
     return { ok: true, folder: worktree };
   }
-  const project = session.project_id ? deps.getProject?.(session.project_id) : null;
-  if (project && project.id === session.project_id && worksInPlace(session, project)) {
+  const project = localCodeModeProjectOf(session, deps);
+  if (ownProject(session, project) && worksInPlace(session, project)) {
     const folder = project.cwd?.trim();
     if (!folder) return { ok: false, error: 'This project has no folder on this computer.' };
     if (!exists(folder)) {
@@ -95,8 +128,7 @@ export function localCodeModeNeedsWorktree(
   session: LocalCodeModeSessionRow | undefined,
   project: LocalCodeModeProject | null | undefined,
 ): boolean {
-  if (!session || session.deleted_at || !project) return false;
-  if (project.id !== session.project_id) return false;
+  if (!session || session.deleted_at || !ownProject(session, project)) return false;
   if (project.mode === 'workflow' || project.workspaceKind === 'organization') return false;
   if (project.organizationId) return false;
   if (!project.cwd?.trim()) return false;
@@ -111,9 +143,8 @@ export const LOCAL_CODE_MODE_WORKTREE_SLOW =
 /** Answer main a little before its own 120 second lookup timeout. */
 export const LOCAL_CODE_MODE_WORKTREE_REPLY_MS = 110_000;
 
-export interface LocalCodeModeFoldersDeps {
+export interface LocalCodeModeFoldersDeps extends LocalCodeModeProjectLookup {
   getSession(sessionId: string): LocalCodeModeSessionRow | undefined;
-  getProject(projectId: string): LocalCodeModeProject | null | undefined;
   isDirectory?: (dir: string) => boolean;
   /**
    * Create the session's worktree the way its first turn would (same
@@ -140,6 +171,7 @@ export function createLocalCodeModeFolders(deps: LocalCodeModeFoldersDeps) {
   function lookup(sessionId: string): LocalCodeModeFolderResult {
     return localCodeModeFolder(deps.getSession(sessionId), {
       getProject: deps.getProject,
+      getProjectForAgent: deps.getProjectForAgent,
       ...(deps.isDirectory ? { isDirectory: deps.isDirectory } : {}),
     });
   }
@@ -170,7 +202,7 @@ export function createLocalCodeModeFolders(deps: LocalCodeModeFoldersDeps) {
     const first = lookup(sessionId);
     if (first.ok || !deps.prepareWorktree) return first;
     const session = deps.getSession(sessionId);
-    const project = session?.project_id ? deps.getProject(session.project_id) : null;
+    const project = localCodeModeProjectOf(session, deps);
     if (!preparing.has(sessionId) && !localCodeModeNeedsWorktree(session, project)) return first;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<'slow'>((done) => {

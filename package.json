@@ -105,6 +105,7 @@
     "files": [
       "electron/**/*",
       "server/**/*",
+      "!server/config.json",
       "!server/node_modules/better-sqlite3/**",
       "shared/**/*",
       "!shared/node_modules/**",

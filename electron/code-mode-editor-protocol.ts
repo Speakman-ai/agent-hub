@@ -32,6 +32,15 @@ export const EDITOR_BRIDGE_SETTINGS = {
   sessionId: 'agentHub.bridge.sessionId',
 } as const;
 
+/**
+ * Which sidebar a Code mode window shows beside the editor, set per window in
+ * its workspace file (code-mode-editor-sidebar.ts): `hub` keeps the Agent Hub
+ * Files and Changes panel and hides the editor's activity bar; `editor` shows
+ * the editor's own activity bar and side bar, as a local session does.
+ */
+export const EDITOR_SIDEBAR_SETTING = 'agentHub.editorSidebar';
+export type EditorSidebar = 'hub' | 'editor';
+
 export const EDITOR_BRIDGE_PATH = '/agent-hub/editor-bridge/v1';
 export const EDITOR_BRIDGE_EVENTS_PATH = '/agent-hub/editor-bridge/v1/events';
 export const EDITOR_BRIDGE_MAX_BODY_BYTES = 64 * 1024;
@@ -367,6 +376,8 @@ export const CLOSE_EDITOR_OR_WINDOW = 'agentHub.closeEditorOrWindow';
 export const BROWSER_TAB_VIEW_TYPE = 'agentHub.browser';
 export const BROWSER_TAB_COMMANDS = {
   show: 'agentHub.browser.show',
+  /** Opens or reveals the tab without taking keyboard focus (an automatic open). */
+  showInBackground: 'agentHub.browser.showInBackground',
   close: 'agentHub.browser.close',
 } as const;
 
@@ -378,6 +389,7 @@ export const BROWSER_TAB_COMMANDS = {
 export const EDITOR_COMMANDS = [
   CLOSE_EDITOR_OR_WINDOW,
   BROWSER_TAB_COMMANDS.show,
+  BROWSER_TAB_COMMANDS.showInBackground,
   BROWSER_TAB_COMMANDS.close,
   'workbench.action.closeActiveEditor',
   'undo',

@@ -173,3 +173,22 @@ it.each(['board', 'wiki'] as const)(
     expect(independent.result.current.sessionViewActive).toBe(false);
   },
 );
+
+describe('Code view Browser tab addresses', () => {
+  it('opens an address only while the Code view is on screen with a ready editor', async () => {
+    const t = setup({ ...empty, loaded: [{ ...ref, status: { state: 'starting' } }] });
+    const openUrl = vi.fn(async () => ({ ok: true as const }));
+    (t.api as { openUrl?: unknown }).openUrl = openUrl;
+    const { result } = renderHook(() => useCodeView(t.params));
+    await act(async () => {});
+    expect(result.current.openUrl).toBeNull();
+    act(() => result.current.setView('code'));
+    expect(result.current.openUrl).toBeNull();
+    t.emit(loaded);
+    expect(result.current.openUrl).not.toBeNull();
+    await result.current.openUrl!('http://localhost:4200/', { focus: false });
+    expect(openUrl).toHaveBeenCalledWith({ ...ref, url: 'http://localhost:4200/', focus: false });
+    act(() => result.current.setView('chat'));
+    expect(result.current.openUrl).toBeNull();
+  });
+});

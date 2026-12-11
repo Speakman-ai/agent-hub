@@ -193,7 +193,7 @@ export function createCodeViewWorkbench(
     switchFocus: workbench.switchFocus,
     pageKey: (event: { preventDefault(): void }, input: KeyInput) =>
       workbench.onKey('panel')(event, input),
-    toggleBrowser: workbench.toggleBrowser,
+    toggleBrowser: (show?: boolean) => workbench.toggleBrowser(show),
     openInBrowser: workbench.openInBrowser,
     debugBrowser: workbench.debugBrowser,
     browserCapture: workbench.browserCapture,

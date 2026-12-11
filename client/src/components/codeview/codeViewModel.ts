@@ -28,6 +28,24 @@ export function codeViewApi(): CodeViewApi | null {
 }
 
 /** Whether the session page offers the Code view for this session. */
+/**
+ * Whether a Code view session shows the editor's own activity bar and side
+ * bar instead of the Agent Hub Files and Changes panel: a session of the
+ * desktop app's local server, which the local UI opens on its own origin. A
+ * Hub session keeps the Agent Hub panel.
+ */
+export function codeViewUsesEditorSidebar(
+  ref: { hubUrl: string } | null | undefined,
+  env: { localUi: boolean; pageOrigin: string | null },
+): boolean {
+  if (!ref || !env.localUi || !env.pageOrigin) return false;
+  try {
+    return new URL(ref.hubUrl).origin === env.pageOrigin;
+  } catch {
+    return false;
+  }
+}
+
 export function codeViewOffered(
   session: Parameters<typeof codeModeAvailable>[0],
   api: CodeViewApi | null,

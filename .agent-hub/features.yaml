@@ -363,13 +363,19 @@ features:
     steps:
       - Open a session in a project with a dev server configured
       - Click "Start preview"
+      - In the desktop app, switch the session to Code while the preview runs
     proof:
       - The button reads "Starting preview…" and then "Restart preview"
       - The preview pane shows the running app
+      - In Code, the editor's Browser tab opens on the running app without taking focus from the chat
+      - In Code, "Open browser" in the Session actions menu shows the Browser tab on the running app, or an empty tab to type an address when no preview is running
       - After browsing to another page in the preview and asking the agent about "this page", the agent names that page's route
     paths:
       - client/src/components/SessionPreviewStartButton.tsx
       - client/src/components/SessionPreviewPane.tsx
+      - client/src/utils/previewRouting.ts
+      - client/src/components/CodeViewOpenBrowserButton.tsx
+      - electron/code-view-open-url.ts
       - client/src/hooks/usePreviewViewingReport.ts
       - shared/utils/previewLocation.ts
       - client/src/components/DevServerSection.tsx
