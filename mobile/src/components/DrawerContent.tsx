@@ -34,6 +34,7 @@ import { daysUntilPurge, parseDate } from '../utils/time';
 import { isSidebarHiddenAgent } from '@shared/utils/sidebarAgents';
 import { hubSidebarSessions, rememberPreSimpleTarget, writeShellMode } from '../utils/simpleShell';
 import { projectNavGroups } from '../utils/projectMenu';
+import { REPOSITORY_DESTINATION_KEYS } from '@shared/utils/projectDestinations';
 import { isSidebarSessionActionable } from '../utils/sidebarSchedule';
 import {
   loadNavGroupCollapsed,
@@ -841,12 +842,14 @@ export default function DrawerContent({ navigation }: any) {
         })()}
     </TouchableOpacity>
   );
-  // Grouped nav (Git / Planning / Support / AI / Settings), each group a
-  // collapsible section (default collapsed), mirroring the web sidebar.
+  // Grouped nav (Planning / Support / AI / Settings), each group a
+  // collapsible section (default collapsed), mirroring the web sidebar. The
+  // Git pages are the Repository tab's tabs instead.
   const renderProjectMenu = (project: any) => {
     const groups = projectNavGroups(
       project,
       agents.filter((a: any) => a.projectId === project.id),
+      { omit: [...REPOSITORY_DESTINATION_KEYS] },
     );
     return (
       <View style={styles.projectMenu}>

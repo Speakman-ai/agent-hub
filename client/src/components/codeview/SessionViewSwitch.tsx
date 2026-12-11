@@ -3,7 +3,7 @@ import { formatShortcut } from '../../utils/shortcuts';
 import type { SessionView } from './sessionViews';
 
 /**
- * Hub | Chat | Code | Board | Epics. Hub opens the personal destinations; the
+ * Hub | Chat | Code | Board | Repository. Hub opens the personal destinations; the
  * rest act on the selected project and session (shown only with a project). Code is disabled
  * only when this window cannot show the session's code (a desktop session on
  * another machine, an app too old to host it); with no session selected it

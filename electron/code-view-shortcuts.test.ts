@@ -96,8 +96,9 @@ describe('main-window menus', () => {
     expect(menu.map((i) => i.accelerator)).toEqual(
       SESSION_VIEW_ACCELERATORS.map((s) => s.accelerator),
     );
+    expect(menu.map((i) => i.label)).toContain('Repository view');
     menu.forEach((item) => (item.click as () => void)());
-    expect(show.mock.calls.flat()).toEqual(['chat', 'code', 'board', 'epics', 'wiki']);
+    expect(show.mock.calls.flat()).toEqual(['chat', 'code', 'board', 'repo', 'wiki']);
   });
   it.each(['editor', 'panel', 'browser'] as const)(
     'Code menu respects %s and popup focus',
@@ -212,27 +213,30 @@ describe('top bar view keys from the editor and debug browser', () => {
     ['darwin', { meta: true }],
     ['win32', { control: true }],
     ['linux', { control: true }],
-  ] as const)('Cmd/Ctrl+1/2/3/4 switch to Chat, Code, Board and Epics on %s', (platform, mods) => {
-    for (const pane of ['editor', 'browser', 'panel'] as const) {
-      for (const [key, view] of [
-        ['1', 'chat'],
-        ['2', 'code'],
-        ['3', 'board'],
-        ['4', 'epics'],
-      ] as const) {
-        expect(
-          routeCodeViewKey(press(key, mods), {
-            platform,
-            pane,
-            editorConnected: true,
-            active: true,
-            blocked: false,
-          }),
-        ).toEqual({ action: 'view', view });
+  ] as const)(
+    'Cmd/Ctrl+1/2/3/4 switch to Chat, Code, Board and Repository on %s',
+    (platform, mods) => {
+      for (const pane of ['editor', 'browser', 'panel'] as const) {
+        for (const [key, view] of [
+          ['1', 'chat'],
+          ['2', 'code'],
+          ['3', 'board'],
+          ['4', 'repo'],
+        ] as const) {
+          expect(
+            routeCodeViewKey(press(key, mods), {
+              platform,
+              pane,
+              editorConnected: true,
+              active: true,
+              blocked: false,
+            }),
+          ).toEqual({ action: 'view', view });
+        }
       }
-    }
-    expect(matchSessionView(press('1', { ...mods, alt: true }), platform)).toBeNull();
-  });
+      expect(matchSessionView(press('1', { ...mods, alt: true }), platform)).toBeNull();
+    },
+  );
 
   it('matches the keys the page binds', () => {
     expect(SESSION_VIEW_ACCELERATORS.slice(0, 3).map((s) => s.accelerator)).toEqual([

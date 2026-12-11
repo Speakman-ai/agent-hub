@@ -27,6 +27,7 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
+vi.mock('../components/RepositoryTabsBar', () => ({ default: 'RepositoryTabsBar' }));
 vi.mock('../context/AppContext', () => ({ useApp: () => ({ projects: [] }) }));
 vi.mock('../context/SidebarContext', () => ({
   SidebarContext: React.createContext({ openSidebar: vi.fn() }),

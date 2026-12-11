@@ -15,6 +15,7 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import RepositoryTabsBar from '../components/RepositoryTabsBar';
 import { useApp } from '../context/AppContext';
 import { SidebarContext } from '../context/SidebarContext';
 import { api } from '../utils/api';
@@ -1494,6 +1495,9 @@ export default function PullRequestsScreen({ route, navigation }: any) {
           </TouchableOpacity>
         ) : null}
       </View>
+      {!selectedNumber && project ? (
+        <RepositoryTabsBar navigation={navigation} project={project} active="pulls" menu={false} />
+      ) : null}
 
       {/* Detail view */}
       {selectedNumber ? (

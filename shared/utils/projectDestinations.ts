@@ -1,15 +1,16 @@
 /**
- * Every project page outside the Chat | Code | Board | Epics switch, grouped the way
- * the sidebar (web, desktop) and drawer (mobile) show them:
+ * Every project page, grouped the way the sidebar (web, desktop) and drawer
+ * (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
  *   - Planning  Board, Epics, QA, Stats, Notes
  *   - Support   Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
  *
- * Board and Epics stay in the list so nothing depends on the switch being
- * present; callers that render the switch drop them with
- * `{ omit: ['board', 'epics'] }`.
+ * The Chat | Code | Board | Repository switch covers Board and the Git pages
+ * (Repository shows them as tabs). They stay in the list so nothing depends on
+ * the switch being present; callers that render the switch drop them with
+ * `omit`.
  * Git is omitted when it has no items. Support stays even when a workflow
  * project has nothing under it.
  */
@@ -280,16 +281,42 @@ export const PROJECT_VIEWS = [
   { id: 'chat', label: 'Chat' },
   { id: 'code', label: 'Code' },
   { id: 'board', label: 'Board' },
-  { id: 'epics', label: 'Epics' },
+  { id: 'repo', label: 'Repository' },
 ] as const;
 
 export type ProjectView = (typeof PROJECT_VIEWS)[number]['id'];
+
+/** Destinations the Repository view shows as its tabs; the sidebar leaves them out. */
+export const REPOSITORY_DESTINATION_KEYS = ['repo', 'pulls', 'deployments'] as const;
+
+export type RepositoryTab = 'code' | 'pulls' | 'deployments';
+
+/**
+ * The Repository view's tabs this project has, in order: Code needs an Agent
+ * Hub-hosted repo, Pull requests a hosted or GitHub repo, and Deployments any
+ * project that is not a workflow project. Empty means the view has nothing to show.
+ */
+export function repositoryTabs(
+  project: ProjectDestinationProject | null | undefined,
+): RepositoryTab[] {
+  const keys = new Set(
+    projectDestinationGroups(project, [])
+      .flatMap((group) => group.entries)
+      .map((entry) => entry.key),
+  );
+  const tabs: RepositoryTab[] = [];
+  if (keys.has('repo')) tabs.push('code');
+  if (keys.has('pulls')) tabs.push('pulls');
+  if (keys.has('deployments')) tabs.push('deployments');
+  return tabs;
+}
 
 /** Mobile: which tab a stack screen belongs to, or null for a More page. */
 export function projectViewForScreen(screen: string | null | undefined): ProjectView | null {
   if (screen === 'Chat') return 'chat';
   if (screen === 'SessionChanges') return 'code';
   if (screen === 'Kanban') return 'board';
-  if (screen === 'Epics' || screen === 'EpicDetail') return 'epics';
+  if (screen === 'Repository' || screen === 'PullRequests' || screen === 'Deployments')
+    return 'repo';
   return null;
 }

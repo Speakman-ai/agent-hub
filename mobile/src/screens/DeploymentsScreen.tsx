@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import RepositoryTabsBar from '../components/RepositoryTabsBar';
 import {
   CheckCircle2,
   Circle,
@@ -398,6 +399,7 @@ export default function DeploymentsScreen({ route, navigation }: any) {
         project={project}
         onBack={() => navigation.goBack()}
       />
+      <RepositoryTabsBar navigation={navigation} project={project} active="deployments" />
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.headerRow}>
           <View>

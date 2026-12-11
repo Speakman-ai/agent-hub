@@ -4,6 +4,7 @@ import {
   isBoardRoute,
   isCodePickRoute,
   projectViewForRoute,
+  repositoryLandingRoute,
   sessionCodeViewChoice,
 } from './sessionViews';
 
@@ -32,15 +33,44 @@ describe('projectViewForRoute', () => {
     expect(route('kanban:other')).toBeNull();
   });
 
-  it("marks Epics on the project's epic list and on each epic", () => {
-    expect(route('epics:p')).toBe('epics');
-    expect(route('epic:p:e1')).toBe('epics');
-    expect(route('epics:other')).toBeNull();
-    expect(route('epic:other:e1')).toBeNull();
+  it('marks Repository on its Code, Pull requests and Deployments tabs', () => {
+    const scoped = (currentView: string, ids: Record<string, string>) =>
+      projectViewForRoute({
+        currentView,
+        projectId: 'p',
+        hasSession: false,
+        sessionView: 'chat',
+        scopedProjectIds: ids,
+      });
+    expect(route('repo:p')).toBe('repo');
+    expect(route('repo:other')).toBeNull();
+    expect(scoped('pulls', { pulls: 'p' })).toBe('repo');
+    expect(scoped('deployments', { deployments: 'p' })).toBe('repo');
+    expect(scoped('deployments', { deployments: 'other' })).toBeNull();
+  });
+
+  it('marks nothing on the Epics pages, which left the bar for the sidebar', () => {
+    expect(route('epics:p')).toBeNull();
+    expect(route('epic:p:e1')).toBeNull();
   });
 
   it('marks none of the three on a More page', () => {
     for (const view of ['wiki', 'qa:p', 'settings', 'pulls', 'hub']) expect(route(view)).toBeNull();
+  });
+});
+
+describe('repositoryLandingRoute', () => {
+  it("opens the project's first Repository tab", () => {
+    expect(repositoryLandingRoute({ gitHost: 'agenthub' }, 'p')).toEqual({
+      view: 'repo:p',
+      scoped: false,
+    });
+    expect(repositoryLandingRoute({ githubRepo: 'o/r' }, 'p')).toEqual({
+      view: 'pulls',
+      scoped: true,
+    });
+    expect(repositoryLandingRoute({}, 'p')).toEqual({ view: 'deployments', scoped: true });
+    expect(repositoryLandingRoute({ mode: 'workflow' }, 'p')).toBeNull();
   });
 });
 

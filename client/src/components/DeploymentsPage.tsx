@@ -202,7 +202,16 @@ function loadReleaseVersionDeployments(projectId: string): Promise<any[]> {
     .catch(() => []);
 }
 
-export default function DeploymentsPage({ projectId, onNotify, onOpenSession }: any) {
+/**
+ * `embedded`: shown as the Repository view's Deployments tab, whose chrome
+ * already scrolls, pads and titles the page.
+ */
+export default function DeploymentsPage({
+  projectId,
+  onNotify,
+  onOpenSession,
+  embedded = false,
+}: any) {
   const [config, setConfig] = useState<any>(null);
   const [branchData, setBranchData] = useState<any>(null);
   const [releaseDeployments, setReleaseDeployments] = useState<any[]>([]);
@@ -512,18 +521,22 @@ export default function DeploymentsPage({ projectId, onNotify, onOpenSession }: 
 
   if (loading && !config) {
     return (
-      <div className="h-full overflow-y-auto bg-gray-950 p-6">
+      <div className={embedded ? 'py-2' : 'h-full overflow-y-auto bg-gray-950 p-6'}>
         <div className="max-w-6xl mx-auto text-sm text-gray-500">Loading deployments...</div>
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-gray-950">
-      <div className="max-w-6xl mx-auto p-4">
+    <div className={embedded ? '' : 'h-full overflow-y-auto bg-gray-950'}>
+      <div className={embedded ? 'max-w-6xl' : 'max-w-6xl mx-auto p-4'}>
         <div className="flex items-center gap-3 mb-4">
-          <Rocket size={22} className="text-sky-400" />
-          <h1 className="text-xl font-semibold text-gray-100">Deployments</h1>
+          {!embedded && (
+            <>
+              <Rocket size={22} className="text-sky-400" />
+              <h1 className="text-xl font-semibold text-gray-100">Deployments</h1>
+            </>
+          )}
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"

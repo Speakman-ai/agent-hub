@@ -31,7 +31,7 @@ export function useCodeModeMenu(
      * main prevents those keys reaching the page, so they must work with no
      * session selected and on project pages too, the way the top bar does.
      */
-    navigate?(view: 'chat' | 'code' | 'board' | 'epics' | 'wiki'): void;
+    navigate?(view: 'chat' | 'code' | 'board' | 'repo' | 'epics' | 'wiki'): void;
   },
 ): void {
   const latest = useRef({ session, projectId, onError, hosted });
@@ -73,7 +73,7 @@ export function useCodeModeMenu(
         if (popupOpen()) return;
         const hosted = latest.current.hosted;
         if (hosted?.navigate) hosted.navigate(view);
-        else if (hosted?.active) hosted.setView(view);
+        else if (hosted?.active && view !== 'repo') hosted.setView(view);
       }),
     [],
   );

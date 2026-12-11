@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   projectDestinationGroups,
+  PROJECT_VIEWS,
+  REPOSITORY_DESTINATION_KEYS,
   projectViewForScreen,
+  repositoryTabs,
   webDestinationActive,
   webDestinationView,
   type ProjectDestination,
@@ -95,10 +98,34 @@ describe('projectViewForScreen', () => {
     ['Chat', 'chat'],
     ['SessionChanges', 'code'],
     ['Kanban', 'board'],
-    ['Epics', 'epics'],
-    ['EpicDetail', 'epics'],
+    ['Repository', 'repo'],
+    ['PullRequests', 'repo'],
+    ['Deployments', 'repo'],
+    ['Epics', null],
     ['Wiki', null],
   ])('%s → %s', (screen, view) => {
     expect(projectViewForScreen(screen)).toBe(view);
+  });
+});
+
+describe('Repository view', () => {
+  it('replaces Epics in the view switch', () => {
+    expect(PROJECT_VIEWS.map((v) => v.label)).toEqual(['Chat', 'Code', 'Board', 'Repository']);
+  });
+
+  it('leaves no Git group in the sidebar once its pages are omitted', () => {
+    const groups = projectDestinationGroups({ gitHost: 'agenthub' }, undefined, {
+      omit: ['board', ...REPOSITORY_DESTINATION_KEYS],
+    });
+    expect(groups.map((g) => g.key)).not.toContain('git');
+    expect(groups.flatMap((g) => g.entries.map((e) => e.key))).toContain('epics');
+  });
+
+  it('offers the tabs the project has', () => {
+    expect(repositoryTabs({ gitHost: 'agenthub' })).toEqual(['code', 'pulls', 'deployments']);
+    expect(repositoryTabs({ githubRepo: 'o/r' })).toEqual(['pulls', 'deployments']);
+    expect(repositoryTabs({})).toEqual(['deployments']);
+    expect(repositoryTabs({ mode: 'workflow', gitHost: 'agenthub' })).toEqual(['code']);
+    expect(repositoryTabs({ mode: 'workflow' })).toEqual([]);
   });
 });

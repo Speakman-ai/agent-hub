@@ -1,5 +1,5 @@
 /**
- * App routing for the top bar: Chat | Code | Board (clicks and Mod+1/2/3),
+ * App routing for the top bar: Chat | Code | Board | Repository (clicks and Mod+1/2/3/4),
  * the pick-a-session Code page, per-session view memory, and project switches
  * that keep the view.
  */
@@ -13,6 +13,7 @@ const ctl = vi.hoisted(() => ({
   sidebar: null as any,
   shortcuts: null as any,
   native: null as any,
+  pulls: null as any,
 }));
 
 (vi as any).mock('./utils/orgs.js', () => ({
@@ -75,6 +76,24 @@ const ctl = vi.hoisted(() => ({
   },
 }));
 
+(vi as any).mock('./components/DeploymentsPage.jsx', () => ({
+  default: function MockDeploymentsPage(p: any) {
+    return (
+      <div data-testid="deployments" data-project={p.projectId} data-embedded={!!p.embedded} />
+    );
+  },
+}));
+(vi as any).mock('./components/PullRequestsPage.jsx', () => ({
+  default: function MockPullRequestsPage(p: any) {
+    ctl.pulls = p;
+    return <div data-testid="pulls" data-project={p.projectId} data-pr={p.initialPrNumber ?? ''} />;
+  },
+}));
+(vi as any).mock('./components/RepositoryPage.jsx', () => ({
+  default: function MockRepositoryPage(p: any) {
+    return <div data-testid="repository" data-project={p.projectId} />;
+  },
+}));
 (vi as any).mock('./hooks/useWebSocket.js', () => ({
   useWebSocket: () => ({
     send: vi.fn(),
@@ -180,11 +199,11 @@ const SESSION = {
   updated_at: '2026-12-01T00:00:00Z',
 };
 
-async function boot(sessions: any[] = []) {
+async function boot(sessions: any[] = [], projects: any[] = PROJECT_FIXTURE) {
   render(<App />);
   await waitFor(() => expect(typeof ctl.resolveProjects).toBe('function'), { timeout: 3000 });
   await act(async () => {
-    ctl.resolveProjects(PROJECT_FIXTURE);
+    ctl.resolveProjects(projects);
   });
   await waitFor(() => expect(typeof ctl.resolveSessionsByAgent['agent-1']).toBe('function'), {
     timeout: 3000,
@@ -242,7 +261,7 @@ describe('App — top bar views', () => {
     expect(screen.queryByTestId('code-pick-session')).toBeNull();
   });
 
-  it('leaves Hub for Board, Chat and Epics from the switch', async () => {
+  it('leaves Hub for Board, Chat and Repository from the switch', async () => {
     await boot([]);
     await run(() => ctl.topBar.onOpenHub());
     expect(ctl.topBar.hubActive).toBe(true);
@@ -250,8 +269,8 @@ describe('App — top bar views', () => {
     expect(ctl.topBar.hubActive).toBe(false);
     expect(screen.getByTestId('kanban')).toHaveAttribute('data-project', 'proj-1');
     await run(() => ctl.topBar.onOpenHub());
-    await run(() => ctl.topBar.onViewChange('epics'));
-    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
+    await run(() => ctl.topBar.onViewChange('repo'));
+    expect(screen.getByTestId('deployments')).toHaveAttribute('data-project', 'proj-1');
     await run(() => ctl.topBar.onOpenHub());
     await run(() => ctl.topBar.onViewChange('chat'));
     expect(ctl.topBar.hubActive).toBe(false);
@@ -279,36 +298,56 @@ describe('App — top bar views', () => {
     expect(bar()).toHaveAttribute('data-project', 'proj-2');
   });
 
-  it('opens Epics from the switch and Mod+4, keeps it across projects, and leaves it out of the sidebar pages', async () => {
+  it('opens Repository from the switch and Mod+4, keeps it across projects, and drops the Git pages from the sidebar', async () => {
     await boot([]);
-    await run(() => ctl.topBar.onViewChange('epics'));
-    expect(bar()).toHaveAttribute('data-view', 'epics');
-    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
-    expect(
-      ctl.sidebar.projectPages.groups.flatMap((g: any) => g.entries).map((e: any) => e.key),
-    ).not.toContain('epics');
+    await run(() => ctl.topBar.onViewChange('repo'));
+    // No hosted repo or GitHub repo: Deployments is the only tab.
+    expect(bar()).toHaveAttribute('data-view', 'repo');
+    expect(screen.getByTestId('deployments')).toHaveAttribute('data-project', 'proj-1');
+    expect(screen.getByTestId('deployments')).toHaveAttribute('data-embedded', 'true');
+    expect(screen.getByTestId('repo-tab-deployments')).toHaveAttribute('aria-current', 'page');
+    const sidebarKeys = () =>
+      ctl.sidebar.projectPages.groups.flatMap((g: any) => g.entries).map((e: any) => e.key);
+    expect(ctl.sidebar.projectPages.groups.map((g: any) => g.key)).not.toContain('git');
+    expect(sidebarKeys()).not.toContain('deployments');
+    expect(sidebarKeys()).toContain('epics');
 
     await run(() => ctl.topBar.onSelectProject('proj-2'));
-    expect(bar()).toHaveAttribute('data-view', 'epics');
-    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-2');
+    expect(bar()).toHaveAttribute('data-view', 'repo');
+    expect(screen.getByTestId('deployments')).toHaveAttribute('data-project', 'proj-2');
 
     await run(() => ctl.shortcuts['view-board']());
     expect(bar()).toHaveAttribute('data-view', 'board');
-    await run(() => ctl.shortcuts['view-epics']());
-    expect(bar()).toHaveAttribute('data-view', 'epics');
-    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-2');
+    await run(() => ctl.shortcuts['view-repo']());
+    expect(bar()).toHaveAttribute('data-view', 'repo');
+    expect(screen.getByTestId('deployments')).toHaveAttribute('data-project', 'proj-2');
   });
 
-  it('remembers Epics as the selected session view', async () => {
-    await boot([SESSION]);
-    await run(() => ctl.topBar.onSelectSession(SESSION));
-    await waitFor(() => expect(ctl.topBar.activeSessionId).toBe('s1'));
-    const key = sessionViewKey('http://localhost:3051', 'proj-1', 's1');
+  it("opens the other project's pull request list, not the PR open in the first", async () => {
+    await boot(
+      [],
+      PROJECT_FIXTURE.map((p) => ({ ...p, githubRepo: `o/${p.id}` })),
+    );
+    await run(() => ctl.topBar.onViewChange('repo'));
+    expect(screen.getByTestId('pulls')).toHaveAttribute('data-project', 'proj-1');
+    await run(() => ctl.pulls.onPrNumberChange(12));
+    expect(screen.getByTestId('pulls')).toHaveAttribute('data-pr', '12');
 
-    await run(() => ctl.topBar.onViewChange('epics'));
-    expect(bar()).toHaveAttribute('data-view', 'epics');
+    await run(() => ctl.topBar.onSelectProject('proj-2'));
+    expect(bar()).toHaveAttribute('data-view', 'repo');
+    expect(screen.getByTestId('pulls')).toHaveAttribute('data-project', 'proj-2');
+    expect(screen.getByTestId('pulls')).toHaveAttribute('data-pr', '');
+  });
+
+  it('opens Epics from the sidebar, with no view marked in the bar', async () => {
+    await boot([]);
+    const epics = ctl.sidebar.projectPages.groups
+      .flatMap((g: any) => g.entries)
+      .find((e: any) => e.key === 'epics');
+    await run(() => ctl.sidebar.projectPages.onOpen(epics));
     expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
-    expect(readSessionView(key)).toBe('epics');
+    expect(bar()).toHaveAttribute('data-view', '');
+    expect(ctl.sidebar.projectPages.isActive(epics)).toBe(true);
   });
 
   it('acts on the selected session and remembers its last view', async () => {
@@ -436,6 +475,14 @@ describe('App — top bar views', () => {
     await run(() => ctl.native('board'));
     expect(bar()).toHaveAttribute('data-view', 'board');
     expect(screen.getByTestId('kanban')).toHaveAttribute('data-project', 'proj-1');
+
+    await run(() => ctl.native('repo'));
+    expect(bar()).toHaveAttribute('data-view', 'repo');
+    expect(screen.getByTestId('deployments')).toHaveAttribute('data-project', 'proj-1');
+
+    // A desktop app built before Repository replaced Epics still sends epics.
+    await run(() => ctl.native('epics'));
+    expect(screen.getByTestId('epics')).toHaveAttribute('data-project', 'proj-1');
 
     await run(() => ctl.native('chat'));
     expect(bar()).toHaveAttribute('data-view', 'chat');

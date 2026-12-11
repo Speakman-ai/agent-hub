@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it, vi } from 'vitest';
+import { SESSION_VIEWS } from './code-view-shortcuts.js';
 import {
   CODE_VIEW_ACTIVE_REF_CHANNEL,
   CODE_VIEW_ALLOWED_CHANNEL,
@@ -175,6 +176,15 @@ it('carries shortcut blocking, pane focus and session view requests through prel
   emit('menu:session-view', 'code');
   expect(pane).toHaveBeenCalledTimes(1);
   expect(view).toHaveBeenCalledTimes(1);
+});
+
+it('delivers every view the main-window menu and keys send', () => {
+  const { api, emit } = run(true);
+  const view = vi.fn();
+  const off = api.onSessionViewRequest(view);
+  for (const v of SESSION_VIEWS) emit('menu:session-view', v);
+  expect(view.mock.calls.flat()).toEqual([...SESSION_VIEWS]);
+  off();
 });
 
 it('subscribes before advertising hosted open support and withdraws it on cleanup', () => {

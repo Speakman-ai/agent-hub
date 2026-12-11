@@ -90,12 +90,18 @@ import {
   isCodePickRoute,
   codePickView,
   projectViewForRoute,
+  isEpicsRoute,
+  repositoryLandingRoute,
+  repositoryTabRoute,
 } from './components/codeview/sessionViews';
 import AppTopBar from './components/AppTopBar';
 import type { DestinationBadge, SidebarProjectPagesModel } from './components/SidebarProjectPages';
 import type { PickerSession } from './components/SessionPicker';
 import {
   projectDestinationGroups,
+  REPOSITORY_DESTINATION_KEYS,
+  repositoryTabs,
+  type RepositoryTab,
   webDestinationActive,
   webDestinationView,
   type ProjectDestination,
@@ -285,6 +291,7 @@ import {
   updateHubChatSession,
 } from './utils/hubChatSession';
 import DeploymentsPage from './components/DeploymentsPage';
+import GitHubRepoChrome from './components/github/GitHubRepoChrome';
 import ReplaysDashboardPage from './components/ReplaysDashboardPage';
 import SecurityPage from './components/SecurityPage';
 import NotesEditor from './components/NotesEditor';
@@ -7817,7 +7824,7 @@ function HubApp({
       'view-chat': () => shellMode === 'hub' && switchProjectView('chat'),
       'view-code': () => shellMode === 'hub' && switchProjectView('code'),
       'view-board': () => shellMode === 'hub' && switchProjectView('board'),
-      'view-epics': () => shellMode === 'hub' && switchProjectView('epics'),
+      'view-repo': () => shellMode === 'hub' && switchProjectView('repo'),
       'go-to-board': goToBoard,
       'go-to-wiki': goToWiki,
       'go-to-notes': goToNotes,
@@ -8272,7 +8279,7 @@ function HubApp({
     setSidebarOpen(false);
   };
 
-  // Top bar: the project in view, its sessions, and Chat | Code | Board | Epics.
+  // Top bar: the project in view, its sessions, and Chat | Code | Board | Repository.
   const topBarProjectId: string | null = currentProjectId;
   const topBarProject = projects.find((p: any) => p.id === topBarProjectId) ?? null;
   const topBarAgents = (topBarProject?.agents || []).filter((a: any) => a.active !== false);
@@ -8308,6 +8315,7 @@ function HubApp({
     projectId: topBarProjectId,
     hasSession: sessionInTopBarProject,
     sessionView: codeView.view,
+    scopedProjectIds,
   });
   const hubOnScreen = isHubRoute(currentView);
   // A local session's editor shows its own sidebar, so the Hub keeps the sessions list.
@@ -8318,7 +8326,7 @@ function HubApp({
       pageOrigin: typeof window !== 'undefined' ? window.location.origin : null,
     });
   const sidebarContent = sidebarContentFor({
-    view: topBarView,
+    view: isEpicsRoute(currentView, topBarProjectId) ? 'epics' : topBarView,
     hasCodeSession: codeView.onScreen || codeView.changesOnScreen,
     hubActive: hubOnScreen,
     codeSessionUsesEditorSidebar: codeViewEditorSidebar,
@@ -8343,8 +8351,26 @@ function HubApp({
     }
     setCurrentView('chat');
   };
+  // A Repository tab opens on the list. Going pulls to pulls (another project)
+  // skips the effect that clears the open PR on leaving pulls, so clear it here.
+  const openRepositoryRoute = (route: { view: string; scoped: boolean }, projectId: string) => {
+    if (route.view === 'pulls') setPullsOpenPrNumber(null);
+    navigateTo(route.view, route.scoped ? projectId : undefined);
+  };
+  const openRepositoryTab = (projectId: string, tab: RepositoryTab) =>
+    openRepositoryRoute(repositoryTabRoute(tab, projectId), projectId);
+  // Repository is a project page, not a session view, so it leaves the session.
+  const openRepository = (projectId: string) => {
+    const project = projects.find((p: any) => p.id === projectId);
+    const route = repositoryLandingRoute(project, projectId);
+    if (route) openRepositoryRoute(route, projectId);
+  };
   const switchProjectView = (view: ProjectView) => {
     if (!topBarProjectId) return;
+    if (view === 'repo') {
+      openRepository(topBarProjectId);
+      return;
+    }
     if (sessionInTopBarProject) {
       if (view === 'code' && !codeView.codeKind) return;
       codeView.setView(view);
@@ -8353,15 +8379,19 @@ function HubApp({
     }
     if (view === 'chat') openProjectChat(topBarProjectId);
     else if (view === 'code') setCurrentView(codePickView(topBarProjectId));
-    else if (view === 'epics') setCurrentView(`epics:${topBarProjectId}`);
     else setCurrentView(`kanban:${topBarProjectId}`);
     setSidebarOpen(false);
   };
   // The desktop app's view keys and View menu: the same routing as the bar.
   // Wiki (not in the bar) stays with the session that has it, else opens the
   // project's wiki.
-  const navigateNativeView = (view: ProjectView | 'wiki') => {
+  const navigateNativeView = (view: ProjectView | 'wiki' | 'epics') => {
     if (shellMode !== 'hub') return;
+    // Desktop apps built before Repository replaced Epics still send it.
+    if (view === 'epics') {
+      if (topBarProjectId) setCurrentView(`epics:${topBarProjectId}`);
+      return;
+    }
     if (view !== 'wiki') {
       switchProjectView(view);
       return;
@@ -8369,8 +8399,9 @@ function HubApp({
     if (sessionInTopBarProject && codeView.sessionViewActive) codeView.setView('wiki');
     else if (topBarProjectId) navigateTo('wiki', topBarProjectId);
   };
-  // A project switch keeps the view: Board stays on the board, Epics on the
-  // epic list, Code on the pick page, anything else opens the project's chat.
+  // A project switch keeps the view: Board stays on the board, Repository on
+  // the new project's repository, Code on the pick page, anything else opens
+  // the project's chat.
   const switchTopBarProject = (projectId: string) => {
     // The person chose a project: nothing pending or queued opens over it.
     acceptProjectChoice();
@@ -8378,8 +8409,11 @@ function HubApp({
     // The selected session belongs to the project being left, so Code (from a
     // session or from the picker) lands on the new project's picker.
     if (topBarView === 'board') setCurrentView(`kanban:${projectId}`);
-    else if (topBarView === 'epics') setCurrentView(`epics:${projectId}`);
-    else if (topBarView === 'code') setCurrentView(codePickView(projectId));
+    else if (topBarView === 'repo') {
+      const project = projects.find((p: any) => p.id === projectId);
+      if (repositoryLandingRoute(project, projectId)) openRepository(projectId);
+      else openProjectChat(projectId);
+    } else if (topBarView === 'code') setCurrentView(codePickView(projectId));
     else openProjectChat(projectId);
   };
   const openHubProjectNow = (projectId: string) =>
@@ -8422,7 +8456,7 @@ function HubApp({
     ? {
         projectId: topBarProjectId,
         groups: projectDestinationGroups(topBarProject, topBarProject?.agents, {
-          omit: ['board', 'epics'],
+          omit: ['board', ...REPOSITORY_DESTINATION_KEYS],
         }),
         isActive: (entry) =>
           webDestinationActive(entry, topBarProjectId, currentView, scopedProjectIds),
@@ -9735,13 +9769,37 @@ function HubApp({
                   }
                 />
               ) : currentView === 'deployments' && deploymentsProjectId ? (
-                <DeploymentsPage
-                  projectId={deploymentsProjectId}
-                  onNotify={(message: any, type: any = 'info') => showToast(message, type, 8000)}
-                  onOpenSession={({ sessionId, agentId }: any) => {
-                    if (sessionId) focusAgentSession(agentId, sessionId);
-                  }}
-                />
+                (() => {
+                  const project = projects.find((p: any) => p.id === deploymentsProjectId);
+                  const tabs = repositoryTabs(project);
+                  return (
+                    <GitHubRepoChrome
+                      project={project}
+                      projectId={deploymentsProjectId}
+                      active="deployments"
+                      openPrCount={openPullCounts[deploymentsProjectId] ?? null}
+                      onOpenCode={
+                        tabs.includes('code')
+                          ? () => openRepositoryTab(deploymentsProjectId, 'code')
+                          : null
+                      }
+                      onOpenPulls={() => openRepositoryTab(deploymentsProjectId, 'pulls')}
+                      showPulls={tabs.includes('pulls')}
+                      onOpenDeployments={() => {}}
+                    >
+                      <DeploymentsPage
+                        embedded
+                        projectId={deploymentsProjectId}
+                        onNotify={(message: any, type: any = 'info') =>
+                          showToast(message, type, 8000)
+                        }
+                        onOpenSession={({ sessionId, agentId }: any) => {
+                          if (sessionId) focusAgentSession(agentId, sessionId);
+                        }}
+                      />
+                    </GitHubRepoChrome>
+                  );
+                })()
               ) : currentView === 'replays' && replaysProjectId ? (
                 <ReplaysDashboardPage
                   projectId={replaysProjectId}
@@ -9791,6 +9849,7 @@ function HubApp({
                         }
                       : null
                   }
+                  onOpenDeployments={() => openRepositoryTab(pullsProjectId, 'deployments')}
                 />
               ) : currentView.startsWith('repo:') ? (
                 <RepositoryPage
@@ -9810,6 +9869,9 @@ function HubApp({
                     setPullsProjectId(projectId);
                     setCurrentView('pulls');
                   }}
+                  onOpenDeployments={(projectId: string) =>
+                    openRepositoryTab(projectId, 'deployments')
+                  }
                   onOpenRunners={(projectId: string) => setCurrentView(`runners:${projectId}`)}
                   onToast={showToast}
                 />
