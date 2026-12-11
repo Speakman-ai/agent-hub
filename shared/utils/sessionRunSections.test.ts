@@ -132,6 +132,25 @@ describe('sessionRunSections', () => {
     });
   });
 
+  it("keeps this computer's copies of Hub sessions out of Local", () => {
+    const own = { id: 'own' };
+    const runnerRow = { id: 'runner', hub_runner_session: true };
+    const linked = sessionRunSections({
+      clientMachineId: 'mac',
+      sessions: [cloud],
+      runners: [machine],
+      linkedDesktop: true,
+      localAgent: { agentId: 'dev', sessions: [own, runnerRow] },
+    });
+    expect(linked.find((s) => s.key === 'local')?.sessions).toEqual([own]);
+    const localOnly = sessionRunSections({
+      sessions: [own, runnerRow],
+      localOnly: true,
+      linkedDesktop: true,
+    });
+    expect(localOnly[0].sessions).toEqual([own]);
+  });
+
   it('gives a linked local agent with no Hub counterpart only a Local section', () => {
     const sections = sessionRunSections({
       localOnly: true,
