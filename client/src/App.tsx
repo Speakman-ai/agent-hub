@@ -4229,6 +4229,14 @@ function HubApp({
           });
           if (activeSessionIdRef.current === data.sessionId) {
             setActiveSessionId(null);
+            // Finalize moved this Local session to the Hub: open the Hub session.
+            if (data.movedTo?.sessionId && data.movedTo?.agentId) {
+              window.dispatchEvent(
+                new CustomEvent(OPEN_SESSION_EVENT, {
+                  detail: { agentId: data.movedTo.agentId, sessionId: data.movedTo.sessionId },
+                }),
+              );
+            }
           }
           break;
 
@@ -8427,6 +8435,11 @@ function HubApp({
             isResolveSession={isResolvePrSessionTitle(activeSession?.name)}
             ungatedPushAllowed={sessionAllowsUngatedPush(activeSession)}
             allowPush={showSessionLocalPush(activeSession, activeChatProject, isDesktopLocalUi())}
+            moveToHub={
+              isLocalLinkedSession(activeSession, activeChatProject, isDesktopLocalUi())
+                ? { machineId: clientMachineId() }
+                : null
+            }
             desktopRun={
               activeRunsOnDesktop
                 ? {

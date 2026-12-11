@@ -1,6 +1,11 @@
 /**
  * Shared Finalize run kickoff for card and session routes.
  */
+import {
+  LOCAL_LINKED_FINALIZE_ERROR,
+  LOCAL_LINKED_FINALIZE_MESSAGE,
+  isLocalLinkedSession,
+} from '../desktop-runner/local-linked-session.js';
 import { beginFinalizeForSession } from '../on-demand-review/finalize-hook.js';
 import { desktopRunnerTarget, machineLabel } from '../desktop-runner/session-runner.js';
 import { settleSessionRetarget } from '../session-retarget.js';
@@ -209,6 +214,15 @@ async function kickoffFinalizeRunBody(
       kind: 'error',
       error: 'desktop_run_session',
       message: `This session runs on ${machineLabel(desktopTarget)}. Finalize for it starts on that machine: its owner presses Finalize in the desktop app there, or sets an automation level.`,
+    };
+  }
+  // Every local entry (the routes, automation, an agent's finalize block)
+  // comes through here, so this is the one place the rule holds.
+  if (isLocalLinkedSession(project, session)) {
+    return {
+      kind: 'error',
+      error: LOCAL_LINKED_FINALIZE_ERROR,
+      message: LOCAL_LINKED_FINALIZE_MESSAGE,
     };
   }
   if (!session.worktree_path) {

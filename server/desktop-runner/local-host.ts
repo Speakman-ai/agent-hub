@@ -100,6 +100,7 @@ import type {
   LocalPreviewManager,
 } from './local-preview.js';
 import type { AdoptedBranchStore } from './adopted-branches.js';
+import { handoffAliasFor } from './handoff-aliases.js';
 import {
   currentBranch,
   gitFailureReason,
@@ -2708,21 +2709,24 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         code,
         message: redact(message),
       });
-    const isBusy = () => busySessions.has(sessionId) || deps.isSessionBusy(sessionId);
+    // A Local session moving to the Hub under this new id: its own folder answers.
+    const alias = handoffAliasFor(sessionId);
+    const localId = alias?.localSessionId ?? sessionId;
+    const isBusy = () => busySessions.has(localId) || deps.isSessionBusy(localId);
     const project = findLinkedProject(deps.getProjects(), hub, frame.remoteProjectId);
     if (!project?.cwd) {
       fail('not_linked', `No folder on this computer is linked to ${frame.remoteProjectId}.`);
       return;
     }
-    const existing = deps.getSession(sessionId);
-    if (!existing || existing.deleted_at) {
+    const existing = alias ? null : deps.getSession(sessionId);
+    if (!alias && (!existing || existing.deleted_at)) {
       fail(
         'no_worktree',
         'This session has not run on this computer, so there is nothing to push.',
       );
       return;
     }
-    if (!project.agents.some((a) => a.id === existing.agent_id)) {
+    if (existing && !project.agents.some((a) => a.id === existing.agent_id)) {
       fail('failed', 'This session id belongs to another local project.');
       return;
     }
@@ -2733,10 +2737,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     let folder: string | null;
     let readiness: HandoffReadiness;
     try {
-      folder = (
-        knownFolder(project, sessionId) ??
-        (await resolveFolder(project, sessionId, existing.agent_id, true))
-      ).folder;
+      folder = alias
+        ? alias.folder
+        : (
+            knownFolder(project, sessionId) ??
+            (await resolveFolder(project, sessionId, existing!.agent_id, true))
+          ).folder;
       if (!folder) {
         fail('no_worktree', `No folder on this computer is linked to ${frame.remoteProjectId}.`);
         return;
@@ -2784,7 +2790,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     // The check may have just made the folder (a session moved here that ran
     // no turn yet). The Hub learns of it before the push result, on the same
     // connection, so the hand-off queues the folder's cleanup.
-    await reportWorkspace(hub.hubUrl, sessionId, folder);
+    if (!alias) await reportWorkspace(hub.hubUrl, sessionId, folder);
     // The checks awaited git: a turn may have started meanwhile.
     if (isBusy()) {
       fail('busy', 'A turn is running for this session on this computer. Wait for it to finish.');

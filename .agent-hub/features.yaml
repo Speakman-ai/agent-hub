@@ -957,6 +957,26 @@ features:
       - client/src/utils/linkedSessionPlace.ts
       - client/src/utils/sessionDerivedState.ts
       - client/src/components/RemoteLinkBadge.tsx
+  - id: local-session-finalize-to-hub
+    name: Finalize moves a Local session to the Hub
+    aliases: [finalize on hub, move local session to hub, local session finalize]
+    description: >-
+      Desktop app only. On a Local session in a project linked to a Hub, the Finalize button reads "Finalize on Hub" and its tooltip says it moves the session to the Hub and finalizes it there. Pressing it asks before committing uncommitted work (generated message) and asks for a branch name on a detached HEAD or the default branch. The Hub imports the session as one that ran on this computer, has this computer push the branch, checks it out, and starts Finalize at the session's automation level. Cards the session's agent created on the Hub board are linked to the Hub session; any it could not link are listed in the session stream. The window then opens the Hub session and the Local copy and its worktree are removed. Any failure leaves the Local session as it was, with the reason in its stream and a toast. Unlinked projects keep local Finalize, and on-demand Review never moves the session.
+    route: /#/chat
+    steps:
+      - In the desktop app, open a project linked to a Hub and start a Local session
+      - Have the agent change a file and create a card, then press Finalize on Hub with the level at Merge
+      - Accept the commit prompt
+    proof:
+      - The session opens under the Hub section with its transcript, Finalize runs on the Hub, and web shows the same session
+      - The card the agent created is linked to the Hub session
+      - The Local session is gone from the sidebar and its worktree folder is removed
+    paths:
+      - server/desktop-runner/local-session-handoff.ts
+      - server/desktop-runner/handoff-aliases.ts
+      - server/routes/local-session-move.ts
+      - server/routes/local-session-import.ts
+      - client/src/components/finalize/FinalizeButton.tsx
   - id: new-local-session
     name: Desktop-run sessions (runs on this computer)
     aliases:

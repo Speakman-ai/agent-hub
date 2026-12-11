@@ -501,6 +501,8 @@ import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-
 import { createDevServerCommandApproval } from './desktop-runner/dev-server-approval.js';
 import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
 import createProjectTransferRoutes from './routes/project-transfer.js';
+import createLocalSessionImportRoutes from './routes/local-session-import.js';
+import createLocalSessionMoveRoutes from './routes/local-session-move.js';
 import createLocalNetworkRoutes from './routes/local-network.js';
 import {
   createLocalNetworkGate,
@@ -3259,6 +3261,16 @@ app.use(createHubGatewayRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
 app.use(createDesktopRuntimeRoutes());
 app.use(createProjectTransferRoutes(routeDeps));
+app.use(createLocalSessionImportRoutes(routeDeps));
+app.use(
+  createLocalSessionMoveRoutes({
+    ...routeDeps,
+    isRunnerSession: (sessionId) => isRunnerSessionRow(sessionId),
+    teardown: async (sessionId) => {
+      await backgroundShellRuntime.stopBySessionId(sessionId);
+    },
+  }),
+);
 app.use(
   createLocalNetworkRoutes({
     localMode: () => LOCAL_MODE,

@@ -13588,6 +13588,126 @@ components:
       required:
         - turns
       description: Agent turns running on this desktop app right now.
+    LocalSessionImportError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+    LocalSessionImportResult:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          description: The session id on this Hub.
+        agentId:
+          type: string
+          nullable: true
+        alreadyMoved:
+          type: boolean
+          description: True when an earlier request already moved the session.
+        branch:
+          type: string
+          nullable: true
+          description: The branch the Hub checked out.
+        headSha:
+          type: string
+          nullable: true
+          description: The commit the machine pushed; the desktop keeps a worktree past it.
+        relinked:
+          type: array
+          items:
+            type: string
+          description: Cards now linked to the session.
+        relinkFailed:
+          type: array
+          items:
+            type: object
+            properties:
+              cardId:
+                type: string
+              reason:
+                type: string
+            required:
+              - cardId
+              - reason
+          description: Cards left as they were; also listed in the session stream.
+      required:
+        - sessionId
+        - agentId
+        - alreadyMoved
+        - branch
+        - headSha
+        - relinked
+        - relinkFailed
+      description: The session moved to this Hub and Finalize started on it.
+    LocalSessionMoveError:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - false
+        error:
+          type: string
+        message:
+          type: string
+        changed:
+          type: integer
+          description: "`uncommitted`: files changed."
+        commitMessage:
+          type: string
+          description: "`uncommitted`: the message commit-all would use."
+        suggestedBranch:
+          type: string
+          description: "`needs_branch`: a branch name to offer."
+      required:
+        - ok
+        - error
+        - message
+    LocalSessionMoveResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        sessionId:
+          type: string
+          description: The session id on the Hub.
+        agentId:
+          type: string
+          nullable: true
+          description: The Hub agent's id in this app.
+        relinkFailed:
+          type: array
+          items:
+            type: object
+            properties:
+              cardId:
+                type: string
+              reason:
+                type: string
+            required:
+              - cardId
+              - reason
+        keptWorktree:
+          type: string
+          description: Folder name of a worktree left on this computer after the move.
+        keptReason:
+          type: string
+          enum:
+            - newer_work
+            - remove_failed
+          description: "`newer_work`: the worktree holds commits or changes the Hub does not have. `remove_failed`: removing it failed."
+      required:
+        - ok
+        - sessionId
+        - agentId
+        - relinkFailed
     LogIngestBatch:
       type: object
       properties:
@@ -54644,6 +54764,221 @@ paths:
                 $ref: "#/components/schemas/LocalRunningTurns"
         "400":
           description: Not the bundled desktop server.
+  /api/projects/{projectId}/sessions/import-local:
+    post:
+      tags:
+        - Projects
+      summary: Move a desktop app's Local session to this Hub and finalize it here
+      description: "Called by the desktop app when its owner presses Finalize on a Local session of a project linked to this Hub. The body is a transfer bundle holding only that session (row, roster, messages, tool-call events) under the bundle id `local-session-<localSessionId>`, so the Hub session id is fixed per Local session and a retry never makes a copy. Any project member may move their own session; the session belongs to the caller. It is imported as a session that ran on the caller's machine, then handed off as a desktop-run session: the machine pushes its branch, the Hub checks it out, flips the row to Hub-run and starts Finalize at the session's automation level. A failure before the flip removes what the import wrote. After the flip, the listed cards (created by the session's agent on this board) are linked to the session; cards that could not be linked are returned and noted in the session stream."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            pattern: ^[A-Za-z0-9._:-]{1,128}$
+          required: true
+          name: localSessionId
+          in: query
+        - schema:
+            type: string
+            pattern: ^[A-Za-z0-9._:-]{1,128}$
+            description: The caller's desktop machine the session ran on.
+          required: true
+          description: The caller's desktop machine the session ran on.
+          name: runnerMachineId
+          in: query
+        - schema:
+            type: string
+            maxLength: 255
+          required: false
+          name: runnerMachineName
+          in: query
+        - schema:
+            type: string
+            description: Comma-separated card ids to link to the session after the move.
+          required: false
+          description: Comma-separated card ids to link to the session after the move.
+          name: cardIds
+          in: query
+        - schema:
+            type: string
+            enum:
+              - full
+              - checks
+              - review
+          required: false
+          name: mode
+          in: query
+      requestBody:
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              type: string
+              description: A single-session transfer bundle.
+      responses:
+        "200":
+          description: Moved (or already moved by an earlier request).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportResult"
+        "400":
+          description: Bad query, a bundle with anything but the one session, or no git host.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+        "401":
+          description: Not signed in as a person.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+        "409":
+          description: Unknown or offline machine, a desktop app too old to hand off, a move already running, or the hand-off failed (`handoff_failed`, with the reason). Nothing stays on the Hub.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+        "415":
+          description: Body is not application/x-ndjson.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+        "500":
+          description: The import or hand-off failed on this Hub. Nothing stays on the Hub.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+  /api/projects/{projectId}/sessions/import-local/{localSessionId}:
+    get:
+      tags:
+        - Projects
+      summary: Where a desktop Local session's move to this Hub stands
+      description: "Read in one step from the move's claim, the import record and the session row. `none`: nothing of the move is on this Hub (the desktop may let the session take turns again). `in_progress`: a request is importing or handing it off now. `unsettled`: an import or a desktop-run row was left by a move that stopped; the next move request finishes or restarts it. `moved`: the Hub took the session over. `other_owner`: the id belongs to someone else's or a deleted session."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: localSessionId
+          in: path
+      responses:
+        "200":
+          description: The state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - in_progress
+                      - unsettled
+                      - moved
+                      - other_owner
+                required:
+                  - sessionId
+                  - state
+        "400":
+          description: Bad localSessionId.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+        "401":
+          description: Not signed in as a person.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionImportError"
+  /api/sessions/{sessionId}/move-to-hub:
+    post:
+      tags:
+        - Sessions
+      summary: Finalize a Local session of a linked project by moving it to the Hub
+      description: Desktop app only. Moves a Local session of a project linked to a Hub there, and the Hub finalizes it at the session's automation level. Nothing of Finalize runs on this computer. Uncommitted work is committed only with `commitAll`; a detached HEAD or a default or base branch needs `branchName`. The Hub imports the session, pushes its branch from this computer, checks it out and starts Finalize; cards the session's agent created on the Hub board are linked to it. On success the Local row and worktree are removed and `session_deleted` is broadcast with `movedTo`. Any failure leaves the session here and notes why in its stream.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                machineId:
+                  type: string
+                  description: This desktop machine id.
+                commitAll:
+                  type: boolean
+                commitMessage:
+                  type: string
+                branchName:
+                  type: string
+              required:
+                - machineId
+      responses:
+        "200":
+          description: The session is on the Hub and Finalize started there.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionMoveResult"
+        "400":
+          description: Not a Local session of a linked project, no machine id, or a bad branch name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionMoveError"
+        "404":
+          description: Session not found, or not the desktop app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionMoveError"
+        "409":
+          description: A turn or a move is running, no worktree, uncommitted changes (`uncommitted`), a branch is needed (`needs_branch`), git failed, the Hub cards this session created could not be read (`cards_unreadable`), the Hub refused the move (`hub_refused`), or an earlier move is still unconfirmed (`move_unconfirmed`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionMoveError"
+        "502":
+          description: "The Hub could not be reached or the sign-in is gone (`hub_offline`, nothing moved), or its answer to the move was lost (`move_unconfirmed`): the session then takes no messages until Finalize on Hub runs again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalSessionMoveError"
   /api/otel/v1/logs:
     post:
       tags:

@@ -2,6 +2,7 @@
  * Fire-and-forget Finalize automation — auto-start on session end and
  * auto-push when a run reaches ready_to_push.
  */
+import { isLocalLinkedSession } from '../desktop-runner/local-linked-session.js';
 import { settleSessionRetarget } from '../session-retarget.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -585,6 +586,9 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   const ctx = await loadSessionContext(sessionId);
   if (!ctx) return;
   if (sessionBlocksFinalize(ctx.project, ctx.session)) return;
+  // A Local session of a linked project finalizes only by moving to the Hub,
+  // which its owner starts; its level travels with it and applies there.
+  if (isLocalLinkedSession(ctx.project, ctx.session)) return;
 
   // Fail-closed turn-error gate: if the session's last turn ended in an
   // upstream engine/API error (e.g. "API Error: The socket connection was

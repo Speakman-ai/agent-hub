@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { clearHandoffAlias, setHandoffAlias } from './handoff-aliases.js';
 import {
   clearDesktopRunnerSystemPrompt,
   desktopRunnerSystemPromptFor,
@@ -868,6 +869,32 @@ describe('hand-off push requests', () => {
       headSha: sha,
       protectedBranches: ['main', 'release'],
     });
+  });
+
+  it('pushes a Local session moving to the Hub from its own folder under the new id', async () => {
+    const t = makeDeps({
+      getProjects: linkedProjects,
+      handoffReadiness: vi.fn(async () => ({
+        kind: 'ready' as const,
+        branch: 'feat/local',
+        headSha: sha,
+      })),
+    });
+    // No row for the Hub's new id: the alias names the Local session and folder.
+    setHandoffAlias('hub-new', { localSessionId: 'local-s1', folder: '/Users/me/wt/local-s1' });
+    try {
+      const host = createLocalRunnerHost(t.deps);
+      host.handleMessage(inbound({ ...pushFrame, sessionId: 'hub-new' }));
+      await vi.waitFor(() => expect(t.sent).toHaveLength(1));
+      expect(t.sent[0]).toMatchObject({
+        type: DESKTOP_RUNNER_IPC_PUSH,
+        sessionId: 'hub-new',
+        cwd: '/Users/me/wt/local-s1',
+        branch: 'feat/local',
+      });
+    } finally {
+      clearHandoffAlias('hub-new');
+    }
   });
 
   it('reports a folder the push check made before the push, on every round trip', async () => {

@@ -3207,6 +3207,33 @@ export const api = {
           : {}),
       }),
     }),
+  /**
+   * Finalize on a desktop Local session of a linked project: move it to the
+   * Hub, which finalizes it. Waits for the Hub (it pushes and checks out the
+   * branch), so no client timeout. A refusal carries `body.error`, e.g.
+   * `uncommitted` (with `commitMessage`) or `needs_branch` (with `suggestedBranch`).
+   */
+  moveSessionToHub: (
+    sessionId: string,
+    body: {
+      machineId: string | null;
+      commitAll?: boolean;
+      commitMessage?: string;
+      branchName?: string;
+    },
+  ) =>
+    fetchJSON<{
+      ok: true;
+      sessionId: string;
+      agentId: string | null;
+      relinkFailed: Array<{ cardId: string; reason: string }>;
+      keptWorktree?: string;
+      keptReason?: 'newer_work' | 'remove_failed';
+    }>(`/sessions/${encodeURIComponent(sessionId)}/move-to-hub`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeout: null,
+    }),
   /** The session's latest on-demand review (a review outside Finalize) and its history. */
   getOnDemandReview: (sessionId: string, opts: { signal?: AbortSignal } = {}) =>
     fetchJSON<{

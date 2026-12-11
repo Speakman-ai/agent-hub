@@ -10,6 +10,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
     pushSessionToGithub: vi.fn(),
     cancelFinalizeRun: vi.fn(),
     getSessionWorktreeChanges: vi.fn().mockResolvedValue({ committable: true }),
+    moveSessionToHub: vi.fn(),
   },
 }));
 
@@ -29,7 +30,14 @@ vi.stubGlobal('fetch', fetchMock);
   };
 });
 
-import FinalizeButton, { pushConfirmMessage, PUSH_NEEDS_FINALIZE_HINT } from './FinalizeButton';
+import FinalizeButton, {
+  MOVE_TO_HUB_LABEL,
+  MOVE_TO_HUB_TOOLTIP,
+  moveSessionToHubWithPrompts,
+  pushConfirmMessage,
+  PUSH_NEEDS_FINALIZE_HINT,
+} from './FinalizeButton';
+import { OPEN_SESSION_EVENT } from '@shared/utils/correctionCheck';
 import { api } from '../../utils/api';
 import { useFinalizeRun } from '../../hooks/useFinalizeRun';
 import { useCodeViewHeld } from '../codeview/useWorkbenchRect';
@@ -1012,5 +1020,151 @@ describe('FinalizeButton: review engine could not start on the machine', () => {
     setHookState({ run: { id: 'run-1', status: 'failed', phase_detail: null }, status: 'failed' });
     render(<FinalizeButton {...baseProps} />);
     expect(screen.queryByTestId('finalize-strip-review-engine-toggle')).toBeNull();
+  });
+
+  describe('on a Local session of a linked project', () => {
+    const refusal = (body: Record<string, unknown>) =>
+      Object.assign(new Error(String(body.message)), { status: 409, body });
+
+    it('says it moves the session to the Hub and finalizes it there', async () => {
+      render(
+        <FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />,
+      );
+      const btn = await screen.findByTestId('finalize-button');
+      expect(btn).toHaveTextContent(MOVE_TO_HUB_LABEL);
+      expect(btn).toHaveAttribute('title', MOVE_TO_HUB_TOOLTIP);
+      expect(MOVE_TO_HUB_TOOLTIP).toMatch(/moves this session to the Hub and finalizes it there/i);
+      expect(MOVE_TO_HUB_TOOLTIP).not.toMatch(/[\u2013\u2014]/);
+    });
+
+    it('moves it instead of starting a run here, then opens the Hub session', async () => {
+      (api as any).moveSessionToHub.mockResolvedValue({
+        ok: true,
+        sessionId: 'hub-1',
+        agentId: 'hub~abc~dev',
+        relinkFailed: [],
+      });
+      const opened = vi.fn();
+      window.addEventListener(OPEN_SESSION_EVENT, opened);
+      render(
+        <FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />,
+      );
+      fireEvent.click(await screen.findByTestId('finalize-button'));
+      await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+      window.removeEventListener(OPEN_SESSION_EVENT, opened);
+      expect((api as any).moveSessionToHub).toHaveBeenCalledWith('session-1', {
+        machineId: 'mac-1',
+      });
+      expect(api.startFinalizeRun).not.toHaveBeenCalled();
+      expect(api.startFinalizeRunForSession).not.toHaveBeenCalled();
+      expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({
+        agentId: 'hub~abc~dev',
+        sessionId: 'hub-1',
+      });
+    });
+
+    it('shows the reason when the move fails and leaves the session where it is', async () => {
+      (api as any).moveSessionToHub.mockRejectedValue(
+        refusal({ error: 'hub_refused', message: 'The Hub is offline.' }),
+      );
+      const onError = vi.fn();
+      render(
+        <FinalizeButton
+          {...baseProps}
+          allowPush={false}
+          moveToHub={{ machineId: 'mac-1' }}
+          onError={onError}
+        />,
+      );
+      fireEvent.click(await screen.findByTestId('finalize-button'));
+      await waitFor(() => expect(onError).toHaveBeenCalledWith('The Hub is offline.'));
+    });
+  });
+});
+
+describe('moveSessionToHubWithPrompts', () => {
+  const refusal = (body: Record<string, unknown>) =>
+    Object.assign(new Error(String(body.message)), { status: 409, body });
+  const asking = (confirm: boolean, branch: string | null) => ({
+    confirm: vi.fn(async (_message: string) => confirm),
+    prompt: vi.fn(async (_message: string, _value: string) => branch),
+  });
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it('commits all with the generated message once the person agrees', async () => {
+    (api as any).moveSessionToHub
+      .mockRejectedValueOnce(
+        refusal({ error: 'uncommitted', message: '2 changes', commitMessage: 'Fix login\n\nbody' }),
+      )
+      .mockResolvedValueOnce({ sessionId: 'hub-1', agentId: 'a' });
+    const ask = asking(true, null);
+    const out = await moveSessionToHubWithPrompts('s1', 'mac-1', ask);
+    expect(out).toEqual({ sessionId: 'hub-1', agentId: 'a' });
+    expect(ask.confirm.mock.calls[0][0]).toContain('Commit message: Fix login');
+    expect((api as any).moveSessionToHub).toHaveBeenLastCalledWith('s1', {
+      machineId: 'mac-1',
+      commitAll: true,
+      commitMessage: 'Fix login\n\nbody',
+    });
+  });
+
+  it('cancels without moving when the person declines the commit', async () => {
+    (api as any).moveSessionToHub.mockRejectedValueOnce(
+      refusal({ error: 'uncommitted', message: '2 changes', commitMessage: 'm' }),
+    );
+    const out = await moveSessionToHubWithPrompts('s1', 'mac-1', asking(false, null));
+    expect(out).toBeNull();
+    expect((api as any).moveSessionToHub).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Finalize on Hub dialogs (no window.prompt in the desktop app)', () => {
+  const refusal = (body: Record<string, unknown>) =>
+    Object.assign(new Error(String(body.message)), { status: 409, body });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (fetchMock as any).mockResolvedValue({ ok: true, json: async () => ({ connected: true }) });
+    setHookState({});
+  });
+
+  it('asks for a branch name in the app and sends the one typed', async () => {
+    const prompt = vi.spyOn(window, 'prompt');
+    (api as any).moveSessionToHub
+      .mockRejectedValueOnce(
+        refusal({ error: 'needs_branch', message: 'On main.', suggestedBranch: 'agent-hub/dev/s' }),
+      )
+      .mockResolvedValueOnce({ sessionId: 'hub-1', agentId: 'a', relinkFailed: [] });
+    render(<FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />);
+    fireEvent.click(await screen.findByTestId('finalize-button'));
+    const input = (await screen.findByTestId('move-to-hub-branch')) as HTMLInputElement;
+    expect(input.value).toBe('agent-hub/dev/s');
+    fireEvent.change(input, { target: { value: 'feat/mine' } });
+    fireEvent.click(screen.getByTestId('move-to-hub-ok'));
+    await waitFor(() =>
+      expect((api as any).moveSessionToHub).toHaveBeenLastCalledWith('session-1', {
+        machineId: 'mac-1',
+        branchName: 'feat/mine',
+      }),
+    );
+    expect(prompt).not.toHaveBeenCalled();
+    prompt.mockRestore();
+  });
+
+  it('asks before committing everything and stops on Cancel', async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    (api as any).moveSessionToHub.mockRejectedValueOnce(
+      refusal({ error: 'uncommitted', message: '3 uncommitted changes.', commitMessage: 'Fix' }),
+    );
+    render(<FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />);
+    fireEvent.click(await screen.findByTestId('finalize-button'));
+    const dialog = await screen.findByTestId('move-to-hub-dialog');
+    expect(dialog).toHaveTextContent('3 uncommitted changes.');
+    fireEvent.click(screen.getByTestId('move-to-hub-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('move-to-hub-dialog')).toBeNull());
+    expect((api as any).moveSessionToHub).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+    confirm.mockRestore();
   });
 });
