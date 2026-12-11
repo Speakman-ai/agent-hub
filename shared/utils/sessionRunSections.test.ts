@@ -4,6 +4,7 @@ import {
   hubAgentBaseId,
   hubUnavailableReason,
   pairLinkedAgents,
+  sectionRowsFor,
   sessionRunSections,
 } from './sessionRunSections';
 import { applyDesktopRunnerStatus } from './desktopRunSession';
@@ -211,5 +212,38 @@ describe('sessionRunSections', () => {
       { agent: hubQa, localAgent: null },
       { agent: extra, localAgent: null },
     ]);
+  });
+});
+
+describe('sectionRowsFor', () => {
+  const hubRow = { id: 's1', name: 'Fix login', runner_kind: 'desktop', runner_machine_id: 'm1' };
+  const runnerCopy = { id: 's1', name: 'Cloud session', hub_runner_session: true };
+  const localRow = { id: 'l1', name: 'Local work' };
+
+  it('draws a session in both lists once, as the Hub row, in a machine section', () => {
+    const rows = sectionRowsFor({
+      section: { key: 'machine:m1', sessions: [{ id: 's1' }] },
+      hubRows: [hubRow],
+      localRows: [runnerCopy, localRow],
+    });
+    expect(rows).toEqual([hubRow]);
+  });
+
+  it('drops a repeated id in the Hub section', () => {
+    const rows = sectionRowsFor({
+      section: { key: 'cloud', sessions: [{ id: 's1' }] },
+      hubRows: [hubRow, { ...hubRow, name: 'dup' }],
+      localRows: [],
+    });
+    expect(rows).toEqual([hubRow]);
+  });
+
+  it('reads only local rows for Local', () => {
+    const rows = sectionRowsFor({
+      section: { key: 'local', sessions: [{ id: 'l1' }, { id: 's1' }] },
+      hubRows: [hubRow],
+      localRows: [localRow],
+    });
+    expect(rows).toEqual([localRow]);
   });
 });

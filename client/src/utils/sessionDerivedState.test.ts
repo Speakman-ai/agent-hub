@@ -16,6 +16,7 @@ import {
   planCreatedSessionCaches,
   planRemoteSessionCreatedCaches,
   patchSessionInAgentCaches,
+  mergeWorkspaceAnswer,
 } from './sessionDerivedState';
 import { deriveSessionState } from './deriveSessionState';
 
@@ -754,5 +755,37 @@ describe('sessionWorksInPlace', () => {
   it("never matches the runner's copy of a Hub session, whose worktree the runner keeps", () => {
     const runnerRow = { id: 's', use_worktree: 0, worktree_path: null, hub_runner_session: true };
     expect(sessionWorksInPlace(runnerRow, project, true)).toBe(false);
+  });
+});
+
+describe('mergeWorkspaceAnswer', () => {
+  it('keeps a runner row identity and takes only the folder fields', () => {
+    const current = {
+      id: 's1',
+      name: 'Fix login',
+      agent_id: 'hub~abc123abc123~dev',
+      runner_kind: 'desktop',
+      runner_machine_id: 'm1',
+      worktree_path: null,
+    };
+    const incoming = {
+      id: 's1',
+      name: 'Cloud session',
+      agent_id: 'dev',
+      hub_runner_session: true,
+      runner_kind: null,
+      worktree_path: '/w/session-s1',
+      worktree_branch: 'agent-hub/dev/session-s1',
+    };
+    expect(mergeWorkspaceAnswer(current, incoming)).toEqual({
+      ...current,
+      worktree_path: '/w/session-s1',
+      worktree_branch: 'agent-hub/dev/session-s1',
+    });
+  });
+
+  it('replaces a non-runner row as before', () => {
+    const incoming = { id: 's2', name: 'New', worktree_path: '/w/s2' };
+    expect(mergeWorkspaceAnswer({ id: 's2', name: 'Old' }, incoming)).toBe(incoming);
   });
 });

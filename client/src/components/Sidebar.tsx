@@ -1,6 +1,10 @@
 import ChangesSidebar from './codeview/ChangesTree';
 import ProjectSessionSections, { type AgentRunSections } from './ProjectSessionSections';
-import { pairLinkedAgents, type SessionRunSection } from '@shared/utils/sessionRunSections';
+import {
+  pairLinkedAgents,
+  sectionRowsFor,
+  type SessionRunSection,
+} from '@shared/utils/sessionRunSections';
 import {
   hubRowForLocalAgent,
   isLinkedDesktopProject,
@@ -850,7 +854,13 @@ export default function Sidebar({
                         const isActive =
                           activeAgentId === agent.id ||
                           (!!localSectionAgentId && activeAgentId === localSectionAgentId);
-                        const rowSessions = [...allAgentSessions, ...localSectionSessions];
+                        // A runner copy shares its Hub session's id; count each session once.
+                        const rowSessions = [
+                          ...allAgentSessions,
+                          ...localSectionSessions.filter(
+                            (s: any) => !allAgentSessions.some((h: any) => h.id === s.id),
+                          ),
+                        ];
                         const agentArchived = [
                           ...archivedForAgent(agent.id),
                           ...(localSectionAgentId ? archivedForAgent(localSectionAgentId) : []),
@@ -962,13 +972,16 @@ export default function Sidebar({
                             {isExpanded &&
                               (() => {
                                 const agentCollapsed = !!collapsedAgents[agent.id];
-                                const sectionSessions = (section: SessionRunSection) => {
-                                  const ids = new Set(section.sessions.map((s) => s.id));
-                                  return rowSessions.filter(
-                                    (s: any) =>
-                                      ids.has(s.id) && (!agentCollapsed || isSessionActionable(s)),
-                                  );
-                                };
+                                const sectionSessions = (section: SessionRunSection) =>
+                                  sectionRowsFor<any>({
+                                    section,
+                                    hubRows: allAgentSessions,
+                                    // A Local section with no paired local agent holds
+                                    // this agent's own sessions.
+                                    localRows: localSectionAgentId
+                                      ? localSectionSessions
+                                      : allAgentSessions,
+                                  }).filter((s: any) => !agentCollapsed || isSessionActionable(s));
                                 const sectionHasContent = (section: SessionRunSection) =>
                                   sectionSessions(section).length > 0;
                                 if (agentCollapsed && !run.sections.some(sectionHasContent)) {

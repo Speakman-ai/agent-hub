@@ -498,6 +498,7 @@ import {
   hidesSessionShipControls,
   findKnownSessionRow,
   isLocalUpdateForRunnerRow,
+  mergeWorkspaceAnswer,
   sessionWorksInPlace,
   showSessionLocalPush,
   isLocalLinkedSession,
@@ -4208,7 +4209,9 @@ function HubApp({
           const row = data.session;
           const sid = data.sessionId || row?.id;
           if (!sid || !row) break;
-          setSessions((prev: any) => prev.map((s: any) => (s.id === sid ? row : s)));
+          setSessions((prev: any) =>
+            prev.map((s: any) => (s.id === sid ? mergeWorkspaceAnswer(s, row) : s)),
+          );
           setWorkspaceEnsuringBySession((prev: any) => {
             if (!prev[sid]) return prev;
             const next = { ...prev };
@@ -7316,7 +7319,9 @@ function HubApp({
         .ensureSessionWorkspace(sid)
         .then((body: any) => {
           if (body?.session) {
-            setSessions((prev: any) => prev.map((s: any) => (s.id === sid ? body.session : s)));
+            setSessions((prev: any) =>
+              prev.map((s: any) => (s.id === sid ? mergeWorkspaceAnswer(s, body.session) : s)),
+            );
           }
           // Mark ready only on success, and only if this activation still owns
           // the attempt (the user may have navigated away mid-request).
