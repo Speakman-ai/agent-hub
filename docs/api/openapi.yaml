@@ -40326,8 +40326,14 @@ paths:
                         - machineName
                         - userId
                         - linked
+                  detachedMachineIds:
+                    type: array
+                    items:
+                      type: string
+                    description: Machines the caller detached from this project. Not in `runners`; their sessions belong under Cloud.
                 required:
                   - runners
+                  - detachedMachineIds
         "401":
           description: A signed-in user is required.
           content:
@@ -40339,6 +40345,67 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/desktop-runners/{machineId}/detach:
+    post:
+      tags:
+        - Desktop runners
+      summary: Detach one of the caller's machines from this project
+      description: Hides the machine's section in this project for the caller; its sessions are kept and listed under Cloud. The machine is back in the project once it connects with a folder linked to it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: machineId
+          in: path
+      responses:
+        "200":
+          description: Detached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  machineId:
+                    type: string
+                required:
+                  - ok
+                  - machineId
+        "401":
+          description: A signed-in user is required.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The machine is connected with a folder linked to this project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                    enum:
+                      - machine_linked
+                required:
+                  - error
+                  - code
   /api/desktop-runners:
     get:
       tags:

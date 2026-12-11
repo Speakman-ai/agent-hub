@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Unplug } from 'lucide-react';
 import { createUseSessionRunSections } from '@shared/hooks/useSessionRunSections';
 import {
   defaultSessionPlace,
@@ -114,6 +114,32 @@ export default function ProjectSessionSections({
         setBusy(false);
       }
     };
+    const detach = async (section: SessionRunSection) => {
+      const machine = section.detachMachineId;
+      if (busy || !machine) return;
+      const moved = section.sessions.length
+        ? ` Its ${section.sessions.length === 1 ? 'session stays and moves' : `${section.sessions.length} sessions stay and move`} under ${sections[0]?.label ?? 'Cloud'}.`
+        : '';
+      if (
+        !window.confirm(
+          `Detach ${section.label} from this project?${moved} It comes back if it connects with a folder linked to this project.`,
+        )
+      ) {
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      try {
+        await data.detach(machine);
+      } catch (err) {
+        setError({
+          agentId,
+          message: err instanceof Error ? err.message : 'Could not detach the machine.',
+        });
+      } finally {
+        setBusy(false);
+      }
+    };
     return {
       sections,
       createDefault: () => {
@@ -138,6 +164,19 @@ export default function ProjectSessionSections({
               >
                 <div className="flex items-center gap-2 px-2 pt-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
                   <span className="flex-1 truncate">{section.label}</span>
+                  {section.detachMachineId && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Detach ${section.label} from this project`}
+                      title={`Detach ${section.label} from this project`}
+                      data-testid={`session-section-detach-${agentId}-${section.key}`}
+                      onClick={() => void detach(section)}
+                      className="p-1 rounded hover:bg-gray-800 hover:text-white disabled:opacity-40"
+                    >
+                      <Unplug size={12} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busy}

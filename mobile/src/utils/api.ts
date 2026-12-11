@@ -2534,8 +2534,18 @@ export const api = {
     }),
   // Epics
   getEpics: (projectId: any) => fetchJSON(`/projects/${projectId}/board/epics`),
-  getProjectDesktopRunners: (projectId: string): Promise<{ runners: SectionRunner[] }> =>
+  getProjectDesktopRunners: (
+    projectId: string,
+  ): Promise<{ runners: SectionRunner[]; detachedMachineIds?: string[] }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/desktop-runners`),
+  detachProjectMachine: (
+    projectId: string,
+    machineId: string,
+  ): Promise<{ ok: true; machineId: string }> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/desktop-runners/${encodeURIComponent(machineId)}/detach`,
+      { method: 'POST' },
+    ),
   moveSession: (
     sessionId: string,
     body: { to: 'cloud' } | { to: 'machine'; machineId: string },
