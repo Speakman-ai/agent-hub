@@ -6,6 +6,7 @@ import { SidebarContext } from '../context/SidebarContext';
 import { colors } from '../theme/colors';
 import { activateProjectChat } from '../utils/projectViewNav';
 import AppIcon from './AppIcon';
+import { repositoryTabs } from '@shared/utils/projectDestinations';
 
 /** Params SessionChanges needs to show one session's changes. */
 export function sessionChangesParams(session: any, project: any) {
@@ -33,12 +34,17 @@ export function projectViewTarget(
     return session
       ? { screen: 'SessionChanges', params: sessionChangesParams(session, project) }
       : { screen: 'SessionChanges', params: { projectId: project?.id || null } };
-  if (view === 'epics') return { screen: 'Epics', params: { projectId: project?.id, project } };
+  if (view === 'repo') {
+    const [first] = repositoryTabs(project);
+    const screen =
+      first === 'code' ? 'Repository' : first === 'pulls' ? 'PullRequests' : 'Deployments';
+    return { screen, params: { projectId: project?.id, project } };
+  }
   return { screen: 'Kanban', params: { projectId: project?.id, project } };
 }
 
 /**
- * Hub | Chat | Code | Board | Epics for the project on screen, as on the web
+ * Hub | Chat | Code | Board | Repository for the project on screen, as on the web
  * top bar. Every other project page is in the drawer.
  */
 export default function ProjectViewTabs({
@@ -64,6 +70,7 @@ export default function ProjectViewTabs({
     activeAgent?.projectId === project.id
       ? ((sessions || []).find((s: any) => s.id === activeSessionId) ?? null)
       : null;
+  const hasRepo = repositoryTabs(project).length > 0;
   const open = (view: ProjectView) => {
     // Chat opens this project's conversation, not the active agent's in another
     // project. Without an agent to chat with, its Agents page, as on the web.
@@ -101,7 +108,8 @@ export default function ProjectViewTabs({
           key={id}
           testID={`project-view-tab-${id}`}
           accessibilityRole="tab"
-          accessibilityState={{ selected: active === id }}
+          accessibilityState={{ selected: active === id, disabled: id === 'repo' && !hasRepo }}
+          disabled={id === 'repo' && !hasRepo}
           style={[styles.tab, active === id && styles.tabActive]}
           onPress={() => open(id)}
         >

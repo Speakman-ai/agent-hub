@@ -36,6 +36,7 @@ import { MarkdownContent } from './MarkdownRenderer';
 import { resolveRepoImageUrl } from '../utils/resolveRepoMediaUrl';
 import GitHostMirrorStatusBanner from './GitHostMirrorStatusBanner';
 import DefaultBranchCiBadge from './DefaultBranchCiBadge';
+import { repositoryTabs } from '@shared/utils/projectDestinations';
 import GitHubRepoChrome from './github/GitHubRepoChrome';
 
 function shortSha(sha: any) {
@@ -548,6 +549,7 @@ function RepositoryPageInner({
   projectId,
   project,
   onOpenPulls,
+  onOpenDeployments = null,
   onOpenRunners,
   onToast,
   initialFile,
@@ -1542,6 +1544,8 @@ function RepositoryPageInner({
       openPrCount={openPrCount}
       onOpenCode={showCodeTree}
       onOpenPulls={onOpenPulls}
+      onOpenDeployments={onOpenDeployments}
+      showDeployments={repositoryTabs(project).includes('deployments')}
     >
       <GitHostMirrorStatusBanner projectId={projectId} onToast={onToast} />
       <DefaultBranchCiBadge projectId={projectId} project={project} onOpenRunners={onOpenRunners} />

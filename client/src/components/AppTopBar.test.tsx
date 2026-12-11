@@ -56,19 +56,19 @@ function renderBar(overrides: Record<string, unknown> = {}) {
 }
 
 describe('AppTopBar', () => {
-  it('switches between Chat, Code, Board and Epics', () => {
+  it('switches between Chat, Code, Board and Repository', () => {
     const props = renderBar();
     const group = screen.getByRole('group', { name: 'Project view' });
     expect(
       within(group)
         .getAllByRole('button')
         .map((b) => b.textContent),
-    ).toEqual(['Chat', 'Code', 'Board', 'Epics']);
+    ).toEqual(['Chat', 'Code', 'Board', 'Repository']);
     expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     fireEvent.click(screen.getByRole('button', { name: 'Code' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Epics' }));
-    expect(props.onViewChange.mock.calls).toEqual([['board'], ['code'], ['epics']]);
+    fireEvent.click(screen.getByRole('button', { name: 'Repository' }));
+    expect(props.onViewChange.mock.calls).toEqual([['board'], ['code'], ['repo']]);
   });
 
   it('explains a Code view this window cannot show', () => {
@@ -102,7 +102,7 @@ describe('AppTopBar', () => {
     expect(props.onNewSession).toHaveBeenCalled();
   });
 
-  it('puts Hub first in the switch: Hub | Chat | Code | Board | Epics', () => {
+  it('puts Hub first in the switch: Hub | Chat | Code | Board | Repository', () => {
     const onOpenHub = vi.fn();
     renderBar({ onOpenHub });
     const group = screen.getByRole('group', { name: 'Project view' });
@@ -110,7 +110,7 @@ describe('AppTopBar', () => {
       within(group)
         .getAllByRole('button')
         .map((b) => b.textContent),
-    ).toEqual(['Hub', 'Chat', 'Code', 'Board', 'Epics']);
+    ).toEqual(['Hub', 'Chat', 'Code', 'Board', 'Repository']);
     const hub = screen.getByTestId('code-view-toggle-hub');
     expect(hub).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByTestId('code-view-toggle-chat')).toHaveAttribute('aria-pressed', 'true');

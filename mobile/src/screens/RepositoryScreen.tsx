@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import RepositoryTabsBar from '../components/RepositoryTabsBar';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import { relativePrTime } from '../utils/prFormatting';
@@ -144,6 +145,7 @@ export default function RepositoryScreen({ route, navigation }: any) {
         project={project}
         onBack={() => navigation.goBack()}
       />
+      <RepositoryTabsBar navigation={navigation} project={project} active="code" />
       <DefaultBranchCiBadge
         projectId={projectId}
         project={project}

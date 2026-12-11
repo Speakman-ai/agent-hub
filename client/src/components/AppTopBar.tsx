@@ -12,7 +12,7 @@ const CENTERED_SM = 'sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]';
 
 /**
  * The one bar on web and desktop: project switcher, session picker, the
- * Hub | Chat | Code | Board | Epics switch and settings.
+ * Hub | Chat | Code | Board | Repository switch and settings.
  * Every other project page is in the sidebar.
  * In the desktop app it is the window's title bar: the bar drags the window
  * and every control opts out.

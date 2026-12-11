@@ -58,6 +58,7 @@ import {
 } from '@shared/utils/prPreview';
 import { prAgentReviewProgress } from '@shared/utils/prAgentReview';
 import { updateBranchButtonState } from '@shared/utils/prUpdateBranch';
+import { repositoryTabs } from '@shared/utils/projectDestinations';
 import GitHubRepoChrome from './github/GitHubRepoChrome';
 import { parsePrSearchQuery, prMatchesMerged, prMatchesTerms } from './github/prSearchQuery';
 
@@ -2645,6 +2646,8 @@ function PullRequestsPageInner({
   onPrNumberChange = null,
   /** Navigate to the GitHub-style Code tab (repository page). */
   onOpenRepo = null,
+  /** Navigate to the Repository view's Deployments tab. */
+  onOpenDeployments = null,
 }: any) {
   const [state, setState] = useState('open');
   const [page, setPage] = useState(1);
@@ -3164,6 +3167,8 @@ function PullRequestsPageInner({
       onOpenPulls={() => {
         if (selectedNumber) handleBack();
       }}
+      onOpenDeployments={onOpenDeployments}
+      showDeployments={repositoryTabs(project).includes('deployments')}
     >
       {children}
     </GitHubRepoChrome>

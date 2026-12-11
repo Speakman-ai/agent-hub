@@ -1,9 +1,11 @@
-import { Code, FolderGit2, GitPullRequest } from 'lucide-react';
+import { Cloud, Code, FolderGit2, GitPullRequest } from 'lucide-react';
 import { githubRepoIdentity } from './githubRepoIdentity';
 
 /**
- * Repository header + underline nav shared by the Code tab (RepositoryPage)
- * and the Pull requests list/detail (PullRequestsPage).
+ * Repository header + underline nav shared by the Code tab (RepositoryPage),
+ * the Pull requests list/detail (PullRequestsPage) and Deployments.
+ * A tab whose callback is missing is disabled; Pull requests and Deployments
+ * are hidden instead when `showPulls` / `showDeployments` is false.
  */
 export default function GitHubRepoChrome({
   project,
@@ -12,6 +14,9 @@ export default function GitHubRepoChrome({
   openPrCount = null,
   onOpenCode = null,
   onOpenPulls = null,
+  onOpenDeployments = null,
+  showPulls = true,
+  showDeployments = true,
   children,
 }: any) {
   const { owner, repo } = githubRepoIdentity(project, projectId);
@@ -50,22 +55,37 @@ export default function GitHubRepoChrome({
             <Code size={16} aria-hidden />
             Code
           </button>
-          <button
-            type="button"
-            className={`gh-underline-nav-item ${active === 'pulls' ? 'is-active' : ''}`}
-            aria-current={active === 'pulls' ? 'page' : undefined}
-            data-testid="repo-tab-pulls"
-            onClick={() => onOpenPulls?.(projectId)}
-            disabled={typeof onOpenPulls !== 'function'}
-          >
-            <GitPullRequest size={16} aria-hidden />
-            Pull requests
-            {openPrCount != null && (
-              <span className="gh-counter" data-testid="repo-open-pr-count">
-                {openPrCount}
-              </span>
-            )}
-          </button>
+          {showPulls && (
+            <button
+              type="button"
+              className={`gh-underline-nav-item ${active === 'pulls' ? 'is-active' : ''}`}
+              aria-current={active === 'pulls' ? 'page' : undefined}
+              data-testid="repo-tab-pulls"
+              onClick={() => onOpenPulls?.(projectId)}
+              disabled={typeof onOpenPulls !== 'function'}
+            >
+              <GitPullRequest size={16} aria-hidden />
+              Pull requests
+              {openPrCount != null && (
+                <span className="gh-counter" data-testid="repo-open-pr-count">
+                  {openPrCount}
+                </span>
+              )}
+            </button>
+          )}
+          {showDeployments && (
+            <button
+              type="button"
+              className={`gh-underline-nav-item ${active === 'deployments' ? 'is-active' : ''}`}
+              aria-current={active === 'deployments' ? 'page' : undefined}
+              data-testid="repo-tab-deployments"
+              onClick={() => onOpenDeployments?.(projectId)}
+              disabled={typeof onOpenDeployments !== 'function'}
+            >
+              <Cloud size={16} aria-hidden />
+              Deployments
+            </button>
+          )}
         </nav>
       </div>
       <div className="px-4 py-4 md:px-6 md:py-5">{children}</div>

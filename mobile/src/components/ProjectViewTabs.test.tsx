@@ -70,16 +70,20 @@ describe('projectViewTarget', () => {
       screen: 'Kanban',
       params: { projectId: 'p1', project },
     });
-    expect(projectViewTarget('epics', project, null)).toEqual({
-      screen: 'Epics',
+    expect(projectViewTarget('repo', project, null)).toEqual({
+      screen: 'Repository',
       params: { projectId: 'p1', project },
+    });
+    expect(projectViewTarget('repo', { id: 'p2' }, null)).toEqual({
+      screen: 'Deployments',
+      params: { projectId: 'p2', project: { id: 'p2' } },
     });
     expect(projectViewTarget('chat', project, null)).toEqual({ screen: 'Chat' });
   });
 });
 
 describe('ProjectViewTabs', () => {
-  it('shows Hub, Chat, Code, Board and Epics with the active one selected', () => {
+  it('shows Hub, Chat, Code, Board and Repository with the active one selected', () => {
     const { tree } = mount({}, 'board');
     const tabs = tree.root.findAll((n: any) => n.props.accessibilityRole === 'tab');
     expect(tabs.map((t: any) => t.props.testID)).toEqual([
@@ -87,7 +91,7 @@ describe('ProjectViewTabs', () => {
       'project-view-tab-chat',
       'project-view-tab-code',
       'project-view-tab-board',
-      'project-view-tab-epics',
+      'project-view-tab-repo',
     ]);
     expect(tabs.map((t: any) => t.props.accessibilityState.selected)).toEqual([
       false,

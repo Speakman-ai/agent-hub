@@ -145,31 +145,31 @@ features:
       - shared/utils/verificationEvidenceView.ts
 
   - id: top-bar
-    name: Top bar (Hub | Chat | Code | Board | Epics, settings) and sidebar project pages
+    name: Top bar (Hub | Chat | Code | Board | Repository, settings) and sidebar project pages
     aliases:
       [
         top bar,
         hub button,
         view switch,
         chat code board,
-        epics tab,
+        repository tab,
         project pages,
         sidebar pages,
         session picker,
         cmd 1 2 3 4,
       ]
     description: >-
-      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Hub | Chat | Code | Board | Epics switch and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Epics opens the project's epic list and stays marked on each epic's page. Each session remembers its last view in this browser or machine. Below the agents, the sessions sidebar lists every other project page in collapsible groups (Git, Planning, Support, AI, Settings; a group stays open once opened and while it holds the open page): (Repository, Pulls, Deployments, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules, with the open-pulls, unread-issues, security and pending-lesson badges. Cmd/Ctrl+1/2/3/4 switch views. Hub, first in the switch, opens the Server Agent and stays marked on every Hub pane; the sidebar then lists only Server Agent, Chat, Google Chat (when connected), Todos, Reminders, Calendar, Mail and Server, and the project sidebars no longer show them. The mobile drawer does the same on the Hub screen. Mobile shows Hub | Chat | Code | Board | Epics tabs on the chat, changes, board and epics screens, and the drawer holds the other project pages.
+      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Hub | Chat | Code | Board | Repository switch and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Repository opens the project's repository page, whose tabs are Code (Agent Hub-hosted repo), Pull requests (hosted or GitHub repo) and Deployments, landing on the first one the project has; it stays marked on all three. Epics is a sidebar page under Planning. Each session remembers its last view in this browser or machine. Below the agents, the sessions sidebar lists every other project page in collapsible groups (Planning, Support, AI, Settings; a group stays open once opened and while it holds the open page): (Epics, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules, with the unread-issues, security and pending-lesson badges (open pulls count on the Pull requests tab). Cmd/Ctrl+1/2/3/4 switch views. Hub, first in the switch, opens the Server Agent and stays marked on every Hub pane; the sidebar then lists only Server Agent, Chat, Google Chat (when connected), Todos, Reminders, Calendar, Mail and Server, and the project sidebars no longer show them. The mobile drawer does the same on the Hub screen. Mobile shows Hub | Chat | Code | Board | Repository tabs on the chat, changes, board, repository, pull requests and deployments screens (the last three add a Code / Pull requests / Deployments row), and the drawer holds the other project pages, with no Git group.
     route: /#/chat
     steps:
       - Open a project, then pick a session in the top bar's session picker
-      - Click Board, then Epics, then Code, then Chat (or press Cmd/Ctrl+3, 4, 2, 1)
+      - Click Board, then Repository, then Code, then Chat (or press Cmd/Ctrl+3, 4, 2, 1)
       - Pick another session, then come back to the first one
       - In the sidebar, open the AI group and choose Wiki, then the Planning group and choose QA
       - With no session selected, click Code
       - Click Hub in the switch, then Todos in the sidebar
     proof:
-      - Board shows the project's kanban; Epics shows its epic list; Code shows the session's editor (desktop) or its Changes; Chat shows the conversation
+      - Board shows the project's kanban; Repository shows the repository page with Code, Pull requests and Deployments tabs; Code shows the session's editor (desktop) or its Changes; Chat shows the conversation
       - Returning to a session reopens the view it was left on
       - The sidebar opens each page for the project shown in the switcher and marks the open one; the top bar has no More menu
       - Code with no session shows "Pick a session" with the project's sessions
@@ -225,7 +225,7 @@ features:
     description: Groups of cards with phases; an epic can run autonomously. Shown as "Features" in some UI copy.
     route: /#/epics%3Aagent-hub
     steps:
-      - In the top bar click Epics
+      - In the sidebar open Planning and click Epics
       - Click "Create epic", give it a title and save
     proof:
       - The epic shows in "All epics" and is found by "Search epics…"
@@ -467,7 +467,7 @@ features:
     description: Pull requests on the repo hosted by Agent Hub, with diff, checks and merge.
     route: /projects/agent-hub/pulls
     steps:
-      - In the sidebar click Pulls
+      - In the top bar click Repository, then the Pull requests tab
       - Open a pull request from the list
     proof:
       - The list loads and "New pull request" is available
@@ -484,10 +484,10 @@ features:
     description: Runs the environments declared in .agent-hub/deploy.yaml.
     route: /projects/agent-hub/deployments
     steps:
-      - In the sidebar click Deployments
+      - In the top bar click Repository, then the Deployments tab
       - Choose an environment and a version from "Select a released version" and start a deploy
     proof:
-      - The "Deployments" heading renders with the environment list
+      - The Deployments tab is marked in the repository header and the environment list renders
       - A started deploy streams its step output in "Live Stream"
     paths:
       - client/src/components/DeploymentsPage.tsx

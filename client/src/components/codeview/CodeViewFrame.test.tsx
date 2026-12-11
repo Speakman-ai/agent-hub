@@ -100,7 +100,10 @@ function Harness(
   return (
     <>
       {controller.offered ? (
-        <CodeViewToggle view={controller.view} onChange={controller.setView} />
+        <CodeViewToggle
+          view={controller.view}
+          onChange={(v) => v !== 'repo' && controller.setView(v)}
+        />
       ) : null}
       <CodeViewFrame
         controller={controller}
@@ -486,7 +489,10 @@ function RoutedHarness({ api }: { api: CodeViewApi | null }) {
       <span data-testid="selected">{sessionId}</span>
       {controller.sessionViewActive && (
         <div data-testid="session-bar">
-          <CodeViewToggle view={controller.view} onChange={controller.setView} />
+          <CodeViewToggle
+            view={controller.view}
+            onChange={(v) => v !== 'repo' && controller.setView(v)}
+          />
         </div>
       )}
       <button onClick={() => navigate({ view: 'settings' })}>Settings</button>

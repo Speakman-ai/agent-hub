@@ -1,5 +1,10 @@
 import type { codeModeAvailable } from '../../utils/codeMode';
-import type { ProjectView } from '@shared/utils/projectDestinations';
+import {
+  repositoryTabs,
+  type ProjectDestinationProject,
+  type ProjectView,
+  type RepositoryTab,
+} from '@shared/utils/projectDestinations';
 import type { MainViewTarget } from './codeViewModel';
 
 /** Wiki stays a session view so editor links into it keep the session's place. */
@@ -49,9 +54,40 @@ export function isEpicsRoute(currentView: string, projectId: string | null): boo
   return currentView === `epics:${projectId}` || currentView.startsWith(`epic:${projectId}:`);
 }
 
+/** Web route of each Repository tab: `scoped` views carry the project in separate state. */
+export function repositoryTabRoute(
+  tab: RepositoryTab,
+  projectId: string,
+): { view: string; scoped: boolean } {
+  if (tab === 'code') return { view: `repo:${projectId}`, scoped: false };
+  return { view: tab, scoped: true };
+}
+
+/** Where Repository in the top bar lands: the project's first tab, or null with none. */
+export function repositoryLandingRoute(
+  project: ProjectDestinationProject | null | undefined,
+  projectId: string,
+): { view: string; scoped: boolean } | null {
+  const [first] = repositoryTabs(project);
+  return first ? repositoryTabRoute(first, projectId) : null;
+}
+
+/** Repository covers its Code, Pull requests and Deployments tabs. */
+export function isRepositoryRoute(
+  currentView: string,
+  projectId: string | null,
+  scopedProjectIds: { pulls?: string | null; deployments?: string | null } = {},
+): boolean {
+  if (!projectId) return false;
+  if (currentView === `repo:${projectId}`) return true;
+  if (currentView === 'pulls') return scopedProjectIds.pulls === projectId;
+  if (currentView === 'deployments') return scopedProjectIds.deployments === projectId;
+  return false;
+}
+
 /**
- * Which of Chat, Code, Board or Epics the top bar marks for the current
- * route. Null for any other page (wiki, settings, …), where none of
+ * Which of Chat, Code, Board or Repository the top bar marks for the current
+ * route. Null for any other page (epics, wiki, settings, …), where none of
  * them is on screen.
  */
 export function projectViewForRoute({
@@ -59,16 +95,18 @@ export function projectViewForRoute({
   projectId,
   hasSession,
   sessionView,
+  scopedProjectIds,
 }: {
   currentView: string;
   projectId: string | null;
   hasSession: boolean;
   sessionView: SessionView;
+  scopedProjectIds?: { pulls?: string | null; deployments?: string | null };
 }): ProjectView | null {
   if (currentView === 'chat') return hasSession && sessionView === 'code' ? 'code' : 'chat';
   if (projectId && currentView === codePickView(projectId)) return 'code';
   if (isBoardRoute(currentView, projectId)) return 'board';
-  if (isEpicsRoute(currentView, projectId)) return 'epics';
+  if (isRepositoryRoute(currentView, projectId, scopedProjectIds)) return 'repo';
   return null;
 }
 

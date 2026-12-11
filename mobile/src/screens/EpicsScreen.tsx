@@ -291,7 +291,7 @@ export default function EpicsScreen({ route, navigation }: any) {
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
       <ProjectScreenHeader title="Epics" project={project} onBack={() => navigation.goBack()} />
-      <ProjectViewTabs navigation={navigation} active="epics" projectId={projectId} />
+      <ProjectViewTabs navigation={navigation} active={null} projectId={projectId} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <Text style={styles.desc}>Group kanban cards into epics for this project.</Text>

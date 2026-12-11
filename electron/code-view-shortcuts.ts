@@ -16,10 +16,10 @@ import {
 } from './code-mode-shortcuts.js';
 
 export const SESSION_VIEW_CHANNEL = 'menu:session-view';
-export const SESSION_VIEWS = ['chat', 'code', 'board', 'epics', 'wiki'] as const;
+export const SESSION_VIEWS = ['chat', 'code', 'board', 'repo', 'wiki'] as const;
 export type SessionView = (typeof SESSION_VIEWS)[number];
 /**
- * Chat | Code | Board | Epics are the top bar's Cmd/Ctrl+1/2/3/4, the same keys the page
+ * Chat | Code | Board | Repository are the top bar's Cmd/Ctrl+1/2/3/4, the same keys the page
  * binds (client/src/utils/shortcuts.ts), so they also work while the editor or
  * the debug browser has focus. Wiki is a More page and keeps its chord.
  */
@@ -27,15 +27,23 @@ export const SESSION_VIEW_ACCELERATORS: Array<{ view: SessionView; accelerator: 
   { view: 'chat', accelerator: 'CmdOrCtrl+1' },
   { view: 'code', accelerator: 'CmdOrCtrl+2' },
   { view: 'board', accelerator: 'CmdOrCtrl+3' },
-  { view: 'epics', accelerator: 'CmdOrCtrl+4' },
+  { view: 'repo', accelerator: 'CmdOrCtrl+4' },
   { view: 'wiki', accelerator: 'CmdOrCtrl+Alt+Shift+4' },
 ];
+
+const SESSION_VIEW_LABELS: Record<SessionView, string> = {
+  chat: 'Chat',
+  code: 'Code',
+  board: 'Board',
+  repo: 'Repository',
+  wiki: 'Wiki',
+};
 
 export function sessionViewMenuItems(
   show: (view: SessionView) => void,
 ): MenuItemConstructorOptions[] {
   return SESSION_VIEW_ACCELERATORS.map(({ view, accelerator }) => ({
-    label: `${view[0].toUpperCase()}${view.slice(1)} view`,
+    label: `${SESSION_VIEW_LABELS[view]} view`,
     accelerator,
     click: () => show(view),
   }));

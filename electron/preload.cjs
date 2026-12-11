@@ -53,7 +53,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   onSessionViewRequest: (callback) => {
     const handler = (_event, view) => {
-      if (['chat', 'code', 'board', 'epics', 'wiki'].includes(view)) callback(view);
+      if (['chat', 'code', 'board', 'repo', 'wiki'].includes(view)) callback(view);
     };
     ipcRenderer.on('menu:session-view', handler);
     return () => ipcRenderer.removeListener('menu:session-view', handler);

@@ -3,7 +3,7 @@ interface ElectronAPI {
   /** Explicit open routed by main to this capable page's session controller. */
   onOpenCodeViewRequest?: (callback: (target: CodeViewSessionRef) => void) => () => void;
   onSessionViewRequest?: (
-    callback: (view: 'chat' | 'code' | 'board' | 'epics' | 'wiki') => void,
+    callback: (view: 'chat' | 'code' | 'board' | 'repo' | 'epics' | 'wiki') => void,
   ) => () => void;
   isElectron?: boolean;
   /** Windows native controls share the client title bar in this desktop build. */
