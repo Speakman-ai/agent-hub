@@ -206,6 +206,11 @@ export interface ExportOptions {
   now?: () => Date;
   /** Sessions of the project's agents to leave out. */
   excludeSessionIds?: readonly string[];
+  /**
+   * Export only these sessions (with their roster, messages and events) and
+   * nothing of the board or wiki: the bundle a Local session moves with.
+   */
+  onlySessionIds?: readonly string[];
 }
 
 /**
@@ -244,18 +249,23 @@ function* exportFrom(opts: ExportOptions): Generator<TransferLine> {
   const bundleId = opts.bundleId ?? uuidv4();
   const agents = project.agents ?? [];
   const agentIds = agents.map((a) => a.id);
-  const board = db.prepare('SELECT id FROM kanban_boards WHERE project_id = ?').get(project.id) as
-    | { id: string }
-    | undefined;
+  const only = opts.onlySessionIds ?? null;
+  const board = only
+    ? undefined
+    : (db.prepare('SELECT id FROM kanban_boards WHERE project_id = ?').get(project.id) as
+        | { id: string }
+        | undefined);
   const boardId = board?.id ?? null;
 
   const excluded = opts.excludeSessionIds ?? [];
-  const sessionWhere = agentIds.length
-    ? `FROM sessions WHERE agent_id IN (${placeholders(agentIds.length)})${
-        excluded.length ? ` AND id NOT IN (${placeholders(excluded.length)})` : ''
-      }`
-    : 'FROM sessions WHERE 0';
-  const sessionParams = [...agentIds, ...(agentIds.length ? excluded : [])];
+  const sessionWhere = only
+    ? `FROM sessions WHERE ${only.length ? `id IN (${placeholders(only.length)})` : '0'}`
+    : agentIds.length
+      ? `FROM sessions WHERE agent_id IN (${placeholders(agentIds.length)})${
+          excluded.length ? ` AND id NOT IN (${placeholders(excluded.length)})` : ''
+        }`
+      : 'FROM sessions WHERE 0';
+  const sessionParams = only ? [...only] : [...agentIds, ...(agentIds.length ? excluded : [])];
   const empty = new Set<string>();
   const cardIds = boardId
     ? idSet(db, 'SELECT id FROM kanban_cards WHERE board_id = ?', [boardId])
@@ -279,7 +289,9 @@ function* exportFrom(opts: ExportOptions): Generator<TransferLine> {
     phase: phaseIds.size,
     spec_item: specIds.size,
     card: cardIds.size,
-    wiki_page: count('SELECT COUNT(*) AS n FROM wiki_pages WHERE project_id = ?', [project.id]),
+    wiki_page: only
+      ? 0
+      : count('SELECT COUNT(*) AS n FROM wiki_pages WHERE project_id = ?', [project.id]),
     session: sessionIds.size,
     message: count(
       `SELECT COUNT(*) AS n FROM messages WHERE session_id IN (${sessionSub})`,
@@ -381,7 +393,9 @@ function* exportFrom(opts: ExportOptions): Generator<TransferLine> {
     }
   }
 
-  for (const row of pagedRows(db, 'FROM wiki_pages WHERE project_id = ?', [project.id], pageSize)) {
+  for (const row of only
+    ? []
+    : pagedRows(db, 'FROM wiki_pages WHERE project_id = ?', [project.id], pageSize)) {
     lines++;
     yield { n: lines - 1, type: 'wiki_page', row: omit(row, ['project_id']) };
   }
@@ -1491,4 +1505,62 @@ export async function* ndjsonLines(
 export function deleteProjectTransferImports(db: Database.Database, projectId: string): void {
   db.prepare('DELETE FROM project_transfer_import_lines WHERE project_id = ?').run(projectId);
   db.prepare('DELETE FROM project_transfer_imports WHERE project_id = ?').run(projectId);
+}
+
+/** Bundle id a Local session moves to its Hub project with: one per session, so a retry is idempotent. */
+export function localSessionBundleId(localSessionId: string): string {
+  return `local-session-${localSessionId}`;
+}
+
+/** The id a Local session gets in the Hub project it moves to. */
+export function movedLocalSessionId(remoteProjectId: string, localSessionId: string): string {
+  return mapTransferId(
+    transferNamespace(remoteProjectId, localSessionBundleId(localSessionId)),
+    'session',
+    localSessionId,
+  );
+}
+
+/**
+ * Remove a session a single-session import wrote, and the import's record, so
+ * the same bundle imports again from scratch. Used when the move it was part
+ * of failed before the Hub took the session over.
+ */
+export function forgetImportedSession(
+  db: Database.Database,
+  projectId: string,
+  bundleId: string,
+  sessionId: string,
+): void {
+  db.transaction(() => {
+    db.prepare(
+      "DELETE FROM session_events WHERE parent_kind = 'message' AND parent_id IN (SELECT id FROM messages WHERE session_id = ?)",
+    ).run(sessionId);
+    db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+    db.prepare('DELETE FROM session_agents WHERE session_id = ?').run(sessionId);
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    db.prepare(
+      'DELETE FROM project_transfer_import_lines WHERE project_id = ? AND bundle_id = ?',
+    ).run(projectId, bundleId);
+    db.prepare('DELETE FROM project_transfer_imports WHERE project_id = ? AND bundle_id = ?').run(
+      projectId,
+      bundleId,
+    );
+  })();
+}
+
+/** The import's recorded status for a bundle, or null when it has none. */
+export function transferImportStatus(
+  db: Database.Database,
+  projectId: string,
+  bundleId: string,
+): 'receiving' | 'applying' | 'completed' | null {
+  try {
+    const row = db
+      .prepare('SELECT status FROM project_transfer_imports WHERE project_id = ? AND bundle_id = ?')
+      .get(projectId, bundleId) as { status: 'receiving' | 'applying' | 'completed' } | undefined;
+    return row?.status ?? null;
+  } catch {
+    return null;
+  }
 }

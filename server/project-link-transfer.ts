@@ -332,6 +332,14 @@ export type LocalProjectTurn = (() => void) & {
 
 /** Counts preparation, running exit handlers and scheduled continuations. */
 const preparing = new Map<string, number>();
+// The same admissions per session, so a session's Finalize move can tell
+// that a turn was admitted and has not ended, before its process exists.
+const preparingSessions = new Map<string, number>();
+
+/** Whether a turn admitted in this session (preparing, running or continuing) has not ended. */
+export function sessionHasAdmittedTurn(sessionId: string): boolean {
+  return !!preparingSessions.get(sessionId);
+}
 
 /** Identifies a turn the desktop runner is running for a Hub session. */
 export interface LocalTurnOrigin {
@@ -400,6 +408,8 @@ function retainLocalProjectTurn(
   origin: LocalTurnOrigin | null,
 ): LocalProjectTurn {
   preparing.set(projectId, (preparing.get(projectId) ?? 0) + 1);
+  const sessionId = origin?.sessionId ?? null;
+  if (sessionId) preparingSessions.set(sessionId, (preparingSessions.get(sessionId) ?? 0) + 1);
   let live = true;
   const release = () => {
     if (!live) return;
@@ -407,6 +417,11 @@ function retainLocalProjectTurn(
     const n = (preparing.get(projectId) ?? 1) - 1;
     if (n) preparing.set(projectId, n);
     else preparing.delete(projectId);
+    if (sessionId) {
+      const m = (preparingSessions.get(sessionId) ?? 1) - 1;
+      if (m) preparingSessions.set(sessionId, m);
+      else preparingSessions.delete(sessionId);
+    }
   };
   return Object.assign(release, {
     projectId,

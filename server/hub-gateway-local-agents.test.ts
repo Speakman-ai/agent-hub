@@ -22,8 +22,13 @@ import {
   clearHubGatewayStatuses,
   createHubGatewayMiddleware,
   localAgentId,
+  localSessionHubCards,
 } from './hub-gateway.js';
 import { BOARD_PROJECT_ENV, BOARD_URL_ENV } from './linked-remote.js';
+import {
+  LOCAL_MOVE_UNCONFIRMED_MESSAGE,
+  localSessionMovePending,
+} from './desktop-runner/local-session-handoff.js';
 import {
   createLinkTransferBarrier,
   ensureLinkTransferSchema,
@@ -363,11 +368,44 @@ describe('a Local session in a linked project', () => {
       u.endsWith('/board/cards'),
     )!;
     expect(new Headers(cardCall[1].headers).has('x-agent-hub-session-id')).toBe(false);
+    // Remembered for Finalize, which links it to the session once it moves to the Hub.
+    expect(await localSessionHubCards(sessionId)).toEqual(['hub-card-1']);
 
     proc.finish(0);
     await waitFor(() => activeProcesses.size === 0);
     const messages = getStmts().getMessages.all(sessionId) as Array<{ role: string }>;
     expect(messages.some((m) => m.role === 'user')).toBe(true);
+  });
+
+  it('takes no turn while Finalize has not confirmed its move to the Hub', async () => {
+    const { handleChat } = chatHandler();
+    const sessionId = randomUUID();
+    getStmts().createSession.run(
+      sessionId,
+      'agent-hub-dev',
+      'Local',
+      'claude-code',
+      'auto',
+      0,
+      0,
+      1,
+    );
+    localSessionMovePending(sessionId, getDb());
+    getDb()
+      .prepare('INSERT INTO local_session_moves (session_id, hub_session_id) VALUES (?, ?)')
+      .run(sessionId, randomUUID());
+    const ws = { send: vi.fn(), readyState: 1 };
+    await handleChat(ws as never, {
+      type: 'chat',
+      agentId: 'agent-hub-dev',
+      sessionId,
+      content: 'one more change',
+    });
+    expect(spawned).toHaveLength(0);
+    const sent = ws.send.mock.calls.map(([raw]) => JSON.parse(String(raw)));
+    expect(sent).toContainEqual(
+      expect.objectContaining({ type: 'error', error: LOCAL_MOVE_UNCONFIRMED_MESSAGE }),
+    );
   });
 
   it('keeps on-demand review on this computer, with the local reviewer agent', async () => {

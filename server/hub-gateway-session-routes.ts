@@ -57,6 +57,8 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'POST /api/sessions/:sessionId/follow-up': 'hub',
   'POST /api/sessions/:sessionId/forward': 'hub',
   'POST /api/sessions/:sessionId/move': 'hub',
+  // Only a true Local session moves this way; it answers 400 for a runner row.
+  'POST /api/sessions/:sessionId/move-to-hub': 'local',
   'GET /api/sessions/:sessionId/context-usage': 'hub',
   'GET /api/sessions/:sessionId/skill-invocations': 'hub',
   'GET /api/sessions/:sessionId/progress': 'hub',

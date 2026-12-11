@@ -597,7 +597,12 @@ export function movedToHubNote(args: { machine: string; branch: string; headSha:
   ].join('\n');
 }
 
-/** The background part. Exported for tests; resolves once the hand-off settled. */
+/** Whether the Hub took the session over (the flip), and why not. */
+export type DesktopHandoffOutcome =
+  | { moved: true; branch: string; headSha: string }
+  | { moved: false; message: string };
+
+/** The background part. Resolves once the hand-off settled, with whether the flip happened. */
 export async function runDesktopFinalizeHandoff(
   deps: RouteDeps,
   args: {
@@ -626,7 +631,7 @@ export async function runDesktopFinalizeHandoff(
     /** Called instead of failing when the machine answers that it has no folder for the session. */
     onNoFolder?: () => Promise<void>;
   } = {},
-): Promise<void> {
+): Promise<DesktopHandoffOutcome> {
   const registry = opts.registry ?? desktopRunnerRegistry;
   const { stmts } = deps;
   const { project, session, target, userId } = args;
@@ -664,7 +669,7 @@ export async function runDesktopFinalizeHandoff(
     // nothing to push, and the caller (a move) takes it from here.
     if (!pushed.ok && pushed.code === 'no_worktree' && opts.onNoFolder) {
       await opts.onNoFolder();
-      return;
+      return { moved: false, message: pushed.message };
     }
     if (!pushed.ok) throw new HandoffFailure(`${machine} did not push: ${pushed.message}`);
     ({ branch, headSha } = pushed);
@@ -765,10 +770,10 @@ export async function runDesktopFinalizeHandoff(
       session.id,
       `${opts.moveOnly ? 'Move' : 'Hand-off'} to the Hub failed: ${message} The session still runs on ${machine}.`,
     );
-    return;
+    return { moved: false, message };
   }
 
-  if (opts.moveOnly || !args.card) return;
+  if (opts.moveOnly || !args.card) return { moved: true, branch, headSha };
   const adoptedRow = stmts.getSession.get(session.id) as SessionRow;
   try {
     const started = await (opts.startFinalize ?? startFinalizeRunBackground)(deps, {
@@ -796,6 +801,7 @@ export async function runDesktopFinalizeHandoff(
       `The session is on the Hub, but Finalize did not start: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  return { moved: true, branch, headSha };
 }
 
 /** Undo the provisioning columns and remove a clone made for a hand-off that failed. */

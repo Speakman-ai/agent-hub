@@ -1,3 +1,4 @@
+import { localSessionMoveRefusal } from './desktop-runner/local-session-handoff.js';
 import {
   beginLocalProjectTurn,
   localProjectTurnRefusal,
@@ -3405,6 +3406,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       }
       const { project, agent } = found;
       if (isLocalBundledServer()) {
+        // A Local session moving to the Hub, or whose move is unconfirmed,
+        // takes no turn: its worktree and transcript are what the Hub gets.
+        const moving = localSessionMoveRefusal(sessionId);
+        if (moving) {
+          refuseTurn(moving);
+          reportUserMessagePersisted(false);
+          return;
+        }
         releaseProjectTurn ??= beginLocalProjectTurn(project.id, {
           sessionId,
           hubRunnerTurn: desktopRunnerSystemPromptFor(sessionId) !== undefined,

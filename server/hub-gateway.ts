@@ -664,6 +664,12 @@ async function routesDb(): Promise<Database.Database> {
         seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
         PRIMARY KEY (kind, hub_url, remote_id)
       );
+      CREATE TABLE IF NOT EXISTS local_session_hub_cards (
+        session_id TEXT NOT NULL,
+        card_id TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+        PRIMARY KEY (session_id, card_id)
+      );
     `);
     prepared.add(db);
   }
@@ -692,6 +698,62 @@ export async function rememberGatewayIds(
   db.transaction(() => {
     for (const { kind, id } of ids) stmt.run(kind, hub, id, target.link.projectId);
   })();
+}
+
+/**
+ * Remember a card a Local session's agent created on its linked Hub board.
+ * The card is created without the session (the Hub has no such session), and
+ * is linked to it when Finalize moves the session to the Hub.
+ */
+export async function recordLocalSessionHubCard(sessionId: string, cardId: string): Promise<void> {
+  try {
+    const db = await routesDb();
+    db.prepare(
+      'INSERT OR IGNORE INTO local_session_hub_cards (session_id, card_id) VALUES (?, ?)',
+    ).run(sessionId, cardId);
+  } catch (err) {
+    // Kept in memory instead, so Finalize still links it; only a restart before
+    // the move could lose it, and that is logged here.
+    console.warn(
+      `[hub-gateway] could not save card ${cardId} of session ${sessionId}, keeping it in memory: ${err instanceof Error ? err.message : err}`,
+    );
+    const held = unsavedCards.get(sessionId) ?? new Set<string>();
+    held.add(cardId);
+    unsavedCards.set(sessionId, held);
+  }
+}
+
+// Cards whose record could not be saved, per Local session.
+const unsavedCards = new Map<string, Set<string>>();
+
+/**
+ * Cards a Local session's agent created on the Hub board, oldest first. Throws
+ * when the saved list cannot be read: the caller must not take that for none.
+ */
+export async function localSessionHubCards(sessionId: string): Promise<string[]> {
+  const db = await routesDb();
+  const saved = (
+    db
+      .prepare(
+        'SELECT card_id FROM local_session_hub_cards WHERE session_id = ? ORDER BY created_at, card_id',
+      )
+      .all(sessionId) as Array<{ card_id: string }>
+  ).map((r) => r.card_id);
+  return [...new Set([...saved, ...(unsavedCards.get(sessionId) ?? [])])];
+}
+
+export async function forgetLocalSessionHubCards(sessionId: string): Promise<void> {
+  unsavedCards.delete(sessionId);
+  const db = await routesDb();
+  db.prepare('DELETE FROM local_session_hub_cards WHERE session_id = ?').run(sessionId);
+}
+
+/** The id of a card in a card-create answer: the card itself or `{ card }`. */
+export function createdCardId(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null;
+  const obj = body as { id?: unknown; card?: { id?: unknown } | null };
+  const id = typeof obj.id === 'string' ? obj.id : obj.card?.id;
+  return typeof id === 'string' && id ? id : null;
 }
 
 /** The Hub projects an id was seen on, one per Hub. */
@@ -2036,6 +2098,21 @@ export function createHubGatewayMiddleware(
       // belongs with the project the request was made for.
       if (upstream.ok && (!route.hubLevel || HUB_SESSION_PATH_RE.test(route.path))) {
         await rememberGatewayIds(target, collectGatewayIds(body)).catch(() => {});
+      }
+      // A Local session's agent made a card on the Hub board: remember it so
+      // Finalize can link it to the session once the session moves there.
+      if (
+        upstream.ok &&
+        agentRest !== null &&
+        method === 'POST' &&
+        CARD_CREATE_RE.test(agentRest) &&
+        callerSessionId &&
+        deps.hasLocalSession(callerSessionId) &&
+        !isCloudRunLocalSession(callerSessionId) &&
+        !deps.isRunnerSession?.(callerSessionId)
+      ) {
+        const cardId = createdCardId(body);
+        if (cardId) await recordLocalSessionHubCard(callerSessionId, cardId);
       }
       if (upstream.ok && route.projectSettings) {
         if (method !== 'GET') hubAgents.delete(gatewayLinkKey(target.link));

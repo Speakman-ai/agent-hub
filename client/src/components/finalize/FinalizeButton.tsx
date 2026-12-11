@@ -26,6 +26,8 @@ import {
   noCommittableChangesTooltip,
 } from '../../utils/committableChanges';
 import { SESSION_ACTION_MENU_ITEM_CLASS } from '../../utils/sessionActionMenu';
+import { OPEN_SESSION_EVENT } from '@shared/utils/correctionCheck';
+import { useMoveToHubAsk, type MoveToHubAsk } from './MoveToHubDialog';
 import { inheritedFailuresCardPath, inheritedFailuresLabel } from '@shared/utils/inheritedFailures';
 import {
   forcedFullLabel,
@@ -58,6 +60,53 @@ export function pushConfirmMessage(isResolveSession: any) {
   return isResolveSession
     ? 'Review and checks have not both passed. Push to the existing pull request anyway?'
     : 'Review and checks have not both passed. Push branch and open PR on GitHub anyway?';
+}
+
+/** Label and tooltip of Finalize on a Local session of a linked project. */
+export const MOVE_TO_HUB_LABEL = 'Finalize on Hub';
+export const MOVE_TO_HUB_TOOLTIP =
+  'Moves this session to the Hub and finalizes it there. It then runs on the Hub, where web and mobile can open it; start a new session here for more work.';
+export const MOVING_TO_HUB_TOOLTIP =
+  'Moving this session to the Hub: committing, importing it, pushing the branch from this computer, then starting Finalize there.';
+
+/**
+ * Move a Local session of a linked project to the Hub, asking before it
+ * commits uncommitted work or creates a branch. Resolves with the Hub session,
+ * or null when the person cancelled. Throws the server's refusal otherwise.
+ */
+export async function moveSessionToHubWithPrompts(
+  sessionId: string,
+  machineId: string | null,
+  ask: MoveToHubAsk,
+): Promise<{
+  sessionId: string;
+  agentId: string | null;
+  keptWorktree?: string;
+  keptReason?: 'newer_work' | 'remove_failed';
+} | null> {
+  const extra: { commitAll?: boolean; commitMessage?: string; branchName?: string } = {};
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await api.moveSessionToHub(sessionId, { machineId, ...extra });
+    } catch (err: any) {
+      const body = err?.body ?? {};
+      if (body.error === 'uncommitted' && !extra.commitAll) {
+        const subject = String(body.commitMessage ?? '').split('\n')[0];
+        if (!(await ask.confirm(`${body.message}\n\nCommit message: ${subject}`))) return null;
+        extra.commitAll = true;
+        if (typeof body.commitMessage === 'string') extra.commitMessage = body.commitMessage;
+        continue;
+      }
+      if (body.error === 'needs_branch' && !extra.branchName) {
+        const name = await ask.prompt(body.message, body.suggestedBranch ?? '');
+        if (!name || !name.trim()) return null;
+        extra.branchName = name.trim();
+        continue;
+      }
+      throw err;
+    }
+  }
+  return null;
 }
 
 async function fetchGithubConnected() {
@@ -99,6 +148,11 @@ export default function FinalizeButton({
   ungatedPushAllowed = true,
   /** False when the session ships only through Finalize (a linked project's local session). */
   allowPush = true,
+  /**
+   * Set for a Local session of a linked project: Finalize moves it to the Hub
+   * and the Hub finalizes it. `machineId` is this desktop machine.
+   */
+  moveToHub = null,
 }: any) {
   const { run, steps, phases, status, phase, activeSeconds } = useFinalizeRun({
     sessionId,
@@ -122,6 +176,8 @@ export default function FinalizeButton({
   // commits land (the validated commit no longer matches HEAD).
   const [worktreeHeadSha, setWorktreeHeadSha] = useState<any>(null);
   const optimisticTimerRef = useRef<any>(null);
+  const [moving, setMoving] = useState(false);
+  const { ask: moveAsk, dialog: moveDialog } = useMoveToHubAsk();
 
   useEffect(
     () => () => {
@@ -178,13 +234,18 @@ export default function FinalizeButton({
   }, [sessionId]);
 
   const readyToPush = isReadyToPush(status);
-  const inFlight = isFinalizeInFlight(status) || optimisticBlock;
+  const inFlight = isFinalizeInFlight(status) || optimisticBlock || moving;
   const runId = run?.id ?? null;
   const hasCommittableChanges =
     worktreeCommittable || hasCommittableChangesFromReady(pendingChanges);
   // The Hub cannot see a desktop-run session's code, so the machine's checks
   // (committed, on a branch) run when the hand-off starts instead.
-  const canShip = desktopRun ? !desktopRun.block : hasCommittableChanges || readyToPush;
+  // A Local session's checks (committed, on a branch) run when the move starts.
+  const canShip = moveToHub
+    ? true
+    : desktopRun
+      ? !desktopRun.block
+      : hasCommittableChanges || readyToPush;
   const noChangesHint = desktopRun?.block
     ? desktopRun.block
     : noCommittableChangesTooltip(worktreeBranch || branchLabel, {
@@ -197,6 +258,35 @@ export default function FinalizeButton({
     // is the normal re-validate path.
     if (inFlight || !canShip) return;
     if (!projectId || !sessionId) return;
+    if (moveToHub) {
+      setMoving(true);
+      try {
+        const moved = await moveSessionToHubWithPrompts(
+          sessionId,
+          moveToHub.machineId ?? null,
+          moveAsk,
+        );
+        if (moved?.keptWorktree) {
+          onError?.(
+            moved.keptReason === 'remove_failed'
+              ? `The session moved to the Hub, but ${moved.keptWorktree} could not be removed from this computer. Its work is on the Hub; delete the folder by hand.`
+              : `The session moved to the Hub. ${moved.keptWorktree} on this computer has changes the Hub does not, so it was kept.`,
+          );
+        }
+        if (moved?.sessionId && moved.agentId) {
+          window.dispatchEvent(
+            new CustomEvent(OPEN_SESSION_EVENT, {
+              detail: { agentId: moved.agentId, sessionId: moved.sessionId },
+            }),
+          );
+        }
+      } catch (err: any) {
+        onError?.(err?.message || 'Could not move the session to the Hub');
+      } finally {
+        setMoving(false);
+      }
+      return;
+    }
     setOptimisticBlock(true);
     if (optimisticTimerRef.current) clearTimeout(optimisticTimerRef.current);
     optimisticTimerRef.current = setTimeout(() => {
@@ -219,7 +309,7 @@ export default function FinalizeButton({
       setOptimisticBlock(false);
       onError?.(err?.message || 'Failed to start runner');
     }
-  }, [inFlight, canShip, projectId, cardId, sessionId, onError, desktopRun]);
+  }, [inFlight, canShip, projectId, cardId, sessionId, onError, desktopRun, moveToHub, moveAsk]);
 
   // A validation is only "fresh" while the commit it validated is still the
   // worktree HEAD. Once the session lands a new commit, HEAD moves and the
@@ -320,9 +410,11 @@ export default function FinalizeButton({
   const isMenu = variant === 'menu';
   const runningStep = steps.find((s: any) => s.state === 'running');
   let phaseLabel = inFlight
-    ? optimisticBlock && !isFinalizeInFlight(status)
-      ? 'queued'
-      : describeRunPhase(status, phase, run?.phase_detail)
+    ? moving
+      ? 'moving to the Hub'
+      : optimisticBlock && !isFinalizeInFlight(status)
+        ? 'queued'
+        : describeRunPhase(status, phase, run?.phase_detail)
     : null;
   if (inFlight && runningStep && status === 'running') {
     phaseLabel = `${phaseLabel}: ${runningStep.name}`;
@@ -361,7 +453,15 @@ export default function FinalizeButton({
   const triggerDisabled = inFlight || !canShip;
   // A busy run can only be stopped once its run row (with an id) has landed.
   const finalizeStoppable = inFlight && !!runId && !stopping;
-  const finalizeLabel = inFlight ? 'Stop Finalize' : fullyValidated ? 'Finalized' : 'Finalize';
+  const finalizeLabel = moving
+    ? 'Moving to Hub'
+    : inFlight
+      ? 'Stop Finalize'
+      : moveToHub
+        ? MOVE_TO_HUB_LABEL
+        : fullyValidated
+          ? 'Finalized'
+          : 'Finalize';
   const noChangesOr = (active: any) => (!canShip ? noChangesHint : active);
   const activeSuffix =
     typeof activeSeconds === 'number' ? ` · ${formatDuration(activeSeconds)} active` : '';
@@ -482,17 +582,21 @@ export default function FinalizeButton({
         title={
           compact && !titleBar
             ? undefined
-            : inFlight
-              ? `Stop finalize: halts the run and waits for input (${phaseLabel}${activeSuffix})`
-              : noChangesOr(
-                  desktopRun
-                    ? 'Push this branch to the Hub; the session then runs on the Hub and Finalize starts there'
-                    : fullyValidated
-                      ? 'Tests and reviewer passed. Run again to re-finalize'
-                      : `Rebase, run CI checks and the reviewer${
-                          branchLabel ? ` · ${branchLabel}` : ''
-                        } (does not push)`,
-                )
+            : moving
+              ? MOVING_TO_HUB_TOOLTIP
+              : inFlight
+                ? `Stop finalize: halts the run and waits for input (${phaseLabel}${activeSuffix})`
+                : moveToHub
+                  ? MOVE_TO_HUB_TOOLTIP
+                  : noChangesOr(
+                      desktopRun
+                        ? 'Push this branch to the Hub; the session then runs on the Hub and Finalize starts there'
+                        : fullyValidated
+                          ? 'Tests and reviewer passed. Run again to re-finalize'
+                          : `Rebase, run CI checks and the reviewer${
+                              branchLabel ? ` · ${branchLabel}` : ''
+                            } (does not push)`,
+                    )
         }
         aria-label={finalizeLabel}
         aria-busy={inFlight}
@@ -512,6 +616,7 @@ export default function FinalizeButton({
         )}
         {finalizeLabel}
       </button>
+      {moveDialog}
       {titleBar ? (
         <TitleBarMenu
           key={sessionId}
