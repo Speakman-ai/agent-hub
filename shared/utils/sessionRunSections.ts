@@ -39,6 +39,17 @@ export interface SessionRunSection<S = SectionSession> {
   blockedReason: string | null;
 }
 
+/**
+ * A linked desktop's Local section lists only sessions this computer owns.
+ * A runner row is this computer's copy of a Hub session, already listed
+ * under the Hub with its real name, so it is left out.
+ */
+function ownLocalSessions<S extends SectionSession>(sessions: S[]): S[] {
+  return sessions.some((s) => s.hub_runner_session === true)
+    ? sessions.filter((s) => s.hub_runner_session !== true)
+    : sessions;
+}
+
 /** One assignment for web, desktop and mobile. Input order within each section is preserved. */
 export function sessionRunSections<S extends SectionSession>({
   sessions = [],
@@ -64,7 +75,15 @@ export function sessionRunSections<S extends SectionSession>({
 }): SessionRunSection<S>[] {
   if (localOnly) {
     const createOptions: SectionCreateOptions = linkedDesktop ? { place: 'local' } : {};
-    return [{ key: 'local', label: 'Local', sessions, createOptions, blockedReason: null }];
+    return [
+      {
+        key: 'local',
+        label: 'Local',
+        sessions: linkedDesktop ? ownLocalSessions(sessions) : sessions,
+        createOptions,
+        blockedReason: null,
+      },
+    ];
   }
   const hubPlace: SectionCreateOptions = linkedDesktop ? { place: 'hub' } : {};
   const hubBlocked = linkedDesktop ? hubUnavailable : null;
@@ -125,7 +144,7 @@ export function sessionRunSections<S extends SectionSession>({
     sections.push({
       key: 'local',
       label: 'Local',
-      sessions: localAgent.sessions,
+      sessions: ownLocalSessions(localAgent.sessions),
       createOptions: { place: 'local', agentId: localAgent.agentId },
       blockedReason: null,
     });
