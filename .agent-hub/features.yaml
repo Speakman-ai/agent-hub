@@ -2023,3 +2023,23 @@ features:
       - server/user-tour-state.ts
       - server/user-tour-state-schema.ts
       - electron/replay-tour.ts
+
+  - id: code-mode-tour
+    name: Code mode tour
+    aliases: [code mode walkthrough, code view tour, replay code mode tour]
+    description: A second tour that starts the first time the desktop Code view is on screen for a user who has not finished or dismissed it, and never while the main tour runs (it starts once that one ends). Six cards point at the chat column, the Changes and Commits sections, the Open browser button, Finalize, and the editor. A card whose control is not on screen (chat collapsed, no Changes rail, no Finalize) is skipped, and the browser card shows only while the session's preview runs; the editor card always shows. Replay tour (press ? or desktop Help > Replay Tour) runs this tour while Code mode is open, the main tour otherwise. Desktop only; the web app has no Code mode.
+    route: /#/chat
+    steps:
+      - In the desktop app, open a session as a user who has never seen the Code mode tour and switch the session to Code
+      - Click Start, then Next through each card, then Done
+      - Switch back to Chat and to Code again
+    proof:
+      - Cards read "Same chat, next to the code.", "Everything this session changed compared with the target branch.", "The agent commits as it works. Each commit is listed here.", "Your running app. The agent can see and drive it too.", "Ship from here when you're happy." and "There's more inside the editor."
+      - Reopening Code mode does not show the tour again
+      - With Code mode open, Help > Replay Tour shows these cards rather than the main tour
+    paths:
+      - client/src/tour/steps/codeMode.ts
+      - client/src/components/codeview/CodeViewFrame.tsx
+      - client/src/components/codeview/ChangesTree.tsx
+      - client/src/components/CodeViewOpenBrowserButton.tsx
+      - electron/replay-tour.ts

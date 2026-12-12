@@ -12,7 +12,8 @@ export {
   useTourAutoStart,
 } from './controller';
 export { tourAutoStartSuppressed } from './suppress';
-export { MAIN_TOUR, TOURS, getTour } from './tours';
+export { MAIN_TOUR, TOURS, getTour, surfaceTourId } from './tours';
+export { CODE_MODE_TOUR } from './steps/codeMode';
 export type {
   StoredTourState,
   TourContext,

@@ -15,17 +15,29 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** A window whose page runs the script for real against a fake `window`. */
 function fakeWindow() {
-  const page: Record<string, unknown> & { dispatched: string[] } = { dispatched: [] };
+  const page: Record<string, unknown> & { dispatched: string[]; details: unknown[] } = {
+    dispatched: [],
+    details: [],
+  };
   const run = (code: string) =>
     new Function('window', 'CustomEvent', `return ${code}`)(
       {
         get [REPLAY_TOUR_READY_FLAG]() {
           return page[REPLAY_TOUR_READY_FLAG];
         },
-        dispatchEvent: (e: { type: string }) => page.dispatched.push(e.type),
+        dispatchEvent: (e: { type: string; detail: unknown }) => {
+          page.details.push(e.detail);
+          return page.dispatched.push(e.type);
+        },
       },
       class {
-        constructor(public type: string) {}
+        constructor(
+          public type: string,
+          public init: { detail?: unknown } = {},
+        ) {}
+        get detail() {
+          return this.init.detail;
+        }
       },
     );
   const win = {
@@ -53,6 +65,8 @@ describe('replayTourInWindow', () => {
     expect(win.restore).toHaveBeenCalled();
     expect(win.focus).toHaveBeenCalled();
     expect(page.dispatched).toEqual([REPLAY_TOUR_EVENT]);
+    // No tour named: the page replays the tour of the surface it shows.
+    expect(page.details).toEqual([{}]);
     expect(timers).toHaveLength(0);
   });
 
@@ -95,6 +109,7 @@ describe('replayTourInWindow', () => {
     const client = readFileSync(path.join(here, '../client/src/tour/controller.ts'), 'utf8');
     expect(client).toContain(`REPLAY_TOUR_EVENT = '${REPLAY_TOUR_EVENT}'`);
     expect(client).toContain(`REPLAY_TOUR_READY_FLAG = '${REPLAY_TOUR_READY_FLAG}'`);
-    expect(replayTourScript()).toContain('"main"');
+    expect(replayTourScript()).not.toContain('tourId');
+    expect(replayTourScript('code-mode')).toContain('{ tourId: "code-mode" }');
   });
 });

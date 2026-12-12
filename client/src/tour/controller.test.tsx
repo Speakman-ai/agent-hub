@@ -124,7 +124,73 @@ describe('main tour auto-start', () => {
   });
 });
 
+const CODE = ['chat', 'changes', 'commits', 'browser', 'finalize', 'editor'];
+
+describe('code mode tour auto-start', () => {
+  function codeAutoStart(enabled = true) {
+    return renderHook(
+      (props: { enabled: boolean }) =>
+        useTourAutoStart('code-mode', { enabled: props.enabled, context: {} }),
+      { initialProps: { enabled } },
+    );
+  }
+
+  it('waits for a running main tour, then starts once and not again after it ends', async () => {
+    expect(controller.startTour('main')).toBe(true);
+    const hook = codeAutoStart();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runs).toHaveLength(1);
+    expect(controller.getRunningTourId()).toBe('main');
+
+    act(() => runs[0].onEnd('completed'));
+    await waitFor(() => expect(runs).toHaveLength(2));
+    expect(controller.getRunningTourId()).toBe('code-mode');
+    expect(runs[1].stepIds).toEqual(CODE);
+
+    act(() => runs[1].onEnd('completed'));
+    expect(putMyTour).toHaveBeenCalledWith('code-mode', {
+      status: 'completed',
+      version: 1,
+      completedParts: ['code'],
+    });
+    hook.rerender({ enabled: false });
+    hook.rerender({ enabled: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runs).toHaveLength(2);
+    hook.unmount();
+  });
+
+  it('stays away for a user who dismissed it, and until Code mode is on screen', async () => {
+    const hook = codeAutoStart(false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(getMyTours).not.toHaveBeenCalled();
+    getMyTours.mockResolvedValue({
+      tours: [{ tourId: 'code-mode', status: 'dismissed', version: 1, completedParts: [] }],
+    });
+    hook.rerender({ enabled: true });
+    await waitFor(() => expect(getMyTours).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runs).toHaveLength(0);
+  });
+});
+
 describe('replay', () => {
+  it('replays the surface tour when the event names none', () => {
+    let surface = 'code-mode';
+    const hook = renderHook(() => useReplayTourEvent(() => surface));
+    act(() => {
+      window.dispatchEvent(new CustomEvent(REPLAY_TOUR_EVENT, { detail: {} }));
+    });
+    expect(runs.map((r) => r.stepIds)).toEqual([CODE]);
+    surface = 'main';
+    act(() => {
+      window.dispatchEvent(new CustomEvent(REPLAY_TOUR_EVENT));
+    });
+    expect(runs[1].stepIds).toEqual(ALL);
+    expect(controller.getRunningTourId()).toBe('main');
+    hook.unmount();
+  });
+
   it('runs the full tour from the replay event even after it was finished', async () => {
     getMyTours.mockResolvedValue({
       tours: [{ tourId: 'main', status: 'completed', version: 1, completedParts: ['a', 'b'] }],

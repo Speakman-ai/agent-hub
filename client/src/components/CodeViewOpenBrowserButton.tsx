@@ -66,6 +66,9 @@ export default function CodeViewOpenBrowserButton({
           : 'font-medium text-sky-200 hover:text-white border-sky-700/60 bg-sky-950/40 hover:bg-sky-900/50 disabled:opacity-50',
       )}
       data-testid="code-view-open-browser-button"
+      // The tour's browser step points here only while the running app is
+      // there to show; the editor's Browser tab itself is not in this page.
+      data-tour={variant === 'toolbar' && running ? 'code-browser' : undefined}
     >
       {busy ? <Loader2 size={14} className="animate-spin" /> : <Globe size={14} />}
       Open browser

@@ -3,7 +3,7 @@
  * a React provider, so any surface (the main shell, Code mode) can start a
  * tour or check whether one is running without sharing a component tree.
  */
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { api } from '../utils/api';
 import { holdCodeViewWorkbench } from '../components/codeview/codeViewModel';
 import { getGatewayHubScope, onGatewayProjectHintChange } from '../utils/gatewayProject';
@@ -208,12 +208,18 @@ export const REPLAY_TOUR_EVENT = 'agenthub:replay-tour';
  */
 export const REPLAY_TOUR_READY_FLAG = '__agentHubReplayTourReady';
 
-export function useReplayTourEvent() {
+/**
+ * Listen for replay requests. One that names no tour (the desktop Help menu)
+ * replays `surfaceTour()`, the tour of the surface on screen.
+ */
+export function useReplayTourEvent(surfaceTour: () => string = () => 'main') {
+  const surfaceRef = useRef(surfaceTour);
+  surfaceRef.current = surfaceTour;
   useEffect(() => {
     const flags = window as unknown as Record<string, unknown>;
     const onReplay = (e: Event) => {
-      const id = (e as CustomEvent<{ tourId?: unknown }>).detail?.tourId;
-      replayTour(typeof id === 'string' && id ? id : 'main');
+      const id = (e as CustomEvent<{ tourId?: unknown } | null>).detail?.tourId;
+      replayTour(typeof id === 'string' && id ? id : surfaceRef.current());
     };
     window.addEventListener(REPLAY_TOUR_EVENT, onReplay);
     flags[REPLAY_TOUR_READY_FLAG] = true;

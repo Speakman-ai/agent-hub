@@ -1,6 +1,7 @@
 /**
- * Help > Replay Tour: ask the page in the main window to replay the main
- * tour. The page (local UI or a Hub page, both the same web app) listens for
+ * Help > Replay Tour: ask the page in the main window to replay a tour. With
+ * no tour named, the page replays the tour of what it shows (the Code mode
+ * tour while the Code view is on screen, else the main tour). The page (local UI or a Hub page, both the same web app) listens for
  * this window event in `client/src/tour/controller.ts` and sets the ready flag
  * while it listens.
  */
@@ -9,8 +10,9 @@ export const REPLAY_TOUR_EVENT = 'agenthub:replay-tour';
 export const REPLAY_TOUR_READY_FLAG = '__agentHubReplayTourReady';
 
 /** Dispatches the replay when the app listens; evaluates to whether it did. */
-export function replayTourScript(tourId = 'main'): string {
-  return `(() => { if (!window.${REPLAY_TOUR_READY_FLAG}) return false; window.dispatchEvent(new CustomEvent('${REPLAY_TOUR_EVENT}', { detail: { tourId: ${JSON.stringify(tourId)} } })); return true; })()`;
+export function replayTourScript(tourId?: string): string {
+  const detail = tourId ? `{ tourId: ${JSON.stringify(tourId)} }` : '{}';
+  return `(() => { if (!window.${REPLAY_TOUR_READY_FLAG}) return false; window.dispatchEvent(new CustomEvent('${REPLAY_TOUR_EVENT}', { detail: ${detail} })); return true; })()`;
 }
 
 export const REPLAY_RETRY_MS = 500;
