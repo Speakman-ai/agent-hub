@@ -351,17 +351,6 @@ describe('mobile DrawerContent — web sidebar order', () => {
     testState.navGroups = () => [];
   });
 
-  it('opens Organizations while keeping the agents in the drawer', async () => {
-    const nav = navigation();
-    const renderer = await renderDrawer(nav);
-    await TestRenderer.act(async () =>
-      renderer.root.findByProps({ accessibilityLabel: 'Organizations' }).props.onPress(),
-    );
-    expect(nav.navigate).toHaveBeenCalledWith('Organizations');
-    expect(nav.closeDrawer).toHaveBeenCalled();
-    expect(collectText(renderer.toJSON())).toContain('AGENTS');
-  });
-
   const hubNav = () => ({
     ...navigation(),
     getCurrentRoute: () => ({ name: 'Hub', params: { pane: 'agent' } }),

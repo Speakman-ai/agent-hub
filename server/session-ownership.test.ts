@@ -182,6 +182,20 @@ describe('userOwnsSession — global apiKey / local-bundled break-glass under st
     expect(userCanReadSession({ authUserId: 'owner', authRole: 'Owner' }, id)).toBe(true);
   });
 
+  it('organization chats kept after upgrade stay readable only by the user who started them', () => {
+    // The hidden organization workspace is gone from projects.json, so the
+    // agent no longer resolves; the transcript is still in SQLite.
+    const id = seedSession('__organization_abc123__assistant', 'Q3 priorities');
+    setSessionOwner(id, 'creator');
+    expect(userCanReadSession({ authUserId: 'creator', authRole: 'User' }, id)).toBe(true);
+    expect(userOwnsSession({ authUserId: 'creator', authRole: 'User' }, id)).toBe(true);
+    expect(userCanReadSession({ authUserId: 'admin', authRole: 'Admin' }, id)).toBe(false);
+    expect(userCanReadSession({ authUserId: 'owner', authRole: 'Owner' }, id)).toBe(false);
+    expect(userCanReadSession({ authViaApiKey: true }, id)).toBe(false);
+    expect(userCanReadSession({ authLocalOrgBypass: true }, id)).toBe(false);
+    expect(userOwnsSession({ authUserId: 'admin', authRole: 'Admin' }, id)).toBe(false);
+  });
+
   it('org admin read grace does NOT leak into the mutation predicate', () => {
     // userOwnsSession is the write predicate — send / finalize / delete
     // stay owner-only even for an org Owner/Admin who is not the owner.

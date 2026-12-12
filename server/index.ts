@@ -1,6 +1,3 @@
-import createOrganizationCapabilityRoutes from './routes/organization-capabilities.js';
-import { repairOrganizationWorkspaces } from './organization-workspaces.js';
-import createOrganizationRuntimeRoutes from './routes/organization-runtime.js';
 import { installLogCapture, setLogBroadcast } from './server-log.js';
 installLogCapture(); // Must be first — captures all subsequent console output
 import { initLogShipperFromEnv } from './log-shipper.js';
@@ -196,8 +193,6 @@ import { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
 import { OrchestrateAutoStarter, setOrchestrateAutoStarter } from './orchestrate-auto-start.js';
 import { serverAgentCaller } from './server-agent-skills.js';
 import { canViewProject } from './project-visibility.js';
-import createOrganizationDispatchRoutes from './routes/organization-dispatch.js';
-import { ensureOrganizationDispatchQueue } from './organization-dispatch.js';
 import { initBackgroundAgentSessionHook } from './background-agent-session.js';
 import { initAgentChannels, observeBroadcastForAgentChannels } from './hub-chat-agent-channels.js';
 import {
@@ -250,8 +245,6 @@ import createProvisioningRoutes from './routes/provisioning.js';
 import createJobRoutes from './routes/jobs.js';
 import createAgentRoutes from './routes/agents.js';
 import createOrgRoutes from './routes/orgs.js';
-import createOrganizationsRoutes from './routes/organizations.js';
-import createOrganizationContextRoutes from './routes/organization-context.js';
 import createDashboardRoutes from './routes/dashboard.js';
 import createUploadRoutes from './routes/uploads.js';
 import createArtifactRoutes from './routes/artifacts.js';
@@ -345,9 +338,9 @@ import createReplayPlaylistRoutes from './routes/replay-playlists.js';
 import createRumSessionsRoutes from './routes/rum-sessions.js';
 import createAuthRoutes from './routes/auth.js';
 import createMeTodosRoutes from './routes/me-todos.js';
+import createOrgTodosRoutes from './routes/org-todos.js';
 import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
-import createOrgTodosRoutes from './routes/org-todos.js';
 import createQaRoutes from './routes/qa.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
 import createQaReleaseSweepRoutes from './routes/qa-release-sweeps.js';
@@ -616,7 +609,7 @@ import { installCloudCapture } from './browser-devtools.js';
 import { browserDemoRecorder, demoRecordingFilename } from './browser-demo-recorder.js';
 import { saveSessionArtifact } from './artifacts/save-session-artifact.js';
 import { createAgentPaneFeedHost, defaultAgentPaneBrowserSource } from './agent-pane-screencast.js';
-import { ownerComputerAllowed, sessionDesktopComputerIdentity } from './session-computer-access.js';
+import { sessionDesktopComputerIdentity } from './session-computer-access.js';
 import { createDesktopScreencastHub } from './desktop/desktop-screencast.js';
 import { effectiveBrowserToolsEnabled } from './browser-agent-settings.js';
 import { parsePreviewSubdomainHost } from './preview/preview-subdomain-host.js';
@@ -908,7 +901,6 @@ migrateProjectSkillDirectories();
 // Docs are no longer auto-seeded, Intake is retired, and Reviewer creation is
 // limited to explicit GitHub/hosting flows. Existing project rosters otherwise
 // remain unchanged.
-repairOrganizationWorkspaces();
 ensureContextFiles();
 // Retirement sweep: "Ticket Intake" agents (role: 'intake') are decommissioned
 // platform-wide. Unlike the deprecated-but-passive seeders above, this actively
@@ -1866,7 +1858,6 @@ startFleetScaler();
 app.use(authMiddleware);
 // Another person's desktop machine is never named in a response.
 app.use(machinePrivacyMiddleware());
-app.use(createOrganizationCapabilityRoutes());
 
 // Releases page powers the in-app "What's new" view, only reachable from
 // the logged-in sidebar. Mount AFTER authMiddleware so the `?refresh=1`
@@ -2985,7 +2976,6 @@ if (LOCAL_MODE) {
   app.use(createLinkTransferBarrier({ findProject, findAgent }));
 }
 app.use('/api/projects/:projectId', createProjectVisibilityGate({ findProject }));
-app.use(createOrganizationRuntimeRoutes(routeDeps));
 
 app.use(createMemoryRoutes(routeDeps));
 app.use(createMemoryProposalRoutes(routeDeps));
@@ -3012,7 +3002,6 @@ app.use(createSessionDispatchRoutes(routeDeps));
 app.use(
   createEpicRunTargetRoutes({ ...routeDeps, onTargetChanged: () => tryAutonomousDispatch() }),
 );
-app.use(createOrganizationDispatchRoutes());
 app.use(createBoardRoutes(routeDeps));
 app.use(createConfigRoutes(routeDeps));
 app.use(createSessionRoutes(routeDeps));
@@ -3158,8 +3147,6 @@ app.use(createProvisioningRoutes(routeDeps));
 app.use(createJobRoutes(routeDeps));
 app.use(createAgentRoutes(routeDeps));
 app.use(createOrgRoutes(routeDeps));
-app.use(createOrganizationContextRoutes());
-app.use(createOrganizationsRoutes(routeDeps));
 app.use(createDashboardRoutes(routeDeps));
 app.use(createUploadRoutes(routeDeps));
 app.use(createTranscribeRoutes(routeDeps));
@@ -3224,9 +3211,9 @@ app.use(
   }),
 );
 app.use(createMeTodosRoutes(routeDeps));
+app.use(createOrgTodosRoutes(routeDeps));
 app.use(createMeRemindersRoutes(routeDeps));
 app.use(createNotificationsRoutes(routeDeps));
-app.use(createOrgTodosRoutes(routeDeps));
 app.use(createQaRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReleaseSweepRoutes(routeDeps));
@@ -3771,7 +3758,7 @@ const agentPaneFeedHost = createAgentPaneFeedHost({
       const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
       const found = session ? findAgent(session.agent_id) : null;
       // Same scope as the browser profile: no owner, no computer.
-      if (!session || !found || !ownerComputerAllowed(sessionId)) return null;
+      if (!session || !found) return null;
       const identity = sessionDesktopComputerIdentity(
         session.owner_user_id,
         session.agent_id,
@@ -3779,7 +3766,6 @@ const agentPaneFeedHost = createAgentPaneFeedHost({
       );
       return identity.ok ? identity.key : null;
     },
-    inputAllowed: ownerComputerAllowed,
   },
 });
 browserDemoRecorder.configure({
@@ -4192,8 +4178,6 @@ initBackgroundAgentSessionHook({
   handleChat: (ws, msg) => handleChat!(ws, msg),
   broadcast,
 });
-// Queued organization dispatches survive restarts; they are re-authorized when they run.
-ensureOrganizationDispatchQueue();
 initAgentChannels({
   stmts: stmts!,
   broadcast,

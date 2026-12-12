@@ -13,7 +13,7 @@ import {
 import type { SidebarContent } from '../utils/sidebarContent';
 import AiSignInHint from './AiSignInHint';
 import DesktopUpdateHint from './DesktopUpdateHint';
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Trash2,
   GitFork,
@@ -53,7 +53,6 @@ import { FolderNameInput, MoveToFolderMenu, SessionFolderGroup } from './Session
 import { formatUnreadCount } from '../utils/googleChatPush';
 import { getServerBase } from '../utils/connection';
 import { useClientBuildVersion } from '../hooks/useClientBuildVersion';
-import { organizationForProject } from '@shared/utils/projectSwitcher';
 import { isElectron } from '../utils/isElectron';
 import { isSidebarHiddenAgent } from '@shared/utils/sidebarAgents';
 import { inferPrUrlFromSessionTitle, isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
@@ -79,19 +78,9 @@ import {
   readCollapsedSessionFolders,
   writeCollapsedSessionFolders,
 } from '../utils/sidebarSessionFolderCollapse';
-import {
-  activeOrganizationSection,
-  groupProjectsByOrganization,
-  readSelectedOrganization,
-  writeSelectedOrganization,
-  type SidebarOrgSection,
-} from '../utils/sidebarOrgSections';
 import { currentCollapsedProjectsKey } from '../utils/sidebarProjectCollapse';
-import { api } from '../utils/api';
 import { useRequestScope } from '../utils/requestScope';
-import { rosterAgents, type OrganizationAgent } from '@shared/utils/organization-agents';
 import { hubPaneFromLegacyView, parseHubPane, type HubWorkspacePane } from '@shared/utils/hub';
-import type { OrganizationChatTarget } from './OrganizationAgentsPanel';
 import { hubSidebarSessions } from '../utils/shellMode';
 import { desktopRunOfflineReason, runsOnLabel } from '@shared/utils/desktopRunSession';
 import { isLocalLinkedSession, LOCAL_LINKED_SESSION_TOOLTIP } from '../utils/sessionDerivedState';
@@ -150,17 +139,9 @@ export default function Sidebar({
   onDeleteSessionFolder,
   onMoveSessionToFolder,
   onNavigate,
-  /** Open an organization agent's chat. Organization agents are not project agents. */
-  onOpenOrganizationChat,
   currentView,
   /** Active Hub pane, so Server Agent / Chat / Todos can show which one is open. */
   hubPane = null,
-  /**
-   * App-wide organization selection. When omitted, the sidebar keeps its own
-   * stored choice. `independent` is the unlinked project set.
-   */
-  selectedOrganizationId,
-  onSelectOrganization,
   activeTaskSessionIds = {},
   /**
    * Map of sessionId → { askIds, agentId, sessionName } for sessions that
@@ -294,146 +275,7 @@ export default function Sidebar({
       onLoadSessionFolders?.(local);
     }
   }, [expandedAgents, onLoadSessionFolders, onExpandAgent, projects]);
-  /**
-   * Organization → project grouping. Null until a non-empty organization list
-   * loads; the sidebar stays a flat project list in that case.
-   */
-  const [orgLinks, setOrgLinks] = useState<{
-    organizations: { id: string; name: string }[];
-    links: Record<string, { id: string }[]>;
-  } | null>(null);
-  const [orgAgentsById, setOrgAgentsById] = useState<Record<string, OrganizationAgent[]>>({});
-  const [storedOrgId, setStoredOrgId] = useState<string | null>(readSelectedOrganization);
-  const selectedOrgId = selectedOrganizationId !== undefined ? selectedOrganizationId : storedOrgId;
   const beginRequest = useRequestScope();
-  useEffect(() => {
-    const load = async () => {
-      const ticket = beginRequest('organizations');
-      const cancelled = () => !ticket.isCurrent();
-      try {
-        const result = await api.organizations.list();
-        const organizations = Array.isArray(result?.organizations) ? result.organizations : [];
-        if (organizations.length === 0) {
-          if (!cancelled()) setOrgLinks(null);
-          return;
-        }
-        const links: Record<string, { id: string }[]> = {};
-        const agentsById: Record<string, OrganizationAgent[]> = {};
-        await Promise.all(
-          organizations.map(async (org) => {
-            try {
-              const linked = await api.organizations.linked(org.id);
-              links[org.id] = Array.isArray(linked?.projects) ? linked.projects : [];
-            } catch {
-              links[org.id] = [];
-            }
-            try {
-              const listed = await api.organizationAgents.list(org.id);
-              agentsById[org.id] = rosterAgents(Array.isArray(listed?.agents) ? listed.agents : []);
-            } catch {
-              agentsById[org.id] = [];
-            }
-          }),
-        );
-        if (!cancelled()) {
-          setOrgLinks({
-            organizations: organizations.map((org) => ({ id: org.id, name: org.name })),
-            links,
-          });
-          setOrgAgentsById(agentsById);
-        }
-      } catch {
-        if (!cancelled()) setOrgLinks(null);
-      }
-    };
-    void load();
-    window.addEventListener('organizations_changed', load);
-    return () => {
-      window.removeEventListener('organizations_changed', load);
-    };
-  }, [beginRequest]);
-  const orgSections = useMemo((): SidebarOrgSection[] | null => {
-    if (!orgLinks) return null;
-    return groupProjectsByOrganization(
-      projects.map((project: { id: string }) => ({ id: project.id })),
-      orgLinks.organizations,
-      orgLinks.links,
-    );
-  }, [projects, orgLinks]);
-  const activeOrgSection = activeOrganizationSection(orgSections, selectedOrgId);
-
-  const selectOrganization = (id: string) => {
-    setStoredOrgId(id);
-    writeSelectedOrganization(id);
-    onSelectOrganization?.(id);
-  };
-  // A removed organization (archived, or a stale stored id) falls back to the
-  // first remaining set so the sidebar and the rest of the app stay aligned.
-  useEffect(() => {
-    if (!orgSections?.length || !selectedOrgId) return;
-    if (orgSections.some((section) => section.id === selectedOrgId)) return;
-    selectOrganization(orgSections[0].id);
-  }, [orgSections, selectedOrgId]);
-  // The organization context follows the project the person is in, so the
-  // organization agents and pages scope to that project's organization.
-  const activeProjectIdForOrg =
-    projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.id ?? null;
-  useEffect(() => {
-    if (!orgLinks || !activeProjectIdForOrg) return;
-    const orgId = organizationForProject(
-      activeProjectIdForOrg,
-      orgLinks.organizations,
-      orgLinks.links,
-    );
-    if (orgId && orgId !== selectedOrgId) selectOrganization(orgId);
-  }, [orgLinks, activeProjectIdForOrg]);
-  const activeOrgAgents =
-    activeOrgSection && activeOrgSection.id !== 'independent'
-      ? orgAgentsById[activeOrgSection.id] || []
-      : [];
-  const openOrganizationAgent = async (agent: OrganizationAgent) => {
-    if (!onOpenOrganizationChat || !activeOrgSection || activeOrgSection.id === 'independent') {
-      return;
-    }
-    const organizationId = activeOrgSection.id;
-    const organizationName = activeOrgSection.name;
-    // A late response must not open or start a chat after the user left this
-    // Sidebar, switched Server or account, or clicked another agent.
-    const ticket = beginRequest('open-organization-chat');
-    const open = (sessionId: string, session?: OrganizationChatTarget['session']) => {
-      if (!ticket.isCurrent()) return;
-      onOpenOrganizationChat({
-        organizationId,
-        organizationName,
-        agentId: agent.id,
-        sessionId,
-        agent,
-        ...(session ? { session } : {}),
-      });
-    };
-    try {
-      const history = await api.organizationAgents.chats(organizationId);
-      if (!ticket.isCurrent()) return;
-      const sessions = Array.isArray(history?.sessions) ? history.sessions : [];
-      const latest = sessions
-        .filter((session) => session?.agentId === agent.id && session.agentAvailable !== false)
-        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
-      if (latest?.id) {
-        open(latest.id);
-        return;
-      }
-    } catch {
-      // No history — start a chat below.
-    }
-    if (!ticket.isCurrent()) return;
-    try {
-      const started = await api.organizationAgents.startChat(organizationId, agent.id);
-      const sessionId = started?.session?.id;
-      if (sessionId) open(sessionId, started.session);
-    } catch {
-      // Leave the sidebar as it is; the organizations page can retry.
-    }
-  };
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<any>(null);
   const [editingSessionName, setEditingSessionName] = useState('');
@@ -779,7 +621,6 @@ export default function Sidebar({
           </div>
         </div>
       )}
-      {/* Work for the selected organization and project. */}
       {content === 'sessions' && (
         <div className="sidebar-scroll flex-1 overflow-y-auto min-h-0 relative overscroll-y-contain">
           {isLoading && (
@@ -794,35 +635,7 @@ export default function Sidebar({
             </div>
           )}
           <div className="p-3">
-            {activeOrgSection && activeOrgSection.id !== 'independent' && (
-              <div
-                data-testid="sidebar-org-agents-heading"
-                className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 px-1 pt-1 pb-0.5"
-              >
-                Agents
-              </div>
-            )}
-            {activeOrgAgents.map((agent) => {
-              const enabled = agent.organizationScope?.enabled !== false;
-              const agentActive = currentView === 'chat' && activeAgentId === agent.id;
-              return (
-                <button
-                  key={agent.id}
-                  type="button"
-                  data-testid={`sidebar-org-agent-${agent.id}`}
-                  disabled={!enabled}
-                  onClick={() => void openOrganizationAgent(agent)}
-                  className={projectMenuLinkClass(agentActive)}
-                >
-                  <Bot size={14} className="flex-shrink-0" />
-                  <span className="truncate">{agent.name}</span>
-                </button>
-              );
-            })}
-            <div
-              data-testid={activeOrgSection ? 'sidebar-org-projects-heading' : undefined}
-              className="px-2 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
-            >
+            <div className="px-2 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
               Agents
             </div>
             {(() => {

@@ -1,5 +1,4 @@
 import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
-import { organizationCapabilityCanReadProject } from '../organization-capabilities.js';
 /**
  * POST /api/projects/:projectId/sessions/dispatch — start a chat session on a
  * project agent and send it a first prompt, without opening it in a client.
@@ -32,8 +31,6 @@ import { epicRunTarget, runTargetMachineLabel } from '../desktop-runner/epic-run
 import { isWorkflowProject } from '../project-mode-guards.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../../shared/utils/hubChatRefTokens.js';
-import { requestOrganizationDispatch } from '../organization-dispatch.js';
-import { sendDispatchOutcome } from './organization-dispatch.js';
 import { parseSessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
 import { SESSION_FORWARD_STARTED_EVENT } from '../../shared/utils/orchestrateLaunchClient.js';
 import { publishSessionNeedsInput } from '../session-needs-input.js';
@@ -126,12 +123,6 @@ registerPath({
     'Creates the session as the acting user (or the calling session owner on the global key), sends the prompt, and returns once the session exists. The turn runs in the background.',
   request: {
     params: z.object({ projectId: z.string() }),
-    headers: z.object({
-      'Idempotency-Key': z.string().optional().openapi({
-        description:
-          'Organization capabilities only: retries with the same key and payload return the same request (see POST /api/organizations/{organizationId}/dispatches).',
-      }),
-    }),
     body: { content: { 'application/json': { schema: DispatchSessionRequestSchema } } },
   },
   responses: {
@@ -141,11 +132,7 @@ registerPath({
     },
     200: {
       description:
-        'A repeat of an `idempotencyKey` already used by this user: the session the first request started (DispatchSessionResponse body). For an organization capability retry, the same target session (OrganizationDispatch body).',
-    },
-    202: {
-      description:
-        'Organization capability request queued behind a busy target (OrganizationDispatch body).',
+        'A repeat of an `idempotencyKey` already used by this user: the session the first request started (DispatchSessionResponse body).',
     },
     400: {
       description:
@@ -155,17 +142,13 @@ registerPath({
     401: { description: 'No user identity to own the session.', content: errorContent },
     403: {
       description:
-        'Organization capability scope denied or dispatch override forbidden, the calling Orchestrate session belongs to another user (`parent_session_forbidden`), or `runner` names a machine of someone other than the caller (`desktop_runner_unavailable`).',
+        'The calling Orchestrate session belongs to another user (`parent_session_forbidden`), or `runner` names a machine of someone other than the caller (`desktop_runner_unavailable`).',
       content: errorContent,
     },
     404: { description: 'Project not found or not visible.', content: errorContent },
     409: {
       description:
-        'Organization capability reused an Idempotency-Key with a different payload, `idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
-      content: errorContent,
-    },
-    422: {
-      description: 'Organization capability target agent disabled, ineligible or failed to start.',
+        '`idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
       content: errorContent,
     },
     503: { description: 'Session dispatch is not ready.', content: errorContent },
@@ -206,54 +189,11 @@ export default function createSessionDispatchRoutes(
   const router = Router();
 
   router.post('/api/projects/:projectId/sessions/dispatch', (req: Request, res: Response) => {
-    const capability = (req as AuthenticatedRequest).authOrganizationCapability;
-    const organizationBody = z
-      .object({
-        prompt: z.string().trim().min(1).max(MAX_PROMPT_CHARS),
-        agentId: z.string().min(1),
-        name: z.string().trim().min(1).max(MAX_NAME_CHARS).optional(),
-      })
-      .strict()
-      .safeParse(req.body);
-    if (
-      capability &&
-      (!organizationCapabilityCanReadProject(
-        capability,
-        String(req.params.projectId),
-        'dispatch',
-      ) ||
-        !organizationBody.success)
-    ) {
-      res.status(403).json({
-        error:
-          'Organization dispatch requires a scoped project and explicit agent; automation overrides are forbidden',
-      });
-      return;
-    }
-    if (capability && organizationBody.success) {
-      // Same facade as /api/organizations/:id/dispatches, so provenance is always recorded.
-      // Without an Idempotency-Key header every call is a new request.
-      const header = req.get('Idempotency-Key')?.trim();
-      if (header && !/^[\w.:-]{1,200}$/.test(header)) {
-        res.status(400).json({ error: 'Invalid Idempotency-Key header', code: 'invalid_request' });
-        return;
-      }
-      sendDispatchOutcome(res, () =>
-        requestOrganizationDispatch(capability, capability.organizationId, {
-          projectId: String(req.params.projectId),
-          agentId: organizationBody.data.agentId,
-          prompt: organizationBody.data.prompt,
-          name: organizationBody.data.name ?? null,
-          idempotencyKey: header || randomUUID(),
-        }),
-      );
-      return;
-    }
     const project = deps.findProject(String(req.params.projectId));
     if (
       !project ||
       isInternalSystemProject(project) ||
-      (!capability && !canViewProject(project, resolveVisibilityCaller(req)))
+      !canViewProject(project, resolveVisibilityCaller(req))
     ) {
       res.status(404).json({ error: 'Project not found', code: 'project_not_found' });
       return;

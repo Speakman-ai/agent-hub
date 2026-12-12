@@ -6,7 +6,7 @@ two or three recovery steps that usually unstick the common failures.
 
 Back to [SKILL.md](../SKILL.md).
 
-This page is the *how* for the error-logging format itself.
+This page is the _how_ for the error-logging format itself.
 
 ## Contents
 
@@ -84,17 +84,17 @@ All fields are optional; the parser fills sensible defaults when any are
 absent. Unknown keys are preserved under `meta.extras` so future additions
 don't require another migration.
 
-| Key          | Type                                                                          | Default        | Meaning                                                                 |
-| ------------ | ----------------------------------------------------------------------------- | -------------- | ----------------------------------------------------------------------- |
-| `v`          | `2`                                                                           | `2`            | Wire-format version. Always write `2` when you emit a JSON tail.        |
-| `sev`        | `"blocked"` \| `"soft"` \| `"retry"`                                          | `"blocked"`    | Did this block progress, was it absorbed, or is it a repeat-retry flag? |
-| `resolution` | `"unresolved"` \| `"recovered"` \| `"escalated"` \| `"duplicate"` \| `"preexisting"` | `"unresolved"` | Terminal disposition when the line was written.                         |
-| `session`    | string                                                                        | —              | Session id that hit the error (usually `$AGENT_HUB_SESSION_ID`).        |
-| `agent`      | string                                                                        | —              | Agent slug that logged the error.                                       |
-| `attempt`    | integer                                                                       | —              | Retry counter. Pair with the "3+ retries" rule in [When to log](#when-to-log). |
-| `tags`       | string[]                                                                      | —              | Freeform cohort tags (e.g. `["ci","deploy","auth"]`).                   |
-| `card`       | string                                                                        | —              | Kanban card id this error scopes to.                                    |
-| `pr`         | string                                                                        | —              | PR URL this error scopes to.                                            |
+| Key          | Type                                                                                 | Default        | Meaning                                                                        |
+| ------------ | ------------------------------------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------ |
+| `v`          | `2`                                                                                  | `2`            | Wire-format version. Always write `2` when you emit a JSON tail.               |
+| `sev`        | `"blocked"` \| `"soft"` \| `"retry"`                                                 | `"blocked"`    | Did this block progress, was it absorbed, or is it a repeat-retry flag?        |
+| `resolution` | `"unresolved"` \| `"recovered"` \| `"escalated"` \| `"duplicate"` \| `"preexisting"` | `"unresolved"` | Terminal disposition when the line was written.                                |
+| `session`    | string                                                                               | —              | Session id that hit the error (usually `$AGENT_HUB_SESSION_ID`).               |
+| `agent`      | string                                                                               | —              | Agent slug that logged the error.                                              |
+| `attempt`    | integer                                                                              | —              | Retry counter. Pair with the "3+ retries" rule in [When to log](#when-to-log). |
+| `tags`       | string[]                                                                             | —              | Freeform cohort tags (e.g. `["ci","deploy","auth"]`).                          |
+| `card`       | string                                                                               | —              | Kanban card id this error scopes to.                                           |
+| `pr`         | string                                                                               | —              | PR URL this error scopes to.                                                   |
 
 ##### Severity vocabulary
 

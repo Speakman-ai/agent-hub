@@ -14,9 +14,6 @@ import type { ProjectGroupsWire } from '@shared/utils/projectSwitcher';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
 import type { FindingCheckSuggestion } from '@shared/utils/correctionCheck';
-import { createOrganizationApi } from '@shared/utils/organizations';
-import { createOrganizationAgentApi } from '@shared/utils/organization-agents';
-import { createOrganizationPortfolioApi } from '@shared/utils/organization-portfolio';
 import type { ServerAgentSkillRef } from '@shared/utils/hub';
 import type { ServerAgentSkillOptions } from '@shared/utils/serverAgentSkills';
 import type { ProactivePrefsPatch } from '@shared/utils/proactivePrefsQueue';
@@ -1091,9 +1088,6 @@ function uploadPath(path: string, sessionId?: string | null): string {
 }
 
 export const api = {
-  organizations: createOrganizationApi(fetchJSON),
-  organizationAgents: createOrganizationAgentApi(fetchJSON),
-  organizationPortfolio: createOrganizationPortfolioApi(fetchJSON),
   // Projects
   getProjects: () => fetchJSON<ProjectWire[]>('/projects'),
   getProject: (projectId: string) => fetchJSON<ProjectWire>(`/projects/${projectId}/settings`),

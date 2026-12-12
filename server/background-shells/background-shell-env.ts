@@ -17,7 +17,6 @@ export function buildBackgroundShellEnv(
   if (project) {
     env.PROJECT_ID = project.id;
     if (
-      env.AGENT_HUB_CREDENTIAL_SCOPE !== 'organization' &&
       projectHasAwsSsoProfiles(project) &&
       !mergeProjectAwsSpawnEnv(env, project, { ownerUserId: session.owner_user_id ?? null })
     ) {

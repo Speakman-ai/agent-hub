@@ -1,4 +1,5 @@
 import { noteBroadcastForOrchestrateAutoStart } from './orchestrate-auto-start.js';
+import { getMembershipRole } from './memberships-store.js';
 import { noteBroadcastForEpicManager } from './epic-manager.js';
 import {
   buildNeedsInputSnapshot,
@@ -37,11 +38,6 @@ import { handleBroadcastForNotifications } from './notification-fanout.js';
 import { isChatTriggerSourceType, routeBroadcastToChatTriggers } from './chat-trigger-router.js';
 import { resolveProjectIdFromEvent } from './event-project-resolver.js';
 import { shouldDeliverBroadcast, type BroadcastFilterDeps } from './broadcast-filter.js';
-import { organizationSessionIdentity } from './organization-session-identity.js';
-import {
-  canReadOrganizationEvent,
-  canReadOrganizationWorkspaceEvent,
-} from './business-organizations-access.js';
 import { createSidebarBroadcastTagger } from './session-sidebar.js';
 import { createHiddenSessionCheck } from './hidden-sessions.js';
 import { buildBackgroundShellSnapshot } from './background-shells/background-shell-snapshot.js';
@@ -69,7 +65,6 @@ import { parseBrowserScreencastWebSocketSessionId } from './browser-screencast-w
 import { isDesktopRunnerWebSocketPath } from './desktop-runner/hub-websocket.js';
 import { isChromeExtensionWebSocketPath } from './chrome-extension/websocket.js';
 import { canViewProject } from './project-visibility.js';
-import { getMembershipRole } from './memberships-store.js';
 import {
   queryLogRecordsSince,
   queryLogTailSeed,
@@ -500,12 +495,9 @@ export default function createWebSocket(
   const broadcastFilterDeps: BroadcastFilterDeps = {
     resolveProjectId: resolveProjectIdFromEvent,
     findProject: findProjectLocal,
-    canReadOrganizationWorkspaceEvent,
-    getOrganizationSessionIdentity: organizationSessionIdentity,
     getSessionOwner,
     isSharedReadableSession,
     isOrgMember: (userId, orgId) => getMembershipRole(userId, orgId) !== null,
-    canReadOrganizationEvent,
   };
 
   const tagSidebarBroadcast = createSidebarBroadcastTagger((sessionId) => {

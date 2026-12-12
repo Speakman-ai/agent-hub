@@ -1,7 +1,6 @@
 import { configureToolErrorProjectResolver } from './tool-errors-store.js';
 import { configureRemoteWikiProjectResolver } from './remote-wiki-context.js';
 import { buildStarterContextFiles } from './project-context-starters.js';
-import { revalidateOrganizationAccess } from './organization-spawn-policy.js';
 import {
   readFileSync,
   writeFileSync,
@@ -15,7 +14,6 @@ import {
 import { execSync } from 'child_process';
 import path from 'path';
 import config from './config.js';
-import { getActiveOrgId, getOrg, orgDataDir } from './orgs.js';
 import { getDb, getStmts } from './db.js';
 import { removeStaleMcpConfigFiles } from './hooks.js';
 import { resolveProjectSkillsDir, setProjectSkillsDataDir } from './project-skill-paths.js';
@@ -47,6 +45,30 @@ let projects: Project[] = [];
 
 // Bootstrap
 
+/**
+ * Hidden workspaces of the business organization feature this server no longer
+ * has: tagged `workspaceKind: 'organization'`, with ids under a reserved prefix
+ * that user project ids cannot produce. Every way into the registry drops them.
+ */
+function isOrganizationWorkspace(entry: unknown): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const { workspaceKind, id } = entry as { workspaceKind?: unknown; id?: unknown };
+  return (
+    workspaceKind === 'organization' || (typeof id === 'string' && id.startsWith('__organization_'))
+  );
+}
+
+function withoutOrganizationWorkspaces(list: Project[]): Project[] {
+  return list.filter((entry) => !isOrganizationWorkspace(entry));
+}
+
+/** Parse a projects.json registry; dropped entries leave the file on the next save. */
+function readProjectsFile(filePath: string): Project[] {
+  const raw = JSON.parse(readFileSync(filePath, 'utf-8')) as unknown;
+  if (!Array.isArray(raw)) return raw as Project[];
+  return withoutOrganizationWorkspaces(raw as Project[]);
+}
+
 function initProjects(dataDir?: string): void {
   if (dataDir) {
     setProjectSkillsDataDir(dataDir);
@@ -57,7 +79,7 @@ function initProjects(dataDir?: string): void {
     mkdirSync(path.dirname(PROJECTS_PATH), { recursive: true });
     writeFileSync(PROJECTS_PATH, '[]', 'utf-8');
   }
-  projects = JSON.parse(readFileSync(PROJECTS_PATH, 'utf-8')) as Project[];
+  projects = readProjectsFile(PROJECTS_PATH);
   hydrateProjects();
   migrateWorkflowProjectWorkspaces();
   migrateProjectSkillDirectories();
@@ -175,8 +197,7 @@ function getProjects(): Project[] {
 }
 
 function setProjects(p: Project[]): void {
-  projects = p;
-  revalidateOrganizationAccess();
+  projects = withoutOrganizationWorkspaces(p);
 }
 
 function getProjectsPath(): string {
@@ -301,7 +322,6 @@ function saveProjects(): void {
   const temporary = `${PROJECTS_PATH}.tmp`;
   writeFileSync(temporary, JSON.stringify(toSave, null, 2) + '\n', { flush: true });
   renameSync(temporary, PROJECTS_PATH);
-  revalidateOrganizationAccess();
 }
 
 function reloadProjects(dataDir: string): void {
@@ -312,7 +332,7 @@ function reloadProjects(dataDir: string): void {
     mkdirSync(dataDir, { recursive: true });
     writeFileSync(PROJECTS_PATH, '[]', 'utf-8');
   }
-  projects = JSON.parse(readFileSync(PROJECTS_PATH, 'utf-8')) as Project[];
+  projects = readProjectsFile(PROJECTS_PATH);
   hydrateProjects();
   migrateWorkflowProjectWorkspaces();
   migrateProjectSkillDirectories();
@@ -371,7 +391,7 @@ function migrateAhwDirectories(): void {
   if (migrated) {
     writeFileSync(PROJECTS_PATH, JSON.stringify(raw, null, 2) + '\n');
     console.log('[Migration] ✓ Removed ahw field from projects.json');
-    projects = JSON.parse(readFileSync(PROJECTS_PATH, 'utf-8')) as Project[];
+    projects = readProjectsFile(PROJECTS_PATH);
     hydrateProjects();
   }
 }
@@ -472,23 +492,6 @@ function findAgent(agentId: string): AgentLookup | null {
 
 function findProject(projectId: string): Project | null {
   return projects.find((p) => p.id === projectId) || null;
-}
-
-/** Read one Server's registry without changing the global active Server.
- * Inactive partitions are read from disk; remote bookmarks have no local
- * project registry. Registry read/parse failures propagate (fail closed).
- */
-export function listProjectsForServer(serverId: string): Project[] {
-  const server = getOrg(serverId);
-  if (!server || server.mode !== 'local') return [];
-  if (serverId === getActiveOrgId()) return projects;
-  const registryPath = path.join(orgDataDir(serverId), 'projects.json');
-  if (!existsSync(registryPath)) return [];
-  return JSON.parse(readFileSync(registryPath, 'utf-8')) as Project[];
-}
-
-export function findProjectForServer(serverId: string, projectId: string): Project | null {
-  return listProjectsForServer(serverId).find((project) => project.id === projectId) ?? null;
 }
 
 function getEnrichedAgent(agentId: string): EnrichedAgent | null {
@@ -597,7 +600,7 @@ function ensureSkillBuilderAgents(_projectId?: string): void {
  * (the one-shot per-org backfill in migrations/backfill-qa-agents.ts).
  *
  * Idempotent per project: a project that already has a `qa` agent, or whose
- * `<projectId>-qa` id is taken, is skipped. Hub / organization system
+ * `<projectId>-qa` id is taken, is skipped. Hub system
  * workspaces and projects with no agents yet are skipped too. This cannot tell
  * "never had one" from "user deleted it", which is why callers outside project
  * creation go through the marker-guarded backfill instead of running it on boot.

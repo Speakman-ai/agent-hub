@@ -164,4 +164,18 @@ describe('GET /api/orgs/:id/dashboard project visibility', () => {
     expect(res.body.headline).toMatchObject({ projects: 2, sessions: 2, openCards: 2 });
     expect(JSON.stringify(res.body.recentActivity)).toContain('Secret');
   });
+
+  it('leaves out organization chats whose workspace was dropped on upgrade', async () => {
+    getDb()
+      .prepare('INSERT INTO sessions (id, agent_id, name) VALUES (?, ?, ?)')
+      .run('dashvis-org-session', '__organization_abc123__assistant', 'Org plans');
+    const res = await request(app('dv-owner', 'Owner'))
+      .get('/api/orgs/default/dashboard')
+      .expect(200);
+    const json = JSON.stringify(res.body);
+    expect(json).not.toContain('dashvis-org-session');
+    expect(json).not.toContain('Org plans');
+    expect(json).not.toContain('__organization_');
+    expect(res.body.headline).toMatchObject({ sessions: 2 });
+  });
 });

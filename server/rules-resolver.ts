@@ -275,7 +275,7 @@ export function fillSessionRulesPlaceholder(prompt: string, rulesPrompt: string)
 /**
  * The rule sections a prompt carries, as `formatSessionRules` produced them
  * ('' when none applied), or null for a prompt built without the resolver
- * (an older Hub, an organization workspace), whose rules cannot be tracked.
+ * (an older Hub), whose rules cannot be tracked.
  */
 export function extractRulesSections(prompt: string): string | null {
   const start = prompt.indexOf(RULES_START_MARKER);

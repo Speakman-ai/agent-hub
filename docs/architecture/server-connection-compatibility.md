@@ -3,7 +3,7 @@
 A **Server** is the existing connection and data-isolation boundary. It may be a
 local partition or a remote connection, rather than a physical machine. The
 legacy `org` vocabulary in storage, authentication and old clients still means
-this Server boundary. It must never be reused for business organizations.
+this Server boundary.
 
 ## Connection API
 
@@ -47,35 +47,30 @@ Implementation: `server/routes/orgs.ts`, `server/server-connections.ts` and
 
 ## Compatibility inventory
 
-| Surface                  | Existing source/contract                                                                                | Scope and preservation rule                                                                                                                                                     |
-| ------------------------ | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Partition registry       | `server/orgs.ts`: `orgs.db`, `orgs`, `active_org.org_id`                                                | Keep database/table names, IDs, positions and active selection. Default uses `config.dataDir`; other partitions use `~/.agent-hub/orgs/<id>`.                                   |
-| Server membership        | `server/memberships-store.ts`, `memberships.org_id`                                                     | Owner/Admin/User remain Server roles. New organization membership must be separate.                                                                                             |
-| Auth and JWT             | `server/auth.ts`, `server/users-store.ts`, `server/auth-store.ts`                                       | Keep JWT claims, signing material, user IDs and credential versions. The middleware resolves `authOrgId` and role from current legacy Server membership. No forced sign-in.     |
-| Shared Todos             | `server/routes/org-todos.ts`, `server/org-todos-store.ts`, `org_todos.org_id`, `/api/orgs/:orgId/todos` | The shared list belongs to the Server and is editable by its members. Keep `orgId` payloads and `org_todo_update` events. Do not transfer this list to a business organization. |
-| Hub dashboard            | `server/routes/dashboard.ts`, `/api/orgs/:id/dashboard`                                                 | Existing Server-wide dashboard; `active` resolves to the active partition. Non-active partitions still return 409. Project visibility rules stay in place.                      |
-| Invites/member settings  | `server/routes/auth.ts`, `/api/auth/invites`, `/api/auth/users`, `server/invites-store.ts`              | Existing invitations and membership settings remain Server-wide. Preserve `invites.org_id`, invite tokens, `orgId`/`orgName` response fields and acceptance links.              |
-| Web saved connections    | `client/src/utils/orgs.ts`                                                                              | Keep `agent-hub-remote-orgs`, `agent-hub-active-org`, bookmark IDs, URLs and old `/api/orgs` calls.                                                                             |
-| Web login/config         | `client/src/utils/auth.ts`, `client/src/utils/config.ts`                                                | Keep `agent-hub-jwt`, `agent-hub-connection` and origin-scoped login behavior.                                                                                                  |
-| Mobile saved connections | `mobile/src/utils/orgs.ts`                                                                              | Keep AsyncStorage `agent-hub-orgs`, its `orgs` array, `activeOrgId`, IDs and URLs.                                                                                              |
-| Mobile saved logins      | `mobile/src/utils/auth.ts`                                                                              | Keep `agent-hub-jwt` and `agent-hub-jwt-by-origin`; switches restore the destination's login.                                                                                   |
-| Push/deep-link routing   | `mobile/src/utils/pushRegistrar.ts`, `shared/utils/pushServerTag.ts`                                    | Keep saved connection identities and per-origin registration/auth state. Preserve `hubServerUrl` notification tags and destination routing.                                     |
-| Electron connections     | `electron/main.ts`, `electron/preload.cjs`                                                              | Keep `remote-orgs.json`, `active-org.json`, `connection.json`, `auth-token.json`, `activeOrgId` and existing `*-org*` IPC names.                                                |
+| Surface                  | Existing source/contract                                                                                | Scope and preservation rule                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Partition registry       | `server/orgs.ts`: `orgs.db`, `orgs`, `active_org.org_id`                                                | Keep database/table names, IDs, positions and active selection. Default uses `config.dataDir`; other partitions use `~/.agent-hub/orgs/<id>`.                               |
+| Server membership        | `server/memberships-store.ts`, `memberships.org_id`                                                     | Owner/Admin/User remain Server roles. New organization membership must be separate.                                                                                         |
+| Auth and JWT             | `server/auth.ts`, `server/users-store.ts`, `server/auth-store.ts`                                       | Keep JWT claims, signing material, user IDs and credential versions. The middleware resolves `authOrgId` and role from current legacy Server membership. No forced sign-in. |
+| Shared Todos             | `server/routes/org-todos.ts`, `server/org-todos-store.ts`, `org_todos.org_id`, `/api/orgs/:orgId/todos` | The shared list belongs to the Server and is editable by its members. Keep `orgId` payloads and `org_todo_update` events.                                                   |
+| Hub dashboard            | `server/routes/dashboard.ts`, `/api/orgs/:id/dashboard`                                                 | Existing Server-wide dashboard; `active` resolves to the active partition. Non-active partitions still return 409. Project visibility rules stay in place.                  |
+| Invites/member settings  | `server/routes/auth.ts`, `/api/auth/invites`, `/api/auth/users`, `server/invites-store.ts`              | Existing invitations and membership settings remain Server-wide. Preserve `invites.org_id`, invite tokens, `orgId`/`orgName` response fields and acceptance links.          |
+| Web saved connections    | `client/src/utils/orgs.ts`                                                                              | Keep `agent-hub-remote-orgs`, `agent-hub-active-org`, bookmark IDs, URLs and old `/api/orgs` calls.                                                                         |
+| Web login/config         | `client/src/utils/auth.ts`, `client/src/utils/config.ts`                                                | Keep `agent-hub-jwt`, `agent-hub-connection` and origin-scoped login behavior.                                                                                              |
+| Mobile saved connections | `mobile/src/utils/orgs.ts`                                                                              | Keep AsyncStorage `agent-hub-orgs`, its `orgs` array, `activeOrgId`, IDs and URLs.                                                                                          |
+| Mobile saved logins      | `mobile/src/utils/auth.ts`                                                                              | Keep `agent-hub-jwt` and `agent-hub-jwt-by-origin`; switches restore the destination's login.                                                                               |
+| Push/deep-link routing   | `mobile/src/utils/pushRegistrar.ts`, `shared/utils/pushServerTag.ts`                                    | Keep saved connection identities and per-origin registration/auth state. Preserve `hubServerUrl` notification tags and destination routing.                                 |
+| Electron connections     | `electron/main.ts`, `electron/preload.cjs`                                                              | Keep `remote-orgs.json`, `active-org.json`, `connection.json`, `auth-token.json`, `activeOrgId` and existing `*-org*` IPC names.                                            |
 
-## Organization boundary and rollout
-
-`/api/organizations` is reserved for the new optional business grouping concept.
-Its persistence uses separate `business_organizations`,
-`business_organization_projects`, and `business_organization_members` tables with
-an explicit `server_id` referencing the legacy partition. A project link must
-not change its existing ownership, ID or data directory. This API addition
-creates no business organization, does not reassign projects and runs no
-connection or client-storage migration.
+## Labels
 
 Web, mobile and Electron label these connections and Server-wide surfaces as
-Servers while keeping the compatibility identifiers above. Organization access
-rules, agents, Computer isolation and the disable and rollback procedure are in
-[organizations-rollout.md](organizations-rollout.md).
+Servers while keeping the compatibility identifiers above. `/api/organizations`
+is not served; a separate business-organization layer was removed, and its
+unused tables (`business_organization*` in `orgs.db`,
+`organization_workflow_sessions` and `organization_dispatch_requests` in each
+Server's `agent-hub.db`) are no longer created or read. Project registries drop
+entries with `"workspaceKind": "organization"` when they load.
 
 ## Verification
 

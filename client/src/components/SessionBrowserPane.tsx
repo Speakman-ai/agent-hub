@@ -63,13 +63,10 @@ export default function SessionBrowserPane({
   sessionId,
   onClose,
   webSocketFactory = defaultWebSocketFactory,
-  desktopOwnerLabel,
 }: {
   sessionId: string;
   onClose?: () => void;
   webSocketFactory?: (url: string) => WebSocket;
-  /** Whose desktop this is (organization agent chats); shown on the desktop surface. */
-  desktopOwnerLabel?: string;
 }) {
   const socketRef = useRef<WebSocket | null>(null);
   const attachedRef = useRef(false);
@@ -514,15 +511,6 @@ export default function SessionBrowserPane({
           </button>
         )}
       </div>
-
-      {isDesktop && desktopOwnerLabel ? (
-        <div
-          className="px-3 py-1 border-b border-gray-800 bg-gray-900/40 text-xs text-gray-400 truncate"
-          data-testid="session-browser-desktop-owner"
-        >
-          {desktopOwnerLabel}
-        </div>
-      ) : null}
 
       {browserPaneHasUrlBar(surface) ? (
         <form

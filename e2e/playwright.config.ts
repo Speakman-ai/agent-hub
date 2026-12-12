@@ -23,11 +23,7 @@ const TEST_DIR = './tests';
 const DATA_DIR = path.join(os.tmpdir(), 'agent-hub-e2e-data');
 // Any spec that starts a chat turn (QA runs, finding-card assignment) must never
 // reach a real agent CLI, so every engine points at the canned stand-in.
-const FAKE_CLI = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  'organizations',
-  'fake-agent-cli.sh',
-);
+const FAKE_CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-agent-cli.sh');
 
 // Ensure the data directory exists before the webServer processes start.
 // Playwright starts webServers before globalSetup, so we prepare here.

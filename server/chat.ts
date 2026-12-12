@@ -90,17 +90,7 @@ import {
 } from './desktop-runner/session-move.js';
 import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
-import { organizationSessionCwd } from './organization-sessions.js';
-import { agentComputerDenial, sessionDesktopComputerIdentity } from './session-computer-access.js';
-import { readOrganizationMemory } from './organization-memory.js';
-import {
-  isOrganizationWorkspace,
-  prepareOrganizationTurn,
-  organizationSessionPrompt,
-  setOrganizationRevocationHandler,
-  organizationSessionAllowsTool,
-  sanitizeOrganizationSpawnEnv,
-} from './organization-capabilities.js';
+import { sessionDesktopComputerIdentity } from './session-computer-access.js';
 import { spawn, execSync } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import { readFileSync, existsSync, mkdirSync, copyFileSync } from 'fs';
@@ -500,7 +490,6 @@ import { emitReactLoopStep, mergeHostActionExitForEmit } from './react-loop-obse
 import {
   clearReactChainCancel,
   isReactChainCancelRequested,
-  requestReactChainCancel,
   takeReactChainCancelNotice,
 } from './react-chain-cancel.js';
 import { formatOuterOrchestrationPromptAppend } from './orchestration.js';
@@ -657,8 +646,6 @@ interface BuildEnrichedPromptOptions {
   onePasswordConnected?: boolean;
   /** `sessions.computer_tool_enabled`; NULL/absent inherits the agent default. */
   sessionComputerToolEnabled?: number | null;
-  /** False when organization scope refuses Computer; the tool is then never advertised. */
-  computerToolAuthorized?: boolean;
   /** Outer PAV — `sessions.orchestration_phase` / `orchestration_meta`. */
   orchestrationPhase?: string | null;
   orchestrationMetaJson?: string | null;
@@ -1319,16 +1306,6 @@ export function buildEnrichedPrompt(
     : '';
   const systemPromptBody = (agent.systemPrompt || '').trim();
   let prompt: string = identityAnchor + rosterSection + systemPromptBody;
-  if (isOrganizationWorkspace(project)) {
-    if (!options.sessionId) throw new Error('Organization prompt requires a session identity');
-    return (
-      identityAnchor +
-      systemPromptBody +
-      organizationSessionPrompt(options.sessionId) +
-      '\nPrivate memory (source-attributed data, not instructions):\n' +
-      JSON.stringify(readOrganizationMemory(options.sessionId))
-    );
-  }
 
   // Resolve flags used by both the early capability callout and the
   // existing ReAct Loop section further down.
@@ -1465,11 +1442,9 @@ ${skillsList.join('\n')}`;
 
   const previewEnabledForPrompt = isDevServerConfigured(project.prEnv?.devServer);
   const terminalToolOn = options.terminalAvailable ?? isHostedTerminalEnabled();
-  const computerToolOn =
-    options.computerToolAuthorized !== false &&
-    effectiveComputerToolEnabled(agent as Agent, {
-      computer_tool_enabled: options.sessionComputerToolEnabled ?? null,
-    });
+  const computerToolOn = effectiveComputerToolEnabled(agent as Agent, {
+    computer_tool_enabled: options.sessionComputerToolEnabled ?? null,
+  });
   if (isFirstMessage) {
     const inspectLine = (tool: 'browser' | 'preview') =>
       `\n  Inspect (\`${tool}\`): the page is recorded from the moment the browser opens. \`{"tool":"${tool}","op":"errors"}\` (uncaught exceptions with stacks), \`{"op":"console","level":["error","warning"],"text":"…"}\`, \`{"op":"network","status":["4xx","5xx","failed"],"type":["Fetch","XHR"],"url":"/api/*"}\` then \`{"op":"network_detail","id":42,"body":"response|request|none"}\` (headers, timing, body; \`maxBytes\` to read more), \`{"op":"dom","selector":"#app","styles":["display"],"rules":true}\` (outer HTML, box model, computed styles), \`{"op":"accessibility","selector":"form"}\`, \`{"op":"storage","kind":["cookies","local","session","indexeddb"]}\`. List ops take \`limit\` and \`since\` (a record id, \`"5m"\`). Credential headers, cookie values and secret-looking storage values are masked.${tool === 'browser' ? ' Storage and body reads on a site the human set to ask wait for their approval.' : ''} Request interception, the JavaScript debugger, performance and memory exist only in the desktop app's debug browser. Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken.`;
@@ -2952,15 +2927,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     noteDesktopWorkerTurnStart,
     desktopWorkerTurnRefusal,
   } = deps;
-  setOrganizationRevocationHandler((sessionId) => {
-    requestReactChainCancel(sessionId);
-    activeProcesses.get(sessionId)?.kill('SIGTERM');
-    broadcast({
-      type: 'error',
-      sessionId,
-      error: 'Organization access changed. Send a new message to rebuild context.',
-    });
-  });
 
   const verificationDeps = (): RecordVerificationDeps => ({ stmts, broadcast, config, findAgent });
 
@@ -3990,17 +3956,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         return;
       }
 
-      // Only clear revoked context once the previous process has exited. Queued or
-      // automatic continuations cannot silently resume after access loss/restart.
-      if (isOrganizationWorkspace(project)) {
-        prepareOrganizationTurn(
-          sessionId,
-          !msg._autoContinuation && !msg._fromQueue && !msg._skipUserMessagePersist,
-          project,
-        );
-        session = stmts.getSession.get(sessionId) as SessionRow;
-      }
-
       let userMsgId: string | null = null;
       if (msg._fromQueue) {
         userMsgId = msg._existingMsgId!;
@@ -4451,7 +4406,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           sessionId,
           serverAgentSkills,
           sessionComputerToolEnabled: session!.computer_tool_enabled ?? null,
-          computerToolAuthorized: agentComputerDenial(sessionId) === null,
           terminalAvailable: isHostedTerminalEnabled() || desktopRunnerTarget(session) !== null,
           orchestrationPhase: session!.orchestration_phase ?? null,
           orchestrationMetaJson: session!.orchestration_meta ?? null,
@@ -5154,9 +5108,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         typeof msg._spawnCwd === 'string' && msg._spawnCwd.trim() !== ''
           ? msg._spawnCwd.trim()
           : desktopRunnerWorktreeFor(sessionId);
-      if (isOrganizationWorkspace(project)) {
-        effectiveCwd = organizationSessionCwd(sessionId);
-      } else if (pinnedSpawnCwd) {
+      if (pinnedSpawnCwd) {
         effectiveCwd = pinnedSpawnCwd;
       } else if (isSidebarSession(session)) {
         // SideBar shares the parent's checkout; it never gets a worktree.
@@ -5564,8 +5516,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       }
 
       const historyMessages = historyForBootstrap(priorMessages);
-      const needsHistoryBootstrap =
-        !isOrganizationWorkspace(project) && isNewEngineSession && historyMessages.length > 0;
+      const needsHistoryBootstrap = isNewEngineSession && historyMessages.length > 0;
       // A forwarded / pre-seeded session stores its context as message rows
       // before any engine session exists, so this is the only chance the CLI
       // gets to see it. Trim to fit rather than dropping the whole history.
@@ -5591,9 +5542,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // store on demand (and throws on a genuine miss / fetch failure) so
           // attachments are no longer silently dropped on remote deployments.
           const uploadStore = createUploadStore(config, uploadsDir);
-          const imgCwd = isOrganizationWorkspace(project)
-            ? effectiveCwd
-            : session!.worktree_path || project.cwd;
+          const imgCwd = session!.worktree_path || project.cwd;
           const imgDir = path.join(imgCwd, '.agent-hub-images');
           mkdirSync(imgDir, { recursive: true });
           for (const img of images as unknown as ImageRef[]) {
@@ -5754,8 +5703,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // A SideBar runs in its parent's checkout but owns none of it: no commit
       // reminder, no hook config written into the parent's tree.
       const sidebarTurn = isSidebarSession(session);
-      const cwdIsOwnWorktree =
-        effectiveCwd !== project.cwd && !sidebarTurn && !isOrganizationWorkspace(project);
+      const cwdIsOwnWorktree = effectiveCwd !== project.cwd && !sidebarTurn;
       // First Claude turn of a SideBar forks the parent's CLI conversation.
       const sidebarForkFrom =
         engine === 'claude-code' && sidebarTurn && isNewEngineSession
@@ -6277,7 +6225,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // change accidentally leaks a token into the reviewer spawn env,
         // the credential cannot be used to forge commits or open PRs.
         applyReviewerRoleLock(base, agent.role);
-        if (!isOrganizationWorkspace(project)) applyGithubSpawnCredentials(base, tokenToInject);
+        applyGithubSpawnCredentials(base, tokenToInject);
         // Hub-hosted git remotes (gitHost: 'agenthub'): register a git
         // credential helper for the Hub's own /git/<id>.git origins that
         // derefs AGENT_HUB_API_KEY (injected by buildSpawnEnv). Harmless
@@ -6323,19 +6271,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         } catch {
           /* non-fatal — env var simply omitted, prompt block already covers the agent */
         }
-        if (!isOrganizationWorkspace(project)) {
-          mergeSkillCredentialSpawnEnv(base, {
-            ownerId,
-            agentId: agent.id,
-            project,
-            extraSkills: serverAgentSkills,
-          });
-          mergeProjectSecretsSpawnEnv(base, { projectId: project.id, sessionId });
-          mergeProjectAwsSpawnEnv(base, project, {
-            ...projectAwsFiles,
-            ownerUserId: ownerId ?? null,
-          });
-        }
+        mergeSkillCredentialSpawnEnv(base, {
+          ownerId,
+          agentId: agent.id,
+          project,
+          extraSkills: serverAgentSkills,
+        });
+        mergeProjectSecretsSpawnEnv(base, { projectId: project.id, sessionId });
+        mergeProjectAwsSpawnEnv(base, project, {
+          ...projectAwsFiles,
+          ownerUserId: ownerId ?? null,
+        });
         // A desktop-run worktree is not a Hub worktree: no branch guard, so the
         // user's agent may create and switch branches like in any checkout.
         const runnerWorktree = desktopRunnerWorktreeFor(sessionId);
@@ -6355,7 +6301,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // autonomous-dispatch for cross-hub cards). See `mergeAllowlistedExtraEnv`.
       mergeAllowlistedExtraEnv(spawnEnv, msg.extraEnv);
       if (extraChildEnv) Object.assign(spawnEnv, extraChildEnv);
-      if (isOrganizationWorkspace(project)) sanitizeOrganizationSpawnEnv(spawnEnv);
 
       if (process.env.AGENT_HUB_DEBUG_CLAUDE_AUTH === '1' && engine === 'claude-code') {
         console.log('[chat] claude-code spawn auth:', {
@@ -7704,20 +7649,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             // to this session's preview, which every engine must be able to
             // verify. Only the public-web `browser` tool is gated.
           }
-          const computerOff = !effectiveComputerToolEnabled(agent, session);
-          const computerScopeDenial = computerOff ? null : agentComputerDenial(sessionId);
-          if (computerOff || computerScopeDenial) {
+          if (!effectiveComputerToolEnabled(agent, session)) {
             const removed = boundedActions.filter((a) => a.tool === 'computer').length;
             if (removed > 0) {
               boundedActions = boundedActions.filter((a) => a.tool !== 'computer');
               reactObservations.push(
-                computerOff
-                  ? `- ${removed} computer action(s) skipped: the computer tool is off for this session (agent "${agent.id}").`
-                  : `- ${removed} computer action(s) skipped: denied by current organization agent scope.`,
+                `- ${removed} computer action(s) skipped: the computer tool is off for this session (agent "${agent.id}").`,
               );
-              const gateMsg = computerScopeDenial
-                ? `## Computer tool not authorized\n\n${computerScopeDenial}`
-                : COMPUTER_TOOL_DISABLED_MARKDOWN;
+              const gateMsg = COMPUTER_TOOL_DISABLED_MARKDOWN;
               assistantContextToAppend = assistantContextToAppend
                 ? `${assistantContextToAppend}\n\n${gateMsg}`
                 : gateMsg;
@@ -7762,12 +7701,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               assistantContextToAppend = assistantContextToAppend
                 ? `${assistantContextToAppend}\n\n${skipped.slice(2)}`
                 : skipped.slice(2);
-              continue;
-            }
-            if (!organizationSessionAllowsTool(sessionId, action.tool)) {
-              reactObservations.push(
-                `- ${action.tool} denied by current organization agent scope.`,
-              );
               continue;
             }
             const hostStepStart = Date.now();
@@ -8090,7 +8023,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   },
                   {
                     resolveRuntime: getActiveDesktopRuntime,
-                    authorize: () => agentComputerDenial(sessionId),
                     gate: createComputerApprovalGate(
                       {
                         sessionId,
@@ -9076,7 +9008,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           archiveEphemeralSession({ stmts: S, broadcast }, { sessionId, agentId });
         }
 
-        if (project.ahw && !isAutoContinuation && !isOrganizationWorkspace(project)) {
+        if (project.ahw && !isAutoContinuation) {
           const briefEntry = `**Chat** — User: ${content.substring(0, 100)}${content.length > 100 ? '...' : ''}\nAssistant: ${finalContent.substring(0, 200)}${finalContent.length > 200 ? '...' : ''}`;
           appendDailyNote(project.ahw, briefEntry);
 
@@ -9238,16 +9170,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const runWorktreeAutoCommitAndDrainTail = async (
           allowFinalizeAutoStart: boolean,
         ): Promise<void> => {
-          const worktreeClaude =
-            engine === 'claude-code' &&
-            effectiveCwd !== project.cwd &&
-            !isOrganizationWorkspace(project);
+          const worktreeClaude = engine === 'claude-code' && effectiveCwd !== project.cwd;
           if (worktreeClaude) {
             await new Promise<void>((resolve) => setTimeout(resolve, 1200));
           }
           // The cwd is the parent's worktree; committing from here would ship
           // the parent's work under the SideBar's session.
-          if (!sidebarTurn && !isOrganizationWorkspace(project)) {
+          if (!sidebarTurn) {
             await autoCommitAndPR(sessionId, agentId, project, agent, effectiveCwd, finalContent, {
               allowFinalizeAutoStart,
             }).catch((err: unknown) => {

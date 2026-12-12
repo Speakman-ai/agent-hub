@@ -56,7 +56,6 @@ describe('SimpleRoster', () => {
         onOpenAgent={onOpenAgent}
         onOpenFullHub={onOpenFullHub}
         onEnsureSessions={onEnsureSessions}
-        organizations={null}
       />,
     );
 
@@ -103,7 +102,6 @@ describe('SimpleRoster', () => {
       },
       onOpenAgent: vi.fn(),
       onOpenFullHub: vi.fn(),
-      organizations: null,
     };
 
     const { unmount } = render(<SimpleRoster {...props} />);
@@ -135,7 +133,6 @@ it('opens a Hub page from its icon and shows Google Chat only when it is connect
       onOpenAgent={vi.fn()}
       onOpenFullHub={vi.fn()}
       onOpenPane={onOpenPane}
-      organizations={null}
     />,
   );
   expect(screen.getByTestId('simple-home-mail')).toHaveAttribute('aria-current', 'page');
@@ -149,7 +146,6 @@ it('opens a Hub page from its icon and shows Google Chat only when it is connect
       onOpenAgent={vi.fn()}
       onOpenFullHub={vi.fn()}
       onOpenPane={onOpenPane}
-      organizations={null}
     />,
   );
   expect(screen.getByTestId('simple-home-google-chat')).toHaveAttribute(
@@ -158,70 +154,6 @@ it('opens a Hub page from its icon and shows Google Chat only when it is connect
   );
   fireEvent.click(screen.getByTestId('simple-home-google-chat'));
   expect(onOpenPane).toHaveBeenLastCalledWith('google-chat');
-});
-
-it('reorders projects inside an organization and organizations against each other', () => {
-  const agents = [
-    {
-      id: 'ada',
-      name: 'Ada',
-      projectId: 'app',
-      projectName: 'App',
-      color: '#8B5CF6',
-      active: true,
-    },
-    {
-      id: 'cam',
-      name: 'Cam',
-      projectId: 'site',
-      projectName: 'Site',
-      color: '#F59E0B',
-      active: true,
-    },
-    {
-      id: 'dee',
-      name: 'Dee',
-      projectId: 'notes',
-      projectName: 'Notes',
-      color: '#10B981',
-      active: true,
-    },
-  ];
-  render(
-    <SimpleRoster
-      agents={agents}
-      organizations={[
-        { id: 'acme', name: 'Acme' },
-        { id: 'beta', name: 'Beta' },
-      ]}
-      projectMembership={{ acme: ['site', 'app'], beta: ['notes'] }}
-      onOpenAgent={vi.fn()}
-      onOpenFullHub={vi.fn()}
-    />,
-  );
-
-  expect(screen.getByTestId('simple-org-acme').textContent).toContain('Acme');
-  expect(screen.getByTestId('simple-org-beta').textContent).toContain('Beta');
-  const app = screen.getByTestId('simple-project-app');
-  const site = screen.getByTestId('simple-project-site');
-  expect(app.compareDocumentPosition(site) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-  const projectDrag = dataTransfer();
-  fireEvent.dragStart(screen.getByTestId('simple-project-drag-app'), { dataTransfer: projectDrag });
-  fireEvent.dragOver(screen.getByTestId('simple-project-site'), { dataTransfer: projectDrag });
-  fireEvent.drop(screen.getByTestId('simple-project-site'), { dataTransfer: projectDrag });
-  const appAfter = screen.getByTestId('simple-project-app');
-  const siteAfter = screen.getByTestId('simple-project-site');
-  expect(
-    siteAfter.compareDocumentPosition(appAfter) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-
-  const orgDrag = dataTransfer();
-  fireEvent.dragStart(screen.getByTestId('simple-org-drag-beta'), { dataTransfer: orgDrag });
-  fireEvent.drop(screen.getByTestId('simple-org-acme'), { dataTransfer: orgDrag });
-  const acme = screen.getByTestId('simple-org-acme');
-  const beta = screen.getByTestId('simple-org-beta');
-  expect(beta.compareDocumentPosition(acme) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 function rowIds() {

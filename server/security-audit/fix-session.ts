@@ -608,8 +608,7 @@ export const SCAN_FIX_WORKFLOW_PROJECT_ERROR =
 /**
  * Why a scanner finding fix cannot start for `project`, or null when it can.
  * A fix needs its own worktree, and the chat spawn path gives none to
- * workflow projects (organization workspaces included) whatever the
- * session's use_worktree flag says.
+ * workflow projects whatever the session's use_worktree flag says.
  */
 export function scanFindingFixProjectRefusal(project: Project): string | null {
   return getProjectMode(project) === 'workflow' ? SCAN_FIX_WORKFLOW_PROJECT_ERROR : null;

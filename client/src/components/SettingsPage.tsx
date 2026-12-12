@@ -1,4 +1,3 @@
-import OrganizationsPage from './OrganizationsPage';
 import {
   SETTINGS_SCOPES,
   SETTINGS_TAB_SCOPES,
@@ -100,7 +99,6 @@ class SettingsErrorBoundary extends Component<any, { hasError: boolean; error: a
 import { getAuthHeaders, getApiBase, getServerBase } from '../utils/connection';
 import {
   Settings as SettingsIcon,
-  Building2,
   Bot,
   Clock,
   MessageSquare,
@@ -1070,7 +1068,6 @@ export function ProjectsSection({
         onProjectsChange={onProjectsChange}
       />
 
-      <OrganizationsPage projectId={p.id} />
       <ProjectSecretsEditor projectId={p.id} />
 
       {/* Owner-managed visibility ACL — assign which users can see and open
@@ -4381,13 +4378,6 @@ const SETTINGS_TABS = [
   { id: 'network-access', iconName: 'Wifi', text: 'Network access' },
   // Desktop app local UI: API keys for the Code mode editor's AI features.
   { id: 'ai-providers', iconName: 'Sparkles', text: 'AI providers' },
-  // Opens the Organizations page rather than a settings section.
-  {
-    id: 'organizations',
-    iconName: 'Building2',
-    text: 'Organizations',
-    navigateTo: 'organizations',
-  },
   // Host-wide Gemini API key (used for wiki embeddings; managed in
   // ~/.agent-hub/data/config.json). Per-user Claude/Cursor/Codex creds live
   // on Settings → Account, so this tab is gated to Admin/Owner via
@@ -4406,14 +4396,12 @@ const SETTINGS_TABS = [
   id: keyof typeof SETTINGS_TAB_SCOPES;
   iconName: string;
   text: string;
-  navigateTo?: string;
 }>;
 
 const SETTINGS_ICONS = {
   Settings: SettingsIcon,
   UserCircle,
   Users,
-  Building2,
   Bot,
   Key,
   Globe,
@@ -4552,12 +4540,6 @@ export default function SettingsPage({
   // unsaved-edit prompt. Preview moved to the per-project sidebar, so no
   // settings tab registers a guard anymore and the machinery was dropped.
   const handleSelectTab = (id: any) => {
-    const target = SETTINGS_TABS.find((t: any) => t.id === id) as any;
-    if (target?.navigateTo) {
-      setMobileNavOpen(false);
-      onNavigate?.(target.navigateTo);
-      return;
-    }
     if (id === tab) {
       setMobileNavOpen(false);
       return;

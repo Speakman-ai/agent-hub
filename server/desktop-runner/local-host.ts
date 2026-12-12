@@ -192,10 +192,8 @@ export interface HostProject {
   name?: string;
   /** The linked local folder. */
   cwd?: string;
-  /** `workflow` for internal organization projects, which never open in Code mode. */
+  /** `workflow` for no-code projects, which never open in Code mode. */
   mode?: string | null;
-  workspaceKind?: string | null;
-  organizationId?: string | null;
   agents: Array<{
     id: string;
     role?: string | null;

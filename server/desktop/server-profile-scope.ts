@@ -16,11 +16,9 @@
  * now cannot prove which Server created a row: a project deleted on one Server
  * and an unrelated one later created with the same id on another would look
  * identical. Rows written from now on carry their Server in the key itself.
- * Organization workspace ids already hash their Server and are left as is.
  */
 import { createHash } from 'node:crypto';
 import { getActiveOrgId } from '../orgs.js';
-import { ORGANIZATION_WORKSPACE_ID_PREFIX } from '../organization-workspace-id.js';
 
 export const DEFAULT_SERVER_ID = 'default';
 export const SERVER_PROFILE_PREFIX = '__server_';
@@ -39,12 +37,7 @@ export function isServerScopedProfileProjectId(projectId: string): boolean {
 
 /** The project id a (user, agent, project) desktop or browser profile is stored under. */
 export function serverScopedProfileProjectId(serverId: string, projectId: string): string {
-  if (
-    serverId === DEFAULT_SERVER_ID ||
-    projectId.startsWith(ORGANIZATION_WORKSPACE_ID_PREFIX) ||
-    isServerScopedProfileProjectId(projectId)
-  )
-    return projectId;
+  if (serverId === DEFAULT_SERVER_ID || isServerScopedProfileProjectId(projectId)) return projectId;
   return `${SERVER_PROFILE_PREFIX}${serverProfileTag(serverId)}__${projectId}`;
 }
 
@@ -68,7 +61,5 @@ export function describeProfileProjectId(
 ): { projectId: string; inServer: boolean } {
   const scoped = SCOPED.exec(stored);
   if (scoped) return { projectId: scoped[2], inServer: scoped[1] === serverProfileTag(serverId) };
-  if (stored.startsWith(ORGANIZATION_WORKSPACE_ID_PREFIX))
-    return { projectId: stored, inServer: true };
   return { projectId: stored, inServer: serverId === DEFAULT_SERVER_ID };
 }

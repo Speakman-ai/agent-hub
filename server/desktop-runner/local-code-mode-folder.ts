@@ -26,8 +26,6 @@ export interface LocalCodeModeProject {
   id: string;
   cwd?: string | null;
   mode?: string | null;
-  workspaceKind?: string | null;
-  organizationId?: string | null;
 }
 
 export type LocalCodeModeFolderResult = { ok: true; folder: string } | { ok: false; error: string };
@@ -83,8 +81,7 @@ function worksInPlace(
 ): boolean {
   if (!project) return false;
   // getProjectMode's workflow test: these projects have no code folder to open.
-  if (project.mode === 'workflow' || project.workspaceKind === 'organization') return false;
-  if (project.organizationId) return false;
+  if (project.mode === 'workflow') return false;
   if (session.sidebar_parent_id || session.worktree_path?.trim()) return false;
   return Number(session.use_worktree ?? 1) === 0;
 }
@@ -129,8 +126,7 @@ export function localCodeModeNeedsWorktree(
   project: LocalCodeModeProject | null | undefined,
 ): boolean {
   if (!session || session.deleted_at || !ownProject(session, project)) return false;
-  if (project.mode === 'workflow' || project.workspaceKind === 'organization') return false;
-  if (project.organizationId) return false;
+  if (project.mode === 'workflow') return false;
   if (!project.cwd?.trim()) return false;
   if (session.sidebar_parent_id || session.worktree_path?.trim()) return false;
   return Number(session.use_worktree ?? 1) !== 0;

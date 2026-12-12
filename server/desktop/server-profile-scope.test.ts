@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { organizationWorkspaceId } from '../organization-workspace-id.js';
 import { describeProfileProjectId, serverScopedProfileProjectId } from './server-profile-scope.js';
 
 describe('Server-scoped profile keys', () => {
-  it('keeps default Server and organization ids, and scopes other Servers distinctly', () => {
-    const workspace = organizationWorkspaceId('acme', 'org');
+  it('keeps default Server ids, and scopes other Servers distinctly', () => {
     expect(serverScopedProfileProjectId('default', 'shared')).toBe('shared');
-    expect(serverScopedProfileProjectId('acme', workspace)).toBe(workspace);
     const acme = serverScopedProfileProjectId('acme', 'shared');
     const beta = serverScopedProfileProjectId('beta', 'shared');
     expect(new Set(['shared', acme, beta]).size).toBe(3);

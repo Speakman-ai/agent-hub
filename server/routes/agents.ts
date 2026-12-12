@@ -1,4 +1,4 @@
-import { isInternalSystemProject, isOrganizationSystemProject } from '../../shared/utils/hub.js';
+import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { Router, Request, Response } from 'express';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs';
 import path from 'path';
@@ -203,7 +203,7 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
     agentId: string,
   ): { project: Project; agent: Agent } | null {
     const found = findAgent(agentId);
-    if (!found || isOrganizationSystemProject(found.project)) {
+    if (!found) {
       res.status(404).json({ error: 'Agent not found' });
       return null;
     }

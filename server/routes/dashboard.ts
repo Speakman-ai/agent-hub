@@ -14,8 +14,9 @@ import { reviewDecisionFor } from '../native-pr/review-decision.js';
 import { mapWithConcurrency } from '../git-host/recent-pushes.js';
 import { computeSessionState } from '../session-state.js';
 import { getUserById } from '../users-store.js';
-import { isHubAssistantAgentId, isOrganizationSystemProject } from '../../shared/utils/hub.js';
+import { isHubAssistantAgentId } from '../../shared/utils/hub.js';
 import { isWikiDocSessionName } from '../wiki-doc-session.js';
+import { organizationChatAgentIds } from '../organization-chat-sessions.js';
 import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
 import { canViewProject } from '../project-visibility.js';
 
@@ -171,21 +172,12 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
 
     const db = getDb();
 
-    const organizationAgentIds = new Set(
-      getProjects()
-        .filter(isOrganizationSystemProject)
-        .flatMap((p) => p.agents.map((a) => a.id)),
-    );
-    for (const row of db
-      .prepare('SELECT DISTINCT agent_id FROM organization_workflow_sessions')
-      .all() as Array<{ agent_id: string }>)
-      organizationAgentIds.add(row.agent_id);
     // Org membership is not enough: every section below is scoped to projects
     // the caller can view (private projects, assignment-restricted projects).
     // Hidden projects are subtracted rather than visible ones intersected, so
     // rows for since-deleted projects keep counting exactly as they did.
     const caller = resolveVisibilityCaller(req);
-    const orgProjects = getProjects().filter((p) => !isOrganizationSystemProject(p));
+    const orgProjects = getProjects();
     const projects = orgProjects.filter((p) => canViewProject(p, caller));
     const visibleProjectIds = new Set(projects.map((p) => p.id));
     const hiddenProjectIds = orgProjects
@@ -198,14 +190,13 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
         .flatMap((p) => p.agents.map((a) => a.id))
         .filter((id) => !visibleAgentIds.has(id)),
     );
-    const excludedAgentIdsJson = JSON.stringify([...organizationAgentIds, ...hiddenAgentIds]);
+    for (const id of organizationChatAgentIds()) hiddenAgentIds.add(id);
+    const excludedAgentIdsJson = JSON.stringify([...hiddenAgentIds]);
     const hiddenProjectIdsJson = JSON.stringify(hiddenProjectIds);
     const visibleBoardSql = `board_id NOT IN (SELECT id FROM kanban_boards WHERE project_id IN (SELECT value FROM json_each(?)))`;
 
     const projectCount = projects.length;
-    const agentCount = allAgents().filter(
-      (a) => !organizationAgentIds.has(a.id) && !hiddenAgentIds.has(a.id),
-    ).length;
+    const agentCount = allAgents().filter((a) => !hiddenAgentIds.has(a.id)).length;
 
     // Headline counters
     const sessionsTotal = (
@@ -246,7 +237,7 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
     const ACTIVE_SESSIONS_DISPLAY_LIMIT = 200;
     const agentsById = new Map(
       allAgents()
-        .filter((a) => !organizationAgentIds.has(a.id) && !hiddenAgentIds.has(a.id))
+        .filter((a) => !hiddenAgentIds.has(a.id))
         .map((a) => [a.id, a]),
     );
 
@@ -663,7 +654,6 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
       });
     }
     for (const s of recentSessions) {
-      if (organizationAgentIds.has(s.agent_id)) continue;
       activity.push({
         type: 'session_created',
         id: s.id,

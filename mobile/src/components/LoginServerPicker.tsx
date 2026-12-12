@@ -2,8 +2,8 @@
  * Login-screen escape hatch for the mobile app.
  *
  * Mirrors the web `LoginServerPicker`: lets the user swap to another saved
- * organization or edit the current server URL *before* signing in, so
- * targeting an org they have no password for never locks them out.
+ * server or edit the current server URL *before* signing in, so targeting a
+ * server they have no password for never locks them out.
  */
 import React, { useState } from 'react';
 import {

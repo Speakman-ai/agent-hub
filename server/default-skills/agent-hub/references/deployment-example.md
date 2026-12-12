@@ -29,12 +29,12 @@ Browser / Mobile / Desktop
 
 ## Environment Variables
 
-| Variable           | Example                                     | Purpose                                          |
-| ------------------ | ------------------------------------------- | ------------------------------------------------ |
-| `PORT`             | `3051`                                      | HTTP/WebSocket port bound by the Node process.   |
-| `ALLOWED_ORIGINS`  | `https://<your-host>`                       | Comma-separated browser origin allowlist (CORS). |
-| `DATA_DIR`         | `/var/lib/agent-hub`                        | Where SQLite, configs, and workspaces live.      |
-| `AGENT_HUB_PUBLIC_URL` | `https://<your-host>`                   | External URL (`publicUrl`) for webhooks, PR callbacks, spawn `AGENT_HUB_URL` fallback. |
+| Variable               | Example               | Purpose                                                                                |
+| ---------------------- | --------------------- | -------------------------------------------------------------------------------------- |
+| `PORT`                 | `3051`                | HTTP/WebSocket port bound by the Node process.                                         |
+| `ALLOWED_ORIGINS`      | `https://<your-host>` | Comma-separated browser origin allowlist (CORS).                                       |
+| `DATA_DIR`             | `/var/lib/agent-hub`  | Where SQLite, configs, and workspaces live.                                            |
+| `AGENT_HUB_PUBLIC_URL` | `https://<your-host>` | External URL (`publicUrl`) for webhooks, PR callbacks, spawn `AGENT_HUB_URL` fallback. |
 
 > **Security:** `ALLOWED_ORIGINS` should list only the hosts your real web
 > clients use. Unknown origins get no CORS header and the browser's SOP blocks
@@ -99,9 +99,9 @@ The shell spawns the server differently in dev vs. packaged builds, because
 native modules (`better-sqlite3`) are ABI-specific to the Node runtime that
 compiled them:
 
-| Mode       | How the server is spawned                                             | Which Node compiled `better-sqlite3`           |
-| ---------- | --------------------------------------------------------------------- | ---------------------------------------------- |
-| `dev`      | `spawn('node', [tsxCli, 'index.ts'])` — your system `node` on `$PATH` | System Node (`postinstall` → `npm rebuild`)    |
+| Mode       | How the server is spawned                                             | Which Node compiled `better-sqlite3`                                    |
+| ---------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `dev`      | `spawn('node', [tsxCli, 'index.ts'])` — your system `node` on `$PATH` | System Node (`postinstall` → `npm rebuild`)                             |
 | `packaged` | `fork(tsxCli, ['index.ts'])` with `ELECTRON_RUN_AS_NODE=1`            | Electron's bundled Node (`electron-builder` rebuilds at packaging time) |
 
 Dev deliberately avoids `ELECTRON_RUN_AS_NODE` so `npm run dev:server` and the
@@ -167,8 +167,8 @@ pins three things that have to stay in sync:
    rebuild against the same ABI the packaged app will use. Keep it aligned
    with `engines.node`.
 3. **`postinstall`** — runs `npm rebuild better-sqlite3` so cloning + `npm
-   install` yields a working dev environment without a manual rebuild step.
-   Packaged builds do *not* rely on this; `electron-builder` runs its own
+install` yields a working dev environment without a manual rebuild step.
+   Packaged builds do _not_ rely on this; `electron-builder` runs its own
    rebuild step against Electron's headers during `npm run electron:build`.
 
 Day-to-day commands:
@@ -199,11 +199,11 @@ updater entirely.
 If you publish desktop builds via the Electron auto-updater, point it at your
 own bucket:
 
-| Placeholder         | Example                  | Notes                                |
-| ------------------- | ------------------------ | ------------------------------------ |
-| `<your-bucket>`     | `my-org-hub-releases`    | S3/GCS/R2 bucket for DMG/exe/deb.    |
-| `<your-role>`       | `hub-deploy-role`        | IAM role assumed by CI for uploads.  |
-| `<your-region>`     | `us-east-2`              | Region for the bucket & role.        |
+| Placeholder     | Example               | Notes                               |
+| --------------- | --------------------- | ----------------------------------- |
+| `<your-bucket>` | `my-org-hub-releases` | S3/GCS/R2 bucket for DMG/exe/deb.   |
+| `<your-role>`   | `hub-deploy-role`     | IAM role assumed by CI for uploads. |
+| `<your-region>` | `us-east-2`           | Region for the bucket & role.       |
 
 ## CI / Deploy
 

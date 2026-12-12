@@ -67,7 +67,6 @@ vi.mock('../components/SessionChatDraftsPanel', () => ({ default: () => null }))
 vi.mock('../components/SessionTimelinePanel', () => ({ default: () => null }));
 vi.mock('../components/MobileTerminalPane', () => ({ default: () => null }));
 vi.mock('../components/MobileBrowserPane', () => ({ default: () => null }));
-vi.mock('../components/OrganizationComputerBar', () => ({ default: () => null }));
 vi.mock('../components/MobilePreviewPane', () => ({ default: () => null }));
 vi.mock('../components/PreviewChatLayout', () => ({ default: () => null }));
 vi.mock('../components/MobileContextUsagePanel', () => ({ default: () => null }));
@@ -77,6 +76,7 @@ vi.mock('../components/WindowKeyboardAvoidingView', () => ({ default: () => null
 vi.mock('../components/SessionForwardCard', () => ({
   SessionForwardDock: () => null,
   SessionForwardDockContext: { Provider: ({ children }: any) => children ?? null },
+  SessionForwardChatProjectContext: { Provider: ({ children }: any) => children ?? null },
   createOpenForwardScanner: () => ({ scan: async () => [], reset: () => {} }),
   useDockedForwards: () => [],
 }));

@@ -23,11 +23,8 @@ import { getDb } from './db.js';
 import { getUserById } from './users-store.js';
 import config from './config.js';
 import { getAuthRecord } from './auth-store.js';
-import { findAgent, findProjectForServer } from './project-model.js';
-import { isOrganizationSystemProject } from '../shared/utils/hub.js';
-import { organizationSessionIdentity } from './organization-session-identity.js';
-import { canReadOrganizationSession } from './organization-session-access.js';
-import { canAccessOrganizationHistory } from './business-organizations-access.js';
+import { findAgent } from './project-model.js';
+import { isOrganizationChatSession } from './organization-chat-sessions.js';
 import type { AuthenticatedRequest } from './auth.js';
 import { hasAtLeastRole, type Role } from './roles.js';
 import { isLocalBundledServer } from './local-mode.js';
@@ -65,12 +62,7 @@ function isAuthDisabled(): boolean {
 
 export type OwnerResolvable = Pick<
   AuthenticatedRequest,
-  | 'authUserId'
-  | 'authViaApiKey'
-  | 'authLocalOrgBypass'
-  | 'authRole'
-  | 'authOrganizationCapability'
-  | 'authOrgId'
+  'authUserId' | 'authViaApiKey' | 'authLocalOrgBypass' | 'authRole' | 'authOrgId'
 >;
 
 /**
@@ -311,12 +303,7 @@ export function isReviewerSession(sessionId: string): boolean {
  * `userOwnsSession` — visibility is broader than mutation rights.
  */
 export function userCanReadSession(req: OwnerResolvable | undefined, sessionId: string): boolean {
-  if (isOrganizationOwnedSession(sessionId)) return organizationSessionOwnerMatches(req, sessionId);
-  if (req?.authOrganizationCapability)
-    return (
-      req.authOrganizationCapability.sessionId === sessionId &&
-      req.authOrganizationCapability.userId === getSessionOwner(sessionId)
-    );
+  if (isOrganizationChatSession(sessionId)) return organizationChatOwnerMatches(req, sessionId);
   if (isReviewerSession(sessionId)) return true;
   if (userOwnsSession(req, sessionId)) return true;
   // Org Owners/Admins may READ any session in their org even though the
@@ -329,16 +316,22 @@ export function userCanReadSession(req: OwnerResolvable | undefined, sessionId: 
 }
 
 /**
+ * Organization chats keep their old boundary: only the signed-in user who
+ * started one may read or use it. No admin read, API-key or no-auth bypass.
+ */
+function organizationChatOwnerMatches(
+  req: OwnerResolvable | undefined,
+  sessionId: string,
+): boolean {
+  return !!req?.authUserId && req.authUserId === getSessionOwner(sessionId);
+}
+
+/**
  * Strict ownership predicate. NULL-owner rows belong to nobody and are
  * not auto-granted to any user — there is no org-owner grace path.
  */
 export function userOwnsSession(req: OwnerResolvable | undefined, sessionId: string): boolean {
-  if (isOrganizationOwnedSession(sessionId)) return organizationSessionOwnerMatches(req, sessionId);
-  if (req?.authOrganizationCapability)
-    return (
-      req.authOrganizationCapability.sessionId === sessionId &&
-      req.authOrganizationCapability.userId === getSessionOwner(sessionId)
-    );
+  if (isOrganizationChatSession(sessionId)) return organizationChatOwnerMatches(req, sessionId);
   // No auth at all (fresh install / tests) → every caller "owns" everything.
   // This mirrors `authMiddleware`'s no-auth bypass so ownership doesn't
   // gate routes that auth itself doesn't.
@@ -371,43 +364,6 @@ export function userOwnsSession(req: OwnerResolvable | undefined, sessionId: str
   // NULL-owner rows belong to nobody — not auto-granted to any user.
   if (!owner) return false;
   return callerId === owner;
-}
-
-function isOrganizationOwnedSession(sessionId: string): boolean {
-  if (organizationSessionIdentity(sessionId)) return true;
-  const row = getDb().prepare('SELECT agent_id FROM sessions WHERE id = ?').get(sessionId) as
-    | { agent_id: string }
-    | undefined;
-  return !!row && isOrganizationSystemProject(findAgent(row.agent_id)?.project);
-}
-
-function organizationSessionOwnerMatches(
-  req: OwnerResolvable | undefined,
-  sessionId: string,
-): boolean {
-  const capability = req?.authOrganizationCapability;
-  if (capability && capability.sessionId !== sessionId) return false;
-  const userId = capability ? capability.userId : req?.authUserId;
-  const serverId = capability ? capability.serverId : req?.authOrgId;
-  if (!userId || !serverId) return false;
-  const ownsSession = userId === getSessionOwner(sessionId);
-  // Ownership alone is not enough: the owner must still belong to the
-  // organization on the same Server. The persisted identity outlives the agent,
-  // so it is the boundary of record whenever it exists.
-  const identity = organizationSessionIdentity(sessionId);
-  if (identity)
-    return canReadOrganizationSession(
-      identity,
-      findProjectForServer(identity.server_id, identity.workspace_id),
-      { userId, serverId, ownsSession },
-      canAccessOrganizationHistory,
-    );
-  const row = getDb().prepare('SELECT agent_id FROM sessions WHERE id = ?').get(sessionId) as
-    | { agent_id: string }
-    | undefined;
-  const project = row ? findAgent(row.agent_id)?.project : null;
-  if (!project || !isOrganizationSystemProject(project)) return false;
-  return ownsSession && canAccessOrganizationHistory(project, userId, serverId);
 }
 
 /**

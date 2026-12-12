@@ -114,12 +114,7 @@ function defaultGetBoardProjectId(boardId: string): string | null {
 
 function defaultGetAgentProjectId(agentId: string): string | null {
   try {
-    const lookup = findAgent(agentId);
-    if (lookup) return lookup.project.id;
-    const retained = getDb()
-      .prepare('SELECT workspace_id FROM organization_workflow_sessions WHERE agent_id = ? LIMIT 1')
-      .get(agentId) as { workspace_id: string } | undefined;
-    return retained?.workspace_id ?? null;
+    return findAgent(agentId)?.project.id ?? null;
   } catch {
     return null;
   }

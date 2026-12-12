@@ -37,12 +37,6 @@ describe('describeComputerToolSetting', () => {
 });
 
 describe('computerToolErrorMessage', () => {
-  it('explains a 403 as a missing tool permission', () => {
-    expect(computerToolErrorMessage({ status: 403, message: 'Forbidden' })).toMatch(
-      /isn't allowed for this agent/,
-    );
-  });
-
   it('falls back to the server message, then to a generic one', () => {
     expect(computerToolErrorMessage(new Error('Session not found'))).toBe('Session not found');
     expect(computerToolErrorMessage(null)).toMatch(/Chat still works/);

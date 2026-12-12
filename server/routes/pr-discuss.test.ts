@@ -59,7 +59,6 @@ function setup(
   opts: {
     gitHost?: string;
     environment?: PrEnvironmentDto | null;
-    organizationWorkspace?: boolean;
     agentProjectId?: string;
   } = {},
 ) {
@@ -67,7 +66,6 @@ function setup(
     id: 'p1',
     gitHost: opts.gitHost ?? 'agenthub',
     githubRepo: opts.gitHost === 'github' ? 'owner/repo' : undefined,
-    workspaceKind: opts.organizationWorkspace ? 'organization' : undefined,
   };
   const stmts = Object.fromEntries(
     [
@@ -171,14 +169,6 @@ describe('POST /pulls/:number/discuss', () => {
       prNumber: 42,
     });
     expect(fetchPrDetail).toHaveBeenCalled();
-  });
-
-  it('refuses organization workspaces, which cannot check out the PR head', async () => {
-    const { app, deps, handleChat } = setup({ organizationWorkspace: true });
-    const res = await request(app).post(endpoint).send({ agentId: 'a1' });
-    expect(res.status).toBe(400);
-    expect(deps.stmts.createSession.run).not.toHaveBeenCalled();
-    expect(handleChat).not.toHaveBeenCalled();
   });
 
   it('refuses a PR with no head branch instead of seeding an unrelated checkout', async () => {

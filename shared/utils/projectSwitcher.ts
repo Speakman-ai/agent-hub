@@ -199,23 +199,6 @@ export function projectPlace(
   return { kind: 'hub', label: host, unavailable: null, reason: null };
 }
 
-/**
- * The organization the rest of the app should scope to once a project is
- * chosen: the first organization it is linked to, or `independent`. Null when
- * there are no organizations.
- */
-export function organizationForProject(
-  projectId: string,
-  organizations: readonly { id: string }[],
-  links: Record<string, readonly { id: string }[] | undefined>,
-): string | null {
-  if (!organizations.length) return null;
-  for (const org of organizations) {
-    if ((links[org.id] || []).some((p) => p.id === projectId)) return org.id;
-  }
-  return 'independent';
-}
-
 export type ProjectGroupsRequest =
   | { projectId: string; label: string | null }
   | { labels: string[] };
