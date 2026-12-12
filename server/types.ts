@@ -4458,6 +4458,9 @@ export interface GoogleChatEventsConfig {
   pushServiceAccountEmail: string;
 }
 
+/** Embedding backend setting for wiki and code semantic search. */
+export type EmbeddingProviderSetting = 'auto' | 'local' | 'gemini' | 'off';
+
 /**
  * Voice-transcription providers selectable for `/api/transcribe`. `'xai'` (the
  * default) uses the xAI Grok speech-to-text endpoint (`/v1/stt`); `'openai'`
@@ -4623,6 +4626,13 @@ export interface AppConfig {
    * HOME OAuth caches); there is no host-wide key for those engines.
    */
   geminiApiKey: string | null;
+  /**
+   * Embedding backend for wiki and code semantic search. `auto` picks Gemini
+   * when `geminiApiKey` is set and the bundled local model otherwise.
+   * Configure via `embeddingProvider` in config.json or env
+   * `AGENT_HUB_EMBEDDING_PROVIDER`.
+   */
+  embeddingProvider: EmbeddingProviderSetting;
   /**
    * Host-wide xAI (Grok) API key. Powers the default `/api/transcribe`
    * provider via the xAI speech-to-text endpoint (`POST https://api.x.ai/v1/stt`)

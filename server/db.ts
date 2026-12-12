@@ -4733,6 +4733,15 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_wiki_embeddings_project ON wiki_embeddings(project_id);
   `);
 
+  // Hash of the exact page text a row was embedded from, so the re-embed
+  // sweep can tell current vectors from ones built before an edit. Rows from
+  // before this column (NULL) are re-embedded once.
+  try {
+    db.prepare('SELECT source_hash FROM wiki_embeddings LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE wiki_embeddings ADD COLUMN source_hash TEXT');
+  }
+
   // Code embeddings — chunk-level vectors for semantic/hybrid search over a
   // project's source tree (code-RAG). One row per (project, file, chunk). The
   // `embedding` BLOB is a raw Float32Array; `file_hash` is the SHA-1 of the file
@@ -7913,12 +7922,13 @@ function initDb(dataDir: string): void {
     ),
     deleteWikiEmbeddingsByPage: db.prepare('DELETE FROM wiki_embeddings WHERE page_id = ?'),
     upsertWikiEmbedding: db.prepare(
-      `INSERT INTO wiki_embeddings (page_id, project_id, chunk_idx, chunk_text, embedding, model)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO wiki_embeddings (page_id, project_id, chunk_idx, chunk_text, embedding, model, source_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(page_id, chunk_idx) DO UPDATE SET
          chunk_text = excluded.chunk_text,
          embedding = excluded.embedding,
          model = excluded.model,
+         source_hash = excluded.source_hash,
          created_at = datetime('now')`,
     ),
     countWikiEmbeddingsByPage: db.prepare(
@@ -7947,7 +7957,7 @@ function initDb(dataDir: string): void {
        FROM code_chunks WHERE project_id = ? AND model = ?`,
     ),
     getCodeFileHashes: db.prepare(
-      'SELECT file_path, file_hash FROM code_chunks WHERE project_id = ? GROUP BY file_path',
+      'SELECT file_path, file_hash, model FROM code_chunks WHERE project_id = ? GROUP BY file_path',
     ),
     getDistinctCodeFiles: db.prepare(
       'SELECT DISTINCT file_path FROM code_chunks WHERE project_id = ?',

@@ -248,7 +248,7 @@ features:
   - id: project-wiki
     name: Project wiki
     aliases: [wiki, docs, knowledge base]
-    description: Per-project pages with full-text search, written by people and agents.
+    description: Per-project pages with full-text search, written by people and agents. Agents' wiki search is hybrid (keyword plus embeddings); embeddings come from Gemini when the Hub has a key and from a built-in local model (bge-small-en-v1.5, downloaded on first use) when it does not, so semantic search works with no key. embeddingProvider in config.json (auto, local, gemini, off) overrides the choice; a switch re-embeds the wiki in the background.
     route: /projects/agent-hub/wiki
     steps:
       - In the sidebar click Wiki
@@ -261,6 +261,9 @@ features:
       - client/src/components/WikiFiles.tsx
       - server/wiki*.ts
       - server/routes/wiki.ts
+      - server/embedding-provider.ts
+      - server/local-embeddings*.ts
+      - server/code-embeddings.ts
 
   - id: qa-plans
     name: QA plans

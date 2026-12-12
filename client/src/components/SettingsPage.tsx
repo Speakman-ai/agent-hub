@@ -302,9 +302,9 @@ function GeminiAuthSection() {
           managed from the terminal and not driven by this panel.
         </p>
         <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-3 text-xs text-blue-200">
-          Gemini is used only for memory RAG — it powers the wiki/memory semantic search embeddings.
-          It is not used as a chat agent. Without a key, memory search falls back to plain full-text
-          search.
+          With a key, Gemini powers the wiki and code semantic search embeddings. Without one, Agent
+          Hub uses a built-in local model (downloaded on first use), so semantic search still works.
+          Switching between the two re-embeds the wiki in the background.
         </div>
       </div>
 

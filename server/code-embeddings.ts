@@ -31,14 +31,17 @@ import {
   type EmbedClient,
   getEmbedClient,
   isGeminiConfigured,
+  isSemanticSearchAvailable,
+  pinEmbedder,
   encodeEmbedding,
   decodeEmbedding,
   cosineSimilarity,
   normalizeScores,
-  DEFAULT_MODEL,
 } from './wiki-embeddings.js';
+import { resolveEmbeddingProvider, type EmbeddingProvider } from './embedding-provider.js';
+import { LocalEmbeddingsUnavailableError } from './local-embeddings.js';
 
-export { isGeminiConfigured };
+export { isGeminiConfigured, isSemanticSearchAvailable };
 
 // Types
 
@@ -324,6 +327,8 @@ export interface IndexResult {
   chunks: number;
   errors: { file: string; error: string }[];
   geminiConfigured: boolean;
+  /** Provider that produced this run's vectors (`off` when nothing was embedded). */
+  embeddingProvider: EmbeddingProvider;
   /**
    * `true` when the file walk was capped by `maxFiles` and therefore only a
    * subset of the tree was scanned. Pruning of "deleted" files is SKIPPED on a
@@ -344,6 +349,7 @@ function replaceFileChunks(
   projectId: string,
   filePath: string,
   rows: { chunk: CodeChunk; buf: Buffer; hash: string }[],
+  model: string,
 ): void {
   const s = stmts as Stmts;
   const database = db as Database.Database;
@@ -361,7 +367,7 @@ function replaceFileChunks(
         r.chunk.endLine,
         r.hash,
         r.buf,
-        DEFAULT_MODEL,
+        model,
       );
       s.insertCodeFts.run(info.lastInsertRowid as number, filePath, r.chunk.text, projectId);
     }
@@ -404,12 +410,19 @@ export async function indexProjectCode(
     chunks: 0,
     errors: [],
     geminiConfigured: isGeminiConfigured(),
+    embeddingProvider: resolveEmbeddingProvider(),
     truncated: false,
   };
 
-  if (!isGeminiConfigured()) {
-    return result; // nothing to do without an embedding key
+  // One provider for the whole run: files embedded after a mid-run switch
+  // still carry the tag of the model that produced them.
+  const pinned = pinEmbedder(client);
+  if (!pinned) {
+    result.embeddingProvider = 'off';
+    return result; // embeddings off, or the local model is unavailable
   }
+  const { model } = pinned;
+  result.embeddingProvider = pinned.provider;
 
   // Defensive clamp: a non-positive maxFiles would otherwise collect zero files
   // and (pre-fix) prune everything. The route layer also validates this, but we
@@ -420,9 +433,14 @@ export async function indexProjectCode(
   result.scanned = files.length;
   result.truncated = truncated;
 
-  // Existing per-file hashes for incremental skip.
-  const hashRows = s.getCodeFileHashes.all(projectId) as { file_path: string; file_hash: string }[];
-  const storedHash = new Map(hashRows.map((r) => [r.file_path, r.file_hash]));
+  // Existing per-file hashes for incremental skip. A file embedded by another
+  // model counts as changed, so switching providers re-embeds the tree.
+  const hashRows = s.getCodeFileHashes.all(projectId) as {
+    file_path: string;
+    file_hash: string;
+    model: string;
+  }[];
+  const storedHash = new Map(hashRows.map((r) => [r.file_path, `${r.model}\0${r.file_hash}`]));
 
   for (const rel of files) {
     const abs = path.join(root, rel);
@@ -444,7 +462,7 @@ export async function indexProjectCode(
     }
     const content = raw.toString('utf-8');
     const hash = sha1(content);
-    if (storedHash.get(rel) === hash) {
+    if (storedHash.get(rel) === `${model}\0${hash}`) {
       result.skipped++;
       continue;
     }
@@ -458,7 +476,7 @@ export async function indexProjectCode(
     }
 
     try {
-      const vectors = await client.embedTexts(
+      const vectors = await pinned.client.embedTexts(
         codeChunks.map((c) => c.text),
         'RETRIEVAL_DOCUMENT',
       );
@@ -473,11 +491,14 @@ export async function indexProjectCode(
           buf: encodeEmbedding(vectors[i]!.values),
           hash,
         })),
+        model,
       );
       result.indexed++;
       result.chunks += codeChunks.length;
     } catch (err) {
       result.errors.push({ file: rel, error: (err as Error).message });
+      // Every later file would fail the same way until the retry window ends.
+      if (err instanceof LocalEmbeddingsUnavailableError) break;
     }
   }
 
@@ -572,13 +593,14 @@ function runCodeSemantic(
   projectId: string,
   queryVector: number[],
   limit: number,
+  model: string,
 ): SemanticCodeHit[] {
   // Filter to the active embedding model in SQL so mismatched-model rows are
   // never loaded or decoded on the retrieval hot path (see runSemantic in
   // wiki-embeddings.ts for the rationale on incompatible embedding spaces).
   const rows = (stmts as Stmts).getCodeEmbeddingsByProject.all(
     projectId,
-    DEFAULT_MODEL,
+    model,
   ) as CodeEmbeddingRow[];
   if (rows.length === 0) return [];
   const q = new Float32Array(queryVector);
@@ -613,8 +635,8 @@ function capPerFile(results: CodeSearchResult[], limit: number): CodeSearchResul
 
 /**
  * Hybrid (default) / semantic / fts search over indexed project code. Returns
- * chunk-level hits with a file path + line range. Degrades to FTS when no
- * embedding key is configured or the query embedding fails.
+ * chunk-level hits with a file path + line range. Degrades to FTS when
+ * embeddings are off or unavailable, or the query embedding fails.
  */
 export async function searchCode(
   projectId: string,
@@ -651,16 +673,19 @@ export async function searchCode(
   }
 
   let queryVector: number[] | null = null;
-  if (isGeminiConfigured()) {
+  const pinned = pinEmbedder(client);
+  if (pinned) {
     try {
-      const [vec] = await client.embedTexts([query], 'RETRIEVAL_QUERY');
+      const [vec] = await pinned.client.embedTexts([query], 'RETRIEVAL_QUERY');
       queryVector = vec?.values ?? null;
     } catch (err) {
-      console.warn('[code-embeddings] query embed failed:', (err as Error).message);
+      if (!(err instanceof LocalEmbeddingsUnavailableError)) {
+        console.warn('[code-embeddings] query embed failed:', (err as Error).message);
+      }
     }
   }
 
-  if (!queryVector) {
+  if (!queryVector || !pinned) {
     if (mode === 'semantic') return [];
     return capPerFile(
       runCodeFts(projectId, query, Math.max(limit * 3, 24)).map(ftsToResult),
@@ -668,7 +693,7 @@ export async function searchCode(
     );
   }
 
-  const semantic = runCodeSemantic(projectId, queryVector, limit);
+  const semantic = runCodeSemantic(projectId, queryVector, limit, pinned.model);
 
   if (mode === 'semantic') {
     return capPerFile(

@@ -193,6 +193,19 @@ describe('server/Dockerfile — git (husky / lint-staged in Docker)', () => {
   });
 });
 
+describe('server/Dockerfile — local embedding runtime', () => {
+  const dockerfile = readFileSync(path.join(serverDir, 'Dockerfile'), 'utf8');
+
+  it('prunes onnxruntime to the image platform after the final server install', () => {
+    const install = dockerfile.lastIndexOf('cd server && npm ci --ignore-scripts');
+    const prune = dockerfile.indexOf(
+      'node server/scripts/prune-onnxruntime.mjs server/node_modules',
+    );
+    expect(install).toBeGreaterThan(-1);
+    expect(prune).toBeGreaterThan(install);
+  });
+});
+
 /**
  * AWS CLI v2 ships as a bundled zip; the Dockerfile maps Debian dpkg architecture
  * to AWS's x86_64/aarch64 bundle names. Regressions here break multi-arch builds.

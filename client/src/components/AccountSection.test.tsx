@@ -750,7 +750,11 @@ describe('PluginApiKeysSection', () => {
     expect(xaiDescription!).toBeInTheDocument();
     expect(xaiDescription!).toHaveTextContent(/voice transcription/i);
     expect(screen.getByText('Gemini API key')).toBeInTheDocument();
-    expect(screen.getByText('Used for wiki RAG (memory lookups).')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Wiki search embeddings use Gemini when set, otherwise a built-in local model/,
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByText('OpenAI API key')).toBeInTheDocument();
     expect(
       screen.getByText(

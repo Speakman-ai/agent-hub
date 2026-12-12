@@ -5,6 +5,8 @@ import { join } from 'path';
 import {
   readVersion,
   installCrossPlatformKoffiForMac,
+  installCrossPlatformSharpForMac,
+  stageOnnxRuntimeForMacX64,
   readDarwinEsbuildDirVersion,
   readNativeDarwinEsbuildVersion,
   crossDarwinEsbuildPackageSpec,
@@ -748,6 +750,68 @@ describe('Koffi binaries for both macOS installers', () => {
       expect(install).toHaveBeenCalledOnce();
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Sharp binaries for both macOS installers', () => {
+  it.each(['arm64', 'x64'] as const)('installs the other CPU sharp and libvips from %s', (arch) => {
+    const server = mkdtempSync(join(tmpdir(), 'sharp-package-'));
+    try {
+      const other = arch === 'arm64' ? 'x64' : 'arm64';
+      mkdirSync(join(server, 'node_modules/sharp'), { recursive: true });
+      writeFileSync(
+        join(server, 'node_modules/sharp/package.json'),
+        JSON.stringify({
+          optionalDependencies: {
+            [`@img/sharp-darwin-${other}`]: '0.35.6',
+            [`@img/sharp-libvips-darwin-${other}`]: '1.3.5',
+          },
+        }),
+      );
+      const install = vi.fn((specs: string[]) => {
+        expect(specs).toEqual([
+          `@img/sharp-darwin-${other}@0.35.6`,
+          `@img/sharp-libvips-darwin-${other}@1.3.5`,
+        ]);
+        for (const spec of specs) {
+          const at = spec.lastIndexOf('@');
+          const dir = join(server, 'node_modules', spec.slice(0, at));
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: spec.slice(at + 1) }));
+        }
+      });
+      expect(() => installCrossPlatformSharpForMac(server, arch, vi.fn())).toThrow(
+        'cannot load sharp',
+      );
+      installCrossPlatformSharpForMac(server, arch, install);
+      installCrossPlatformSharpForMac(server, arch, install);
+      expect(install).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(server, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('onnxruntime for the macOS x64 installer', () => {
+  it('stages onnxruntime-node 1.22.0 once and verifies its darwin/x64 binary', () => {
+    const stage = mkdtempSync(join(tmpdir(), 'ort-stage-'));
+    try {
+      const install = vi.fn((dir: string, spec: string) => {
+        expect(spec).toBe('onnxruntime-node@1.22.0');
+        const pkg = join(dir, 'node_modules/onnxruntime-node');
+        mkdirSync(join(pkg, 'bin/napi-v6/darwin/x64'), { recursive: true });
+        writeFileSync(join(pkg, 'package.json'), JSON.stringify({ version: '1.22.0' }));
+        writeFileSync(join(pkg, 'bin/napi-v6/darwin/x64/onnxruntime_binding.node'), 'bin');
+      });
+      expect(() => stageOnnxRuntimeForMacX64(stage, vi.fn())).toThrow(
+        'cannot run local embeddings',
+      );
+      stageOnnxRuntimeForMacX64(stage, install);
+      stageOnnxRuntimeForMacX64(stage, install);
+      expect(install).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
     }
   });
 });

@@ -12,7 +12,13 @@ import {
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { afterPack, prepareNodePtyForPackaging } from './after-pack.mjs';
+import {
+  afterPack,
+  assertOnnxRuntimeForTarget,
+  assertSharpForTarget,
+  prepareNodePtyForPackaging,
+  substituteOnnxRuntimeForTarget,
+} from './after-pack.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -111,5 +117,138 @@ describe('electron-builder afterPack', () => {
     mkdirSync(path.join(dir, 'prebuilds/win32-x64'), { recursive: true });
     await afterPack({ appOutDir: root, electronPlatformName: 'darwin' });
     expect(readdirSync(path.join(dir, 'prebuilds')).sort()).toEqual(['darwin-arm64', 'darwin-x64']);
+  });
+});
+
+describe('afterPack onnxruntime pruning', () => {
+  function fakeOnnx() {
+    const modules = path.join(root, 'resources/app.asar.unpacked/server/node_modules');
+    const bin = path.join(modules, 'onnxruntime-node/bin/napi-v6');
+    for (const d of ['darwin/arm64', 'linux/x64', 'linux/arm64', 'win32/x64', 'win32/arm64']) {
+      mkdirSync(path.join(bin, d), { recursive: true });
+      writeFileSync(path.join(bin, d, 'onnxruntime_binding.node'), 'bin');
+      writeFileSync(path.join(bin, d, 'libonnxruntime.so.1'), 'lib');
+    }
+    mkdirSync(path.join(modules, 'onnxruntime-web/dist'), { recursive: true });
+    return { modules, bin };
+  }
+
+  it('keeps only the target OS and CPU and drops onnxruntime-web', async () => {
+    const { modules, bin } = fakeOnnx();
+    await afterPack({ appOutDir: root, electronPlatformName: 'linux', arch: 3 });
+    expect(readdirSync(bin)).toEqual(['linux']);
+    expect(readdirSync(path.join(bin, 'linux'))).toEqual(['arm64']);
+    expect(readdirSync(modules)).toEqual(['onnxruntime-node']);
+  });
+
+  it('keeps every CPU of the OS in a universal build', async () => {
+    const { bin } = fakeOnnx();
+    await afterPack({ appOutDir: root, electronPlatformName: 'win32', arch: 4 });
+    expect(readdirSync(bin)).toEqual(['win32']);
+    expect(readdirSync(path.join(bin, 'win32')).sort()).toEqual(['arm64', 'x64']);
+  });
+});
+
+describe('afterPack sharp check', () => {
+  function fakeSharp(cpus: string[]) {
+    const modules = path.join(root, 'Contents/Resources/app.asar.unpacked/server/node_modules');
+    mkdirSync(path.join(modules, 'sharp'), { recursive: true });
+    for (const cpu of cpus) {
+      const dir = path.join(modules, '@img', `sharp-darwin-${cpu}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'package.json'), '{}');
+    }
+  }
+
+  it('fails the build when the target CPU has no sharp binary', async () => {
+    fakeSharp(['arm64']);
+    await expect(
+      afterPack({ appOutDir: root, electronPlatformName: 'darwin', arch: 1 }),
+    ).rejects.toThrow(/no @img\/sharp-darwin-x64/);
+  });
+
+  it('passes when the target CPU has its sharp binary', async () => {
+    fakeSharp(['arm64']);
+    await afterPack({ appOutDir: root, electronPlatformName: 'darwin', arch: 3 });
+    expect(assertSharpForTarget(root, 'darwin', 'arm64')).toHaveLength(1);
+  });
+
+  it('needs both CPUs in a universal build', () => {
+    fakeSharp(['arm64']);
+    expect(() => assertSharpForTarget(root, 'darwin', null)).toThrow(/sharp-darwin-x64/);
+  });
+
+  it('does nothing when sharp is not packaged', () => {
+    expect(assertSharpForTarget(root, 'linux', 'x64')).toEqual([]);
+  });
+});
+
+describe('afterPack onnxruntime target check', () => {
+  const modulesDir = () =>
+    path.join(root, 'app/Contents/Resources/app.asar.unpacked/server/node_modules');
+
+  function packagedOnnx(entries: string[], version = '1.30.0') {
+    const pkg = path.join(modulesDir(), 'onnxruntime-node');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ version }));
+    for (const d of entries) {
+      const dir = path.join(pkg, 'bin/napi-v6', d);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'onnxruntime_binding.node'), 'bin');
+      writeFileSync(path.join(dir, 'libonnxruntime.1.dylib'), 'lib');
+    }
+    return pkg;
+  }
+
+  function stage(dir: string) {
+    const pkg = path.join(dir, 'node_modules/onnxruntime-node');
+    mkdirSync(path.join(pkg, 'bin/napi-v6/darwin/x64'), { recursive: true });
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ version: '1.22.0' }));
+    writeFileSync(path.join(pkg, 'bin/napi-v6/darwin/x64/onnxruntime_binding.node'), 'bin');
+    writeFileSync(path.join(pkg, 'bin/napi-v6/darwin/x64/libonnxruntime.1.22.0.dylib'), 'lib');
+    mkdirSync(path.join(dir, 'node_modules/onnxruntime-common'), { recursive: true });
+    writeFileSync(path.join(dir, 'node_modules/onnxruntime-common/package.json'), '{}');
+  }
+
+  it('fails when the target CPU has no onnxruntime binding', () => {
+    packagedOnnx(['darwin/arm64']);
+    expect(() => assertOnnxRuntimeForTarget(root, 'darwin', 'x64')).toThrow(
+      /no darwin\/x64 onnxruntime binding/,
+    );
+    expect(assertOnnxRuntimeForTarget(root, 'darwin', 'arm64')).toHaveLength(1);
+  });
+
+  it('swaps in the staged macOS x64 runtime with its own onnxruntime-common', () => {
+    const pkg = packagedOnnx(['darwin/arm64']);
+    // Staged outside the packaged app, like release/.onnxruntime-darwin-x64.
+    const staged = mkdtempSync(path.join(os.tmpdir(), 'ort-stage-'));
+    try {
+      stage(staged);
+      expect(substituteOnnxRuntimeForTarget(root, 'darwin', 'x64', staged)).toEqual([pkg]);
+      expect(JSON.parse(readFileSync(path.join(pkg, 'package.json'), 'utf8')).version).toBe(
+        '1.22.0',
+      );
+      expect(
+        statSync(path.join(pkg, 'node_modules/onnxruntime-common/package.json')).isFile(),
+      ).toBe(true);
+      expect(assertOnnxRuntimeForTarget(root, 'darwin', 'x64')).toHaveLength(1);
+    } finally {
+      rmSync(staged, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to package macOS x64 without a staged runtime', () => {
+    packagedOnnx(['darwin/arm64']);
+    expect(() =>
+      substituteOnnxRuntimeForTarget(root, 'darwin', 'x64', path.join(root, 'missing')),
+    ).toThrow(/no staged onnxruntime-node@1.22.0/);
+  });
+
+  it('leaves other targets and packages that already have the binary alone', () => {
+    packagedOnnx(['darwin/arm64', 'linux/x64']);
+    expect(substituteOnnxRuntimeForTarget(root, 'darwin', 'arm64', path.join(root, 'x'))).toEqual(
+      [],
+    );
+    expect(substituteOnnxRuntimeForTarget(root, 'linux', 'x64', path.join(root, 'x'))).toEqual([]);
   });
 });

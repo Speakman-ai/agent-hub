@@ -400,6 +400,13 @@ resolves in priority order: **env vars** > **`~/.agent-hub/data/config.json`** >
 | `AGENT_HUB_AGENT_URL`   | `agentHubUrl`   | loopback                                      | API base injected into spawned CLIs when they can't reach loopback |
 | `ALLOWED_ORIGINS`       | —               | `http://localhost:3050,http://127.0.0.1:3050` | Comma-separated browser CORS allowlist                             |
 
+Wiki and code semantic search need no API key. With `geminiApiKey` (or
+`GEMINI_API_KEY`) set, embeddings come from Gemini; without one, the server uses
+a built-in local model (`Xenova/bge-small-en-v1.5`, about 34 MB) that downloads
+on first use into `<dataDir>/models`. Set `embeddingProvider` in config.json (or
+`AGENT_HUB_EMBEDDING_PROVIDER`) to `local`, `gemini` or `off` to override the
+choice. If the model can't be downloaded, search falls back to keyword search.
+
 > **Bind-address note:** the server binds to `0.0.0.0` by default, so on a LAN
 > box the API is reachable on every interface. That's right for the server modes,
 > but on a shared host where only the local UI should reach the API, set

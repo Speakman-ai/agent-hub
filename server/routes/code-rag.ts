@@ -4,9 +4,10 @@ import {
   indexProjectCode,
   searchCode,
   countProjectCodeChunks,
-  isGeminiConfigured,
+  isSemanticSearchAvailable,
   type CodeSearchMode,
 } from '../code-embeddings.js';
+import { embeddingStatus } from '../wiki-embeddings.js';
 import type { RouteDeps } from '../types.js';
 import { CodeSearchQuerySchema, CodeIndexRequestSchema } from './code-rag.openapi.js';
 
@@ -57,9 +58,10 @@ export default function createCodeRagRoutes({ findProject }: RouteDeps): Router 
     if (!parsed.ok) return;
     const maxFiles = parsed.data?.maxFiles;
 
-    if (!isGeminiConfigured()) {
+    if (!isSemanticSearchAvailable()) {
       return res.status(503).json({
-        error: 'Gemini API key not configured. Set GEMINI_API_KEY or config.geminiApiKey.',
+        error:
+          'Semantic embeddings are unavailable: embeddingProvider is off, or the local model failed to load. Check the server log.',
       });
     }
 
@@ -77,7 +79,7 @@ export default function createCodeRagRoutes({ findProject }: RouteDeps): Router 
     if (!project) return res.status(404).json({ error: 'Project not found' });
     res.json({
       chunks: countProjectCodeChunks(projectId),
-      geminiConfigured: isGeminiConfigured(),
+      ...embeddingStatus(),
     });
   });
 
@@ -90,15 +92,14 @@ export default function createCodeRagRoutes({ findProject }: RouteDeps): Router 
     if (!parsed) return;
 
     const q = parsed.q?.trim();
-    if (!q)
-      return res.json({ mode: 'hybrid', results: [], geminiConfigured: isGeminiConfigured() });
+    if (!q) return res.json({ mode: 'hybrid', results: [], ...embeddingStatus() });
 
     const mode: CodeSearchMode = parsed.mode ?? 'hybrid';
     const limit = Math.min(Math.max(parsed.limit ?? 8, 1), 50);
 
     try {
       const results = await searchCode(projectId, q, { mode, limit });
-      res.json({ mode, query: q, geminiConfigured: isGeminiConfigured(), results });
+      res.json({ mode, query: q, ...embeddingStatus(), results });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }

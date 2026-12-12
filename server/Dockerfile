@@ -27,6 +27,12 @@ RUN cd server && npm ci --ignore-scripts && npm rebuild better-sqlite3 node-pty
 # better-sqlite3 .node files break Linux runtime with "invalid ELF header").
 COPY server/ ./server/
 RUN rm -rf ./server/node_modules && cd server && npm ci --ignore-scripts && npm rebuild better-sqlite3 node-pty
+# Local embeddings (@huggingface/transformers): onnxruntime-node ships its
+# prebuilt binaries for every OS/CPU inside the npm package, so it needs no
+# rebuild. Keep only this image's platform (amd64 or arm64 per build) and drop
+# the browser-only onnxruntime-web. The model itself downloads at first use
+# into the data dir, never into the image.
+RUN node server/scripts/prune-onnxruntime.mjs server/node_modules
 COPY shared/ ./shared/
 
 # ─── Client build stage ─────────────────────────────────────────────────────

@@ -4372,6 +4372,312 @@ components:
         - extensionVersion
         - connectedAt
       description: A Chrome browser connected to this Hub with the caller's key.
+    WikiPage:
+      type: object
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        title:
+          type: string
+        slug:
+          type: string
+        content:
+          type: string
+        category:
+          type: string
+        updated_by:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        source_file:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            path:
+              type: string
+          required:
+            - id
+            - path
+          description: Set when the page is generated from an uploaded wiki file. Such pages are read-only; PUT returns 409 `file_backed_page`.
+      required:
+        - id
+        - project_id
+        - title
+        - slug
+        - content
+        - category
+        - updated_by
+        - created_at
+        - updated_at
+      description: A wiki page row (includes full content).
+    WikiPageListItem:
+      type: object
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        title:
+          type: string
+        slug:
+          type: string
+        category:
+          type: string
+        updated_by:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+      required:
+        - id
+        - project_id
+        - title
+        - slug
+        - category
+        - updated_by
+        - created_at
+        - updated_at
+      description: A wiki page list item (content omitted for payload size). Returned by `GET /wiki` bare and `?category=` paths.
+    WikiSearchHit:
+      allOf:
+        - $ref: "#/components/schemas/WikiPageListItem"
+        - type: object
+          properties:
+            snippet:
+              type: string
+            rank:
+              type: number
+      description: A wiki page returned from the legacy FTS5 search path (`GET /wiki?q=`). Adds the highlighted `snippet` and bm25-ish `rank`. Content is not included.
+    WikiHybridSearchResult:
+      type: object
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        title:
+          type: string
+        slug:
+          type: string
+        category:
+          type: string
+        updated_by:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        score:
+          type: number
+        ftsScore:
+          type: number
+        semanticScore:
+          type: number
+        matchedChunk:
+          type: string
+        snippet:
+          type: string
+      required:
+        - id
+        - project_id
+        - title
+        - slug
+        - category
+        - updated_by
+        - created_at
+        - updated_at
+        - score
+      description: A hit from the hybrid/semantic/fts wiki search. `score` is the blended ranking; `ftsScore` / `semanticScore` are the per-mode components; `matchedChunk` is the highest-scoring chunk on the page (semantic / hybrid only).
+    WikiSearchResponse:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - hybrid
+            - semantic
+            - fts
+        query:
+          type: string
+        geminiConfigured:
+          type: boolean
+          description: Whether the host has a Gemini API key. Not the same as semantic search being on.
+        embeddingProvider:
+          type: string
+          enum:
+            - gemini
+            - local
+            - off
+          description: "Active embedding backend: `gemini` with a key, `local` (bundled bge-small-en-v1.5) without one, `off` when `embeddingProvider: off` is set."
+        semanticAvailable:
+          type: boolean
+          description: Whether semantic and hybrid modes embed the query. False when embeddings are off or the local model failed to load; those modes then fall back to FTS.
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/WikiHybridSearchResult"
+      required:
+        - mode
+        - geminiConfigured
+        - embeddingProvider
+        - semanticAvailable
+        - results
+      description: Envelope returned by `GET /wiki/search`. Semantic and hybrid modes fall back to FTS when `semanticAvailable` is false.
+    WikiBackfillResult:
+      type: object
+      properties:
+        projectId:
+          type: string
+        total:
+          type: integer
+        embedded:
+          type: integer
+        skipped:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              pageId:
+                type: string
+              error:
+                type: string
+            required:
+              - pageId
+              - error
+      required:
+        - projectId
+        - total
+        - embedded
+        - skipped
+        - errors
+      description: Result of a project-wide wiki re-embedding pass. `total` is the count of pages scanned; `embedded` increments per successfully chunk-and-embed; `skipped` counts pages skipped because the embed client could not be invoked; `errors` lists per-page failures.
+    WikiErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: array
+                items:
+                  anyOf:
+                    - type: string
+                    - type: number
+              message:
+                type: string
+            required:
+              - path
+              - message
+      required:
+        - error
+      description: Error envelope. `details` is populated for 400 schema-validation errors with one entry per failing Zod issue.
+    WikiDocumentBackfillResult:
+      type: object
+      properties:
+        skipped:
+          type: boolean
+        reason:
+          type: string
+        reused:
+          type: boolean
+        sessionId:
+          type: string
+        agentId:
+          type: string
+        queued:
+          type: integer
+      required:
+        - skipped
+      description: "Result of an on-demand wiki documentation backfill. `skipped: true` with `reason: none_undocumented` means the Done column has no remaining undocumented cards. Otherwise a docs-agent session was started (or reused) and `queued` is how many cards were handed to it."
+    WikiScanResult:
+      type: object
+      properties:
+        reused:
+          type: boolean
+        sessionId:
+          type: string
+        agentId:
+          type: string
+        pageCount:
+          type: integer
+        maxChanges:
+          type: integer
+      required:
+        - reused
+        - sessionId
+        - agentId
+        - pageCount
+        - maxChanges
+      description: A docs-agent scan session was started (or an already-running scan was reused). `pageCount` is how many wiki pages existed when the scan was queued.
+    WikiFile:
+      type: object
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        folder:
+          type: string
+          description: Slash-separated folder path; empty for root.
+        filename:
+          type: string
+        path:
+          type: string
+          description: "`folder/filename`."
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        storage_key:
+          type: string
+        page_id:
+          type: string
+          nullable: true
+        page_slug:
+          type: string
+          nullable: true
+          description: Slug of the wiki page holding the extracted text.
+        extracted_chars:
+          type: integer
+        truncated:
+          type: integer
+        uploaded_by:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+        updated_at:
+          type: string
+      required:
+        - id
+        - project_id
+        - folder
+        - filename
+        - path
+        - content_type
+        - size_bytes
+        - storage_key
+        - page_id
+        - page_slug
+        - extracted_chars
+        - truncated
+        - uploaded_by
+        - created_at
+        - updated_at
+      description: An uploaded wiki file. Its extracted text lives in the linked wiki page (category `documents`), which FTS, embeddings, and RAG index.
     CodeSearchResult:
       type: object
       properties:
@@ -4414,6 +4720,17 @@ components:
           type: string
         geminiConfigured:
           type: boolean
+          description: Whether the host has a Gemini API key. Not the same as semantic search being on.
+        embeddingProvider:
+          type: string
+          enum:
+            - gemini
+            - local
+            - off
+          description: "Active embedding backend: `gemini` with a key, `local` (bundled bge-small-en-v1.5) without one, `off` when `embeddingProvider: off` is set."
+        semanticAvailable:
+          type: boolean
+          description: Whether semantic and hybrid modes embed the query. False when embeddings are off or the local model failed to load; those modes then fall back to FTS.
         results:
           type: array
           items:
@@ -4421,6 +4738,8 @@ components:
       required:
         - mode
         - geminiConfigured
+        - embeddingProvider
+        - semanticAvailable
         - results
       description: Code search envelope.
     CodeIndexResult:
@@ -4454,6 +4773,13 @@ components:
               - error
         geminiConfigured:
           type: boolean
+        embeddingProvider:
+          type: string
+          enum:
+            - gemini
+            - local
+            - off
+          description: Provider that produced this run's vectors; `off` when nothing was embedded.
         truncated:
           type: boolean
           description: True when the scan was capped by maxFiles; pruning was skipped.
@@ -4467,6 +4793,7 @@ components:
         - chunks
         - errors
         - geminiConfigured
+        - embeddingProvider
         - truncated
       description: Per-run code indexing report.
     CodeIndexStatus:
@@ -4476,9 +4803,22 @@ components:
           type: integer
         geminiConfigured:
           type: boolean
+          description: Whether the host has a Gemini API key. Not the same as semantic search being on.
+        embeddingProvider:
+          type: string
+          enum:
+            - gemini
+            - local
+            - off
+          description: "Active embedding backend: `gemini` with a key, `local` (bundled bge-small-en-v1.5) without one, `off` when `embeddingProvider: off` is set."
+        semanticAvailable:
+          type: boolean
+          description: Whether semantic and hybrid modes embed the query. False when embeddings are off or the local model failed to load; those modes then fall back to FTS.
       required:
         - chunks
         - geminiConfigured
+        - embeddingProvider
+        - semanticAvailable
       description: Code index status for a project.
     CodeRagErrorResponse:
       type: object
@@ -24428,299 +24768,6 @@ components:
         - sessionId
         - agentId
       description: Voting scaffolder session spawned successfully.
-    WikiPage:
-      type: object
-      properties:
-        id:
-          type: string
-        project_id:
-          type: string
-        title:
-          type: string
-        slug:
-          type: string
-        content:
-          type: string
-        category:
-          type: string
-        updated_by:
-          type: string
-        created_at:
-          type: string
-        updated_at:
-          type: string
-        source_file:
-          type: object
-          nullable: true
-          properties:
-            id:
-              type: string
-            path:
-              type: string
-          required:
-            - id
-            - path
-          description: Set when the page is generated from an uploaded wiki file. Such pages are read-only; PUT returns 409 `file_backed_page`.
-      required:
-        - id
-        - project_id
-        - title
-        - slug
-        - content
-        - category
-        - updated_by
-        - created_at
-        - updated_at
-      description: A wiki page row (includes full content).
-    WikiPageListItem:
-      type: object
-      properties:
-        id:
-          type: string
-        project_id:
-          type: string
-        title:
-          type: string
-        slug:
-          type: string
-        category:
-          type: string
-        updated_by:
-          type: string
-        created_at:
-          type: string
-        updated_at:
-          type: string
-      required:
-        - id
-        - project_id
-        - title
-        - slug
-        - category
-        - updated_by
-        - created_at
-        - updated_at
-      description: A wiki page list item (content omitted for payload size). Returned by `GET /wiki` bare and `?category=` paths.
-    WikiSearchHit:
-      allOf:
-        - $ref: "#/components/schemas/WikiPageListItem"
-        - type: object
-          properties:
-            snippet:
-              type: string
-            rank:
-              type: number
-      description: A wiki page returned from the legacy FTS5 search path (`GET /wiki?q=`). Adds the highlighted `snippet` and bm25-ish `rank`. Content is not included.
-    WikiHybridSearchResult:
-      type: object
-      properties:
-        id:
-          type: string
-        project_id:
-          type: string
-        title:
-          type: string
-        slug:
-          type: string
-        category:
-          type: string
-        updated_by:
-          type: string
-        created_at:
-          type: string
-        updated_at:
-          type: string
-        score:
-          type: number
-        ftsScore:
-          type: number
-        semanticScore:
-          type: number
-        matchedChunk:
-          type: string
-        snippet:
-          type: string
-      required:
-        - id
-        - project_id
-        - title
-        - slug
-        - category
-        - updated_by
-        - created_at
-        - updated_at
-        - score
-      description: A hit from the hybrid/semantic/fts wiki search. `score` is the blended ranking; `ftsScore` / `semanticScore` are the per-mode components; `matchedChunk` is the highest-scoring chunk on the page (semantic / hybrid only).
-    WikiSearchResponse:
-      type: object
-      properties:
-        mode:
-          type: string
-          enum:
-            - hybrid
-            - semantic
-            - fts
-        query:
-          type: string
-        geminiConfigured:
-          type: boolean
-        results:
-          type: array
-          items:
-            $ref: "#/components/schemas/WikiHybridSearchResult"
-      required:
-        - mode
-        - geminiConfigured
-        - results
-      description: Envelope returned by `GET /wiki/search`. `geminiConfigured` reports whether the server has a Gemini API key (semantic + hybrid modes fall back to FTS when false).
-    WikiBackfillResult:
-      type: object
-      properties:
-        projectId:
-          type: string
-        total:
-          type: integer
-        embedded:
-          type: integer
-        skipped:
-          type: integer
-        errors:
-          type: array
-          items:
-            type: object
-            properties:
-              pageId:
-                type: string
-              error:
-                type: string
-            required:
-              - pageId
-              - error
-      required:
-        - projectId
-        - total
-        - embedded
-        - skipped
-        - errors
-      description: Result of a project-wide wiki re-embedding pass. `total` is the count of pages scanned; `embedded` increments per successfully chunk-and-embed; `skipped` counts pages skipped because the embed client could not be invoked; `errors` lists per-page failures.
-    WikiErrorResponse:
-      type: object
-      properties:
-        error:
-          type: string
-        details:
-          type: array
-          items:
-            type: object
-            properties:
-              path:
-                type: array
-                items:
-                  anyOf:
-                    - type: string
-                    - type: number
-              message:
-                type: string
-            required:
-              - path
-              - message
-      required:
-        - error
-      description: Error envelope. `details` is populated for 400 schema-validation errors with one entry per failing Zod issue.
-    WikiDocumentBackfillResult:
-      type: object
-      properties:
-        skipped:
-          type: boolean
-        reason:
-          type: string
-        reused:
-          type: boolean
-        sessionId:
-          type: string
-        agentId:
-          type: string
-        queued:
-          type: integer
-      required:
-        - skipped
-      description: "Result of an on-demand wiki documentation backfill. `skipped: true` with `reason: none_undocumented` means the Done column has no remaining undocumented cards. Otherwise a docs-agent session was started (or reused) and `queued` is how many cards were handed to it."
-    WikiScanResult:
-      type: object
-      properties:
-        reused:
-          type: boolean
-        sessionId:
-          type: string
-        agentId:
-          type: string
-        pageCount:
-          type: integer
-        maxChanges:
-          type: integer
-      required:
-        - reused
-        - sessionId
-        - agentId
-        - pageCount
-        - maxChanges
-      description: A docs-agent scan session was started (or an already-running scan was reused). `pageCount` is how many wiki pages existed when the scan was queued.
-    WikiFile:
-      type: object
-      properties:
-        id:
-          type: string
-        project_id:
-          type: string
-        folder:
-          type: string
-          description: Slash-separated folder path; empty for root.
-        filename:
-          type: string
-        path:
-          type: string
-          description: "`folder/filename`."
-        content_type:
-          type: string
-        size_bytes:
-          type: integer
-        storage_key:
-          type: string
-        page_id:
-          type: string
-          nullable: true
-        page_slug:
-          type: string
-          nullable: true
-          description: Slug of the wiki page holding the extracted text.
-        extracted_chars:
-          type: integer
-        truncated:
-          type: integer
-        uploaded_by:
-          type: string
-          nullable: true
-        created_at:
-          type: string
-        updated_at:
-          type: string
-      required:
-        - id
-        - project_id
-        - folder
-        - filename
-        - path
-        - content_type
-        - size_bytes
-        - storage_key
-        - page_id
-        - page_slug
-        - extracted_chars
-        - truncated
-        - uploaded_by
-        - created_at
-        - updated_at
-      description: An uploaded wiki file. Its extracted text lives in the linked wiki page (category `documents`), which FTS, embeddings, and RAG index.
     EpicPullsResponse:
       type: object
       properties:
@@ -36209,12 +36256,784 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/wiki:
+    get:
+      tags:
+        - Wiki
+      summary: List wiki pages (optionally filtered or FTS-searched)
+      description: When `?q=` is set, returns FTS5 hits (`WikiSearchHit[]` — list-item fields + `snippet` + `rank`, no `content`). When `?category=` is set, returns pages in that category (`WikiPageListItem[]`, no `content`). Otherwise returns every page in the project (`WikiPageListItem[]`, no `content`). `limit` only applies to the `?q=` path; the bare and category responses are unpaginated. Invalid `?limit=` values (non-numeric) and other schema violations return 400.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: false
+          name: q
+          in: query
+        - schema:
+            type: string
+          required: false
+          name: category
+          in: query
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          required: false
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Wiki pages (shape depends on the query params — see description).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WikiPageListItem"
+        "400":
+          description: Query parameter validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+    post:
+      tags:
+        - Wiki
+      summary: Create a wiki page
+      description: Slug is derived from `title` via lowercase + non-alphanumeric squash. Returns 409 when the resulting slug collides with an existing page on the same project.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                content:
+                  type: string
+                category:
+                  type: string
+                updatedBy:
+                  type: string
+              required:
+                - title
+      responses:
+        "201":
+          description: New page.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiPage"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "409":
+          description: Slug collision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/search:
+    get:
+      tags:
+        - Wiki
+      summary: Search wiki pages (hybrid / semantic / fts)
+      description: Defaults to hybrid mode. Falls back to pure FTS when the Gemini API key is missing or the query embedding fails. Returns an empty `results` array for blank queries so the caller can branch on configuration without a separate health probe. Invalid `?limit=` values (non-numeric) and unknown `?mode=` values return 400.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: false
+          name: q
+          in: query
+        - schema:
+            type: string
+            enum:
+              - hybrid
+              - semantic
+              - fts
+          required: false
+          name: mode
+          in: query
+        - schema:
+            type: integer
+            minimum: 0
+            exclusiveMinimum: true
+          required: false
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Search envelope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiSearchResponse"
+        "400":
+          description: Query parameter validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "500":
+          description: Underlying search or embedding error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/reembed:
+    post:
+      tags:
+        - Wiki
+      summary: Re-embed every page in the project
+      description: "Idempotent: re-runs the chunk + embed pipeline for every page in the project with the active embedding provider. Provider and model switches already re-embed stale pages in the background; this is the synchronous manual run."
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Backfill report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiBackfillResult"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "500":
+          description: Backfill failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "503":
+          description: Embeddings are off or the local model is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/document-backfill:
+    post:
+      tags:
+        - Wiki
+      summary: Start an on-demand wiki documentation backfill
+      description: Spawns the project docs agent to review the oldest undocumented Done cards. This is not a scheduled drain; call it when an operator asks to backfill. New work is documented automatically when a PR merges (if a docs agent exists and the linked card is still undocumented). `documented = 1` means reviewed for the wiki, not that the card has its own article.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 25
+                  description: Max undocumented Done cards to hand the docs agent this run (default 10, cap 25). Oldest first. The agent writes at most one page then stops; remaining cards in the batch are skip-marked when trivial.
+      responses:
+        "200":
+          description: Existing backfill session reused, or nothing left to review.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiDocumentBackfillResult"
+        "201":
+          description: Docs session started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiDocumentBackfillResult"
+        "400":
+          description: Validation failed (invalid limit).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Project or docs agent not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "409":
+          description: Backfill skipped for another reason.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/scan:
+    post:
+      tags:
+        - Wiki
+      summary: Scan the codebase and docs for wiki updates
+      description: Spawns the project docs agent to audit the wiki against the current codebase and in-repo documentation. The agent adds missing pages and fixes stale ones, capped at `maxChanges` page writes. A second call while a scan is running returns the running session instead of starting another.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxChanges:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  description: Max page writes (creates + updates) the docs agent may make this run (default 5, cap 20).
+      responses:
+        "200":
+          description: A scan is already running; its session is returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiScanResult"
+        "201":
+          description: Scan session started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiScanResult"
+        "400":
+          description: Validation failed (invalid maxChanges).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Project or docs agent not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "409":
+          description: Scan could not be started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/categories:
+    get:
+      tags:
+        - Wiki
+      summary: List known wiki categories
+      description: Returns the in-code list of categories (`general`, `api-docs`, `architecture`, `conventions`, `test-patterns`, `troubleshooting`, `onboarding`). The persistence layer accepts any string today; this list is purely a UI hint.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Known categories.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+                  enum:
+                    - general
+                    - api-docs
+                    - architecture
+                    - conventions
+                    - test-patterns
+                    - troubleshooting
+                    - onboarding
+                    - documents
+  /api/projects/{projectId}/wiki/{slug}:
+    get:
+      tags:
+        - Wiki
+      summary: Get a single wiki page by slug
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Wiki page slug (URL-safe).
+          required: true
+          description: Wiki page slug (URL-safe).
+          name: slug
+          in: path
+      responses:
+        "200":
+          description: Page row.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiPage"
+        "404":
+          description: Page not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+    put:
+      tags:
+        - Wiki
+      summary: Update a wiki page
+      description: Partial update. Omitted fields keep their current value. Renaming `title` may change the slug; collisions return 409.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Wiki page slug (URL-safe).
+          required: true
+          description: Wiki page slug (URL-safe).
+          name: slug
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                content:
+                  type: string
+                category:
+                  type: string
+                updatedBy:
+                  type: string
+      responses:
+        "200":
+          description: Updated page.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiPage"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Page not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "409":
+          description: Slug collision after rename.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+    delete:
+      tags:
+        - Wiki
+      summary: Delete a wiki page
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Wiki page slug (URL-safe).
+          required: true
+          description: Wiki page slug (URL-safe).
+          name: slug
+          in: path
+      responses:
+        "200":
+          description: Acknowledgment.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "404":
+          description: Page not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki-files:
+    get:
+      tags:
+        - Wiki
+      summary: List uploaded wiki files
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Only list files directly in this folder. Omit to list every file.
+          required: false
+          description: Only list files directly in this folder. Omit to list every file.
+          name: folder
+          in: query
+      responses:
+        "200":
+          description: Files, ordered by folder then filename.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WikiFile"
+        "400":
+          description: Invalid folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+    post:
+      tags:
+        - Wiki
+      summary: Upload a file into a wiki folder
+      description: Raw request body is the file bytes. Text is extracted (PDF, DOCX, Markdown, HTML, plain-text formats) into a linked wiki page with category `documents`, so the document is searchable and used for RAG. Re-uploading the same `folder` + `filename` replaces the file and rewrites the page in place.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: filename
+          in: query
+        - schema:
+            type: string
+          required: false
+          name: folder
+          in: query
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+              description: Raw file bytes.
+      responses:
+        "200":
+          description: Existing file replaced.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  file:
+                    $ref: "#/components/schemas/WikiFile"
+                  page:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      slug:
+                        type: string
+                      title:
+                        type: string
+                    required:
+                      - id
+                      - slug
+                      - title
+                  replaced:
+                    type: boolean
+                required:
+                  - file
+                  - page
+                  - replaced
+        "201":
+          description: New file stored and indexed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  file:
+                    $ref: "#/components/schemas/WikiFile"
+                  page:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      slug:
+                        type: string
+                      title:
+                        type: string
+                    required:
+                      - id
+                      - slug
+                      - title
+                  replaced:
+                    type: boolean
+                required:
+                  - file
+                  - page
+                  - replaced
+        "400":
+          description: Missing filename, bad folder, empty body, or rejected executable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "413":
+          description: File too large, or it expands past the extraction limits.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "415":
+          description: Unsupported file type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "422":
+          description: The file could not be parsed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "503":
+          description: Upload capacity is saturated. Retry after the `Retry-After` header (seconds); `code` is `busy`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki-files/{fileId}/download:
+    get:
+      tags:
+        - Wiki
+      summary: Download the original bytes of an uploaded wiki file
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: fileId
+          in: path
+      responses:
+        "200":
+          description: File bytes with the stored content type.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: File not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "503":
+          description: Download capacity is saturated. Retry after `Retry-After` seconds.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki-files/{fileId}:
+    patch:
+      tags:
+        - Wiki
+      summary: Move an uploaded wiki file to another folder
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: fileId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folder:
+                  type: string
+                  description: Destination folder path; empty string for root.
+              required:
+                - folder
+      responses:
+        "200":
+          description: Updated file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiFile"
+        "400":
+          description: Invalid folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: File not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "409":
+          description: A file with that name already exists in the destination folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+    delete:
+      tags:
+        - Wiki
+      summary: Delete an uploaded wiki file and its indexed page
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: fileId
+          in: path
+      responses:
+        "200":
+          description: Acknowledgment.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "404":
+          description: File not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
   /api/projects/{projectId}/code-index:
     post:
       tags:
         - Code RAG
       summary: Index (or incrementally re-index) the project source tree
-      description: "Walks the project checkout (`project.cwd`), embeds eligible source files into chunk-level vectors, and refreshes the FTS index. Idempotent: unchanged files (matched by content hash) are skipped and deleted files are pruned (pruning is skipped when the scan is capped by `maxFiles`, i.e. `truncated: true`). Invalid `maxFiles` (non-positive or > 20000) returns 400. Returns 503 when no Gemini embedding key is configured."
+      description: "Walks the project checkout (`project.cwd`), embeds eligible source files into chunk-level vectors, and refreshes the FTS index. Idempotent: unchanged files (matched by content hash) are skipped and deleted files are pruned (pruning is skipped when the scan is capped by `maxFiles`, i.e. `truncated: true`). Invalid `maxFiles` (non-positive or > 20000) returns 400. Files embedded by a different model are re-embedded. Returns 503 when embeddings are off or the local model is unavailable."
       parameters:
         - schema:
             type: string
@@ -36260,7 +37079,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CodeRagErrorResponse"
         "503":
-          description: Gemini embedding key not configured.
+          description: Embeddings are off or the local model is unavailable.
           content:
             application/json:
               schema:
@@ -77738,775 +78557,3 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VotingWizardErrorResponse"
-  /api/projects/{projectId}/wiki:
-    get:
-      tags:
-        - Wiki
-      summary: List wiki pages (optionally filtered or FTS-searched)
-      description: When `?q=` is set, returns FTS5 hits (`WikiSearchHit[]` — list-item fields + `snippet` + `rank`, no `content`). When `?category=` is set, returns pages in that category (`WikiPageListItem[]`, no `content`). Otherwise returns every page in the project (`WikiPageListItem[]`, no `content`). `limit` only applies to the `?q=` path; the bare and category responses are unpaginated. Invalid `?limit=` values (non-numeric) and other schema violations return 400.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: false
-          name: q
-          in: query
-        - schema:
-            type: string
-          required: false
-          name: category
-          in: query
-        - schema:
-            type: integer
-            minimum: 0
-            exclusiveMinimum: true
-          required: false
-          name: limit
-          in: query
-      responses:
-        "200":
-          description: Wiki pages (shape depends on the query params — see description).
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/WikiPageListItem"
-        "400":
-          description: Query parameter validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Project not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-    post:
-      tags:
-        - Wiki
-      summary: Create a wiki page
-      description: Slug is derived from `title` via lowercase + non-alphanumeric squash. Returns 409 when the resulting slug collides with an existing page on the same project.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title:
-                  type: string
-                  minLength: 1
-                content:
-                  type: string
-                category:
-                  type: string
-                updatedBy:
-                  type: string
-              required:
-                - title
-      responses:
-        "201":
-          description: New page.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiPage"
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Project not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "409":
-          description: Slug collision.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki/search:
-    get:
-      tags:
-        - Wiki
-      summary: Search wiki pages (hybrid / semantic / fts)
-      description: Defaults to hybrid mode. Falls back to pure FTS when the Gemini API key is missing or the query embedding fails. Returns an empty `results` array for blank queries so the caller can branch on configuration without a separate health probe. Invalid `?limit=` values (non-numeric) and unknown `?mode=` values return 400.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: false
-          name: q
-          in: query
-        - schema:
-            type: string
-            enum:
-              - hybrid
-              - semantic
-              - fts
-          required: false
-          name: mode
-          in: query
-        - schema:
-            type: integer
-            minimum: 0
-            exclusiveMinimum: true
-          required: false
-          name: limit
-          in: query
-      responses:
-        "200":
-          description: Search envelope.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiSearchResponse"
-        "400":
-          description: Query parameter validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Project not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "500":
-          description: Underlying search or embedding error.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki/reembed:
-    post:
-      tags:
-        - Wiki
-      summary: Re-embed every page in the project
-      description: "Idempotent: re-runs the chunk + embed pipeline for every page in the project. Useful after provisioning the Gemini API key for the first time or after changing the embedding model."
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-      responses:
-        "200":
-          description: Backfill report.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiBackfillResult"
-        "404":
-          description: Project not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "500":
-          description: Backfill failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "503":
-          description: Gemini API key not configured.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki/document-backfill:
-    post:
-      tags:
-        - Wiki
-      summary: Start an on-demand wiki documentation backfill
-      description: Spawns the project docs agent to review the oldest undocumented Done cards. This is not a scheduled drain; call it when an operator asks to backfill. New work is documented automatically when a PR merges (if a docs agent exists and the linked card is still undocumented). `documented = 1` means reviewed for the wiki, not that the card has its own article.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                limit:
-                  type: integer
-                  minimum: 1
-                  maximum: 25
-                  description: Max undocumented Done cards to hand the docs agent this run (default 10, cap 25). Oldest first. The agent writes at most one page then stops; remaining cards in the batch are skip-marked when trivial.
-      responses:
-        "200":
-          description: Existing backfill session reused, or nothing left to review.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiDocumentBackfillResult"
-        "201":
-          description: Docs session started.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiDocumentBackfillResult"
-        "400":
-          description: Validation failed (invalid limit).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Project or docs agent not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "409":
-          description: Backfill skipped for another reason.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki/scan:
-    post:
-      tags:
-        - Wiki
-      summary: Scan the codebase and docs for wiki updates
-      description: Spawns the project docs agent to audit the wiki against the current codebase and in-repo documentation. The agent adds missing pages and fixes stale ones, capped at `maxChanges` page writes. A second call while a scan is running returns the running session instead of starting another.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                maxChanges:
-                  type: integer
-                  minimum: 1
-                  maximum: 20
-                  description: Max page writes (creates + updates) the docs agent may make this run (default 5, cap 20).
-      responses:
-        "200":
-          description: A scan is already running; its session is returned.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiScanResult"
-        "201":
-          description: Scan session started.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiScanResult"
-        "400":
-          description: Validation failed (invalid maxChanges).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Project or docs agent not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "409":
-          description: Scan could not be started.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki/categories:
-    get:
-      tags:
-        - Wiki
-      summary: List known wiki categories
-      description: Returns the in-code list of categories (`general`, `api-docs`, `architecture`, `conventions`, `test-patterns`, `troubleshooting`, `onboarding`). The persistence layer accepts any string today; this list is purely a UI hint.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-      responses:
-        "200":
-          description: Known categories.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: string
-                  enum:
-                    - general
-                    - api-docs
-                    - architecture
-                    - conventions
-                    - test-patterns
-                    - troubleshooting
-                    - onboarding
-                    - documents
-  /api/projects/{projectId}/wiki/{slug}:
-    get:
-      tags:
-        - Wiki
-      summary: Get a single wiki page by slug
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-        - schema:
-            type: string
-            description: Wiki page slug (URL-safe).
-          required: true
-          description: Wiki page slug (URL-safe).
-          name: slug
-          in: path
-      responses:
-        "200":
-          description: Page row.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiPage"
-        "404":
-          description: Page not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-    put:
-      tags:
-        - Wiki
-      summary: Update a wiki page
-      description: Partial update. Omitted fields keep their current value. Renaming `title` may change the slug; collisions return 409.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-        - schema:
-            type: string
-            description: Wiki page slug (URL-safe).
-          required: true
-          description: Wiki page slug (URL-safe).
-          name: slug
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title:
-                  type: string
-                  minLength: 1
-                content:
-                  type: string
-                category:
-                  type: string
-                updatedBy:
-                  type: string
-      responses:
-        "200":
-          description: Updated page.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiPage"
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Page not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "409":
-          description: Slug collision after rename.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-    delete:
-      tags:
-        - Wiki
-      summary: Delete a wiki page
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-        - schema:
-            type: string
-            description: Wiki page slug (URL-safe).
-          required: true
-          description: Wiki page slug (URL-safe).
-          name: slug
-          in: path
-      responses:
-        "200":
-          description: Acknowledgment.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  ok:
-                    type: boolean
-                    enum:
-                      - true
-                required:
-                  - ok
-        "404":
-          description: Page not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki-files:
-    get:
-      tags:
-        - Wiki
-      summary: List uploaded wiki files
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-        - schema:
-            type: string
-            description: Only list files directly in this folder. Omit to list every file.
-          required: false
-          description: Only list files directly in this folder. Omit to list every file.
-          name: folder
-          in: query
-      responses:
-        "200":
-          description: Files, ordered by folder then filename.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/WikiFile"
-        "400":
-          description: Invalid folder.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Project not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-    post:
-      tags:
-        - Wiki
-      summary: Upload a file into a wiki folder
-      description: Raw request body is the file bytes. Text is extracted (PDF, DOCX, Markdown, HTML, plain-text formats) into a linked wiki page with category `documents`, so the document is searchable and used for RAG. Re-uploading the same `folder` + `filename` replaces the file and rewrites the page in place.
-      parameters:
-        - schema:
-            type: string
-            description: Project ID (slug).
-          required: true
-          description: Project ID (slug).
-          name: projectId
-          in: path
-        - schema:
-            type: string
-            minLength: 1
-          required: true
-          name: filename
-          in: query
-        - schema:
-            type: string
-          required: false
-          name: folder
-          in: query
-      requestBody:
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
-              description: Raw file bytes.
-      responses:
-        "200":
-          description: Existing file replaced.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  file:
-                    $ref: "#/components/schemas/WikiFile"
-                  page:
-                    type: object
-                    properties:
-                      id:
-                        type: string
-                      slug:
-                        type: string
-                      title:
-                        type: string
-                    required:
-                      - id
-                      - slug
-                      - title
-                  replaced:
-                    type: boolean
-                required:
-                  - file
-                  - page
-                  - replaced
-        "201":
-          description: New file stored and indexed.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  file:
-                    $ref: "#/components/schemas/WikiFile"
-                  page:
-                    type: object
-                    properties:
-                      id:
-                        type: string
-                      slug:
-                        type: string
-                      title:
-                        type: string
-                    required:
-                      - id
-                      - slug
-                      - title
-                  replaced:
-                    type: boolean
-                required:
-                  - file
-                  - page
-                  - replaced
-        "400":
-          description: Missing filename, bad folder, empty body, or rejected executable.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: Project not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "413":
-          description: File too large, or it expands past the extraction limits.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "415":
-          description: Unsupported file type.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "422":
-          description: The file could not be parsed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "503":
-          description: Upload capacity is saturated. Retry after the `Retry-After` header (seconds); `code` is `busy`.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki-files/{fileId}/download:
-    get:
-      tags:
-        - Wiki
-      summary: Download the original bytes of an uploaded wiki file
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: fileId
-          in: path
-      responses:
-        "200":
-          description: File bytes with the stored content type.
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "404":
-          description: File not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "503":
-          description: Download capacity is saturated. Retry after `Retry-After` seconds.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-  /api/projects/{projectId}/wiki-files/{fileId}:
-    patch:
-      tags:
-        - Wiki
-      summary: Move an uploaded wiki file to another folder
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: fileId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                folder:
-                  type: string
-                  description: Destination folder path; empty string for root.
-              required:
-                - folder
-      responses:
-        "200":
-          description: Updated file.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiFile"
-        "400":
-          description: Invalid folder.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "404":
-          description: File not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-        "409":
-          description: A file with that name already exists in the destination folder.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
-    delete:
-      tags:
-        - Wiki
-      summary: Delete an uploaded wiki file and its indexed page
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: fileId
-          in: path
-      responses:
-        "200":
-          description: Acknowledgment.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  ok:
-                    type: boolean
-                    enum:
-                      - true
-                required:
-                  - ok
-        "404":
-          description: File not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WikiErrorResponse"

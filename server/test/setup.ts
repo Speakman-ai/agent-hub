@@ -190,6 +190,27 @@ cp.execFileSync = makeGuard('execFileSync', cp.execFileSync);
 const { installTestNetworkGuard } = await import('./network-guard.js');
 installTestNetworkGuard();
 
+// The local embedding model downloads ~34 MB from the Hugging Face Hub and
+// runs ONNX inference in a worker thread, where the fetch guard above does not
+// reach. Tests get a runner that always fails, so a test with no Gemini key
+// takes the FTS fallback. Inject a fake with `setEmbedClient(...)` or
+// `createLocalEmbedClient({ createRunner })` instead.
+vi.mock('../local-embeddings.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../local-embeddings.js')>();
+  return {
+    ...actual,
+    createWorkerRunner: () => ({
+      embed: () =>
+        Promise.reject(
+          new Error(
+            '[test/setup] the real local embedding model is forbidden in tests; inject a fake client or runner',
+          ),
+        ),
+      dispose: () => {},
+    }),
+  };
+});
+
 // Async DB read facade: route handlers migrated to the reader pool (Phase-2
 // async-DB) call the facade instead of a synchronous SELECT. In tests we
 // install the synchronous-backed facade so those handlers run without spawning
