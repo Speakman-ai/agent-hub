@@ -33,7 +33,7 @@ export interface AddProjectDialogProps {
   onAdded: (projectId: string) => void;
   /** The local Open Folder flow. Absent hides that choice. */
   onOpenFolder?: () => void;
-  /** Create a new project on this Hub (the web app). Absent hides that choice. */
+  /** Start the guided new project flow. Absent hides that choice. */
   onNewProject?: () => void;
   /** Import an existing repository on this Hub (the web app). Absent hides that choice. */
   onImportProject?: () => void;
@@ -397,7 +397,7 @@ export default function AddProjectDialog({
                 <span>
                   <span className="block text-sm font-medium">New project</span>
                   <span className="block text-xs text-gray-500">
-                    Start a project on this Hub with a guided setup.
+                    Start a project from scratch with a guided setup.
                   </span>
                 </span>
               </button>
@@ -731,9 +731,9 @@ export default function AddProjectDialog({
 }
 
 /**
- * Which choices the Add project dialog offers. The desktop app opens a folder
- * or adds a project from a Hub; the web app creates or imports a project on
- * its own Hub.
+ * Which choices the Add project dialog offers. Both apps create a new project
+ * through the guided flow. The desktop app also opens a folder or adds a
+ * project from a Hub; the web app also imports a repository on its own Hub.
  */
 export function addProjectDialogChoices(opts: {
   desktop: boolean;
@@ -745,7 +745,11 @@ export function addProjectDialogChoices(opts: {
   'fromHubAvailable' | 'onOpenFolder' | 'onNewProject' | 'onImportProject'
 > {
   if (opts.desktop) {
-    return { fromHubAvailable: true, onOpenFolder: opts.openFolder };
+    return {
+      fromHubAvailable: true,
+      onOpenFolder: opts.openFolder,
+      onNewProject: opts.newProject,
+    };
   }
   return {
     fromHubAvailable: false,

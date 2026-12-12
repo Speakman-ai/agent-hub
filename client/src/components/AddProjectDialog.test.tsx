@@ -417,7 +417,7 @@ describe('Add project choices per app', () => {
     expect(h.importProject).toHaveBeenCalledOnce();
   });
 
-  it('offers Open a folder and From a Hub in the desktop app', () => {
+  it('offers New project, Open a folder and From a Hub in the desktop app', () => {
     mocked.listRemoteHubs.mockResolvedValue({ hubs: [], reuseCandidates: [] });
     const h = handlers();
     render(
@@ -429,8 +429,21 @@ describe('Add project choices per app', () => {
       />,
     );
     expect(screen.getByTestId('add-project-from-hub')).toBeInTheDocument();
-    expect(screen.queryByTestId('add-project-new')).toBeNull();
+    expect(screen.queryByTestId('add-project-import')).toBeNull();
     fireEvent.click(screen.getByTestId('add-project-open-folder'));
     expect(h.openFolder).toHaveBeenCalledOnce();
+    cleanup();
+    const onClose = vi.fn();
+    render(
+      <AddProjectDialog
+        projects={[]}
+        onAdded={vi.fn()}
+        onClose={onClose}
+        {...addProjectDialogChoices({ desktop: true, ...h })}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('add-project-new'));
+    expect(h.newProject).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
