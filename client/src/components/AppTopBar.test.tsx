@@ -62,9 +62,11 @@ describe('AppTopBar', () => {
     expect(
       within(group)
         .getAllByRole('button')
-        .map((b) => b.textContent),
+        .map((b) => b.getAttribute('aria-label') ?? b.textContent),
     ).toEqual(['Chat', 'Code', 'Board', 'Repository']);
     expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true');
+    // Below md the Repository button reads Repo; its name stays Repository.
+    expect(screen.getByRole('button', { name: 'Repository' })).toHaveTextContent('RepoRepository');
     fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     fireEvent.click(screen.getByRole('button', { name: 'Code' }));
     fireEvent.click(screen.getByRole('button', { name: 'Repository' }));
@@ -109,7 +111,7 @@ describe('AppTopBar', () => {
     expect(
       within(group)
         .getAllByRole('button')
-        .map((b) => b.textContent),
+        .map((b) => b.getAttribute('aria-label') ?? b.textContent),
     ).toEqual(['Hub', 'Chat', 'Code', 'Board', 'Repository']);
     const hub = screen.getByTestId('code-view-toggle-hub');
     expect(hub).toHaveAttribute('aria-pressed', 'false');
@@ -130,7 +132,7 @@ describe('AppTopBar', () => {
     expect(
       within(group)
         .getAllByRole('button')
-        .map((b) => b.textContent),
+        .map((b) => b.getAttribute('aria-label') ?? b.textContent),
     ).toEqual(['Hub']);
   });
 
@@ -157,5 +159,18 @@ describe('AppTopBar', () => {
     expect((bar.firstElementChild as HTMLElement).style.paddingLeft).toBe('68px');
     expect(screen.getByRole('button', { name: 'Settings' })).toHaveClass('electron-no-drag');
     expect(screen.getByTestId('code-view-toggle').parentElement).toHaveClass('electron-no-drag');
+  });
+
+  it('draws status actions directly left of Settings', () => {
+    renderBar({ actions: <span data-testid="status-action">status</span> });
+    const actions = screen.getByTestId('topbar-actions');
+    expect(actions).toContainElement(screen.getByTestId('status-action'));
+    expect(actions).toHaveClass('electron-no-drag');
+    expect(actions.nextElementSibling).toBe(screen.getByTestId('topbar-settings'));
+  });
+
+  it('renders no actions slot without actions', () => {
+    renderBar();
+    expect(screen.queryByTestId('topbar-actions')).not.toBeInTheDocument();
   });
 });

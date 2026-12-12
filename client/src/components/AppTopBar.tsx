@@ -1,5 +1,7 @@
+import type { ReactNode } from 'react';
 import { Menu, Settings } from 'lucide-react';
 import { layout } from '@shared/designTokens';
+import { TOP_BAR_ACTIONS_SHOWN } from '../utils/topBarActions';
 import BrandLogo from './BrandLogo';
 import ProjectSwitcher, { type SwitcherProjectRow } from './ProjectSwitcher';
 import SessionPicker, { type PickerSession } from './SessionPicker';
@@ -36,6 +38,7 @@ export default function AppTopBar({
   codeDisabledReason = null,
   onOpenSettings,
   settingsActive = false,
+  actions,
   onToggleSidebar,
   onOpenHub,
   hubActive = false,
@@ -59,6 +62,8 @@ export default function AppTopBar({
   codeDisabledReason?: string | null;
   onOpenSettings: () => void;
   settingsActive?: boolean;
+  /** Controls drawn left of the Settings gear (connection status, inbox, bug report). */
+  actions?: ReactNode;
   onToggleSidebar?: () => void;
   /** Opens the Server Agent; the sidebar then lists the Hub destinations. */
   onOpenHub?: () => void;
@@ -142,6 +147,16 @@ export default function AppTopBar({
         className="flex shrink-0 items-center justify-end gap-1 sm:min-w-0"
         style={insets ? { paddingRight: insets.paddingRight - 12 } : undefined}
       >
+        {actions && (
+          <div
+            className={`electron-no-drag hidden shrink-0 items-center gap-0.5 ${
+              desktop ? TOP_BAR_ACTIONS_SHOWN.desktop : TOP_BAR_ACTIONS_SHOWN.web
+            }`}
+            data-testid="topbar-actions"
+          >
+            {actions}
+          </div>
+        )}
         <button
           type="button"
           onClick={onOpenSettings}

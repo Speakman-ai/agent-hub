@@ -82,6 +82,7 @@ import Sidebar from './components/Sidebar';
 import SimpleRoster from './components/SimpleRoster';
 import { readSelectedOrganization, writeSelectedOrganization } from './utils/sidebarOrgSections';
 import NotificationBell, { NOTIFICATION_WS_EVENT } from './components/NotificationBell';
+import TopBarStatusActions from './components/TopBarStatusActions';
 import type { NotificationTarget } from './utils/notificationTarget';
 import BrandLogo from './components/BrandLogo';
 import { layout as layoutTokens } from '@shared/designTokens';
@@ -95,6 +96,7 @@ import {
   repositoryTabRoute,
 } from './components/codeview/sessionViews';
 import AppTopBar from './components/AppTopBar';
+import { topBarActionsQuery } from './utils/topBarActions';
 import type { DestinationBadge, SidebarProjectPagesModel } from './components/SidebarProjectPages';
 import type { PickerSession } from './components/SessionPicker';
 import {
@@ -656,6 +658,9 @@ function HubApp({
   const [sessionConsultMode, setSessionConsultMode] = useState(false);
   const [currentView, setCurrentView] = useState(initialNavigation.view);
   const narrowViewport = useMediaQuery(NARROW_VIEWPORT_QUERY);
+  const topBarFitsActions = useMediaQuery(
+    topBarActionsQuery(typeof window !== 'undefined' && !!window.electronAPI?.isElectron),
+  );
   const [hubPane, setHubPane] = useState<HubWorkspacePane>(() =>
     parseHubPane(initialNavigation.hubPane || hubPaneFromLegacyView(initialNavigation.view)),
   );
@@ -8471,6 +8476,10 @@ function HubApp({
         },
       }
     : null;
+  const appTopBarShown = shellMode === 'hub' && !isWizardView(currentView);
+  // When the top bar is too narrow for them, status, inbox and bug report stay in
+  // the sidebar (a drawer on phones).
+  const statusInTopBar = appTopBarShown && topBarFitsActions;
   const appTopBar = (
     <AppTopBar
       desktop={isElectron}
@@ -8495,6 +8504,20 @@ function HubApp({
       codeDisabledReason={sessionInTopBarProject ? codeView.codeDisabledReason : null}
       onOpenSettings={() => navigateTo('settings')}
       settingsActive={currentView.startsWith('settings')}
+      actions={
+        statusInTopBar && (
+          <TopBarStatusActions
+            connected={connected}
+            reconnecting={reconnecting}
+            projects={projects}
+            onOpenNotificationTarget={openNotificationTarget}
+            onOpenNotificationSettings={openNotificationSettings}
+            bugReportProjectId={currentProjectId}
+            bugReportAgentId={activeAgentId}
+            onToast={showToast}
+          />
+        )
+      }
       onToggleSidebar={() => setSidebarOpen((prev: any) => !prev)}
       onOpenHub={() => {
         navigateTo('hub', 'agent');
@@ -8755,7 +8778,7 @@ function HubApp({
       }
     >
       {/* The app top bar; in Electron it is also the draggable title bar. */}
-      {shellMode === 'hub' && !isWizardView(currentView)
+      {appTopBarShown
         ? appTopBar
         : isElectron && (
             <div
@@ -8807,13 +8830,15 @@ function HubApp({
             >
               <MessageCircle size={18} />
             </button>
-            <NotificationBell
-              placement="right"
-              testIdPrefix="rail-notification-bell"
-              projects={projects}
-              onOpenTarget={openNotificationTarget}
-              onOpenSettings={openNotificationSettings}
-            />
+            {!statusInTopBar && (
+              <NotificationBell
+                placement="right"
+                testIdPrefix="rail-notification-bell"
+                projects={projects}
+                onOpenTarget={openNotificationTarget}
+                onOpenSettings={openNotificationSettings}
+              />
+            )}
           </div>
         )}
 
@@ -8939,6 +8964,7 @@ function HubApp({
                 onOpenSimpleView={openSimpleView}
                 onOpenNotificationTarget={openNotificationTarget}
                 onOpenNotificationSettings={openNotificationSettings}
+                statusInTopBar={statusInTopBar}
                 isLoading={sidebarDataLoading}
                 projects={projects}
                 agents={agents}
