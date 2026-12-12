@@ -245,6 +245,91 @@ export function resolveForwardProjectId(
   return forward.projectId || agentProjectId(forward.agentId) || '';
 }
 
+interface ForwardTargetProject {
+  id: string;
+  remoteLink?: {
+    hubUrl?: string | null;
+    projectId?: string | null;
+    gateway?: boolean | null;
+  } | null;
+}
+
+interface ForwardTargetAgent {
+  id: string;
+  projectId?: string | null;
+}
+
+const HUB_AGENT_ID_RE = /^hub~[0-9a-f]{12}~(.+)$/;
+
+function gatewayLink(
+  project: ForwardTargetProject | null | undefined,
+): { hubUrl: string; projectId: string } | null {
+  const link = project?.remoteLink;
+  if (!link?.gateway || !link.hubUrl || !link.projectId) return null;
+  return { hubUrl: link.hubUrl.replace(/\/+$/, '').toLowerCase(), projectId: link.projectId };
+}
+
+/**
+ * The project and agent a forward starts with, as the server this client
+ * talks to names them. A card in a chat served by a Hub through the desktop
+ * gateway carries that Hub's ids inside its message text, which the gateway
+ * never rewrites: there a Hub project id becomes the local project linking it
+ * (the chat's own first, since an archived local copy can share the Hub's id),
+ * and a Hub agent id becomes its namespaced row (`hub~<hub key>~<agent>`).
+ * Everywhere else this is `resolveForwardProjectId` with the agent unchanged.
+ */
+export function resolveForwardTarget(
+  forward: Pick<ExtractedForward, 'projectId' | 'agentId'>,
+  context: {
+    chatProjectId?: string | null;
+    projects?: ReadonlyArray<ForwardTargetProject> | null;
+    agents?: ReadonlyArray<ForwardTargetAgent> | null;
+  },
+): { projectId: string; agentId: string } {
+  const projects = context.projects ?? [];
+  const agents = context.agents ?? [];
+  const agentProjectId = (agentId: string) => agents.find((a) => a?.id === agentId)?.projectId;
+  const chatProject = context.chatProjectId
+    ? projects.find((p) => p?.id === context.chatProjectId)
+    : undefined;
+  const chatLink = gatewayLink(chatProject);
+  if (!chatProject || !chatLink) {
+    return {
+      projectId: resolveForwardProjectId(forward, agentProjectId),
+      agentId: forward.agentId,
+    };
+  }
+
+  // Linked projects on the chat's Hub, the chat's own first.
+  const onHub = [
+    chatProject,
+    ...projects.filter(
+      (p) => p !== chatProject && p?.id && gatewayLink(p)?.hubUrl === chatLink.hubUrl,
+    ),
+  ];
+  const namespaced = HUB_AGENT_ID_RE.exec(forward.agentId) ? forward.agentId : null;
+  const hubAgentIn = (projectId: string): string | null => {
+    if (namespaced) return agentProjectId(namespaced) === projectId ? namespaced : null;
+    const row = agents.find(
+      (a) => a?.projectId === projectId && HUB_AGENT_ID_RE.exec(a.id)?.[1] === forward.agentId,
+    );
+    return row?.id ?? null;
+  };
+
+  let projectId = '';
+  if (forward.projectId) {
+    const byLocalId = onHub.find((p) => p.id === forward.projectId);
+    const byHubId = onHub.find((p) => gatewayLink(p)?.projectId === forward.projectId);
+    // The Hub id wins: a local project with that id is the archived pre-link copy.
+    projectId = byHubId?.id ?? byLocalId?.id ?? forward.projectId;
+  } else {
+    projectId =
+      onHub.find((p) => hubAgentIn(p.id))?.id ?? resolveForwardProjectId(forward, agentProjectId);
+  }
+  const agentId = hubAgentIn(projectId) ?? forward.agentId;
+  return { projectId, agentId };
+}
+
 /** String-aware `{...}` parse starting at `start`, which must be `{`. */
 function parseJsonObject(text: string, start: number): { value: unknown; end: number } | null {
   if (text[start] !== '{') return null;

@@ -20,7 +20,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   SESSION_FORWARD_MODE_OPTIONS,
   parseSessionForwardMode,
-  resolveForwardProjectId,
+  resolveForwardTarget,
   sessionForwardModeLabel,
   sessionForwardModesFor,
   sessionForwardStorageKey,
@@ -74,6 +74,13 @@ export const forwardDock = createSessionForwardDock();
  * stays in its message, so a surface with no dock never loses one.
  */
 export const SessionForwardDockContext = createContext(false);
+
+/**
+ * The project of the chat the cards sit in. A desktop chat served by a Hub
+ * names the Hub's ids in its cards; this lets the card map them to the
+ * linked local project (`resolveForwardTarget`).
+ */
+export const SessionForwardChatProjectContext = createContext<string | null>(null);
 
 function cardKeys(
   sessionId: string | null | undefined,
@@ -157,10 +164,12 @@ export default function SessionForwardCard({
   projects?: any[];
   onOpenSession?: (agentId: string, sessionId: string) => void;
 }) {
-  const projectId = resolveForwardProjectId(
-    forward,
-    (agentId) => (agents || []).find((agent: any) => agent?.id === agentId)?.projectId,
-  );
+  const chatProjectId = useContext(SessionForwardChatProjectContext);
+  const { projectId, agentId: targetAgentId } = resolveForwardTarget(forward, {
+    chatProjectId,
+    projects,
+    agents,
+  });
   const targetProject = (projects || []).find((project: any) => project?.id === projectId);
   const allowedModes = sessionForwardModesFor(
     targetProject ? isWorkflowProject(targetProject) : null,
@@ -231,9 +240,9 @@ export default function SessionForwardCard({
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const toAgent = (agents || []).find(
-    (agent: any) => agent?.id === (record?.agentId || forward.agentId),
+    (agent: any) => agent?.id === (record?.agentId || targetAgentId),
   );
-  const toName = toAgent?.name || record?.agentId || forward.agentId;
+  const toName = toAgent?.name || record?.agentId || targetAgentId;
 
   useEffect(() => {
     let cancelled = false;
@@ -268,7 +277,7 @@ export default function SessionForwardCard({
       });
       const request = {
         prompt: forward.prompt,
-        agentId: forward.agentId,
+        agentId: targetAgentId,
         name: forward.name,
         mode: ship,
         ...(modeChosen ? { modeChosen: true } : {}),
@@ -279,7 +288,7 @@ export default function SessionForwardCard({
         : await api.dispatchSession(projectId, request);
       const next: ForwardRecord = {
         sessionId: started.sessionId,
-        agentId: started.agentId || forward.agentId,
+        agentId: started.agentId || targetAgentId,
         name: started.name || forward.name,
         mode: startedForwardMode(started.mode, ship),
       };
@@ -299,7 +308,7 @@ export default function SessionForwardCard({
     if (!serverStarted || !hydrated || record || pending) return;
     const next: ForwardRecord = {
       sessionId: serverStarted.sessionId,
-      agentId: serverStarted.agentId || forward.agentId,
+      agentId: serverStarted.agentId || targetAgentId,
       name: serverStarted.name || forward.name,
       mode: parseSessionForwardMode(serverStarted.mode),
     };
@@ -309,7 +318,7 @@ export default function SessionForwardCard({
       });
     }
     forwardStore.succeed(identity, next);
-  }, [serverStarted, hydrated, record, pending, storageKey, identity, forward]);
+  }, [serverStarted, hydrated, record, pending, storageKey, identity, forward, targetAgentId]);
 
   const counting =
     deadline != null && orchestrating && hydrated && !record && !dismissed && !serverCancelled;

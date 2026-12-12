@@ -46,6 +46,7 @@ const {
   SessionForwardDock,
   SessionForwardDockContext,
   SessionForwardSourceMachineContext,
+  SessionForwardChatProjectContext,
 } = await import('./SessionForwardCard');
 
 const forward: ExtractedForward = {
@@ -269,6 +270,46 @@ describe('SessionForwardCard', () => {
       },
       { parentSessionId: 'hub-1' },
     );
+  });
+
+  it('starts a card from a Hub-linked desktop chat in the linked project, not the archived copy', async () => {
+    dispatchSession.mockResolvedValue({
+      sessionId: 'sess-hub',
+      agentId: 'hub~0123456789ab~agent-hub-ops',
+      projectId: 'agent-hub-2',
+      name: 'Triage',
+      skippedSkills: [],
+      ref: '',
+    });
+    // The archived pre-link copy keeps the Hub project's id; the linked one is the chat's.
+    const projects = [
+      { id: 'agent-hub', mode: 'dev' },
+      {
+        id: 'agent-hub-2',
+        mode: 'workflow',
+        remoteLink: { hubUrl: 'https://hub.example.com', projectId: 'agent-hub', gateway: true },
+      },
+    ];
+    const agents = [
+      { id: 'agent-hub-ops', name: 'Archived Ops', projectId: 'agent-hub' },
+      { id: 'hub~0123456789ab~agent-hub-ops', name: 'Hub Ops', projectId: 'agent-hub-2' },
+    ];
+    render(
+      <SessionForwardChatProjectContext.Provider value="agent-hub-2">
+        <SessionForwardCard
+          forward={{ ...forward, projectId: 'agent-hub', agentId: 'agent-hub-ops' }}
+          projects={projects}
+          agents={agents}
+        />
+      </SessionForwardChatProjectContext.Provider>,
+    );
+    expect(screen.getByText('For Hub Ops')).toBeTruthy();
+    const select = screen.getByTestId('session-forward-mode') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.value)).toEqual(['consult']);
+    fireEvent.click(screen.getByTestId('session-forward'));
+    await waitFor(() => expect(dispatchSession).toHaveBeenCalledTimes(1));
+    expect(dispatchSession.mock.calls[0][0]).toBe('agent-hub-2');
+    expect(dispatchSession.mock.calls[0][1].agentId).toBe('hub~0123456789ab~agent-hub-ops');
   });
 
   it('keeps the ship levels for a dev project', () => {

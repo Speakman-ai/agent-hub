@@ -119,6 +119,7 @@ import {
   SessionForwardDockContext,
   setSessionForwardPressedHereHandler,
   SessionForwardSourceMachineContext,
+  SessionForwardChatProjectContext,
 } from './components/SessionForwardCard';
 import MessageInput from './components/MessageInput';
 import AgentSwitcher from './components/AgentSwitcher';
@@ -10354,41 +10355,59 @@ function HubApp({
                                       : null
                                   }
                                 >
-                                  <SessionForwardDockContext.Provider value>
-                                    {nonQueued.map((msg: any) =>
-                                      msg.role === 'assistant' ? (
-                                        <SessionTail
-                                          key={msg.id}
-                                          message={msg}
-                                          events={eventsByMessage[msg.id]}
-                                          agentColor={msg.agent_color || chatAccentColor}
-                                          agentName={activeAgent?.name}
-                                          onEventsLoaded={handleEventsLoaded}
-                                          onAskSubmit={handleAskSubmit}
-                                          onCredentialSubmit={handleCredentialSubmit}
-                                          askSubmittedIds={askSubmitted}
-                                          fromAgent={activeAgent}
-                                          agents={agents}
-                                          projects={projects}
-                                          sessionHandoffs={sessionHandoffs}
-                                          sessionDelegations={delegations[activeSessionId]}
-                                          delegationDispatchError={
-                                            delegationDispatchErrors[activeSessionId]
-                                          }
-                                          onOpenSession={handleOpenHandoffSession}
-                                          browserScreenshots={
-                                            browserScreensBySession[activeSessionId]?.[msg.id] ?? {}
-                                          }
-                                          hideStatus={shellMode === 'simple'}
-                                        />
-                                      ) : focusedRunMessageId === msg.id ? (
-                                        <div
-                                          key={msg.id}
-                                          data-run-focus={msg.id}
-                                          data-testid="finalize-run-focus"
-                                          className="rounded-xl ring-2 ring-amber-400/70"
-                                        >
+                                  <SessionForwardChatProjectContext.Provider
+                                    value={activeChatProject?.id ?? null}
+                                  >
+                                    <SessionForwardDockContext.Provider value>
+                                      {nonQueued.map((msg: any) =>
+                                        msg.role === 'assistant' ? (
+                                          <SessionTail
+                                            key={msg.id}
+                                            message={msg}
+                                            events={eventsByMessage[msg.id]}
+                                            agentColor={msg.agent_color || chatAccentColor}
+                                            agentName={activeAgent?.name}
+                                            onEventsLoaded={handleEventsLoaded}
+                                            onAskSubmit={handleAskSubmit}
+                                            onCredentialSubmit={handleCredentialSubmit}
+                                            askSubmittedIds={askSubmitted}
+                                            fromAgent={activeAgent}
+                                            agents={agents}
+                                            projects={projects}
+                                            sessionHandoffs={sessionHandoffs}
+                                            sessionDelegations={delegations[activeSessionId]}
+                                            delegationDispatchError={
+                                              delegationDispatchErrors[activeSessionId]
+                                            }
+                                            onOpenSession={handleOpenHandoffSession}
+                                            browserScreenshots={
+                                              browserScreensBySession[activeSessionId]?.[msg.id] ??
+                                              {}
+                                            }
+                                            hideStatus={shellMode === 'simple'}
+                                          />
+                                        ) : focusedRunMessageId === msg.id ? (
+                                          <div
+                                            key={msg.id}
+                                            data-run-focus={msg.id}
+                                            data-testid="finalize-run-focus"
+                                            className="rounded-xl ring-2 ring-amber-400/70"
+                                          >
+                                            <ChatMessage
+                                              message={msg}
+                                              agentColor={chatAccentColor}
+                                              projectId={activeChatProject?.id}
+                                              hosted={activeChatProject?.gitHost === 'agenthub'}
+                                              onOpenPrDetail={handleOpenPrDetail}
+                                              onStartFollowUp={() =>
+                                                handleStartFollowUpSession(activeSessionId)
+                                              }
+                                              onAskAgent={askAgentFromChat}
+                                            />
+                                          </div>
+                                        ) : (
                                           <ChatMessage
+                                            key={msg.id}
                                             message={msg}
                                             agentColor={chatAccentColor}
                                             projectId={activeChatProject?.id}
@@ -10399,148 +10418,135 @@ function HubApp({
                                             }
                                             onAskAgent={askAgentFromChat}
                                           />
-                                        </div>
-                                      ) : (
-                                        <ChatMessage
-                                          key={msg.id}
-                                          message={msg}
-                                          agentColor={chatAccentColor}
-                                          projectId={activeChatProject?.id}
-                                          hosted={activeChatProject?.gitHost === 'agenthub'}
-                                          onOpenPrDetail={handleOpenPrDetail}
-                                          onStartFollowUp={() =>
-                                            handleStartFollowUpSession(activeSessionId)
-                                          }
-                                          onAskAgent={askAgentFromChat}
+                                        ),
+                                      )}
+                                      {activeSessionId &&
+                                      activeChatProject?.id &&
+                                      !chatProjectIsWorkflow ? (
+                                        <FinalizeChecksLiveBlock
+                                          sessionId={activeSessionId}
+                                          projectId={activeChatProject.id}
                                         />
-                                      ),
-                                    )}
-                                    {activeSessionId &&
-                                    activeChatProject?.id &&
-                                    !chatProjectIsWorkflow ? (
-                                      <FinalizeChecksLiveBlock
-                                        sessionId={activeSessionId}
-                                        projectId={activeChatProject.id}
-                                      />
-                                    ) : null}
-                                    {sessionRoundProcessing && (
-                                      <div className="px-3 md:px-0 mb-3 max-w-[95%] sm:max-w-[90%] mx-auto">
-                                        <div className="text-xs text-amber-400/90 bg-amber-950/20 border border-amber-800/40 rounded-lg px-3 py-2">
-                                          Multi-agent round in progress…
-                                        </div>
-                                      </div>
-                                    )}
-                                    {activeSessionId &&
-                                      (backgroundShellsBySession[activeSessionId]?.length ?? 0) >
-                                        0 && (
+                                      ) : null}
+                                      {sessionRoundProcessing && (
                                         <div className="px-3 md:px-0 mb-3 max-w-[95%] sm:max-w-[90%] mx-auto">
-                                          <BackgroundShellsPanel
-                                            sessionId={activeSessionId}
-                                            shells={backgroundShellsBySession[activeSessionId]}
-                                            onOpenTerminal={(shellId) => {
-                                              setTerminalPaneOpenBySession((prev: any) => ({
-                                                ...prev,
-                                                [activeSessionId]: true,
-                                              }));
-                                              setDiffPaneOpenBySession((prev: any) => ({
-                                                ...prev,
-                                                [activeSessionId]: false,
-                                              }));
-                                              setArtifactsPaneOpenBySession((prev: any) => ({
-                                                ...prev,
-                                                [activeSessionId]: false,
-                                              }));
-                                              if (shellId) {
-                                                setTerminalActiveTabBySession((prev) => ({
-                                                  ...prev,
-                                                  [activeSessionId]: shellId,
-                                                }));
-                                              }
-                                            }}
-                                          />
+                                          <div className="text-xs text-amber-400/90 bg-amber-950/20 border border-amber-800/40 rounded-lg px-3 py-2">
+                                            Multi-agent round in progress…
+                                          </div>
                                         </div>
                                       )}
-                                    {activeSessionId && (
-                                      <div className="px-3 md:px-0 mb-3 max-w-[95%] sm:max-w-[90%] mx-auto empty:hidden">
-                                        <GoogleChatDraftsPanel sessionId={activeSessionId} />
-                                      </div>
-                                    )}
-                                    {/* Streaming assistant turn — always render via
+                                      {activeSessionId &&
+                                        (backgroundShellsBySession[activeSessionId]?.length ?? 0) >
+                                          0 && (
+                                          <div className="px-3 md:px-0 mb-3 max-w-[95%] sm:max-w-[90%] mx-auto">
+                                            <BackgroundShellsPanel
+                                              sessionId={activeSessionId}
+                                              shells={backgroundShellsBySession[activeSessionId]}
+                                              onOpenTerminal={(shellId) => {
+                                                setTerminalPaneOpenBySession((prev: any) => ({
+                                                  ...prev,
+                                                  [activeSessionId]: true,
+                                                }));
+                                                setDiffPaneOpenBySession((prev: any) => ({
+                                                  ...prev,
+                                                  [activeSessionId]: false,
+                                                }));
+                                                setArtifactsPaneOpenBySession((prev: any) => ({
+                                                  ...prev,
+                                                  [activeSessionId]: false,
+                                                }));
+                                                if (shellId) {
+                                                  setTerminalActiveTabBySession((prev) => ({
+                                                    ...prev,
+                                                    [activeSessionId]: shellId,
+                                                  }));
+                                                }
+                                              }}
+                                            />
+                                          </div>
+                                        )}
+                                      {activeSessionId && (
+                                        <div className="px-3 md:px-0 mb-3 max-w-[95%] sm:max-w-[90%] mx-auto empty:hidden">
+                                          <GoogleChatDraftsPanel sessionId={activeSessionId} />
+                                        </div>
+                                      )}
+                                      {/* Streaming assistant turn — always render via
                                     SessionTail (Cursor-style thin stripe). The legacy
                                     heavy grey cross-agent bubble was removed from web:
                                     it mistriggered whenever the streaming agent differed
                                     from the active agent and dumped raw narration text.
                                     Mobile keeps its own StreamingMessage bubble.
                                     Hub reuses the same liveStreamingAssistantTurn. */}
-                                    {liveStreamingAssistantTurn}
-                                    {doneVerifyLogBySession[activeSessionId] && (
-                                      <div className="px-4 max-w-[95%] sm:max-w-[90%] mx-auto mb-2">
-                                        <div className="rounded-lg border border-amber-600/40 bg-amber-950/25 px-3 py-2">
-                                          <div className="text-xs font-semibold text-amber-100/90 mb-1">
-                                            Pre-done verification
+                                      {liveStreamingAssistantTurn}
+                                      {doneVerifyLogBySession[activeSessionId] && (
+                                        <div className="px-4 max-w-[95%] sm:max-w-[90%] mx-auto mb-2">
+                                          <div className="rounded-lg border border-amber-600/40 bg-amber-950/25 px-3 py-2">
+                                            <div className="text-xs font-semibold text-amber-100/90 mb-1">
+                                              Pre-done verification
+                                            </div>
+                                            <pre className="text-[11px] text-gray-300 whitespace-pre-wrap font-mono max-h-72 overflow-y-auto leading-relaxed">
+                                              {doneVerifyLogBySession[activeSessionId]}
+                                            </pre>
                                           </div>
-                                          <pre className="text-[11px] text-gray-300 whitespace-pre-wrap font-mono max-h-72 overflow-y-auto leading-relaxed">
-                                            {doneVerifyLogBySession[activeSessionId]}
-                                          </pre>
                                         </div>
-                                      </div>
-                                    )}
-                                    {/* Delegation panel — shows when a lead agent delegates to sub-agents */}
-                                    {delegations[activeSessionId] &&
-                                      delegations[activeSessionId].tasks.length > 0 && (
-                                        <div className="px-4 max-w-[95%] sm:max-w-[90%]">
-                                          <DelegationPanel
-                                            delegations={delegations[activeSessionId].tasks}
+                                      )}
+                                      {/* Delegation panel — shows when a lead agent delegates to sub-agents */}
+                                      {delegations[activeSessionId] &&
+                                        delegations[activeSessionId].tasks.length > 0 && (
+                                          <div className="px-4 max-w-[95%] sm:max-w-[90%]">
+                                            <DelegationPanel
+                                              delegations={delegations[activeSessionId].tasks}
+                                              sessionId={activeSessionId}
+                                              throttled={throttle[activeSessionId]?.active}
+                                              onCancel={(sid: any) =>
+                                                send({ type: 'delegation_cancel', sessionId: sid })
+                                              }
+                                            />
+                                          </div>
+                                        )}
+                                      {/* Resolve PR sessions fix an existing PR — never offer Create PR / merge here */}
+                                      {changesReady[activeSessionId] &&
+                                        !streamingMsgId &&
+                                        !chatProjectIsWorkflow &&
+                                        activeResolvePrBannerInfo && (
+                                          <ResolveSessionPrBanner
+                                            prUrl={activeResolvePrBannerInfo.prUrl}
+                                            prNumber={activeResolvePrBannerInfo.prNumber}
+                                            branchLabel={changesReady[activeSessionId]?.branch}
                                             sessionId={activeSessionId}
-                                            throttled={throttle[activeSessionId]?.active}
-                                            onCancel={(sid: any) =>
-                                              send({ type: 'delegation_cancel', sessionId: sid })
-                                            }
+                                            onOpenPrDetail={handleOpenPrDetail}
+                                            onDismiss={(sessionId: any) => {
+                                              setChangesReady((prev: any) => {
+                                                const next = { ...prev };
+                                                delete next[sessionId];
+                                                return next;
+                                              });
+                                            }}
                                           />
-                                        </div>
-                                      )}
-                                    {/* Resolve PR sessions fix an existing PR — never offer Create PR / merge here */}
-                                    {changesReady[activeSessionId] &&
-                                      !streamingMsgId &&
-                                      !chatProjectIsWorkflow &&
-                                      activeResolvePrBannerInfo && (
-                                        <ResolveSessionPrBanner
-                                          prUrl={activeResolvePrBannerInfo.prUrl}
-                                          prNumber={activeResolvePrBannerInfo.prNumber}
-                                          branchLabel={changesReady[activeSessionId]?.branch}
-                                          sessionId={activeSessionId}
-                                          onOpenPrDetail={handleOpenPrDetail}
-                                          onDismiss={(sessionId: any) => {
-                                            setChangesReady((prev: any) => {
-                                              const next = { ...prev };
-                                              delete next[sessionId];
-                                              return next;
-                                            });
-                                          }}
-                                        />
-                                      )}
-                                    {/* Open Session forward cards stay at the end until launched or dismissed */}
-                                    <SessionForwardDock
-                                      chatSessionId={activeSessionId}
-                                      agents={agents}
-                                      projects={projects}
-                                      onOpenSession={handleOpenHandoffSession}
-                                    />
-                                    {/* Queued messages always render at the very bottom */}
-                                    {queued.map((msg: any) => (
-                                      <ChatMessage
-                                        key={msg.id}
-                                        message={{ ...msg, queued: true }}
-                                        agentColor={chatAccentColor}
-                                        projectId={activeChatProject?.id}
-                                        onDequeue={handleDequeue}
-                                        onEditQueued={handleEditQueuedMessage}
-                                        onEditInComposer={handleEditInComposer}
-                                        onInterrupt={handleInterruptQueuedMessage}
-                                        inFlightWhileStreaming={isProcessing}
+                                        )}
+                                      {/* Open Session forward cards stay at the end until launched or dismissed */}
+                                      <SessionForwardDock
+                                        chatSessionId={activeSessionId}
+                                        agents={agents}
+                                        projects={projects}
+                                        onOpenSession={handleOpenHandoffSession}
                                       />
-                                    ))}
-                                  </SessionForwardDockContext.Provider>
+                                      {/* Queued messages always render at the very bottom */}
+                                      {queued.map((msg: any) => (
+                                        <ChatMessage
+                                          key={msg.id}
+                                          message={{ ...msg, queued: true }}
+                                          agentColor={chatAccentColor}
+                                          projectId={activeChatProject?.id}
+                                          onDequeue={handleDequeue}
+                                          onEditQueued={handleEditQueuedMessage}
+                                          onEditInComposer={handleEditInComposer}
+                                          onInterrupt={handleInterruptQueuedMessage}
+                                          inFlightWhileStreaming={isProcessing}
+                                        />
+                                      ))}
+                                    </SessionForwardDockContext.Provider>
+                                  </SessionForwardChatProjectContext.Provider>
                                 </SessionForwardSourceMachineContext.Provider>
                               );
                             })()}

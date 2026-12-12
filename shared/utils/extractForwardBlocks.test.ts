@@ -4,6 +4,7 @@ import {
   extractForwardBlocks,
   initialSessionForwardMode,
   resolveForwardProjectId,
+  resolveForwardTarget,
   sessionForwardModesFor,
   sessionForwardStorageKey,
 } from './extractForwardBlocks.js';
@@ -107,6 +108,81 @@ describe('resolveForwardProjectId', () => {
     expect(resolveForwardProjectId({ projectId: 'other', agentId: 'ada' }, lookup)).toBe('other');
     expect(resolveForwardProjectId({ projectId: '', agentId: 'ada' }, lookup)).toBe('app');
     expect(resolveForwardProjectId({ projectId: '', agentId: 'ghost' }, lookup)).toBe('');
+  });
+});
+
+describe('resolveForwardTarget', () => {
+  const HUB = 'https://Hub.example.com/';
+  const KEY = 'hub~0123456789ab~';
+  const link = (projectId: string) => ({ hubUrl: HUB, projectId, gateway: true });
+
+  it('maps Hub ids in a desktop-linked chat to the linked local project and agent', () => {
+    const projects = [
+      { id: 'agent-hub-local', remoteLink: link('agent-hub') },
+      { id: 'other-local', remoteLink: link('other') },
+    ];
+    const agents = [
+      { id: `${KEY}agent-hub-dev`, projectId: 'agent-hub-local' },
+      { id: `${KEY}other-dev`, projectId: 'other-local' },
+    ];
+    const ctx = { chatProjectId: 'agent-hub-local', projects, agents };
+    expect(resolveForwardTarget({ projectId: 'agent-hub', agentId: 'agent-hub-dev' }, ctx)).toEqual(
+      { projectId: 'agent-hub-local', agentId: `${KEY}agent-hub-dev` },
+    );
+    // A block that names no project resolves through the Hub agent's row.
+    expect(resolveForwardTarget({ projectId: '', agentId: 'other-dev' }, ctx)).toEqual({
+      projectId: 'other-local',
+      agentId: `${KEY}other-dev`,
+    });
+    // Another project on the same Hub.
+    expect(resolveForwardTarget({ projectId: 'other', agentId: 'other-dev' }, ctx)).toEqual({
+      projectId: 'other-local',
+      agentId: `${KEY}other-dev`,
+    });
+  });
+
+  it('prefers the linked project over an archived local copy with the Hub id', () => {
+    const projects = [
+      // The pre-link copy keeps the id the Hub project uses.
+      { id: 'agent-hub' },
+      { id: 'agent-hub-2', remoteLink: link('agent-hub') },
+    ];
+    const agents = [
+      { id: 'agent-hub-dev', projectId: 'agent-hub' },
+      { id: `${KEY}agent-hub-dev`, projectId: 'agent-hub-2' },
+    ];
+    expect(
+      resolveForwardTarget(
+        { projectId: 'agent-hub', agentId: 'agent-hub-dev' },
+        { chatProjectId: 'agent-hub-2', projects, agents },
+      ),
+    ).toEqual({ projectId: 'agent-hub-2', agentId: `${KEY}agent-hub-dev` });
+  });
+
+  it('leaves ids unchanged when the chat is not gateway-linked', () => {
+    const projects = [{ id: 'app' }, { id: 'agent-hub-2', remoteLink: link('app') }];
+    const agents = [{ id: 'ada', projectId: 'app' }];
+    expect(
+      resolveForwardTarget(
+        { projectId: 'app', agentId: 'ada' },
+        { chatProjectId: 'app', projects, agents },
+      ),
+    ).toEqual({ projectId: 'app', agentId: 'ada' });
+    expect(resolveForwardTarget({ projectId: '', agentId: 'ada' }, { projects, agents })).toEqual({
+      projectId: 'app',
+      agentId: 'ada',
+    });
+    // A link without the gateway flag is not served by the Hub.
+    expect(
+      resolveForwardTarget(
+        { projectId: 'app', agentId: 'ada' },
+        {
+          chatProjectId: 'x',
+          projects: [{ id: 'x', remoteLink: { hubUrl: HUB, projectId: 'app', gateway: false } }],
+          agents,
+        },
+      ),
+    ).toEqual({ projectId: 'app', agentId: 'ada' });
   });
 });
 
