@@ -45,8 +45,8 @@ let request: supertest.Agent;
 let projectId: string;
 
 beforeAll(async () => {
-  // Force the env var so `isGeminiConfigured()` returns true. The injected
-  // client never actually uses the key.
+  // Force the env var so the Gemini provider is active. The injected client
+  // never actually uses the key.
   process.env.GEMINI_API_KEY = 'test-key';
   setEmbedClient(bagOfWordsClient());
 
@@ -161,7 +161,7 @@ describe('POST /api/projects/:projectId/wiki/reembed', () => {
     expect(res.body.errors).toEqual([]);
   });
 
-  it('returns 503 when Gemini is not configured', async () => {
+  it('re-embeds with the local model when no Gemini key is configured', async () => {
     const prevEnv = process.env.GEMINI_API_KEY;
     const cfg = (await import('../config.js')).default as {
       geminiApiKey: string | null;
@@ -170,11 +170,36 @@ describe('POST /api/projects/:projectId/wiki/reembed', () => {
     delete process.env.GEMINI_API_KEY;
     cfg.geminiApiKey = null;
     try {
-      const res = await request.post(`/api/projects/${projectId}/wiki/reembed`).expect(503);
-      expect(res.body.error).toMatch(/Gemini/i);
+      const res = await request.post(`/api/projects/${projectId}/wiki/reembed`).expect(200);
+      expect(res.body.embedded).toBeGreaterThanOrEqual(3);
+      const search = await request
+        .get(`/api/projects/${projectId}/wiki/search?q=migrations`)
+        .expect(200);
+      expect(search.body).toMatchObject({
+        geminiConfigured: false,
+        embeddingProvider: 'local',
+        semanticAvailable: true,
+      });
     } finally {
       if (prevEnv) process.env.GEMINI_API_KEY = prevEnv;
       cfg.geminiApiKey = prevCfg;
+    }
+  });
+
+  it('returns 503 when embeddings are turned off', async () => {
+    const cfg = (await import('../config.js')).default as { embeddingProvider: string };
+    const prev = cfg.embeddingProvider;
+    cfg.embeddingProvider = 'off';
+    try {
+      const res = await request.post(`/api/projects/${projectId}/wiki/reembed`).expect(503);
+      expect(res.body.error).toMatch(/unavailable/i);
+      const search = await request
+        .get(`/api/projects/${projectId}/wiki/search?q=migrations`)
+        .expect(200);
+      expect(search.body).toMatchObject({ embeddingProvider: 'off', semanticAvailable: false });
+      expect(search.body.results.length).toBeGreaterThan(0);
+    } finally {
+      cfg.embeddingProvider = prev;
     }
   });
 });

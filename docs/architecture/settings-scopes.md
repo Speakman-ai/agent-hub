@@ -65,6 +65,7 @@ Global service keys moved out of Account into Hub admin / Global API Keys. The r
 | `emailLogoEnabled`                 | Hub admin     |
 | `openaiApiKey`                     | Hub admin     |
 | `geminiApiKey`                     | Hub admin     |
+| `embeddingProvider`                | Hub admin     |
 | `xaiApiKey`                        | Hub admin     |
 | `transcriptionProvider`            | Hub admin     |
 | `codexProfile`                     | This computer |

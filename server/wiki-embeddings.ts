@@ -3,9 +3,12 @@
  *
  * - Chunker splits markdown into overlapping ~char-sized chunks (char count is a
  *   close-enough proxy for tokens at our scale; ~4 chars per token).
- * - `embedTexts` calls Gemini's `gemini-embedding-001` REST endpoint (or whichever
- *   model is configured via `GEMINI_EMBED_MODEL`). Swappable via
- *   `setEmbedClient` so tests don't hit the network.
+ * - Two embedding providers (`embedding-provider.ts`): Gemini's
+ *   `gemini-embedding-001` REST endpoint (or `GEMINI_EMBED_MODEL`) when a key
+ *   is configured, otherwise the bundled local model (`local-embeddings.ts`).
+ *   Each stored row is tagged with the model that produced it, and search only
+ *   reads rows of the active model. Swappable via `setEmbedClient` so tests
+ *   don't hit the network.
  *   NOTE: the legacy `text-embedding-004` model was shut down on 2026-01-14
  *   (https://ai.google.dev/gemini-api/docs/deprecations) and started
  *   returning 404 NOT_FOUND on `v1beta`. `gemini-embedding-001` is the
@@ -24,10 +27,19 @@
  * doesn't matter as long as the db isn't moved to a different-endian machine,
  * which is not a realistic concern.
  */
+import crypto from 'crypto';
 import { db, stmts } from './db.js';
 import type Database from 'better-sqlite3';
 import type { Stmts, WikiPageRow } from './types.js';
 import config from './config.js';
+import { resolveEmbeddingProvider, type EmbeddingProvider } from './embedding-provider.js';
+import {
+  LOCAL_MODEL_TAG,
+  LocalEmbeddingsUnavailableError,
+  createLocalEmbedClient,
+  createWorkerRunner,
+  localModelCacheDir,
+} from './local-embeddings.js';
 
 // Types
 
@@ -85,6 +97,10 @@ export type SearchMode = 'hybrid' | 'semantic' | 'fts';
 
 const DEFAULT_CHUNK_CHARS = 3000; // ~750 tokens
 const DEFAULT_OVERLAP_CHARS = 400; // ~100 tokens
+// The local model reads at most 512 tokens per input; larger chunks would be
+// truncated, so it gets ~450-token chunks.
+export const LOCAL_CHUNK_CHARS = 1800;
+export const LOCAL_OVERLAP_CHARS = 300;
 
 /**
  * Split a markdown blob into overlapping chunks. Prefers paragraph boundaries
@@ -198,12 +214,10 @@ function resolveApiKey(): string {
 }
 
 /**
- * Default network-backed client. Uses `batchEmbedContents` to embed up to ~100
- * texts per request (Gemini's default per-call cap is generous for our scale).
- * Callers must have an API key configured — otherwise we throw
- * `MissingGeminiKeyError` which embedPage / backfill handles as a "skip".
+ * Gemini client. Uses `batchEmbedContents` to embed up to ~100 texts per
+ * request. Throws `MissingGeminiKeyError` without an API key.
  */
-export const defaultEmbedClient: EmbedClient = {
+export const geminiEmbedClient: EmbedClient = {
   async embedTexts(texts: string[], taskType: EmbedTaskType = 'RETRIEVAL_DOCUMENT') {
     if (texts.length === 0) return [];
     const apiKey = resolveApiKey();
@@ -242,6 +256,40 @@ export const defaultEmbedClient: EmbedClient = {
   },
 };
 
+export const localEmbedClient = createLocalEmbedClient({
+  createRunner: () => createWorkerRunner(localModelCacheDir(config.dataDir)),
+});
+
+/** Embedding model tag of a provider, as stored in the `model` column. */
+export function modelTagFor(provider: EmbeddingProvider): string | null {
+  if (provider === 'gemini') return DEFAULT_MODEL;
+  if (provider === 'local') return LOCAL_MODEL_TAG;
+  return null;
+}
+
+/** Model whose rows search reads and new embeds write; null when embeddings are off. */
+export function activeModelTag(): string | null {
+  return modelTagFor(resolveEmbeddingProvider());
+}
+
+const offEmbedClient: EmbedClient = {
+  embedTexts: () => Promise.reject(new Error('Embeddings are turned off (embeddingProvider: off)')),
+};
+
+/** The client that produces vectors for `modelTagFor(provider)`. */
+export function clientForProvider(provider: EmbeddingProvider): EmbedClient {
+  if (provider === 'gemini') return geminiEmbedClient;
+  if (provider === 'local') return localEmbedClient;
+  return offEmbedClient;
+}
+
+/** Dispatches to the active provider's client, re-resolved on every call. */
+export const defaultEmbedClient: EmbedClient = {
+  embedTexts(texts, taskType) {
+    return clientForProvider(resolveEmbeddingProvider()).embedTexts(texts, taskType);
+  },
+};
+
 let activeEmbedClient: EmbedClient = defaultEmbedClient;
 
 export function setEmbedClient(client: EmbedClient | null): void {
@@ -252,6 +300,7 @@ export function getEmbedClient(): EmbedClient {
   return activeEmbedClient;
 }
 
+/** True when the host has a Gemini API key, whichever provider is active. */
 export function isGeminiConfigured(): boolean {
   try {
     resolveApiKey();
@@ -259,6 +308,69 @@ export function isGeminiConfigured(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * True when semantic search can run now: a provider is active and, for the
+ * local model, no recent load failure is inside its retry window.
+ */
+export function isSemanticSearchAvailable(): boolean {
+  return availableFor(resolveEmbeddingProvider(), activeEmbedClient);
+}
+
+function availableFor(provider: EmbeddingProvider, client: EmbedClient): boolean {
+  if (provider === 'off') return false;
+  // The retry window belongs to the bundled client; an injected one is trusted.
+  if (provider === 'local' && client === defaultEmbedClient) return localEmbedClient.isUsable();
+  return true;
+}
+
+export interface PinnedEmbedder {
+  provider: EmbeddingProvider;
+  /** Tag written with, and read back by, this embedder's vectors. */
+  model: string;
+  client: EmbedClient;
+}
+
+/**
+ * Resolve the provider once for a whole operation (one page, one index run,
+ * one search) and bind its client to its model tag. Calls that awaited across
+ * a provider switch would otherwise embed with the new provider and store or
+ * compare under the old tag. An injected client (tests) is used as is.
+ * Returns null when embeddings are off or unavailable.
+ */
+export function pinEmbedder(client: EmbedClient = activeEmbedClient): PinnedEmbedder | null {
+  const provider = resolveEmbeddingProvider();
+  const model = modelTagFor(provider);
+  if (!model || !availableFor(provider, client)) return null;
+  return {
+    provider,
+    model,
+    client: client === defaultEmbedClient ? clientForProvider(provider) : client,
+  };
+}
+
+export interface EmbeddingStatus {
+  /** Host has a Gemini key (kept for older clients; not the same as semantic search being on). */
+  geminiConfigured: boolean;
+  embeddingProvider: EmbeddingProvider;
+  /** Semantic and hybrid modes will embed the query; false means FTS fallback. */
+  semanticAvailable: boolean;
+}
+
+export function embeddingStatus(): EmbeddingStatus {
+  return {
+    geminiConfigured: isGeminiConfigured(),
+    embeddingProvider: resolveEmbeddingProvider(),
+    semanticAvailable: isSemanticSearchAvailable(),
+  };
+}
+
+/** Chunk sizes that fit the active provider's input limit. */
+export function chunkSizesFor(provider: EmbeddingProvider): { maxChars: number; overlap: number } {
+  return provider === 'local'
+    ? { maxChars: LOCAL_CHUNK_CHARS, overlap: LOCAL_OVERLAP_CHARS }
+    : { maxChars: DEFAULT_CHUNK_CHARS, overlap: DEFAULT_OVERLAP_CHARS };
 }
 
 // Embed pipeline
@@ -272,12 +384,22 @@ export interface EmbedPageResult {
   error?: string;
 }
 
+/** The text a page's vectors are built from; the title carries meaning for search. */
+export function pageEmbedText(page: { title: string; content: string | null }): string {
+  return `# ${page.title}\n\n${page.content || ''}`.trim();
+}
+
+/** Stored with each row as `source_hash`: identifies exactly what was embedded. */
+export function sourceHashOf(text: string): string {
+  return crypto.createHash('sha1').update(text).digest('hex');
+}
+
 /**
- * Embed a single page: chunk, call Gemini, persist vectors. Idempotent — always
- * deletes existing rows for the page first. Non-throwing on failure; callers
- * (wiki create/update hooks) should never have saves blocked by embedding
- * errors. Returns a result envelope with `skipped=true` when the API key is
- * not configured.
+ * Embed a single page: chunk, embed with the active provider, persist vectors
+ * tagged with its model. Idempotent: always replaces the page's rows.
+ * Non-throwing on failure; callers (wiki create/update hooks) should never
+ * have saves blocked by embedding errors. Returns `skipped=true` when
+ * embeddings are off or the local model is unavailable.
  */
 export async function embedPage(
   projectId: string,
@@ -286,18 +408,22 @@ export async function embedPage(
 ): Promise<EmbedPageResult> {
   const s = stmts as Stmts;
 
-  // Build the full text: title carries meaning for search.
-  const fullText = `# ${page.title}\n\n${page.content || ''}`.trim();
-  const chunks = chunkMarkdown(fullText);
+  const pinned = pinEmbedder(client);
+  const { maxChars, overlap } = chunkSizesFor(pinned?.provider ?? resolveEmbeddingProvider());
+
+  const fullText = pageEmbedText(page);
+  const sourceHash = sourceHashOf(fullText);
+  const chunks = chunkMarkdown(fullText, maxChars, overlap);
 
   if (chunks.length === 0) {
     s.deleteWikiEmbeddingsByPage.run(page.id);
     return { pageId: page.id, chunks: 0 };
   }
 
-  if (!isGeminiConfigured()) {
-    return { pageId: page.id, chunks: 0, skipped: true, error: 'GEMINI_API_KEY missing' };
+  if (!pinned) {
+    return { pageId: page.id, chunks: 0, skipped: true, error: 'embeddings unavailable' };
   }
+  const { model } = pinned;
 
   try {
     // batchEmbedContents caps requests per call; long uploaded documents
@@ -305,32 +431,55 @@ export async function embedPage(
     const vectors: EmbeddingVector[] = [];
     for (let i = 0; i < chunks.length; i += EMBED_BATCH_SIZE) {
       const batch = chunks.slice(i, i + EMBED_BATCH_SIZE).map((c) => c.text);
-      vectors.push(...(await client.embedTexts(batch, 'RETRIEVAL_DOCUMENT')));
+      vectors.push(...(await pinned.client.embedTexts(batch, 'RETRIEVAL_DOCUMENT')));
     }
     if (vectors.length !== chunks.length) {
-      throw new Error(`Gemini returned ${vectors.length} embeddings for ${chunks.length} chunks`);
+      throw new Error(`Embedder returned ${vectors.length} embeddings for ${chunks.length} chunks`);
     }
 
-    const insertAll = (db as Database.Database).transaction(
-      (rows: { idx: number; text: string; buf: Buffer }[]) => {
-        s.deleteWikiEmbeddingsByPage.run(page.id);
-        for (const r of rows) {
-          s.upsertWikiEmbedding.run(page.id, projectId, r.idx, r.text, r.buf, DEFAULT_MODEL);
-        }
-      },
-    );
-
-    insertAll(
-      chunks.map((c, i) => ({
-        idx: c.idx,
-        text: c.text,
-        buf: encodeEmbedding(vectors[i]!.values),
-      })),
-    );
+    // Write only if these vectors still describe the page as search will read
+    // it: the active model is the one that produced them and the stored page
+    // still has the text that was embedded. The check and the write share one
+    // synchronous transaction, so nothing can change in between. A stale
+    // result is dropped and the page queued again (an edit already queued
+    // itself; the queue coalesces), so rows never claim text they weren't
+    // built from.
+    const write = (db as Database.Database).transaction((): string | null => {
+      const active = activeModelTag();
+      if (active !== model) return `embedding model changed from ${model} to ${active ?? 'off'}`;
+      const current = s.getWikiPageById.get(page.id) as WikiPageRow | undefined;
+      if (!current) return 'page no longer exists';
+      if (sourceHashOf(pageEmbedText(current)) !== sourceHash)
+        return 'page changed while embedding';
+      s.deleteWikiEmbeddingsByPage.run(page.id);
+      chunks.forEach((c, i) => {
+        s.upsertWikiEmbedding.run(
+          page.id,
+          projectId,
+          c.idx,
+          c.text,
+          encodeEmbedding(vectors[i]!.values),
+          model,
+          sourceHash,
+        );
+      });
+      return null;
+    });
+    const stale = write();
+    if (stale) {
+      if (stale !== 'page no longer exists' && activeModelTag()) {
+        scheduleEmbedPage(projectId, { id: page.id });
+      }
+      return { pageId: page.id, chunks: 0, skipped: true, error: `${stale}; discarded` };
+    }
 
     return { pageId: page.id, chunks: chunks.length };
   } catch (err) {
     const message = (err as Error).message;
+    // The local client already logged its failure once; don't repeat it per page.
+    if (err instanceof LocalEmbeddingsUnavailableError) {
+      return { pageId: page.id, chunks: 0, skipped: true, error: message };
+    }
     console.warn('[wiki-embeddings] embedPage failed for', page.id, message);
     return { pageId: page.id, chunks: 0, error: message };
   }
@@ -398,6 +547,81 @@ export function whenEmbedsIdle(): Promise<void> {
 
 export function deletePageEmbeddings(pageId: string): void {
   (stmts as Stmts).deleteWikiEmbeddingsByPage.run(pageId);
+}
+
+// Model-switch re-embed
+
+/**
+ * Queue a background embed for every page whose vectors under the active model
+ * are missing or were built from other text than the page holds now: pages
+ * never embedded, pages embedded by another provider or model, and pages
+ * edited while embeddings were off, unavailable or failing. Freshness is the
+ * stored `source_hash` against the hash of the page's current text, not a
+ * timestamp. Uses the save-time queue, so it shares its concurrency cap. FTS
+ * search is unaffected throughout. Returns the number queued.
+ */
+export function reembedStaleWikiPages(): number {
+  const model = activeModelTag();
+  if (!model || !isSemanticSearchAvailable()) return 0;
+  const database = db as Database.Database;
+  // A page's rows are always written together (one transaction, one model,
+  // one hash), so chunk 0 speaks for the page.
+  const stored = new Map(
+    (
+      database
+        .prepare(
+          'SELECT page_id, source_hash FROM wiki_embeddings WHERE model = ? AND chunk_idx = 0',
+        )
+        .all(model) as { page_id: string; source_hash: string | null }[]
+    ).map((r) => [r.page_id, r.source_hash]),
+  );
+  const pages = database.prepare('SELECT id, project_id, title, content FROM wiki_pages').all() as {
+    id: string;
+    project_id: string;
+    title: string;
+    content: string | null;
+  }[];
+  let queued = 0;
+  for (const p of pages) {
+    if (stored.get(p.id) === sourceHashOf(pageEmbedText(p))) continue;
+    scheduleEmbedPage(p.project_id, { id: p.id });
+    queued++;
+  }
+  if (queued > 0) {
+    console.log(`[wiki-embeddings] queued ${queued} page(s) for ${model} embeddings`);
+  }
+  return queued;
+}
+
+let lastSweptModel: string | null = null;
+let maintenanceStarted = false;
+
+/**
+ * Run the stale-page sweep when the active model differs from the last swept
+ * one. Called at startup, after the Gemini key or provider setting changes,
+ * and when the local model loads after a failure.
+ */
+export function syncEmbeddingsToActiveModel(opts: { force?: boolean } = {}): number {
+  const model = activeModelTag();
+  if (!model) {
+    lastSweptModel = null;
+    return 0;
+  }
+  if (!opts.force && model === lastSweptModel) return 0;
+  const queued = reembedStaleWikiPages();
+  if (isSemanticSearchAvailable()) lastSweptModel = model;
+  return queued;
+}
+
+/** Start-up hook: one delayed sweep, plus a forced one whenever the local model recovers. */
+export function startEmbeddingMaintenance(delayMs = 30_000): void {
+  if (maintenanceStarted) return;
+  maintenanceStarted = true;
+  localEmbedClient.onReady(() => {
+    setImmediate(() => syncEmbeddingsToActiveModel({ force: true }));
+  });
+  const t = setTimeout(() => syncEmbeddingsToActiveModel(), delayMs);
+  t.unref();
 }
 
 // Hybrid ranker
@@ -537,14 +761,19 @@ function runFts(projectId: string, query: string, limit: number): FtsHit[] {
   }
 }
 
-function runSemantic(projectId: string, queryVector: number[], limit: number): SemanticHit[] {
+function runSemantic(
+  projectId: string,
+  queryVector: number[],
+  limit: number,
+  model: string,
+): SemanticHit[] {
   const s = stmts as Stmts;
-  // Filter to the active embedding model in SQL. Embedding spaces across Gemini
-  // models (e.g. text-embedding-004 → gemini-embedding-001) are incompatible and
-  // have different dimensionalities, so mismatched rows are dead weight until a
-  // backfill rewrites them under DEFAULT_MODEL. Excluding them in the query means
-  // we never load or decode their BLOBs on the retrieval hot path.
-  const rows = s.getWikiEmbeddingsByProject.all(projectId, DEFAULT_MODEL) as EmbeddingRow[];
+  // Filter to the active embedding model in SQL. Embedding spaces across
+  // models (Gemini vs the local model, or two Gemini models) are incompatible
+  // and have different dimensionalities, so mismatched rows are dead weight
+  // until the re-embed rewrites them. Excluding them in the query means we
+  // never load or decode their BLOBs on the retrieval hot path.
+  const rows = s.getWikiEmbeddingsByProject.all(projectId, model) as EmbeddingRow[];
   if (rows.length === 0) return [];
   const q = new Float32Array(queryVector);
   const scored = rows.map((r) => {
@@ -605,19 +834,22 @@ export async function searchWiki(
     }));
   }
 
-  // Both semantic and hybrid require a query embedding. If the key isn't
-  // configured, fall back to FTS so the endpoint still returns something.
+  // Both semantic and hybrid require a query embedding. With embeddings off or
+  // unavailable, fall back to FTS so the endpoint still returns something.
   let queryVector: number[] | null = null;
-  if (isGeminiConfigured()) {
+  const pinned = pinEmbedder(client);
+  if (pinned) {
     try {
-      const [vec] = await client.embedTexts([query], 'RETRIEVAL_QUERY');
+      const [vec] = await pinned.client.embedTexts([query], 'RETRIEVAL_QUERY');
       queryVector = vec?.values ?? null;
     } catch (err) {
-      console.warn('[wiki-embeddings] query embed failed:', (err as Error).message);
+      if (!(err instanceof LocalEmbeddingsUnavailableError)) {
+        console.warn('[wiki-embeddings] query embed failed:', (err as Error).message);
+      }
     }
   }
 
-  if (!queryVector) {
+  if (!queryVector || !pinned) {
     // Degrade gracefully — semantic mode with no embeddings returns nothing;
     // hybrid falls back to FTS.
     if (mode === 'semantic') return [];
@@ -637,7 +869,7 @@ export async function searchWiki(
     }));
   }
 
-  const semantic = runSemantic(projectId, queryVector, limit);
+  const semantic = runSemantic(projectId, queryVector, limit, pinned.model);
 
   if (mode === 'semantic') {
     const pageIds = [...new Set(semantic.map((s) => s.pageId))].slice(0, limit);
@@ -709,10 +941,9 @@ export interface BackfillResult {
 }
 
 /**
- * Re-embed every page in a project. Idempotent; safe to run repeatedly. Serial
- * by default to respect Gemini RPM (free-tier embedding RPM is 100 which is
- * plenty for our size — we still keep it sequential to simplify error recovery
- * and logging).
+ * Re-embed every page in a project with the active provider. Idempotent; safe
+ * to run repeatedly. Serial to respect Gemini RPM and to keep the local model
+ * to one page at a time.
  */
 export async function backfillProject(
   projectId: string,

@@ -14,7 +14,8 @@ import {
 import {
   searchWiki,
   backfillProject,
-  isGeminiConfigured,
+  isSemanticSearchAvailable,
+  embeddingStatus,
   type SearchMode,
 } from '../wiki-embeddings.js';
 import type { KanbanBoardRow, KanbanCardRow, RouteDeps } from '../types.js';
@@ -147,8 +148,8 @@ export default function createWikiRoutes({
     }
   });
 
-  // New hybrid/semantic/fts search endpoint. Defaults to hybrid; falls back
-  // to pure FTS if the Gemini API key is missing or the query embed fails.
+  // Hybrid/semantic/fts search endpoint. Defaults to hybrid; falls back to
+  // pure FTS when embeddings are off or unavailable, or the query embed fails.
   router.get('/api/projects/:projectId/wiki/search', async (req: Request, res: Response) => {
     const projectId = req.params.projectId as string;
     const project = findProject(projectId);
@@ -158,8 +159,7 @@ export default function createWikiRoutes({
     if (!parsed) return;
 
     const q = parsed.q?.trim();
-    if (!q)
-      return res.json({ mode: 'hybrid', results: [], geminiConfigured: isGeminiConfigured() });
+    if (!q) return res.json({ mode: 'hybrid', results: [], ...embeddingStatus() });
 
     const mode: SearchMode = parsed.mode ?? 'hybrid';
     const rawLimit = parsed.limit ?? 10;
@@ -167,23 +167,24 @@ export default function createWikiRoutes({
 
     try {
       const results = await searchWiki(projectId, q, { mode, limit });
-      res.json({ mode, query: q, geminiConfigured: isGeminiConfigured(), results });
+      res.json({ mode, query: q, ...embeddingStatus(), results });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
   });
 
-  // Idempotent backfill: re-embed every page in the project. Useful after
-  // provisioning the API key for the first time, or after changing the
-  // embedding model.
+  // Idempotent backfill: re-embed every page in the project with the active
+  // provider. Provider and model switches already re-embed in the background;
+  // this is the manual, synchronous run.
   router.post('/api/projects/:projectId/wiki/reembed', async (req: Request, res: Response) => {
     const projectId = req.params.projectId as string;
     const project = findProject(projectId);
     if (!project) return res.status(404).json({ error: 'Project not found' });
 
-    if (!isGeminiConfigured()) {
+    if (!isSemanticSearchAvailable()) {
       return res.status(503).json({
-        error: 'Gemini API key not configured. Set GEMINI_API_KEY or config.geminiApiKey.',
+        error:
+          'Semantic embeddings are unavailable: embeddingProvider is off, or the local model failed to load. Check the server log.',
       });
     }
 

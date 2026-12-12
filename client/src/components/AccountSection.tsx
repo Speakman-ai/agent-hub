@@ -551,7 +551,8 @@ const PLUGIN_API_KEYS = [
     id: 'gemini',
     label: 'Gemini API key',
     placeholder: 'AIza...',
-    description: 'Used for wiki RAG (memory lookups).',
+    description:
+      'Optional. Wiki search embeddings use Gemini when set, otherwise a built-in local model.',
     loadConfigured: (body: any) => !!body?.apiKey?.configured,
     load: () => api.getGeminiAuth(),
     save: (value: any) => api.setGeminiApiKey(value),

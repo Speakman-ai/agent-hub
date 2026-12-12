@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { assertSafeTestDataDir, isTestContext } from './db-safety.js';
 import { skillDirFitsHost } from './skill-host-gate.js';
-import type { AppConfig, ProjectMode } from './types.js';
+import type { AppConfig, EmbeddingProviderSetting, ProjectMode } from './types.js';
 import { CURSOR_AGENT_HUB_MODEL_ALLOWLIST } from './cursor-agent-allowlist.js';
 import { DEFAULT_DESKTOP_WORKER_SESSION_CAP } from './desktop-runner/epic-run-target.js';
 import {
@@ -616,6 +616,15 @@ const config: AppConfig = {
   openaiApiKey: resolve('OPENAI_API_KEY', 'openaiApiKey', null),
   geminiApiKey: resolve('GEMINI_API_KEY', 'geminiApiKey', null),
   xaiApiKey: resolve('XAI_API_KEY', 'xaiApiKey', null),
+  // Which embedding backend powers wiki and code semantic search: 'auto'
+  // (Gemini when a key is set, otherwise the bundled local model), 'local',
+  // 'gemini', or 'off' (keyword search only). Unknown values mean 'auto'.
+  embeddingProvider: ((): EmbeddingProviderSetting => {
+    const v = String(resolve('AGENT_HUB_EMBEDDING_PROVIDER', 'embeddingProvider', 'auto'))
+      .trim()
+      .toLowerCase();
+    return v === 'local' || v === 'gemini' || v === 'off' ? v : 'auto';
+  })(),
   // Which provider /api/transcribe uses. Recognized values are 'xai' (default)
   // and 'openai'. Anything unknown falls back to the default so a typo never
   // disables transcription silently.

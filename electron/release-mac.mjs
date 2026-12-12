@@ -29,6 +29,7 @@ import { randomBytes } from 'crypto';
 import { tmpdir } from 'os';
 import { resolve, join } from 'path';
 import { fileURLToPath } from 'url';
+import { DARWIN_X64_ONNXRUNTIME_STAGE, DARWIN_X64_ONNXRUNTIME_VERSION } from './after-pack.mjs';
 import {
   DEFAULT_REGION,
   UPDATE_FEED_PREFIX,
@@ -481,6 +482,73 @@ export function installCrossPlatformKoffiForMac(
 }
 
 /**
+ * Stage onnxruntime-node@1.22.0, the last release with macOS x64 binaries, for
+ * the x64 package (afterPack swaps it in; see after-pack.mjs). Installed with
+ * --ignore-scripts: the binaries ship in the npm package.
+ */
+export function stageOnnxRuntimeForMacX64(
+  stage = DARWIN_X64_ONNXRUNTIME_STAGE,
+  install = (dir, spec) =>
+    run('npm', [
+      'install',
+      '--no-save',
+      '--package-lock=false',
+      '--ignore-scripts',
+      '--force',
+      '--prefix',
+      dir,
+      spec,
+    ]),
+) {
+  const pkg = join(stage, 'node_modules/onnxruntime-node/package.json');
+  const binding = join(
+    stage,
+    'node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node',
+  );
+  const version = () => (existsSync(pkg) ? JSON.parse(readFileSync(pkg, 'utf8')).version : null);
+  if (version() === DARWIN_X64_ONNXRUNTIME_VERSION && existsSync(binding)) return;
+  install(stage, `onnxruntime-node@${DARWIN_X64_ONNXRUNTIME_VERSION}`);
+  if (version() !== DARWIN_X64_ONNXRUNTIME_VERSION || !existsSync(binding)) {
+    throw new Error(
+      `Missing onnxruntime-node@${DARWIN_X64_ONNXRUNTIME_VERSION} darwin/x64 binary in ${stage}; the x64 DMG cannot run local embeddings.`,
+    );
+  }
+}
+
+/**
+ * Sharp (loaded by the local embedding model's Transformers.js) needs its
+ * native package and libvips for each DMG's CPU; npm installs only the host's.
+ * Versions come from sharp's own optionalDependencies so they always match.
+ */
+export function installCrossPlatformSharpForMac(
+  serverDir = resolve(ROOT, 'server'),
+  arch = process.arch,
+  install = (specs) =>
+    run('npm', ['install', '--no-save', '--package-lock=false', '--force', ...specs], {
+      cwd: serverDir,
+    }),
+) {
+  const other = arch === 'arm64' ? 'x64' : arch === 'x64' ? 'arm64' : null;
+  if (!other) throw new Error(`Unsupported macOS build architecture: ${arch}`);
+  const sharpPkg = join(serverDir, 'node_modules/sharp/package.json');
+  if (!existsSync(sharpPkg)) return;
+  const optional = JSON.parse(readFileSync(sharpPkg, 'utf8')).optionalDependencies ?? {};
+  const names = [`@img/sharp-darwin-${other}`, `@img/sharp-libvips-darwin-${other}`];
+  const installedVersion = (name) => {
+    const p = join(serverDir, 'node_modules', name, 'package.json');
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')).version : null;
+  };
+  const missing = names.filter((n) => optional[n] && installedVersion(n) !== optional[n]);
+  if (missing.length === 0) return;
+  install(missing.map((n) => `${n}@${optional[n]}`));
+  for (const n of missing) {
+    if (installedVersion(n) !== optional[n]) {
+      throw new Error(`Missing ${n}@${optional[n]}; the ${other} DMG cannot load sharp.`);
+    }
+  }
+}
+
+/**
  * Turn the `latest-mac.yml` electron-builder wrote into the published feed:
  * only the zips (Squirrel.Mac installs those, never the DMGs), pointed at the
  * versioned prefix. See rewriteFeedInfo.
@@ -567,6 +635,8 @@ export async function main() {
   //    The other macOS arch is needed so tsx works inside that arch's DMG.
   installCrossPlatformEsbuildForServer();
   installCrossPlatformKoffiForMac();
+  installCrossPlatformSharpForMac();
+  stageOnnxRuntimeForMacX64();
 
   // 3. Build and sign both DMGs (and update zips) in one electron-builder invocation
   console.log(`\nmacOS signing mode: ${signingMode}`);

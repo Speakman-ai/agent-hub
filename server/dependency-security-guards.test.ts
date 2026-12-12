@@ -1994,6 +1994,23 @@ function declaredRangeCoveredBy(declared: string, required: string): boolean {
   return subset(excludeBoundaryPrereleases(declared), required, { includePrerelease: true });
 }
 
+/** CPUs any Agent Hub build targets (server images, desktop installers). */
+const SHIPPED_CPUS = new Set(['x64', 'arm64']);
+
+/**
+ * An optional, CPU-specific package for none of the shipped CPUs (for example
+ * `@img/sharp-win32-ia32`) is never installed by npm on a supported host, so
+ * its engines.node cannot affect us.
+ */
+function neverInstalledOnShippedCpus(meta: { optional?: boolean; cpu?: string[] }): boolean {
+  return (
+    meta.optional === true &&
+    Array.isArray(meta.cpu) &&
+    meta.cpu.length > 0 &&
+    meta.cpu.every((c) => !c.startsWith('!') && !SHIPPED_CPUS.has(c))
+  );
+}
+
 describe('declared Node engines cover every dependency', () => {
   const MUST_DECLARE_ENGINES: ReadonlyArray<(typeof LOCKFILES)[number]['name']> = ['server'];
 
@@ -2025,6 +2042,7 @@ describe('declared Node engines cover every dependency', () => {
       for (const [key, meta] of Object.entries(lockPackages(lock))) {
         const required = (meta as { engines?: { node?: string } }).engines?.node;
         if (!required) continue;
+        if (neverInstalledOnShippedCpus(meta as { optional?: boolean; cpu?: string[] })) continue;
         checked++;
         // A malformed range from a published package must not silently pass.
         let covered: boolean;

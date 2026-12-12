@@ -323,11 +323,14 @@ describe('embedPage batching for long documents', () => {
       },
     };
     const paragraphs = Array.from({ length: 250 }, (_, i) => `Para ${i} ${'word '.repeat(600)}`);
-    const res = await embedPage(
-      projectId,
-      { id: 'batch-test-page', title: 'Big SOP', content: paragraphs.join('\n\n') },
-      client,
-    );
+    const page = { id: 'batch-test-page', title: 'Big SOP', content: paragraphs.join('\n\n') };
+    // embedPage stores vectors only for text the page still holds.
+    getDb()
+      .prepare(
+        "INSERT OR REPLACE INTO wiki_pages (id, project_id, title, slug, content, category, updated_by) VALUES (?, ?, ?, 'batch-test-page', ?, 'general', 'test')",
+      )
+      .run(page.id, projectId, page.title, page.content);
+    const res = await embedPage(projectId, page, client);
     expect(res.error).toBeUndefined();
     expect(res.chunks).toBeGreaterThan(EMBED_BATCH_SIZE);
     expect(batchSizes.length).toBeGreaterThan(1);

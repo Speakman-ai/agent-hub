@@ -52,6 +52,7 @@ export const CONFIG_KEY_SCOPES = {
   emailLogoEnabled: 'hub',
   openaiApiKey: 'hub',
   geminiApiKey: 'hub',
+  embeddingProvider: 'hub',
   xaiApiKey: 'hub',
   transcriptionProvider: 'hub',
   codexProfile: 'computer',

@@ -5,6 +5,7 @@ import path from 'path';
 import type { RouteDeps, AppConfig } from '../types.js';
 import { killProcessGroup, trackChild } from '../process-groups.js';
 import { registerPath, z } from '../openapi/registry.js';
+import { syncEmbeddingsToActiveModel } from '../wiki-embeddings.js';
 import {
   ApiKeyOnlyBody,
   ApiKeyRequiredBody,
@@ -227,6 +228,8 @@ export default function createGeminiAuthRoutes(deps: RouteDeps): Router {
     }
 
     writeFileSync(configPath, JSON.stringify(fileConfig, null, 2), 'utf-8');
+    // Adding or removing the key can switch the embedding provider.
+    syncEmbeddingsToActiveModel();
 
     res.json({
       ok: true,
@@ -288,6 +291,7 @@ export default function createGeminiAuthRoutes(deps: RouteDeps): Router {
     const mutableConfig = config as AppConfig & { geminiApiKey: string | null };
     mutableConfig.geminiApiKey = null;
     writeFileSync(configPath, JSON.stringify(fileConfig, null, 2), 'utf-8');
+    syncEmbeddingsToActiveModel();
 
     res.json({ ok: true, output: 'Gemini API key cleared' });
   });

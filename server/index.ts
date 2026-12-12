@@ -3,6 +3,7 @@ installLogCapture(); // Must be first — captures all subsequent console output
 import { initLogShipperFromEnv } from './log-shipper.js';
 
 import express from 'express';
+import { startEmbeddingMaintenance } from './wiki-embeddings.js';
 import type { Request, Response, NextFunction } from 'express';
 import { createServer } from 'http';
 import createWebSocket from './websocket.js';
@@ -4467,6 +4468,10 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     }
     void registerContainerDesktopRuntimeOnBoot();
     startDesktopHomeJanitor();
+
+    // Wiki pages with no vectors under the active embedding model (first run
+    // without a Gemini key, or a provider switch) re-embed in the background.
+    startEmbeddingMaintenance();
 
     // Hosted-git notify hooks embed this process's port — refresh on every
     // boot so post-receive notifications reach the current process.

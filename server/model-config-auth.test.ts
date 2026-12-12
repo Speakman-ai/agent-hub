@@ -55,6 +55,7 @@ function makeConfig(): AppConfig {
     apiKey: null,
     openaiApiKey: null,
     geminiApiKey: null,
+    embeddingProvider: 'auto',
     xaiApiKey: null,
     transcriptionProvider: 'openai',
     smtp: {

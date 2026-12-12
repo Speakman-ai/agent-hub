@@ -132,18 +132,33 @@ export const WikiHybridSearchResultComponent = registerComponent(
     }),
 );
 
+/** Embedding status fields shared by the wiki and code search envelopes. */
+export const embeddingStatusShape = {
+  geminiConfigured: z.boolean().openapi({
+    description: 'Whether the host has a Gemini API key. Not the same as semantic search being on.',
+  }),
+  embeddingProvider: z.enum(['gemini', 'local', 'off']).openapi({
+    description:
+      'Active embedding backend: `gemini` with a key, `local` (bundled bge-small-en-v1.5) without one, `off` when `embeddingProvider: off` is set.',
+  }),
+  semanticAvailable: z.boolean().openapi({
+    description:
+      'Whether semantic and hybrid modes embed the query. False when embeddings are off or the local model failed to load; those modes then fall back to FTS.',
+  }),
+};
+
 export const WikiSearchResponseComponent = registerComponent(
   'WikiSearchResponse',
   z
     .object({
       mode: z.enum(['hybrid', 'semantic', 'fts']),
       query: z.string().optional(),
-      geminiConfigured: z.boolean(),
+      ...embeddingStatusShape,
       results: z.array(WikiHybridSearchResultComponent),
     })
     .openapi({
       description:
-        'Envelope returned by `GET /wiki/search`. `geminiConfigured` reports whether the server has a Gemini API key (semantic + hybrid modes fall back to FTS when false).',
+        'Envelope returned by `GET /wiki/search`. Semantic and hybrid modes fall back to FTS when `semanticAvailable` is false.',
     }),
 );
 
@@ -324,7 +339,7 @@ registerPath({
   tags: ['Wiki'],
   summary: 'Re-embed every page in the project',
   description:
-    'Idempotent: re-runs the chunk + embed pipeline for every page in the project. Useful after provisioning the Gemini API key for the first time or after changing the embedding model.',
+    'Idempotent: re-runs the chunk + embed pipeline for every page in the project with the active embedding provider. Provider and model switches already re-embed stale pages in the background; this is the synchronous manual run.',
   request: { params: projectIdParams },
   responses: {
     200: {
@@ -332,7 +347,7 @@ registerPath({
       content: jsonContent(WikiBackfillResultComponent),
     },
     404: errorResponse('Project not found.'),
-    503: errorResponse('Gemini API key not configured.'),
+    503: errorResponse('Embeddings are off or the local model is unavailable.'),
     500: errorResponse('Backfill failed.'),
   },
 });

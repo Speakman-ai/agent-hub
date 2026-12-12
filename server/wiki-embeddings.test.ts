@@ -428,6 +428,7 @@ describe('searchWiki semantic skips stale-model rows in SQL', () => {
       'current model chunk',
       encodeEmbedding([0.2, 0.8, 0]),
       DEFAULT_MODEL,
+      null,
     );
     s.upsertWikiEmbedding.run(
       stalePageId,
@@ -436,6 +437,7 @@ describe('searchWiki semantic skips stale-model rows in SQL', () => {
       'retired model chunk',
       encodeEmbedding(queryVec),
       'text-embedding-004',
+      null,
     );
 
     const results = await searchWiki(projectId, 'anything', {
