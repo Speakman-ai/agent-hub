@@ -28,6 +28,7 @@ vi.mock('../utils/api', () => ({
 }));
 vi.mock('../utils/auth', () => ({
   hasRole: () => mocks.admin,
+  isAdminPlus: () => mocks.admin,
   getUserRole: () => (mocks.admin ? 'Admin' : 'User'),
 }));
 

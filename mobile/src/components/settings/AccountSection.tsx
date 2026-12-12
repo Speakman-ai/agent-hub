@@ -4,9 +4,18 @@ import { colors } from '../../theme/colors';
 import MfaSettingsSection from './MfaSettingsSection';
 import MyCliKeysSection from './MyCliKeysSection';
 import MembersSection from './MembersSection';
+import ConnectionsSection from './ConnectionsSection';
 
-/** Settings → Account. Google and GitHub accounts live on Connections. */
-export default function AccountSection() {
+/**
+ * Settings → Account: MFA, personal CLI credentials, and the Connections
+ * area (Google, GitHub, 1Password). `onConnectionsLayout` reports where
+ * Connections sits so a link to that section can scroll to it.
+ */
+export default function AccountSection({
+  onConnectionsLayout,
+}: {
+  onConnectionsLayout?: (y: number) => void;
+}) {
   return (
     <View>
       <Text style={styles.title}>Account</Text>
@@ -15,6 +24,12 @@ export default function AccountSection() {
       </Text>
       <MfaSettingsSection />
       <MyCliKeysSection />
+      <View
+        nativeID="account-connections"
+        onLayout={(e: any) => onConnectionsLayout?.(e?.nativeEvent?.layout?.y ?? 0)}
+      >
+        <ConnectionsSection />
+      </View>
       <MembersSection />
     </View>
   );

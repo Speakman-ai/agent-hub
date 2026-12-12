@@ -12,5 +12,9 @@
     <!-- Without this a hardened-runtime build records silence from the mic. -->
     <key>com.apple.security.device.audio-input</key>
     <true/>
+    <!-- Lets agents drive Notes, Calendar and Mail through osascript. Without
+         it the hardened runtime drops Apple Events and macOS never prompts. -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
   </dict>
 </plist>

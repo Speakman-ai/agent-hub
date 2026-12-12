@@ -3,6 +3,7 @@ import {
   DEFAULT_VIEW,
   buildNavigationHash,
   consumeChatFocusRoute,
+  connectionsReturnTo,
   consumeSessionDeepLink,
   getInitialNavigation,
   getInitialView,
@@ -35,6 +36,31 @@ describe('navigation defaults', () => {
     expect(getInitialView('chat')).toBe('chat');
     expect(getInitialView('skills')).toBe('skills');
     expect(getInitialView('settings:account')).toBe('settings:account');
+  });
+
+  it('regression: old Settings > Connections links land on Account > Connections', () => {
+    expect(getInitialView('settings:connections')).toBe('settings:account:connections');
+    expect(parseNavigationHash('#/settings:connections')?.view).toBe(
+      'settings:account:connections',
+    );
+    expect(parseNavigationHash('#/settings%3Aconnections')?.view).toBe(
+      'settings:account:connections',
+    );
+    window.history.replaceState(null, '', '/#/settings:connections');
+    expect(getInitialView()).toBe('settings:account:connections');
+    const hash = buildNavigationHash({ view: 'settings:account:connections' });
+    expect(parseNavigationHash(hash)?.view).toBe('settings:account:connections');
+  });
+
+  it('sends OAuth connect flows started in Settings back to Account > Connections', () => {
+    for (const hash of ['#/settings', '#/settings%3Aaccount', '#/settings:connections']) {
+      const returnTo = connectionsReturnTo({ pathname: '/app/', search: '?x=1', hash });
+      expect(returnTo.startsWith('/app/?x=1#')).toBe(true);
+      expect(parseNavigationHash(returnTo.slice(returnTo.indexOf('#')))?.view).toBe(
+        'settings:account:connections',
+      );
+    }
+    expect(connectionsReturnTo({ pathname: '/', search: '', hash: '#/gmail' })).toBe('/#/gmail');
   });
 
   it('reads the initial view from the URL hash when no explicit view is passed', () => {

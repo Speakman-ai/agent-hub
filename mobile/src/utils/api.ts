@@ -2051,6 +2051,11 @@ export const api = {
     return fetchJSON(`/auth/google/start${qs ? `?${qs}` : ''}`);
   },
   disconnectGoogle: () => fetchJSON('/auth/google/connect', { method: 'DELETE' }),
+  // Server-wide Google OAuth app (Admin/Owner only; the server enforces it).
+  getGoogleOAuthConfig: () => fetchJSON('/config/google-oauth'),
+  putGoogleOAuthConfig: (body: { clientId: string; clientSecret: string }) =>
+    fetchJSON('/config/google-oauth', { method: 'PUT', body: JSON.stringify(body) }),
+  deleteGoogleOAuthConfig: () => fetchJSON('/config/google-oauth', { method: 'DELETE' }),
   setDefaultGoogleAccount: (accountId: string) =>
     fetchJSON(`/auth/google/accounts/${encodeURIComponent(accountId)}/default`, {
       method: 'POST',

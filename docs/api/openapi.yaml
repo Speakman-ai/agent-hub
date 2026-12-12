@@ -43146,7 +43146,7 @@ paths:
       tags:
         - Projects
       summary: GitHub accounts the caller can create a mirror repo under
-      description: "Admin only. Returns the caller's GitHub login plus every org their stored token can see, for the create-repo owner picker. `connected: false` (with an empty list) means no GitHub token is stored for the caller — connect one in Settings → Connections."
+      description: "Admin only. Returns the caller's GitHub login plus every org their stored token can see, for the create-repo owner picker. `connected: false` (with an empty list) means no GitHub token is stored for the caller — connect one in Settings → Account → Connections."
       parameters:
         - schema:
             type: string

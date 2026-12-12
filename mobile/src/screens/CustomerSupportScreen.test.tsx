@@ -108,7 +108,10 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: host('main') }));
 vi.mock('../utils/api', () => ({ api: apiMocks }));
 const authMocks = vi.hoisted(() => ({ hasRole: vi.fn(() => false) }));
-vi.mock('../utils/auth', () => ({ hasRole: authMocks.hasRole }));
+vi.mock('../utils/auth', () => ({
+  hasRole: authMocks.hasRole,
+  isAdminPlus: () => authMocks.hasRole(),
+}));
 vi.mock('../utils/time', () => ({ relativeTime: () => 'just now' }));
 vi.mock('@shared/utils/convertedCardLabel', () => ({
   convertedCardLabel: () => null,

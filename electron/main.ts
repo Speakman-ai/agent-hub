@@ -31,7 +31,15 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile, fork, spawn, type ChildProcess } from 'child_process';
-import { mkdirSync, createWriteStream, type WriteStream, readFileSync, statSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  createWriteStream,
+  type WriteStream,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import { createNotificationHandlers, showNotification } from './notifications.js';
 import {
   createServerSupervisor,
@@ -116,6 +124,7 @@ import { createAiProviderGateway } from './ai-provider-auth.js';
 import { createAiModelGateway } from './ai-model-gateway.js';
 import { createAiUsageStore } from './ai-usage-store.js';
 import { registerAiProviderIpc } from './ai-provider-ipc.js';
+import { registerAppleAutomationIpc } from './apple-automation.js';
 import { pushSessionBranch } from './session-branch-push.js';
 import { fetchSessionBranch } from './session-branch-fetch.js';
 import { attachRemoteHubBridge, createRemoteHubService } from './remote-hub-service.js';
@@ -2061,6 +2070,49 @@ registerAiProviderIpc({
   store: aiProviderStore,
   gateway: aiProviderGateway,
   usage: aiUsageStore,
+});
+
+// Account > Connections on macOS: Notes, Calendar and Mail access checks.
+const APPLE_AUTOMATION_STATE = path.join(app.getPath('userData'), 'apple-automation.json');
+registerAppleAutomationIpc({
+  ipcMain,
+  isAllowedSender: senderIsLocalUi,
+  deps: {
+    platform: process.platform,
+    runOsascript: (script, timeoutMs) =>
+      new Promise((resolve) => {
+        execFile(
+          '/usr/bin/osascript',
+          ['-e', script],
+          { timeout: timeoutMs, encoding: 'utf8' },
+          (err, stdout, stderr) => {
+            const e = err as (NodeJS.ErrnoException & { killed?: boolean; code?: unknown }) | null;
+            resolve({
+              code: e ? (typeof e.code === 'number' ? e.code : 1) : 0,
+              stdout: String(stdout ?? ''),
+              stderr: String(stderr ?? '') || (e && typeof e.code !== 'number' ? e.message : ''),
+              timedOut: Boolean(e?.killed),
+            });
+          },
+        );
+      }),
+    exists: (p) => existsSync(p),
+    readState: () => {
+      try {
+        return JSON.parse(readFileSync(APPLE_AUTOMATION_STATE, 'utf8'));
+      } catch {
+        return null;
+      }
+    },
+    writeState: (state) => {
+      try {
+        writeFileSync(APPLE_AUTOMATION_STATE, JSON.stringify(state, null, 2));
+      } catch (err) {
+        console.warn('[apple-automation] could not save state:', (err as Error).message);
+      }
+    },
+    now: () => new Date(),
+  },
 });
 
 // Configured Hub pages and the trusted local UI can identify this machine's

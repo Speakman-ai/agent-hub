@@ -22,7 +22,11 @@ vi.mock('../components/ProjectIcon', () => ({ default: () => null }));
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate: () => {} }) }));
 vi.mock('react-native-markdown-display', () => ({ default: 'Markdown' }));
 vi.mock('../context/AppContext', () => ({ useApp: () => ({}) }));
-vi.mock('../utils/auth', () => ({ hasRole: () => true, getUserRole: () => 'Admin' }));
+vi.mock('../utils/auth', () => ({
+  hasRole: () => true,
+  getUserRole: () => 'Admin',
+  isAdminPlus: () => true,
+}));
 
 const apiMock = vi.hoisted(() => ({
   getProjectSkill: vi.fn<(projectId: string, skillId: string) => Promise<any>>(),

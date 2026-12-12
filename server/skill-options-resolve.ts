@@ -3,6 +3,7 @@ import path from 'path';
 import matter from 'gray-matter';
 import { fileURLToPath } from 'url';
 import { getStmts } from './db.js';
+import { skillFileFitsHost } from './skill-host-gate.js';
 import { parseOptionsDeclaration, type ParsedOptions } from './skill-options-declaration.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,8 +34,11 @@ function tryParseOptionsFromSkillsDir(skillsDir: string, skillId: string): Parse
     if (statSync(skillPath).isDirectory()) {
       const skillMd = path.join(skillPath, 'SKILL.md');
       if (!existsSync(skillMd)) return null;
+      // Same tier rule as discovery: a skill this host cannot run is skipped.
+      if (!skillFileFitsHost(skillMd)) return null;
       return extractOptionsFromSkillContent(readFileSync(skillMd, 'utf8'));
     }
+    if (!skillFileFitsHost(skillPath)) return null;
     return extractOptionsFromSkillContent(readFileSync(skillPath, 'utf8'));
   } catch {
     return null;
@@ -64,7 +68,7 @@ export function readOptionsSchemaForSkill(
   }
 
   const defaultPath = path.join(DEFAULT_SKILL_ROOT, skillId, 'SKILL.md');
-  if (existsSync(defaultPath)) {
+  if (existsSync(defaultPath) && skillFileFitsHost(defaultPath)) {
     return extractOptionsFromSkillContent(readFileSync(defaultPath, 'utf8'));
   }
 

@@ -22,6 +22,9 @@ import { render, screen } from '@testing-library/react';
 (vi as any).mock('./OnePasswordConnectionSection', () => ({
   default: () => <div>onepassword-connection</div>,
 }));
+(vi as any).mock('./AppleAppConnectionCard', () => ({
+  default: () => <div>apple-apps</div>,
+}));
 
 import ConnectionsSection from './ConnectionsSection';
 import { getUserRole } from '../utils/auth';
@@ -66,6 +69,16 @@ describe('ConnectionsSection', () => {
     expect(onePassword).toHaveTextContent('onepassword-connection');
     expect(
       github.compareDocumentPosition(onePassword) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('renders the Apple apps group after 1Password', async () => {
+    stubMe({ id: 'u1', username: 'plain', role: 'User' });
+    render(<ConnectionsSection />);
+    const onePassword = await screen.findByRole('region', { name: '1Password' });
+    const apple = screen.getByText('apple-apps');
+    expect(
+      onePassword.compareDocumentPosition(apple) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 

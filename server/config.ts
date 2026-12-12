@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { assertSafeTestDataDir, isTestContext } from './db-safety.js';
+import { skillDirFitsHost } from './skill-host-gate.js';
 import type { AppConfig, ProjectMode } from './types.js';
 import { CURSOR_AGENT_HUB_MODEL_ALLOWLIST } from './cursor-agent-allowlist.js';
 import { DEFAULT_DESKTOP_WORKER_SESSION_CAP } from './desktop-runner/epic-run-target.js';
@@ -102,7 +103,8 @@ export function resolveSkillScriptsDirs(): string[] {
   for (const name of entries.sort()) {
     if (name === 'agent-hub') continue;
     const scriptsDir = path.join(DEFAULT_SKILLS_DIR, name, 'scripts');
-    if (existsSync(scriptsDir)) dirs.push(scriptsDir);
+    if (existsSync(scriptsDir) && skillDirFitsHost(path.join(DEFAULT_SKILLS_DIR, name)))
+      dirs.push(scriptsDir);
   }
   return dirs;
 }

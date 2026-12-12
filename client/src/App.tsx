@@ -1,5 +1,6 @@
 import type { PanelLogTarget } from '@shared/utils/editorNavigation';
 import { manualRulesField } from '@shared/utils/ruleMentions';
+import { ACCOUNT_CONNECTIONS_VIEW } from '@shared/utils/settingsScopes';
 import { locateChatMarkdownCode as locateRuleTokens } from './utils/hubChatMarkdown';
 import {
   eventHubScope,
@@ -9530,6 +9531,7 @@ function HubApp({
                   agents={agents}
                   onAgentsChange={refreshAgents}
                   initialTab={currentView.includes(':') ? currentView.split(':')[1] : undefined}
+                  initialSection={currentView.split(':')[2]}
                   initialGithubExpandedProjectId={settingsGithubExpandProjectId}
                   onNavigate={(view: any, extra: any) => {
                     setCurrentView(view);
@@ -9744,7 +9746,7 @@ function HubApp({
                         }
                         setCurrentView(view);
                       }}
-                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
+                      onOpenConnectionsSettings={() => setCurrentView(ACCOUNT_CONNECTIONS_VIEW)}
                       onOpenKanban={(projectId: any) => {
                         setCurrentView(`kanban:${projectId}`);
                         setSidebarOpen(false);
@@ -9784,17 +9786,17 @@ function HubApp({
                       onOpenSession={({ sessionId, agentId }) => {
                         if (agentId) focusAgentSession(agentId, sessionId);
                       }}
-                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
+                      onOpenConnectionsSettings={() => setCurrentView(ACCOUNT_CONNECTIONS_VIEW)}
                     />
                   }
                   calendar={
                     <CalendarAgendaPage
-                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
+                      onOpenConnectionsSettings={() => setCurrentView(ACCOUNT_CONNECTIONS_VIEW)}
                     />
                   }
                   mail={
                     <GmailPage
-                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
+                      onOpenConnectionsSettings={() => setCurrentView(ACCOUNT_CONNECTIONS_VIEW)}
                       onSessionStarted={handleOpenCreatedSession}
                     />
                   }
@@ -9807,7 +9809,7 @@ function HubApp({
                   googleChat={
                     <GoogleChatPage
                       cacheUserKey={chatCacheUserKey}
-                      onOpenConnectionsSettings={() => setCurrentView('settings:connections')}
+                      onOpenConnectionsSettings={() => setCurrentView(ACCOUNT_CONNECTIONS_VIEW)}
                       onSessionStarted={handleOpenCreatedSession}
                       onOpenSession={({ sessionId, agentId }) =>
                         focusAgentSession(agentId, sessionId)

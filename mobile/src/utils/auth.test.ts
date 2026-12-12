@@ -37,6 +37,7 @@ import {
   resetPassword,
   getUserRole,
   hasRole,
+  isAdminPlus,
   activateAuthForServer,
   reloadAuthVault,
   discardStaleLogin,
@@ -69,6 +70,15 @@ describe('mobile auth role helpers', () => {
   it('denies admin gate for a plain User', async () => {
     await setToken({ token: 't', expiresAt: null, user: { username: 'u', role: 'User' } });
     expect(hasRole('Admin')).toBe(false);
+  });
+  it('isAdminPlus: Owner and Admin yes, User no, and no role (server without auth) yes', async () => {
+    expect(isAdminPlus()).toBe(true);
+    await setToken({ token: 't', expiresAt: null, user: { username: 'u', role: 'User' } });
+    expect(isAdminPlus()).toBe(false);
+    await setToken({ token: 't', expiresAt: null, user: { username: 'a', role: 'Admin' } });
+    expect(isAdminPlus()).toBe(true);
+    await setToken({ token: 't', expiresAt: null, user: { username: 'o', role: 'Owner' } });
+    expect(isAdminPlus()).toBe(true);
   });
 });
 describe('mobile auth token helpers', () => {

@@ -139,7 +139,7 @@ export function redactAuthHeader(text: string): string {
  * surfaces `Host key verification failed`.
  */
 export const SSH_NOT_SUPPORTED_MESSAGE =
-  'SSH cloning is not supported in this deployment — paste the HTTPS URL form (https://github.com/owner/repo.git) and connect your GitHub account in Settings → Connections for private repos.';
+  'SSH cloning is not supported in this deployment — paste the HTTPS URL form (https://github.com/owner/repo.git) and connect your GitHub account in Settings → Account → Connections for private repos.';
 
 /**
  * Git sometimes surfaces opaque transport errors when an `http.extraheader`

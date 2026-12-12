@@ -2,6 +2,7 @@ import OrganizationsPage from './OrganizationsPage';
 import {
   SETTINGS_SCOPES,
   SETTINGS_TAB_SCOPES,
+  resolveSettingsLocation,
   settingsTabScope,
 } from '../../../shared/utils/settingsScopes';
 import ProjectIcon from './ProjectIcon';
@@ -34,7 +35,6 @@ import RemoteHubsSection from './RemoteHubsSection';
 import NetworkAccessSection from './NetworkAccessSection';
 import AiProvidersSection from './AiProvidersSection';
 import { aiProvidersBridge } from '../utils/aiProvidersBridge';
-import ConnectionsSection from './ConnectionsSection';
 import PersonalOAuthConfigSection from './PersonalOAuthConfigSection';
 import GithubAppConfigSection from './GithubAppConfigSection';
 import AuthUpgradeBanner from './AuthUpgradeBanner';
@@ -703,8 +703,8 @@ export function GitHubSection() {
           &ldquo;Sign in with GitHub&rdquo; without PATs) and{' '}
           <span className="text-gray-300">a GitHub App</span> (the Hub &rarr; GitHub mirror-push
           branch-protection bypass identity). Connect your own GitHub account under{' '}
-          <span className="text-gray-300">Settings &rarr; Connections</span>. Per-project repo links
-          live on the <span className="text-gray-300">Projects</span> tab.
+          <span className="text-gray-300">Settings &rarr; Account &rarr; Connections</span>.
+          Per-project repo links live on the <span className="text-gray-300">Projects</span> tab.
         </p>
       </div>
 
@@ -4371,7 +4371,6 @@ const SETTINGS_TABS = [
   { id: 'projects', iconName: 'FolderGit2', text: 'Project settings' },
   { id: 'machine', iconName: 'Monitor', text: 'CLI paths and default folder' },
   { id: 'account', iconName: 'UserCircle', text: 'Account' },
-  { id: 'connections', iconName: 'Plug', text: 'Connections' },
   { id: 'notifications', iconName: 'Bell', text: 'Notifications' },
   { id: 'browser-profiles', iconName: 'Cookie', text: 'Browser Profiles' },
   { id: 'approvals', iconName: 'ShieldCheck', text: 'Approvals' },
@@ -4464,6 +4463,8 @@ export default function SettingsPage({
   agents,
   onAgentsChange,
   initialTab,
+  /** A section of the initial tab to scroll to, e.g. `connections` on Account. */
+  initialSection,
   /** When opening Settings → GitHub from Workflows, expand this project's card. */
   initialGithubExpandedProjectId = null,
   projectId = null,
@@ -4474,11 +4475,13 @@ export default function SettingsPage({
   showToast,
   wsRef,
 }: any) {
+  const initialLocation = resolveSettingsLocation(initialTab, initialSection);
   const [tab, setTab] = useState(
     initialTab === 'integrations' || initialTab === 'tool-errors' || initialTab === 'slack'
       ? 'general'
-      : initialTab || 'general',
+      : initialLocation?.tab || 'general',
   );
+  const [section, setSection] = useState<string | null>(initialLocation?.section ?? null);
   const [mobileNavOpen, setMobileNavOpen] = useState(showAiSignInGuide);
   useEffect(() => {
     if (showAiSignInGuide && tab === 'account') onDismissAiSignInGuide?.();
@@ -4500,9 +4503,13 @@ export default function SettingsPage({
       initialTab !== 'tool-errors' &&
       initialTab !== 'slack'
     ) {
-      setTab(initialTab);
+      const location = resolveSettingsLocation(initialTab, initialSection);
+      if (location) {
+        setTab(location.tab);
+        setSection(location.section);
+      }
     }
-  }, [initialTab]);
+  }, [initialTab, initialSection]);
 
   // Hub administration belongs to the selected project's server. Machine
   // settings always use the desktop app's local origin.
@@ -4556,6 +4563,7 @@ export default function SettingsPage({
       return;
     }
     setTab(id);
+    setSection(null);
     setMobileNavOpen(false);
   };
 
@@ -4705,8 +4713,7 @@ export default function SettingsPage({
                       ))}
                     </div>
                   )}
-                  {tab === 'account' && <AccountSection />}
-                  {tab === 'connections' && <ConnectionsSection />}
+                  {tab === 'account' && <AccountSection focusSection={section} />}
                   {tab === 'notifications' && <NotificationPreferencesSection />}
                   {tab === 'browser-profiles' && <BrowserProfilesSection />}
                   {tab === 'approvals' && <ApprovalRulesSection />}

@@ -56,6 +56,8 @@ interface ElectronAPI {
   appUpdateControls?: import('./utils/appUpdatesBridge').AppUpdateControls;
   /** Desktop local UI only: bring-your-own-key AI provider settings (keys stay in main). */
   aiProviders?: import('./utils/aiProvidersBridge').AiProvidersBridge;
+  /** Desktop local UI on macOS only: Notes, Calendar and Mail access checks. */
+  appleAutomation?: import('@shared/utils/appleAutomation').AppleAutomationBridge;
   /** Desktop local UI only: first-run setup's import row. */
   desktopSetup?: {
     /** True once across setup and the first Code view: the import may be offered. */

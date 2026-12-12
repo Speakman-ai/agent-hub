@@ -3485,7 +3485,7 @@ async function getOrCreateProcessWorktreeUnlocked(
       const message = redactAuthHeader(redactToken(raw, userToken));
       if (!userToken && isGitAuthCloneFailure(message)) {
         console.info(
-          `[Workspace] Skipping project auto-clone for ${projectId ?? '<unknown>'}: no GitHub credential (connect Settings → Connections or set GH_TOKEN)`,
+          `[Workspace] Skipping project auto-clone for ${projectId ?? '<unknown>'}: no GitHub credential (connect Settings → Account → Connections or set GH_TOKEN)`,
         );
       } else {
         console.error(`[Workspace] ${message}`);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 // Mock auth + connection helpers BEFORE importing the component so the
 // component picks up our mocked role + fetch base instead of touching
@@ -15,7 +15,12 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
   getAuthHeaders: vi.fn(() => ({})),
 }));
 
+(vi as any).mock('./ConnectionsSection', () => ({
+  default: () => <div>connections-area</div>,
+}));
+
 import AccountSection, {
+  ACCOUNT_CONNECTIONS_ANCHOR,
   buildSmtpPatch,
   InvitesSection,
   inviteRoleOptionsFor,
@@ -365,8 +370,8 @@ describe('AccountSection — Grok personal credentials', () => {
   });
 });
 
-describe('AccountSection — Google moved to Connections', () => {
-  it('renders neither the Google connection nor the Google OAuth app config, even for Owner', async () => {
+describe('AccountSection: Connections area', () => {
+  function stubOwner() {
     (hasRole as any).mockReturnValue(true);
     (getUserRole as any).mockReturnValue('Owner');
     mockFetchByUrl([
@@ -376,13 +381,61 @@ describe('AccountSection — Google moved to Connections', () => {
       },
       { match: () => true, response: () => jsonResponse({}) },
     ]);
+  }
 
-    render(<AccountSection />);
+  it('renders the Connections area inside Account', async () => {
+    stubOwner();
+    const { container } = render(<AccountSection />);
     await screen.findByRole('button', { name: /log out/i });
+    const area = container.querySelector(`#${ACCOUNT_CONNECTIONS_ANCHOR}`);
+    expect(area).toHaveTextContent('connections-area');
+  });
 
-    expect(screen.queryByRole('heading', { name: /^Google$/ })).toBeNull();
-    expect(screen.queryByRole('heading', { name: /Google OAuth App/ })).toBeNull();
-    expect(screen.queryByText(/Connect Google/)).toBeNull();
+  it('scrolls to Connections when a link asked for that section', async () => {
+    stubOwner();
+    const scrolled = vi.fn();
+    const original = (HTMLElement.prototype as any).scrollIntoView;
+    (HTMLElement.prototype as any).scrollIntoView = function (this: HTMLElement) {
+      scrolled(this.id);
+    };
+    try {
+      render(<AccountSection focusSection="connections" />);
+      await screen.findByRole('button', { name: /log out/i });
+      await waitFor(() => expect(scrolled).toHaveBeenCalledWith(ACCOUNT_CONNECTIONS_ANCHOR));
+    } finally {
+      (HTMLElement.prototype as any).scrollIntoView = original;
+    }
+  });
+
+  it('regression: keeps Connections in view while cards above it finish loading', async () => {
+    stubOwner();
+    let resize: () => void = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          resize = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const scrolled = vi.fn();
+    const original = (HTMLElement.prototype as any).scrollIntoView;
+    (HTMLElement.prototype as any).scrollIntoView = function (this: HTMLElement) {
+      scrolled(this.id);
+    };
+    try {
+      render(<AccountSection focusSection="connections" />);
+      await screen.findByRole('button', { name: /log out/i });
+      await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(1));
+      act(() => resize());
+      expect(scrolled).toHaveBeenCalledTimes(2);
+      expect(scrolled).toHaveBeenLastCalledWith(ACCOUNT_CONNECTIONS_ANCHOR);
+    } finally {
+      (HTMLElement.prototype as any).scrollIntoView = original;
+      vi.unstubAllGlobals();
+    }
   });
 });
 

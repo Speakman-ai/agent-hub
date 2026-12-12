@@ -47,7 +47,7 @@ vi.mock('../../utils/config', () => ({
   getAuthHeaders: () => ({}),
 }));
 
-vi.mock('../../utils/auth', () => ({ hasRole: () => true }));
+vi.mock('../../utils/auth', () => ({ hasRole: () => true, isAdminPlus: () => true }));
 
 vi.mock('../../theme/colors', () => ({
   colors: new Proxy({}, { get: () => '#000000' }),

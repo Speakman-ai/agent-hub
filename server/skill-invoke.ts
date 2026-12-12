@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'f
 import { v4 as uuidv4 } from 'uuid';
 import { DEFAULT_SKILLS_DIR } from './routes/skills.js';
 import { resolveGlobalSkillsDir } from './global-skills-dir.js';
+import { skillFileFitsHost } from './skill-host-gate.js';
 import { isSkillAllowed, type PinnedSkill } from './agent-skills-list.js';
 import type { BroadcastFn, Stmts } from './types.js';
 import {
@@ -343,6 +344,9 @@ export function loadSkillBody(name: string, paths: SkillInvokePaths): LoadedSkil
     if (dir && existsSync(dir) && statSync(dir).isDirectory()) {
       const skillMdPath = path.join(dir, 'SKILL.md');
       if (existsSync(skillMdPath)) {
+        // A tier this host cannot run is skipped, the same as discovery
+        // (collectSkillsFromDir), so a lower-tier skill with the id loads.
+        if (!skillFileFitsHost(skillMdPath)) continue;
         const loaded = loadSkillFromDirectory(source, root, dir);
         if (loaded) return loaded;
       }
@@ -350,6 +354,7 @@ export function loadSkillBody(name: string, paths: SkillInvokePaths): LoadedSkil
 
     const flat = resolveFlatSkillMdUnderSkillsRoot(root, trimmedName);
     if (flat) {
+      if (!skillFileFitsHost(flat.mdPath)) continue;
       const loaded = loadSkillFromFlatMarkdownFile(source, root, flat.mdPath, flat.displayName);
       if (loaded) return loaded;
     }

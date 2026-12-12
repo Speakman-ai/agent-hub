@@ -256,7 +256,7 @@ function MirrorTargetPanel({ project, status, onChanged, showToast }: any) {
           {mode === 'create' && owners && !owners.connected && (
             <p className="text-xs text-amber-300 flex items-center gap-1.5">
               <AlertTriangle size={12} />
-              Connect your GitHub account in Settings → Connections first.
+              Connect your GitHub account in Settings → Account → Connections first.
             </p>
           )}
 

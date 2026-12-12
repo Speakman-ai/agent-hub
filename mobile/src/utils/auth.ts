@@ -266,6 +266,14 @@ export function hasRole(minRole: string): boolean {
   if (!role) return false;
   return (ROLE_RANK[role] ?? 0) >= (ROLE_RANK[minRole] ?? 0);
 }
+/**
+ * Admin-only affordances (Owner or Admin). A server with no auth configured
+ * gives the app no role and treats every caller as Owner, so a missing role
+ * counts too. A UX hint only; the server enforces the real gate.
+ */
+export function isAdminPlus(): boolean {
+  return hasRole('Admin') || getUserRole() == null;
+}
 /** Persist a new token record, remembered for the server that issued it. */
 export async function setToken(data: any) {
   await storeLogin(takeTurn(), data);

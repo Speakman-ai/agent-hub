@@ -18,7 +18,7 @@ describe('buildWorktreeFailureMessage', () => {
     );
     expect(body).toContain('Likely cause:');
     expect(body).toContain('How to prevent it:');
-    expect(body).toContain('Settings → Connections');
+    expect(body).toContain('Settings → Account → Connections');
   });
 });
 

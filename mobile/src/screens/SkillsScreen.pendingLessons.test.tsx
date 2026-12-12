@@ -29,6 +29,7 @@ const authMock = vi.hoisted(() => ({ role: 'Admin' as string | null }));
 vi.mock('../utils/auth', () => ({
   hasRole: () => authMock.role === 'Admin' || authMock.role === 'Owner',
   getUserRole: () => authMock.role,
+  isAdminPlus: () => !authMock.role || authMock.role === 'Admin' || authMock.role === 'Owner',
 }));
 
 import { LearnedLessonsSection, PendingLessonsSection } from './SkillsScreen';
