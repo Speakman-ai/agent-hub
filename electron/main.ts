@@ -62,6 +62,7 @@ import {
   helpMenuTemplate,
   openRecentItems,
 } from './app-menu.js';
+import { replayTourInWindow } from './replay-tour.js';
 import {
   createAppUpdater,
   createUpdateSettings,
@@ -2450,6 +2451,13 @@ function broadcastAppUpdates(): void {
   }
 }
 
+/** Help > Replay Tour: the tour runs in the main window's page. */
+function replayTourFromMenu(): void {
+  if (!liveMainWindow()) createWindow();
+  const win = liveMainWindow();
+  if (win) replayTourInWindow(win);
+}
+
 async function checkForUpdatesFromMenu(): Promise<void> {
   const state = await appUpdater.checkNow();
   const d = manualCheckDialog(state, app.getVersion());
@@ -2583,6 +2591,7 @@ function codeModeAppMenu(sessionId: string): MenuItemConstructorOptions[] {
     { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'front' }] },
     helpMenuTemplate({
       onSetUp: () => void openSettingsView('desktop-setup').catch(() => {}),
+      onReplayTour: replayTourFromMenu,
       onCheckForUpdates: () => void checkForUpdatesFromMenu(),
     }),
   ];
@@ -2674,6 +2683,7 @@ function buildMenu() {
     },
     helpMenuTemplate({
       onSetUp: () => void openSettingsView('desktop-setup').catch(() => {}),
+      onReplayTour: replayTourFromMenu,
       onCheckForUpdates: () => void checkForUpdatesFromMenu(),
     }),
   ];

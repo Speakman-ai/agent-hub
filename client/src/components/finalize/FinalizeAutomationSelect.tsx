@@ -147,6 +147,7 @@ export default function FinalizeAutomationSelect({
 
   return (
     <div
+      data-tour="session-automation"
       className={
         isMenu
           ? 'relative flex w-full flex-col'

@@ -787,7 +787,7 @@ describe('update dialogs and menu', () => {
 
   it('Help > Check for Updates runs the check', () => {
     const onCheckForUpdates = vi.fn();
-    const menu = helpMenuTemplate({ onSetUp: vi.fn(), onCheckForUpdates });
+    const menu = helpMenuTemplate({ onSetUp: vi.fn(), onReplayTour: vi.fn(), onCheckForUpdates });
     expect(menu.role).toBe('help');
     const item = (menu.submenu as { label: string; click: () => void }[]).find(
       (i) => i.label === 'Check for Updates…',

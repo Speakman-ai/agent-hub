@@ -1937,3 +1937,25 @@ features:
       - electron/code-view-editor-preload.cjs
       - electron/code-view-automation.ts
       - electron/vscode-extension/src/editor-state.ts
+
+  - id: product-tour
+    name: First-run product tour
+    aliases: [tour, onboarding tour, replay tour, guided tour, walkthrough]
+    description: A guided tour of the main app that starts once for a new user (web and desktop, not mobile). A user with no project sees the welcome, projects and closing cards; the session, composer, Finalize, board and Settings cards follow the first time a project is open on its chat view. Skip or Esc stops it for good; progress is stored per user on the server, so it does not show again on reload or another device. Replay from the keyboard shortcuts help (press ?) on the web, or Help > Replay Tour in the desktop app. Auto-start is off under automation (navigator.webdriver) and with ?tour=off.
+    route: /#/chat
+    steps:
+      - Sign in as a user who has never seen the tour and open a project on its chat view (or replay it)
+      - Press ? to open the keyboard shortcuts help and click "Replay tour"
+      - Click Start, then Next through each card, then Done
+    proof:
+      - The welcome card reads "Agent Hub runs AI coding agents on your projects. 60-second tour." with Start and Skip
+      - Each following card highlights the project switcher, session picker, composer, automation select, Chat/Code/Board switch and Settings in turn
+      - After Done or Skip, reloading the page does not show the tour again
+    paths:
+      - client/src/tour/**
+      - client/src/components/ShortcutsHelpModal.tsx
+      - server/routes/me-tours.ts
+      - server/routes/me-tours.openapi.ts
+      - server/user-tour-state.ts
+      - server/user-tour-state-schema.ts
+      - electron/replay-tour.ts

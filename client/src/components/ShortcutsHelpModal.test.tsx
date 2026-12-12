@@ -57,4 +57,22 @@ describe('ShortcutsHelpModal', () => {
     fireEvent.keyDown(window, { key: 'Escape' } as any);
     expect(onClose!).toHaveBeenCalled();
   });
+
+  it('offers Replay tour when the app passes a handler', () => {
+    const onReplayTour = vi.fn();
+    const { rerender } = render(
+      <ShortcutsHelpModal isOpen={true} onClose={() => {}} shortcuts={shortcuts} />,
+    );
+    expect(screen.queryByTestId('shortcuts-replay-tour')).toBeNull();
+    rerender(
+      <ShortcutsHelpModal
+        isOpen={true}
+        onClose={() => {}}
+        shortcuts={shortcuts}
+        onReplayTour={onReplayTour}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('shortcuts-replay-tour'));
+    expect(onReplayTour).toHaveBeenCalledTimes(1);
+  });
 });

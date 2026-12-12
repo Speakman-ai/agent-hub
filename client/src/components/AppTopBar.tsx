@@ -102,6 +102,7 @@ export default function AppTopBar({
         <div
           className="electron-no-drag min-w-0 flex-[1_1_8rem] sm:max-w-48"
           data-testid="topbar-project-switcher"
+          data-tour="project-switcher"
         >
           <ProjectSwitcher
             projects={projects}
@@ -118,6 +119,7 @@ export default function AppTopBar({
             <div
               className="hidden min-w-0 flex-[0_1_auto] sm:block"
               data-testid="topbar-session-slot"
+              data-tour="new-session"
             >
               <SessionPicker
                 sessions={sessions}
@@ -130,7 +132,7 @@ export default function AppTopBar({
           </>
         )}
       </div>
-      <div className="electron-no-drag shrink-0">
+      <div className="electron-no-drag shrink-0" data-tour="board-nav">
         {(hasProject || onOpenHub) && (
           <SessionViewSwitch
             view={view}
@@ -164,6 +166,7 @@ export default function AppTopBar({
           title="Settings"
           aria-current={settingsActive ? 'page' : undefined}
           data-testid="topbar-settings"
+          data-tour="settings"
           className={`electron-no-drag shrink-0 rounded p-1 hover:bg-gh-overlay hover:text-gh-fg ${
             settingsActive ? 'text-gh-fg' : 'text-gh-muted'
           }`}

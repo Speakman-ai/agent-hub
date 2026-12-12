@@ -128,19 +128,24 @@ export function openRecentItems(recent: RecentFoldersMenu): MenuItemConstructorO
 
 export const SET_UP_MENU_LABEL = 'Set Up Agent Hub';
 
+export const REPLAY_TOUR_MENU_LABEL = 'Replay Tour';
+
 /**
  * Help menu. Set Up Agent Hub reopens first-run setup at any time; it shows
  * the current status, so it doubles as a check of what agent chat needs.
- * Check for Updates runs an update check now and reports the result.
+ * Replay Tour runs the main app tour again. Check for Updates runs an update
+ * check now and reports the result.
  */
 export function helpMenuTemplate(handlers: {
   onSetUp: () => void;
+  onReplayTour: () => void;
   onCheckForUpdates: () => void;
 }): MenuItemConstructorOptions {
   return {
     role: 'help',
     submenu: [
       { label: SET_UP_MENU_LABEL, click: () => handlers.onSetUp() },
+      { label: REPLAY_TOUR_MENU_LABEL, click: () => handlers.onReplayTour() },
       {
         label: 'Check for Updates…',
         click: () => handlers.onCheckForUpdates(),

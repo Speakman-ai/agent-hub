@@ -15797,6 +15797,76 @@ components:
         - kind
         - label
         - createdAt
+    TourStateErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+      description: Error envelope.
+    PutTourStateRequest:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - completed
+            - dismissed
+          description: "`completed` when the user finished, `dismissed` on Skip or Esc."
+        version:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: Version of the tour the user saw. A newer client version shows it again.
+        completedParts:
+          type: array
+          items:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9-]{0,31}$
+          maxItems: 32
+          default: []
+          description: Parts of the tour the user finished, e.g. `["a"]`.
+      required:
+        - status
+        - version
+      additionalProperties: false
+      description: What the user did with a tour.
+    TourState:
+      type: object
+      properties:
+        tourId:
+          type: string
+        status:
+          type: string
+          enum:
+            - completed
+            - dismissed
+        version:
+          type: integer
+        completedParts:
+          type: array
+          items:
+            type: string
+        updatedAt:
+          type: string
+      required:
+        - tourId
+        - status
+        - version
+        - completedParts
+        - updatedAt
+      description: One tour the caller has finished or dismissed.
+    TourStateList:
+      type: object
+      properties:
+        tours:
+          type: array
+          items:
+            $ref: "#/components/schemas/TourState"
+      required:
+        - tours
+      description: Every tour with a stored state for the caller. Absent = never seen.
     MemoryProposalError:
       type: object
       properties:
@@ -57916,6 +57986,62 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ServerAgentProactiveError"
+  /api/me/tours:
+    get:
+      tags:
+        - Tours
+      summary: List the calling user's product tour progress
+      responses:
+        "200":
+          description: Stored tour states.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourStateList"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourStateErrorResponse"
+  /api/me/tours/{tourId}:
+    put:
+      tags:
+        - Tours
+      summary: Record that the caller finished or dismissed a tour
+      parameters:
+        - schema:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9-]{0,63}$
+            description: Tour id, e.g. `main` or `code-mode`.
+          required: true
+          description: Tour id, e.g. `main` or `code-mode`.
+          name: tourId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutTourStateRequest"
+      responses:
+        "200":
+          description: The stored state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourState"
+        "400":
+          description: Bad tour id or body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourStateErrorResponse"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TourStateErrorResponse"
   /api/projects/{projectId}/memory-proposals:
     get:
       tags:

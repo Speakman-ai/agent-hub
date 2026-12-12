@@ -6,6 +6,7 @@ import type {
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
 import { gatewayProjectHeaders } from './gatewayProject';
+import type { StoredTourState as StoredTourStateWire } from '../tour/types';
 import { noteHubAuthFailure } from './hubGatewayStatus';
 import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { SessionPoller } from '@shared/utils/sessionPoller';
@@ -1540,6 +1541,13 @@ export const api = {
     return fetchJSON<MeDashboardWire>(`/me/dashboard${qs ? `?${qs}` : ''}`);
   },
   getMyWork: () => fetchJSON<DashboardWorkWire>('/me/work'),
+  getMyTours: () =>
+    fetchJSON<{ tours: Array<StoredTourStateWire & { updatedAt: string }> }>('/me/tours'),
+  putMyTour: (tourId: string, body: Omit<StoredTourStateWire, 'tourId'>) =>
+    fetchJSON<StoredTourStateWire & { updatedAt: string }>(
+      `/me/tours/${encodeURIComponent(tourId)}`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
   getNotificationPreferences: () =>
     fetchJSON<NotificationPreferencesWire>('/me/notification-preferences'),
   updateNotificationPreferences: (categories: NotificationPreferencesPatch) =>
