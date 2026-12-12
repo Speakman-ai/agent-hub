@@ -308,7 +308,7 @@ import InfrastructurePage from './components/infra/InfrastructurePage';
 import QaPage from './components/QaPage';
 import ProjectAwsProfilesEditor from './components/ProjectAwsProfilesEditor';
 import ShortcutsHelpModal from './components/ShortcutsHelpModal';
-import { replayTour, useReplayTourEvent, useTourAutoStart } from './tour';
+import { replayTour, surfaceTourId, useReplayTourEvent, useTourAutoStart } from './tour';
 import { mainTourCanStart } from './tour/mainTourGate';
 import ReleasesView from './components/ReleasesView';
 import { useWebSocket } from './hooks/useWebSocket';
@@ -7835,7 +7835,7 @@ function HubApp({
     );
   };
 
-  useReplayTourEvent();
+  useReplayTourEvent(() => surfaceTourId({ codeOnScreen: codeView.onScreen }));
   useTourAutoStart('main', {
     enabled: mainTourCanStart(
       {
@@ -11110,7 +11110,7 @@ function HubApp({
           shortcuts={keyboardShortcutList}
           onReplayTour={() => {
             setShowShortcutsHelp(false);
-            replayTour('main');
+            replayTour(surfaceTourId({ codeOnScreen: codeView.onScreen }));
           }}
         />
 

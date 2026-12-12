@@ -569,6 +569,7 @@ export default function FinalizeButton({
 
   return (
     <div
+      data-tour={titleBar ? 'finalize-button' : undefined}
       className={
         isMenu
           ? 'relative flex w-full flex-col'

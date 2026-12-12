@@ -1,3 +1,4 @@
+import { CODE_MODE_TOUR } from './steps/codeMode';
 import type { TourDefinition } from './types';
 
 /**
@@ -76,8 +77,14 @@ export const MAIN_TOUR: TourDefinition = {
 
 export const TOURS: Record<string, TourDefinition> = {
   [MAIN_TOUR.id]: MAIN_TOUR,
+  [CODE_MODE_TOUR.id]: CODE_MODE_TOUR,
 };
 
 export function getTour(tourId: string): TourDefinition | null {
   return TOURS[tourId] ?? null;
+}
+
+/** The tour for the surface on screen: what Replay tour runs when it names none. */
+export function surfaceTourId({ codeOnScreen }: { codeOnScreen: boolean }): string {
+  return codeOnScreen ? CODE_MODE_TOUR.id : MAIN_TOUR.id;
 }

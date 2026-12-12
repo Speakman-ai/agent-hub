@@ -344,6 +344,7 @@ function Section({
   return (
     <div
       data-section={id}
+      data-tour={`code-${id}`}
       className={`flex min-h-0 flex-col border-t border-gh-borderMuted ${open ? 'flex-1' : 'shrink-0'}`}
     >
       <button

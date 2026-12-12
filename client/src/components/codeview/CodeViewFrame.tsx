@@ -27,6 +27,7 @@ import CodeViewCardTab from './CodeViewCardTab';
 import type { CodeViewController } from './useCodeView';
 import { useCodeViewSession } from './useCodeViewSession';
 import { useCodeViewHeld, useWorkbenchRect } from './useWorkbenchRect';
+import { useTourAutoStart } from '../../tour';
 import {
   CHAT_MIN_WIDTH,
   DEFAULT_CHAT_WIDTH,
@@ -77,6 +78,9 @@ export default function CodeViewFrame({
   connected?: boolean;
 }) {
   const { api, onScreen: active, session, layout, column } = controller;
+  // The Code mode tour's surface. It waits while another tour runs and tries
+  // again when that one ends.
+  useTourAutoStart('code-mode', { enabled: active, context: {} });
   const chatRef = useRef<HTMLDivElement | null>(null);
   const [chatFocused, setChatFocused] = useState(false);
   const [focusChat, setFocusChat] = useState<{ sessionId: string; hubUrl: string } | null>(null);
@@ -219,6 +223,7 @@ export default function CodeViewFrame({
           className="relative min-w-0 flex-1 overflow-hidden bg-gh-canvas"
           style={{ order: workbenchOrder }}
           data-testid="code-view-workbench"
+          data-tour="code-editor"
         >
           {snapshots.map((part, i) => (
             <img
@@ -322,6 +327,7 @@ export default function CodeViewFrame({
         tabIndex={active ? -1 : undefined}
         data-chat-focused={active && chatFocused ? '' : undefined}
         data-testid={active ? 'code-view-chat-column' : undefined}
+        data-tour={active ? 'code-chat' : undefined}
         data-code-mode-files={active && controller.openFile ? '' : undefined}
         onClickCapture={onColumnClick}
       >

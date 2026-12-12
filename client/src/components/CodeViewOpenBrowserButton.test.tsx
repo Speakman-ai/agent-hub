@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CodeViewOpenBrowserButton from './CodeViewOpenBrowserButton';
 
 vi.mock('../utils/previewRouting', () => ({
@@ -54,5 +54,28 @@ describe('CodeViewOpenBrowserButton', () => {
     await waitFor(() => expect(onError).toHaveBeenCalledWith('The editor is not ready yet.'));
     expect(openUrl).not.toHaveBeenCalled();
     expect(showBrowser).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Code mode tour browser anchor', () => {
+  function anchorOf(previewEvent: unknown, variant: 'toolbar' | 'menu' = 'toolbar') {
+    cleanup();
+    render(
+      <CodeViewOpenBrowserButton
+        variant={variant}
+        previewEvent={previewEvent}
+        openUrl={null}
+        showBrowser={vi.fn(async () => ({ ok: true as const }))}
+      />,
+    );
+    return screen.getByTestId('code-view-open-browser-button').dataset.tour;
+  }
+
+  it('marks the toolbar button only while the running app is there to show', () => {
+    expect(anchorOf({ kind: 'preview' })).toBe('code-browser');
+    // No running app: no anchor, so the tour skips the browser step.
+    expect(anchorOf(null)).toBeUndefined();
+    expect(anchorOf({ kind: 'stopped' })).toBeUndefined();
+    expect(anchorOf({ kind: 'preview' }, 'menu')).toBeUndefined();
   });
 });
