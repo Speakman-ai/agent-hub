@@ -4691,6 +4691,16 @@ export interface AppConfig {
    */
   codexDangerBypass: boolean;
   /**
+   * When true, worktree sessions get the "Verify before commit" nudges: the
+   * prompt paragraph, the turn-end verification note and the next-turn
+   * reminder while a touched feature is unverified. Off by default because
+   * the project's QA agent validates shipped work. The preview `verify` op,
+   * `verify_status` and the evidence panels work either way. Configure via
+   * `sessionVerifyGate` in config.json, `PATCH /api/config`, or env
+   * `AGENT_HUB_SESSION_VERIFY_GATE`.
+   */
+  sessionVerifyGate: boolean;
+  /**
    * When true (the default), every `cursor-agent` spawn passes
    * `--sandbox disabled`. Cursor sandboxes its shell/file tools with
    * bubblewrap, which cannot create a user namespace inside a typical

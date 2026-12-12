@@ -88,6 +88,15 @@ describe('PATCH /api/config — engine bin paths', () => {
     expect(readFileConfig().codexDangerBypass).toBe(false);
   });
 
+  it('persists sessionVerifyGate and exposes it on GET /api/config', async () => {
+    await request.patch('/api/config').send({ sessionVerifyGate: true }).expect(200);
+    expect(readFileConfig().sessionVerifyGate).toBe(true);
+    const res = await request.get('/api/config').expect(200);
+    expect(res.body.sessionVerifyGate).toBe(true);
+    await request.patch('/api/config').send({ sessionVerifyGate: false }).expect(200);
+    expect(readFileConfig().sessionVerifyGate).toBe(false);
+  });
+
   it('persists emailLogoEnabled and exposes it on GET /api/config', async () => {
     await request.patch('/api/config').send({ emailLogoEnabled: false }).expect(200);
     expect(readFileConfig().emailLogoEnabled).toBe(false);

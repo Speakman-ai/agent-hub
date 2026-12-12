@@ -315,6 +315,7 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
           }
         : { configured: false, clientId: null },
       codexDangerBypass: !!config.codexDangerBypass,
+      sessionVerifyGate: !!config.sessionVerifyGate,
       cursorSandboxBypass: config.cursorSandboxBypass !== false,
       emailLogoEnabled: config.emailLogoEnabled !== false,
       codexProfile: config.codexProfile || null,
@@ -479,6 +480,7 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
       'transcriptionProvider',
       'publicUrl',
       'codexDangerBypass',
+      'sessionVerifyGate',
       'cursorSandboxBypass',
       'emailLogoEnabled',
       'codexProfile',
@@ -493,6 +495,9 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
     }
     if (updates.codexDangerBypass !== undefined) {
       updates.codexDangerBypass = coerceConfigBooleanLoose(updates.codexDangerBypass, false);
+    }
+    if (updates.sessionVerifyGate !== undefined) {
+      updates.sessionVerifyGate = coerceConfigBooleanLoose(updates.sessionVerifyGate, false);
     }
     if (updates.cursorSandboxBypass !== undefined) {
       updates.cursorSandboxBypass = coerceConfigBooleanLoose(updates.cursorSandboxBypass, true);

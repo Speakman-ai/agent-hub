@@ -84,6 +84,10 @@ export const AppConfigComponent = registerComponent(
       anthropicApiKey: z.string(),
       anthropicApiKeySet: z.boolean(),
       codexDangerBypass: z.boolean().optional(),
+      sessionVerifyGate: z.boolean().optional().openapi({
+        description:
+          'Turn on the "Verify before commit" nudges in worktree sessions (prompt paragraph, turn-end note, next-turn reminder). Default false; QA validates shipped work. Also env `AGENT_HUB_SESSION_VERIFY_GATE`.',
+      }),
       cursorSandboxBypass: z.boolean().optional(),
       emailLogoEnabled: z.boolean().optional().openapi({
         description:
@@ -352,6 +356,10 @@ export const PatchConfigRequestSchema = z
     }),
     publicUrl: z.string().optional(),
     codexDangerBypass: z.boolean().optional(),
+    sessionVerifyGate: z.boolean().optional().openapi({
+      description:
+        'Turn on the "Verify before commit" nudges in worktree sessions (prompt paragraph, turn-end note, next-turn reminder). Default false; QA validates shipped work. Also env `AGENT_HUB_SESSION_VERIFY_GATE`.',
+    }),
     cursorSandboxBypass: z.boolean().optional(),
     emailLogoEnabled: z.boolean().optional().openapi({
       description:
@@ -572,7 +580,7 @@ registerPath({
   tags: ['Config'],
   summary: 'Update one or more config fields',
   description:
-    'Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked).',
+    'Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `sessionVerifyGate`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked).',
   request: { body: { content: jsonContent(PatchConfigRequestSchema) } },
   responses: {
     200: {

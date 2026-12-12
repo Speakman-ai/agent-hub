@@ -1587,8 +1587,11 @@ The server moves the session's linked card to Done and appends an explanatory co
 
         if (isDevServerConfigured(project.prEnv?.devServer)) {
           prompt += `\n\n## Worktree preview
-Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start the managed preview yourself with ReAct \`{"tool":"preview","op":"start"}\` (optional \`route\` / \`reason\`), or ask the human to press **Start preview** (first boot can take several minutes). Stop remains human-only (**Stop preview**). Once starting/running, observe with \`"op":"state"\` / \`"op":"logs"\`, and verify UI with \`"op":"screenshot"\` plus \`navigate\`/\`click\`/\`type\`. Your file edits may hot-reload the running preview automatically.
+Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start the managed preview yourself with ReAct \`{"tool":"preview","op":"start"}\` (optional \`route\` / \`reason\`), or ask the human to press **Start preview** (first boot can take several minutes). Stop remains human-only (**Stop preview**). Once starting/running, observe with \`"op":"state"\` / \`"op":"logs"\`, and verify UI with \`"op":"screenshot"\` plus \`navigate\`/\`click\`/\`type\`. Your file edits may hot-reload the running preview automatically.`;
+          if (config.sessionVerifyGate) {
+            prompt += `
 **Verify before commit.** When your diff touches a feature in \`.agent-hub/features.yaml\`, \`{"tool":"preview","op":"verify_status"}\` lists those features with their steps and proof. Follow the steps in the preview, then record \`{"tool":"preview","op":"verify","feature":"<id>","result":"pass|fail","note":"what the page shows"}\`; it saves a screenshot as evidence. On fail, fix and verify again before committing. When this preview cannot reach the feature at all (a desktop-only feature, no data to load the page), record \`"result":"unverifiable"\` with a note saying why: it does not block and is not a fail. Once Finalize has pushed the session's commit, the check stops.`;
+          }
         }
       }
     }
@@ -2425,10 +2428,13 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       const feature = typeof a.feature === 'string' ? a.feature.trim() : undefined;
       const result = typeof a.result === 'string' ? a.result.trim().toLowerCase() : undefined;
       const note = typeof a.note === 'string' ? a.note.trim() : undefined;
-      if (op === 'verify' && (!feature || (result !== 'pass' && result !== 'fail'))) {
+      if (
+        op === 'verify' &&
+        (!feature || (result !== 'pass' && result !== 'fail' && result !== 'unverifiable'))
+      ) {
         return {
           error: 'malformed',
-          detail: 'preview verify requires feature and result ("pass" or "fail")',
+          detail: 'preview verify requires feature and result ("pass", "fail" or "unverifiable")',
         };
       }
       actions.push({

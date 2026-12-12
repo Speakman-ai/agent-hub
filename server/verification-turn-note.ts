@@ -10,8 +10,12 @@
  * content leads with a reminder ({@link pendingVerificationNotice}). Resumed
  * CLI sessions never see timeline system rows, so this is how the agent is
  * sent back to fix and re-verify before it commits.
+ *
+ * Both are off unless `config.sessionVerifyGate` is true: the QA agent
+ * validates shipped work. The verify op and the evidence store still work.
  */
 import { v4 as uuidv4 } from 'uuid';
+import config from './config.js';
 import { getSessionOwner } from './session-ownership.js';
 import type { BroadcastFn, MessageRow, SessionRow, Stmts } from './types.js';
 import {
@@ -49,6 +53,7 @@ export async function noteVerificationGateAtTurnEnd(
   sessionId: string,
   deps: VerificationTurnNoteDeps,
 ): Promise<VerificationGate | null> {
+  if (!config.sessionVerifyGate) return null;
   try {
     const session = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
     if (!session?.code_changed_at) return null;
@@ -121,6 +126,7 @@ export async function pendingVerificationNotice(
   sessionId: string,
   deps: VerificationDeps,
 ): Promise<string | null> {
+  if (!config.sessionVerifyGate) return null;
   if (!pendingGate.has(sessionId)) return null;
   let gate: VerificationGate | null;
   try {

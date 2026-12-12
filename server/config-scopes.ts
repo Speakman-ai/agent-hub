@@ -56,6 +56,7 @@ export const CONFIG_KEY_SCOPES = {
   codexProfile: 'computer',
   commitRedactions: 'hub',
   codexDangerBypass: 'computer',
+  sessionVerifyGate: 'hub',
   cursorSandboxBypass: 'computer',
   reviewerSandboxMode: 'hub',
   askModeSandboxMode: 'computer',
