@@ -510,6 +510,9 @@ export function initOrgsDb(): void {
     { name: 'github_refresh_token', ddl: 'TEXT' },
     { name: 'github_refresh_expires_at', ddl: 'TEXT' },
     { name: 'github_connected_at', ddl: 'TEXT' },
+    // Client ID that issued a device-flow token; null for other sign-ins.
+    // Device tokens refresh with this ID and no client secret.
+    { name: 'github_device_client_id', ddl: 'TEXT' },
   ];
   for (const col of userGithubColumns) {
     try {

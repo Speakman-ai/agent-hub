@@ -1,4 +1,5 @@
 import { saveProjectSettings } from '../../../shared/utils/settingsScopes';
+import type { GithubDevicePollResponse, GithubDeviceStart } from '@shared/utils/githubDeviceFlow';
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
 import type { SectionRunner } from '@shared/utils/sessionRunSections';
 import type {
@@ -1733,6 +1734,18 @@ export const api = {
   getGithubAuthStartUrl: (returnTo: string): Promise<{ authorizeUrl: string }> =>
     fetchJSON(`/auth/github/start?returnTo=${encodeURIComponent(returnTo)}`),
   disconnectGithub: () => fetchJSON('/auth/github', { method: 'DELETE' }),
+  startGithubDeviceSignIn: (): Promise<GithubDeviceStart> =>
+    fetchJSON('/auth/github/device/start', { method: 'POST' }),
+  pollGithubDeviceSignIn: (flowId: string): Promise<GithubDevicePollResponse> =>
+    fetchJSON('/auth/github/device/poll', { method: 'POST', body: JSON.stringify({ flowId }) }),
+  connectGithubToken: (token: string): Promise<{ ok: true; login: string }> =>
+    fetchJSON('/auth/github/connect-token', { method: 'POST', body: JSON.stringify({ token }) }),
+  cancelGithubDeviceSignIn: (flowId: string): Promise<{ ok: true }> =>
+    fetchJSON('/auth/github/device/cancel', { method: 'POST', body: JSON.stringify({ flowId }) }),
+  getGithubCliLogin: (): Promise<{ available: boolean; login: string | null }> =>
+    fetchJSON('/auth/github/gh-cli'),
+  importGithubCliLogin: (): Promise<{ ok: true; login: string }> =>
+    fetchJSON('/auth/github/gh-cli', { method: 'POST' }),
   // Personal reminders. Scoped to the caller; writes broadcast `reminder_update`.
   listReminders: (status?: ReminderStatus[] | 'all') =>
     fetchJSON(

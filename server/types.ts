@@ -4598,6 +4598,12 @@ export interface AppConfig {
    */
   personalOAuth: PersonalOAuthConfig | null;
   /**
+   * Client ID of a GitHub OAuth App with device flow enabled, used for the
+   * secretless "Sign in with GitHub" (device code) path. One public ID is
+   * shared by every install, like the gh CLI's. Null or unset hides it.
+   */
+  githubDeviceClientId?: string | null;
+  /**
    * Optional server-global GitHub App credentials (app id + private key +
    * installation id), used ONLY to mint an installation token for the
    * Hub → GitHub mirror push so it can bypass branch protection on the

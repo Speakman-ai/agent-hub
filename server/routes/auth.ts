@@ -46,6 +46,7 @@ import { requireRole, hasAtLeastRole, parseRole, type Role } from '../roles.js';
 import { isAgentRequest, isLocalBundledServer, type AuthenticatedRequest } from '../auth.js';
 import { ensureDevEmailUser } from '../dev-email-user.js';
 import { getActiveOrgId, getOrg } from '../orgs.js';
+import { adoptLocalOrgGithubConnection } from '../github-connection-user.js';
 import {
   getUserById,
   getUserByUsername,
@@ -2763,6 +2764,11 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
     if (!user?.id) {
       res.status(500).json({ error: 'Failed to create owner user record.' });
       return;
+    }
+    try {
+      adoptLocalOrgGithubConnection(user.id);
+    } catch (err) {
+      console.warn(`[Auth] GitHub handoff after /local-setup failed: ${(err as Error).message}`);
     }
     try {
       markOnboardingComplete(config.dataDir);

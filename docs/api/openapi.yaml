@@ -930,6 +930,14 @@ components:
           minLength: 1
       required:
         - token
+    GithubDevicePollBody:
+      type: object
+      properties:
+        flowId:
+          type: string
+          minLength: 1
+      required:
+        - flowId
     BackgroundAgentRun:
       type: object
       properties:
@@ -44039,6 +44047,12 @@ paths:
             text/html:
               schema:
                 type: string
+        "409":
+          description: GitHub was connected or disconnected another way meanwhile (HTML status page).
+          content:
+            text/html:
+              schema:
+                type: string
         "502":
           description: GitHub token exchange failed.
           content:
@@ -44077,9 +44091,15 @@ paths:
                     nullable: true
                   serverConfigured:
                     type: boolean
+                  deviceFlowAvailable:
+                    type: boolean
+                  ghCliImportAvailable:
+                    type: boolean
                 required:
                   - connected
                   - serverConfigured
+                  - deviceFlowAvailable
+                  - ghCliImportAvailable
         "401":
           description: Not authenticated.
           content:
@@ -44150,8 +44170,237 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: GitHub was connected or disconnected another way meanwhile; nothing saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "502":
           description: GitHub API call failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/github/device/start:
+    post:
+      tags:
+        - Auth
+      summary: Start a GitHub device-flow sign-in for the calling user.
+      responses:
+        "200":
+          description: Code to show the person and the page to enter it on.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  flowId:
+                    type: string
+                  userCode:
+                    type: string
+                  verificationUri:
+                    type: string
+                  expiresIn:
+                    type: number
+                  interval:
+                    type: number
+                required:
+                  - flowId
+                  - userCode
+                  - verificationUri
+                  - expiresIn
+                  - interval
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: A newer sign-in or a connect/disconnect replaced this attempt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub refused the device code request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: No device-flow client ID configured.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/github/device/poll:
+    post:
+      tags:
+        - Auth
+      summary: Check whether the person approved a device-flow sign-in.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GithubDevicePollBody"
+      responses:
+        "200":
+          description: Flow state. `connected` means the token is stored; `superseded` means the flow was cancelled, replaced by a newer sign-in, or GitHub was connected or disconnected another way since it started, so no token was stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - pending
+                      - connected
+                      - expired
+                      - denied
+                      - superseded
+                  login:
+                    type: string
+                  interval:
+                    type: number
+                required:
+                  - status
+        "400":
+          description: Missing flowId.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZodErrorResponse"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Unknown or expired flow, or one started by another user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub call failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/github/device/cancel:
+    post:
+      tags:
+        - Auth
+      summary: Cancel a device-flow sign-in so it can no longer store a token.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GithubDevicePollBody"
+      responses:
+        "200":
+          description: Cancelled (idempotent; unknown flows are ignored).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "400":
+          description: Missing flowId.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZodErrorResponse"
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/github/gh-cli:
+    get:
+      tags:
+        - Auth
+      summary: Whether this computer has a gh CLI login to reuse (local app only).
+      responses:
+        "200":
+          description: gh login on this computer, if any.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available:
+                    type: boolean
+                  login:
+                    type: string
+                    nullable: true
+                required:
+                  - available
+                  - login
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not the local app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      tags:
+        - Auth
+      summary: Connect GitHub with this computer's gh CLI login (local app only).
+      responses:
+        "200":
+          description: Connected.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  login:
+                    type: string
+                required:
+                  - ok
+                  - login
+        "401":
+          description: Not authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not the local app.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: gh is not installed or not signed in, or GitHub was connected or disconnected another way meanwhile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: GitHub rejected the gh token.
           content:
             application/json:
               schema:

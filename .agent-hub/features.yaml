@@ -1832,6 +1832,29 @@ features:
       - server/default-skills/apple-calendar/**
       - server/default-skills/apple-mail/**
 
+  - id: github-device-sign-in
+    name: GitHub sign-in without a client secret
+    aliases: [sign in with github, github device flow, gh login, continue with github]
+    description: Connect a GitHub account the way editors and the gh CLI do. Device flow shows a code to approve at github.com/login/device and needs only a public OAuth App client ID (githubDeviceClientId / GITHUB_DEVICE_CLIENT_ID); without one the button is hidden. On the local desktop server, a gh CLI login already on the computer can be reused in one click (never offered on a hosted Hub). Shown in Settings, Account, Connections (web and mobile) and on the local first-run screen, where Continue with GitHub also sets the username to the GitHub login.
+    route: /#/settings%3Aaccount%3Aconnections
+    steps:
+      - On a local server (npm run dev:local) with gh signed in, open Settings, Account, Connections
+      - Click Continue as @login
+      - Or, with githubDeviceClientId set, click Sign in with GitHub, copy the code and approve it on GitHub
+      - On a fresh local data dir, the first-run screen shows the same buttons above the username form
+    proof:
+      - After either path the GitHub card reads Connected as @login
+      - From the first-run screen, the Owner is created with the GitHub login as username and Settings shows GitHub connected
+      - On a hosted Hub, GET /api/auth/github/gh-cli answers 404 and no gh button shows
+    paths:
+      - server/github-device-flow.ts
+      - server/routes/github-oauth.ts
+      - shared/utils/githubDeviceFlow.ts
+      - client/src/components/GithubDeviceSignIn.tsx
+      - client/src/components/GithubConnectionSection.tsx
+      - client/src/components/LocalUsernameSetup.tsx
+      - mobile/src/components/settings/GitHubSettingsSection.tsx
+
   - id: logs
     name: Logs
     aliases: [app logs, log issues]

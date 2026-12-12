@@ -43,6 +43,7 @@ export const CONFIG_KEY_SCOPES = {
   publicUrl: 'hub',
   defaultReviewer: 'hub',
   personalOAuth: 'hub',
+  githubDeviceClientId: 'hub',
   githubApp: 'hub',
   googleOAuth: 'hub',
   googleChatEvents: 'hub',
