@@ -312,6 +312,8 @@ import InfrastructurePage from './components/infra/InfrastructurePage';
 import QaPage from './components/QaPage';
 import ProjectAwsProfilesEditor from './components/ProjectAwsProfilesEditor';
 import ShortcutsHelpModal from './components/ShortcutsHelpModal';
+import { replayTour, useReplayTourEvent, useTourAutoStart } from './tour';
+import { mainTourCanStart } from './tour/mainTourGate';
 import ReleasesView from './components/ReleasesView';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useWsReconnectBroadcast } from './hooks/useWsReconnectBroadcast';
@@ -7912,6 +7914,34 @@ function HubApp({
     );
   };
 
+  useReplayTourEvent();
+  useTourAutoStart('main', {
+    enabled: mainTourCanStart(
+      {
+        initializing,
+        projectDataReady,
+        showSetup,
+        currentView,
+        shellMode,
+        codeOnScreen: codeView.onScreen,
+        addProjectOpen,
+      },
+      {
+        currentView,
+        projectId: currentProjectId,
+        activeSessionId,
+        sessionProjectId: activeChatProject?.id ?? null,
+        hubSessionActive: hubAssistantStillActive({
+          activeAgentId,
+          activeSessionId,
+          hubAgentId: hubAgent?.id,
+          hubSessionId,
+        }),
+      },
+    ),
+    context: { hasProject: !!currentProjectId },
+  });
+
   // Show loading spinner while connecting to the server and loading org data.
   // Includes an org switcher so users can escape a dead remote org.
   if (initializing) {
@@ -11197,6 +11227,10 @@ function HubApp({
           isOpen={showShortcutsHelp}
           onClose={() => setShowShortcutsHelp(false)}
           shortcuts={keyboardShortcutList}
+          onReplayTour={() => {
+            setShowShortcutsHelp(false);
+            replayTour('main');
+          }}
         />
 
         {/* Agent Switcher Modal */}

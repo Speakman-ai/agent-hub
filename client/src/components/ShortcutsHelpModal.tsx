@@ -1,6 +1,6 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useMemo } from 'react';
-import { Keyboard, X } from 'lucide-react';
+import { Keyboard, PlayCircle, X } from 'lucide-react';
 import { DEFAULT_SHORTCUTS, formatShortcut, getPlatform } from '../utils/shortcuts';
 
 // Lists every registered shortcut grouped by category, with a formatted key
@@ -10,6 +10,7 @@ export default function ShortcutsHelpModal({
   isOpen,
   onClose,
   shortcuts = DEFAULT_SHORTCUTS,
+  onReplayTour,
 }: any) {
   const platform = getPlatform();
 
@@ -90,12 +91,25 @@ export default function ShortcutsHelpModal({
           ))}
         </div>
 
-        <div className="px-5 py-2.5 border-t border-gray-800 text-xs text-gray-500">
-          Press{' '}
-          <kbd className="font-mono bg-gray-800 border border-gray-700 text-gray-300 px-1.5 py-0.5 rounded">
-            Esc
-          </kbd>{' '}
-          to close
+        <div className="flex items-center justify-between gap-3 px-5 py-2.5 border-t border-gray-800 text-xs text-gray-500">
+          <span>
+            Press{' '}
+            <kbd className="font-mono bg-gray-800 border border-gray-700 text-gray-300 px-1.5 py-0.5 rounded">
+              Esc
+            </kbd>{' '}
+            to close
+          </span>
+          {onReplayTour && (
+            <button
+              type="button"
+              onClick={onReplayTour}
+              data-testid="shortcuts-replay-tour"
+              className="flex items-center gap-1.5 rounded-md border border-gray-700 bg-gray-800 px-2.5 py-1 text-xs text-gray-200 hover:bg-gray-700"
+            >
+              <PlayCircle size={14} />
+              Replay tour
+            </button>
+          )}
         </div>
       </div>
     </div>

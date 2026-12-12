@@ -177,14 +177,27 @@ describe('View > Toggle Browser', () => {
 describe('Help menu', () => {
   it('reopens first-run setup beside Check for Updates', () => {
     const onSetUp = vi.fn();
+    const onReplayTour = vi.fn();
     const onCheckForUpdates = vi.fn();
-    const menu = helpMenuTemplate({ onSetUp, onCheckForUpdates });
+    const menu = helpMenuTemplate({ onSetUp, onReplayTour, onCheckForUpdates });
     expect(menu.role).toBe('help');
     const items = menu.submenu as Array<{ label?: string; click?: () => void }>;
-    expect(items.map((i) => i.label)).toEqual([SET_UP_MENU_LABEL, 'Check for Updates…']);
+    expect(items.map((i) => i.label)).toEqual([
+      SET_UP_MENU_LABEL,
+      'Replay Tour',
+      'Check for Updates…',
+    ]);
     items[0].click?.();
     expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onReplayTour).not.toHaveBeenCalled();
+    items[1].click?.();
+    expect(onReplayTour).toHaveBeenCalledTimes(1);
     expect(onCheckForUpdates).not.toHaveBeenCalled();
+  });
+
+  it('main replays the tour from Help in both menu layouts', () => {
+    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    expect(main.match(/onReplayTour: replayTourFromMenu,/g)).toHaveLength(2);
   });
 
   it('main opens the desktop-setup view from Help', () => {
@@ -198,7 +211,7 @@ describe('menus on Windows and Linux', () => {
     { label: 'Agent Hub', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] },
     fileMenuTemplate(() => {}),
     { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }] },
-    helpMenuTemplate({ onSetUp: () => {}, onCheckForUpdates: () => {} }),
+    helpMenuTemplate({ onSetUp: () => {}, onReplayTour: () => {}, onCheckForUpdates: () => {} }),
   ];
   const items = (menu: MenuItemConstructorOptions | undefined) =>
     (menu?.submenu as MenuItemConstructorOptions[]).map((i) => i.role ?? i.label ?? i.type);
@@ -219,6 +232,7 @@ describe('menus on Windows and Linux', () => {
       });
       expect(items(menu[2])).toEqual([
         SET_UP_MENU_LABEL,
+        'Replay Tour',
         'Check for Updates…',
         'separator',
         'about',

@@ -829,6 +829,7 @@ function MessageInput(
 
   return (
     <div
+      data-tour="chat-composer"
       className={`min-w-0 max-w-full border-t border-gray-800 p-3 md:p-4 safe-bottom transition-colors ${
         dragOver ? 'bg-blue-900/20 border-blue-500' : ''
       }`}
