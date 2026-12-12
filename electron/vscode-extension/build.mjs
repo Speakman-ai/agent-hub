@@ -28,6 +28,17 @@ export function themeFiles(pkg) {
   return (pkg.contributes?.themes ?? []).map((theme) => theme.path.replace(/^\.\//, ''));
 }
 
+/** Markdown and image files the manifest's walkthrough steps show, relative to the extension root. */
+export function walkthroughFiles(pkg) {
+  return (pkg.contributes?.walkthroughs ?? []).flatMap((walkthrough) =>
+    (walkthrough.steps ?? []).flatMap((step) =>
+      [step.media?.markdown, step.media?.image]
+        .filter((file) => typeof file === 'string')
+        .map((file) => file.replace(/^\.\//, '')),
+    ),
+  );
+}
+
 /** `<version>-h<hash>`; a prerelease tag that never starts with a digit. */
 export function stampVersion(version, bundle) {
   const hash = createHash('sha256').update(bundle).digest('hex').slice(0, 12);
@@ -141,7 +152,7 @@ export async function buildExtension({ outDir = path.join(HERE, 'dist'), log = c
   });
   const bundle = Buffer.from(result.outputFiles[0].contents);
   const media = MEDIA.map((file) => fs.readFileSync(path.join(HERE, 'media', file)));
-  const themes = themeFiles(pkg).map((file) => ({
+  const themes = [...themeFiles(pkg), ...walkthroughFiles(pkg)].map((file) => ({
     name: `extension/${file}`,
     data: fs.readFileSync(path.join(HERE, file)),
   }));

@@ -410,6 +410,13 @@ export const BROWSER_TAB_COMMANDS = {
 } as const;
 
 /**
+ * The extension's command that opens its getting-started walkthrough. The
+ * bridge carries this one rather than `workbench.action.openWalkthrough`, so
+ * it can only ever open Agent Hub's own walkthrough.
+ */
+export const OPEN_GETTING_STARTED = 'agentHub.openGettingStarted';
+
+/**
  * The only editor commands main may ask the extension to run. Main sends
  * them for the Code mode menu bar and routed shortcuts; anything else is
  * refused on both sides, so the bridge is never a general command runner.
@@ -419,6 +426,7 @@ export const EDITOR_COMMANDS = [
   BROWSER_TAB_COMMANDS.show,
   BROWSER_TAB_COMMANDS.showInBackground,
   BROWSER_TAB_COMMANDS.close,
+  OPEN_GETTING_STARTED,
   'workbench.action.closeActiveEditor',
   'undo',
   'redo',

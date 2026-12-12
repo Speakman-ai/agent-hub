@@ -152,3 +152,8 @@ it('answers a diff request without an editor that can show diffs', async () => {
     { ok: false, error: 'This editor cannot show diffs.' },
   );
 });
+it('opens the editor walkthrough through its allowlisted extension command', async () => {
+  const { controller, runCommand } = setup();
+  expect(await controller.request(ref, { op: 'walkthrough' })).toEqual({ ok: true });
+  expect(runCommand).toHaveBeenCalledWith('s', 'agentHub.openGettingStarted');
+});
