@@ -451,7 +451,7 @@ const desktopRunner = createDesktopRunner({
           spawn('git', args, {
             cwd: opts.cwd,
             env: opts.env,
-            stdio: ['ignore', 'ignore', 'pipe'],
+            stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
           }),
       },

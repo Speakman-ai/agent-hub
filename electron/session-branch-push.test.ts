@@ -23,6 +23,42 @@ function fakeGit(code: number, stderr = '') {
   return { spawnGit, calls };
 }
 
+/** Answers each git call in turn: `[exit code, stdout, stderr]`. */
+function scriptedGit(answers: Array<[number, string, string]>) {
+  const calls: string[][] = [];
+  const spawnGit: SpawnGit = (args) => {
+    const [code, out, errText] = answers[calls.length] ?? [0, '', ''];
+    calls.push(args);
+    const child = new EventEmitter() as unknown as GitChildLike & EventEmitter;
+    const stdout = new EventEmitter();
+    const stderr = new EventEmitter();
+    Object.assign(child, { stdout, stderr, kill: () => true });
+    setImmediate(() => {
+      if (out) stdout.emit('data', Buffer.from(out));
+      if (errText) stderr.emit('data', Buffer.from(errText));
+      child.emit('close', code);
+    });
+    return child;
+  };
+  return { spawnGit, calls };
+}
+
+const OLD = 'a'.repeat(40);
+const REF = 'refs/heads/agent-hub/dev/session-1234';
+/** What `git push --porcelain` prints on stdout for a refused ref. */
+const REJECTED_OUT = [
+  'To https://hub.example.com/git/proj.git',
+  `!\t${SHA}:${REF}\t[rejected] (non-fast-forward)`,
+  'Done',
+].join('\n');
+/** And on stderr: the generic failure and git's hints, no ref status. */
+const REJECTED_ERR = [
+  "error: failed to push some refs to 'https://hub.example.com/git/proj.git'",
+  'hint: Updates were rejected because a pushed branch tip is behind its remote',
+  'hint: its remote counterpart. If you want to integrate the remote changes,',
+  "hint: use 'git pull' before pushing again.",
+].join('\n');
+
 const req = {
   hubUrl: 'https://hub.example.com/',
   projectId: 'proj',
@@ -109,5 +145,53 @@ describe('pushSessionBranch', () => {
       ),
     ).toEqual({ ok: false, error: 'No key is stored for that Hub.' });
     expect(git.calls).toEqual([]);
+  });
+
+  it('replaces a branch tip this folder rewrote itself, with a lease on that tip', async () => {
+    const ref = REF;
+    const git = scriptedGit([
+      [1, REJECTED_OUT, REJECTED_ERR],
+      [0, `${OLD}\t${ref}\n`, ''],
+      [0, `${SHA}\n${'b'.repeat(40)}\n${OLD}\n`, ''],
+      [0, '', ''],
+    ]);
+    const res = await pushSessionBranch({ spawnGit: git.spawnGit, getKey: () => KEY }, req);
+    expect(res).toEqual({ ok: true });
+    expect(git.calls[1]).toEqual(['ls-remote', 'https://hub.example.com/git/proj.git', ref]);
+    expect(git.calls[2]).toEqual(['reflog', 'show', '--format=%H', ref, '--']);
+    expect(git.calls[3]).toEqual([
+      'push',
+      '--porcelain',
+      `--force-with-lease=${ref}:${OLD}`,
+      'https://hub.example.com/git/proj.git',
+      `${SHA}:${ref}`,
+    ]);
+  });
+
+  it('refuses to overwrite commits this folder never had', async () => {
+    const ref = REF;
+    const git = scriptedGit([
+      [1, REJECTED_OUT, REJECTED_ERR],
+      [0, `${OLD}\t${ref}\n`, ''],
+      [0, `${SHA}\n${'b'.repeat(40)}\n`, ''],
+    ]);
+    const res = await pushSessionBranch({ spawnGit: git.spawnGit, getKey: () => KEY }, req);
+    expect(res.ok).toBe(false);
+    expect((res as { error: string }).error).toContain('has commits this folder never had');
+    expect(git.calls).toHaveLength(3);
+    expect(git.calls.some((a) => a.some((x) => x.startsWith('--force')))).toBe(false);
+  });
+
+  it('keeps the rejection, not git hints, in the reason', async () => {
+    const git = scriptedGit([
+      [1, REJECTED_OUT, REJECTED_ERR],
+      [2, '', 'fatal: unable to access'],
+    ]);
+    // The ls-remote failed, so the original rejection is the answer.
+    const res = await pushSessionBranch({ spawnGit: git.spawnGit, getKey: () => KEY }, req);
+    const error = (res as { error: string }).error;
+    expect(error).toContain('[rejected] (non-fast-forward)');
+    expect(error).toContain('failed to push some refs');
+    expect(error).not.toContain('hint:');
   });
 });
