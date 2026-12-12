@@ -12,7 +12,9 @@
  * the switch being present; callers that render the switch drop them with
  * `omit`.
  * Git is omitted when it has no items. Support stays even when a workflow
- * project has nothing under it.
+ * project has nothing under it, except on a local (desktop) server: customer
+ * issues, logs, replays and cloud accounts belong to a deployed Hub, so `local`
+ * drops the whole group.
  */
 
 export interface ProjectDestinationProject {
@@ -59,7 +61,7 @@ export function isWorkflowProjectMode(project: { mode?: string | null } | null |
 export function projectDestinationGroups(
   project: ProjectDestinationProject | null | undefined,
   agents?: Array<{ role?: string | null }> | null,
-  { omit = [] }: { omit?: string[] } = {},
+  { omit = [], local = false }: { omit?: string[]; local?: boolean } = {},
 ): ProjectDestinationGroup[] {
   const workflow = isWorkflowProjectMode(project);
   const hasRepo = project?.gitHost === 'agenthub';
@@ -251,7 +253,7 @@ export function projectDestinationGroups(
         (entry): entry is ProjectDestination => !!entry && !omit.includes(entry.key),
       ),
     }))
-    .filter((group) => group.key === 'support' || group.entries.length > 0);
+    .filter((group) => (group.key === 'support' ? !local : group.entries.length > 0));
 }
 
 /** The web route string for a destination (`kanban:p`, or `wiki` for a scoped one). */

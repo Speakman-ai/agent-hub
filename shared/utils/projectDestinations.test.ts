@@ -18,6 +18,17 @@ const entry = (project: any, key: string) =>
     .find((e) => e.key === key) as ProjectDestination;
 
 describe('projectDestinationGroups', () => {
+  it('drops the whole Support group on a local server', () => {
+    const project = { gitHost: 'agenthub', awsEnabled: true, infraEnabled: true };
+    const groups = projectDestinationGroups(project, [], { local: true }).map((g) => g.key);
+    expect(groups).not.toContain('support');
+    expect(groups).toEqual(['git', 'planning', 'ai', 'settings']);
+    expect(
+      projectDestinationGroups({ mode: 'workflow' }, [], { local: true }).map((g) => g.key),
+    ).not.toContain('support');
+    expect(projectDestinationGroups(project, []).map((g) => g.key)).toContain('support');
+  });
+
   it('lists every page a hosted dev project had in the sidebar', () => {
     expect(
       keys({

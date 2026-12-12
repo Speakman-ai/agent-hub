@@ -8457,6 +8457,7 @@ function HubApp({
         projectId: topBarProjectId,
         groups: projectDestinationGroups(topBarProject, topBarProject?.agents, {
           omit: ['board', ...REPOSITORY_DESTINATION_KEYS],
+          local: isLocalBundledDeployment(),
         }),
         isActive: (entry) =>
           webDestinationActive(entry, topBarProjectId, currentView, scopedProjectIds),
