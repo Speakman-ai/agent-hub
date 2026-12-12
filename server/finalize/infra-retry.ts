@@ -425,6 +425,61 @@ export function getRetryGenerationDepth(
 }
 
 /**
+ * Whether one more retry generation may open after `parentRunId` failed with
+ * `parentFailureReason`. The single place the generation cap is compared, used
+ * by {@link openInfraRetryRun} and {@link infraRetryDecision}.
+ */
+function retryGenerationAllowed(
+  stmts: Pick<InfraRetryStmts, 'getFinalizeRun'>,
+  parentRunId: string,
+  parentFailureReason: string | null | undefined,
+): { allowed: boolean; parentGeneration: number; cap: number } {
+  const parentGeneration = getRetryGenerationDepth(stmts, parentRunId);
+  const cap = resolveRetryGenerationCap(parentFailureReason);
+  return { allowed: parentGeneration + 1 <= cap, parentGeneration, cap };
+}
+
+/**
+ * Broadcast when an infra failure was eligible for an automatic retry but no
+ * retry run opened (the insert failed, or the chain backstop stopped it).
+ * Listeners that skipped the `finalize_run_completed` for that run because a
+ * retry was expected treat this as the run family's final failure.
+ */
+export const FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT = 'finalize_infra_retry_not_opened';
+
+export type InfraRetryDecision =
+  /** Not an infra-class terminal; nothing retries it. */
+  | { kind: 'not_infra' }
+  /** The orchestrator opens (or has opened) a retry run for this failure. */
+  | { kind: 'will_retry'; retriesUsed: number; cap: number }
+  /** Infra-class, but the retry cap is reached: this failure is final. */
+  | { kind: 'exhausted'; retriesUsed: number; cap: number };
+
+/**
+ * Decide, from a terminal run's status and failure reason, whether the
+ * orchestrator's infra-retry loop will run another attempt. Mirrors the loop's
+ * gate (status `infra_error`, infra-class reason, parent row present, under
+ * the generation cap) so listeners of `finalize_run_completed` can tell a
+ * failure that is about to be retried from one that is final.
+ */
+export function infraRetryDecision(
+  stmts: Pick<InfraRetryStmts, 'getFinalizeRun'>,
+  args: { runId: string; status: string; failureReason: string | null | undefined },
+): InfraRetryDecision {
+  if (args.status !== 'infra_error' || !isInfraFailureReason(args.failureReason)) {
+    return { kind: 'not_infra' };
+  }
+  const row = stmts.getFinalizeRun.get(args.runId) as FinalizeRunRow | undefined;
+  if (!row) return { kind: 'not_infra' };
+  const gate = retryGenerationAllowed(stmts, args.runId, args.failureReason);
+  return {
+    kind: gate.allowed ? 'will_retry' : 'exhausted',
+    retriesUsed: gate.parentGeneration,
+    cap: gate.cap,
+  };
+}
+
+/**
  * Statements the infra-retry module needs. A subset of {@link Stmts} so
  * callers can pass narrow dep bundles in tests.
  */
@@ -505,9 +560,12 @@ export function openInfraRetryRun(
   // more generous cap than generic infra. (At the default caps this means
   // generic infra survives one extra reclaim — two retries instead of the
   // historical one — and a known Spot reclaim survives two.)
-  const parentGeneration = getRetryGenerationDepth(deps.stmts, args.parentRunId);
-  const cap = resolveRetryGenerationCap(args.parentFailureReason);
-  if (parentGeneration + 1 > cap) {
+  const { allowed, parentGeneration, cap } = retryGenerationAllowed(
+    deps.stmts,
+    args.parentRunId,
+    args.parentFailureReason,
+  );
+  if (!allowed) {
     log(
       `[finalize-infra-retry] parent run ${args.parentRunId} at generation ${parentGeneration} ` +
         `is at the retry cap (${cap}) for reason=${args.parentFailureReason ?? 'unknown'} — refusing further escalation`,

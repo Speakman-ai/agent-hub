@@ -133,6 +133,8 @@ import {
   postTimeoutDispatchMessage,
 } from './budget.js';
 import {
+  FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT,
+  infraRetryDecision,
   isInfraFailureReason,
   openInfraRetryRun,
   postInfraTerminalMessage,
@@ -3184,6 +3186,37 @@ export async function runFinalize(
     writeTerminalMetrics(currentRunId, statusFromOutcome(attempt), /* isFamilyTerminal */ !retry);
 
     if (!retry) {
+      // The retry was expected (listeners of finalize_run_completed skipped
+      // this failure on that basis) but did not open: say so.
+      if (isInfraTerminal && attempt.kind === 'failed') {
+        let expected = false;
+        try {
+          expected =
+            infraRetryDecision(deps.stmts, {
+              runId: currentRunId,
+              status: attempt.status,
+              failureReason: attempt.failureReason,
+            }).kind === 'will_retry';
+        } catch {
+          /* best-effort */
+        }
+        if (expected) {
+          let sessionId: string | null = attemptSessionId;
+          try {
+            const row = deps.stmts.getFinalizeRun.get(currentRunId) as FinalizeRunRow | undefined;
+            sessionId = row?.session_id ?? sessionId;
+          } catch {
+            /* fall back to attemptSessionId */
+          }
+          deps.broadcast({
+            type: FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT,
+            run_id: currentRunId,
+            ...(sessionId ? { session_id: sessionId } : {}),
+            status: attempt.status,
+            failure_reason: attempt.failureReason,
+          });
+        }
+      }
       // §10 terminal: an infra failure that exhausted the retry budget
       // surfaces as `infra_error` AND posts a system message into the
       // originating session naming the machine code + escalation hint. No

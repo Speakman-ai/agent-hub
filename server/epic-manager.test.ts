@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT } from './finalize/infra-retry.js';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, getStmts } from './db.js';
 import { getOrCreateBoard } from './routes/board.js';
@@ -1049,15 +1050,18 @@ describe('EpicManager worker events', () => {
     const h = setup();
     const manager = await briefed(h);
     const a = worker(h, manager);
+    // At the retry cap, so Finalize will not rerun it and the manager hears.
+    const first = infraRun(a, 'reviewer_model_unavailable');
+    const second = infraRun(a, 'reviewer_model_unavailable', first);
     const runId = uuidv4();
     getDb()
       .prepare(
         `INSERT INTO finalize_runs (
           id, card_id, session_id, project_id, branch, head_sha, idempotency_key, status, phase,
           trigger_source, triggered_by_user_id, author_name, author_email, started_at,
-          failure_reason, phase_detail
+          failure_reason, phase_detail, retry_of_run_id
         ) VALUES (?, ?, ?, 'proj', 'b', 'abc', ?, 'infra_error', 'review', 'agent_block', 'u', 'T',
-          't@x', 1, 'reviewer_model_unavailable', ?)`,
+          't@x', 1, 'reviewer_model_unavailable', ?, ?)`,
       )
       .run(
         runId,
@@ -1071,6 +1075,7 @@ describe('EpicManager worker events', () => {
           cause: 'capacity',
           attempts: 4,
         }),
+        second,
       );
     h.manager.noteBroadcast({
       type: 'finalize_run_completed',
@@ -1083,6 +1088,106 @@ describe('EpicManager worker events', () => {
     const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
     expect(content).toContain('reviewer_model_unavailable');
     expect(content).toContain('Reviewer model gpt-6-astra (Codex) was unavailable (at capacity)');
+  });
+
+  function infraRun(
+    a: { card: { id: string }; sessionId: string },
+    reason: string,
+    retryOf: string | null = null,
+  ): string {
+    const runId = uuidv4();
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_runs (
+          id, card_id, session_id, project_id, branch, head_sha, idempotency_key, status, phase,
+          trigger_source, triggered_by_user_id, author_name, author_email, started_at,
+          failure_reason, retry_of_run_id
+        ) VALUES (?, ?, ?, 'proj', 'b', 'abc', ?, 'infra_error', 'ci', 'agent_block', 'u', 'T',
+          't@x', 1, ?, ?)`,
+      )
+      .run(runId, a.card.id, a.sessionId, `idem-${runId}`, reason, retryOf);
+    return runId;
+  }
+
+  it('does not wake for an infra failure that Finalize will retry on its own', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const a = worker(h, manager);
+    const first = infraRun(a, 'container_unavailable');
+    const second = infraRun(a, 'container_unavailable', first);
+    for (const runId of [first, second]) {
+      h.manager.noteBroadcast({
+        type: 'finalize_run_completed',
+        session_id: a.sessionId,
+        run_id: runId,
+        status: 'infra_error',
+        failure_reason: 'container_unavailable',
+      });
+    }
+    expect(h.timers.filter((t) => t.live)).toHaveLength(0);
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+  });
+
+  it('wakes on the last infra retry and says the retries are used up', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const a = worker(h, manager);
+    const first = infraRun(a, 'container_unavailable');
+    const second = infraRun(a, 'container_unavailable', first);
+    const last = infraRun(a, 'container_unavailable', second);
+    h.manager.noteBroadcast({
+      type: 'finalize_run_completed',
+      session_id: a.sessionId,
+      run_id: last,
+      status: 'infra_error',
+      failure_reason: 'container_unavailable',
+    });
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain(`Finalize failed: \`${a.card.id}\``);
+    expect(content).toContain('container_unavailable (automatic retries used up: 2 of 2)');
+  });
+
+  it('wakes when an expected infra retry could not open', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const a = worker(h, manager);
+    const runId = infraRun(a, 'container_unavailable');
+    const evt = {
+      session_id: a.sessionId,
+      run_id: runId,
+      status: 'infra_error',
+      failure_reason: 'container_unavailable',
+    };
+    h.manager.noteBroadcast({ type: 'finalize_run_completed', ...evt });
+    h.manager.noteBroadcast({ type: FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT, ...evt });
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain(`Finalize failed: \`${a.card.id}\``);
+    expect(content).toContain('container_unavailable (the automatic retry could not start)');
+  });
+
+  it('still wakes on a CI-class failure of a recorded run', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const a = worker(h, manager);
+    const runId = infraRun(a, 'step_failed');
+    getDb().prepare(`UPDATE finalize_runs SET status = 'failed' WHERE id = ?`).run(runId);
+    h.manager.noteBroadcast({
+      type: 'finalize_run_completed',
+      session_id: a.sessionId,
+      run_id: runId,
+      status: 'failed',
+      failure_reason: 'step_failed',
+    });
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+    expect(content).toContain('step_failed');
+    expect(content).not.toContain('retries used up');
   });
 
   it('does not wake when a worker turn ends', async () => {

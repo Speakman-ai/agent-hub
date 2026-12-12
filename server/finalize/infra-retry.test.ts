@@ -31,6 +31,7 @@ import {
   computeRetryIdempotencyKey,
   earnsGenerousRetryCap,
   getRetryGenerationDepth,
+  infraRetryDecision,
   isInfraFailureReason,
   isReclaimFailureReason,
   openInfraRetryRun,
@@ -650,6 +651,19 @@ describe('openInfraRetryRun', () => {
     expect(getRetryGenerationDepth(stmts, 'g0')).toBe(0);
     expect(getRetryGenerationDepth(stmts, 'g1')).toBe(1);
     expect(getRetryGenerationDepth(stmts, 'g2')).toBe(2);
+  });
+
+  it('infraRetryDecision agrees with the generation cap openInfraRetryRun applies', () => {
+    const { stmts } = makeStmts(chainRows(2));
+    const decide = (runId: string, status = 'infra_error', reason = 'container_unavailable') =>
+      infraRetryDecision(stmts, { runId, status, failureReason: reason });
+    expect(decide('g0')).toEqual({ kind: 'will_retry', retriesUsed: 0, cap: 2 });
+    expect(decide('g1')).toEqual({ kind: 'will_retry', retriesUsed: 1, cap: 2 });
+    expect(decide('g2')).toEqual({ kind: 'exhausted', retriesUsed: 2, cap: 2 });
+    expect(decide('g2', 'infra_error', 'spot_reclaimed').kind).toBe('will_retry');
+    expect(decide('g0', 'failed').kind).toBe('not_infra');
+    expect(decide('g0', 'infra_error', 'step_failed').kind).toBe('not_infra');
+    expect(decide('missing').kind).toBe('not_infra');
   });
 
   it('generic infra ALLOWS a retry-of-a-retry up to the cap (survives a double reclaim)', () => {

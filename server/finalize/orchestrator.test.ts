@@ -46,6 +46,7 @@ import {
   type PushAndCreatePrResult,
 } from './orchestrator.js';
 import type { CiConfigParseResult } from './ci-config.js';
+import { FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT } from './infra-retry.js';
 import { jobInstanceKey } from './base-drift-policy.js';
 import { __resetFleetPrewarmForTests, fleetPrewarmDemand } from './runner-fleet-prewarm.js';
 import { mkdtempSync, rmSync } from 'fs';
@@ -3506,6 +3507,36 @@ describe('runFinalize — §10 second infra failure terminates as infra_error + 
     });
     // No session, no message — graceful no-op.
     expect(infraTerminalInsert).toBeUndefined();
+  });
+
+  it('broadcasts retry-not-opened when an eligible infra retry insert fails', async () => {
+    const rebase = vi.fn().mockRejectedValue(new Error('worktree wedged'));
+    const { deps, stmts, broadcast } = makeDeps({ runRebasePhase: rebase as never });
+    const insert = stmts.stmts.insertFinalizeRun.run as ReturnType<typeof vi.fn>;
+    const realInsert = insert.getMockImplementation()!;
+    insert.mockImplementation((...args: unknown[]) => {
+      if (args[14]) throw new Error('database is locked');
+      return (realInsert as (...a: unknown[]) => unknown)(...args);
+    });
+    const result = await runFinalize(deps, baseOpts());
+    expect(result.kind).toBe('failed');
+    expect(rebase).toHaveBeenCalledTimes(1);
+    const notOpened = broadcast.mock.calls
+      .map((c) => c[0] as Record<string, unknown>)
+      .filter((e) => e.type === FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT);
+    expect(notOpened).toHaveLength(1);
+    expect(notOpened[0]).toMatchObject({
+      status: 'infra_error',
+      failure_reason: 'container_unavailable',
+    });
+  });
+
+  it('does not broadcast retry-not-opened when the retry cap is reached', async () => {
+    const rebase = vi.fn().mockRejectedValue(new Error('worktree wedged'));
+    const { deps, broadcast } = makeDeps({ runRebasePhase: rebase as never });
+    await runFinalize(deps, baseOpts());
+    const types = broadcast.mock.calls.map((c) => (c[0] as { type: string }).type);
+    expect(types).not.toContain(FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT);
   });
 
   it('two consecutive container_unavailable (rebase phase throws twice) → posts terminal session message', async () => {

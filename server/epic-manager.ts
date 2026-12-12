@@ -46,6 +46,10 @@ import type {
 } from './autonomous.js';
 import { sessionHostsSpawnedWorkers } from './session-mode.js';
 import { epicIsRunning, liveEpicManager } from './epic-worker-manager.js';
+import {
+  FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT,
+  infraRetryDecision,
+} from './finalize/infra-retry.js';
 import { readDisputedFindings, summarizeDisputesForManager } from './finalize/dispute-ruling.js';
 import { listEpicWorkers } from './epic-session-close.js';
 import {
@@ -181,6 +185,7 @@ const ACTIVITY_BROADCASTS = new Set([
   'finalize_run_phase_changed',
   'finalize_run_step_state',
   'finalize_run_completed',
+  FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT,
 ]);
 
 function clip(text: string, max: number): string {
@@ -694,7 +699,17 @@ export class EpicManager implements EpicManagerPort {
         return;
       }
       if (!FINALIZE_FAILED_STATUSES.has(status)) return;
-      let reason = typeof data.failure_reason === 'string' ? data.failure_reason : status;
+      const failureReason = typeof data.failure_reason === 'string' ? data.failure_reason : null;
+      // Infra failures under the retry cap are rerun by Finalize itself; the
+      // worker has nothing to do until that run ends.
+      const retry = runId
+        ? infraRetryDecision(this.deps.stmts, { runId, status, failureReason })
+        : null;
+      if (retry?.kind === 'will_retry') return;
+      let reason = failureReason ?? status;
+      if (retry?.kind === 'exhausted') {
+        reason = `${reason} (automatic retries used up: ${retry.retriesUsed} of ${retry.cap})`;
+      }
       // A review whose engine could not start on the worker's machine: the
       // fix is picking an engine there, so say that rather than a code.
       const run = runId
@@ -714,6 +729,13 @@ export class EpicManager implements EpicManagerPort {
         if (why) reason = `${reason}: ${why}`;
       }
       event = { kind: 'finalize_failed', sessionId, detail: reason };
+    } else if (type === FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT) {
+      const reason = typeof data.failure_reason === 'string' ? data.failure_reason : 'infra_error';
+      event = {
+        kind: 'finalize_failed',
+        sessionId,
+        detail: `${reason} (the automatic retry could not start)`,
+      };
     } else if (type === SESSION_NEEDS_INPUT_EVENT) {
       if (!data.needsInput) return;
       event = { kind: 'needs_input', sessionId, detail: String(data.needsInput) };
