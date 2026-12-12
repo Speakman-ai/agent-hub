@@ -712,6 +712,7 @@ export default function Sidebar({
             This session&apos;s changes are not available here.
           </p>
         ))}
+      {content === 'empty' && <div className="flex-1" data-testid="sidebar-empty" />}
       {content === 'code-pick' && (
         <p className="flex-1 px-4 py-3 text-xs text-gray-500" data-testid="sidebar-code-pick">
           Pick a session from the top bar to see its changes.
