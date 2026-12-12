@@ -226,6 +226,8 @@ export default function Sidebar({
   /** Bell inbox: renders in the header only when both handlers are provided. */
   onOpenNotificationTarget,
   onOpenNotificationSettings,
+  /** The app top bar draws the connection status, bell and bug report, so the header row is skipped. */
+  statusInTopBar = false,
   showAiSignInGuide = false,
   onDismissAiSignInGuide,
   desktopUpdateHintVersion = null,
@@ -634,30 +636,32 @@ export default function Sidebar({
             </button>
           )}
         </div>
-        <div className="mt-2 flex items-center gap-1.5">
-          <span
-            className={`mr-auto inline-flex min-w-0 items-center gap-1.5 truncate text-[11px] ${
-              connected ? 'text-emerald-400' : reconnecting ? 'text-yellow-400' : 'text-red-400'
-            }`}
-            title={connected ? 'Connected' : reconnecting ? 'Reconnecting…' : 'Disconnected'}
-            data-testid="sidebar-connection-status"
-          >
-            <span aria-hidden="true">●</span>
-            {connected ? 'Connected' : reconnecting ? 'Reconnecting…' : 'Disconnected'}
-          </span>
-          {onOpenNotificationTarget && onOpenNotificationSettings && (
-            <NotificationBell
-              projects={projects}
-              onOpenTarget={onOpenNotificationTarget}
-              onOpenSettings={onOpenNotificationSettings}
+        {!statusInTopBar && (
+          <div className="mt-2 flex items-center gap-1.5">
+            <span
+              className={`mr-auto inline-flex min-w-0 items-center gap-1.5 truncate text-[11px] ${
+                connected ? 'text-emerald-400' : reconnecting ? 'text-yellow-400' : 'text-red-400'
+              }`}
+              title={connected ? 'Connected' : reconnecting ? 'Reconnecting…' : 'Disconnected'}
+              data-testid="sidebar-connection-status"
+            >
+              <span aria-hidden="true">●</span>
+              {connected ? 'Connected' : reconnecting ? 'Reconnecting…' : 'Disconnected'}
+            </span>
+            {onOpenNotificationTarget && onOpenNotificationSettings && (
+              <NotificationBell
+                projects={projects}
+                onOpenTarget={onOpenNotificationTarget}
+                onOpenSettings={onOpenNotificationSettings}
+              />
+            )}
+            <BugReportButton
+              projectId={bugReportProjectId}
+              agentId={bugReportAgentId}
+              onToast={showToast}
             />
-          )}
-          <BugReportButton
-            projectId={bugReportProjectId}
-            agentId={bugReportAgentId}
-            onToast={showToast}
-          />
-        </div>
+          </div>
+        )}
       </div>
 
       {content === 'board' && (

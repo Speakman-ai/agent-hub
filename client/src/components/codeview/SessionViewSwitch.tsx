@@ -9,6 +9,9 @@ import type { SessionView } from './sessionViews';
  * another machine, an app too old to host it); with no session selected it
  * opens the pick-a-session page.
  */
+// Short labels below md, so Hub and every project view fit beside the project picker and session picker.
+const PHONE_LABELS: Partial<Record<ProjectView, string>> = { repo: 'Repo' };
+
 export default function SessionViewSwitch({
   view,
   onChange,
@@ -28,7 +31,7 @@ export default function SessionViewSwitch({
   onOpenHub?: () => void;
 }) {
   const btn = (active: boolean) =>
-    `rounded px-2 py-0.5 sm:px-2.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+    `rounded px-1.5 py-0.5 md:px-2 lg:px-2.5 disabled:cursor-not-allowed disabled:opacity-50 ${
       active ? 'bg-gh-overlay text-gh-fg' : 'text-gh-muted hover:text-gh-fg'
     }`;
   return (
@@ -67,8 +70,16 @@ export default function SessionViewSwitch({
             onClick={() => onChange(id)}
             className={btn(active)}
             data-testid={`code-view-toggle-${id}`}
+            aria-label={PHONE_LABELS[id] ? label : undefined}
           >
-            {label}
+            {PHONE_LABELS[id] ? (
+              <>
+                <span className="md:hidden">{PHONE_LABELS[id]}</span>
+                <span className="hidden md:inline">{label}</span>
+              </>
+            ) : (
+              label
+            )}
           </button>
         );
       })}

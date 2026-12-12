@@ -118,6 +118,20 @@ describe('Sidebar — notification bell', () => {
     expect(bell.parentElement).toBe(status.parentElement);
   });
 
+  it('drops the status row when the app top bar draws it', () => {
+    render(
+      <Sidebar
+        {...buildProps({
+          onOpenNotificationTarget: vi.fn(),
+          onOpenNotificationSettings: vi.fn(),
+          statusInTopBar: true,
+        })}
+      />,
+    );
+    expect(screen.queryByTestId('notification-bell')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-connection-status')).not.toBeInTheDocument();
+  });
+
   it('omits the bell without handlers', () => {
     render(<Sidebar {...buildProps()} />);
     expect(screen.queryByTestId('notification-bell')).not.toBeInTheDocument();
