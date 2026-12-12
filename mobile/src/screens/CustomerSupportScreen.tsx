@@ -34,7 +34,7 @@ import { SidebarContext } from '../context/SidebarContext';
 import { convertedCardLabel } from '@shared/utils/convertedCardLabel';
 import { computeOptimisticVote, sortVotingItems } from '@shared/utils/voting';
 import { getVoterKey } from '../utils/voterKey';
-import { hasRole } from '../utils/auth';
+import { isAdminPlus } from '../utils/auth';
 import VotingScaffolderModal from './VotingScaffolderModal';
 import SupportTicketAttachments from '../components/SupportTicketAttachments';
 import { serverAssetSource } from '../utils/config';
@@ -1027,7 +1027,7 @@ export function VotingTab({ projectId, onOpen, onOpenReplay, ticketHandlers = {}
   // Approve/deny is Admin-only (the server enforces requireRole('Admin')).
   // Denied requests leave the voting feed immediately (matching the server feed
   // filter); approved/pending stay with the row patched in place.
-  const isAdmin = hasRole('Admin');
+  const isAdmin = isAdminPlus();
   const handleApprove = async (item: any, status: 'approved' | 'denied') => {
     try {
       const updated = await api.setSupportTicketApproval(projectId, item.id, status);
@@ -1164,7 +1164,7 @@ export default function CustomerSupportScreen({ route, navigation }: any) {
   // approval filter gates feature requests; OFF (default) means no Voting page
   // and feature requests flow straight into the queue. Seeded from the project
   // record; toggling never touches existing votes/comments.
-  const isAdmin = hasRole('Admin');
+  const isAdmin = isAdminPlus();
   const [votingEnabled, setVotingEnabled] = useState<boolean>(!!project?.voting?.enabled);
   const [votingSaving, setVotingSaving] = useState(false);
   // Queue ordering: 'priority' (default) sorts severity-first then newest;

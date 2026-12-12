@@ -140,12 +140,12 @@ describe('GoogleConnectionSection mobile rendering', () => {
     const openURL = vi.fn().mockResolvedValue(true);
     await openGoogleOAuth({ apiClient, openURL, intent: 'add' });
     expect(apiClient.startGoogleOAuth).toHaveBeenLastCalledWith({
-      returnTo: '/settings?tab=account',
+      returnTo: '/#/settings%3Aaccount%3Aconnections',
       intent: 'add',
     });
     await openGoogleOAuth({ apiClient, openURL, scopes: ['s1'], accountId: 'acc-home' });
     expect(apiClient.startGoogleOAuth).toHaveBeenLastCalledWith({
-      returnTo: '/settings?tab=account',
+      returnTo: '/#/settings%3Aaccount%3Aconnections',
       scopes: ['s1'],
       accountId: 'acc-home',
     });
@@ -164,7 +164,7 @@ describe('GoogleConnectionSection mobile rendering', () => {
     );
 
     expect(apiClient.startGoogleOAuth).toHaveBeenCalledWith({
-      returnTo: '/settings?tab=account',
+      returnTo: '/#/settings%3Aaccount%3Aconnections',
       scopes: ALL_SURFACE_SCOPES,
     });
     expect(openURL).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?state=abc');

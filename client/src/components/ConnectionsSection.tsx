@@ -4,14 +4,16 @@ import GoogleConnectionSection from './GoogleConnectionSection';
 import GoogleOAuthConfigSection from './GoogleOAuthConfigSection';
 import GithubConnectionSection from './GithubConnectionSection';
 import OnePasswordConnectionSection from './OnePasswordConnectionSection';
+import AppleConnectionsSection from './AppleAppConnectionCard';
 import { getAuthHeaders, getApiBase } from '../utils/connection';
 import { getUserRole } from '../utils/auth';
 
 /**
- * Settings → Connections: one card per personal account provider.
+ * Settings → Account → Connections: one card per personal account provider,
+ * then (in the Mac desktop app only) Notes, Calendar and Mail.
  *
  * Providers render in a fixed order. A new provider adds its card to the list
- * below rather than to Account or a provider-specific admin tab.
+ * below rather than to a provider-specific admin tab.
  */
 export default function ConnectionsSection() {
   const [me, setMe] = useState<any>(null);
@@ -89,6 +91,8 @@ export default function ConnectionsSection() {
       <section className="bg-gray-800 rounded-xl p-4" aria-label="1Password">
         <OnePasswordConnectionSection />
       </section>
+
+      <AppleConnectionsSection />
     </div>
   );
 }

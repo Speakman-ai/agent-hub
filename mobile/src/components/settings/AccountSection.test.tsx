@@ -14,16 +14,18 @@ vi.mock('./MyCliKeysSection', () => ({ default: () => 'cli-keys-section' }));
 vi.mock('./MembersSection', () => ({ default: () => 'members-section' }));
 vi.mock('./GoogleConnectionSection', () => ({ default: () => 'google-connection' }));
 vi.mock('./GitHubSettingsSection', () => ({ default: () => 'github-connection' }));
+vi.mock('./ConnectionsSection', () => ({ default: () => 'connections-area' }));
 
 import AccountSection from './AccountSection';
 
 describe('mobile AccountSection', () => {
-  it('keeps personal credentials but not the accounts moved to Connections', () => {
+  it('holds personal credentials and the Connections area', () => {
     const html = renderToStaticMarkup(<AccountSection />);
     expect(html).toContain('mfa-section');
     expect(html).toContain('cli-keys-section');
-    expect(html).not.toContain('google-connection');
-    expect(html).not.toContain('github-connection');
+    expect(html).toContain('connections-area');
+    expect(html).toContain('nativeID="account-connections"');
+    expect(html.indexOf('cli-keys-section')).toBeLessThan(html.indexOf('connections-area'));
   });
 
   it('is the Account tab SettingsScreen renders, with no inline Google or GitHub section', () => {
@@ -32,7 +34,8 @@ describe('mobile AccountSection', () => {
       'utf8',
     );
     expect(src).toContain("import AccountSection from '../components/settings/AccountSection';");
-    expect(src).toContain("{tab === 'account' && <AccountSection />}");
+    expect(src).toContain('<AccountSection onConnectionsLayout={scrollToConnections} />');
+    expect(src).not.toContain("tab === 'connections'");
     expect(src).not.toMatch(/function AccountSection\(/);
     expect(src).not.toContain('GoogleConnectionSection');
     expect(src).not.toContain('GitHubSettingsSection');

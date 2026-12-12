@@ -3,6 +3,7 @@ import path from 'path';
 import matter from 'gray-matter';
 import { fileURLToPath } from 'url';
 import { getStmts } from './db.js';
+import { skillFileFitsHost } from './skill-host-gate.js';
 import {
   parseCredentialsDeclaration,
   type SkillCredentialSpec,
@@ -37,9 +38,12 @@ function tryParseCredentialsFromSkillsDir(
     if (statSync(skillPath).isDirectory()) {
       const skillMd = path.join(skillPath, 'SKILL.md');
       if (!existsSync(skillMd)) return null;
+      // Same tier rule as discovery: a skill this host cannot run is skipped.
+      if (!skillFileFitsHost(skillMd)) return null;
       const raw = readFileSync(skillMd, 'utf8');
       return extractCredentialsFromSkillContent(raw);
     }
+    if (!skillFileFitsHost(skillPath)) return null;
     const raw = readFileSync(skillPath, 'utf8');
     return extractCredentialsFromSkillContent(raw);
   } catch {
@@ -71,7 +75,7 @@ export function readCredentialsSchemaForSkill(
   }
 
   const defaultPath = path.join(DEFAULT_SKILL_ROOT, skillId, 'SKILL.md');
-  if (existsSync(defaultPath)) {
+  if (existsSync(defaultPath) && skillFileFitsHost(defaultPath)) {
     const raw = readFileSync(defaultPath, 'utf8');
     const { data } = matter(raw);
     return parseCredentialsDeclaration(data.credentials);

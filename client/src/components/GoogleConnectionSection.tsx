@@ -1,13 +1,14 @@
 import { useEffect, useState, useCallback } from 'react';
 import { Loader2, ExternalLink, CheckCircle2, AlertCircle, Mail, Plus, Star } from 'lucide-react';
 import { api } from '../utils/api';
+import { connectionsReturnTo } from '../utils/navigation';
 import { formatDate } from '../utils/time';
 import GoogleChatAccountPicker from './GoogleChatAccountPicker';
 
 /**
  * GoogleConnectionSection — per-user "Connect Google" UI.
  *
- * Lives in Settings -> Connections next to the GitHub account, NOT project
+ * Lives in Settings -> Account -> Connections next to the GitHub account, NOT project
  * settings: the connection is per-USER.
  *
  * A user can link several Google accounts; one is the default that agents and
@@ -174,7 +175,7 @@ export default function GoogleConnectionSection({ bare = false }: { bare?: boole
     setBusy(true);
     setError(null);
     try {
-      const returnTo = window.location.pathname + window.location.search + window.location.hash;
+      const returnTo = connectionsReturnTo();
       const body = await api.startGoogleOAuth({
         returnTo,
         ...(opts.scopes && { scopes: opts.scopes }),
@@ -240,7 +241,7 @@ export default function GoogleConnectionSection({ bare = false }: { bare?: boole
           <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
           <span>
             Google is not configured on this server. An Admin needs to set the Google OAuth app
-            credentials in the <strong>Google OAuth App</strong> section of Connections settings
+            credentials in the <strong>Google OAuth App</strong> section of Account → Connections
             before you can connect.
           </span>
         </div>

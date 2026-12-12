@@ -9,7 +9,6 @@ export type SettingsScope = (typeof SETTINGS_SCOPES)[number]['id'];
 export const SETTINGS_TAB_SCOPES = {
   general: 'project',
   account: 'project',
-  connections: 'project',
   notifications: 'project',
   'browser-profiles': 'project',
   approvals: 'project',
@@ -35,6 +34,51 @@ export const SETTINGS_TAB_SCOPES = {
 export function settingsTabScope(id: string, desktop = false): SettingsScope {
   if (id === 'account' && desktop) return 'computer';
   return SETTINGS_TAB_SCOPES[id as keyof typeof SETTINGS_TAB_SCOPES];
+}
+
+/** A place inside Settings: a tab, and optionally a section on that tab. */
+export interface SettingsLocation {
+  tab: string;
+  section: string | null;
+}
+
+/** Personal account connections (Google, GitHub, 1Password, Apple apps). */
+export const ACCOUNT_CONNECTIONS: SettingsLocation = { tab: 'account', section: 'connections' };
+
+/** The web view id for Account > Connections (`#/settings:account:connections`). */
+export const ACCOUNT_CONNECTIONS_VIEW = `settings:${ACCOUNT_CONNECTIONS.tab}:${ACCOUNT_CONNECTIONS.section}`;
+
+/**
+ * Tabs folded into another tab. Old links, bookmarks and OAuth return URLs
+ * still name them, so they resolve to the section that holds their content.
+ */
+const MOVED_SETTINGS_TABS: Record<string, SettingsLocation> = {
+  connections: ACCOUNT_CONNECTIONS,
+};
+
+/** Resolve a requested tab (and section) to where that content lives now. */
+export function resolveSettingsLocation(
+  tab: string | null | undefined,
+  section: string | null | undefined = null,
+): SettingsLocation | null {
+  if (!tab) return null;
+  const moved = Object.hasOwn(MOVED_SETTINGS_TABS, tab) ? MOVED_SETTINGS_TABS[tab] : null;
+  if (moved) return { ...moved };
+  return { tab, section: section || null };
+}
+
+/**
+ * Rewrite a `settings:<tab>[:<section>]` view id so a moved tab lands on its
+ * new home. Any other view is returned unchanged.
+ */
+export function resolveSettingsView(view: string): string {
+  if (view !== 'settings' && !view.startsWith('settings:')) return view;
+  const [, tab, section] = view.split(':');
+  const location = resolveSettingsLocation(tab, section);
+  if (!location) return view;
+  return location.section
+    ? `settings:${location.tab}:${location.section}`
+    : `settings:${location.tab}`;
 }
 
 /** These fields describe the desktop checkout/link, never the Hub project. */

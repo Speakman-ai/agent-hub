@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { getAuthHeaders, getApiBase } from '../utils/connection';
 import { formatDate } from '../utils/time';
+import { connectionsReturnTo } from '../utils/navigation';
 
 /**
  * GithubConnectionSection — "Sign in with GitHub" UI.
@@ -75,7 +76,7 @@ export default function GithubConnectionSection({ embedded = false, patOnly = fa
     setBusy(true);
     setError(null);
     try {
-      const returnTo = window.location.pathname + window.location.search + window.location.hash;
+      const returnTo = connectionsReturnTo();
       const res = await fetch(
         `${getApiBase()}/auth/github/start?returnTo=${encodeURIComponent(returnTo)}`,
         { headers: getAuthHeaders() },

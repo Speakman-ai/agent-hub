@@ -60,6 +60,7 @@ import {
   type LessonReviewFlag,
 } from '../lesson-credit.js';
 import { isPersonRequest, type AuthenticatedRequest } from '../auth.js';
+import { skillDirFitsHost, skillFrontmatterFitsHost } from '../skill-host-gate.js';
 import config from '../config.js';
 import { isLocalBundledServer } from '../local-mode.js';
 
@@ -90,6 +91,8 @@ interface SkillFrontmatter {
   keepCodingInstructions: boolean;
   credentials: ReturnType<typeof extractCredentialsFromSkillContent>['credentials'];
   content: string;
+  /** False when the skill's `platforms` / `local-only` rule this host out. */
+  fitsHost: boolean;
 }
 
 /** Lexical containment: `child` resolves to an entry below `root`, never `root` itself. */
@@ -144,6 +147,7 @@ export function syncSkillsToClaude(extraSkillDirs: string[] = []): void {
         if (!entry.isDirectory()) continue;
         const skillSrc = path.join(src, entry.name);
         if (!existsSync(path.join(skillSrc, 'SKILL.md'))) continue;
+        if (!skillDirFitsHost(skillSrc)) continue;
         cpSync(skillSrc, path.join(skillsTarget, entry.name), { recursive: true });
         merged++;
       }
@@ -203,6 +207,7 @@ function readSkillFrontmatter(skillDir: string): SkillFrontmatter | null {
       keepCodingInstructions: (data['keep-coding-instructions'] as boolean) || false,
       credentials: credentialPack.error ? [] : credentialPack.credentials,
       content: raw,
+      fitsHost: skillFrontmatterFitsHost(data),
     };
   } catch {
     return {
@@ -213,6 +218,7 @@ function readSkillFrontmatter(skillDir: string): SkillFrontmatter | null {
       keepCodingInstructions: false,
       credentials: [],
       content: '',
+      fitsHost: true,
     };
   }
 }
@@ -232,7 +238,7 @@ function collectSkillsFromDir(dir: string): SkillInfo[] {
       }
       if (st.isDirectory()) {
         const fm = readSkillFrontmatter(fullPath);
-        if (fm)
+        if (fm && fm.fitsHost)
           byId.set(entry, {
             id: entry,
             name: fm.name,
@@ -252,9 +258,11 @@ function collectSkillsFromDir(dir: string): SkillInfo[] {
         let description = '';
         let category = 'general';
         let credentials: SkillInfo['credentials'] = [];
+        let fitsHost = true;
         try {
           const raw = readFileSync(fullPath, 'utf-8');
           const { data } = matter(raw);
+          fitsHost = skillFrontmatterFitsHost(data);
           if (typeof data.name === 'string' && data.name.trim()) name = data.name;
           if (typeof data.description === 'string') description = data.description;
           if (typeof data.category === 'string' && data.category.trim()) category = data.category;
@@ -263,7 +271,7 @@ function collectSkillsFromDir(dir: string): SkillInfo[] {
         } catch {
           /* keep slug fallback */
         }
-        flats.push({ id, name, description, path: fullPath, category, credentials });
+        if (fitsHost) flats.push({ id, name, description, path: fullPath, category, credentials });
       }
     }
   } catch {

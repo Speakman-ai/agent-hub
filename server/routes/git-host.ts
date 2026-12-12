@@ -371,7 +371,7 @@ registerPath({
   tags: ['Projects'],
   summary: 'GitHub accounts the caller can create a mirror repo under',
   description:
-    "Admin only. Returns the caller's GitHub login plus every org their stored token can see, for the create-repo owner picker. `connected: false` (with an empty list) means no GitHub token is stored for the caller — connect one in Settings → Connections.",
+    "Admin only. Returns the caller's GitHub login plus every org their stored token can see, for the create-repo owner picker. `connected: false` (with an empty list) means no GitHub token is stored for the caller — connect one in Settings → Account → Connections.",
   request: { params: z.object({ projectId: z.string() }) },
   responses: {
     200: { description: 'Owner candidates.', content: jsonContent(MirrorOwnersSchema) },
@@ -677,7 +677,7 @@ export default function createGitHostRoutes(deps: RouteDeps): Router {
     });
 
   const NO_TOKEN_MESSAGE =
-    'Connect a GitHub account first (Settings → Connections) — Agent Hub needs your token to reach GitHub.';
+    'Connect a GitHub account first (Settings → Account → Connections) — Agent Hub needs your token to reach GitHub.';
 
   const sendGithubError = (res: Response, err: unknown): void => {
     if (err instanceof GithubApiError) {

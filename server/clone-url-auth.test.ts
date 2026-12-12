@@ -223,7 +223,7 @@ describe('SSH_NOT_SUPPORTED_MESSAGE', () => {
     expect(SSH_NOT_SUPPORTED_MESSAGE.toLowerCase()).toContain('https');
   });
 
-  it('points the user at the Settings → Connections connect flow', () => {
+  it('points the user at the Settings → Account → Connections connect flow', () => {
     // The route's stderr-mapping branch reuses this message verbatim,
     // so dropping the actionable hint here would silently regress the
     // user-facing error without breaking any other test.

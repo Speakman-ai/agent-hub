@@ -186,6 +186,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
           resetUsage: (provider) =>
             ipcRenderer.invoke('ai-providers:reset-usage', provider ? { provider } : {}),
         },
+        // Account > Connections on macOS: Notes, Calendar and Mail access.
+        ...(process.platform === 'darwin'
+          ? {
+              appleAutomation: {
+                status: () => ipcRenderer.invoke('apple-automation:status'),
+                check: (app) => ipcRenderer.invoke('apple-automation:check', { app }),
+              },
+            }
+          : {}),
         // First-run setup: the import row (asks once, shared with Code mode's
         // first-open offer) and the import window. Channels: desktop-setup-channels.ts.
         desktopSetup: {

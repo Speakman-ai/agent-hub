@@ -13,7 +13,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { api } from '../../utils/api';
 import { colors } from '../../theme/colors';
 import { getApiBaseUrl, getAuthHeaders } from '../../utils/config';
-import { hasRole } from '../../utils/auth';
+import { isAdminPlus } from '../../utils/auth';
 
 interface ProjectEmailLogo {
   filename: string;
@@ -34,7 +34,7 @@ export default function ProjectEmailLogoSection({ projectId }: { projectId?: str
   const [error, setError] = useState<string | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
-  const canEdit = hasRole('Admin');
+  const canEdit = isAdminPlus();
   // Monotonic request generation. Every intent that changes the displayed logo
   // (project switch, load, upload, remove) claims a new value; async results
   // commit only while their generation is still latest, so out-of-order

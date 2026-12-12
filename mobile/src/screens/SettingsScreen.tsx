@@ -2,7 +2,7 @@ import { SETTINGS_SCOPES, settingsTabScope } from '../../../shared/utils/setting
 import ProjectIcon from '../components/ProjectIcon';
 import { useIsFocused } from '@react-navigation/native';
 import AiSignInHint from '../components/AiSignInHint';
-import React, { useState, useEffect, useMemo, useContext } from 'react';
+import React, { useState, useEffect, useMemo, useContext, useRef } from 'react';
 import {
   View,
   Text,
@@ -26,6 +26,8 @@ import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
 import {
   normalizeSettingsTab,
+  settingsSectionFor,
+  createSectionScroller,
   SETTINGS_TABS,
   visibleSettingsTabs as filterSettingsTabs,
 } from '../utils/settingsTabs';
@@ -38,12 +40,11 @@ import {
   testConnection,
   loadOrgs,
 } from '../utils/orgs';
-import { authOriginOf, hasRole, getUserRole, isAuthenticated } from '../utils/auth';
+import { authOriginOf, isAdminPlus as isAdminPlusUser, isAuthenticated } from '../utils/auth';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import PushNotificationsSection from '../components/settings/PushNotificationsSection';
-import ConnectionsSection from '../components/settings/ConnectionsSection';
 import AccountSection from '../components/settings/AccountSection';
 import JobQueueSection from '../components/settings/JobQueueSection';
 import ServerLogsSection from '../components/settings/ServerLogsSection';
@@ -1527,9 +1528,19 @@ export default function SettingsScreen({ route, navigation }: any) {
   const isFocused = useIsFocused();
   const { openSidebar } = useContext(SidebarContext);
   const routeTab = route?.params?.tab;
+  const routeSection = route?.params?.section;
   const [tab, setTab] = useState(() =>
     normalizeSettingsTab(routeTab, SETTINGS_TAB_IDS, LEGACY_TAB_IDS),
   );
+  const scrollRef = useRef<any>(null);
+  // The section a deep link asked for (e.g. Account > Connections).
+  const sectionScrollerRef = useRef<ReturnType<typeof createSectionScroller> | null>(null);
+  if (!sectionScrollerRef.current) {
+    sectionScrollerRef.current = createSectionScroller((y) =>
+      scrollRef.current?.scrollTo?.({ y, animated: false }),
+    );
+  }
+  const sectionScroller = sectionScrollerRef.current;
   const [tabMenuOpen, setTabMenuOpen] = useState(false);
   useEffect(() => {
     if (!isFocused) return;
@@ -1540,16 +1551,27 @@ export default function SettingsScreen({ route, navigation }: any) {
   // initializer above only runs once. When the screen is re-navigated with a
   // new `tab` param while already open (e.g. the dashboard "Account"
   // shortcut), apply the same normalization so the tab actually switches.
+  // Keyed on the params object so a repeat of the same link (e.g. the
+  // dashboard connect shortcut while Account is still open) scrolls again.
+  const routeParams = route?.params;
   useEffect(() => {
     if (!routeTab) return;
     setTab(normalizeSettingsTab(routeTab, SETTINGS_TAB_IDS, LEGACY_TAB_IDS));
-  }, [routeTab]);
+    sectionScroller.request(settingsSectionFor(routeTab, routeSection));
+  }, [routeParams, routeTab, routeSection, sectionScroller]);
+  useEffect(() => {
+    if (tab !== 'account') {
+      sectionScroller.release();
+      sectionScroller.forget('connections');
+    }
+  }, [tab, sectionScroller]);
+  const scrollToConnections = (y: number) => sectionScroller.layout('connections', y);
   // Mirror the web client's `isAdminPlus` gate for operator-only tabs.
   // `hasRole('Admin')` covers authenticated admins/owners; a null role means
   // the server has no auth configured (every caller is treated as Owner
   // server-side), so we show the tab there too — matching web's local-mode
   // allowance and the server's own `requireRole('Admin')` behaviour.
-  const isAdminPlus = hasRole('Admin') || getUserRole() == null;
+  const isAdminPlus = isAdminPlusUser();
   // Admin/Owner-only tabs, hidden from the picker for non-admins (parity with
   // web `visibleSettingsTabs`). The server still enforces access.
   const visibleSettingsTabs = useMemo<any[]>(() => filterSettingsTabs(isAdminPlus), [isAdminPlus]);
@@ -1644,6 +1666,9 @@ export default function SettingsScreen({ route, navigation }: any) {
         keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
       >
         <ScrollView
+          ref={scrollRef}
+          onScrollBeginDrag={sectionScroller.release}
+          onContentSizeChange={sectionScroller.contentChanged}
           style={styles.scrollView}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
@@ -1657,8 +1682,7 @@ export default function SettingsScreen({ route, navigation }: any) {
           )}
           {tab === 'projects' && <ProjectsSection navigation={navigation} />}
           {tab === 'servers' && <OrganizationsSection />}
-          {tab === 'account' && <AccountSection />}
-          {tab === 'connections' && <ConnectionsSection />}
+          {tab === 'account' && <AccountSection onConnectionsLayout={scrollToConnections} />}
           {tab === 'browser-profiles' && <BrowserProfilesSection />}
           {tab === 'approvals' && <ApprovalRulesSection />}
           {tab === 'global-api-keys' && isAdminPlus && <GlobalApiKeysSection />}

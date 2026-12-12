@@ -13,7 +13,7 @@ import {
 } from '../shared/utils/authErrorCodes.js';
 
 export const CONNECT_GITHUB_HINT =
-  'Connect your GitHub account in Settings → Connections (Sign in with GitHub or paste a personal access token).';
+  'Connect your GitHub account in Settings → Account → Connections (Sign in with GitHub or paste a personal access token).';
 
 /**
  * Reject a request from an authenticated caller who has no GitHub connection.

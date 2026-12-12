@@ -35,7 +35,7 @@ import ReleaseDigestResendPanel from '../components/ReleaseDigestResendPanel';
 import { useApp } from '../context/AppContext';
 import { colors } from '../theme/colors';
 import { api } from '../utils/api';
-import { hasRole } from '../utils/auth';
+import { isAdminPlus } from '../utils/auth';
 import {
   recipientStatusLabel,
   recipientTypeLabel,
@@ -164,7 +164,7 @@ export default function DeploymentsScreen({ route, navigation }: any) {
   const [recipientsError, setRecipientsError] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
 
-  const isAdmin = hasRole('Admin');
+  const isAdmin = isAdminPlus();
 
   useEffect(() => {
     selectedIdRef.current = selected?.deployment?.id ?? null;

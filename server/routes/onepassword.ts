@@ -1,5 +1,5 @@
 /**
- * Per-user 1Password connection (Settings → Connections).
+ * Per-user 1Password connection (Settings → Account → Connections).
  *
  *   GET    /api/auth/me/onepassword  — connection status (token masked)
  *   PUT    /api/auth/me/onepassword  — save a Service Account token

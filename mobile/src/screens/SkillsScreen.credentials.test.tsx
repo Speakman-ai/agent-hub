@@ -25,7 +25,11 @@ vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate: (
 vi.mock('react-native-markdown-display', () => ({ default: 'Markdown' }));
 vi.mock('../context/AppContext', () => ({ useApp: () => ({}) }));
 vi.mock('../utils/api', () => ({ api: {} }));
-vi.mock('../utils/auth', () => ({ hasRole: () => true, getUserRole: () => 'Admin' }));
+vi.mock('../utils/auth', () => ({
+  hasRole: () => true,
+  getUserRole: () => 'Admin',
+  isAdminPlus: () => true,
+}));
 
 import { SkillCredentialSection } from './SkillsScreen';
 

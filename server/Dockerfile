@@ -140,7 +140,7 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
  && rm -rf /var/lib/apt/lists/*
 
 # 1Password CLI (`op`), for users who connect a Service Account token in
-# Settings → Connections. Official apt repo plus debsig policy, per
+# Settings → Account → Connections. Official apt repo plus debsig policy, per
 # https://www.1password.dev/cli/get-started/. Service accounts need op >= 2.18.
 RUN curl -fsSL https://downloads.1password.com/linux/keys/1password.asc \
       | gpg --dearmor -o /usr/share/keyrings/1password-archive-keyring.gpg \

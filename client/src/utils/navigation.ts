@@ -5,6 +5,7 @@ import {
   parseHubPane,
   type HubWorkspacePane,
 } from '@shared/utils/hub';
+import { ACCOUNT_CONNECTIONS_VIEW, resolveSettingsView } from '@shared/utils/settingsScopes';
 
 /**
  * Top-level navigation helpers for the web client.
@@ -129,6 +130,8 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
     view = 'hub';
     projectId = null;
   }
+
+  view = resolveSettingsView(view);
 
   if (REMOVED_GLOBAL_VIEWS.has(view)) {
     view = DEFAULT_VIEW;
@@ -354,6 +357,22 @@ export function readNavigationStateFromLocation(locationLike?: any): NavigationS
 }
 
 /**
+ * Where an OAuth connect flow should send the browser back to. From anywhere
+ * in Settings that is Account > Connections, since Settings does not put its
+ * current tab in the URL; elsewhere (Gmail, Chat) it is the current page.
+ */
+export function connectionsReturnTo(locationLike?: any): string {
+  const loc = locationLike ?? (typeof window !== 'undefined' ? window.location : null);
+  if (!loc) return '/';
+  const base = `${loc.pathname || '/'}${loc.search || ''}`;
+  const view = parseNavigationHash(loc.hash)?.view;
+  if (view === 'settings' || view?.startsWith('settings:')) {
+    return `${base}${buildNavigationHash({ view: ACCOUNT_CONNECTIONS_VIEW })}`;
+  }
+  return `${base}${loc.hash || ''}`;
+}
+
+/**
  * Resolve the initial top-level view at mount time.
  *
  * @param {string} [requested] an explicit view to honor. Any non-empty string
@@ -362,7 +381,7 @@ export function readNavigationStateFromLocation(locationLike?: any): NavigationS
  */
 export function getInitialView(requested?: any) {
   if (typeof requested === 'string' && requested.trim() !== '') {
-    return requested;
+    return resolveSettingsView(requested);
   }
   const route = readNavigationStateFromLocation();
   if (route?.view) return route.view;

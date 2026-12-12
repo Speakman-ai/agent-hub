@@ -146,7 +146,7 @@ export function GoogleGate({
         ? `Grant ${surface} access to see it here.`
         : `Connect your Google account to see ${surface} here.`;
   // A missing scope is granted inside the full surface screen (incremental
-  // consent); connect/reconnect happen in Settings -> Connections.
+  // consent); connect/reconnect happen in Settings -> Account -> Connections.
   const onPress = state === 'scope-required' ? onOpenSurface : onConnect;
   return (
     <View style={styles.gate}>

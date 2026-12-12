@@ -9,7 +9,7 @@
  * GET  /api/pr/files   — Get the changed-files list for a PR (JSON)
  *
  * All endpoints use the acting user's own GitHub credential (OAuth or PAT
- * from Settings → Connections). The reviewer GitHub App was removed, so there is
+ * from Settings → Account → Connections). The reviewer GitHub App was removed, so there is
  * no installation-token path and no automated formal-review endpoint.
  */
 

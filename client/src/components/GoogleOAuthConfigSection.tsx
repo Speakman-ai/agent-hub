@@ -130,7 +130,8 @@ export default function GoogleOAuthConfigSection({ bare = false }: { bare?: bool
         </h4>
         <p className="text-xs text-gray-500 mt-1 leading-relaxed">
           Server-wide Google OAuth client so users can <strong>Connect Google</strong> from their
-          Connections settings (Calendar, Gmail, Sheets). Create a Web application OAuth client at{' '}
+          Account → Connections settings (Calendar, Gmail, Sheets). Create a Web application OAuth
+          client at{' '}
           <a
             href="https://console.cloud.google.com/apis/credentials"
             target="_blank"

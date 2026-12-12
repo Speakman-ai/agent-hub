@@ -177,7 +177,7 @@ async function probeRepoAccess(
 }
 
 /**
- * Drop the per-repo cache. Wire this into Settings → Connections reconnect /
+ * Drop the per-repo cache. Wire this into Settings → Account → Connections reconnect /
  * disconnect so a user who just changed their token doesn't have to
  * wait out the 5-minute TTL to see reviewer dispatches start using it.
  *

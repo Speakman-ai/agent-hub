@@ -13,6 +13,7 @@ import { api } from '../../utils/api';
 import { colors } from '../../theme/colors';
 import { relativeTime } from '../../utils/time';
 import GoogleChatAccountPicker from './GoogleChatAccountPicker';
+import { ACCOUNT_CONNECTIONS_VIEW } from '../../../../shared/utils/settingsScopes';
 
 interface GoogleSurface {
   key: string;
@@ -103,6 +104,12 @@ export function missingSurfaces(grantedScopes: string[]): GoogleSurface[] {
   return GOOGLE_SURFACES.filter((s) => !s.scopes.every((scope) => granted.has(scope)));
 }
 
+/**
+ * The browser tab the OAuth flow opened returns to the web app's Account >
+ * Connections, where the result is visible.
+ */
+export const GOOGLE_RETURN_TO = `/#/${encodeURIComponent(ACCOUNT_CONNECTIONS_VIEW)}`;
+
 export async function openGoogleOAuth({
   apiClient,
   openURL,
@@ -119,7 +126,7 @@ export async function openGoogleOAuth({
   accountId?: string;
 }): Promise<string> {
   const body = await apiClient.startGoogleOAuth({
-    returnTo: '/settings?tab=account',
+    returnTo: GOOGLE_RETURN_TO,
     ...(scopes?.length ? { scopes } : {}),
     ...(intent ? { intent } : {}),
     ...(accountId ? { accountId } : {}),

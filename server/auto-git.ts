@@ -18,6 +18,7 @@ import {
   shouldTriggerAutoShipAtSessionEnd,
 } from './code-change-tracker.js';
 import { resolveSpawnPath } from './shell-path.js';
+import { skillFileFitsHost } from './skill-host-gate.js';
 import { resolveDefaultBranchIn } from './git-default-branch.js';
 import type { SessionWorktreeIo } from './session-env/worktree-io.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
@@ -686,7 +687,8 @@ export function resolveSlashSkill(
     const dirPath = path.join(skillsDir, skillName);
     if (existsSync(dirPath) && statSync(dirPath).isDirectory()) {
       const skillMd = path.join(dirPath, 'SKILL.md');
-      if (existsSync(skillMd)) {
+      // Skip a tier this host cannot run, matching skill discovery.
+      if (existsSync(skillMd) && skillFileFitsHost(skillMd)) {
         return { skillName, userArgs };
       }
     }
@@ -694,7 +696,7 @@ export function resolveSlashSkill(
     const mdPath = skillName.endsWith('.md')
       ? path.join(skillsDir, skillName)
       : path.join(skillsDir, skillName + '.md');
-    if (existsSync(mdPath) && !statSync(mdPath).isDirectory()) {
+    if (existsSync(mdPath) && !statSync(mdPath).isDirectory() && skillFileFitsHost(mdPath)) {
       return { skillName: skillName.replace(/\.md$/i, ''), userArgs };
     }
   }

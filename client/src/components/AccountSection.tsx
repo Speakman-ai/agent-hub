@@ -1,5 +1,5 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Eye,
@@ -25,10 +25,12 @@ import MyCodexAuthSection from './MyCodexAuthSection';
 import MyGrokAuthSection from './MyGrokAuthSection';
 import MyMuseAuthSection from './MyMuseAuthSection';
 import MfaSettingsPanel from './MfaSettingsPanel';
+import ConnectionsSection from './ConnectionsSection';
 import { api } from '../utils/api';
 import { getAuthHeaders, getApiBase } from '../utils/connection';
 import { getUserRole, logout } from '../utils/auth';
 import { formatDate, parseDate } from '../utils/time';
+import { followIntoView } from '../utils/followIntoView';
 
 const ALL_ROLES = ['Owner', 'Admin', 'User'];
 
@@ -61,13 +63,18 @@ export function inviteRoleOptionsFor(callerRole: any) {
   return [];
 }
 
+/** DOM id of the Connections area, the target of old Connections tab links. */
+export const ACCOUNT_CONNECTIONS_ANCHOR = 'account-connections';
+
 /**
- * Account tab — surfaces the current user's role and, for Admin+ callers,
- * the roster of configured users with create / change-role / remove
- * controls.
+ * Account tab: the current user's sign-in, MFA and API keys, personal AI
+ * credentials, and the Connections area (Google, GitHub, 1Password, and on
+ * the Mac desktop app, Notes, Calendar and Mail).
  */
-export default function AccountSection() {
+export default function AccountSection({ focusSection = null }: { focusSection?: string | null }) {
   const [me, setMe] = useState<any>(null);
+  const connectionsRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -107,6 +114,14 @@ export default function AccountSection() {
     };
   }, []);
 
+  useEffect(() => {
+    // Credential and connection cards load on their own and change the page
+    // height, so keep Connections in view as they settle.
+    if (loading || focusSection !== 'connections') return;
+    if (!connectionsRef.current || !contentRef.current) return;
+    return followIntoView(connectionsRef.current, contentRef.current);
+  }, [loading, focusSection]);
+
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-sm text-gray-400">
@@ -123,7 +138,7 @@ export default function AccountSection() {
   };
 
   return (
-    <div className="space-y-6">
+    <div ref={contentRef} className="space-y-6">
       <div className="bg-gray-800 rounded-xl p-4 space-y-6">
         <div>
           <div className="flex items-start justify-between gap-3 mb-3">
@@ -218,6 +233,10 @@ export default function AccountSection() {
           />
         </div>
       )}
+
+      <div id={ACCOUNT_CONNECTIONS_ANCHOR} ref={connectionsRef} className="scroll-mt-4">
+        <ConnectionsSection />
+      </div>
 
       {error && (
         <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded p-2">

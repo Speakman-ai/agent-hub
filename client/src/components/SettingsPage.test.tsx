@@ -853,28 +853,38 @@ describe('SettingsPage — sidebar navigation', () => {
       <SettingsPage projects={[]} agents={[]} initialTab="github" />,
     );
     await findByText('GitHub Settings');
-    expect(getByText(/Settings → Connections/)).toBeTruthy();
+    expect(getByText(/Settings → Account → Connections/)).toBeTruthy();
     // Let any async section loads settle before asserting absence.
     await new Promise((r) => setTimeout(r, 0));
     expect(queryByText('GitHub Account')).toBeNull();
   });
 
-  it('renders the personal GitHub account on the Connections tab', async () => {
-    const { findByText } = render(
+  it('regression: an old Connections link opens Account with the personal GitHub account', async () => {
+    const { findByText, container } = render(
       <SettingsPage projects={[]} agents={[]} initialTab="connections" />,
+    );
+    await findByText('Connections', { selector: 'h3' });
+    await findByText('GitHub Account');
+    expect(container.querySelector('#account-connections')).toBeTruthy();
+  });
+
+  it('opens Account > Connections from the account:connections view', async () => {
+    const { findByText } = render(
+      <SettingsPage projects={[]} agents={[]} initialTab="account" initialSection="connections" />,
     );
     await findByText('Connections', { selector: 'h3' });
     await findByText('GitHub Account');
   });
 
-  it('lists the Connections tab directly after Account', async () => {
+  it('has no Connections tab in the settings navigation', async () => {
     const view = render(<SettingsPage projects={[]} agents={[]} />);
     await view.findAllByRole('button', { name: 'Account' });
     const nav = view.getAllByLabelText('Settings sections')[0];
     const labels = within(nav)
       .getAllByRole('button')
       .map((b: any) => b.getAttribute('aria-label') || b.textContent?.trim());
-    expect(labels.indexOf('Connections')).toBe(labels.indexOf('Account') + 1);
+    expect(labels).toContain('Account');
+    expect(labels).not.toContain('Connections');
   });
 });
 

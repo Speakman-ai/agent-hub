@@ -15,7 +15,7 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import Markdown from 'react-native-markdown-display';
 import { useApp } from '../context/AppContext';
 import { api } from '../utils/api';
-import { hasRole, getUserRole } from '../utils/auth';
+import { isAdminPlus } from '../utils/auth';
 import { formatDateTime } from '../utils/time';
 import { safeHttpHref } from '../utils/safeHttpUrl';
 import {
@@ -119,7 +119,7 @@ export function PendingLessonsSection({
   onOpenSession,
   onAddEvals,
 }: any) {
-  const canReview = hasRole('Admin') || !getUserRole();
+  const canReview = isAdminPlus();
   const [busyId, setBusyId] = useState<any>(null);
   const [error, setError] = useState<any>(null);
   const [rejectingId, setRejectingId] = useState<any>(null);
@@ -322,7 +322,7 @@ export function PendingLessonsSection({
  * it so it can be restored; both are Admin+ (server-enforced).
  */
 export function LearnedLessonsSection({ projectId, lessons, onChanged, onOpenSession }: any) {
-  const canManage = hasRole('Admin') || !getUserRole();
+  const canManage = isAdminPlus();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showRetired, setShowRetired] = useState(false);
@@ -1062,7 +1062,7 @@ export default function SkillsScreen() {
   }>({ projectId: null, ids: [] });
   const defaultSkillIds =
     defaultSkills.projectId === activeProjectId ? defaultSkills.ids : EMPTY_STRING_ARRAY;
-  const canEditDefaults = hasRole('Admin') || !getUserRole();
+  const canEditDefaults = isAdminPlus();
   useEffect(() => {
     if (routedProjectId) setActiveProjectId(routedProjectId);
   }, [routedProjectId]);

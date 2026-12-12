@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { api } from '../utils/api';
-import { hasRole, getUserRole } from '../utils/auth';
+import { isAdminPlus } from '../utils/auth';
 import { colors } from '../theme/colors';
 import ReflectorEvidence from './ReflectorEvidence';
 
@@ -27,7 +27,7 @@ export default function PendingMemoryChanges({
   refreshKey?: unknown;
   onOpenSession?: (args: { sessionId: string; agentId?: string | null }) => void;
 }) {
-  const canReview = hasRole('Admin') || !getUserRole();
+  const canReview = isAdminPlus();
   const [proposals, setProposals] = useState<any[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

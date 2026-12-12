@@ -179,7 +179,7 @@ function GoogleGate({
         ? `Grant ${surface} access to see it here.`
         : `Connect your Google account to see ${surface} here.`;
   // A missing scope is granted inside the full surface page (incremental
-  // consent); connect/reconnect happen in Settings -> Connections.
+  // consent); connect/reconnect happen in Settings -> Account -> Connections.
   const onClick = state === 'scope-required' ? onOpenSurface : onConnect;
   return (
     <div className="flex flex-col items-center gap-3 px-3 py-6 text-center">

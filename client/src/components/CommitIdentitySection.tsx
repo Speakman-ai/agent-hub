@@ -50,7 +50,7 @@ export default function CommitIdentitySection({ project, showToast, onProjectsCh
     hint = `Your sessions will commit as @${github.login}.`;
   } else if (github && !github.connected) {
     hint =
-      'You have not connected GitHub, so your sessions keep the Agent Hub identity. Connect it under Settings → Connections.';
+      'You have not connected GitHub, so your sessions keep the Agent Hub identity. Connect it under Settings → Account → Connections.';
   }
 
   return (

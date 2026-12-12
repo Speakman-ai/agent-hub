@@ -1778,21 +1778,59 @@ features:
         api keys,
         global skills,
       ]
-    description: User and instance settings outside any one project.
-    route: /#/settings
+    description: User and instance settings outside any one project. Personal connections (Google with the admin-only Google OAuth app config, GitHub, 1Password) are the Connections area of the Account tab; there is no Connections tab. Old links to settings:connections, including OAuth return URLs, open Account scrolled to Connections, and connect flows started anywhere in Settings return there. On desktop Account sits under This computer. Mobile has the same Account > Connections area, including the admin-only Google OAuth app config.
+    route: /#/settings%3Aaccount%3Aconnections
     steps:
       - Click the Settings gear in the top bar
-      - Switch between tabs such as General, Account, Connections and Global Skills
-      - On Connections, the Google and GitHub account cards show their connect buttons
+      - Switch between tabs such as General, Account and Global Skills
+      - Click Account and scroll to Connections; the Google and GitHub account cards show their connect buttons
       - The 1Password card takes a service account token (ops_...) and shows its masked status once saved
+      - Open /#/settings:connections; it lands on Account scrolled to Connections
     proof:
-      - The tabs render and each shows its form
+      - The tabs render and each shows its form, with no Connections tab in the list
+      - Account shows the Connections heading with Google, GitHub and 1Password cards
       - A saved change persists after a reload
     paths:
       - client/src/components/SettingsPage.tsx
+      - client/src/components/AccountSection.tsx
       - client/src/components/ConnectionsSection.tsx
       - client/src/components/OnePasswordConnectionSection.tsx
+      - client/src/utils/navigation.ts
+      - shared/utils/settingsScopes.ts
+      - mobile/src/components/settings/AccountSection.tsx
+      - mobile/src/utils/settingsTabs.ts
       - server/routes/config.ts
+
+  - id: apple-app-connections
+    name: Apple app connections (Notes, Calendar, Mail)
+    aliases:
+      [
+        apple notes,
+        apple calendar,
+        apple mail,
+        mac automation,
+        apple events,
+        osascript,
+        check access,
+      ]
+    description: Desktop app on macOS only. Account > Connections has an "Apps on this Mac" group with one card each for Notes, Calendar and Mail, showing whether the app is installed and whether macOS Automation permission is allowed, denied or not checked yet. Check access runs one harmless osascript count from Electron main (the first time macOS asks whether Agent Hub may control the app) and remembers the answer in apple-automation.json in the app's data folder; a denial explains how to turn it back on in System Settings > Privacy & Security > Automation. The signed build carries the apple-events entitlement and NSAppleEventsUsageDescription. Agents use the apple-notes, apple-calendar and apple-mail bundled skills, which are offered only by the local server on macOS; deleting a note or event and sending mail go through the approval tool. Web, mobile and a Linux Hub show no Apple cards and do not offer the skills.
+    route: /#/settings%3Aaccount%3Aconnections
+    steps:
+      - In the Mac desktop app, open Settings, then Account, and scroll to Apps on this Mac
+      - Click Check access on the Notes card and answer the macOS prompt
+    proof:
+      - Each card shows App Installed on this Mac and an Automation state
+      - After allowing, the Notes card reads Access allowed; after denying, Access denied with the System Settings steps
+    paths:
+      - client/src/components/AppleAppConnectionCard.tsx
+      - shared/utils/appleAutomation.ts
+      - electron/apple-automation.ts
+      - electron/preload.cjs
+      - electron/entitlements.mac.plist
+      - server/skill-host-gate.ts
+      - server/default-skills/apple-notes/**
+      - server/default-skills/apple-calendar/**
+      - server/default-skills/apple-mail/**
 
   - id: logs
     name: Logs

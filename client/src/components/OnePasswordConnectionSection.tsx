@@ -22,7 +22,7 @@ export function onePasswordErrorMessage(err: any): string {
 }
 
 /**
- * Settings → Connections → 1Password. The user pastes a service account token;
+ * Settings → Account → Connections → 1Password. The user pastes a service account token;
  * the server stores it encrypted and hands it to sessions they own. Only the
  * masked token from the server is ever rendered.
  */

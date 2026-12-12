@@ -11,7 +11,7 @@ import { logToolError } from './tool-errors.js';
  *     autonomous git operations push via the org-owner token resolved in
  *     `auto-git.ts`, not via the spawn env.
  *   - **Non-reviewer interactive spawns**: the acting user's own OAuth/PAT
- *     (from Settings → Connections), validated against the target repo before it
+ *     (from Settings → Account → Connections), validated against the target repo before it
  *     is injected so a stale/revoked token fails fast instead of eating a
  *     worker slot on a 15-minute `git clone` timeout.
  *
@@ -87,7 +87,7 @@ export interface ResolveGithubSpawnTokenOpts {
  *     handled by the org-owner token in `auto-git.ts`, not the spawn env.
  *
  *   **Non-reviewer interactive**: the acting user's own OAuth/PAT, validated
- *     against the repo. Missing/invalid → null (connect Settings → Connections).
+ *     against the repo. Missing/invalid → null (connect Settings → Account → Connections).
  */
 export async function resolveGithubSpawnToken(
   opts: ResolveGithubSpawnTokenOpts,
@@ -107,7 +107,7 @@ export async function resolveGithubSpawnToken(
   const ok = await validateTokenForRepo(userGhToken, repoOwner, repoName, validateFetcher);
   if (ok) return userGhToken;
   emitTokenError({
-    summary: `per-user GitHub token failed pre-validation for ${repoOwner}/${repoName} — connect Settings → Connections`,
+    summary: `per-user GitHub token failed pre-validation for ${repoOwner}/${repoName} — connect Settings → Account → Connections`,
     owner: repoOwner,
     repo: repoName,
     tag: 'user-oauth-token',
