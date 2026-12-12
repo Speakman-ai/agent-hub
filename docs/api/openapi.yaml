@@ -4162,6 +4162,12 @@ components:
         truncated:
           type: boolean
           description: True when the file list was capped at the server limit.
+        scope:
+          type: string
+          enum:
+            - all
+            - committed
+          description: "`all`: committed, uncommitted and untracked work. `committed`: only what the commits changed, the merge-base against HEAD. A desktop app too old to honor `?scope=committed` answers with `all`."
       required:
         - diffBase
         - notGitRepo
@@ -4172,6 +4178,7 @@ components:
         - dirty
         - files
         - truncated
+        - scope
       description: Total session delta (committed + uncommitted + untracked) vs base.
     SessionFileDiff:
       type: object
@@ -34940,6 +34947,16 @@ paths:
           description: Session UUID.
           name: sessionId
           in: path
+        - schema:
+            type: string
+            enum:
+              - all
+              - committed
+            description: "`committed` lists only what the session branch committed (merge-base against HEAD), leaving out uncommitted and untracked files. Default `all`. Has no effect on a work-in-place folder."
+          required: false
+          description: "`committed` lists only what the session branch committed (merge-base against HEAD), leaving out uncommitted and untracked files. Default `all`. Has no effect on a work-in-place folder."
+          name: scope
+          in: query
       responses:
         "200":
           description: Session change summary.
@@ -34947,6 +34964,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionChanges"
+        "400":
+          description: scope is not all or committed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
         "404":
           description: Session not found.
           content:

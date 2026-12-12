@@ -176,6 +176,7 @@ import {
   readBundledExtension,
 } from './code-server-runtime.js';
 import { createEditorBridge, createHubSessionContextLoader } from './code-mode-editor-bridge.js';
+import { createHubSessionHistoryLoader } from './code-mode-session-history.js';
 import { hubHost, type AutomationAction, type AutomationMenuEntry } from './automated-turns.js';
 import {
   createAutomationIndicator,
@@ -810,6 +811,9 @@ const editorBridge = createEditorBridge({
   },
   loadContext: createHubSessionContextLoader({
     // The bundled server takes loopback calls without a key.
+    getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
+  }),
+  sessionHistory: createHubSessionHistoryLoader({
     getKey: (hubUrl) => (isLocalUiHub(hubUrl) ? '' : remoteHubService.getKey({ url: hubUrl }).key),
   }),
   shipState: {

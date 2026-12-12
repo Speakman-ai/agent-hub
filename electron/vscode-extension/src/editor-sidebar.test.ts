@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  EDITOR_SIDEBAR_REVEALED_KEY,
-  REVEAL_EXPLORER_COMMAND,
-  revealEditorSidebar,
-} from './editor-sidebar.js';
+import { EDITOR_SIDEBAR_REVEALED_KEY, revealEditorSidebar } from './editor-sidebar.js';
 
 function memento(initial: Record<string, unknown> = {}) {
   const state = { ...initial };
@@ -16,25 +12,38 @@ function memento(initial: Record<string, unknown> = {}) {
 }
 
 describe('revealEditorSidebar', () => {
-  it('reveals the Explorer once in a window set to the editor sidebar', async () => {
+  it('shows the Session view on the first open only, then leaves the last pick alone', async () => {
     const seen = memento();
-    const executeCommand = vi.fn(async () => undefined);
-    const deps = { setting: () => 'editor', seen, executeCommand };
+    const revealSessionView = vi.fn(async () => undefined);
+    const deps = { setting: () => 'editor', seen, revealSessionView };
     expect(await revealEditorSidebar(deps)).toBe(true);
-    expect(executeCommand).toHaveBeenCalledWith(REVEAL_EXPLORER_COMMAND);
+    expect(revealSessionView).toHaveBeenCalledTimes(1);
     expect(seen.update).toHaveBeenCalledWith(EDITOR_SIDEBAR_REVEALED_KEY, true);
+    // A later open of the same workspace (a reload) does not force it again.
     expect(await revealEditorSidebar(deps)).toBe(false);
-    expect(executeCommand).toHaveBeenCalledTimes(1);
+    expect(revealSessionView).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not force it on a workspace whose first open already happened', async () => {
+    const revealSessionView = vi.fn(async () => undefined);
+    expect(
+      await revealEditorSidebar({
+        setting: () => 'editor',
+        seen: memento({ [EDITOR_SIDEBAR_REVEALED_KEY]: true }),
+        revealSessionView,
+      }),
+    ).toBe(false);
+    expect(revealSessionView).not.toHaveBeenCalled();
   });
 
   it('leaves a Hub window alone', async () => {
-    const executeCommand = vi.fn(async () => undefined);
+    const revealSessionView = vi.fn(async () => undefined);
     expect(
-      await revealEditorSidebar({ setting: () => 'hub', seen: memento(), executeCommand }),
+      await revealEditorSidebar({ setting: () => 'hub', seen: memento(), revealSessionView }),
     ).toBe(false);
     expect(
-      await revealEditorSidebar({ setting: () => undefined, seen: memento(), executeCommand }),
+      await revealEditorSidebar({ setting: () => undefined, seen: memento(), revealSessionView }),
     ).toBe(false);
-    expect(executeCommand).not.toHaveBeenCalled();
+    expect(revealSessionView).not.toHaveBeenCalled();
   });
 });

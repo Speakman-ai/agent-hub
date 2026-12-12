@@ -41,6 +41,7 @@ import {
   type EditorSessionContext,
   type FinalizeLevel,
   type RefAnswer,
+  type SessionHistory,
   type ShipFindingReply,
   type ShipFindingReplyKind,
   type ShipState,
@@ -60,6 +61,8 @@ import type { EditorFinalizeResult } from './code-mode-finalize.js';
 import type { EditorBranchesResult, EditorReviewResult } from './code-mode-on-demand-review.js';
 import type { TurnRequestResult } from './code-mode-turn-changes.js';
 import type { ReviewActionResult } from './code-mode-review-actions.js';
+import type { SessionHistoryResult } from './code-mode-session-history.js';
+import type { CommitFiles } from '../shared/utils/sessionChangesModel.js';
 
 const LOOPBACK = '127.0.0.1';
 /** How long an event waits for the extension to (re)connect. */
@@ -116,6 +119,14 @@ export interface EditorBridgeDeps {
     discard(sessionId: string, turnId: string, path: string): Promise<TurnRequestResult<null>>;
     /** `git init` in the session's folder, for a folder that is not a repository. */
     initRepo?(sessionId: string): Promise<TurnRequestResult<null>>;
+  };
+  /** The Session view: commits and committed changes, read from the session's Hub. */
+  sessionHistory?: {
+    history(target: EditorBridgeTarget): Promise<SessionHistoryResult<SessionHistory>>;
+    commitFiles(
+      target: EditorBridgeTarget,
+      sha: string,
+    ): Promise<SessionHistoryResult<CommitFiles>>;
   };
   /** The session's Finalize state, as main follows it on the session's Hub. */
   shipState?: {
@@ -452,6 +463,20 @@ export function createEditorBridge(deps: EditorBridgeDeps) {
             ? { ok: true, file: result.value as TurnFileContent }
             : { ok: true };
       return { status: 200, body };
+    }
+    if (msg.type === 'sessionHistory' || msg.type === 'sessionCommitFiles') {
+      if (!deps.sessionHistory)
+        return fail(503, 'unavailable', 'Session history is not available.');
+      if (msg.type === 'sessionHistory') {
+        const result = await deps.sessionHistory.history(target);
+        return result.ok
+          ? { status: 200, body: { ok: true, history: result.value } }
+          : fail(result.status, result.error, result.message);
+      }
+      const result = await deps.sessionHistory.commitFiles(target, msg.sha);
+      return result.ok
+        ? { status: 200, body: { ok: true, commitFiles: result.value } }
+        : fail(result.status, result.error, result.message);
     }
     if (msg.type === 'shipState') {
       if (!deps.shipState) return fail(503, 'unavailable', 'Ship state is not available.');

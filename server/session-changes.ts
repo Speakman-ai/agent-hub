@@ -124,6 +124,11 @@ export interface SessionChangesSummary {
   files: SessionChangeFile[];
   /** True when the file list was capped at {@link MAX_CHANGED_FILES}. */
   truncated: boolean;
+  /**
+   * `all`: committed, uncommitted and untracked work. `committed`: only what
+   * the branch's commits changed, the merge-base against HEAD.
+   */
+  scope: 'all' | 'committed';
 }
 
 export interface FileDiffResult {
@@ -178,6 +183,15 @@ export interface ComputeChangesOptions {
    * HEAD (or the empty tree on a repo with no commits yet), limited to the
    * folder the io is rooted at. */
   diffBase?: ChangesDiffBase;
+}
+
+export interface ComputeSessionChangesOptions extends ComputeChangesOptions {
+  /**
+   * Only committed work: diff the merge-base against HEAD and leave out
+   * uncommitted and untracked files. Ignored for `working-tree`, whose base
+   * is HEAD itself.
+   */
+  committedOnly?: boolean;
 }
 
 interface ResolvedAnchor {
@@ -457,20 +471,45 @@ export async function listSessionChangedPaths(
  * its base branch, including uncommitted and untracked files.
  */
 export async function computeSessionChanges(
-  opts: ComputeChangesOptions,
+  opts: ComputeSessionChangesOptions,
 ): Promise<SessionChangesSummary> {
   const exec = opts.exec ?? gitExecForWorktree(opts.io);
   const { baseBranch, baseSha, diffFlags } = await resolveAnchor(exec, opts);
   const workingTree = opts.diffBase === 'working-tree';
+  const committedOnly = opts.committedOnly === true && !workingTree;
+  // With no commit at all there is nothing committed to list.
+  const head = committedOnly ? await revParse(exec, 'HEAD') : null;
+  if (committedOnly && !head) {
+    const [branchRes, statusRes] = await Promise.all([
+      exec(['rev-parse', '--abbrev-ref', 'HEAD']),
+      exec(['status', '--porcelain']),
+    ]);
+    assertGitOk('status --porcelain', statusRes);
+    return {
+      diffBase: 'branch',
+      notGitRepo: false,
+      baseBranch,
+      baseSha: baseSha === EMPTY_TREE_SHA ? null : baseSha,
+      headSha: null,
+      branch: branchRes.code === 0 ? branchRes.stdout.trim() || null : null,
+      dirty: statusRes.stdout.trim().length > 0,
+      files: [],
+      truncated: false,
+      scope: 'committed',
+    };
+  }
+  const range = head ? [baseSha, head] : [baseSha];
 
   const [branchRes, headRes, statusRes, nameStatusRes, numstatRes, untrackedRes] =
     await Promise.all([
       exec(['rev-parse', '--abbrev-ref', 'HEAD']),
       exec(['rev-parse', 'HEAD']),
       exec(workingTree ? ['status', '--porcelain', '--', '.'] : ['status', '--porcelain']),
-      exec(['diff', '-M', ...diffFlags, '-z', '--name-status', baseSha]),
-      exec(['diff', '-M', ...diffFlags, '-z', '--numstat', baseSha]),
-      exec(['ls-files', '--others', '--exclude-standard', '-z']),
+      exec(['diff', '-M', ...diffFlags, '-z', '--name-status', ...range]),
+      exec(['diff', '-M', ...diffFlags, '-z', '--numstat', ...range]),
+      committedOnly
+        ? Promise.resolve({ stdout: '', stderr: '', code: 0 })
+        : exec(['ls-files', '--others', '--exclude-standard', '-z']),
     ]);
 
   // Surface a real git failure instead of silently returning an empty/partial
@@ -485,7 +524,9 @@ export async function computeSessionChanges(
   assertGitOk('ls-files --others', untrackedRes);
 
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
-  const headSha = headRes.code === 0 ? headRes.stdout.trim() || null : null;
+  // Committed-only: the HEAD the files were diffed at, not a later read that a
+  // commit or checkout in between could have moved.
+  const headSha = committedOnly ? head : headRes.code === 0 ? headRes.stdout.trim() || null : null;
   const dirty = statusRes.stdout.trim().length > 0;
 
   const statuses = parseNameStatusZ(nameStatusRes.stdout);
@@ -554,6 +595,7 @@ export async function computeSessionChanges(
     dirty,
     files: truncated ? files.slice(0, MAX_CHANGED_FILES) : files,
     truncated,
+    scope: committedOnly ? 'committed' : 'all',
   };
 }
 

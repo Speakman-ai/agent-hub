@@ -1680,6 +1680,46 @@ features:
       - client/src/components/codeview/useSessionChanges.ts
       - electron/vscode-extension/src/ref-diff.ts
       - server/session-changes.ts
+      - shared/utils/sessionChangesModel.ts
+
+  - id: code-mode-session-view
+    name: Code mode editor Session view
+    aliases: [session view, session history, committed changes, commits in editor, agent hub sidebar]
+    description: >-
+      Desktop app. The Agent Hub side bar container in the Code mode editor starts with a Session
+      view, above Agent changes and Epic, because agents commit as they go and Source Control only
+      shows uncommitted work. Commits lists the session's commits since the merge-base with its
+      target branch, newest first, with subject, short sha and age; expanding one lists its files and
+      clicking a file diffs it against the commit's parent. "Changes vs <target>" lists what those
+      commits changed (merge-base against the latest commit, uncommitted edits left out, read with
+      GET /api/sessions/:id/changes?scope=committed) grouped by folder with A/M/D/R badges and
+      +/- counts; clicking a file diffs merge-base against HEAD. It reloads after each turn, when HEAD
+      moves (commit, checkout, reset) and from its Refresh button. A work-in-place session, a folder
+      that is not a repository, a session without a worktree and a desktop-run session whose computer
+      cannot answer each show one line saying so; a list past the server cap says it is cut short.
+      The first time a window with the editor's own side bar (a local session) opens a workspace, the
+      editor shows this view instead of the Explorer, without taking keyboard focus from the chat
+      composer; later opens restore whatever view was last picked.
+    route: /#/chat
+    steps:
+      - In the desktop app, open a worktree session on this computer in Code mode for the first time
+      - Ask the agent to change two files and commit, then leave one more edit uncommitted
+      - Expand the newest commit under Commits and click one of its files
+      - Click a file under "Changes vs <target>"
+      - Switch the side bar to Explorer, close and reopen Code mode on the session
+    proof:
+      - The side bar opens on the Agent Hub Session view and typing still goes to the chat composer
+      - The commit appears without pressing Refresh once the turn ends
+      - The uncommitted edit is not listed under Changes; Source Control shows it
+      - Each click opens a read-only diff tab titled "<file> (<base> ↔ <head>)"
+      - After reopening, the Explorer is shown, not the Session view
+    paths:
+      - electron/vscode-extension/src/session-history.ts
+      - electron/vscode-extension/src/session-history-tree.ts
+      - electron/vscode-extension/src/editor-sidebar.ts
+      - electron/code-mode-session-history.ts
+      - shared/utils/sessionChangesModel.ts
+      - server/session-changes.ts
 
   - id: code-view-web
     name: Code view in the browser (diff viewer and editor)

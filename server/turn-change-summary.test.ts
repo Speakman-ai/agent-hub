@@ -32,6 +32,7 @@ function changes(files: SessionChangeFile[]): SessionChangesSummary {
     dirty: files.length > 0,
     files,
     truncated: false,
+    scope: 'all',
   };
 }
 
