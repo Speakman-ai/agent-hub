@@ -345,6 +345,19 @@ describe('ReAct block parse', () => {
     expect('error' in bad).toBe(true);
   });
 
+  it('parses preview verify with an unverifiable result', () => {
+    const parsed = parseReActBlock(
+      '{"actions":[{"tool":"preview","op":"verify","feature":"desktop-only","result":"Unverifiable","note":"desktop app only"}]}',
+    );
+    if ('error' in parsed) throw new Error(parsed.detail);
+    expect(parsed.actions[0]).toMatchObject({
+      op: 'verify',
+      feature: 'desktop-only',
+      result: 'unverifiable',
+      note: 'desktop app only',
+    });
+  });
+
   it('parses a google calendar read action', () => {
     const payload = JSON.stringify({
       actions: [

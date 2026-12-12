@@ -70,6 +70,7 @@ function makeConfig(): AppConfig {
     codexProfile: null,
     commitRedactions: null,
     codexDangerBypass: true,
+    sessionVerifyGate: false,
     cursorSandboxBypass: true,
     cardDoneOnPush: true,
     slackWebhookUrl: null,

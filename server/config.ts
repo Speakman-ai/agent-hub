@@ -653,6 +653,17 @@ const config: AppConfig = {
     return coerceConfigBooleanLoose(fileConfig.codexDangerBypass, true);
   })(),
 
+  // Default false: QA validates shipped work, so sessions are not nudged to
+  // verify in the preview before committing.
+  sessionVerifyGate: (() => {
+    const k = 'AGENT_HUB_SESSION_VERIFY_GATE' as const;
+    if (process.env[k] !== undefined) {
+      if (envMeansTrue(k)) return true;
+      if (envMeansFalse(k)) return false;
+    }
+    return coerceConfigBooleanLoose(fileConfig.sessionVerifyGate, false);
+  })(),
+
   // Default true: Cursor's bubblewrap sandbox cannot create a user namespace
   // in a typical container, so every shell/file tool call in a cursor-agent
   // session fails. Opt out with AGENT_HUB_CURSOR_SANDBOX_BYPASS=false or

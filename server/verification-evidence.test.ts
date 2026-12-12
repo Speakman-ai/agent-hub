@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { createHash } from 'crypto';
 import {
   collectWorktreeChanges,
@@ -15,6 +15,7 @@ import {
   noteVerificationGateAtTurnEnd,
   pendingVerificationNotice,
 } from './verification-turn-note.js';
+import config from './config.js';
 import type { FeatureEntry } from './feature-map.js';
 import { setDesktopRunnerWorktree } from './desktop-runner/turn-context.js';
 
@@ -151,9 +152,16 @@ class FakeRepo implements VerificationWorktreeIo {
 
 let repo: FakeRepo;
 
+const sessionVerifyGateDefault = config.sessionVerifyGate;
+
 beforeEach(() => {
   repo = new FakeRepo();
   __resetVerificationTurnNotesForTests();
+  config.sessionVerifyGate = true;
+});
+
+afterAll(() => {
+  config.sessionVerifyGate = sessionVerifyGateDefault;
 });
 
 function makeDeps(
@@ -766,5 +774,26 @@ describe('noteVerificationGateAtTurnEnd', () => {
       'needs_verification',
       'passed',
     ]);
+  });
+
+  it('posts nothing and leaves no reminder while sessionVerifyGate is off', async () => {
+    repo.write('client/board/Board.tsx', 'v2');
+    const { deps, messages } = makeDeps();
+    const d = {
+      ...deps,
+      addMessage: deps.stmts.addMessage,
+      getMessageById: deps.stmts.getMessageById,
+    };
+    await noteVerificationGateAtTurnEnd('s1', d as never);
+    expect(messages).toHaveLength(1);
+    config.sessionVerifyGate = false;
+    expect(await noteVerificationGateAtTurnEnd('s1', d as never)).toBeNull();
+    expect(messages).toHaveLength(1);
+    expect(await pendingVerificationNotice('s1', deps)).toBeNull();
+    expect((await getSessionVerificationGate(deps, 's1'))?.status).toBe('needs_verification');
+  });
+
+  it('defaults sessionVerifyGate to off', () => {
+    expect(sessionVerifyGateDefault).toBe(false);
   });
 });
