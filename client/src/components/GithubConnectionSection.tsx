@@ -10,6 +10,7 @@ import {
 import { getAuthHeaders, getApiBase } from '../utils/connection';
 import { formatDate } from '../utils/time';
 import { connectionsReturnTo } from '../utils/navigation';
+import GithubDeviceSignIn from './GithubDeviceSignIn';
 
 /**
  * GithubConnectionSection — "Sign in with GitHub" UI.
@@ -20,12 +21,13 @@ import { connectionsReturnTo } from '../utils/navigation';
  *   POST   /api/auth/github/connect-token — paste a PAT (works without server OAuth config)
  *   DELETE /api/auth/github               — disconnect
  *
- * Two paths to connect:
- *   1. OAuth (preferred when the server has an OAuth App configured with a
- *      clientId/clientSecret)
- *   2. Personal Access Token paste (always works — used during setup, in
- *      local-only Electron installs, and any time the server hasn't been
- *      configured with an OAuth App yet).
+ * Paths to connect, most preferred first:
+ *   1. This computer's gh CLI login, and GitHub's device flow (both in
+ *      GithubDeviceSignIn; need no client secret, so they work on the local
+ *      app).
+ *   2. Web OAuth, when the server has an OAuth App client ID and secret and
+ *      no device-flow client ID.
+ *   3. Personal access token paste, which always works.
  */
 export default function GithubConnectionSection({ embedded = false, patOnly = false }: any = {}) {
   const [status, setStatus] = useState<any>(null);
@@ -64,13 +66,13 @@ export default function GithubConnectionSection({ embedded = false, patOnly = fa
   // "Connect" to "Connected as @…" without a manual reload.
   useEffect(() => {
     const onFocus = () => {
-      // Refetch after OAuth return, but do not wipe an in-progress PAT paste
-      // (focus fires when switching to github.com to copy a token).
-      load({ silent: showTokenInput });
+      // Silent: a loading state would unmount an in-progress token paste or
+      // device-code panel, and focus fires when switching back from github.com.
+      load({ silent: true });
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [load, showTokenInput]);
+  }, [load]);
 
   const handleConnect = async () => {
     setBusy(true);
@@ -163,7 +165,11 @@ export default function GithubConnectionSection({ embedded = false, patOnly = fa
   const connected = !!status?.connected;
   // In PAT-only mode we never surface the OAuth path, regardless of whether the
   // server happens to have OAuth credentials configured.
+  const deviceFlowAvailable = !patOnly && !!status?.deviceFlowAvailable;
+  const ghCliImportAvailable = !patOnly && !!status?.ghCliImportAvailable;
   const serverConfigured = !patOnly && status?.serverConfigured !== false;
+  const webOAuthButton = serverConfigured && !deviceFlowAvailable;
+  const anySignIn = serverConfigured || deviceFlowAvailable || ghCliImportAvailable;
 
   return (
     <div className={containerClass}>
@@ -173,7 +179,7 @@ export default function GithubConnectionSection({ embedded = false, patOnly = fa
         </h4>
       )}
 
-      {!patOnly && !serverConfigured && !connected && !showTokenInput && (
+      {!patOnly && !anySignIn && !connected && !showTokenInput && (
         <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded p-2 mb-3 flex items-start gap-2">
           <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
           <span>
@@ -291,33 +297,40 @@ export default function GithubConnectionSection({ embedded = false, patOnly = fa
               </div>
             </div>
           ) : (
-            <div className="flex flex-wrap gap-2">
-              {serverConfigured && (
+            <div className="space-y-2">
+              <GithubDeviceSignIn
+                deviceFlowAvailable={deviceFlowAvailable}
+                ghCliImportAvailable={ghCliImportAvailable}
+                onConnected={() => load()}
+              />
+              <div className="flex flex-wrap gap-2">
+                {webOAuthButton && (
+                  <button
+                    onClick={handleConnect}
+                    disabled={busy}
+                    className="flex items-center gap-2 text-sm bg-[#24292f] hover:bg-[#1c2024] disabled:opacity-50 text-white px-4 py-2 rounded-lg transition-colors"
+                  >
+                    {busy ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <GitPullRequest size={14} />
+                    )}
+                    Sign in with GitHub
+                    <ExternalLink size={12} className="opacity-60" />
+                  </button>
+                )}
                 <button
-                  onClick={handleConnect}
+                  onClick={() => {
+                    setShowTokenInput(true);
+                    setError(null);
+                  }}
                   disabled={busy}
-                  className="flex items-center gap-2 text-sm bg-[#24292f] hover:bg-[#1c2024] disabled:opacity-50 text-white px-4 py-2 rounded-lg transition-colors"
+                  className="flex items-center gap-2 text-sm bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white px-4 py-2 rounded-lg transition-colors"
                 >
-                  {busy ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <GitPullRequest size={14} />
-                  )}
-                  Sign in with GitHub
-                  <ExternalLink size={12} className="opacity-60" />
+                  <Key size={14} />
+                  {anySignIn ? 'Use a token instead' : 'Paste a personal access token'}
                 </button>
-              )}
-              <button
-                onClick={() => {
-                  setShowTokenInput(true);
-                  setError(null);
-                }}
-                disabled={busy}
-                className="flex items-center gap-2 text-sm bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white px-4 py-2 rounded-lg transition-colors"
-              >
-                <Key size={14} />
-                {serverConfigured ? 'Use a token instead' : 'Paste a personal access token'}
-              </button>
+              </div>
             </div>
           )}
         </div>

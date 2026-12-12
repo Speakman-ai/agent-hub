@@ -10,6 +10,12 @@ import type { Request } from 'express';
 import type { AuthenticatedRequest } from './auth.js';
 import { getActiveOrgId } from './orgs.js';
 import { createUser, getUserByUsername } from './users-store.js';
+import {
+  deleteGithubConnection,
+  getGithubConnection,
+  invalidatePendingGithubConnectionWrites,
+  upsertGithubConnection,
+} from './github-connections-store.js';
 
 export function getOrCreateSyntheticLocalOrgUser(orgId: string): string | null {
   const username = `local-${orgId}`;
@@ -61,3 +67,40 @@ export function resolveGithubConnectionUserId(req: Request): string | null {
  * (Google, …) import this name to avoid implying a GitHub-specific dependency.
  */
 export const resolveOAuthConnectionUserId = resolveGithubConnectionUserId;
+
+/**
+ * Before local setup creates the Owner, a GitHub connection lands on the
+ * synthetic `local-<orgId>` user (the first-run "Continue with GitHub"
+ * path). Once the Owner exists the local bypass resolves to the Owner, so
+ * move the connection there and invalidate writes still pending for the
+ * synthetic user. An Owner that already has one keeps it.
+ */
+export function adoptLocalOrgGithubConnection(ownerUserId: string): boolean {
+  let orgId: string | null = null;
+  try {
+    orgId = getActiveOrgId();
+  } catch {
+    return false;
+  }
+  if (!orgId) return false;
+  const synthetic = getUserByUsername(`local-${orgId}`);
+  if (!synthetic || synthetic.id === ownerUserId) return false;
+  // From now on requests resolve to the Owner. A sign-in still running
+  // against the synthetic user (Continue as @login clicked, then the
+  // username form submitted) must fail rather than store there.
+  invalidatePendingGithubConnectionWrites(synthetic.id);
+  const conn = getGithubConnection(synthetic.id);
+  if (!conn || getGithubConnection(ownerUserId)) return false;
+  upsertGithubConnection({
+    userId: ownerUserId,
+    login: conn.login,
+    accessToken: conn.accessToken,
+    tokenExpiresAt: conn.tokenExpiresAt,
+    refreshToken: conn.refreshToken,
+    refreshExpiresAt: conn.refreshExpiresAt,
+    connectedAt: conn.connectedAt ?? undefined,
+    deviceClientId: conn.deviceClientId,
+  });
+  deleteGithubConnection(synthetic.id);
+  return true;
+}

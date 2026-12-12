@@ -28,6 +28,7 @@ import { signJwt, verifyJwt } from '../jwt.js';
 import { getAuthRecord } from '../auth-store.js';
 import { buildAuthorizeUrl, exchangeCodeForToken, fetchUserInfo } from '../github-oauth.js';
 import {
+  connectionGeneration,
   upsertGithubConnection,
   getGithubConnectionStatus,
   deleteGithubConnection,
@@ -35,11 +36,26 @@ import {
 import { resetRepoAccessCache } from '../repo-aware-token.js';
 import { resolveGithubConnectionUserId } from '../github-connection-user.js';
 import { resolveOAuthAppCredentials } from '../spawn-github-credentials.js';
+import { isLocalBundledServer } from '../auth.js';
+import {
+  cancelPendingFlow,
+  registerPendingFlow,
+  reserveDeviceAttempt,
+  isFlowCurrent,
+  deletePendingFlow,
+  getPendingFlow,
+  noteSlowDown,
+  pollDeviceToken,
+  readGhCliToken,
+  requestDeviceCode,
+} from '../github-device-flow.js';
+import type { GitHubTokenResponse } from '../github-oauth.js';
 import { sanitizeOAuthReturnTo } from '../oauth-return-to.js';
 import { registerPath, z } from '../openapi/registry.js';
 import {
   ErrorResponse,
   GithubConnectTokenBody,
+  GithubDevicePollBody,
   ZodErrorResponse,
   formatZodError,
 } from '../openapi/schemas/auth.js';
@@ -94,6 +110,10 @@ registerPath({
       description: 'GitHub token exchange failed.',
       content: { 'text/html': { schema: z.string() } },
     },
+    409: {
+      description: 'GitHub was connected or disconnected another way meanwhile (HTML status page).',
+      content: { 'text/html': { schema: z.string() } },
+    },
     503: {
       description: 'Server not ready or OAuth not configured.',
       content: { 'text/html': { schema: z.string() } },
@@ -117,6 +137,8 @@ registerPath({
             connectedAt: z.string().nullable().optional(),
             tokenExpiresAt: z.string().nullable().optional(),
             serverConfigured: z.boolean(),
+            deviceFlowAvailable: z.boolean(),
+            ghCliImportAvailable: z.boolean(),
           }),
         },
       },
@@ -170,12 +192,223 @@ registerPath({
       description: 'Not authenticated.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
+    409: {
+      description: 'GitHub was connected or disconnected another way meanwhile; nothing saved.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
     502: {
       description: 'GitHub API call failed.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
   },
 });
+
+const HubAuthRequired = {
+  description: 'Not authenticated.',
+  content: { 'application/json': { schema: ErrorResponse } },
+};
+
+registerPath({
+  method: 'post',
+  path: '/api/auth/github/device/start',
+  tags: ['Auth'],
+  summary: 'Start a GitHub device-flow sign-in for the calling user.',
+  responses: {
+    200: {
+      description: 'Code to show the person and the page to enter it on.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            flowId: z.string(),
+            userCode: z.string(),
+            verificationUri: z.string(),
+            expiresIn: z.number(),
+            interval: z.number(),
+          }),
+        },
+      },
+    },
+    401: HubAuthRequired,
+    409: {
+      description: 'A newer sign-in or a connect/disconnect replaced this attempt.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    502: {
+      description: 'GitHub refused the device code request.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    503: {
+      description: 'No device-flow client ID configured.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/auth/github/device/poll',
+  tags: ['Auth'],
+  summary: 'Check whether the person approved a device-flow sign-in.',
+  request: {
+    body: { content: { 'application/json': { schema: GithubDevicePollBody } } },
+  },
+  responses: {
+    200: {
+      description:
+        'Flow state. `connected` means the token is stored; `superseded` means the flow was cancelled, replaced by a newer sign-in, or GitHub was connected or disconnected another way since it started, so no token was stored.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            status: z.enum(['pending', 'connected', 'expired', 'denied', 'superseded']),
+            login: z.string().optional(),
+            interval: z.number().optional(),
+          }),
+        },
+      },
+    },
+    400: {
+      description: 'Missing flowId.',
+      content: { 'application/json': { schema: ZodErrorResponse } },
+    },
+    401: HubAuthRequired,
+    404: {
+      description: 'Unknown or expired flow, or one started by another user.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    502: {
+      description: 'GitHub call failed.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/auth/github/device/cancel',
+  tags: ['Auth'],
+  summary: 'Cancel a device-flow sign-in so it can no longer store a token.',
+  request: {
+    body: { content: { 'application/json': { schema: GithubDevicePollBody } } },
+  },
+  responses: {
+    200: {
+      description: 'Cancelled (idempotent; unknown flows are ignored).',
+      content: { 'application/json': { schema: z.object({ ok: z.literal(true) }) } },
+    },
+    400: {
+      description: 'Missing flowId.',
+      content: { 'application/json': { schema: ZodErrorResponse } },
+    },
+    401: HubAuthRequired,
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/auth/github/gh-cli',
+  tags: ['Auth'],
+  summary: 'Whether this computer has a gh CLI login to reuse (local app only).',
+  responses: {
+    200: {
+      description: 'gh login on this computer, if any.',
+      content: {
+        'application/json': {
+          schema: z.object({ available: z.boolean(), login: z.string().nullable() }),
+        },
+      },
+    },
+    401: HubAuthRequired,
+    404: {
+      description: 'Not the local app.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/auth/github/gh-cli',
+  tags: ['Auth'],
+  summary: "Connect GitHub with this computer's gh CLI login (local app only).",
+  responses: {
+    200: {
+      description: 'Connected.',
+      content: {
+        'application/json': {
+          schema: z.object({ ok: z.literal(true), login: z.string() }),
+        },
+      },
+    },
+    401: HubAuthRequired,
+    404: {
+      description: 'Not the local app.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    409: {
+      description:
+        'gh is not installed or not signed in, or GitHub was connected or disconnected another way meanwhile.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    502: {
+      description: 'GitHub rejected the gh token.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+  },
+});
+
+const CONNECTION_CHANGED = {
+  error: 'Your GitHub connection changed while this request ran. Check Settings and try again.',
+  code: 'github_connection_changed',
+};
+
+/**
+ * Persist a token from an OAuth exchange, gh import or device flow, only if
+ * the user's connection generation still equals `ifGeneration`. Every caller
+ * awaits GitHub first, so it reads the generation before its first await;
+ * a connect or disconnect the person made meanwhile then wins. Returns
+ * false when the write was refused.
+ */
+function storeOAuthTokens(
+  userId: string,
+  login: string,
+  tokens: GitHubTokenResponse,
+  ifGeneration: number,
+  deviceClientId: string | null = null,
+): boolean {
+  const nowMs = Date.now();
+  // `expires_in` / `refresh_token` are optional in the OAuth response; see
+  // `GitHubTokenResponse`. Nulls mean the connection has no refresh path.
+  const tokenExpiresAt =
+    typeof tokens.expires_in === 'number' && tokens.expires_in > 0
+      ? new Date(nowMs + tokens.expires_in * 1000).toISOString()
+      : null;
+  const refreshToken = tokens.refresh_token || null;
+  const refreshExpiresAt =
+    refreshToken && typeof tokens.refresh_token_expires_in === 'number'
+      ? new Date(nowMs + tokens.refresh_token_expires_in * 1000).toISOString()
+      : null;
+  const stored = upsertGithubConnection({
+    userId,
+    login,
+    accessToken: tokens.access_token,
+    tokenExpiresAt,
+    refreshToken,
+    refreshExpiresAt,
+    ifGeneration,
+    deviceClientId,
+  });
+  // Drop the per-repo "which Owner can read this?" cache so system-spawned
+  // sessions re-probe against the fresh token instead of waiting out the TTL.
+  if (stored) resetRepoAccessCache();
+  return stored;
+}
+
+function hubAuthRequired(res: Response): void {
+  res.status(401).json({
+    error: 'Hub authentication required before connecting GitHub.',
+    code: 'hub_auth_required',
+  });
+}
 
 const STATE_TOKEN_TTL_SEC = 10 * 60; // 10 min — plenty for the redirect round-trip
 const STATE_PURPOSE = 'github-oauth';
@@ -404,6 +637,7 @@ export default function createGithubOAuthRoutes(deps: RouteDeps): Router {
         );
     }
 
+    const generation = connectionGeneration(callerUserId);
     try {
       const tokens = await exchangeCodeForToken({
         credentials: creds,
@@ -411,35 +645,18 @@ export default function createGithubOAuthRoutes(deps: RouteDeps): Router {
         redirectUri: getRedirectUri(config, req),
       });
       const userInfo = await fetchUserInfo({ accessToken: tokens.access_token });
-      const nowMs = Date.now();
-      // `expires_in` / `refresh_token` are optional in the OAuth response —
-      // see `GitHubTokenResponse` for why. Persist nulls when missing so the
-      // store knows this connection has no refresh path (classic OAuth Apps
-      // and GitHub Apps without "Expire user authorization tokens" enabled).
-      const tokenExpiresAt =
-        typeof tokens.expires_in === 'number' && tokens.expires_in > 0
-          ? new Date(nowMs + tokens.expires_in * 1000).toISOString()
-          : null;
-      const refreshToken = tokens.refresh_token || null;
-      const refreshExpiresAt =
-        refreshToken && typeof tokens.refresh_token_expires_in === 'number'
-          ? new Date(nowMs + tokens.refresh_token_expires_in * 1000).toISOString()
-          : null;
-      upsertGithubConnection({
-        userId: callerUserId,
-        login: userInfo.login,
-        accessToken: tokens.access_token,
-        tokenExpiresAt,
-        refreshToken,
-        refreshExpiresAt,
-      });
-      // Drop the per-repo "which Owner can read this?" cache so any
-      // system-spawned session (PR reviewer, autonomous probe) that
-      // was being routed to an Owner with a stale/scoped-too-narrow
-      // token immediately re-probes against the freshly-connected
-      // user. Without this, the 5-minute TTL would silently delay the
-      // fix.
-      resetRepoAccessCache();
+      if (!storeOAuthTokens(callerUserId, userInfo.login, tokens, generation)) {
+        return res
+          .status(409)
+          .type('html')
+          .send(
+            renderCallbackPage({
+              title: 'GitHub connection changed',
+              message: CONNECTION_CHANGED.error,
+              isError: true,
+            }),
+          );
+      }
 
       // Defense-in-depth: re-validate returnTo at render time even though
       // the /start route already filters it before signing the state JWT.
@@ -488,6 +705,8 @@ export default function createGithubOAuthRoutes(deps: RouteDeps): Router {
     return res.json({
       ...status,
       serverConfigured: !!creds,
+      deviceFlowAvailable: !!config.githubDeviceClientId,
+      ghCliImportAvailable: isLocalBundledServer(),
     });
   });
 
@@ -545,6 +764,7 @@ export default function createGithubOAuthRoutes(deps: RouteDeps): Router {
       return res.status(400).json({ error: 'token is required' });
     }
 
+    const generation = connectionGeneration(uid);
     try {
       const userInfo = await fetchUserInfo({ accessToken: token });
       const nowMs = Date.now();
@@ -553,10 +773,11 @@ export default function createGithubOAuthRoutes(deps: RouteDeps): Router {
       // as "way beyond the refresh safety window" and return the token
       // directly without attempting a refresh.
       const farFuture = new Date(nowMs + 100 * 365 * 24 * 60 * 60 * 1000).toISOString();
-      upsertGithubConnection({
+      const stored = upsertGithubConnection({
         userId: uid,
         login: userInfo.login,
         accessToken: token,
+        ifGeneration: generation,
         tokenExpiresAt: farFuture,
         // Mirror the access token into the refresh slot as a sentinel —
         // we never call refreshUserToken for PAT connections (no OAuth
@@ -565,6 +786,7 @@ export default function createGithubOAuthRoutes(deps: RouteDeps): Router {
         refreshToken: token,
         refreshExpiresAt: farFuture,
       });
+      if (!stored) return res.status(409).json(CONNECTION_CHANGED);
       // Drop the per-repo Owner-access cache so a freshly pasted PAT
       // takes effect immediately for system-spawned sessions instead
       // of waiting out the 5-min probe TTL.
@@ -580,6 +802,156 @@ export default function createGithubOAuthRoutes(deps: RouteDeps): Router {
       }
       console.warn(`[github-oauth] connect-token failed: ${firstLine}`);
       return res.status(502).json({ error: firstLine });
+    }
+  });
+
+  router.post('/api/auth/github/device/start', async (req: Request, res: Response) => {
+    const uid = resolveOAuthUserId(req);
+    if (!uid) return hubAuthRequired(res);
+    const clientId = config.githubDeviceClientId;
+    if (!clientId) {
+      return res.status(503).json({
+        error: 'GitHub device sign-in is not configured on this server',
+        code: 'github_device_flow_not_configured',
+      });
+    }
+    // Reserve before awaiting GitHub, so order and baseline follow the click.
+    const attempt = reserveDeviceAttempt(uid);
+    try {
+      const grant = await requestDeviceCode({ clientId });
+      const flow = registerPendingFlow({ attempt, clientId, grant });
+      if (!flow) {
+        return res.status(409).json({
+          error: 'A newer GitHub sign-in or connection change replaced this one.',
+          code: 'github_device_flow_superseded',
+        });
+      }
+      return res.json({
+        flowId: flow.id,
+        userCode: grant.userCode,
+        verificationUri: grant.verificationUri,
+        expiresIn: grant.expiresInSec,
+        interval: grant.intervalSec,
+      });
+    } catch (err: unknown) {
+      const msg = (err instanceof Error ? err.message : String(err)).split('\n')[0];
+      console.warn(`[github-oauth] device start failed: ${msg}`);
+      return res.status(502).json({ error: msg });
+    }
+  });
+
+  router.post('/api/auth/github/device/poll', async (req: Request, res: Response) => {
+    const uid = resolveOAuthUserId(req);
+    if (!uid) return hubAuthRequired(res);
+    const parsed = GithubDevicePollBody.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json(formatZodError(parsed.error));
+    const flow = getPendingFlow(parsed.data.flowId, uid);
+    if (!flow) return res.status(404).json({ error: 'Sign-in not found or expired' });
+    if (!isFlowCurrent(flow)) {
+      deletePendingFlow(flow.id);
+      return res.json({ status: 'superseded' });
+    }
+
+    // Clients may poll faster than GitHub allows, or overlap requests; answer
+    // from memory then. The reservation happens before any await, so only one
+    // exchange per flow is ever in flight.
+    const now = Date.now();
+    if (flow.inFlight || now < flow.nextPollAtMs) {
+      return res.json({ status: 'pending', interval: flow.intervalSec });
+    }
+    flow.inFlight = true;
+    flow.nextPollAtMs = now + flow.intervalSec * 1000;
+    try {
+      const result = await pollDeviceToken({
+        clientId: flow.clientId,
+        deviceCode: flow.deviceCode,
+      });
+      if (result.kind === 'pending' || result.kind === 'slow_down') {
+        if (result.kind === 'slow_down') noteSlowDown(flow, result.intervalSec);
+        flow.nextPollAtMs = Date.now() + flow.intervalSec * 1000;
+        flow.inFlight = false;
+        if (!isFlowCurrent(flow)) return res.json({ status: 'superseded' });
+        return res.json({ status: 'pending', interval: flow.intervalSec });
+      }
+      if (result.kind !== 'token') {
+        deletePendingFlow(flow.id);
+        return res.json({ status: result.kind });
+      }
+      const userInfo = await fetchUserInfo({ accessToken: result.token.access_token });
+      // Cancelled, replaced by a newer sign-in, or GitHub connected or
+      // disconnected another way since this flow started: drop the token.
+      if (!isFlowCurrent(flow)) {
+        deletePendingFlow(flow.id);
+        return res.json({ status: 'superseded' });
+      }
+      deletePendingFlow(flow.id);
+      if (
+        !storeOAuthTokens(uid, userInfo.login, result.token, flow.startGeneration, flow.clientId)
+      ) {
+        return res.json({ status: 'superseded' });
+      }
+      return res.json({ status: 'connected', login: userInfo.login });
+    } catch (err: unknown) {
+      deletePendingFlow(flow.id);
+      const msg = (err instanceof Error ? err.message : String(err)).split('\n')[0];
+      console.warn(`[github-oauth] device poll failed: ${msg}`);
+      return res.status(502).json({ error: msg });
+    }
+  });
+
+  router.post('/api/auth/github/device/cancel', (req: Request, res: Response) => {
+    const uid = resolveOAuthUserId(req);
+    if (!uid) return hubAuthRequired(res);
+    const parsed = GithubDevicePollBody.safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json(formatZodError(parsed.error));
+    cancelPendingFlow(parsed.data.flowId, uid);
+    return res.json({ ok: true });
+  });
+
+  // gh CLI reuse. Local app only: on a hosted Hub the gh login is the
+  // host's, and binding it to whoever asked would hand them its access.
+  router.get('/api/auth/github/gh-cli', async (req: Request, res: Response) => {
+    if (!isLocalBundledServer()) return res.status(404).json({ error: 'Not found' });
+    const uid = resolveOAuthUserId(req);
+    if (!uid) return hubAuthRequired(res);
+    const token = await readGhCliToken();
+    if (!token) return res.json({ available: false, login: null });
+    try {
+      const userInfo = await fetchUserInfo({ accessToken: token });
+      return res.json({ available: true, login: userInfo.login });
+    } catch {
+      return res.json({ available: false, login: null });
+    }
+  });
+
+  router.post('/api/auth/github/gh-cli', async (req: Request, res: Response) => {
+    if (!isLocalBundledServer()) return res.status(404).json({ error: 'Not found' });
+    const uid = resolveOAuthUserId(req);
+    if (!uid) return hubAuthRequired(res);
+    const generation = connectionGeneration(uid);
+    const token = await readGhCliToken();
+    if (!token) {
+      return res.status(409).json({
+        error: 'The GitHub CLI is not installed or not signed in on this computer.',
+        code: 'gh_cli_not_signed_in',
+      });
+    }
+    try {
+      const userInfo = await fetchUserInfo({ accessToken: token });
+      // gh's OAuth tokens do not expire and gh refreshes nothing, so store
+      // no expiry. If the person runs `gh auth logout` the token is revoked
+      // and they reconnect here.
+      const stored = storeOAuthTokens(
+        uid,
+        userInfo.login,
+        { access_token: token, token_type: 'bearer', scope: '' },
+        generation,
+      );
+      if (!stored) return res.status(409).json(CONNECTION_CHANGED);
+      return res.json({ ok: true, login: userInfo.login });
+    } catch (err: unknown) {
+      const msg = (err instanceof Error ? err.message : String(err)).split('\n')[0];
+      return res.status(502).json({ error: msg });
     }
   });
 

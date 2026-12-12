@@ -622,6 +622,60 @@ describe('POST /api/auth/local-setup', () => {
     });
   });
 
+  it('moves a GitHub connection made before setup onto the new Owner', async () => {
+    const { getActiveOrgId } = await import('../orgs.js');
+    const { upsertGithubConnection, getGithubConnection } =
+      await import('../github-connections-store.js');
+    const synthetic = createUser({ username: `local-${getActiveOrgId()}`, passwordHash: '' });
+    upsertGithubConnection({
+      userId: synthetic.id,
+      login: 'octocat',
+      accessToken: 'gho_first_run',
+      tokenExpiresAt: null,
+      refreshToken: null,
+      refreshExpiresAt: null,
+    });
+
+    const res = await supertest(buildGatedApp())
+      .post('/api/auth/local-setup')
+      .send({ username: 'octocat' });
+    expect(res.status).toBe(200);
+
+    const owner = getUserByUsername('octocat');
+    expect(getGithubConnection(owner!.id)).toMatchObject({
+      login: 'octocat',
+      accessToken: 'gho_first_run',
+    });
+    expect(getGithubConnection(synthetic.id)).toBeNull();
+  });
+
+  it('refuses a GitHub sign-in still running for the pre-setup user once setup finishes', async () => {
+    const { getActiveOrgId } = await import('../orgs.js');
+    const { upsertGithubConnection, getGithubConnection, connectionGeneration } =
+      await import('../github-connections-store.js');
+    const synthetic = createUser({ username: `local-${getActiveOrgId()}`, passwordHash: '' });
+    // A gh import started on the first-run screen reads the generation,
+    // then waits on GitHub while the username form is submitted.
+    const readBeforeAwait = connectionGeneration(synthetic.id);
+
+    const res = await supertest(buildGatedApp())
+      .post('/api/auth/local-setup')
+      .send({ username: 'ryan' });
+    expect(res.status).toBe(200);
+
+    const lateWrite = upsertGithubConnection({
+      userId: synthetic.id,
+      login: 'octocat',
+      accessToken: 'gho_late',
+      tokenExpiresAt: null,
+      refreshToken: null,
+      refreshExpiresAt: null,
+      ifGeneration: readBeforeAwait,
+    });
+    expect(lateWrite).toBe(false);
+    expect(getGithubConnection(synthetic.id)).toBeNull();
+  });
+
   it('rejects an invalid username', async () => {
     const res = await supertest(buildGatedApp())
       .post('/api/auth/local-setup')

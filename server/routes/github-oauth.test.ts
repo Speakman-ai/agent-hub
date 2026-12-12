@@ -280,6 +280,35 @@ describe('GET /api/auth/github/callback', () => {
     expect(stored?.refreshToken).toBe('ghr_abc');
   });
 
+  it('does not overwrite a connection the user changed while the code exchange ran', async () => {
+    const user = createUser({ username: 'alice', passwordHash: 'x' });
+    const state = signJwt(user.id, JWT_SECRET, { claims: { purpose: 'github-oauth' } });
+    let release: (v: unknown) => void = () => {};
+    mockExchange.mockReturnValueOnce(new Promise((r) => (release = r)));
+    mockFetchUser.mockResolvedValueOnce({ id: 42, login: 'slow-account' });
+    const { upsertGithubConnection } = await import('../github-connections-store.js');
+
+    const app = makeApp(buildDeps());
+    const callback = request(app)
+      .get(`/api/auth/github/callback?code=real-code&state=${state}`)
+      .then((r) => r);
+    await vi.waitFor(() => expect(mockExchange).toHaveBeenCalledTimes(1));
+    upsertGithubConnection({
+      userId: user.id,
+      login: 'newer-account',
+      accessToken: 'ghp_newer',
+      tokenExpiresAt: null,
+      refreshToken: null,
+      refreshExpiresAt: null,
+    });
+    release({ access_token: 'ghu_slow', token_type: 'bearer', scope: '' });
+
+    const res = await callback;
+    expect(res.status).toBe(409);
+    expect(res.text).toContain('GitHub connection changed');
+    expect(getGithubConnection(user.id)?.login).toBe('newer-account');
+  });
+
   // Regression: classic OAuth Apps (registered at /settings/applications/new)
   // and GitHub Apps without "Expire user authorization tokens" return only
   // `access_token`/`scope`/`token_type`. Before the fix, the callback would

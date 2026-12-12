@@ -40,6 +40,11 @@ export interface GithubConnectionRow {
   /** ISO timestamp paired with `refreshToken`; null iff `refreshToken` is null. */
   refreshExpiresAt: string | null;
   connectedAt: string; // ISO
+  /**
+   * Client ID that issued a device-flow token, or null for any other
+   * sign-in. Refresh uses it with no client secret, never `personalOAuth`.
+   */
+  deviceClientId: string | null;
 }
 
 export interface GithubConnectionStatus {
@@ -56,6 +61,7 @@ interface RawUserRow {
   github_refresh_token: string | null;
   github_refresh_expires_at: string | null;
   github_connected_at: string | null;
+  github_device_client_id: string | null;
 }
 
 /**
@@ -85,7 +91,35 @@ function rowToConnection(userId: string, row: RawUserRow | undefined): GithubCon
     refreshToken: row.github_refresh_token,
     refreshExpiresAt: row.github_refresh_expires_at,
     connectedAt: row.github_connected_at,
+    deviceClientId: row.github_device_client_id,
   };
+}
+
+/**
+ * Per-user count of connection writes and disconnects (token refreshes do
+ * not count: the account stays the same). A device-flow sign-in records it
+ * when it starts and stores its token only if it is unchanged, so an older
+ * sign-in cannot replace an account connected, or undo a disconnect made,
+ * after it began. Kept here so every writer bumps it.
+ */
+const connectionGenerations = new Map<string, number>();
+
+export function connectionGeneration(userId: string): number {
+  return connectionGenerations.get(userId) ?? 0;
+}
+
+function bumpConnectionGeneration(userId: string): void {
+  connectionGenerations.set(userId, connectionGeneration(userId) + 1);
+}
+
+/**
+ * Refuse every in-flight write for a user that read the generation before
+ * now (gh import, token paste, web callback, device sign-in), without
+ * changing the stored connection. Used when a user stops being the one
+ * requests resolve to, so a late write cannot land where nobody looks.
+ */
+export function invalidatePendingGithubConnectionWrites(userId: string): void {
+  bumpConnectionGeneration(userId);
 }
 
 /**
@@ -104,7 +138,19 @@ export function upsertGithubConnection(args: {
   refreshToken: string | null;
   refreshExpiresAt: string | null;
   connectedAt?: string;
-}): void {
+  /** Set for device-flow tokens to the issuing client ID; null otherwise. */
+  deviceClientId?: string | null;
+  /**
+   * Write only if the user's connection generation still equals this value.
+   * A request that awaits GitHub before saving reads the generation before
+   * its first await and passes it here, so a connect or disconnect the
+   * person made meanwhile wins over the slower request.
+   */
+  ifGeneration?: number;
+}): boolean {
+  if (args.ifGeneration !== undefined && connectionGeneration(args.userId) !== args.ifGeneration) {
+    return false;
+  }
   const db = getOrgsDb();
   const connectedAt = args.connectedAt || new Date().toISOString();
   db.prepare(
@@ -114,7 +160,8 @@ export function upsertGithubConnection(args: {
          github_token_expires_at = ?,
          github_refresh_token = ?,
          github_refresh_expires_at = ?,
-         github_connected_at = COALESCE(github_connected_at, ?)
+         github_connected_at = COALESCE(github_connected_at, ?),
+         github_device_client_id = ?
      WHERE id = ?`,
   ).run(
     args.login,
@@ -123,8 +170,11 @@ export function upsertGithubConnection(args: {
     args.refreshToken,
     args.refreshExpiresAt,
     connectedAt,
+    args.deviceClientId ?? null,
     args.userId,
   );
+  bumpConnectionGeneration(args.userId);
+  return true;
 }
 
 /** Persist the rotated tokens from a refresh — keeps connectedAt/login. */
@@ -152,7 +202,8 @@ export function getGithubConnection(userId: string): GithubConnectionRow | null 
   const row = db
     .prepare(
       `SELECT github_login, github_user_token, github_token_expires_at,
-              github_refresh_token, github_refresh_expires_at, github_connected_at
+              github_refresh_token, github_refresh_expires_at, github_connected_at,
+              github_device_client_id
        FROM users WHERE id = ?`,
     )
     .get(userId) as RawUserRow | undefined;
@@ -183,9 +234,11 @@ export function deleteGithubConnection(userId: string): void {
          github_token_expires_at = NULL,
          github_refresh_token = NULL,
          github_refresh_expires_at = NULL,
-         github_connected_at = NULL
+         github_connected_at = NULL,
+         github_device_client_id = NULL
      WHERE id = ?`,
   ).run(userId);
+  bumpConnectionGeneration(userId);
 }
 
 /**
@@ -219,8 +272,11 @@ export async function getActiveAccessToken(
     return conn.accessToken;
   }
 
-  // Token is expired or in the safety window — try to refresh.
-  if (!credentials) return null;
+  // Token is expired or in the safety window — try to refresh, with the app
+  // that issued it. A device-flow token refreshes with its own client ID and
+  // no secret; `credentials` (personalOAuth) may be unset or another app.
+  const refreshCredentials = conn.deviceClientId ? { clientId: conn.deviceClientId } : credentials;
+  if (!refreshCredentials) return null;
 
   // No refresh token issued by the OAuth client. We can't rotate — the
   // user must reconnect from Settings.
@@ -236,7 +292,7 @@ export async function getActiveAccessToken(
 
   try {
     const rotated = await refreshUserToken({
-      credentials,
+      credentials: refreshCredentials,
       refreshToken: conn.refreshToken,
       fetchImpl: opts.fetchImpl,
     });

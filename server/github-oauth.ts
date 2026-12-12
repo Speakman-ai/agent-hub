@@ -190,17 +190,21 @@ export type GitHubRefreshedTokens = GitHubTokenResponse & {
  * the second time.
  */
 export async function refreshUserToken(opts: {
-  credentials: GitHubOAuthCredentials;
+  /**
+   * The issuing app. `clientSecret` may be omitted only for a token from
+   * the device flow, which GitHub refreshes with the client ID alone.
+   */
+  credentials: { clientId: string; clientSecret?: string | null };
   refreshToken: string;
   fetchImpl?: typeof fetch;
 }): Promise<GitHubRefreshedTokens> {
   const f = opts.fetchImpl ?? fetch;
   const body = new URLSearchParams({
     client_id: opts.credentials.clientId,
-    client_secret: opts.credentials.clientSecret,
     grant_type: 'refresh_token',
     refresh_token: opts.refreshToken,
   });
+  if (opts.credentials.clientSecret) body.set('client_secret', opts.credentials.clientSecret);
   const res = await f('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: {

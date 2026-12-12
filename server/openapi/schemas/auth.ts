@@ -430,6 +430,13 @@ export const GithubConnectTokenBody = registerComponent(
   }),
 );
 
+export const GithubDevicePollBody = registerComponent(
+  'GithubDevicePollBody',
+  z.object({
+    flowId: z.string().min(1),
+  }),
+);
+
 // Helpers
 
 /**

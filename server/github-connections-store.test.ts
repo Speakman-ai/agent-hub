@@ -22,6 +22,7 @@ const {
   deleteGithubConnection,
   updateRotatedTokens,
   getActiveAccessToken,
+  connectionGeneration,
 } = await import('./github-connections-store.js');
 
 function freshDb() {
@@ -99,6 +100,30 @@ describe('github-connections-store — CRUD', () => {
     expect(getGithubConnection(user.id)).toBeNull();
     // Idempotent
     deleteGithubConnection(user.id);
+    expect(getGithubConnection(user.id)).toBeNull();
+  });
+
+  it('ifGeneration refuses a write when the connection changed since it was read', () => {
+    const user = createUser({ username: 'alice', passwordHash: 'x' });
+    const conn = {
+      userId: user.id,
+      tokenExpiresAt: null,
+      refreshToken: null,
+      refreshExpiresAt: null,
+    };
+    const before = connectionGeneration(user.id);
+    // A slower request read `before`; meanwhile the person connected B.
+    expect(upsertGithubConnection({ ...conn, login: 'b', accessToken: 'tok_b' })).toBe(true);
+    expect(
+      upsertGithubConnection({ ...conn, login: 'a', accessToken: 'tok_a', ifGeneration: before }),
+    ).toBe(false);
+    expect(getGithubConnection(user.id)).toMatchObject({ login: 'b' });
+
+    const afterB = connectionGeneration(user.id);
+    deleteGithubConnection(user.id);
+    expect(
+      upsertGithubConnection({ ...conn, login: 'a', accessToken: 'tok_a', ifGeneration: afterB }),
+    ).toBe(false);
     expect(getGithubConnection(user.id)).toBeNull();
   });
 
@@ -187,6 +212,51 @@ describe('getActiveAccessToken — transparent refresh', () => {
     expect(stored!.accessToken).toBe('rotated-access');
     expect(stored!.refreshToken).toBe('r-new');
   });
+
+  it.each([
+    ['personalOAuth unset', null],
+    ['a different personalOAuth app', { clientId: 'web-app', clientSecret: 'web-secret' }],
+  ])(
+    'refreshes an expired device-flow token with its own client ID and no secret (%s)',
+    async (_label, credentials) => {
+      const user = createUser({ username: 'alice', passwordHash: 'x' });
+      upsertGithubConnection({
+        userId: user.id,
+        login: 'octocat',
+        accessToken: 'device-expired',
+        tokenExpiresAt: new Date(Date.now() - 1000).toISOString(),
+        refreshToken: 'r-device',
+        refreshExpiresAt: new Date(Date.now() + 180 * 24 * 3600 * 1000).toISOString(),
+        deviceClientId: 'Ov23li-device',
+      });
+      const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: 'device-rotated',
+          expires_in: 28800,
+          refresh_token: 'r-device-2',
+          refresh_token_expires_in: 15724800,
+          token_type: 'bearer',
+          scope: '',
+        }),
+        text: async () => '',
+      }));
+      const token = await getActiveAccessToken(user.id, credentials, {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      expect(token).toBe('device-rotated');
+      const body = new URLSearchParams(String(fetchImpl.mock.calls[0][1].body));
+      expect(body.get('client_id')).toBe('Ov23li-device');
+      expect(body.get('grant_type')).toBe('refresh_token');
+      expect(body.get('refresh_token')).toBe('r-device');
+      expect(body.has('client_secret')).toBe(false);
+      expect(getGithubConnection(user.id)).toMatchObject({
+        accessToken: 'device-rotated',
+        deviceClientId: 'Ov23li-device',
+      });
+    },
+  );
 
   it('returns null when the refresh token itself has expired (dead connection)', async () => {
     const user = createUser({ username: 'alice', passwordHash: 'x' });

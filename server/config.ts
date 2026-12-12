@@ -567,6 +567,10 @@ const config: AppConfig = {
   // removed GitHub App keep working OAuth sign-in + token refresh. See
   // server/personal-oauth-config.ts.
   personalOAuth: resolvePersonalOAuthConfig(fileConfig),
+  githubDeviceClientId: (() => {
+    const raw = resolve('GITHUB_DEVICE_CLIENT_ID', 'githubDeviceClientId', null);
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  })(),
   // Server-global GitHub App (app id + private key + installation id) used
   // ONLY to mint an installation token for the Hub → GitHub mirror push, so
   // it can bypass branch protection on the mirrored default branch. Null

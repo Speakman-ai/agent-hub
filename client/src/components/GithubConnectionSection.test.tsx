@@ -77,6 +77,24 @@ describe('GithubConnectionSection', () => {
     expect(screen.queryByRole('button', { name: /Sign in with GitHub/i })).toBeNull();
   });
 
+  it('uses device-flow sign-in instead of the web redirect when a device client ID is set', async () => {
+    (fetchMock as any).mockResolvedValueOnce(
+      respond({
+        connected: false,
+        login: null,
+        serverConfigured: true,
+        deviceFlowAvailable: true,
+        ghCliImportAvailable: false,
+      }),
+    );
+
+    render(<GithubConnectionSection />);
+
+    await screen.findByTestId('github-device-sign-in');
+    expect(screen.getAllByRole('button', { name: /Sign in with GitHub/i })).toHaveLength(1);
+    expect(screen.queryByText(/OAuth is not configured/i)).toBeNull();
+  });
+
   it('patOnly mode shows the token input directly and never the OAuth path', async () => {
     // Even when the server HAS OAuth configured, patOnly suppresses the OAuth
     // button + warning and drops straight into the PAT form (setup wizard).
