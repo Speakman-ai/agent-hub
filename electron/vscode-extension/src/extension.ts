@@ -49,6 +49,7 @@ import { registerReviewFindings, REVIEW_COMMANDS, type ReviewFindings } from './
 import { registerRefSearch } from './ref-search.js';
 import { registerUnsavedFiles } from './unsaved-files.js';
 import { runEditorCommand, vscodeEditorCommandsDeps } from './editor-commands.js';
+import { registerWalkthrough, WALKTHROUGH_COMMANDS } from './walkthrough.js';
 import { streamAi } from './ai-client.js';
 import { registerAiGuard, type AiGuard } from './ai-guard.js';
 import type { GitApiLike } from './git-ignore.js';
@@ -78,6 +79,7 @@ export const COMMANDS = {
   ...REVIEW_CHANGES_COMMANDS,
   ...CI_COMMANDS,
   ...COMPLETION_COMMANDS,
+  ...WALKTHROUGH_COMMANDS,
   browserShow: BROWSER_TAB_COMMANDS.show,
   browserShowInBackground: BROWSER_TAB_COMMANDS.showInBackground,
   browserClose: BROWSER_TAB_COMMANDS.close,
@@ -299,6 +301,7 @@ export function activate(
     for (const line of describeShipStateChange(previous, next)) output.appendLine(line);
   });
   registerBrowserTab(context);
+  registerWalkthrough(context);
   registerFinalize(context, { send, shipState, focusChat: () => focus('chat') });
   const failures = registerCiFailures(context, { send, folder, store: shipState });
   const review = registerReviewFindings(context, { send, folder, store: shipState, failures });

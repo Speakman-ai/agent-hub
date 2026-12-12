@@ -71,6 +71,9 @@ describe('buildExtension', () => {
       'extension.vsixmanifest',
       'extension/dist/extension.js',
       'extension/media/agent-hub.svg',
+      'extension/media/walkthrough/changes.md',
+      'extension/media/walkthrough/session.md',
+      'extension/media/walkthrough/sidebar.md',
       'extension/package.json',
       'extension/themes/agent-hub-dark-color-theme.json',
     ]);
@@ -87,6 +90,12 @@ describe('buildExtension', () => {
       const file = zip.get(`extension/${theme.path.replace(/^\.\//, '')}`);
       expect(file).toBeDefined();
       expect(JSON.parse(file!.toString()).colors['editor.background']).toMatch(/^#/);
+    }
+    // Every walkthrough step's media ships in the package.
+    for (const walkthrough of manifest.contributes.walkthroughs) {
+      for (const step of walkthrough.steps) {
+        expect(zip.has(`extension/${step.media.markdown}`)).toBe(true);
+      }
     }
     expect(zip.get('extension.vsixmanifest')!.toString()).toContain(`Version="${info.version}"`);
     const bundle = zip.get('extension/dist/extension.js')!.toString();

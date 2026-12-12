@@ -5,7 +5,7 @@ import type {
   CodeFilesRequest,
   CodeFilesResult,
 } from '../shared/codeViewFiles.js';
-import type { EditorCommandId } from './code-mode-editor-protocol.js';
+import { OPEN_GETTING_STARTED, type EditorCommandId } from './code-mode-editor-protocol.js';
 import { parseFileDiffRequest, type FileDiffRequest } from './code-mode-worktree-path.js';
 
 export const filesSessionKey = (ref: CodeViewSessionRef) =>
@@ -105,6 +105,7 @@ export function createFilesController(deps: {
           req.visible ? `workbench.view.${req.view}` : 'workbench.action.closeSidebar',
         );
       }
+      if (req.op === 'walkthrough') return deps.runCommand(ref.sessionId, OPEN_GETTING_STARTED);
       if (req.op === 'diff') {
         const diff = parseFileDiffRequest(req);
         if (!diff.ok) return diff;

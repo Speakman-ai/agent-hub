@@ -32,6 +32,8 @@ export type CodeFilesRequest =
   | { op: 'rename'; path: string; destination: string }
   | { op: 'trash'; path: string; confirmed: boolean }
   | { op: 'sidebar'; view: 'search' | 'scm' | 'extensions'; visible: boolean }
+  /** Open the Agent Hub extension's getting-started walkthrough in the editor. */
+  | { op: 'walkthrough' }
   /**
    * Show a worktree-relative file's diff in the editor: the file at commit
    * `base` against commit `head`, or against the disk when `head` is absent.

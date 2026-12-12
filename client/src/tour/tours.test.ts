@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { CODE_MODE_TOUR } from './steps/codeMode';
+import { describe, expect, it, vi } from 'vitest';
+import type { CodeViewApi } from '../components/codeview/codeViewModel';
+import { CODE_MODE_TOUR, codeModeTour, openEditorWalkthroughAction } from './steps/codeMode';
 import { getTour, surfaceTourId } from './tours';
 
 describe('Code mode tour', () => {
@@ -36,5 +37,45 @@ describe('Code mode tour', () => {
   it('replays the tour of the surface on screen', () => {
     expect(surfaceTourId({ codeOnScreen: true })).toBe('code-mode');
     expect(surfaceTourId({ codeOnScreen: false })).toBe('main');
+  });
+});
+
+describe('Code mode tour editor walkthrough button', () => {
+  const editorStep = (def: ReturnType<typeof codeModeTour>) =>
+    def.steps.find((s) => s.id === 'editor')!;
+  const ref = { hubUrl: 'https://hub.test', projectId: 'p', sessionId: 's' };
+
+  it('is absent on the web and where the desktop app has no editor bridge', () => {
+    expect(CODE_MODE_TOUR.steps.find((s) => s.id === 'editor')!.action).toBeUndefined();
+    expect(editorStep(codeModeTour(null)).action).toBeUndefined();
+    const noFiles = { getState: vi.fn() } as unknown as CodeViewApi;
+    expect(editorStep(codeModeTour(noFiles)).action).toBeUndefined();
+  });
+
+  it('opens the walkthrough in the shown session through the editor bridge', async () => {
+    const files = vi.fn(async () => ({ ok: true as const }));
+    const desktop = {
+      files,
+      getState: vi.fn(async () => ({
+        shown: { ...ref, status: { state: 'ready' } },
+        visible: true,
+        loaded: [],
+      })),
+    } as unknown as CodeViewApi;
+    const action = editorStep(codeModeTour(desktop)).action!;
+    expect(action.label).toBe('Open editor walkthrough');
+    expect(action.advance).toBeUndefined();
+    action.run();
+    await vi.waitFor(() => expect(files).toHaveBeenCalledWith({ ...ref, op: 'walkthrough' }));
+  });
+
+  it('does nothing when no session is shown', async () => {
+    const files = vi.fn();
+    const getState = vi.fn(async () => ({ shown: null, visible: false, loaded: [] }));
+    const action = openEditorWalkthroughAction({ files, getState } as unknown as CodeViewApi)!;
+    action.run();
+    await vi.waitFor(() => expect(getState).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(files).not.toHaveBeenCalled();
   });
 });

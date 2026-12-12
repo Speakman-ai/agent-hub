@@ -369,6 +369,26 @@
         "title": "Refine edit",
         "category": "Agent Hub",
         "icon": "$(edit)"
+      },
+      {
+        "command": "agentHub.openGettingStarted",
+        "title": "Open editor walkthrough",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.walkthrough.showSidebar",
+        "title": "Show the Agent Hub sidebar",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.walkthrough.showSession",
+        "title": "Show the Session view",
+        "category": "Agent Hub"
+      },
+      {
+        "command": "agentHub.walkthrough.showChanges",
+        "title": "Show the Agent changes view",
+        "category": "Agent Hub"
       }
     ],
     "menus": {
@@ -561,6 +581,18 @@
         {
           "command": "agentHub.inlineEdit.refine",
           "when": "agentHub.inlineEditState == 'ready'"
+        },
+        {
+          "command": "agentHub.walkthrough.showSidebar",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.walkthrough.showSession",
+          "when": "false"
+        },
+        {
+          "command": "agentHub.walkthrough.showChanges",
+          "when": "false"
         }
       ],
       "comments/commentThread/context": [
@@ -720,6 +752,51 @@
       {
         "view": "agentHub.checks",
         "contents": "No failed checks or review findings for this session."
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "agentHub.gettingStarted",
+        "title": "Get started with Agent Hub in the editor",
+        "description": "Where to find the session, its commits and what each agent turn changed.",
+        "steps": [
+          {
+            "id": "sidebar",
+            "title": "The Agent Hub sidebar",
+            "description": "The Agent Hub icon in the activity bar holds this session's views.\n[Show the sidebar](command:agentHub.walkthrough.showSidebar)",
+            "media": {
+              "markdown": "media/walkthrough/sidebar.md"
+            },
+            "completionEvents": [
+              "onCommand:agentHub.walkthrough.showSidebar",
+              "onView:agentHub.session",
+              "onView:agentHub.changes",
+              "onView:agentHub.epic"
+            ]
+          },
+          {
+            "id": "session",
+            "title": "Session: commits and changes vs target",
+            "description": "Every commit the agent made, and everything the session changed against the branch it merges into.\n[Show the Session view](command:agentHub.walkthrough.showSession)",
+            "media": {
+              "markdown": "media/walkthrough/session.md"
+            },
+            "completionEvents": [
+              "onView:agentHub.session"
+            ]
+          },
+          {
+            "id": "changes",
+            "title": "Agent changes",
+            "description": "The files each agent turn changed, with accept and reject per change.\n[Show Agent changes](command:agentHub.walkthrough.showChanges)",
+            "media": {
+              "markdown": "media/walkthrough/changes.md"
+            },
+            "completionEvents": [
+              "onView:agentHub.changes"
+            ]
+          }
+        ]
       }
     ],
     "themes": [
