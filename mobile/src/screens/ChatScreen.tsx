@@ -33,6 +33,7 @@ import SessionTail from '../components/SessionTail';
 import {
   SessionForwardDock,
   SessionForwardDockContext,
+  SessionForwardChatProjectContext,
   createOpenForwardScanner,
   useDockedForwards,
 } from '../components/SessionForwardCard';
@@ -876,25 +877,27 @@ export default function ChatScreen({
           <>
             <SessionPollerBanner sessionId={activeSessionId ?? null} />
             {/* Messages */}
-            <SessionForwardDockContext.Provider value>
-              <FlatList
-                ref={flatListRef}
-                data={listData}
-                renderItem={renderItem}
-                keyExtractor={(item: any) => item.key}
-                ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : null}
-                contentContainerStyle={
-                  listData.length === 0 ? styles.emptyListContent : styles.listContent
-                }
-                showsVerticalScrollIndicator={false}
-                onScrollToIndexFailed={() => undefined}
-                onContentSizeChange={() => {
-                  if (listData.length > 0) {
-                    flatListRef.current?.scrollToEnd({ animated: false });
+            <SessionForwardChatProjectContext.Provider value={activeProject?.id ?? null}>
+              <SessionForwardDockContext.Provider value>
+                <FlatList
+                  ref={flatListRef}
+                  data={listData}
+                  renderItem={renderItem}
+                  keyExtractor={(item: any) => item.key}
+                  ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : null}
+                  contentContainerStyle={
+                    listData.length === 0 ? styles.emptyListContent : styles.listContent
                   }
-                }}
-              />
-            </SessionForwardDockContext.Provider>
+                  showsVerticalScrollIndicator={false}
+                  onScrollToIndexFailed={() => undefined}
+                  onContentSizeChange={() => {
+                    if (listData.length > 0) {
+                      flatListRef.current?.scrollToEnd({ animated: false });
+                    }
+                  }}
+                />
+              </SessionForwardDockContext.Provider>
+            </SessionForwardChatProjectContext.Provider>
 
             <SessionApprovalCard sessionId={activeSessionId ?? null} />
             <ChromeConnectCard sessionId={activeSessionId ?? null} wsConnected={connected} />

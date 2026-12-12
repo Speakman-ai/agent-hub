@@ -21,7 +21,7 @@ import { ArrowRight, ExternalLink, X } from 'lucide-react';
 import {
   SESSION_FORWARD_MODE_OPTIONS,
   parseSessionForwardMode,
-  resolveForwardProjectId,
+  resolveForwardTarget,
   sessionForwardModeLabel,
   sessionForwardModesFor,
   sessionForwardStorageKey,
@@ -68,6 +68,13 @@ export const forwardDock = createSessionForwardDock();
  * stays in its message, so a surface with no dock never loses one.
  */
 export const SessionForwardDockContext = createContext(false);
+
+/**
+ * The project of the chat the cards sit in. A desktop chat served by a Hub
+ * names the Hub's ids in its cards; this lets the card map them to the
+ * linked local project (`resolveForwardTarget`).
+ */
+export const SessionForwardChatProjectContext = createContext<string | null>(null);
 
 /** The machine the chat showing the cards runs on; null for cloud sessions. */
 export const SessionForwardSourceMachineContext = createContext<string | null>(null);
@@ -185,10 +192,12 @@ function SessionForwardCard({
   projects?: any[];
   onOpenSession?: (agentId: string, sessionId: string) => void;
 }) {
-  const projectId = resolveForwardProjectId(
-    forward,
-    (agentId) => (agents || []).find((agent: any) => agent?.id === agentId)?.projectId,
-  );
+  const chatProjectId = useContext(SessionForwardChatProjectContext);
+  const { projectId, agentId: targetAgentId } = resolveForwardTarget(forward, {
+    chatProjectId,
+    projects,
+    agents,
+  });
   const targetProject = (projects || []).find((project: any) => project?.id === projectId);
   const allowedModes = sessionForwardModesFor(
     targetProject ? isWorkflowProject(targetProject) : null,
@@ -303,7 +312,7 @@ function SessionForwardCard({
       const runner = sessionForwardRunner(target, machineId);
       const request = {
         prompt: forward.prompt,
-        agentId: forward.agentId,
+        agentId: targetAgentId,
         name: forward.name,
         mode: ship,
         ...(modeChosen ? { modeChosen: true } : {}),
@@ -315,7 +324,7 @@ function SessionForwardCard({
         : await api.dispatchSession(projectId, request);
       const next: ForwardRecord = {
         sessionId: started.sessionId,
-        agentId: started.agentId || forward.agentId,
+        agentId: started.agentId || targetAgentId,
         name: started.name || forward.name,
         mode: startedForwardMode(started.mode, ship),
       };
@@ -341,13 +350,13 @@ function SessionForwardCard({
     if (!serverStarted || !hydrated || record || pending) return;
     const next: ForwardRecord = {
       sessionId: serverStarted.sessionId,
-      agentId: serverStarted.agentId || forward.agentId,
+      agentId: serverStarted.agentId || targetAgentId,
       name: serverStarted.name || forward.name,
       mode: parseSessionForwardMode(serverStarted.mode),
     };
     writeForwardRecord(storageKey, next);
     forwardStore.succeed(identity, next);
-  }, [serverStarted, hydrated, record, pending, storageKey, identity, forward]);
+  }, [serverStarted, hydrated, record, pending, storageKey, identity, forward, targetAgentId]);
 
   const counting =
     deadline != null && orchestrating && hydrated && !record && !dismissed && !serverCancelled;
@@ -395,7 +404,7 @@ function SessionForwardCard({
     forwardStore.dismiss(identity);
   };
 
-  const toName = agentName(agents, record?.agentId || forward.agentId);
+  const toName = agentName(agents, record?.agentId || targetAgentId);
 
   return (
     <div
