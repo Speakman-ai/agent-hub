@@ -70,7 +70,7 @@ import type {
   SessionRow,
   ActiveTaskRow,
 } from './types.js';
-import { epicWorkerUseWorktreeFlag, isLocalOnlyProject } from './project-mode.js';
+import { isLocalOnlyProject } from './project-mode.js';
 import { setSessionOwner, resolveAutonomousOwnerUserId } from './session-ownership.js';
 import { enrichSessionForClient } from './session-checkpoint-rewind.js';
 import { cardNeedsDevHubKey, getDevHubApiKey } from './secrets.js';
@@ -1944,7 +1944,7 @@ function startWorkerForCard(
     // A worker on a machine gets its own worktree there, not on the Hub. Here
     // every worker gets one, even on a local project that works in place:
     // a phase's workers run at once and must not share the folder.
-    const wt = workerMachine ? 0 : epicWorkerUseWorktreeFlag(projRow);
+    const wt = workerMachine ? 0 : 1;
     linkedSpecItem = spikeAssign ? getSpecItemForSpikeCard(d.stmts, card.id) : null;
     if (spikeAssign && card.epic_id) {
       linkedSpecItem = ensureSpecItemForSpikeCard(d.stmts, card) ?? linkedSpecItem;

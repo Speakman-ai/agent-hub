@@ -72,10 +72,6 @@ const api = vi.hoisted(() => ({
     return [{ id: 'cam-chat', session_mode: 'consult', name: 'Notes' }];
   }),
   createSession: vi.fn(),
-  organizations: {
-    list: vi.fn(async () => ({ organizations: [] as { id: string; name: string }[] })),
-    linked: vi.fn(async (_id: string) => ({ projects: [] as { id: string }[] })),
-  },
 }));
 vi.mock('../utils/api', () => ({ api }));
 
@@ -108,10 +104,6 @@ describe('SimpleChatsScreen', () => {
   beforeEach(() => {
     storage.store.clear();
     googleChat.available = false;
-    api.organizations.list.mockReset();
-    api.organizations.list.mockResolvedValue({ organizations: [] });
-    api.organizations.linked.mockReset();
-    api.organizations.linked.mockResolvedValue({ projects: [] });
     navigation.navigate.mockClear();
     app.handleOpenHandoffSession.mockClear();
     app.setActiveSessionId.mockClear();
@@ -146,56 +138,6 @@ describe('SimpleChatsScreen', () => {
       pane: 'google-chat',
       tab: undefined,
     });
-  });
-
-  it('groups chats by organization and reorders those groups', async () => {
-    const agents = app.agents;
-    const projects = app.projects;
-    app.agents = [
-      { id: 'ada', name: 'Ada', role: 'dev', projectId: 'app', active: true, color: '#fff' },
-      { id: 'cam', name: 'Cam', role: 'dev', projectId: 'notes', active: true, color: '#000' },
-    ];
-    app.projects = [
-      { id: 'app', name: 'App' },
-      { id: 'notes', name: 'Notes' },
-    ];
-    api.organizations.list.mockResolvedValue({
-      organizations: [
-        { id: 'acme', name: 'Acme' },
-        { id: 'beta', name: 'Beta' },
-      ],
-    });
-    api.organizations.linked.mockImplementation(async (id: string) => ({
-      projects: id === 'acme' ? [{ id: 'app' }] : [{ id: 'notes' }],
-    }));
-    try {
-      const renderer = await renderList();
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      const orgIds = () =>
-        renderer.root
-          .findAll(
-            (node) =>
-              String(node.type) === 'View' &&
-              typeof node.props?.testID === 'string' &&
-              node.props.testID.startsWith('simple-org-'),
-          )
-          .map((node) => node.props.testID as string);
-      expect(orgIds()).toEqual(['simple-org-acme', 'simple-org-beta']);
-      await act(async () => {
-        renderer.root.findByProps({ testID: 'simple-org-drag-beta' }).props.onLongPress();
-      });
-      await act(async () => {
-        renderer.root.findByProps({ testID: 'simple-org-drag-acme' }).props.onPress();
-      });
-      expect(orgIds()).toEqual(['simple-org-beta', 'simple-org-acme']);
-      expect(storage.store.get('agenthub.simpleOrgOrder')).toBe(JSON.stringify(['beta', 'acme']));
-    } finally {
-      app.agents = agents;
-      app.projects = projects;
-    }
   });
 
   it('pins the Server Agent, hides the reviewer, and marks needs-you', async () => {

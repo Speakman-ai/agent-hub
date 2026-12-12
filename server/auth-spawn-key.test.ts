@@ -2,11 +2,6 @@ import { describe, it, expect, vi } from 'vitest';
 import type { IncomingMessage } from 'node:http';
 import type { Request, Response } from 'express';
 
-vi.mock('./organization-capabilities.js', () => ({
-  isOrganizationCapability: () => false,
-  verifyOrganizationCapability: () => null,
-  organizationCapabilityAllows: () => false,
-}));
 vi.mock('./config.js', () => ({ default: { apiKey: 'global-key' } }));
 vi.mock('./auth-store.js', () => ({
   getAuthRecord: () => null,

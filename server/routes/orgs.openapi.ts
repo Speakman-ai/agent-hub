@@ -59,8 +59,7 @@ const errors = {
   404: { description: 'Connection not found.', content: json(z.object({ error: z.string() })) },
 };
 
-// Both vocabularies describe the SAME connection service. /api/organizations
-// is reserved for future business groupings, never for these partitions.
+// Both vocabularies describe the SAME connection service.
 for (const server of [false, true]) {
   const base = server ? '/api/servers' : '/api/orgs';
   const tags = [server ? 'Servers' : 'Legacy Server Connections'];
@@ -73,7 +72,7 @@ for (const server of [false, true]) {
     agents: z.number(),
   });
   const description =
-    'Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move business organizations or projects.';
+    'Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.';
   registerPath({
     method: 'get',
     path: base,

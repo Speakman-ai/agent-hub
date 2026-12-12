@@ -14,7 +14,6 @@ export const SETTINGS_TAB_SCOPES = {
   approvals: 'project',
   projects: 'project',
   organization: 'hub',
-  organizations: 'hub',
   'claude-auth': 'hub',
   'global-api-keys': 'hub',
   'global-skills': 'hub',

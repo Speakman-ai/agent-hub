@@ -51,10 +51,6 @@ import {
 } from '@shared/utils/correctionCheck';
 import { SESSION_POLLER_WS_EVENT, SESSION_POLLERS_RELOAD_EVENT } from './utils/sessionPollers';
 import { SESSION_UPDATED_WINDOW_EVENT } from './utils/sessionUpdatedEvent';
-import OrganizationsPage from './components/OrganizationsPage';
-import OrganizationComputerBar from './components/OrganizationComputerBar';
-import type { OrganizationChatTarget } from './components/OrganizationAgentsPanel';
-import { isOrganizationAgentId } from '@shared/utils/organization-agents';
 import {
   applyDesktopRunnerStatus,
   desktopRunComposerState,
@@ -81,7 +77,6 @@ import {
 } from 'react';
 import Sidebar from './components/Sidebar';
 import SimpleRoster from './components/SimpleRoster';
-import { readSelectedOrganization, writeSelectedOrganization } from './utils/sidebarOrgSections';
 import NotificationBell, { NOTIFICATION_WS_EVENT } from './components/NotificationBell';
 import TopBarStatusActions from './components/TopBarStatusActions';
 import type { NotificationTarget } from './utils/notificationTarget';
@@ -234,7 +229,6 @@ import {
   describeComputerToolSetting,
   resolveComputerToolEnabled,
 } from '@shared/utils/computerTool';
-import { organizationComputerOwnerLabel } from '@shared/utils/organizationComputer';
 import KanbanBoard from './components/KanbanBoard';
 import EpicView from './components/EpicView';
 import KanbanCardTemplatesView from './components/KanbanCardTemplatesView';
@@ -601,15 +595,12 @@ function HubApp({
     // Never restore the hidden Hub assistant as the active agent: it is absent
     // from GET /api/projects, so it can't resolve on reload and would fall
     // through to a project agent's session.
-    return stored && !isHubAssistantAgentId(stored) && !isOrganizationAgentId(stored)
-      ? stored
-      : null;
+    return stored && !isHubAssistantAgentId(stored) ? stored : null;
   });
   const setActiveAgentId = useCallback((id: any) => {
-    // Hidden Hub and organization agents are focused in memory only: they are absent from
-    // GET /api/projects and belong to one Server, so they must not be restored on reload.
-    if (id && !isHubAssistantAgentId(id) && !isOrganizationAgentId(id))
-      localStorage.setItem('activeAgentId', id);
+    // The hidden Hub agent is focused in memory only: it is absent from
+    // GET /api/projects and belongs to one Server, so it must not be restored on reload.
+    if (id && !isHubAssistantAgentId(id)) localStorage.setItem('activeAgentId', id);
     _setActiveAgentId(id);
   }, []);
   const [sessions, setSessions] = useState<any[]>([]);
@@ -674,23 +665,6 @@ function HubApp({
   // The Server Agent and its session belong to the Hub (or local server) that
   // answered; under another Hub they read as missing (`valueForHubScope`).
   const [hubAgentEntry, setHubAgentEntry] = useState<HubScoped<any> | null>(null);
-  // The organization agent behind an open organization chat (not in the project agent list).
-  const [organizationChatAgent, setOrganizationChatAgent] = useState<any>(null);
-  // The organization that chat belongs to, so its Computer can name its owner.
-  const [organizationChatOrganization, setOrganizationChatOrganization] = useState<{
-    id: string;
-    name: string | null;
-  } | null>(null);
-  // Organization selected on the Organizations page, mirrored into the URL for deep links.
-  const [organizationRouteId, setOrganizationRouteId] = useState<string | null>(() => {
-    const id = initialNavigation.view === 'organizations' ? initialNavigation.organizationId : null;
-    const server = initialNavigation.serverId;
-    return id && (!server || server === getActiveOrg()?.id) ? id : null;
-  });
-  // Same organization the sidebar is showing. Independent keeps unlinked projects.
-  const [sidebarOrganizationId, setSidebarOrganizationId] = useState<string | null>(
-    () => organizationRouteId || readSelectedOrganization(),
-  );
   // The live per-user Hub assistant session id, resolved from GET /api/me/hub.
   // The Hub composer binds and sends ONLY to this session — never a project row.
   const [hubSessionEntry, setHubSessionEntry] = useState<HubScoped<string> | null>(null);
@@ -1480,17 +1454,6 @@ function HubApp({
     if (view === 'replays') setReplaysProjectId(route?.projectId || null);
     if (view === 'security') setSecurityProjectId(route?.projectId || null);
     if (view === 'design') setActiveDesignId(route?.designId || null);
-    if (view === 'organizations') {
-      const organizationId =
-        route?.organizationId && (!route.serverId || route.serverId === getActiveOrg()?.id)
-          ? route.organizationId
-          : null;
-      setOrganizationRouteId(organizationId);
-      if (organizationId) {
-        setSidebarOrganizationId(organizationId);
-        writeSelectedOrganization(organizationId);
-      }
-    }
     setSidebarOpen(false);
   }, []);
 
@@ -1579,8 +1542,6 @@ function HubApp({
       ticketId: currentView === 'support' ? supportTicketId : null,
       hubPane: currentView === 'hub' ? hubPane : null,
       shell: shellMode === 'simple' ? 'simple' : null,
-      organizationId: currentView === 'organizations' ? organizationRouteId : null,
-      serverId: getActiveOrg()?.id ?? null,
     });
     if (window.location.hash === hash) {
       routeUrlInitializedRef.current = true;
@@ -1603,7 +1564,6 @@ function HubApp({
     routeProjectId,
     supportTicketId,
     hubPane,
-    organizationRouteId,
     shellMode,
   ]);
 
@@ -1867,8 +1827,7 @@ function HubApp({
 
   const activeAgent =
     agents.find((a: any) => a.id === activeAgentId) ||
-    (hubAgent && hubAgent.id === activeAgentId ? hubAgent : undefined) ||
-    (organizationChatAgent?.id === activeAgentId ? organizationChatAgent : undefined);
+    (hubAgent && hubAgent.id === activeAgentId ? hubAgent : undefined);
 
   const workflowEditRoute = useMemo(() => parseWorkflowEditView(currentView), [currentView]);
 
@@ -3830,7 +3789,6 @@ function HubApp({
           break;
 
         case 'projects_updated':
-          window.dispatchEvent(new CustomEvent('organizations_changed'));
           // Server added/changed an agent or project (e.g. GitHub App auto-setup
           // seeded a Reviewer agent). Re-fetch so the sidebar reflects it
           // without requiring a page refresh.
@@ -4034,11 +3992,6 @@ function HubApp({
         // server; bridged so the session panel and the Chat pane both update.
         case 'google_chat_draft_update':
           window.dispatchEvent(new CustomEvent('google_chat_draft_update', { detail: data }));
-          break;
-        case 'organization_updated':
-        case 'organization_invalidated':
-        case 'organization_access_revoked':
-          window.dispatchEvent(new CustomEvent('organizations_changed'));
           break;
         // Shared org-todo change: bridge to a window CustomEvent so the org
         // section of <TodosPage /> refetches without subscribing to the WS
@@ -5300,27 +5253,6 @@ function HubApp({
       window.removeEventListener(OPEN_SESSION_EVENT, handler);
     };
   }, [handleOpenHandoffSession]);
-
-  // Organization chats reuse the normal streaming chat view. Their agent lives in a hidden
-  // workspace, so it is supplied here instead of coming from the project agent list.
-  const handleOpenOrganizationChat = useCallback(
-    (target: OrganizationChatTarget) => {
-      setOrganizationChatAgent(
-        target.agent ?? { id: target.agentId, name: 'Organization agent', engine: 'claude-code' },
-      );
-      setOrganizationChatOrganization({
-        id: target.organizationId,
-        name: target.organizationName ?? null,
-      });
-      if (target.session) insertCreatedSession(target.agentId, target.session);
-      pendingSessionIdRef.current = target.sessionId;
-      setActiveAgentId(target.agentId);
-      setActiveSessionId(target.sessionId);
-      setCurrentView('chat');
-      setSidebarOpen(false);
-    },
-    [insertCreatedSession, setActiveAgentId],
-  );
 
   /** Switch to the agent that owns the session, then open chat (used by sidebar, toasts, dashboard). */
   const focusAgentSession = useCallback(
@@ -7251,22 +7183,9 @@ function HubApp({
 
   const sessionOwnerAgentId = activeSession?.agent_id ?? activeAgentId;
   const chatAgent = useMemo(
-    () =>
-      agents.find((a: any) => a.id === sessionOwnerAgentId) ??
-      (organizationChatAgent?.id === sessionOwnerAgentId ? organizationChatAgent : null) ??
-      activeAgent ??
-      null,
-    [agents, sessionOwnerAgentId, activeAgent, organizationChatAgent],
+    () => agents.find((a: any) => a.id === sessionOwnerAgentId) ?? activeAgent ?? null,
+    [agents, sessionOwnerAgentId, activeAgent],
   );
-
-  const organizationComputerChat = isOrganizationAgentId(chatAgent?.id) ? chatAgent : null;
-  const organizationComputerOwner = organizationComputerChat
-    ? organizationComputerOwnerLabel({
-        organizationName: organizationChatOrganization?.name,
-        agentName: organizationComputerChat.name,
-        user: getAuthRecord()?.user,
-      })
-    : undefined;
 
   const chatAccentColor = useMemo(
     () =>
@@ -8286,14 +8205,6 @@ function HubApp({
       setHubPane(extra);
       setHubMobileTab(extra);
     }
-    if (view === 'organizations') {
-      const routed = typeof extra === 'string' && extra && extra !== 'independent' ? extra : null;
-      const sidebarOrg =
-        sidebarOrganizationId && sidebarOrganizationId !== 'independent'
-          ? sidebarOrganizationId
-          : null;
-      setOrganizationRouteId(routed ?? sidebarOrg ?? organizationRouteId);
-    }
     if (view === 'wiki' && extra) setWikiProjectId(extra);
     if (view === 'notes' && extra) setNotesProjectId(extra);
     if (view === 'reviewer' && extra) setReviewerProjectId(extra);
@@ -9038,16 +8949,9 @@ function HubApp({
                 onRenameSessionFolder={sessionFolders.renameFolder}
                 onDeleteSessionFolder={sessionFolders.deleteFolder}
                 onMoveSessionToFolder={sessionFolders.moveSession}
-                onOpenOrganizationChat={handleOpenOrganizationChat}
                 hubPane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
                 onNavigate={navigateTo}
                 currentView={currentView}
-                selectedOrganizationId={sidebarOrganizationId}
-                onSelectOrganization={(id: string) => {
-                  setSidebarOrganizationId(id);
-                  writeSelectedOrganization(id);
-                  if (id !== 'independent') setOrganizationRouteId(id);
-                }}
                 activeTaskSessionIds={activeTasks}
                 awaitingInputBySession={awaitingInputBySession}
                 subagentsBySession={subagents}
@@ -9141,18 +9045,6 @@ function HubApp({
                   {shellMode !== 'simple' && sessionTopBar}
                   <HubGatewayOfflineBanner projectId={activeChatProject?.id} />
 
-                  {shellMode !== 'simple' && organizationComputerChat && (
-                    <OrganizationComputerBar
-                      key={`${organizationChatOrganization?.id ?? ''}:${activeSessionId}`}
-                      agent={chatAgent}
-                      organizationName={organizationChatOrganization?.name}
-                      user={getAuthRecord()?.user}
-                      sessionValue={activeSession?.computer_tool_enabled}
-                      onChange={persistComputerTool}
-                      onOpenViewer={() => openBrowserPaneForSession(activeSessionId)}
-                    />
-                  )}
-
                   {codeModeFallback && codeModeFallback.session.id === activeSessionId && (
                     <CodeModeFallbackBanner
                       error={codeModeFallback.error}
@@ -9197,24 +9089,7 @@ function HubApp({
                 </div>
               ) : null}
 
-              {currentView === 'organizations' ? (
-                <OrganizationsPage
-                  initialOrganizationId={organizationRouteId}
-                  onSelectOrganization={(id: string | null) => {
-                    setOrganizationRouteId(id);
-                    if (id) {
-                      setSidebarOrganizationId(id);
-                      writeSelectedOrganization(id);
-                    }
-                  }}
-                  onOpenChat={handleOpenOrganizationChat}
-                  onOpenProject={(id) => {
-                    setCurrentView(`kanban:${id}`);
-                    setSidebarOpen(false);
-                  }}
-                  onOpenSession={focusAgentSession}
-                />
-              ) : currentView.startsWith('kanban:') ? (
+              {currentView.startsWith('kanban:') ? (
                 <KanbanBoard
                   projectId={currentView.split(':')[1]}
                   project={projects.find((p: any) => p.id === currentView.split(':')[1])}
@@ -9641,7 +9516,6 @@ function HubApp({
                         <SessionBrowserPane
                           key={hubSessionId || activeSessionId}
                           sessionId={hubSessionId || activeSessionId}
-                          desktopOwnerLabel={organizationComputerOwner}
                           onClose={() =>
                             setBrowserPaneOpenBySession((prev) => ({
                               ...prev,
@@ -11079,7 +10953,6 @@ function HubApp({
                         <SessionBrowserPane
                           key={activeSessionId}
                           sessionId={activeSessionId}
-                          desktopOwnerLabel={organizationComputerOwner}
                           onClose={() =>
                             setBrowserPaneOpenBySession((prev) => ({
                               ...prev,

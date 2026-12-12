@@ -28,7 +28,7 @@ const PROJECT_SCOPED_VIEWS = new Set([
   'security',
 ]);
 
-const REMOVED_GLOBAL_VIEWS = new Set(['sheets', 'drive', 'autopilot', 'threads']);
+const REMOVED_GLOBAL_VIEWS = new Set(['sheets', 'drive', 'autopilot', 'threads', 'organizations']);
 
 export type NavigationState = {
   view: string;
@@ -54,9 +54,6 @@ export type NavigationState = {
    * the removed Daily Summary pane; never written back to the hash.
    */
   openSummaries?: boolean;
-  /** Organizations view only: the selected organization and the Server it belongs to. */
-  organizationId?: string | null;
-  serverId?: string | null;
   /**
    * Chat view only: a session to open, with its agent. Set by the desktop app
    * when it opens a local session window. Read once and never written back.
@@ -144,7 +141,6 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
 
   const chatChannelId =
     view === 'hub' && hubPane === 'chat' ? cleanSegment(params.get('channel')) : null;
-  const organizationId = view === 'organizations' ? cleanSegment(params.get('organization')) : null;
   const shell = params.get('shell') === 'simple' ? ('simple' as const) : null;
   const sessionId = view === 'chat' ? cleanSegment(params.get('session')) : null;
   const agentId = sessionId ? cleanSegment(params.get('agent')) : null;
@@ -161,7 +157,6 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
     hubPane: view === 'hub' ? hubPane || DEFAULT_HUB_PANE : null,
     ...(chatChannelId ? { chatChannelId, chatMessageId: cleanSegment(params.get('message')) } : {}),
     ...(openSummaries && !chatChannelId ? { openSummaries: true } : {}),
-    ...(organizationId ? { organizationId, serverId: cleanSegment(params.get('server')) } : {}),
     ...(shell ? { shell } : {}),
     ...(sessionId && agentId ? { sessionId, agentId } : {}),
     ...(finalizeRunId ? { finalizeRunId } : {}),
@@ -243,12 +238,6 @@ export function buildNavigationHash(state: NavigationState) {
   if (view === 'support' && ticketId) params.set('ticket', ticketId);
   const wikiSlug = cleanSegment(state?.wikiSlug);
   if (view === 'wiki' && wikiSlug) params.set('page', wikiSlug);
-  const organizationId = cleanSegment(state?.organizationId);
-  if (view === 'organizations' && organizationId) {
-    params.set('organization', organizationId);
-    const serverId = cleanSegment(state?.serverId);
-    if (serverId) params.set('server', serverId);
-  }
   if (state?.shell === 'simple') params.set('shell', 'simple');
 
   const query = params.toString();

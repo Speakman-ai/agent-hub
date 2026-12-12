@@ -3571,28 +3571,7 @@ export interface HookConfig {
   hooks: HookEntry[];
 }
 
-export interface OrganizationAgentScope {
-  enabled: boolean;
-  archivedAt?: string | null;
-  tools: Array<
-    | 'projects:read'
-    | 'dispatch'
-    | 'artifacts'
-    | 'credentials'
-    | 'skills'
-    | 'web'
-    | 'browser'
-    | 'computer'
-    | 'approvals'
-  >;
-  projects: 'all-linked' | string[];
-}
-
 export interface Agent {
-  /** Server-enforced organization permissions; names and role templates carry no authority. */
-  organizationScope?: OrganizationAgentScope;
-  /** Starter template copied at creation. Provenance only; never re-applied. */
-  organizationTemplate?: { id: string; version: number };
   id: string;
   name: string;
   engine: string;
@@ -4387,12 +4366,6 @@ export interface Project {
    * or Settings project list. Identified by `kind: 'system'` and/or id `__hub__`.
    */
   kind?: 'system';
-  workspaceKind?: 'hub' | 'organization';
-  /** Set on workspaces that once seeded an assistant; repair archives it and clears this. */
-  organizationAssistantId?: string;
-  archivedAt?: string | null;
-  organizationId?: string;
-  serverId?: string;
   agents: Agent[];
   [key: string]: unknown;
 }
@@ -5552,28 +5525,6 @@ export interface TypedRequest<
   query: TQuery;
   rawBody?: Buffer;
 }
-
-export interface BusinessOrganizationRow {
-  server_id: string;
-  id: string;
-  name: string;
-  created_by: string | null;
-  created_at: string;
-  updated_at: string;
-  archived_at: string | null;
-}
-
-export type BusinessOrganizationRole = 'Owner' | 'Admin' | 'Member';
-
-export interface BusinessOrganizationMemberRow {
-  server_id: string;
-  organization_id: string;
-  user_id: string;
-  role: BusinessOrganizationRole;
-  created_at: string;
-}
-
-// Legacy Server partition storage. Never reuse OrgRow for business organizations.
 
 export interface OrgRow {
   id: string;

@@ -6,7 +6,6 @@ import {
   groupProjectsByLabel,
   moveProjectInSection,
   normalizeProjectGroups,
-  organizationForProject,
   projectPlace,
   renameGroupRequests,
 } from './projectSwitcher';
@@ -145,21 +144,6 @@ describe('projectPlace', () => {
       unavailable: null,
       reason: null,
     });
-  });
-});
-
-describe('organizationForProject', () => {
-  const orgs = [{ id: 'o1' }, { id: 'o2' }];
-  const links = { o1: [{ id: 'a' }], o2: [{ id: 'b' }, { id: 'a' }] };
-
-  it('picks the first organization the project is linked to', () => {
-    expect(organizationForProject('a', orgs, links)).toBe('o1');
-    expect(organizationForProject('b', orgs, links)).toBe('o2');
-  });
-
-  it('falls back to independent, or null without organizations', () => {
-    expect(organizationForProject('z', orgs, links)).toBe('independent');
-    expect(organizationForProject('a', [], links)).toBeNull();
   });
 });
 

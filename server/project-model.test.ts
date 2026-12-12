@@ -251,6 +251,44 @@ describe('saveProjects — emailLogo persistence', () => {
   });
 });
 
+describe('projects.json loading', () => {
+  it('drops hidden organization workspace entries and keeps normal projects', async () => {
+    const request = await getRequest();
+    const projId = `org-drop-keep-${Date.now()}`;
+    createdProjectIds.push(projId);
+    await (
+      request as {
+        post(url: string): {
+          send(body: Record<string, unknown>): { expect(code: number): Promise<unknown> };
+        };
+      }
+    )
+      .post('/api/projects')
+      .send({ id: projId, name: 'Keep Me', cwd: '/tmp', color: '#333' })
+      .expect(201);
+
+    const orgWorkspaceId = `org-workspace-${Date.now()}`;
+    const onDisk = JSON.parse(readFileSync(getProjectsPath(), 'utf-8')) as Array<
+      Record<string, unknown>
+    >;
+    onDisk.push({
+      id: orgWorkspaceId,
+      name: 'Acme workspace',
+      cwd: '/tmp',
+      kind: 'system',
+      workspaceKind: 'organization',
+      organizationId: 'org-1',
+      agents: [{ id: `${orgWorkspaceId}-agent`, name: 'Org agent' }],
+    });
+    writeFileSync(getProjectsPath(), JSON.stringify(onDisk, null, 2) + '\n');
+
+    reloadProjects(path.dirname(getProjectsPath()));
+
+    expect(findProject(orgWorkspaceId)).toBeNull();
+    expect(findProject(projId)?.name).toBe('Keep Me');
+  });
+});
+
 describe('migrateWorkflowProjectWorkspaces', () => {
   async function createWorkflowProject(projId: string): Promise<void> {
     const request = await getRequest();

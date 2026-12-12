@@ -58,7 +58,7 @@ registry.registerPath({
     },
     400: {
       description:
-        'Invalid request, the project has no PR source configured, or it has no session worktrees (organization workspaces)',
+        'Invalid request, the project has no PR source configured, or it has no session worktrees (it works in place)',
     },
     404: { description: 'Project, agent, or PR not found' },
     409: { description: 'The PR has no head branch to check out' },
@@ -201,7 +201,7 @@ export default function createPrDiscussRoutes(deps: RouteDeps): Router {
       }
 
       // The session must start on the PR head, which only a worktree can
-      // provide. Organization workspaces run in a shared, non-PR checkout.
+      // provide. Projects that work in place run in a shared, non-PR checkout.
       if (defaultSessionUseWorktreeFlag(project) !== 1) {
         return res.status(400).json({
           error: 'Discuss needs a project with session worktrees to check out the PR head',

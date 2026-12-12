@@ -285,7 +285,7 @@ describe('MobileBrowserPane', () => {
     ).toBeGreaterThan(0);
   });
 
-  describe('organization agent desktops', () => {
+  describe('session desktops', () => {
     const desktopState = {
       type: 'state',
       status: 'live',
@@ -306,28 +306,10 @@ describe('MobileBrowserPane', () => {
     const has = (renderer: ReactTestRenderer, testID: string) =>
       renderer.root.findAllByProps({ testID }).length > 0;
 
-    it('labels the desktop with its organization, agent and owner', () => {
+    it('never shows the previous desktop after switching chats', () => {
       let renderer!: ReactTestRenderer;
       act(() => {
-        renderer = TestRenderer.create(
-          <MobileBrowserPane
-            sessionId="org-a"
-            desktopOwnerLabel="Finance in Acme · private to ana"
-          />,
-        );
-      });
-      const socket = FakeSocket.instances[0];
-      act(() => socket.open());
-      expect(has(renderer, 'mobile-browser-desktop-owner')).toBe(false);
-      act(() => socket.receive(desktopState));
-      const owner = renderer.root.findByProps({ testID: 'mobile-browser-desktop-owner' });
-      expect(owner.props.children).toBe('Finance in Acme · private to ana');
-    });
-
-    it('never shows the previous organization desktop after switching chats', () => {
-      let renderer!: ReactTestRenderer;
-      act(() => {
-        renderer = TestRenderer.create(<MobileBrowserPane sessionId="org-a" />);
+        renderer = TestRenderer.create(<MobileBrowserPane sessionId="desk-a" />);
       });
       const first = FakeSocket.instances[0];
       act(() => first.open());
@@ -343,10 +325,10 @@ describe('MobileBrowserPane', () => {
       });
       expect(has(renderer, 'mobile-browser-frame')).toBe(true);
 
-      act(() => renderer.update(<MobileBrowserPane sessionId="org-b" />));
+      act(() => renderer.update(<MobileBrowserPane sessionId="desk-b" />));
       expect(first.closed).toBeGreaterThan(0);
       const second = FakeSocket.instances[1];
-      expect(second.url).toBe('wss://hub.test/api/sessions/org-b/browser/ws');
+      expect(second.url).toBe('wss://hub.test/api/sessions/desk-b/browser/ws');
       expect(has(renderer, 'mobile-browser-frame')).toBe(false);
       act(() => first.receive(desktopFrame('T1JHLUE=')));
       expect(has(renderer, 'mobile-browser-frame')).toBe(false);
@@ -355,11 +337,11 @@ describe('MobileBrowserPane', () => {
     it('reattaches to the same session desktop when the chat is reopened', () => {
       let renderer!: ReactTestRenderer;
       act(() => {
-        renderer = TestRenderer.create(<MobileBrowserPane sessionId="org-a" />);
+        renderer = TestRenderer.create(<MobileBrowserPane sessionId="desk-a" />);
       });
       act(() => renderer.unmount());
       act(() => {
-        renderer = TestRenderer.create(<MobileBrowserPane sessionId="org-a" />);
+        renderer = TestRenderer.create(<MobileBrowserPane sessionId="desk-a" />);
       });
       const [a, b] = FakeSocket.instances;
       expect(b.url).toBe(a.url);

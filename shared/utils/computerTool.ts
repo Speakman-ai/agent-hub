@@ -38,14 +38,9 @@ export function computerToolResetLabel(setting: ComputerToolSetting): string {
   return `Use agent default (${setting.agentDefault ? 'On' : 'Off'})`;
 }
 
-/**
- * Message for a failed session Computer change. A 403 means the agent's tool
- * scope excludes Computer; chat itself keeps working either way.
- */
+/** Message for a failed session Computer change; chat itself keeps working. */
 export function computerToolErrorMessage(err: unknown): string {
-  const e = err as { status?: unknown; message?: unknown } | null;
-  if (e?.status === 403)
-    return "Computer isn't allowed for this agent. An organization admin can add the Computer tool in the agent's settings.";
+  const e = err as { message?: unknown } | null;
   const text = typeof e?.message === 'string' ? e.message.trim() : '';
   return text || 'Could not change the Computer setting. Chat still works; try again.';
 }

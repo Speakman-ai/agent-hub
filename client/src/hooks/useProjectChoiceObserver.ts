@@ -4,7 +4,7 @@ import { noteProjectChoice } from '../utils/startupHubProject';
 /**
  * Counts every change of the shown project as the person's choice
  * (`noteProjectChoice`), whatever path made it: the picker, a notification,
- * a dashboard or Organizations link. The app's own opens (the launch choice,
+ * or a dashboard link. The app's own opens (the launch choice,
  * the reopen of a pending Hub project) call `expectAutomatedChange` before
  * applying, so the change they cause is not counted. The first project shown
  * after load is not a choice either.

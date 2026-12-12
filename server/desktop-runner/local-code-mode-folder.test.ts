@@ -473,10 +473,6 @@ describe('local Code mode folder for a new worktree session', () => {
   it('excludes workflow projects and projects with no folder', () => {
     expect(localCodeModeNeedsWorktree(fresh, project)).toBe(true);
     expect(localCodeModeNeedsWorktree(fresh, { ...project, mode: 'workflow' })).toBe(false);
-    expect(localCodeModeNeedsWorktree(fresh, { ...project, workspaceKind: 'organization' })).toBe(
-      false,
-    );
-    expect(localCodeModeNeedsWorktree(fresh, { ...project, organizationId: 'org' })).toBe(false);
     expect(localCodeModeNeedsWorktree(fresh, { ...project, cwd: ' ' })).toBe(false);
     expect(localCodeModeNeedsWorktree(undefined, project)).toBe(false);
   });

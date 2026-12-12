@@ -53,8 +53,6 @@ import SessionChatDraftsPanel from '../components/SessionChatDraftsPanel';
 import SessionTimelinePanel from '../components/SessionTimelinePanel';
 import MobileTerminalPane from '../components/MobileTerminalPane';
 import MobileBrowserPane from '../components/MobileBrowserPane';
-import OrganizationComputerBar from '../components/OrganizationComputerBar';
-import { isOrganizationAgentId } from '@shared/utils/organization-agents';
 import { getAuthRecord } from '../utils/auth';
 import MobilePreviewPane from '../components/MobilePreviewPane';
 import PreviewChatLayout from '../components/PreviewChatLayout';
@@ -167,9 +165,6 @@ export default function ChatScreen({
     acknowledgePresentedArtifact,
     hubSessionId,
     browserPaneRequest,
-    organizationChatOrganization,
-    organizationComputerOwner,
-    handleComputerToolChange,
   } = useApp();
   // NOTE: `activeSession` is declared once below (useMemo) — a duplicate
   // plain declaration here previously made this module fail to parse.
@@ -608,17 +603,6 @@ export default function ChatScreen({
           <Text style={styles.clearLabel}>Clear chat</Text>
         </TouchableOpacity>
       ) : null}
-      {!simple && activeSessionId && isOrganizationAgentId(activeAgent?.id) ? (
-        <OrganizationComputerBar
-          key={`${organizationChatOrganization?.id ?? ''}:${activeSessionId}`}
-          agent={activeAgent}
-          organizationName={organizationChatOrganization?.name}
-          user={getAuthRecord()?.user}
-          sessionValue={activeSession?.computer_tool_enabled}
-          onChange={handleComputerToolChange}
-          onOpenViewer={() => setShowBrowser(true)}
-        />
-      ) : null}
       {!simple && activeSessionId && !hubSession ? (
         <FinalizeBar part="status" {...finalizeBarProps} />
       ) : null}
@@ -831,7 +815,6 @@ export default function ChatScreen({
             <MobileBrowserPane
               key={activeSessionId}
               sessionId={activeSessionId}
-              desktopOwnerLabel={organizationComputerOwner}
               onClose={() => setShowBrowser(false)}
             />
           ) : null}

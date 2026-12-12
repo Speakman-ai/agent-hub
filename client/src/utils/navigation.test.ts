@@ -237,31 +237,20 @@ describe('navigation defaults', () => {
     });
   });
 
+  it('maps stale Organizations links back to Hub', () => {
+    expect(parseNavigationHash('#/organizations?organization=org1&server=server1')).toMatchObject({
+      view: 'hub',
+      projectId: null,
+      hubPane: 'agent',
+    });
+    expect(parseNavigationHash('#/organizations')).toMatchObject({ view: 'hub', projectId: null });
+  });
+
   it('round-trips currentView strings that already carry their own target', () => {
     const hash = buildNavigationHash({ view: 'kanban:agent-hub' });
 
     expect(hash).toBe('#/kanban%3Aagent-hub');
     expect(parseNavigationHash(hash)?.view).toBe('kanban:agent-hub');
-  });
-});
-
-describe('organization deep links', () => {
-  it('round-trips the selected organization pinned to its Server', () => {
-    const hash = buildNavigationHash({
-      view: 'organizations',
-      organizationId: 'org 1',
-      serverId: 'server-a',
-    });
-    expect(hash).toBe('#/organizations?organization=org+1&server=server-a');
-    expect(parseNavigationHash(hash)).toMatchObject({
-      view: 'organizations',
-      organizationId: 'org 1',
-      serverId: 'server-a',
-    });
-  });
-  it('ignores organization params on other views', () => {
-    expect(buildNavigationHash({ view: 'chat', organizationId: 'o' })).toBe('#/chat');
-    expect(parseNavigationHash('#/chat?organization=o')?.organizationId).toBeUndefined();
   });
 });
 

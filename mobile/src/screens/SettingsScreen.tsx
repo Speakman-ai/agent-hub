@@ -53,7 +53,7 @@ import BrowserProfilesSection from '../components/settings/BrowserProfilesSectio
 import ApprovalRulesSection from '../components/settings/ApprovalRulesSection';
 import { palette, withAlpha } from '@shared/designTokens';
 // Servers (saved connections) tab
-function OrganizationsSection() {
+function ServersSection() {
   const { handleSwitchOrg, syncPushRegistrations, forgetPushServer, signOutOfServer } = useApp();
   const [signingOut, setSigningOut] = useState(false);
   const handleSignOut = () => {
@@ -1681,7 +1681,7 @@ export default function SettingsScreen({ route, navigation }: any) {
             </Text>
           )}
           {tab === 'projects' && <ProjectsSection navigation={navigation} />}
-          {tab === 'servers' && <OrganizationsSection />}
+          {tab === 'servers' && <ServersSection />}
           {tab === 'account' && <AccountSection onConnectionsLayout={scrollToConnections} />}
           {tab === 'browser-profiles' && <BrowserProfilesSection />}
           {tab === 'approvals' && <ApprovalRulesSection />}
@@ -2314,7 +2314,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginTop: 12,
   },
-  // Organizations styles
+  // Servers styles
   sectionDesc: {
     fontSize: 13,
     color: colors.gray500,

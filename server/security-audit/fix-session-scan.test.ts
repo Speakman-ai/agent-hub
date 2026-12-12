@@ -265,11 +265,7 @@ describe('dispatchScanFindingFixSession', () => {
   });
 
   it('refuses workflow projects, where the spawn path gives no worktree', () => {
-    for (const extra of [
-      { mode: 'workflow' },
-      { workspaceKind: 'organization' },
-      { organizationId: 'org-1' },
-    ]) {
+    for (const extra of [{ mode: 'workflow' }]) {
       const p = { ...project, gitHost: 'agenthub', ...extra } as unknown as Project;
       expect(scanFindingFixProjectRefusal(p)).toBe(SCAN_FIX_WORKFLOW_PROJECT_ERROR);
       const stmts = fakeStmts();

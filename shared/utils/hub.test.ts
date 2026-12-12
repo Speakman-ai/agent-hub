@@ -10,7 +10,6 @@ import {
   isHubRoute,
   isHubSystemProject,
   isInternalSystemProject,
-  isOrganizationSystemProject,
   isSummariesPaneAlias,
   parseHubPane,
 } from './hub';
@@ -61,19 +60,11 @@ describe('hub constants', () => {
     expect(isHubRoute('kanban:p1')).toBe(false);
     expect(isHubRoute(null)).toBe(false);
   });
-  it('classifies organization workspaces separately from the Hub singleton on every client', () => {
-    const project = {
-      id: 'organization-workspace',
-      kind: 'system',
-      workspaceKind: 'organization',
-      organizationId: 'business',
-    };
-    expect(isHubSystemProject(project)).toBe(false);
-    expect(isOrganizationSystemProject(project)).toBe(true);
-    expect(isInternalSystemProject(project)).toBe(true);
-    expect(isOrganizationSystemProject({ organizationId: 'business' })).toBe(true);
-    expect(isOrganizationSystemProject({ workspaceKind: 'hub' })).toBe(false);
-    expect(isOrganizationSystemProject(null)).toBe(false);
+  it('treats internal system projects as the Hub system projects', () => {
+    expect(isInternalSystemProject({ id: HUB_PROJECT_ID })).toBe(true);
+    expect(isInternalSystemProject({ id: 'other', kind: 'system' })).toBe(true);
+    expect(isInternalSystemProject({ id: 'agent-hub' })).toBe(false);
+    expect(isInternalSystemProject(null)).toBe(false);
   });
 });
 

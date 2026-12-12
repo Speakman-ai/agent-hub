@@ -6,12 +6,7 @@ export type { ProjectMode };
 
 /** Effective mode — missing or unknown values default to dev. */
 export function getProjectMode(project: Project | null | undefined): ProjectMode {
-  if (
-    project?.workspaceKind === 'organization' ||
-    project?.organizationId ||
-    project?.mode === 'workflow'
-  )
-    return 'workflow';
+  if (project?.mode === 'workflow') return 'workflow';
   return 'dev';
 }
 
@@ -66,16 +61,6 @@ export function isLocalOnlyProject(project: Project | null | undefined): boolean
 }
 
 /**
- * `use_worktree` for an epic worker. Workers of one phase run in parallel, so
- * each gets its own worktree even on a project that works in place; only
- * organization workflows, which have no repo, run without one.
- */
-export function epicWorkerUseWorktreeFlag(project: Project | null | undefined): 0 | 1 {
-  if (project?.workspaceKind === 'organization' || project?.organizationId) return 0;
-  return 1;
-}
-
-/**
  * `workInPlace` value to stamp on a project created through the API. On a
  * local bundled server a new project works in place unless the caller asks
  * for worktrees (`false`); a hosted Hub never stamps it.
@@ -86,13 +71,12 @@ export function workInPlaceForNewProject(requested: unknown): boolean | undefine
 }
 
 /**
- * `sessions.use_worktree` default for new rows: 1 for dev projects, 0 for
- * internal organization workflows and for local projects that work in place.
+ * `sessions.use_worktree` default for new rows: 1, or 0 for local projects
+ * that work in place.
  * The flag is kept on the row so internal callers (e.g., dev-server wizard)
  * can still spawn shared-checkout sessions when they need to.
  */
 export function defaultSessionUseWorktreeFlag(project: Project | null | undefined): 0 | 1 {
-  if (project?.workspaceKind === 'organization' || project?.organizationId) return 0;
   return projectWorksInPlace(project) ? 0 : 1;
 }
 

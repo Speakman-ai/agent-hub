@@ -610,16 +610,6 @@ describe('SettingsPage — sidebar navigation', () => {
     });
   });
 
-  it('opens the Organizations page from the settings sidebar', () => {
-    const onNavigate = vi.fn();
-    const { getAllByLabelText } = render(
-      <SettingsPage projects={[]} agents={[]} onNavigate={onNavigate} />,
-    );
-    const nav = getAllByLabelText('Settings sections')[0];
-    fireEvent.click(within(nav).getByRole('button', { name: 'Organizations' }));
-    expect(onNavigate).toHaveBeenCalledWith('organizations');
-  });
-
   it('opens the Notifications tab with the preference matrix', async () => {
     const { findByTestId } = render(
       <SettingsPage projects={[]} agents={[]} initialTab="notifications" />,
@@ -697,14 +687,11 @@ describe('SettingsPage — sidebar navigation', () => {
     expect(queryByText('Projects')).toBeNull();
   });
 
-  it('renders project settings and organization links via ProjectsSection in single-project mode', async () => {
+  it('renders project settings via ProjectsSection in single-project mode', async () => {
     const projects = [
       { id: 'p1', name: 'Acme', color: '#ff0000', cwd: '/tmp/a', githubRepo: '', agents: [] },
     ];
-    const { findByText, getByTestId } = render(
-      <ProjectsSection projects={projects} projectId="p1" />,
-    );
-    expect(getByTestId('project-organizations-p1')).toBeTruthy();
+    const { findByText } = render(<ProjectsSection projects={projects} projectId="p1" />);
     await findByText('Project settings');
     expect(
       await findByText(
@@ -1401,10 +1388,6 @@ describe('AgentConfigSection — context files', () => {
     expect(queryByPlaceholderText('github-username')).toBeNull();
   });
 });
-
-vi.mock('./OrganizationsPage', () => ({
-  default: ({ projectId }: any) => <div data-testid={`project-organizations-${projectId}`} />,
-}));
 
 describe('settings ownership scopes', () => {
   beforeEach(async () => {

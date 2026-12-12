@@ -94,6 +94,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 - **messages**: Individual chat messages with role (user/assistant)
 - **heartbeat_logs**: Historical per-agent check-in rows (no longer written)
 - **crons** / **cron_logs** (unused): left from the removed project crons feature; nothing reads or writes them
+- **organization_workflow_sessions** / **organization_dispatch_requests** (unused), plus `business_organization*` in `orgs.db`: left from the removed business Organizations feature; nothing creates, reads or writes them
 - **slack_messages**: Slack bot interaction history
 - **delegations** / **handoffs** (legacy): historical read surfaces are transitional and scheduled for removal with the history cleanup migration. The dispatch modules are gone, and new rows are no longer written.
 

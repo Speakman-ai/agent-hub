@@ -171,7 +171,7 @@ describe('e2e: Playwright JUnit reporter', () => {
   });
 
   it('both Playwright configs pass their testDir', async () => {
-    for (const config of ['playwright.config.ts', 'playwright.organizations.config.ts']) {
+    for (const config of ['playwright.config.ts', 'playwright.local.config.ts']) {
       const raw = await readFile(path.join(REPO_ROOT, 'e2e', config), 'utf8');
       expect(raw, config).toMatch(/\.\.\.finalizeJunitReporter\('e2e[\w-]*', TEST_DIR\)/);
       expect(raw, config).toMatch(/testDir: TEST_DIR,/);

@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import Sidebar from './Sidebar';
 import { api } from '../utils/api';
-import { saveConnectionConfig } from '../utils/connection';
 import { HUB_WORKSPACE_PANES, type HubWorkspacePane } from '@shared/utils/hub';
 
 const codeModeFlags = vi.hoisted(() => ({ localUi: false }));
@@ -198,9 +197,8 @@ describe('Sidebar — Hub nav (global home)', () => {
     }
   });
 
-  it('has no Organizations or Support buttons in the footer', () => {
+  it('has no Support button in the footer', () => {
     render(<Sidebar {...buildProps({ content: 'hub' })} />);
-    expect(screen.queryByRole('button', { name: /^Organizations$/ })).toBeNull();
     expect(screen.queryByTestId('sidebar-support-overview')).toBeNull();
   });
 
@@ -1209,195 +1207,6 @@ describe('Sidebar Google Chat link', () => {
     );
     expect(screen.getByTestId('sidebar-google-chat').className).toContain('bg-gray-800 text-white');
     expect(screen.getByTestId('sidebar-chat').className).not.toContain('bg-gray-800 text-white');
-  });
-});
-
-describe('Sidebar organization sections', () => {
-  const org = {
-    id: 'org-1',
-    serverId: 'server-1',
-    name: 'Acme',
-    role: 'Owner' as const,
-    canManage: true,
-  };
-
-  beforeEach(() => {
-    vi.spyOn(api.organizations, 'list').mockResolvedValue({ organizations: [org] });
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('lists the active project only and scopes the organization to it', async () => {
-    const other = {
-      id: 'org-2',
-      serverId: 'server-1',
-      name: 'Beta',
-      role: 'Owner' as const,
-      canManage: true,
-    };
-    vi.spyOn(api.organizations, 'list').mockResolvedValue({ organizations: [other, org] });
-    vi.spyOn(api.organizations, 'linked').mockImplementation(async (id: string) => ({
-      projects: id === 'org-1' ? [{ id: PROJECT_ID, name: 'Test Project' }] : [],
-    }));
-    const projects = [
-      ...buildProps().projects,
-      {
-        id: 'proj-2',
-        name: 'Other Project',
-        color: '#a78bfa',
-        agents: [{ id: 'agent-3', name: 'Other Agent', color: '#a78bfa', active: true }],
-      },
-    ];
-    const onSelectOrganization = vi.fn();
-    const view = render(<Sidebar {...buildProps({ projects, onSelectOrganization })} />);
-
-    await waitFor(() => expect(onSelectOrganization).toHaveBeenCalledWith('org-1'));
-    expect(localStorage.getItem('sidebarSelectedOrganization')).toBe('org-1');
-    expect(await screen.findByTestId('sidebar-org-agents-heading')).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-org-switch')).not.toBeInTheDocument();
-    expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-project-row-proj-2')).not.toBeInTheDocument();
-
-    // Switching projects in the top bar makes another agent active.
-    view.rerender(
-      <Sidebar {...buildProps({ projects, onSelectOrganization, activeAgentId: 'agent-3' })} />,
-    );
-    await waitFor(() => expect(onSelectOrganization).toHaveBeenLastCalledWith('independent'));
-    expect(screen.getByTestId('sidebar-project-row-proj-2')).toBeInTheDocument();
-    expect(screen.queryByTestId(`sidebar-project-row-${PROJECT_ID}`)).not.toBeInTheDocument();
-  });
-
-  it('has no standalone Organization Settings footer button', async () => {
-    vi.spyOn(api.organizations, 'linked').mockResolvedValue({
-      projects: [{ id: PROJECT_ID, name: 'Test Project' }],
-    });
-    render(<Sidebar {...buildProps()} />);
-
-    expect(await screen.findByTestId('sidebar-org-agents-heading')).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-org-settings-org-1')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Organization Settings' })).not.toBeInTheDocument();
-  });
-
-  it('shows an unlinked project without organization agents', async () => {
-    vi.spyOn(api.organizations, 'linked').mockResolvedValue({ projects: [] });
-    render(<Sidebar {...buildProps()} />);
-
-    await waitFor(() =>
-      expect(localStorage.getItem('sidebarSelectedOrganization')).toBe('independent'),
-    );
-    expect(screen.getByTestId(`sidebar-project-row-${PROJECT_ID}`)).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-org-agents-heading')).not.toBeInTheDocument();
-  });
-
-  it('opens the latest chat for an organization agent', async () => {
-    vi.spyOn(api.organizations, 'linked').mockResolvedValue({
-      projects: [{ id: PROJECT_ID, name: 'Test Project' }],
-    });
-    vi.spyOn(api.organizationAgents, 'list').mockResolvedValue({
-      agents: [
-        {
-          id: 'oa-1',
-          name: 'Dispatch',
-          engine: 'claude-code',
-          organizationScope: { enabled: true, projects: 'all-linked', tools: ['projects:read'] },
-        },
-      ],
-    });
-    const startChat = vi.spyOn(api.organizationAgents, 'startChat');
-    vi.spyOn(api.organizationAgents, 'chats').mockResolvedValue({
-      sessions: [
-        {
-          id: 'chat-1',
-          name: 'Earlier',
-          agentId: 'oa-1',
-          agentName: 'Dispatch',
-          agentAvailable: true,
-          createdAt: '2026-10-01T00:00:00.000Z',
-          updatedAt: '2026-10-01T00:00:00.000Z',
-        },
-        {
-          id: 'chat-2',
-          name: 'Latest',
-          agentId: 'oa-1',
-          agentName: 'Dispatch',
-          agentAvailable: true,
-          createdAt: '2026-10-02T00:00:00.000Z',
-          updatedAt: '2026-10-02T00:00:00.000Z',
-        },
-      ],
-    });
-    const onOpenOrganizationChat = vi.fn();
-    render(<Sidebar {...buildProps({ onOpenOrganizationChat })} />);
-
-    const agent = await screen.findByTestId('sidebar-org-agent-oa-1');
-    expect(agent).toHaveTextContent('Dispatch');
-    expect(agent.compareDocumentPosition(screen.getByTestId('sidebar-org-projects-heading'))).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    fireEvent.click(agent);
-    await waitFor(() =>
-      expect(onOpenOrganizationChat).toHaveBeenCalledWith(
-        expect.objectContaining({
-          organizationId: 'org-1',
-          organizationName: 'Acme',
-          agentId: 'oa-1',
-          sessionId: 'chat-2',
-        }),
-      ),
-    );
-    expect(startChat).not.toHaveBeenCalled();
-  });
-
-  function pendingOrganizationHistory() {
-    vi.spyOn(api.organizations, 'linked').mockResolvedValue({
-      projects: [{ id: PROJECT_ID, name: 'Test Project' }],
-    });
-    vi.spyOn(api.organizationAgents, 'list').mockResolvedValue({
-      agents: [
-        {
-          id: 'oa-1',
-          name: 'Dispatch',
-          engine: 'claude-code',
-          organizationScope: { enabled: true, projects: 'all-linked', tools: ['projects:read'] },
-        },
-      ],
-    });
-    const startChat = vi
-      .spyOn(api.organizationAgents, 'startChat')
-      .mockResolvedValue({ session: { id: 'fresh' } } as any);
-    let resolveHistory: (value: any) => void = () => {};
-    vi.spyOn(api.organizationAgents, 'chats').mockReturnValue(
-      new Promise((resolve) => {
-        resolveHistory = resolve;
-      }) as any,
-    );
-    return { startChat, resolveHistory: (v: any) => resolveHistory(v) };
-  }
-
-  it('does not open or start an organization chat after the Sidebar unmounts', async () => {
-    const { startChat, resolveHistory } = pendingOrganizationHistory();
-    const onOpenOrganizationChat = vi.fn();
-    const { unmount } = render(<Sidebar {...buildProps({ onOpenOrganizationChat })} />);
-    fireEvent.click(await screen.findByTestId('sidebar-org-agent-oa-1'));
-    unmount();
-    resolveHistory({ sessions: [] });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(startChat).not.toHaveBeenCalled();
-    expect(onOpenOrganizationChat).not.toHaveBeenCalled();
-  });
-
-  it('does not open or start an organization chat after the connection changes', async () => {
-    const { startChat, resolveHistory } = pendingOrganizationHistory();
-    const onOpenOrganizationChat = vi.fn();
-    render(<Sidebar {...buildProps({ onOpenOrganizationChat })} />);
-    fireEvent.click(await screen.findByTestId('sidebar-org-agent-oa-1'));
-    saveConnectionConfig({ mode: 'remote', remoteUrl: 'https://other.example.com' });
-    resolveHistory({ sessions: [] });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(startChat).not.toHaveBeenCalled();
-    expect(onOpenOrganizationChat).not.toHaveBeenCalled();
   });
 });
 

@@ -59,7 +59,7 @@ features:
       - Clicking a Needs login project shows one Sign in to <Hub> dialog and opens the Hub's login window; after signing in the project opens, and Cancel keeps the current project
       - When a Hub rejects the key while a project of it is in use, one Sign in to <Hub> dialog appears however many requests fail, and stays closed after Cancel until you sign in yourself
       - A relaunch with the last project's Hub signed out or offline opens the most recent local project (or the start screen when there is none); that Hub project opens on its own once its Hub is signed in again
-      - Neither an organization switcher nor a second project switcher appears in the sidebar
+      - No second project switcher appears in the sidebar
     paths:
       - client/src/components/ProjectSwitcher.tsx
       - client/src/components/HubSignInPrompt.tsx

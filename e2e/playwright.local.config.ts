@@ -21,7 +21,7 @@ const SERVER_PORT = Number(process.env.E2E_LOCAL_SERVER_PORT) || 4071;
 const CLIENT_PORT = Number(process.env.E2E_LOCAL_CLIENT_PORT) || 4070;
 const TEST_DIR = './local';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FAKE_CLI = path.join(here, 'organizations', 'fake-agent-cli.sh');
+const FAKE_CLI = path.join(here, 'fake-agent-cli.sh');
 
 // Playwright evaluates the config in the runner and again in each worker;
 // the env var keeps them on the same root so specs can find it.
