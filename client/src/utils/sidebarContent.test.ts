@@ -32,4 +32,9 @@ describe('sidebarContentFor', () => {
   it('keeps the sessions list on project pages like Wiki or QA', () => {
     expect(sidebarContentFor({ view: null, hasCodeSession: false })).toBe('sessions');
   });
+
+  it('hides the sessions list while the Repository view is open', () => {
+    expect(sidebarContentFor({ view: 'repo', hasCodeSession: false })).toBe('empty');
+    expect(sidebarContentFor({ view: 'repo', hasCodeSession: true })).toBe('empty');
+  });
 });

@@ -4,10 +4,11 @@ import type { ProjectView } from '@shared/utils/projectDestinations';
  * What the left sidebar shows. It follows the top bar: Hub lists the personal
  * destinations (Server Agent, Chat, Todos, …), Chat lists sessions, Code shows
  * the selected session's Changes, Commits and All files (or asks for a
- * session), Board and the Epics pages show the board panel. Project pages (Wiki, QA, …) keep
- * the sessions list.
+ * session), Board and the Epics pages show the board panel. Repository is a project page
+ * with its own tabs, so it shows no list. Other project pages (Wiki, QA, …) keep the sessions
+ * list.
  */
-export type SidebarContent = 'hub' | 'sessions' | 'code-changes' | 'code-pick' | 'board';
+export type SidebarContent = 'hub' | 'sessions' | 'code-changes' | 'code-pick' | 'board' | 'empty';
 
 export function sidebarContentFor({
   view,
@@ -30,5 +31,6 @@ export function sidebarContentFor({
     return codeSessionUsesEditorSidebar ? 'sessions' : 'code-changes';
   }
   if (view === 'board' || view === 'epics') return 'board';
+  if (view === 'repo') return 'empty';
   return 'sessions';
 }
