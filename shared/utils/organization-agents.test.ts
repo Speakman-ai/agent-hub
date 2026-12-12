@@ -80,7 +80,6 @@ describe('organization agent drafts', () => {
 
   it('round-trips the Computer default and patches it on its own', () => {
     const assistant = agent('assistant', {
-      isAssistant: true,
       computerToolEnabled: true,
       organizationScope: {
         enabled: true,
@@ -116,15 +115,15 @@ describe('organization agent drafts', () => {
     ).toBe('Computer on by default');
   });
 
-  it('keeps the Assistant first and drops archived agents from the roster', () => {
+  it('keeps roster order and drops archived agents', () => {
     const list = rosterAgents([
       agent('custom'),
       agent('gone', {
         organizationScope: { enabled: true, archivedAt: 'now', projects: [], tools: [] },
       }),
-      agent('assistant', { isAssistant: true }),
+      agent('planner'),
     ]);
-    expect(list.map((a) => a.id)).toEqual(['assistant', 'custom']);
+    expect(list.map((a) => a.id)).toEqual(['custom', 'planner']);
   });
 });
 
@@ -137,7 +136,7 @@ describe('OrganizationAgentsController', () => {
       if (hold) await new Promise<void>((resolve) => pending.push(resolve));
       if (path.endsWith('/agent-templates')) return { templates: [template] };
       if (path.endsWith('/sessions')) return { sessions: [] };
-      return { agents: [agent(`${scope}-assistant`, { isAssistant: true })] };
+      return { agents: [agent(`${scope}-assistant`)] };
     });
     const api = createOrganizationAgentApi(request);
     const controller = new OrganizationAgentsController(api, () => scope, 'org');

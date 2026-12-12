@@ -1,7 +1,6 @@
 /** Hidden flat Project/Agent runtime for business organizations. No Git or scheduled work. */
 import { mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
-import { defaultModelForEngine } from './config.js';
 import { getActiveOrgId, orgDataDir } from './orgs.js';
 import { getProjectDataDir, listProjectsForServer, saveProjects } from './project-model.js';
 import {
@@ -9,10 +8,12 @@ import {
   listBusinessOrganizations,
 } from './business-organizations-store.js';
 import { revalidateOrganizationAccess } from './organization-spawn-policy.js';
-import type { Agent, Project } from './types.js';
+import type { Project } from './types.js';
 import { organizationWorkspaceId } from './organization-workspace-id.js';
 
-export const ORGANIZATION_ASSISTANT_INSTRUCTIONS = `You are the Organization Assistant. Help the current user track priorities, summarize linked projects, coordinate work, dispatch eligible project agents, and follow up on their status and results.
+// Text the workspace used to seed into every organization. An agent that still carries it unedited
+// is archived by repair, so no organization keeps an assistant nobody chose.
+const SEEDED_ASSISTANT_PROMPT = `You are the Organization Assistant. Help the current user track priorities, summarize linked projects, coordinate work, dispatch eligible project agents, and follow up on their status and results.
 Inspect authorized project resources on demand and cite their source. Ask before taking consequential actions. Your name and any template title grant no authority. Shared instructions contain only deliberately shared business context; keep project-derived memory private to the current user and record its source project.`;
 
 export { organizationWorkspaceId } from './organization-workspace-id.js';
@@ -29,7 +30,7 @@ function persist(serverId: string, projects: Project[]): void {
   }
 }
 
-/** The persisted assistant ID is also a seeding tombstone. Empty rosters are intentional. */
+/** Creates or repairs the hidden runtime. Rosters start empty; agents are added by people. */
 export function ensureOrganizationWorkspace(serverId: string, organizationId: string): Project {
   const organization = getBusinessOrganization(serverId, organizationId);
   if (!organization) throw new Error('Organization not found');
@@ -71,38 +72,16 @@ export function ensureOrganizationWorkspace(serverId: string, organizationId: st
     dirty = true;
   }
   mkdirSync(project.cwd, { recursive: true, mode: 0o700 });
-  if (!project.organizationAssistantId) {
-    // Adopt a pre-existing roster instead of adding an unwanted second agent.
-    const id = project.agents[0]?.id ?? `${project.id}assistant`;
-    project.organizationAssistantId = id;
-    if (project.agents.length === 0) {
-      const engine = 'claude-code';
-      const assistant: Agent = {
-        id,
-        name: 'Organization Assistant',
-        engine,
-        model: defaultModelForEngine(engine),
-        isDev: false,
-        systemPrompt: ORGANIZATION_ASSISTANT_INSTRUCTIONS,
-        computerToolEnabled: true,
-        organizationScope: {
-          enabled: true,
-          projects: 'all-linked',
-          tools: [
-            'projects:read',
-            'dispatch',
-            'artifacts',
-            'credentials',
-            'skills',
-            'web',
-            'browser',
-            'computer',
-            'approvals',
-          ],
-        },
-      };
-      project.agents.push(assistant);
-    }
+  if (project.organizationAssistantId) {
+    const seeded = project.agents.find((a) => a.id === project!.organizationAssistantId);
+    // Archive rather than delete so its chats stay readable and it can be restored.
+    if (
+      seeded?.organizationScope &&
+      !seeded.organizationScope.archivedAt &&
+      seeded.systemPrompt === SEEDED_ASSISTANT_PROMPT
+    )
+      seeded.organizationScope.archivedAt = new Date().toISOString();
+    delete project.organizationAssistantId;
     dirty = true;
   }
   if (dirty) persist(serverId, projects);

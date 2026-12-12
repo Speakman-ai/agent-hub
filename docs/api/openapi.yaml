@@ -61841,8 +61841,6 @@ paths:
                           required:
                             - id
                             - version
-                        isAssistant:
-                          type: boolean
                         effectiveProjectIds:
                           type: array
                           items:
@@ -61992,8 +61990,6 @@ paths:
                         required:
                           - id
                           - version
-                      isAssistant:
-                        type: boolean
                       effectiveProjectIds:
                         type: array
                         items:
@@ -62144,8 +62140,6 @@ paths:
                         required:
                           - id
                           - version
-                      isAssistant:
-                        type: boolean
                       effectiveProjectIds:
                         type: array
                         items:
@@ -62242,8 +62236,6 @@ paths:
                         required:
                           - id
                           - version
-                      isAssistant:
-                        type: boolean
                       effectiveProjectIds:
                         type: array
                         items:
@@ -62410,8 +62402,6 @@ paths:
                         required:
                           - id
                           - version
-                      isAssistant:
-                        type: boolean
                       effectiveProjectIds:
                         type: array
                         items:

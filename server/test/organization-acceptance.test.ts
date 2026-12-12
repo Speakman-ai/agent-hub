@@ -4,7 +4,7 @@
  * (which drives the same journey through the web client but is not part of Finalize CI).
  *
  * Create two organizations, link one project to both and leave another independent,
- * customize agents (rename the Assistant, add one from scratch with a project subset, add one
+ * customize agents (add and rename a lead, add one from scratch with a project subset, add one
  * from an optional template), check that the scoped agent's capability is refused outside its
  * scope, dispatch a project agent, check Computer defaults and isolation, check that a
  * restricted member sees nothing they can't already access, then unlink, archive and restart
@@ -206,30 +206,34 @@ describe('organization product acceptance', () => {
         .sort(),
     ).toEqual(['ledger', 'storefront', 'tools']);
 
-    // Exactly one Assistant per organization, Computer on, all linked projects.
+    // Rosters start empty; an admin adds a lead agent with Computer on and all linked projects.
     const roster = async (id: string, user = ana) =>
       (await user.get(`${org(id)}/agents`).expect(200)).body.agents as Array<{
         id: string;
         name: string;
-        isAssistant?: boolean;
         computerToolEnabled?: boolean;
         effectiveProjectIds?: string[];
         organizationScope: { tools: string[]; projects: unknown; archivedAt?: string | null };
       }>;
     for (const id of [northwind, contoso]) {
-      const agents = await roster(id);
-      expect(agents).toHaveLength(1);
-      expect(agents[0]).toMatchObject({
-        name: 'Organization Assistant',
-        isAssistant: true,
-        computerToolEnabled: true,
-        organizationScope: { projects: 'all-linked' },
-      });
+      expect(await roster(id)).toEqual([]);
+      await ana
+        .post(`${org(id)}/agents`)
+        .send({
+          name: 'Lead',
+          tools: ['projects:read', 'dispatch', 'computer'],
+          computerToolEnabled: true,
+        })
+        .expect(201);
     }
     const assistant = (await roster(northwind))[0];
+    expect(assistant).toMatchObject({
+      computerToolEnabled: true,
+      organizationScope: { projects: 'all-linked' },
+    });
     expect(assistant.effectiveProjectIds?.sort()).toEqual(['ledger', 'storefront']);
 
-    // Rename the Assistant; its identity stays.
+    // Rename the lead; its identity stays.
     const renamed = await ana
       .patch(`${org(northwind)}/agents/${assistant.id}`)
       .send({ name: 'Chief of Staff', systemPrompt: 'Keep priorities current.' })
@@ -301,7 +305,7 @@ describe('organization product acceptance', () => {
     expect(organizationSessionAllowsTool(trackerChat, 'computer')).toBe(false);
     expect(handleChat).not.toHaveBeenCalled();
 
-    // Dispatch a project agent from the signed-in owner's Assistant chat.
+    // Dispatch a project agent from the signed-in owner's lead chat.
     const assistantChat = (
       await ana
         .post(`${org(northwind)}/agents/${assistant.id}/sessions`)
@@ -338,7 +342,7 @@ describe('organization product acceptance', () => {
     });
     await ana.get(accepted.body.statusPath).expect(200);
 
-    // Computer: allowed for the Assistant, private per user, stable across the rename.
+    // Computer: allowed for the lead, private per user, stable across the rename.
     expect(organizationSessionAllowsTool(assistantChat, 'computer')).toBe(true);
     const workspace = findAgent(assistant.id)!.project;
     const desktop = (userId: string, agentId: string) =>
@@ -399,14 +403,14 @@ describe('organization product acceptance', () => {
       .send({ ...task, idempotencyKey: 'after-unlink' });
     expect([403, 404]).toContain(afterUnlink.status);
 
-    // Archive a custom agent and the Contoso Assistant, then restart twice.
+    // Archive a custom agent and the Contoso lead, then restart twice.
     await ana
       .patch(`${org(northwind)}/agents/${tracker.id}`)
       .send({ archived: true })
       .expect(200);
-    const contosoAssistant = (await roster(contoso))[0];
+    const contosoLead = (await roster(contoso))[0];
     await ana
-      .patch(`${org(contoso)}/agents/${contosoAssistant.id}`)
+      .patch(`${org(contoso)}/agents/${contosoLead.id}`)
       .send({ archived: true })
       .expect(200);
     restart();

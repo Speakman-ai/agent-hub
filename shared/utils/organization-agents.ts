@@ -39,7 +39,6 @@ export interface OrganizationAgent {
     tools: string[];
   };
   organizationTemplate?: { id: string; version: number };
-  isAssistant?: boolean;
   effectiveProjectIds?: string[];
 }
 export interface OrganizationAgentTemplate {
@@ -115,9 +114,7 @@ export function organizationAgentStatus(agent: OrganizationAgent): OrganizationA
 
 /** Archived agents drop out of the roster; their chats stay in the history list. */
 export function rosterAgents(agents: OrganizationAgent[]): OrganizationAgent[] {
-  return agents
-    .filter((a) => organizationAgentStatus(a) !== 'archived')
-    .sort((a, b) => Number(!!b.isAssistant) - Number(!!a.isAssistant));
+  return agents.filter((a) => organizationAgentStatus(a) !== 'archived');
 }
 
 /** A template only fills in the name and instructions. Tools and projects stay least-privilege. */

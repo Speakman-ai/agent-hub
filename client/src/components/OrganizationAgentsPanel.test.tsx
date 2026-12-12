@@ -114,7 +114,6 @@ const assistant = () => ({
   engine: 'claude-code',
   model: 'model-a',
   systemPrompt: 'Assist.',
-  isAssistant: true,
   organizationScope: {
     enabled: true,
     archivedAt: null,

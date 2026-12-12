@@ -26,8 +26,8 @@ Cursor, Codex, Gemini, Grok) uses the same `<agenthub:react>` shape:
   organization, agent). The organization's hidden workspace stands in for
   the project, so two users, two organizations, two agents or the same
   organization on two Servers never share files or logins, and renaming the
-  agent keeps its desktop. The Organization Assistant starts with Computer
-  on; custom agents start off, and a template never turns it on. The agent's
+  agent keeps its desktop. Organization agents start with Computer off, and
+  a template never turns it on. The agent's
   tool scope must include Computer, and an archived or disabled agent, an
   archived organization or a removed member cannot use it.
 - Debian + Xvfb + openbox + Chromium, screen fixed at **1280x800**, origin

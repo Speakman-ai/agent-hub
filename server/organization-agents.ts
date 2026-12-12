@@ -166,7 +166,6 @@ export function organizationAgentView(
     .sort();
   return {
     ...agent,
-    isAssistant: workspace.organizationAssistantId === agent.id,
     organizationScope: {
       ...scope,
       projects: scope.projects === 'all-linked' ? scope.projects : scope.projects.filter(visible),

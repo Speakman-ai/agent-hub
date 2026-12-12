@@ -75,7 +75,6 @@ export const OrganizationRuntimeAgent = z.object({
     tools: z.array(z.string()),
   }),
   organizationTemplate: z.object({ id: z.string(), version: z.number().int() }).optional(),
-  isAssistant: z.boolean().optional(),
   effectiveProjectIds: z
     .array(z.string())
     .optional()
