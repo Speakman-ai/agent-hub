@@ -4,7 +4,9 @@ import { watchEditorState } from './editor-state.js';
  * Agent Hub extension for the Code mode editor. Shows the session's linked
  * card and branch in the status bar, sends panel commands and selections to
  * the Code mode window over the editor bridge, opens files the panel asks
- * for over the bridge's events stream, lists what each agent turn
+ * for over the bridge's events stream, lists the session's commits and
+ * committed changes in the Session view (shown first on a workspace's first
+ * open), lists what each agent turn
  * changed in the Agent changes view (with each changed hunk to accept or
  * reject in the editor), and keeps the session's Finalize ship
  * state (logged to the Agent Hub output channel). `Agent Hub: Finalize`
@@ -27,6 +29,7 @@ import type {
   EditorPanelTab,
 } from '../../code-mode-editor-protocol.js';
 import { CHANGES_COMMANDS, registerAgentChanges } from './agent-changes.js';
+import { registerSessionHistory, SESSION_COMMANDS } from './session-history.js';
 import { registerBrowserTab } from './browser-tab.js';
 import { BROWSER_TAB_COMMANDS } from '../../code-mode-editor-protocol.js';
 import { automatedTurnStatus, STOP_AUTOMATED_TURN_COMMAND } from './automated-turn.js';
@@ -67,6 +70,7 @@ export const COMMANDS = {
   finalize: FINALIZE_COMMAND,
   stopAutomatedTurn: STOP_AUTOMATED_TURN_COMMAND,
   ...CHANGES_COMMANDS,
+  ...SESSION_COMMANDS,
   ...HUNK_COMMANDS,
   ...INLINE_EDIT_COMMANDS,
   ...EPIC_COMMANDS,
@@ -92,6 +96,8 @@ export interface ActivateOptions {
   stream?: StreamFn | null;
   /** The git extension's API; defaults to the built-in one. */
   getGitApi?: () => Promise<GitApiLike | null>;
+  /** Watches the worktree's HEAD for the Session view; null skips it. */
+  watchHead?: Parameters<typeof registerSessionHistory>[1]['watchHead'];
   /** Opens the push stream; null skips it. */
   connectEvents?: ((onEvent: (event: EditorBridgeEvent) => void) => EventsConnection) | null;
 }
@@ -150,14 +156,6 @@ export function activate(
       (message) => void vscode.window.showInformationMessage(message),
     ).catch(() => {});
   }
-
-  // A local session's window shows the editor's own sidebar; ah3 starts with
-  // it hidden, so the first open of the workspace reveals the Explorer.
-  void revealEditorSidebar({
-    setting: options.setting ?? ((key) => vscode.workspace.getConfiguration().get(key)),
-    seen: context.workspaceState,
-    executeCommand: (command) => vscode.commands.executeCommand(command),
-  }).catch(() => {});
 
   let card: StatusCard = null;
   let branch: string | null = null;
@@ -266,6 +264,18 @@ export function activate(
   render();
   // Branch/card are displayed by the app status bar.
 
+  const sessionView = registerSessionHistory(context, {
+    send,
+    folder,
+    ...(options.watchHead !== undefined ? { watchHead: options.watchHead } : {}),
+  });
+  // A local session's window shows the editor's own sidebar; ah3 starts with
+  // it hidden, so the first open of the workspace shows the Session view.
+  void revealEditorSidebar({
+    setting: options.setting ?? ((key) => vscode.workspace.getConfiguration().get(key)),
+    seen: context.workspaceState,
+    revealSessionView: () => sessionView.revealWithoutFocus(),
+  }).catch(() => {});
   const changes = registerAgentChanges(context, send, folder);
   registerRefDiff(context);
   registerHunkReview(context, { send, folder, changes });
@@ -323,8 +333,10 @@ export function activate(
     void send?.({ type: 'ack', id: event.id });
     if (event.type === 'openFile') void openFileAt(event);
     else if (event.type === 'openDiff') void openRefDiff(event);
-    else if (event.type === 'turnChanges') changes.onTurnChanges(event.turn);
-    else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
+    else if (event.type === 'turnChanges') {
+      changes.onTurnChanges(event.turn);
+      sessionView.onTurnEnded();
+    } else if (event.type === 'turnRemoved') changes.onTurnRemoved(event.turnId);
     else if (event.type === 'shipState') shipState.set(event.state);
     else if (event.type === 'epicProgress') epic.onState(event.state);
     else if (event.type === 'refQuery') void refSearch.onQuery(event.query);

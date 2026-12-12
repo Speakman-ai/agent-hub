@@ -1311,6 +1311,11 @@ export interface HubCodeFilesFrame {
   content?: string;
   /** `write` only: the version the editor read. */
   version?: string;
+  /**
+   * `changes` only: committed work alone (merge-base against HEAD). A desktop
+   * app too old to know it answers with every change and `scope: 'all'`.
+   */
+  committed?: true;
 }
 
 export interface RunnerCodeFilesResultFrame {
@@ -2860,6 +2865,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
           : {}),
         ...(content !== null ? { content } : {}),
         ...(version !== null ? { version } : {}),
+        ...(o.committed === true ? { committed: true as const } : {}),
       };
     }
     case 'review-branches': {

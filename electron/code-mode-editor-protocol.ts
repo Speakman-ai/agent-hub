@@ -1,4 +1,9 @@
 import type { CodeEditorState } from '../shared/codeViewFiles.js';
+import type {
+  ChangesSummary,
+  CommitFiles,
+  SessionCommit,
+} from '../shared/utils/sessionChangesModel.js';
 /**
  * Messages between the bundled Agent Hub editor extension and Electron main.
  *
@@ -130,7 +135,29 @@ export type EditorBridgeRequest =
   /** Whether a provider is set up for each editor AI purpose; makes no model request. */
   | { type: 'aiProviders' }
   /** Close the window (after the unsaved files check); sent by Close Editor with no tabs open. */
-  | { type: 'closeWindow' };
+  | { type: 'closeWindow' }
+  /** The session's commits since the merge-base and its committed changes, from its Hub. */
+  | { type: 'sessionHistory' }
+  /** The files one of the session's commits changed, against its first parent. */
+  | { type: 'sessionCommitFiles'; sha: string };
+
+/**
+ * What the Session view shows. `branch`: a worktree session, its commits since
+ * the merge-base with the target branch (newest first) and the files those
+ * commits changed. `in-place`: a folder edited in place, with no target
+ * branch. `not-git`: the folder is not a repository. `no-worktree`: the
+ * session has no folder to read.
+ */
+export type SessionHistory =
+  | {
+      kind: 'branch';
+      changes: ChangesSummary;
+      commits: SessionCommit[];
+      commitsTruncated: boolean;
+    }
+  | { kind: 'in-place' }
+  | { kind: 'not-git' }
+  | { kind: 'no-worktree' };
 
 /** Per editor AI purpose: a provider, key and model are set up in Settings, AI providers. */
 export interface AiProvidersReady {
@@ -210,6 +237,7 @@ export const FINDING_REPLY_MAX = 4000;
 export const ASK_AGENT_PROMPT_MAX = 16 * 1024;
 const FINDING_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const COMMIT_RE = /^[0-9a-f]{7,64}$/;
+const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 
 /** The session's Finalize automation levels, in the order the Hub lists them. */
 export const FINALIZE_LEVELS = ['manual', 'review', 'push', 'merge'] as const;
@@ -500,6 +528,8 @@ export type EditorBridgeErrorCode =
   | 'run-in-progress'
   /** Cancel review was asked for, but no on-demand review is running. */
   | 'no-review'
+  /** The commit asked for is not one of the session's (any more). */
+  | 'no-commit'
   | 'unavailable';
 
 export type EditorBridgeResponse =
@@ -520,6 +550,10 @@ export type EditorBridgeResponse =
       aiProviders?: AiProvidersReady;
       /** For `reviewBranches`. */
       branches?: ShipReviewBranches;
+      /** For `sessionHistory`. */
+      history?: SessionHistory;
+      /** For `sessionCommitFiles`. */
+      commitFiles?: CommitFiles;
     }
   | {
       ok: false;
@@ -713,6 +747,13 @@ export function parseEditorBridgeRequest(
     }
     case 'closeWindow':
       return { ok: true, value: { type: 'closeWindow' } };
+    case 'sessionHistory':
+      return { ok: true, value: { type: 'sessionHistory' } };
+    case 'sessionCommitFiles':
+      if (typeof r.sha !== 'string' || !FULL_SHA_RE.test(r.sha)) {
+        return { ok: false, message: 'sha must be a full commit sha.' };
+      }
+      return { ok: true, value: { type: 'sessionCommitFiles', sha: r.sha } };
     case 'reviewedFile': {
       if (typeof r.commit !== 'string' || !COMMIT_RE.test(r.commit)) {
         return { ok: false, message: 'commit must be a commit sha.' };

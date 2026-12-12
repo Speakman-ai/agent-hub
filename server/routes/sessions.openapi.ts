@@ -1986,6 +1986,10 @@ export const SessionChangesComponent = registerComponent(
       truncated: z
         .boolean()
         .openapi({ description: 'True when the file list was capped at the server limit.' }),
+      scope: z.enum(['all', 'committed']).openapi({
+        description:
+          '`all`: committed, uncommitted and untracked work. `committed`: only what the commits changed, the merge-base against HEAD. A desktop app too old to honor `?scope=committed` answers with `all`.',
+      }),
     })
     .openapi({ description: 'Total session delta (committed + uncommitted + untracked) vs base.' }),
 );
@@ -2015,9 +2019,18 @@ registerPath({
   summary: 'List files changed in a session worktree',
   description:
     "For a worktree session, returns the total session delta (committed, uncommitted, and untracked files) diffed against the merge-base of the base branch and the worktree HEAD. For a session that edits a local folder in place, returns the folder's uncommitted changes vs HEAD (`diffBase: working-tree`); a folder that is not a git repository returns `notGitRepo: true` with no files. Owner-filtered; a session the caller does not own returns 404. Other sessions with no worktree return an empty file list.",
-  request: { params: sessionIdParams },
+  request: {
+    params: sessionIdParams,
+    query: z.object({
+      scope: z.enum(['all', 'committed']).optional().openapi({
+        description:
+          '`committed` lists only what the session branch committed (merge-base against HEAD), leaving out uncommitted and untracked files. Default `all`. Has no effect on a work-in-place folder.',
+      }),
+    }),
+  },
   responses: {
     200: { description: 'Session change summary.', content: jsonContent(SessionChangesComponent) },
+    400: errorResponse('scope is not all or committed.'),
     404: errorResponse('Session not found.'),
     500: errorResponse('Failed to compute session changes.'),
     503: errorResponse(

@@ -53,6 +53,23 @@ async function desktopSession() {
 }
 
 describe('browser editor routes on a Hub worktree', () => {
+  it('leaves uncommitted edits out of ?scope=committed', async () => {
+    const session = await worktreeSession();
+    writeFileSync(path.join(repo, 'scratch.txt'), 'not committed\n');
+    try {
+      const all = await request.get(`/api/sessions/${session.id}/changes`).expect(200);
+      expect(all.body.scope).toBe('all');
+      expect(all.body.files.map((f: { path: string }) => f.path)).toContain('scratch.txt');
+      const committed = await request
+        .get(`/api/sessions/${session.id}/changes?scope=committed`)
+        .expect(200);
+      expect(committed.body.scope).toBe('committed');
+      expect(committed.body.files).toEqual([]);
+    } finally {
+      rmSync(path.join(repo, 'scratch.txt'), { force: true });
+    }
+  });
+
   it('reads, saves with the read version, and announces the change', async () => {
     const session = await worktreeSession();
     const broadcast = vi.spyOn(routeDeps, 'broadcast');
@@ -241,6 +258,20 @@ describe('browser Code view routes on a desktop-run session', () => {
     expect(broadcast).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'code_changed', sessionId: session.id }),
     );
+  });
+
+  it('asks the machine for committed work only with ?scope=committed', async () => {
+    const session = await desktopSession();
+    const ask = vi
+      .spyOn(desktopRunnerRegistry, 'requestCodeFiles')
+      .mockResolvedValue({ status: 200, body: { files: [], scope: 'committed' } });
+    await request.get(`/api/sessions/${session.id}/changes?scope=committed`).expect(200);
+    expect(ask).toHaveBeenCalledWith(
+      'user-1',
+      'mac-1',
+      expect.objectContaining({ op: 'changes', committed: true }),
+    );
+    await request.get(`/api/sessions/${session.id}/changes?scope=everything`).expect(400);
   });
 
   it("passes the machine's stale-version refusal through", async () => {

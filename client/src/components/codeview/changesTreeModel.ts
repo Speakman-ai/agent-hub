@@ -10,45 +10,45 @@
  */
 import type { CodeFilesRequest } from '@shared/codeViewFiles';
 import { kanbanEventTargetsProject } from '@shared/utils/kanbanRefresh';
+import {
+  STATUS_LETTER,
+  STATUS_LABEL,
+  changeCounts,
+  dirnameOf,
+  basenameOf,
+  groupChangesByFolder,
+  changesBaseLabel,
+  EMPTY_TREE_SHA,
+  type ChangeStatus,
+  type ChangeFile,
+  type ChangesSummary,
+  type SessionCommit,
+  type CommitFiles,
+  type StatusLetter,
+  type ChangeCounts,
+  type ChangeFolder,
+} from '@shared/utils/sessionChangesModel';
 
-export type ChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'type-changed';
-
-export interface ChangeFile {
-  path: string;
-  oldPath?: string;
-  status: ChangeStatus;
-  additions: number;
-  deletions: number;
-  binary?: boolean;
-  untracked?: boolean;
-}
-
-/** The `/changes` response, as far as the sidebar reads it. */
-export interface ChangesSummary {
-  diffBase: 'branch' | 'working-tree';
-  notGitRepo?: boolean;
-  baseBranch: string | null;
-  baseSha: string | null;
-  headSha: string | null;
-  branch: string | null;
-  files: ChangeFile[];
-  truncated: boolean;
-}
-
-export interface SessionCommit {
-  sha: string;
-  shortSha: string;
-  subject: string;
-  author: string;
-  date: string;
-}
-
-export interface CommitFiles {
-  sha: string;
-  parentSha: string | null;
-  files: ChangeFile[];
-  truncated: boolean;
-}
+export {
+  STATUS_LETTER,
+  STATUS_LABEL,
+  changeCounts,
+  dirnameOf,
+  basenameOf,
+  groupChangesByFolder,
+  changesBaseLabel,
+  EMPTY_TREE_SHA,
+};
+export type {
+  ChangeStatus,
+  ChangeFile,
+  ChangesSummary,
+  SessionCommit,
+  CommitFiles,
+  StatusLetter,
+  ChangeCounts,
+  ChangeFolder,
+};
 
 /** What a click in the sidebar asks to see. */
 export type ChangeSelection =
@@ -61,93 +61,6 @@ export type ChangeSelection =
       oldPath?: string;
       status: ChangeStatus;
     };
-
-export type StatusLetter = 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
-
-export const STATUS_LETTER: Record<ChangeStatus, StatusLetter> = {
-  added: 'A',
-  modified: 'M',
-  deleted: 'D',
-  renamed: 'R',
-  copied: 'C',
-  'type-changed': 'T',
-};
-
-export const STATUS_LABEL: Record<ChangeStatus, string> = {
-  added: 'Added',
-  modified: 'Modified',
-  deleted: 'Deleted',
-  renamed: 'Renamed',
-  copied: 'Copied',
-  'type-changed': 'Type changed',
-};
-
-export interface ChangeCounts {
-  total: number;
-  added: number;
-  modified: number;
-  deleted: number;
-  additions: number;
-  deletions: number;
-}
-
-/** A: added or copied. D: deleted. Everything else counts as modified. */
-export function changeCounts(files: readonly ChangeFile[]): ChangeCounts {
-  const counts = { total: 0, added: 0, modified: 0, deleted: 0, additions: 0, deletions: 0 };
-  for (const f of files) {
-    counts.total++;
-    if (f.status === 'added' || f.status === 'copied') counts.added++;
-    else if (f.status === 'deleted') counts.deleted++;
-    else counts.modified++;
-    counts.additions += f.additions || 0;
-    counts.deletions += f.deletions || 0;
-  }
-  return counts;
-}
-
-export interface ChangeFolder {
-  /** `''` for files at the repository root. */
-  path: string;
-  files: Array<ChangeFile & { name: string }>;
-  counts: ChangeCounts;
-}
-
-export function dirnameOf(p: string): string {
-  const i = p.lastIndexOf('/');
-  return i >= 0 ? p.slice(0, i) : '';
-}
-
-export function basenameOf(p: string): string {
-  const i = p.lastIndexOf('/');
-  return i >= 0 ? p.slice(i + 1) : p;
-}
-
-/** Files grouped by their folder: root first, then folders by path, files by name in each. */
-export function groupChangesByFolder(files: readonly ChangeFile[]): ChangeFolder[] {
-  const byFolder = new Map<string, Array<ChangeFile & { name: string }>>();
-  for (const f of files) {
-    const folder = dirnameOf(f.path);
-    const list = byFolder.get(folder) ?? [];
-    list.push({ ...f, name: basenameOf(f.path) });
-    byFolder.set(folder, list);
-  }
-  return [...byFolder.entries()]
-    .sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)))
-    .map(([path, list]) => {
-      const sorted = list.sort((x, y) => x.name.localeCompare(y.name));
-      return { path, files: sorted, counts: changeCounts(sorted) };
-    });
-}
-
-/** The base shown at the top of the sidebar. */
-export function changesBaseLabel(summary: ChangesSummary | null): string | null {
-  if (!summary) return null;
-  if (summary.diffBase === 'working-tree') return 'HEAD';
-  return summary.baseBranch ?? summary.baseSha?.slice(0, 7) ?? null;
-}
-
-/** Git's empty tree: the left side of a root commit, where every file is new. */
-export const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 /**
  * The editor diff a selection opens: a change is the base against the disk,

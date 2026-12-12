@@ -68,6 +68,8 @@ export interface CodeFilesOpRequest {
   content?: string | null;
   /** `write`: the version the editor read; the save is refused if it moved. */
   version?: string | null;
+  /** `changes`: only committed work (merge-base against HEAD). */
+  committed?: boolean;
 }
 
 /** Where the ops read: a branch diff against `baseBranch`, or an in-place folder against HEAD. */
@@ -504,10 +506,14 @@ export async function runCodeFilesOp(
             dirty: false,
             files: [],
             truncated: false,
+            scope: 'all',
           },
         };
       }
-      return { status: 200, body: { ...(await computeSessionChanges(scope)) } };
+      return {
+        status: 200,
+        body: { ...(await computeSessionChanges({ ...scope, committedOnly: req.committed })) },
+      };
     case 'diff': {
       const file = resolveWorktreeRelativePath(req.path ?? '');
       if (!req.path) return fail(400, 'file query parameter is required');

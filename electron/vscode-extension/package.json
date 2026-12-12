@@ -2,7 +2,7 @@
   "name": "agent-hub",
   "publisher": "agent-hub",
   "displayName": "Agent Hub",
-  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, selections into chat, what each agent turn changed with per-hunk accept and reject, Finalize with its failed checks and review findings, on-demand reviews of the current changes, the session's epic, Tab completions from your own model, and inline edits of a selection with your own AI provider key.",
+  "description": "Connects the Code mode editor to its Agent Hub session: linked card, branch, the Hub panel, the session's commits and committed changes, selections into chat, what each agent turn changed with per-hunk accept and reject, Finalize with its failed checks and review findings, on-demand reviews of the current changes, the session's epic, Tab completions from your own model, and inline edits of a selection with your own AI provider key.",
   "version": "0.1.0",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -162,6 +162,17 @@
         "title": "Refresh agent changes",
         "category": "Agent Hub",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "agentHub.session.refresh",
+        "title": "Refresh session history",
+        "category": "Agent Hub",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "agentHub.session.openDiff",
+        "title": "Open committed changes",
+        "category": "Agent Hub"
       },
       {
         "command": "agentHub.initRepository",
@@ -375,6 +386,11 @@
       ],
       "view/title": [
         {
+          "command": "agentHub.session.refresh",
+          "when": "view == agentHub.session",
+          "group": "navigation@1"
+        },
+        {
           "command": "agentHub.pickTurn",
           "when": "view == agentHub.changes",
           "group": "navigation@1"
@@ -458,6 +474,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "agentHub.session.openDiff",
+          "when": "false"
+        },
         {
           "command": "agentHub.openChange",
           "when": "false"
@@ -656,6 +676,10 @@
     },
     "views": {
       "agentHub": [
+        {
+          "id": "agentHub.session",
+          "name": "Session"
+        },
         {
           "id": "agentHub.changes",
           "name": "Agent changes"

@@ -1668,6 +1668,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
             dirty: false,
             files: [],
             truncated: false,
+            scope: request.committed ? 'committed' : 'all',
           },
         };
       }
@@ -1717,9 +1718,17 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
 
   const queryText = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
-  router.get('/api/sessions/:sessionId/changes', (req: Request, res: Response) =>
-    serveCodeFiles(req, res, { op: 'changes' }),
-  );
+  router.get('/api/sessions/:sessionId/changes', (req: Request, res: Response) => {
+    const scope = req.query.scope;
+    if (scope !== undefined && scope !== 'all' && scope !== 'committed') {
+      return res.status(400).json({ error: 'scope must be all or committed' });
+    }
+    return serveCodeFiles(
+      req,
+      res,
+      scope === 'committed' ? { op: 'changes', committed: true } : { op: 'changes' },
+    );
+  });
 
   router.get('/api/sessions/:sessionId/changes/diff', (req: Request, res: Response) => {
     const file = queryText(req.query.file);

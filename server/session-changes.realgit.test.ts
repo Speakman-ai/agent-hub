@@ -109,6 +109,32 @@ describe('session-changes (real git)', () => {
     });
   });
 
+  it('lists only committed work with committedOnly, even with uncommitted edits', async () => {
+    // An uncommitted edit to a committed file must not change its counts.
+    writeFileSync(path.join(repo, 'a.txt'), 'line1\nline2 changed\nline3\nline4\nuncommitted\n');
+    try {
+      const summary = await computeSessionChanges({
+        io: new HostWorktreeIo(repo),
+        baseBranch: baseSha,
+        committedOnly: true,
+      });
+      expect(summary.scope).toBe('committed');
+      expect(summary.dirty).toBe(true);
+      expect(summary.files.map((f) => [f.path, f.status, f.additions, f.deletions])).toEqual([
+        ['a.txt', 'modified', 2, 1],
+        ['gone.txt', 'deleted', 0, 1],
+      ]);
+      const all = await computeSessionChanges({
+        io: new HostWorktreeIo(repo),
+        baseBranch: baseSha,
+      });
+      expect(all.scope).toBe('all');
+      expect(all.files.find((f) => f.path === 'a.txt')?.additions).toBe(3);
+    } finally {
+      writeFileSync(path.join(repo, 'a.txt'), 'line1\nline2 changed\nline3\nline4\n');
+    }
+  });
+
   it('produces an all-add unified diff for a nested untracked file', async () => {
     const res = await computeFileDiff({
       io: new HostWorktreeIo(repo),

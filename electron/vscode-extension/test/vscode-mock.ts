@@ -181,6 +181,11 @@ export interface MockTreeView {
   description: string | undefined;
   message: string | undefined;
   badge: { value: number; tooltip: string } | undefined;
+  visible: boolean;
+  reveal: ReturnType<typeof vi.fn>;
+  /** Shows or hides the view, as the user switching side bar views does. */
+  setVisible(visible: boolean): void;
+  onDidChangeVisibility(listener: (e: { visible: boolean }) => void): { dispose(): void };
   dispose(): void;
 }
 
@@ -831,6 +836,7 @@ export const window = {
     };
   }),
   createTreeView: vi.fn((id: string, opts: { treeDataProvider: MockTreeView['provider'] }) => {
+    const visibilityListeners: Array<(e: { visible: boolean }) => void> = [];
     const view: MockTreeView = {
       id,
       provider: opts.treeDataProvider,
@@ -838,6 +844,18 @@ export const window = {
       description: undefined,
       message: undefined,
       badge: undefined,
+      visible: true,
+      reveal: vi.fn(async () => undefined),
+      setVisible(visible: boolean) {
+        view.visible = visible;
+        for (const l of visibilityListeners) l({ visible });
+      },
+      onDidChangeVisibility(listener) {
+        visibilityListeners.push(listener);
+        return disposable(() =>
+          visibilityListeners.splice(visibilityListeners.indexOf(listener), 1),
+        );
+      },
       dispose: () => {},
     };
     mockState.treeViews.push(view);

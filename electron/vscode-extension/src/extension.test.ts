@@ -87,6 +87,7 @@ describe('manifest', () => {
       { id: 'agentHub.checks', name: 'Agent Hub CI' },
     ]);
     expect(manifest.contributes.views.agentHub.map((v) => v.id)).toEqual([
+      'agentHub.session',
       'agentHub.changes',
       'agentHub.epic',
     ]);
@@ -124,6 +125,7 @@ describe('manifest', () => {
       'Agent Hub: Open browser without focusing it',
       'Agent Hub: Open card in panel',
       'Agent Hub: Open changes',
+      'Agent Hub: Open committed changes',
       'Agent Hub: Open epic in panel',
       'Agent Hub: Open in panel',
       'Agent Hub: Open job log',
@@ -133,6 +135,7 @@ describe('manifest', () => {
       'Agent Hub: Refine edit',
       'Agent Hub: Refresh agent changes',
       'Agent Hub: Refresh epic',
+      'Agent Hub: Refresh session history',
       'Agent Hub: Reject agent change at cursor',
       'Agent Hub: Reject all agent changes in file',
       'Agent Hub: Reject edit',

@@ -241,6 +241,7 @@ export interface DesktopRunnerCodeFilesRequest {
   baseBranch?: string | null;
   content?: string | null;
   version?: string | null;
+  committed?: boolean;
 }
 
 interface PendingCodeFiles {
@@ -1170,6 +1171,7 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
         ...(req.baseBranch ? { baseBranch: req.baseBranch } : {}),
         ...(typeof req.content === 'string' ? { content: req.content } : {}),
         ...(req.version ? { version: req.version } : {}),
+        ...(req.committed ? { committed: true as const } : {}),
       });
       if (!sent) {
         entry.codeFiles

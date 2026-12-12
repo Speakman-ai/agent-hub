@@ -64,6 +64,19 @@ describe('requestCodeFiles', () => {
     });
   });
 
+  it('carries a committed-only changes request through the runner parser', () => {
+    const { registry, frames } = connect(['code-files']);
+    void registry.requestCodeFiles('u1', 'm1', {
+      sessionId: 's1',
+      remoteProjectId: 'p1',
+      op: 'changes',
+      committed: true,
+    });
+    const sent = frames[0] as Extract<HubToRunnerFrame, { type: 'code-files' }>;
+    expect(sent).toMatchObject({ op: 'changes', committed: true });
+    expect(parseHubToRunnerFrame(JSON.stringify(sent))).toEqual({ ok: true, frame: sent });
+  });
+
   it('answers 503 without asking an app too old to serve files', async () => {
     const { registry, frames } = connect(['review-turn']);
     const outcome = await registry.requestCodeFiles('u1', 'm1', write);

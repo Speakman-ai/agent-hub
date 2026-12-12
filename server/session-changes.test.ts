@@ -611,3 +611,29 @@ describe('listSessionChangedPaths', () => {
     ).rejects.toThrow(GitCommandError);
   });
 });
+
+describe('computeSessionChanges committedOnly', () => {
+  it('reports the HEAD it diffed at even when HEAD moves before the second read', async () => {
+    const first = 'a'.repeat(40);
+    const moved = 'b'.repeat(40);
+    let headReads = 0;
+    const diffed: string[][] = [];
+    const exec: GitExec = async (args) => {
+      if (args[0] === 'rev-parse' && args.includes('HEAD') && !args.includes('--abbrev-ref')) {
+        headReads++;
+        return ok(`${headReads === 1 ? first : moved}\n`);
+      }
+      if (args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return ok('feature\n');
+      if (args[0] === 'diff') {
+        diffed.push(args);
+        return ok(args.includes('--name-status') ? ['M', 'a.ts'].join(NUL) + NUL : '');
+      }
+      return ok('');
+    };
+    const summary = await computeSessionChanges({ io, exec, committedOnly: true });
+    expect(headReads).toBeGreaterThanOrEqual(2);
+    expect(diffed.every((a) => a.at(-1) === first)).toBe(true);
+    expect(summary.headSha).toBe(first);
+    expect(summary.scope).toBe('committed');
+  });
+});
