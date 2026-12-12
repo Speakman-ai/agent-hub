@@ -209,7 +209,6 @@ function AgentRow({
       data-testid={`organization-agent-${agent.id}`}
     >
       <span className="font-medium">{agent.name}</span>
-      {agent.isAssistant && <span className="text-xs text-gray-400">Assistant</span>}
       {template && <span className="text-xs text-gray-400">from {template.label} template</span>}
       {status === 'disabled' && <span className="text-xs text-yellow-300">Disabled</span>}
       <span

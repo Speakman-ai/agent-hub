@@ -92,13 +92,35 @@ beforeEach(() => {
   setBusinessOrganizationMember('default', organizationId, 'member', 'Member');
   setOrganizationRevocationHandler(stop);
   stop.mockClear();
+  withAgent(organizationId);
 });
+/** Workspaces start empty, so tests that need a chat target add one the way a person would. */
+function withAgent(orgId: string) {
+  const project = ensureOrganizationWorkspace('default', orgId);
+  if (project.agents.length === 0) {
+    project.agents.push({
+      id: `${project.id}planner`,
+      name: 'Planner',
+      engine: 'claude-code',
+      isDev: false,
+      systemPrompt: 'Shared planning context',
+      computerToolEnabled: true,
+      organizationScope: {
+        enabled: true,
+        projects: 'all-linked',
+        tools: ['projects:read', 'dispatch', 'computer'],
+      },
+    });
+    saveProjects();
+  }
+  return project;
+}
 afterEach(() => {
   resetOrganizationCapabilitiesForTests();
   vi.restoreAllMocks();
 });
 function session(userId = 'owner', orgId = organizationId) {
-  const project = ensureOrganizationWorkspace('default', orgId);
+  const project = withAgent(orgId);
   return createOrganizationSession({
     serverId: 'default',
     organizationId: orgId,
@@ -329,27 +351,19 @@ describe('Organization workflow lifecycle', () => {
     expect(autoCommitAndPR).not.toHaveBeenCalled();
     expect(broadcast.mock.calls.some(([event]) => event.type === 'error')).toBe(false);
   });
-  it('seeds exactly one Assistant on API creation with Computer preference but no work or Git', async () => {
+  it('creates an organization with an empty roster and no work or Git', async () => {
     const result = await request(app())
       .post('/api/organizations')
       .send({ name: 'New group' })
       .expect(201);
     const project = getProjects().find((p) => p.organizationId === result.body.organization.id)!;
-    expect(project.agents).toHaveLength(1);
-    expect(project.agents[0]).toMatchObject({
-      name: 'Organization Assistant',
-      isDev: false,
-      computerToolEnabled: true,
-      organizationScope: { enabled: true, projects: 'all-linked' },
-    });
-    expect(project.agents[0].systemPrompt).toMatch(
-      /priorities.*summarize.*coordinate.*dispatch.*follow up/,
-    );
-    expect(project.agents[0].heartbeat).toBeUndefined();
+    expect(project.agents).toEqual([]);
+    expect(project.organizationAssistantId).toBeUndefined();
+    repairOrganizationWorkspaces();
+    expect(ensureOrganizationWorkspace('default', result.body.organization.id).agents).toEqual([]);
     expect(isHubSystemProject(project)).toBe(false);
     expect(isInternalSystemProject(project)).toBe(true);
     expect(existsSync(path.join(project.cwd, '.git'))).toBe(false);
-    expect(getStmts().getSessions.all(project.agents[0].id)).toEqual([]);
     // Computer is lazy: creating the organization never provisions a desktop.
     for (const table of ['desktop_containers'])
       expect(
@@ -382,26 +396,64 @@ describe('Organization workflow lifecycle', () => {
     expect(existsSync(project.cwd)).toBe(true);
     expect(getProjects().filter((p) => p.organizationId === organizationId)).toHaveLength(1);
   });
-  it('never recreates an archived, disabled or intentionally removed Assistant', () => {
+  it('archives a previously seeded, unedited Organization Assistant and keeps edited ones', () => {
+    const seededPrompt = `You are the Organization Assistant. Help the current user track priorities, summarize linked projects, coordinate work, dispatch eligible project agents, and follow up on their status and results.
+Inspect authorized project resources on demand and cite their source. Ask before taking consequential actions. Your name and any template title grant no authority. Shared instructions contain only deliberately shared business context; keep project-derived memory private to the current user and record its source project.`;
+    const scope = () => ({ enabled: true, projects: 'all-linked' as const, tools: [] });
     const project = ensureOrganizationWorkspace('default', organizationId);
-    const id = project.agents[0].id;
-    project.agents[0].organizationScope!.archivedAt = new Date().toISOString();
+    project.agents = [
+      {
+        id: 'seeded',
+        name: 'Organization Assistant',
+        engine: 'claude-code',
+        systemPrompt: seededPrompt,
+        organizationScope: scope(),
+      },
+    ];
+    project.organizationAssistantId = 'seeded';
+    const other = createBusinessOrganization({
+      serverId: 'default',
+      name: 'Edited',
+      createdBy: 'owner',
+    }).id;
+    const edited = ensureOrganizationWorkspace('default', other);
+    edited.agents = [
+      {
+        id: 'edited',
+        name: 'Organization Assistant',
+        engine: 'claude-code',
+        systemPrompt: 'Our own plan',
+        organizationScope: scope(),
+      },
+    ];
+    edited.organizationAssistantId = 'edited';
+    saveProjects();
+    reloadProjects(config.dataDir);
+    repairOrganizationWorkspaces();
+    const archived = ensureOrganizationWorkspace('default', organizationId);
+    expect(archived.organizationAssistantId).toBeUndefined();
+    expect(archived.agents).toHaveLength(1);
+    expect(archived.agents[0].organizationScope!.archivedAt).toBeTruthy();
+    const kept = ensureOrganizationWorkspace('default', other);
+    expect(kept.organizationAssistantId).toBeUndefined();
+    expect(kept.agents[0].organizationScope!.archivedAt).toBeFalsy();
+    // A restore sticks: repair runs once per workspace.
+    archived.agents[0].organizationScope!.archivedAt = null;
     saveProjects();
     reloadProjects(config.dataDir);
     repairOrganizationWorkspaces();
     expect(
       ensureOrganizationWorkspace('default', organizationId).agents[0].organizationScope!
         .archivedAt,
-    ).toBeTruthy();
-    const repaired = ensureOrganizationWorkspace('default', organizationId);
-    repaired.agents = [];
+    ).toBeNull();
+  });
+  it('never recreates agents after the roster is emptied', () => {
+    const project = ensureOrganizationWorkspace('default', organizationId);
+    project.agents = [];
     saveProjects();
     reloadProjects(config.dataDir);
     repairOrganizationWorkspaces();
-    expect(ensureOrganizationWorkspace('default', organizationId)).toMatchObject({
-      organizationAssistantId: id,
-      agents: [],
-    });
+    expect(ensureOrganizationWorkspace('default', organizationId).agents).toEqual([]);
   });
   it('retains private history and denies credential fallback after an agent is removed and the process restarts', async () => {
     const row = session();

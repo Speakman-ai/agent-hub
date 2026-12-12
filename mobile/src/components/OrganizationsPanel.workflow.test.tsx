@@ -21,7 +21,6 @@ type Agent = {
   model?: string;
   systemPrompt?: string;
   computerToolEnabled: boolean;
-  isAssistant?: boolean;
   organizationTemplate?: { id: string; version: number };
   organizationScope: {
     enabled: boolean;
@@ -136,7 +135,6 @@ const request = vi.hoisted(() =>
               id: `${id}-assistant`,
               name: 'Organization Assistant',
               engine: 'claude-code',
-              isAssistant: true,
               computerToolEnabled: true,
               organizationScope: {
                 enabled: true,

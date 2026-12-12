@@ -104,7 +104,7 @@ function setup(scope = { value: 'server-1' }) {
     })),
   } satisfies OrganizationPortfolioApi;
   const agentsApi = {
-    list: vi.fn(async () => ({ agents: [agent('assistant', { isAssistant: true })] })),
+    list: vi.fn(async () => ({ agents: [agent('assistant')] })),
     chats: vi.fn(async () => ({
       sessions: [
         {

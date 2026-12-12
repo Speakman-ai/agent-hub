@@ -134,7 +134,6 @@ vi.mock('../utils/api', () => ({
             id: 'assistant',
             name: 'Assistant',
             engine: 'claude-code',
-            isAssistant: true,
             effectiveProjectIds: ['alpha', 'beta'],
             organizationScope: {
               enabled: true,

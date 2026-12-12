@@ -62,24 +62,22 @@ under the user's per-user HOME. This is credential isolation, not a filesystem s
 
 ## Organization agents
 
-Each new organization starts with one **Organization Assistant**: stable ID, editable name,
-instructions and model, all tools, access to all linked projects the chatting user can access,
-and Computer on by default. Its default purpose is tracking priorities, summarizing linked
-projects, dispatching project agents and following up on them.
+Each new organization starts with no agents. Organizations created before this used to seed an
+**Organization Assistant**; startup repair archives that agent if its instructions were never
+edited (its chats stay readable and an admin can restore it) and leaves edited ones alone.
 
 There is no fixed executive roster. Owners and Admins add any number of agents from scratch or
 from an optional starter template: CEO, Finance, Operations, Technical Lead, Marketing. A
 template fills in a name and starting instructions once. It grants no tools, projects,
 Computer or authority, and a later template version never rewrites an agent made from an
-earlier one. Every agent, the Assistant included, uses the same model: name, instructions,
+earlier one. Every agent uses the same model: name, instructions,
 model, tool permissions, project scope (all linked, an explicit subset, or none), enabled or
 archived, and a Computer preference. New custom agents start with read access only, all linked
 projects and Computer off. A title such as "CEO" carries no permissions.
 
-Agents can be renamed, disabled or archived, including the Assistant. Archiving stops new chats
-and dispatch and keeps each person's existing conversations as read-only history. Startup
-repair never recreates an archived or removed Assistant; an organization with no active agents
-shows an **Add agent** action.
+Agents can be renamed, disabled or archived. Archiving stops new chats and dispatch and keeps
+each person's existing conversations as read-only history. Startup repair never creates or
+recreates agents; an organization with no active agents shows an **Add agent** action.
 
 Organization agents run in a hidden workspace per organization (`workspaceKind:
 "organization"`, ID derived from the Server and organization IDs). It is not a user project:
@@ -98,8 +96,8 @@ reads and dispatch, and accepted target sessions stay with their owner.
 
 ## Computer isolation
 
-Every organization agent can have the Computer tool, configured per agent. The Assistant starts
-with it on; custom agents start without it, and a template never turns it on. Each chat can
+Every organization agent can have the Computer tool, configured per agent. Agents start without
+it, and a template never turns it on. Each chat can
 turn Computer off or back to the agent default.
 
 A desktop is keyed by (Server data partition, session owner, organization workspace, agent,
@@ -155,7 +153,7 @@ To roll back to a build without organizations:
 
 To roll forward again, restore the backed-up `projects.json` entries before starting the new
 build. Workspace IDs are derived from the Server and organization IDs, so the restored entries
-reconnect to their agents' chats, dispatch history and Computers, and keep the Assistant's
+reconnect to their agents' chats, dispatch history and Computers, and keep each agent's
 archived state.
 
 ## Verification

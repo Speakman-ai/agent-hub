@@ -4388,7 +4388,7 @@ export interface Project {
    */
   kind?: 'system';
   workspaceKind?: 'hub' | 'organization';
-  /** Stable initial identity and seed marker, retained even if the Assistant is removed. */
+  /** Set on workspaces that once seeded an assistant; repair archives it and clears this. */
   organizationAssistantId?: string;
   archivedAt?: string | null;
   organizationId?: string;

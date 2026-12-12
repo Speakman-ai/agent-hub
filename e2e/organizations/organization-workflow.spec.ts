@@ -2,7 +2,7 @@
  * Organization acceptance flow, end to end through the web client:
  *
  * Server selection → explicit organizations → one project linked to two organizations, one
- * project left independent → customizable agents (rename the Assistant, add one from
+ * project left independent → customizable agents (add and rename a lead, add one from
  * scratch, add one from an optional template, restrict one to a project subset) → the
  * restricted agent's own capability is denied out-of-scope reads, dispatch and admin APIs →
  * project-agent dispatch with status → persistent Computer defaults and per-chat override →
@@ -155,7 +155,6 @@ async function rosterAgent(request: APIRequestContext, orgId: string, name: stri
   );
   return agents.find((a: { name: string }) => a.name === name) as {
     id: string;
-    isAssistant?: boolean;
     computerToolEnabled?: boolean;
     organizationScope: { tools: string[]; projects: unknown; archivedAt?: string | null };
   };
@@ -263,29 +262,50 @@ test('organization workflow from Server selection to archive and restart', async
     );
   });
 
-  await test.step('each organization starts with exactly one Assistant, Computer on', async () => {
+  await test.step('each organization starts empty; an admin adds a lead with Computer on', async () => {
+    for (const name of ['Contoso', 'Northwind']) {
+      await selectOrganization(page, name);
+      await expect(agentRows(page)).toHaveCount(0);
+      const id = await organizationId(request, tokens.owner, name);
+      const created = await api(request, tokens.owner, 'POST', `/api/organizations/${id}/agents`, {
+        name: 'Lead',
+        tools: [
+          'projects:read',
+          'dispatch',
+          'artifacts',
+          'credentials',
+          'skills',
+          'web',
+          'browser',
+          'computer',
+          'approvals',
+        ],
+        computerToolEnabled: true,
+      });
+      expect(created.status()).toBe(201);
+    }
+    await page.reload();
+    await openOrganizations(page);
     for (const name of ['Contoso', 'Northwind']) {
       await selectOrganization(page, name);
       await expect(agentRows(page)).toHaveCount(1);
       const row = agentRows(page).first();
-      await expect(row).toContainText('Organization Assistant');
-      await expect(row).toContainText('Assistant');
+      await expect(row).toContainText('Lead');
       await expect(row).toContainText('Computer on by default');
     }
   });
 
-  await test.step('rename the Assistant without changing its identity', async () => {
+  await test.step('rename the lead without changing its identity', async () => {
     const northwind = await organizationId(request, tokens.owner, 'Northwind');
-    const before = await rosterAgent(request, northwind, 'Organization Assistant');
+    const before = await rosterAgent(request, northwind, 'Lead');
     const section = organizationsSection(page);
-    await section.getByRole('button', { name: 'Edit Organization Assistant' }).click();
-    const editor = section.getByRole('form', { name: 'Edit Organization Assistant' });
+    await section.getByRole('button', { name: 'Edit Lead' }).click();
+    const editor = section.getByRole('form', { name: 'Edit Lead' });
     await editor.getByLabel('Agent name').fill('Chief of Staff');
     await editor.getByRole('button', { name: 'Save agent' }).click();
     await expect(section.getByRole('button', { name: 'Chat with Chief of Staff' })).toBeVisible();
     const after = await rosterAgent(request, northwind, 'Chief of Staff');
     expect(after.id).toBe(before.id);
-    expect(after.isAssistant).toBe(true);
   });
 
   await test.step('add a custom agent from scratch, restricted to the shared project', async () => {
@@ -390,7 +410,7 @@ test('organization workflow from Server selection to archive and restart', async
     await expect(bar).toHaveAttribute('data-state', 'not-permitted');
   });
 
-  await test.step('Computer: Assistant on by default, custom agent off, per-chat override kept', async () => {
+  await test.step('Computer: lead on by default, custom agent off, per-chat override kept', async () => {
     const northwind = await organizationId(request, tokens.owner, 'Northwind');
     const chatIds = async () =>
       (
@@ -416,7 +436,7 @@ test('organization workflow from Server selection to archive and restart', async
     await expect(bar).toHaveAttribute('data-state', 'off');
     await expect(bar.getByTestId('organization-computer-source')).toHaveText('This chat');
     const chat = (await chatIds()).find((id) => !before.has(id));
-    expect(chat, 'new Assistant chat').toBeTruthy();
+    expect(chat, 'new lead chat').toBeTruthy();
 
     // A custom agent gets Computer only when an admin adds the tool, and starts off.
     await openOrganizations(page);
@@ -437,7 +457,7 @@ test('organization workflow from Server selection to archive and restart', async
       `Finance in Northwind · private to ${OWNER}`,
     );
 
-    // Reopening the Assistant chat from history keeps its own override.
+    // Reopening the lead chat from history keeps its own override.
     await openOrganizations(page);
     await selectOrganization(page, 'Northwind');
     section = organizationsSection(page);
@@ -486,7 +506,7 @@ test('organization workflow from Server selection to archive and restart', async
     // Other users' dispatches and chats are not listed.
     await expect(portfolio.getByText('Nothing dispatched yet.')).toBeVisible();
 
-    // The member's own Assistant chat reaches only what the member can access.
+    // The member's own lead chat reaches only what the member can access.
     const northwind = await organizationId(request, tokens.member, 'Northwind');
     await section.getByRole('button', { name: 'Chat with Chief of Staff' }).click();
     await sendChat(
@@ -561,7 +581,7 @@ test('organization workflow from Server selection to archive and restart', async
     expect(sessions.length).toBeGreaterThan(0);
   });
 
-  await test.step('archive a custom agent and the Contoso Assistant', async () => {
+  await test.step('archive a custom agent and the Contoso lead', async () => {
     let section = organizationsSection(page);
     await section.getByRole('button', { name: 'Edit Release Tracker' }).click();
     const editor = section.getByRole('form', { name: 'Edit Release Tracker' });
@@ -572,12 +592,10 @@ test('organization workflow from Server selection to archive and restart', async
 
     await selectOrganization(page, 'Contoso');
     section = organizationsSection(page);
-    await section.getByRole('button', { name: 'Edit Organization Assistant' }).click();
-    const assistant = section.getByRole('form', { name: 'Edit Organization Assistant' });
+    await section.getByRole('button', { name: 'Edit Lead' }).click();
+    const assistant = section.getByRole('form', { name: 'Edit Lead' });
     await assistant.getByRole('button', { name: 'Archive agent' }).click();
-    await assistant
-      .getByRole('button', { name: 'Confirm archive of Organization Assistant' })
-      .click();
+    await assistant.getByRole('button', { name: 'Confirm archive of Lead' }).click();
     await expect(section.getByText('No active agents.')).toBeVisible();
     await expect(section.getByRole('button', { name: 'Add agent' })).toBeVisible();
   });
@@ -589,9 +607,7 @@ test('organization workflow from Server selection to archive and restart', async
     await selectOrganization(page, 'Contoso');
     let section = organizationsSection(page);
     await expect(section.getByText('No active agents.')).toBeVisible();
-    await expect(
-      section.getByRole('button', { name: 'Restore Organization Assistant' }),
-    ).toBeVisible();
+    await expect(section.getByRole('button', { name: 'Restore Lead' })).toBeVisible();
 
     await selectOrganization(page, 'Northwind');
     section = organizationsSection(page);

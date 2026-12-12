@@ -155,7 +155,6 @@ export default function OrganizationAgentsSection({
           <View key={agent.id} style={styles.card}>
             <Text style={styles.text}>
               {agent.name}
-              {agent.isAssistant ? ' · Assistant' : ''}
               {template ? ` · from ${template.label} template` : ''}
               {status === 'disabled' ? ' · Disabled' : ''}
             </Text>

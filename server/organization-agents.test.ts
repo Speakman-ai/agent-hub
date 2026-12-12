@@ -10,6 +10,7 @@ import {
   getProjects,
   initProjects,
   reloadProjects,
+  saveProjects,
   setProjects,
 } from './project-model.js';
 import {
@@ -133,7 +134,6 @@ describe('organization agent lifecycle', () => {
       name: 'Planner',
       engine: 'claude-code',
       computerToolEnabled: false,
-      isAssistant: false,
       organizationScope: {
         enabled: true,
         archivedAt: null,
@@ -156,11 +156,7 @@ describe('organization agent lifecycle', () => {
     // Restart preserves both identities and does not add or reseed anything.
     reloadProjects(config.dataDir);
     repairOrganizationWorkspaces();
-    expect(workspace().agents.map((a) => a.id)).toEqual([
-      workspace().organizationAssistantId,
-      one.id,
-      two.id,
-    ]);
+    expect(workspace().agents.map((a) => a.id)).toEqual([one.id, two.id]);
   });
 
   it('delivers emitted agent management events to organization members only', async () => {
@@ -409,14 +405,13 @@ describe('organization agent lifecycle', () => {
     await request(app()).patch(`${url()}/${agent.id}`).send({ enabled: true }).expect(200);
     await request(app('member')).get(`${url()}/${agent.id}`).expect(200);
 
-    // The default Assistant uses the same lifecycle.
-    const assistantId = workspace().organizationAssistantId!;
-    for (const id of [agent.id, assistantId])
+    const other = await create({ name: 'Other' });
+    for (const id of [other.id, agent.id])
       await request(app()).patch(`${url()}/${id}`).send({ archived: true }).expect(200);
     reloadProjects(config.dataDir);
     repairOrganizationWorkspaces();
     const roster = (await request(app()).get(url()).expect(200)).body.agents;
-    expect(roster.map((a: { id: string }) => a.id)).toEqual([assistantId, agent.id]);
+    expect(roster.map((a: { id: string }) => a.id)).toEqual([agent.id, other.id]);
     expect(
       roster.every(
         (a: { organizationScope: { archivedAt: string } }) => a.organizationScope.archivedAt,
@@ -431,8 +426,8 @@ describe('organization agent lifecycle', () => {
     );
   });
 
-  it('renames and configures the default Assistant without changing its identity', async () => {
-    const id = workspace().organizationAssistantId!;
+  it('renames and configures an agent without changing its identity', async () => {
+    const { id } = await create({ name: 'Planner' });
     const res = await request(app())
       .patch(`${url()}/${id}`)
       .send({ name: 'Chief of staff', tools: ['projects:read'], projects: [] })
@@ -440,10 +435,10 @@ describe('organization agent lifecycle', () => {
     expect(res.body.agent).toMatchObject({
       id,
       name: 'Chief of staff',
-      isAssistant: true,
       computerToolEnabled: false,
       organizationScope: { projects: [], tools: ['projects:read'] },
     });
+    expect(res.body.agent.isAssistant).toBeUndefined();
     repairOrganizationWorkspaces();
     expect(workspace().agents).toHaveLength(1);
   });
@@ -454,12 +449,18 @@ describe('organization agent lifecycle', () => {
       name: 'Other',
       createdBy: 'owner',
     }).id;
-    const foreign = ensureOrganizationWorkspace('default', other).agents[0].id;
+    const foreignWorkspace = ensureOrganizationWorkspace('default', other);
+    foreignWorkspace.agents.push({
+      id: 'foreign-agent',
+      name: 'Foreign',
+      engine: 'claude-code',
+      organizationScope: { enabled: true, projects: 'all-linked', tools: ['projects:read'] },
+    });
+    saveProjects();
+    const foreign = 'foreign-agent';
     await request(app()).get(`${url()}/${foreign}`).expect(404);
     await request(app()).patch(`${url()}/${foreign}`).send({ name: 'Hijack' }).expect(404);
-    expect(getProjects().find((p) => p.organizationId === other)!.agents[0].name).toBe(
-      'Organization Assistant',
-    );
+    expect(getProjects().find((p) => p.organizationId === other)!.agents[0].name).toBe('Foreign');
   });
 });
 

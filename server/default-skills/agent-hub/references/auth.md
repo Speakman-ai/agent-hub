@@ -715,6 +715,6 @@ session. General config/admin APIs and browser WebSocket subscriptions are denie
 
 The environment retains only the initiating user's provider identity and strips
 host/integration secrets. This is API credential isolation, not a filesystem sandbox
-for an unrestricted host CLI. Organization Assistant seeding, custom-agent management,
+for an unrestricted host CLI. Custom-agent management,
 provenance-aware cross-project context/dispatch and Computer provisioning remain
 separate rollout steps built on this boundary.

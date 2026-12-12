@@ -449,13 +449,42 @@ describe('legacy upgrade', () => {
   });
 });
 
+/** Organization workspaces start empty; give each one an agent the way an admin would. */
+function addLeadAgent(workspace: Project): string {
+  const id = `${workspace.id}lead`;
+  workspace.agents.push({
+    id,
+    name: 'Lead',
+    engine: 'claude-code',
+    isDev: false,
+    systemPrompt: 'Shared planning context',
+    computerToolEnabled: true,
+    organizationScope: {
+      enabled: true,
+      projects: 'all-linked',
+      tools: [
+        'projects:read',
+        'dispatch',
+        'artifacts',
+        'credentials',
+        'skills',
+        'web',
+        'browser',
+        'computer',
+        'approvals',
+      ],
+    },
+  });
+  return id;
+}
+
 describe('two organizations sharing a project with live sessions', () => {
   let orgA: string;
   let orgB: string;
   let workspaceA: Project;
   let workspaceB: Project;
-  let assistantA: string;
-  let assistantB: string;
+  let leadA: string;
+  let leadB: string;
   const sid: Record<string, string> = {};
   /** Organization chats go through the real creation path, which records their identity. */
   function orgSession(label: string, organizationId: string, agentId: string, userId: string) {
@@ -487,25 +516,22 @@ describe('two organizations sharing a project with live sessions', () => {
     setBusinessOrganizationMember('default', orgA, 'bob', 'Member');
     workspaceA = ensureOrganizationWorkspace('default', orgA);
     workspaceB = ensureOrganizationWorkspace('default', orgB);
-    assistantA = workspaceA.organizationAssistantId!;
-    assistantB = workspaceB.organizationAssistantId!;
+    leadA = addLeadAgent(workspaceA);
+    leadB = addLeadAgent(workspaceB);
+    saveProjects();
     for (const id of [orgA, orgB]) attachBusinessOrganizationProject('default', id, 'shared');
     attachBusinessOrganizationProject('default', orgA, 'restricted');
-    orgSession('a-ana', orgA, assistantA, 'ana');
-    orgSession('a-bob', orgA, assistantA, 'bob');
-    orgSession('b-ana', orgB, assistantB, 'ana');
+    orgSession('a-ana', orgA, leadA, 'ana');
+    orgSession('a-bob', orgA, leadA, 'bob');
+    orgSession('b-ana', orgB, leadB, 'ana');
     createPage('restricted', { title: 'Restricted plan', content: 'Confidential roadmap' });
     createPage('shared', { title: 'Shared plan', content: 'Open roadmap' });
   });
 
-  it('seeds exactly one Assistant per organization and keeps links stable across restart', () => {
+  it('adds no agent of its own and keeps links stable across restart', () => {
     for (const workspace of [workspaceA, workspaceB]) {
-      expect(workspace.agents).toHaveLength(1);
-      expect(workspace.agents[0]).toMatchObject({
-        name: 'Organization Assistant',
-        computerToolEnabled: true,
-        organizationScope: { projects: 'all-linked', enabled: true },
-      });
+      expect(workspace.agents.map((a) => a.name)).toEqual(['Lead']);
+      expect(workspace.organizationAssistantId).toBeUndefined();
     }
     const linksA = listBusinessOrganizationProjectLinks('default', orgA);
     const linksB = listBusinessOrganizationProjectLinks('default', orgB);
@@ -722,7 +748,7 @@ describe('two organizations sharing a project with live sessions', () => {
     );
     expect(archived).toHaveLength(1);
     expect(archived[0].archivedAt).toBeTruthy();
-    expect(archived[0].agents.map((a) => a.id)).toEqual([assistantA]);
+    expect(archived[0].agents.map((a) => a.id)).toEqual([leadA]);
     expect(() => prepareOrganizationTurn(sid['a-ana'], true)).toThrow();
     // Archive-time members keep read access to their own history, nothing more.
     expect(canAccessOrganizationHistory(archived[0], 'ana', 'default')).toBe(true);
@@ -735,7 +761,7 @@ describe('two organizations sharing a project with live sessions', () => {
     expect(findProject('shared')).toMatchObject({ id: 'shared', agents: [{ id: 'shared-dev' }] });
   });
 
-  it('never recreates an archived Assistant, and names, templates and empty scopes grant nothing', async () => {
+  it('never recreates an archived agent, and names, templates and empty scopes grant nothing', async () => {
     const caller = resolveOrganizationCaller('default', 'ana')!;
     const ceo = createOrganizationAgent(caller, workspaceB, config, {
       templateId: 'ceo',
@@ -766,8 +792,8 @@ describe('two organizations sharing a project with live sessions', () => {
     expect([403, 404]).toContain(dispatch.status);
     expect(handleChat).not.toHaveBeenCalled();
 
-    // Scope and tool edits on the Assistant revoke its current grant.
-    const assistant = workspaceB.agents.find((a) => a.id === assistantB) as Agent;
+    // Scope and tool edits on an agent revoke its current grant.
+    const assistant = workspaceB.agents.find((a) => a.id === leadB) as Agent;
     const before = mint(sid['b-ana'], 'ana');
     updateOrganizationAgent(caller, workspaceB, assistant, config, {
       tools: ['projects:read'],
@@ -782,25 +808,24 @@ describe('two organizations sharing a project with live sessions', () => {
       projectIds: [],
     });
 
-    // An intentionally archived Assistant stays archived and is not reseeded.
+    // An intentionally archived agent stays archived and is not recreated.
     updateOrganizationAgent(caller, workspaceB, assistant, config, { archived: true });
     restart();
     const reloaded = getProjects().find((p) => p.id === workspaceB.id)!;
-    expect(reloaded.agents.filter((a) => a.id === assistantB)).toHaveLength(1);
-    expect(reloaded.agents.find((a) => a.id === assistantB)?.organizationScope?.archivedAt).toBe(
+    expect(reloaded.agents.filter((a) => a.id === leadB)).toHaveLength(1);
+    expect(reloaded.agents.find((a) => a.id === leadB)?.organizationScope?.archivedAt).toBe(
       assistant.organizationScope?.archivedAt,
     );
     expect(reloaded.agents).toHaveLength(2);
     expect(() => prepareOrganizationTurn(sid['b-ana'], true)).toThrow();
 
-    // A roster emptied on purpose stays empty: the persisted Assistant ID is a tombstone.
+    // A roster emptied on purpose stays empty.
     const alpha = getProjects().find((p) => p.id === workspaceA.id)!;
     alpha.agents = [];
     saveProjects();
     restart();
     const emptied = getProjects().find((p) => p.id === workspaceA.id)!;
     expect(emptied.agents).toEqual([]);
-    expect(emptied.organizationAssistantId).toBe(assistantA);
     expect(() => prepareOrganizationTurn(sid['a-ana'], true)).toThrow();
   });
 
@@ -825,17 +850,17 @@ describe('two organizations sharing a project with live sessions', () => {
       return result.ok ? JSON.stringify(result.key) : null;
     };
     const keys = [
-      key('ana', assistantA, workspaceA),
-      key('bob', assistantA, workspaceA),
-      key('ana', assistantB, workspaceB),
-      key('ana', acmeWorkspace.organizationAssistantId!, acmeWorkspace, 'acme'),
+      key('ana', leadA, workspaceA),
+      key('bob', leadA, workspaceA),
+      key('ana', leadB, workspaceB),
+      key('ana', addLeadAgent(acmeWorkspace), acmeWorkspace, 'acme'),
     ];
     expect(keys.every(Boolean)).toBe(true);
     expect(new Set(keys).size).toBe(keys.length);
     // A workspace cannot borrow its desktop from another Server partition or organization.
-    expect(key('ana', assistantA, workspaceA, 'acme')).toBeNull();
-    expect(key('ana', assistantA, { ...workspaceA, organizationId: orgB })).toBeNull();
-    expect(key('ana', assistantA, workspaceB)).toBeNull();
+    expect(key('ana', leadA, workspaceA, 'acme')).toBeNull();
+    expect(key('ana', leadA, { ...workspaceA, organizationId: orgB })).toBeNull();
+    expect(key('ana', leadA, workspaceB)).toBeNull();
     // Regular projects: identical user, agent and project ids on two Servers never share a
     // disk, VM or browser login. The default Server keeps its legacy key.
     const acmeShared = listProjectsForServer('acme').find((p) => p.id === 'shared')!;
