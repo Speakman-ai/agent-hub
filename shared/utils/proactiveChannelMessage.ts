@@ -29,6 +29,7 @@ export const PROACTIVE_MESSAGE_ITEM_ACTION_LABELS: Record<ProactiveOfferAction, 
   accept: 'Start',
   snooze: 'Not now',
   never: "Don't message me about this again",
+  never_kind: "Don't message me about anything like this",
 };
 
 export interface ProactiveMessageItem {

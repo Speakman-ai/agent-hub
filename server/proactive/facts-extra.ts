@@ -34,6 +34,7 @@ import { MAX_INFRA_ALERT_LIST_LIMIT } from '../infra/infra-schema.js';
 import { perUserHomePath } from '../per-user-home.js';
 import type { AppConfig, Project } from '../types.js';
 import { factCaps, fingerprintOf, type FactScope, type ProactiveFact } from './facts.js';
+import { senderAddress } from './subject-scope.js';
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -215,6 +216,10 @@ export function collectEmailFacts(
         summary: `Email from ${clip(t.from, 60)} "${clip(t.subject, 90)}" looks like it needs a reply`,
         detail: {
           account: conn.googleEmail,
+          from: clip(t.from, 120),
+          // Full address from the unclipped header: the preference scope
+          // keys on it, so a long display name can't hide or merge senders.
+          fromAddress: t.from ? senderAddress(t.from) : null,
           importance: t.score,
           lastMessageAt: t.lastMessageAt,
           threadId: t.threadId,
@@ -581,7 +586,7 @@ export function collectAwsSsoFacts(
       kind: 'aws_sso_expiring',
       fingerprint: fingerprintOf(row.startUrl),
       summary: `Your AWS SSO sign-in for ${clip(row.startUrl ?? 'AWS SSO', 80)} expires in ${minutes} minutes`,
-      detail: { expiresAt: row.expiresAt },
+      detail: { expiresAt: row.expiresAt, startUrl: row.startUrl },
       target: {},
     };
     if (caps.keep(fact)) out.push(fact);

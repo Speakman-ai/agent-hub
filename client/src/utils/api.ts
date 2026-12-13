@@ -20,7 +20,7 @@ import type { ProactivePrefsPatch } from '@shared/utils/proactivePrefsQueue';
 import type {
   ProactiveOffer,
   ProactiveOfferAction,
-  ProactiveOfferKind,
+  ProactiveMessagingPreference,
   ProactiveOfferStatus,
   ServerAgentProactivePrefs,
 } from '@shared/utils/serverAgentProactive';
@@ -1744,24 +1744,15 @@ export const api = {
     fetchJSON<{
       offer: ProactiveOffer;
       sessionId: string | null;
-      suppression: {
-        id: string;
-        kind: ProactiveOfferKind;
-        label: string;
-        createdAt: string;
-      } | null;
+      suppression: ProactiveMessagingPreference | null;
+      retiredOfferIds?: string[];
     }>(`/me/server-agent/offers/${encodeURIComponent(id)}/act`, {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
   listServerAgentSuppressions: () =>
     fetchJSON<{
-      suppressions: Array<{
-        id: string;
-        kind: ProactiveOfferKind;
-        label: string;
-        createdAt: string;
-      }>;
+      suppressions: ProactiveMessagingPreference[];
     }>('/me/server-agent/suppressions'),
   deleteServerAgentSuppression: (id: string) =>
     fetchJSON<{ ok: true }>(`/me/server-agent/suppressions/${encodeURIComponent(id)}`, {

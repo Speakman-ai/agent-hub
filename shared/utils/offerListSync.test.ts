@@ -122,6 +122,33 @@ describe('OfferListSync with snapshots newer than events received during the fet
     expect(ids(s)).toEqual([]);
   });
 
+  it('removeOffers hides only the named offers', () => {
+    const s = new OfferListSync(() => undefined);
+    s.update({ offer: offer('a') });
+    s.update({ offer: offer('b') });
+    s.update({ offer: offer('c') });
+    s.removeOffers(['a', 'b']);
+    expect(ids(s)).toEqual(['c']);
+  });
+
+  it('an older snapshot cannot revive a retired offer, seen or not', () => {
+    const s = new OfferListSync(() => undefined);
+    s.update({ offer: offer('b', { revision: 0 }) });
+    const token = s.beginFetch();
+    // B (seen) and D (not seen yet) are retired while the fetch is in flight.
+    s.removeOffers(['b', 'd']);
+    s.snapshot(token, [offer('b', { revision: 1 }), offer('c'), offer('d')]);
+    expect(ids(s)).toEqual(['c']);
+  });
+
+  it('a snapshot that began after the removal shows the offer again', () => {
+    const s = new OfferListSync(() => undefined);
+    s.removeOffers(['b']);
+    const token = s.beginFetch();
+    s.snapshot(token, [offer('b', { revision: 3 })]);
+    expect(ids(s)).toEqual(['b']);
+  });
+
   it('a later open version can show a kind that was hidden locally', () => {
     const s = new OfferListSync(() => undefined);
     s.update({ offer: offer('a', { revision: 1 }) });

@@ -126,8 +126,55 @@ export const OfferActBodySchema = z
 
 const SuppressionSchema = registerComponent(
   'ServerAgentOfferSuppression',
-  z.object({ id: z.string(), kind: kindEnum, label: z.string(), createdAt: z.string() }),
+  z
+    .object({
+      id: z.string(),
+      kind: kindEnum
+        .nullable()
+        .openapi({ description: 'Offer kind; null for a free-text preference saved from chat.' }),
+      scope: z
+        .string()
+        .nullable()
+        .openapi({
+          description:
+            'Subject scope (`<field>:<value>`, e.g. `deploy:shop:staging`, `sender:ana@example.com`). ' +
+            'Null covers every offer of the kind.',
+        }),
+      label: z
+        .string()
+        .openapi({ description: "Readable label, e.g. 'Deploy failures on staging'." }),
+      createdAt: z.string(),
+    })
+    .openapi({
+      description:
+        'A messaging preference ("Don\'t message me about this again"). Kind + scope stop matching ' +
+        'offers from being created; every label is listed in the hub assistant prompt.',
+    }),
 );
+
+/** POST /suppressions body (the assistant saving a preference from chat). */
+export const SuppressionCreateBodySchema = z
+  .object({
+    offerId: z.string().min(1).optional().openapi({
+      description: "An offer to take kind and subject from (any status, the caller's own).",
+    }),
+    scope: z.enum(['item', 'kind']).optional().openapi({
+      description:
+        'With `offerId`: `item` (default) is this subject only, `kind` every offer of its kind.',
+    }),
+    kind: kindEnum.optional().openapi({
+      description: 'Without `offerId`: suppress every offer of this kind.',
+    }),
+    label: z.string().trim().min(1).max(200).optional().openapi({
+      description: 'Readable label. Required for a free-text preference (no `offerId` or `kind`).',
+    }),
+  })
+  .strict()
+  .refine((b) => !(b.offerId && b.kind), { message: 'Send offerId or kind, not both' })
+  .refine((b) => !b.scope || b.offerId, { message: 'scope needs offerId' })
+  .refine((b) => b.offerId || b.kind || b.label, {
+    message: 'Send offerId, kind, or a label for a free-text preference',
+  });
 
 const StateSchema = z.object({
   lastCheckAt: z.string().nullable(),
@@ -168,8 +215,10 @@ registerPath({
     '(if that dispatch fails the offer reopens and the route returns 502). Called from that ' +
     'session itself, nothing is posted and the brief comes back in `instructions`; ' +
     'irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s ' +
-    'subject for `snoozeHours` (default 24). `never` (Never for this kind) adds a suppression rule ' +
-    'and retires every open offer of that kind.',
+    "subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a " +
+    "preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and " +
+    'retires open offers about it; an offer with no subject scope falls back to the whole kind. ' +
+    '`never_kind` saves a kind-wide preference and retires every open offer of the kind.',
   request: {
     params: z.object({ id: z.string() }),
     body: { content: json(OfferActBodySchema) },
@@ -182,6 +231,10 @@ registerPath({
           offer: ProactiveOfferSchema,
           sessionId: z.string().nullable(),
           suppression: SuppressionSchema.nullable(),
+          retiredOfferIds: z
+            .array(z.string())
+            .optional()
+            .describe('`never` / `never_kind`: every open offer the new preference retired.'),
           instructions: z
             .string()
             .optional()
@@ -208,7 +261,8 @@ registerPath({
   method: 'get',
   path: '/api/me/server-agent/suppressions',
   tags: ['Hub'],
-  summary: '"Never for this kind" rules',
+  summary: "The caller's messaging preferences",
+  description: 'Newest first, each with its kind, subject scope and readable label.',
   responses: {
     200: {
       description: 'Suppression rules.',
@@ -219,16 +273,41 @@ registerPath({
 });
 
 registerPath({
+  method: 'post',
+  path: '/api/me/server-agent/suppressions',
+  tags: ['Hub'],
+  summary: 'Save a messaging preference',
+  description:
+    'How the hub assistant saves "stop telling me about X" from chat. With `offerId`: that ' +
+    "offer's subject (or its whole kind with `scope: kind`). With `kind`: every offer of the kind. " +
+    'With only `label`: a free-text preference that filters no offers but is listed in the ' +
+    'assistant prompt. Saving the same preference again returns the existing one. Open offers it ' +
+    'covers are retired.',
+  request: { body: { content: json(SuppressionCreateBodySchema) } },
+  responses: {
+    200: {
+      description: 'Saved (or already saved) preference.',
+      content: json(
+        z.object({ suppression: SuppressionSchema, retiredOfferIds: z.array(z.string()) }),
+      ),
+    },
+    400: err('Invalid body.'),
+    401: err('Authentication required.'),
+    404: err('Offer not found.'),
+  },
+});
+
+registerPath({
   method: 'delete',
   path: '/api/me/server-agent/suppressions/{id}',
   tags: ['Hub'],
-  summary: 'Remove a suppression rule',
-  description: 'Accepts the rule id or the offer kind.',
+  summary: 'Remove a messaging preference',
+  description: 'Accepts the preference id, or an offer kind to remove its kind-wide preference.',
   request: { params: z.object({ id: z.string() }) },
   responses: {
     200: { description: 'Removed.', content: json(z.object({ ok: z.literal(true) })) },
     401: err('Authentication required.'),
-    404: err('Rule not found.'),
+    404: err('Preference not found.'),
   },
 });
 

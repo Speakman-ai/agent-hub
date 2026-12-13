@@ -4,7 +4,10 @@
  *   - `server_agent_offers`: one row per offer raised for a user. A dedupe key
  *     (derived from the fact, e.g. `finalize_failed:<runId>`) identifies the
  *     thing the offer is about, so the same thing is not offered twice.
- *   - `server_agent_offer_suppressions`: "Never for this kind" rules.
+ *   - `server_agent_offer_suppressions`: the user's messaging preferences
+ *     ("Don't message me about this again"). A row names an offer kind and a
+ *     subject scope (NULL scope covers the whole kind), or neither for a
+ *     free-text preference saved from chat that only the prompt enforces.
  *   - `server_agent_proactive_state`: per-user check bookkeeping (last snapshot
  *     hash, so an unchanged snapshot skips the model).
  *
@@ -13,9 +16,11 @@
 import type Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db.js';
+import { subjectScopeOf } from './subject-scope.js';
 import {
   PROACTIVE_OFFER_KINDS,
   isProactiveOfferKind,
+  proactiveKindLabel,
   type ProactiveOffer,
   type ProactiveOfferKind,
   type ProactiveOfferStatus,
@@ -46,7 +51,8 @@ export const PROACTIVE_SCHEMA = `
     action_session_id TEXT,
     revision INTEGER NOT NULL DEFAULT 0,
     message_id TEXT,
-    channel_pending INTEGER NOT NULL DEFAULT 0
+    channel_pending INTEGER NOT NULL DEFAULT 0,
+    subject_scope TEXT
   );
   CREATE INDEX IF NOT EXISTS server_agent_offers_user_status
     ON server_agent_offers(user_id, status, created_at DESC);
@@ -56,9 +62,10 @@ export const PROACTIVE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS server_agent_offer_suppressions (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE(user_id, kind)
+    kind TEXT,
+    scope TEXT,
+    label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS server_agent_calendar_cache (
@@ -114,6 +121,75 @@ export const PROACTIVE_EXPIRE_MS = 24 * 60 * 60_000;
 /** An expired key is not offered again for this long. */
 export const PROACTIVE_EXPIRED_COOLDOWN_MS = 72 * 60 * 60_000;
 
+const SUPPRESSION_INDEXES = `
+  CREATE UNIQUE INDEX IF NOT EXISTS server_agent_offer_suppressions_rule
+    ON server_agent_offer_suppressions(user_id, kind, COALESCE(scope, ''))
+    WHERE kind IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS server_agent_offer_suppressions_freeform
+    ON server_agent_offer_suppressions(user_id, lower(label))
+    WHERE kind IS NULL;
+`;
+
+/**
+ * Suppressions were kind-only (`kind NOT NULL`, `UNIQUE(user_id, kind)`).
+ * Rebuild the table into the scoped shape; every old row becomes a kind-wide
+ * rule (NULL scope) labelled with its kind.
+ */
+function migrateSuppressions(d: Database.Database): void {
+  const cols = d.prepare('PRAGMA table_info(server_agent_offer_suppressions)').all() as Array<{
+    name: string;
+  }>;
+  if (cols.some((c) => c.name === 'scope')) return;
+  d.transaction(() => {
+    d.exec(`
+      CREATE TABLE server_agent_offer_suppressions_scoped (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        kind TEXT,
+        scope TEXT,
+        label TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+    `);
+    const rows = d
+      .prepare('SELECT id, user_id, kind, created_at FROM server_agent_offer_suppressions')
+      .all() as Array<{ id: string; user_id: string; kind: string; created_at: string }>;
+    const insert = d.prepare(
+      `INSERT INTO server_agent_offer_suppressions_scoped (id, user_id, kind, scope, label, created_at)
+       VALUES (?, ?, ?, NULL, ?, ?)`,
+    );
+    for (const r of rows)
+      insert.run(r.id, r.user_id, r.kind, proactiveKindLabel(r.kind), r.created_at);
+    d.exec(`
+      DROP TABLE server_agent_offer_suppressions;
+      ALTER TABLE server_agent_offer_suppressions_scoped RENAME TO server_agent_offer_suppressions;
+    `);
+  })();
+}
+
+/** Fill `subject_scope` on offers stored before the column existed. */
+function backfillOfferScopes(d: Database.Database): void {
+  const rows = d
+    .prepare(
+      'SELECT id, kind, target_json, fact_json FROM server_agent_offers WHERE subject_scope IS NULL',
+    )
+    .all() as Array<{ id: string; kind: string; target_json: string; fact_json: string }>;
+  const update = d.prepare('UPDATE server_agent_offers SET subject_scope = ? WHERE id = ?');
+  d.transaction(() => {
+    for (const r of rows) {
+      if (!isProactiveOfferKind(r.kind)) continue;
+      const fact = parseJson<Record<string, unknown>>(r.fact_json, {});
+      const scope = subjectScopeOf({
+        kind: r.kind,
+        target: parseJson<ProactiveOfferTarget>(r.target_json, {}),
+        detail: objectOrEmpty(fact.detail),
+        summary: typeof fact.summary === 'string' ? fact.summary : '',
+      });
+      if (scope) update.run(scope.scope, r.id);
+    }
+  })();
+}
+
 const initialized = new WeakSet<Database.Database>();
 
 function db(): Database.Database {
@@ -151,6 +227,12 @@ function db(): Database.Database {
         'ALTER TABLE server_agent_offers ADD COLUMN channel_pending INTEGER NOT NULL DEFAULT 0',
       );
     }
+    if (!offerCols.some((c) => c.name === 'subject_scope')) {
+      d.exec('ALTER TABLE server_agent_offers ADD COLUMN subject_scope TEXT');
+      backfillOfferScopes(d);
+    }
+    migrateSuppressions(d);
+    d.exec(SUPPRESSION_INDEXES);
     initialized.add(d);
   }
   return d;
@@ -192,6 +274,24 @@ function parseJson<T>(raw: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function objectOrEmpty(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** The subject scope of an offer (or of the input that creates one). */
+export function offerSubjectScope(offer: {
+  kind: ProactiveOfferKind;
+  target: ProactiveOfferTarget;
+  fact: Record<string, unknown>;
+}) {
+  return subjectScopeOf({
+    kind: offer.kind,
+    target: offer.target,
+    detail: objectOrEmpty(offer.fact.detail),
+    summary: typeof offer.fact.summary === 'string' ? offer.fact.summary : '',
+  });
 }
 
 function toOffer(row: OfferRow): StoredOffer {
@@ -255,8 +355,9 @@ export function insertOffer(input: InsertOfferInput): StoredOffer {
     .prepare(
       `INSERT INTO server_agent_offers
          (id, user_id, dedupe_key, kind, area, title, reason, action, urgency, status, source,
-          target_json, fact_json, created_at, updated_at, expires_at, channel_pending)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
+          target_json, fact_json, created_at, updated_at, expires_at, channel_pending,
+          subject_scope)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -275,6 +376,7 @@ export function insertOffer(input: InsertOfferInput): StoredOffer {
       nowIso,
       expiresAt,
       input.channelPending ? 1 : 0,
+      offerSubjectScope(input)?.scope ?? null,
     );
   return getOffer(input.userId, id)!;
 }
@@ -368,6 +470,7 @@ export function reopenAcceptedOffer(userId: string, id: string, now: Date): Stor
              WHEN EXISTS (
                SELECT 1 FROM server_agent_offer_suppressions s
                WHERE s.user_id = server_agent_offers.user_id AND s.kind = server_agent_offers.kind
+                 AND (s.scope IS NULL OR s.scope = server_agent_offers.subject_scope)
              ) THEN 'suppressed'
              ELSE 'open'
            END,
@@ -504,7 +607,8 @@ export function blockedDedupeKeys(userId: string, now: Date): Set<string> {
          OR (o.status = 'accepted' AND COALESCE(o.acted_at, o.updated_at) > ?)
          OR (o.status = 'suppressed' AND EXISTS (
                SELECT 1 FROM server_agent_offer_suppressions s
-               WHERE s.user_id = o.user_id AND s.kind = o.kind))
+               WHERE s.user_id = o.user_id AND s.kind = o.kind
+                 AND (s.scope IS NULL OR s.scope = o.subject_scope)))
          OR (o.status = 'dismissed' AND o.snoozed_until IS NOT NULL AND o.snoozed_until > ?)
          OR (o.status = 'expired' AND o.updated_at > ?)
        )`,
@@ -513,65 +617,146 @@ export function blockedDedupeKeys(userId: string, now: Date): Set<string> {
   return new Set(rows.map((r) => r.dedupe_key));
 }
 
+/**
+ * A messaging preference. `kind` + `scope` filter offers: a NULL scope covers
+ * the whole kind. A free-text preference (no kind) filters nothing here; the
+ * hub prompt carries its label so the assistant's own messages respect it.
+ */
 export interface Suppression {
   id: string;
-  kind: ProactiveOfferKind;
+  kind: ProactiveOfferKind | null;
+  scope: string | null;
+  label: string;
   createdAt: string;
+}
+
+interface SuppressionRow {
+  id: string;
+  kind: string | null;
+  scope: string | null;
+  label: string;
+  created_at: string;
+}
+
+function toSuppression(r: SuppressionRow): Suppression | null {
+  if (r.kind !== null && !isProactiveOfferKind(r.kind)) return null;
+  const kind = r.kind as ProactiveOfferKind | null;
+  return {
+    id: r.id,
+    kind,
+    scope: kind ? r.scope : null,
+    label: r.label || (kind ? proactiveKindLabel(kind) : ''),
+    createdAt: r.created_at,
+  };
 }
 
 export function listSuppressions(userId: string): Suppression[] {
   const rows = db()
     .prepare(
-      `SELECT id, kind, created_at FROM server_agent_offer_suppressions
-       WHERE user_id = ? ORDER BY created_at DESC`,
+      `SELECT id, kind, scope, label, created_at FROM server_agent_offer_suppressions
+       WHERE user_id = ? ORDER BY created_at DESC, rowid DESC`,
     )
-    .all(userId) as Array<{ id: string; kind: string; created_at: string }>;
-  return rows
-    .filter((r) => isProactiveOfferKind(r.kind))
-    .map((r) => ({ id: r.id, kind: r.kind as ProactiveOfferKind, createdAt: r.created_at }));
-}
-
-export function suppressedKinds(userId: string): Set<ProactiveOfferKind> {
-  return new Set(listSuppressions(userId).map((s) => s.kind));
+    .all(userId) as SuppressionRow[];
+  return rows.map(toSuppression).filter((s): s is Suppression => s !== null);
 }
 
 /**
- * Add a "Never for this kind" rule and retire the kind's open offers.
- * Returns the offers that were retired.
+ * Whether a fact (kind + subject scope) is covered by one of the user's
+ * preferences. Read once per check; the matcher is a pure lookup.
+ */
+export function suppressionMatcher(
+  userId: string,
+): (fact: { kind: ProactiveOfferKind; scope: string | null }) => boolean {
+  const kindWide = new Set<string>();
+  const scoped = new Set<string>();
+  for (const s of listSuppressions(userId)) {
+    if (!s.kind) continue;
+    if (s.scope === null) kindWide.add(s.kind);
+    else scoped.add(`${s.kind}\u0000${s.scope}`);
+  }
+  return ({ kind, scope }) =>
+    kindWide.has(kind) || (scope !== null && scoped.has(`${kind}\u0000${scope}`));
+}
+
+export interface AddSuppressionInput {
+  /** Offer kind; null for a free-text preference. */
+  kind: ProactiveOfferKind | null;
+  /** Subject scope; null covers the whole kind. Ignored without a kind. */
+  scope?: string | null;
+  /** Readable label; defaults to the kind label for a kind-wide rule. */
+  label?: string | null;
+}
+
+export const SUPPRESSION_LABEL_MAX = 200;
+
+/**
+ * Save a messaging preference and retire the open offers it covers. Saving
+ * the same kind + scope (or the same free-text label) again keeps the first
+ * row. Returns the stored preference and the offers that were retired.
  */
 export function addSuppression(
   userId: string,
-  kind: ProactiveOfferKind,
+  input: AddSuppressionInput | ProactiveOfferKind,
   now: Date,
 ): { suppression: Suppression; retired: StoredOffer[] } {
+  const spec: AddSuppressionInput = typeof input === 'string' ? { kind: input } : input;
+  const kind = spec.kind;
+  const scope = kind ? (spec.scope ?? null) : null;
+  const rawLabel = (spec.label ?? '').replace(/\s+/g, ' ').trim().slice(0, SUPPRESSION_LABEL_MAX);
+  const label = rawLabel || (kind ? proactiveKindLabel(kind) : '');
+  if (!label) throw new Error('A preference without a kind needs a label');
+  const d = db();
   const nowIso = now.toISOString();
-  db()
-    .prepare(
-      `INSERT OR IGNORE INTO server_agent_offer_suppressions (id, user_id, kind, created_at)
-       VALUES (?, ?, ?, ?)`,
-    )
-    .run(uuidv4(), userId, kind, nowIso);
-  const open = (
-    db()
-      .prepare(
-        `SELECT * FROM server_agent_offers WHERE user_id = ? AND kind = ? AND status = 'open'`,
-      )
-      .all(userId, kind) as OfferRow[]
-  ).map(toOffer);
   const retired: StoredOffer[] = [];
-  for (const offer of open) {
-    const next = transitionOffer(userId, offer.id, 'suppressed', now);
-    if (next) retired.push(next);
-  }
-  const suppression = listSuppressions(userId).find((s) => s.kind === kind)!;
+  const suppression = d.transaction(() => {
+    d.prepare(
+      `INSERT OR IGNORE INTO server_agent_offer_suppressions (id, user_id, kind, scope, label, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(uuidv4(), userId, kind, scope, label, nowIso);
+    const row = (
+      kind
+        ? d
+            .prepare(
+              `SELECT id, kind, scope, label, created_at FROM server_agent_offer_suppressions
+               WHERE user_id = ? AND kind = ? AND COALESCE(scope, '') = ?`,
+            )
+            .get(userId, kind, scope ?? '')
+        : d
+            .prepare(
+              `SELECT id, kind, scope, label, created_at FROM server_agent_offer_suppressions
+               WHERE user_id = ? AND kind IS NULL AND lower(label) = lower(?)`,
+            )
+            .get(userId, label)
+    ) as SuppressionRow;
+    if (kind) {
+      const open = (
+        d
+          .prepare(
+            `SELECT * FROM server_agent_offers
+             WHERE user_id = ? AND kind = ? AND status = 'open'
+               AND (? IS NULL OR subject_scope = ?)`,
+          )
+          .all(userId, kind, scope, scope) as OfferRow[]
+      ).map(toOffer);
+      for (const offer of open) {
+        const next = transitionOffer(userId, offer.id, 'suppressed', now);
+        if (next) retired.push(next);
+      }
+    }
+    return toSuppression(row)!;
+  })();
   return { suppression, retired };
 }
 
-/** Remove a rule by id or kind. Returns true when a row was deleted. */
+/**
+ * Remove a preference by id, or the kind-wide rule by kind name. Returns true
+ * when a row was deleted.
+ */
 export function removeSuppression(userId: string, idOrKind: string): boolean {
   const res = db()
     .prepare(
-      `DELETE FROM server_agent_offer_suppressions WHERE user_id = ? AND (id = ? OR kind = ?)`,
+      `DELETE FROM server_agent_offer_suppressions
+       WHERE user_id = ? AND (id = ? OR (kind = ? AND scope IS NULL))`,
     )
     .run(userId, idOrKind, idOrKind);
   return res.changes > 0;

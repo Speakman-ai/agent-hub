@@ -263,7 +263,7 @@ export function ServerAgentProactiveSection({
 
       {suppressions.length > 0 && (
         <div className="space-y-1" data-testid="server-agent-proactive-suppressions">
-          <div className="text-xs text-gray-400">Never offer</div>
+          <div className="text-xs text-gray-400">Don&apos;t message me about</div>
           {suppressions.map((s) => (
             <div
               key={s.id}

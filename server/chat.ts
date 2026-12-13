@@ -236,6 +236,11 @@ import { sessionHasActiveUserPreview } from './preview/preview-worktree-sync.js'
 import { syncPreviewAfterWorktreeTurnIfDirty } from './code-change-tracker.js';
 import { followCheckedOutBranch, takeBranchFollowNotice } from './session-branch-follow.js';
 import { markProactiveMessagesSeen, proactiveContextForTurn } from './proactive/prompt-context.js';
+import {
+  markMessagingPrefsSeen,
+  messagingPreferenceLabels,
+  messagingPrefsContextForTurn,
+} from './proactive/messaging-prefs-prompt.js';
 import { beginTurnTail, endTurnTail, isTurnTailPending } from './session-turn-tail.js';
 import {
   getSessionVerificationGate,
@@ -2859,8 +2864,18 @@ export function augmentChatTurnForHubMode(args: {
       agentName: args.serverAgent?.name,
       instructions: args.serverAgent?.instructions,
       channel: hubChannelForSession(sessionId),
+      messagingPreferences: hubMessagingPreferences(sessionId),
     }),
   };
+}
+
+function hubMessagingPreferences(sessionId: string): string[] {
+  try {
+    return messagingPreferenceLabels(getSessionOwner(sessionId));
+  } catch (err) {
+    console.warn(`[proactive] messaging prefs for prompt failed: ${(err as Error).message}`);
+    return [];
+  }
 }
 
 export function buildGrokHeadlessPrompt(args: {
@@ -5543,6 +5558,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (proactiveContext.notice) {
         cliContent = `${proactiveContext.notice}\n\n${cliContent}`;
       }
+      const messagingPrefsContext = isHubModeActive(session!)
+        ? messagingPrefsContextForTurn(sessionId, getSessionOwner(sessionId) ?? null, {
+            newEngineSession: isNewEngineSession,
+          })
+        : { notice: '', digest: null };
+      if (messagingPrefsContext.notice) {
+        cliContent = `${messagingPrefsContext.notice}\n\n${cliContent}`;
+      }
 
       const historyMessages = historyForBootstrap(priorMessages);
       const needsHistoryBootstrap = isNewEngineSession && historyMessages.length > 0;
@@ -6557,6 +6580,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // so this can never race ahead of a shell THIS turn starts. A spawn that
       // fails emits `error` instead and leaves the records for the next attempt.
       cliIo.onSpawned(() => clearEphemeralBackgroundBash(sessionId));
+      const prefsDigest = messagingPrefsContext.digest;
+      if (prefsDigest) {
+        cliIo.onSpawned(() => {
+          try {
+            markMessagingPrefsSeen(sessionId, prefsDigest);
+          } catch (err) {
+            console.warn(
+              `[proactive] marking messaging prefs seen failed: ${(err as Error).message}`,
+            );
+          }
+        });
+      }
       if (proactiveContext.messageIds.length > 0) {
         cliIo.onSpawned(() => {
           try {

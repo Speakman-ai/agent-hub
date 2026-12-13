@@ -62,15 +62,34 @@ export type ProactiveOfferStatus = (typeof PROACTIVE_OFFER_STATUSES)[number];
 export const PROACTIVE_URGENCIES = ['low', 'normal', 'high', 'urgent'] as const;
 export type ProactiveUrgency = (typeof PROACTIVE_URGENCIES)[number];
 
-/** What the three offer buttons send. */
-export const PROACTIVE_OFFER_ACTIONS = ['accept', 'snooze', 'never'] as const;
+/**
+ * What the offer buttons send. `never` saves a preference for this item's
+ * subject (one repo, deploy environment, sender, card); `never_kind` covers
+ * every offer of the kind.
+ */
+export const PROACTIVE_OFFER_ACTIONS = ['accept', 'snooze', 'never', 'never_kind'] as const;
 export type ProactiveOfferAction = (typeof PROACTIVE_OFFER_ACTIONS)[number];
 
 export const PROACTIVE_OFFER_BUTTON_LABELS: Record<ProactiveOfferAction, string> = {
   accept: 'Do it',
   snooze: 'Not now',
-  never: 'Never for this kind',
+  never: "Don't message me about this again",
+  never_kind: 'Never for this kind',
 };
+
+/**
+ * A saved messaging preference ("Don't message me about this again"), as
+ * `GET /api/me/server-agent/suppressions` returns it. `kind` + `scope` filter
+ * offers (a null scope covers the whole kind); a preference with no kind is
+ * free text the assistant follows from its prompt.
+ */
+export interface ProactiveMessagingPreference {
+  id: string;
+  kind: ProactiveOfferKind | null;
+  scope: string | null;
+  label: string;
+  createdAt: string;
+}
 
 /** A proactive offer as the REST API and the WebSocket event carry it. */
 export interface ProactiveOffer {

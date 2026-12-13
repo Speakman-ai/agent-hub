@@ -49,9 +49,11 @@ export function useServerAgentOffers() {
       try {
         const res = (await api.actOnServerAgentOffer(offer.id, action)) as {
           offer: ProactiveOffer;
+          retiredOfferIds?: string[];
         };
         sync.update({ offer: res.offer });
-        if (action === 'never') sync.removeKind(offer.kind);
+        if (action === 'never_kind') sync.removeKind(offer.kind);
+        else if (action === 'never') sync.removeOffers(res.retiredOfferIds ?? [offer.id]);
         return true;
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Could not update the offer.');
@@ -129,6 +131,15 @@ export function OfferCard({
           style={disabled ? styles.disabled : undefined}
         >
           <Text style={styles.linkText}>{PROACTIVE_OFFER_BUTTON_LABELS.never}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          testID="server-agent-offer-never-kind"
+          disabled={disabled}
+          onPress={() => onAct('never_kind')}
+          accessibilityRole="button"
+          style={disabled ? styles.disabled : undefined}
+        >
+          <Text style={styles.linkText}>{PROACTIVE_OFFER_BUTTON_LABELS.never_kind}</Text>
         </TouchableOpacity>
       </View>
     </View>
