@@ -1,4 +1,6 @@
 import { manualRulesField } from '@shared/utils/ruleMentions';
+import { PROACTIVE_MESSAGE_EVENT } from '@shared/utils/proactiveChannelMessage';
+import { CHANNEL_ACTIVITY_EVENTS, applyProactiveMessage } from '../utils/channelsShell';
 import { locateChatMarkdownCode as locateRuleTokens } from '../utils/hubChatInstance';
 import {
   applyNeedsInputEvent,
@@ -335,6 +337,14 @@ export function AppProvider({ children }: any) {
   // `server_agent_offer_update` WS events (owner-only on the server), fanned
   // out one by one for the same reason as reminders.
   const offerListenersRef = useRef(new Set<(event: any) => void>());
+  // Events that can change a hub channel's unread count, for the Channels list.
+  const channelActivityListenersRef = useRef(new Set<(event: any) => void>());
+  const subscribeChannelActivity = useCallback((listener: (event: any) => void) => {
+    channelActivityListenersRef.current.add(listener);
+    return () => {
+      channelActivityListenersRef.current.delete(listener);
+    };
+  }, []);
   const subscribeServerAgentOffers = useCallback((listener: (event: any) => void) => {
     offerListenersRef.current.add(listener);
     return () => {
@@ -613,7 +623,29 @@ export function AppProvider({ children }: any) {
       }
       const forActiveSession = data.sessionId && data.sessionId === activeSessionIdRef.current;
       const msgForActiveSession = data.message?.session_id === activeSessionIdRef.current;
+      if (CHANNEL_ACTIVITY_EVENTS.has(data.type)) {
+        channelActivityListenersRef.current.forEach((cb) => {
+          try {
+            cb(data);
+          } catch {
+            /* a listener throwing must not wedge the WS handler */
+          }
+        });
+      }
       switch (data.type) {
+        case PROACTIVE_MESSAGE_EVENT:
+          // Proactive findings posted in Everything. They travel only on this
+          // owner-only event, never as `message_added`.
+          if ((forActiveSession || msgForActiveSession) && data.message?.id) {
+            setMessages((prev: any) =>
+              applyProactiveMessage(
+                prev,
+                data.message,
+                data.action === 'created' ? 'created' : 'updated',
+              ),
+            );
+          }
+          break;
         case 'projects_updated':
           api
             .getProjects()
@@ -1586,7 +1618,8 @@ export function AppProvider({ children }: any) {
         case 'hubChat':
         case 'deployments':
         case 'reminders':
-        case 'serverAgent': {
+        case 'serverAgent':
+        case 'channel': {
           // Navigator-driven kinds share one param mapper (screen + params,
           // including the `pulls` PR number and the `infra` alert id).
           const nav = notificationRouteToNavigation(route);
@@ -2393,22 +2426,6 @@ export function AppProvider({ children }: any) {
     },
     [activeAgentId, activeSession, agents, projects, sessionConsultMode, sessions],
   );
-  const handleSimpleOrchestrateChange = useCallback(async (enabled: boolean) => {
-    const sid = activeSessionIdRef.current;
-    if (!sid) return;
-    const patch = enabled
-      ? { session_mode: 'orchestrate', finalize_automation: 'manual' }
-      : { session_mode: 'consult' };
-    try {
-      const updated = await api.updateSession(sid, patch);
-      setSessions((prev: any) =>
-        prev.map((s: any) => (s.id === updated.id ? { ...s, ...updated } : s)),
-      );
-      setSessionConsultMode(isSessionConsultModeEnabled(updated));
-    } catch (err: any) {
-      Alert.alert('Orchestrate', err?.message || 'Could not change Orchestrate');
-    }
-  }, []);
   const handleEngineChange = useCallback(
     async (engine: any) => {
       setSessionEngine(engine);
@@ -3109,7 +3126,6 @@ export function AppProvider({ children }: any) {
     modelConfig,
     sessionConsultMode,
     handleConsultModeChange,
-    handleSimpleOrchestrateChange,
     connected,
     reconnecting,
     isProcessing,
@@ -3192,6 +3208,7 @@ export function AppProvider({ children }: any) {
     subscribeQaUpdates,
     subscribeReminderUpdates,
     subscribeServerAgentOffers,
+    subscribeChannelActivity,
     lastGoogleChatDraftEvent,
     // Shared org todos (live refetch signal)
     lastOrgTodoEvent,

@@ -77,6 +77,7 @@ vi.mock('../components/SessionForwardCard', () => ({
   SessionForwardDock: () => null,
   SessionForwardDockContext: { Provider: ({ children }: any) => children ?? null },
   SessionForwardChatProjectContext: { Provider: ({ children }: any) => children ?? null },
+  SessionForwardInlineContext: { Provider: ({ children }: any) => children ?? null },
   createOpenForwardScanner: () => ({ scan: async () => [], reset: () => {} }),
   useDockedForwards: () => [],
 }));

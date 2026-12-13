@@ -47,6 +47,7 @@ const {
   SessionForwardSlot,
   SessionForwardDock,
   SessionForwardDockContext,
+  SessionForwardInlineContext,
   createOpenForwardScanner,
 } = await import('./SessionForwardCard');
 const { orchestrateLaunch, setOrchestrateSessionActive } =
@@ -828,5 +829,168 @@ describe('SessionForwardCard (mobile)', () => {
     const saved = [...storage.store.values()].find((value) => value.includes('sess-1'));
     expect(JSON.parse(saved!)).toMatchObject({ sessionId: 'sess-1', mode: 'manual' });
     renderer.unmount();
+  });
+});
+
+describe('Channels compact Start (mobile)', () => {
+  const has = (renderer: ReactTestRenderer, testID: string) =>
+    renderer.root.findAllByProps({ testID }).length > 0;
+  const relayForward = {
+    ...forward,
+    inlineAction: {
+      kind: 'hub_relay_start' as const,
+      forwardId: forward.forwardId,
+      projectId: 'app',
+      agentId: 'ada',
+      name: 'Fix login',
+      summary: 'Repair the redirect.',
+      mode: 'manual' as const,
+      label: 'Start build',
+    },
+  };
+  const KEY = `session-forward:hub-chat:m-1:${forward.forwardId}:0`;
+  const started = {
+    sessionId: 'sess-9',
+    agentId: 'ada',
+    projectId: 'app',
+    name: 'Fix login',
+    mode: 'manual',
+    skippedSkills: [],
+  };
+
+  beforeEach(() => {
+    dispatchSession.mockReset().mockResolvedValue(started);
+    getOrchestrateLaunch.mockReset().mockResolvedValue({
+      settings: { mode: 'manual', autoStart: false, revision: 1 },
+      cancelled: [],
+      dismissed: [],
+    });
+    storage.store.clear();
+    forwardStore.clear();
+    forwardDock.clear();
+    orchestrateLaunch.resetForTests();
+  });
+
+  function slot(inline: boolean, onOpenSession = vi.fn()) {
+    return (
+      <SessionForwardInlineContext.Provider value={inline}>
+        <SessionForwardDockContext.Provider value={false}>
+          <SessionForwardSlot
+            forward={relayForward}
+            sessionId="hub-chat"
+            messageId="m-1"
+            agents={[{ id: 'ada', name: 'Ada' }]}
+            onOpenSession={onOpenSession}
+          />
+        </SessionForwardDockContext.Provider>
+      </SessionForwardInlineContext.Provider>
+    );
+  }
+
+  it('renders one Start button in Channels and the card in Full Hub, with the same dispatch key', async () => {
+    let channels!: ReactTestRenderer;
+    await act(async () => {
+      channels = TestRenderer.create(slot(true));
+    });
+    expect(channels.root.findAllByProps({ testID: 'session-forward-card' })).toHaveLength(0);
+    expect(byId(channels, 'session-forward-inline-caption').props.children).toBe(
+      'Repair the redirect.',
+    );
+    const start = byId(channels, 'session-forward-inline-start');
+    expect(start.props.accessibilityLabel).toBe('Start build');
+    await act(async () => {
+      await start.props.onPress();
+    });
+    expect(dispatchSession).toHaveBeenCalledTimes(1);
+    expect(dispatchSession.mock.calls[0][1]).toMatchObject({ mode: 'manual', idempotencyKey: KEY });
+    expect(dispatchSession.mock.calls[0][2]).toEqual({ parentSessionId: 'hub-chat' });
+    channels.unmount();
+
+    // A fresh device: Full Hub shows the card for the same event, same key.
+    storage.store.clear();
+    forwardStore.clear();
+    let hub!: ReactTestRenderer;
+    await act(async () => {
+      hub = TestRenderer.create(slot(false));
+    });
+    expect(hub.root.findAllByProps({ testID: 'session-forward-inline-start' })).toHaveLength(0);
+    await act(async () => {
+      await byId(hub, 'session-forward').props.onPress();
+    });
+    expect(dispatchSession).toHaveBeenCalledTimes(2);
+    expect(dispatchSession.mock.calls[1][1]).toMatchObject({ idempotencyKey: KEY });
+    hub.unmount();
+  });
+
+  it('shares the started session with the card and links to it', async () => {
+    const onOpenSession = vi.fn();
+    let channels!: ReactTestRenderer;
+    await act(async () => {
+      channels = TestRenderer.create(slot(true, onOpenSession));
+    });
+    await act(async () => {
+      await byId(channels, 'session-forward-inline-start').props.onPress();
+    });
+    await act(async () => {
+      byId(channels, 'session-forward-inline-open').props.onPress();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('ada', 'sess-9');
+    channels.unmount();
+
+    // Full Hub on the same phone sees the session the Start already began.
+    let hub!: ReactTestRenderer;
+    await act(async () => {
+      hub = TestRenderer.create(slot(false));
+    });
+    expect(byId(hub, 'session-forward-open')).toBeTruthy();
+    expect(dispatchSession).toHaveBeenCalledTimes(1);
+    hub.unmount();
+  });
+
+  it('shows a forward dismissed in Full Hub as dismissed in Channels, with no Start', async () => {
+    let hub!: ReactTestRenderer;
+    await act(async () => {
+      hub = TestRenderer.create(slot(false));
+    });
+    await act(async () => {
+      byId(hub, 'session-forward-dismiss').props.onPress();
+    });
+    expect(byId(hub, 'session-forward-dismissed')).toBeTruthy();
+    hub.unmount();
+
+    let channels!: ReactTestRenderer;
+    await act(async () => {
+      channels = TestRenderer.create(slot(true));
+    });
+    expect(byId(channels, 'session-forward-inline-dismissed')).toBeTruthy();
+    expect(has(channels, 'session-forward-inline-start')).toBe(false);
+    channels.unmount();
+
+    // After a restart only the saved state on this phone remains.
+    forwardStore.clear();
+    await act(async () => {
+      channels = TestRenderer.create(slot(true));
+    });
+    expect(byId(channels, 'session-forward-inline-dismissed')).toBeTruthy();
+    expect(has(channels, 'session-forward-inline-start')).toBe(false);
+    channels.unmount();
+    expect(dispatchSession).not.toHaveBeenCalled();
+  });
+
+  it('shows a forward dismissed on another device as dismissed', async () => {
+    getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: false, revision: 1 },
+      cancelled: [KEY],
+      dismissed: [KEY],
+    });
+    let channels!: ReactTestRenderer;
+    await act(async () => {
+      channels = TestRenderer.create(slot(true));
+    });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(storage.store.size).toBe(0);
+    expect(byId(channels, 'session-forward-inline-dismissed')).toBeTruthy();
+    expect(has(channels, 'session-forward-inline-start')).toBe(false);
+    channels.unmount();
   });
 });

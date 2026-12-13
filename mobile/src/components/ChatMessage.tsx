@@ -1,6 +1,7 @@
 import { parseLocalShipUrl } from '@shared/utils/localShipRef';
 import React, { memo, useCallback, useMemo, useState } from 'react';
 import { HubChatMessageBody, HubChatPlainTextWithRefs, hasHubChatRefTokens } from './HubChatRefs';
+import type { HubChatResolvedRef } from '@shared/utils/hubChatRefs';
 import {
   View,
   Text,
@@ -571,6 +572,13 @@ function ChatMessage({
       { text: 'Cancel', style: 'cancel' },
     ]);
   }, [offerCheck, copyMessage, message.id, onOpenSession]);
+  // Session chips in an assistant reply (a relay result's link) open that session.
+  const openSessionRef = useCallback(
+    (ref: HubChatResolvedRef) => {
+      if (ref.kind === 'session' && ref.agentId) onOpenSession?.(ref.agentId, ref.targetId);
+    },
+    [onOpenSession],
+  );
   if (isSystem) {
     const timelineBlock = renderTimelineSystemMessage(message, {
       hosted,
@@ -701,7 +709,11 @@ function ChatMessage({
         ) : (
           <>
             {assistantBlocks.stripped && hasHubChatRefTokens(assistantBlocks.stripped) ? (
-              <HubChatMessageBody body={assistantBlocks.stripped} style={markdownStyles} />
+              <HubChatMessageBody
+                body={assistantBlocks.stripped}
+                style={markdownStyles}
+                onOpenRef={onOpenSession ? openSessionRef : undefined}
+              />
             ) : assistantBlocks.stripped ? (
               <Markdown style={markdownStyles as any} rules={selectableMarkdownRules}>
                 {assistantBlocks.stripped}

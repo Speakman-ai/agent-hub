@@ -1838,6 +1838,27 @@ export const api = {
   },
   getMyWork: () => fetchJSON('/me/work'),
   getHubSession: () => fetchJSON('/me/hub-session'),
+  // The caller's hub channels (Everything first). Each is its own hub session.
+  hubChannels: {
+    list: () => fetchJSON('/me/channels'),
+    create: (body: { name: string; focus?: string | null }) =>
+      fetchJSON('/me/channels', { method: 'POST', body: JSON.stringify(body) }),
+    update: (id: string, body: { name?: string; focus?: string | null }) =>
+      fetchJSON(`/me/channels/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    // 204 with no body: the empty-body parse error is the success case.
+    archive: (id: string) =>
+      fetchJSON(`/me/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(
+        (err: unknown) => {
+          if (err instanceof SyntaxError) return null;
+          throw err;
+        },
+      ),
+    markRead: (id: string) =>
+      fetchJSON(`/me/channels/${encodeURIComponent(id)}/read`, { method: 'POST' }),
+  },
   // Settings → Browser Profiles: the caller's saved agent sign-ins.
   getMyBrowserProfiles: (): Promise<{ profiles: BrowserProfileWire[] }> =>
     fetchJSON('/me/browser-profiles'),

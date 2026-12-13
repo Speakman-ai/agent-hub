@@ -23,8 +23,7 @@ import KanbanCardTemplatesScreen from './src/screens/KanbanCardTemplatesScreen';
 import DashboardScreen from './src/screens/DashboardScreen';
 import DashboardHomeScreen from './src/screens/DashboardHomeScreen';
 import HubScreen from './src/screens/HubScreen';
-import SimpleChatsScreen from './src/screens/SimpleChatsScreen';
-import SimpleChatScreen from './src/screens/SimpleChatScreen';
+import ChannelsScreen from './src/screens/ChannelsScreen';
 import { readShellMode } from './src/utils/simpleShell';
 import TodosScreen from './src/screens/TodosScreen';
 import NotificationsScreen from './src/screens/NotificationsScreen';
@@ -256,8 +255,8 @@ function AppContent() {
           >
             <Stack.Screen name="Chat" component={ChatScreen} />
             <Stack.Screen name="Hub" component={HubScreen} />
-            <Stack.Screen name="Simple" component={SimpleChatsScreen} />
-            <Stack.Screen name="SimpleChat" component={SimpleChatScreen} />
+            {/* Channels. The route keeps its stored name so a saved Simple mode opens it. */}
+            <Stack.Screen name="Simple" component={ChannelsScreen} />
             <Stack.Screen name="Home" component={DashboardHomeScreen} />
             <Stack.Screen name="Dashboard" component={DashboardScreen} />
             <Stack.Screen name="Todos" component={TodosScreen} />
