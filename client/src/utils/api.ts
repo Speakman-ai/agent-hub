@@ -2,7 +2,7 @@ import { saveProjectSettings } from '../../../shared/utils/settingsScopes';
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
 import type { SectionRunner } from '@shared/utils/sessionRunSections';
 import type {
-  ForwardCardRef,
+  ForwardCardCancel,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
 import { gatewayProjectHeaders } from './gatewayProject';
@@ -2991,7 +2991,7 @@ export const api = {
       `/sessions/${encodeURIComponent(sessionId)}/orchestrate-launch`,
       { method: 'PUT', body: JSON.stringify(patch) },
     ),
-  cancelOrchestrateAutoStart: (sessionId: string, card: ForwardCardRef) =>
+  cancelOrchestrateAutoStart: (sessionId: string, card: ForwardCardCancel) =>
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/orchestrate-launch/cancel`, {
       method: 'POST',
       body: JSON.stringify(card),

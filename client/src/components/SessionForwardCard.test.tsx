@@ -63,6 +63,7 @@ describe('SessionForwardCard', () => {
   beforeEach(() => {
     dispatchSession.mockReset();
     cancelOrchestrateAutoStart.mockReset().mockResolvedValue({});
+    getOrchestrateLaunch.mockReset();
     localStorage.clear();
     forwardStore.clear();
     forwardDock.clear();
@@ -76,10 +77,12 @@ describe('SessionForwardCard', () => {
     fireEvent.click(screen.getByTestId('session-forward-dismiss'));
     await waitFor(() => expect(screen.getByTestId('session-forward-dismissed')).toBeTruthy());
     // Auto start must not start a dismissed card later either.
+    // Saved on the server as a dismiss, so other devices hide it too.
     expect(cancelOrchestrateAutoStart).toHaveBeenCalledWith('chat-1', {
       messageId: 'm-1',
       forwardId: 'fwd-test',
       occurrence: 0,
+      dismissed: true,
     });
     expect(screen.queryByTestId('session-forward')).toBeNull();
     expect(dispatchSession).not.toHaveBeenCalled();
@@ -519,6 +522,34 @@ describe('SessionForwardCard', () => {
       expect(
         screen.getByTestId('message-1').querySelector('[data-testid="session-forward-open"]'),
       ).toBeTruthy();
+    });
+
+    it('stays closed on a device that did not dismiss it, from the server record', async () => {
+      // Nothing in this browser's storage: the card was dismissed elsewhere.
+      getOrchestrateLaunch.mockResolvedValue({
+        settings: { mode: 'manual', autoStart: false, revision: 1 },
+        cancelled: [CARD_KEY],
+        dismissed: [CARD_KEY],
+      });
+      render(chat('a later reply'));
+      await waitFor(() => expect(screen.getByTestId('session-forward-dismissed')).toBeTruthy());
+      expect(getOrchestrateLaunch).toHaveBeenCalledWith('chat-1');
+      expect(screen.queryByTestId('session-forward-dock')).toBeNull();
+      expect(forwardDock.snapshot()).toHaveLength(0);
+      expect(screen.getByTestId('message-1').textContent).toContain('Dismissed');
+    });
+
+    it('keeps a card open whose auto start was only cancelled', async () => {
+      getOrchestrateLaunch.mockResolvedValue({
+        settings: { mode: 'manual', autoStart: false, revision: 1 },
+        cancelled: [CARD_KEY],
+        dismissed: [],
+      });
+      render(chat('a later reply'));
+      await waitFor(() => expect(getOrchestrateLaunch).toHaveBeenCalledWith('chat-1'));
+      await act(async () => {});
+      expect(screen.queryByTestId('session-forward-dismissed')).toBeNull();
+      expect(screen.getByTestId('session-forward-dock')).toBeTruthy();
     });
 
     it('does not pin a card in a streaming message or a chat without a dock', () => {

@@ -408,8 +408,8 @@ export class OrchestrateAutoStarter {
   }
 
   /** Stop a card's countdown and remember the cancel. */
-  cancel(dispatchKey: string): void {
-    this.deps.store.cancel(dispatchKey);
+  cancel(dispatchKey: string, opts: { dismissed?: boolean } = {}): void {
+    this.deps.store.cancel(dispatchKey, opts);
     this.clear(dispatchKey);
   }
 

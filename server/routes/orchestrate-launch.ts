@@ -71,6 +71,10 @@ const OrchestrateLaunchResponse = z.object({
   cancelled: z.array(z.string()).openapi({
     description: 'Dispatch keys of cards whose auto start was cancelled on any device.',
   }),
+  dismissed: z.array(z.string()).openapi({
+    description:
+      'Dispatch keys of cards the person dismissed on any device. Clients hide these cards; a subset of cancelled.',
+  }),
   pending: z
     .array(
       z.object({
@@ -122,6 +126,10 @@ export const CancelOrchestrateAutoStartBody = z
     messageId: z.union([z.string().min(1), z.number().int()]),
     forwardId: z.string().min(1).max(256),
     occurrence: z.number().int().min(0).max(1000),
+    dismissed: z.boolean().optional().openapi({
+      description:
+        'True when the person dismissed the card, so every client hides it. Without it only the countdown stops and the card stays open.',
+    }),
   })
   .strict();
 
@@ -172,7 +180,7 @@ registerPath({
   path: '/api/sessions/{sessionId}/orchestrate-launch/cancel',
   summary: "Cancel a forward card's auto start",
   description:
-    'Stops the server countdown for the card for good (a manual press still starts it) and broadcasts `orchestrate_auto_start_cancelled` so open clients update the card.',
+    'Stops the server countdown for the card for good (a manual press still starts it) and broadcasts `orchestrate_auto_start_cancelled` so open clients update the card. With `dismissed: true` the card is also closed on every client and device. Works in any chat, not only Orchestrate.',
   tags: ['Sessions'],
   request: {
     params: SessionIdParam,
@@ -245,6 +253,7 @@ export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRou
       settings: ctx.store.getSettings(ctx.session.id),
       launched: ctx.store.listLaunched(ctx.session.id, ctx.session.owner_user_id ?? null),
       cancelled: ctx.store.listCancelled(ctx.session.id),
+      dismissed: ctx.store.listDismissed(ctx.session.id),
       pending: getOrchestrateAutoStarter()?.pendingCountdowns(ctx.session.id) ?? [],
       epicWorkerModes: epicWorkerLevelsForManager(stmts, ctx.session.id, findProject),
       ...epicRunTargetField(ctx.session.id),
@@ -283,19 +292,21 @@ export default function createOrchestrateLaunchRoutes(deps: OrchestrateLaunchRou
         res.status(400).json({ error: 'Invalid card', issues: parsed.error.issues });
         return;
       }
-      const dispatchKey = sessionForwardDispatchKey({ sessionId: ctx.session.id, ...parsed.data });
+      const { dismissed, ...card } = parsed.data;
+      const dispatchKey = sessionForwardDispatchKey({ sessionId: ctx.session.id, ...card });
       if (!dispatchKey) {
         res.status(400).json({ error: 'Invalid card' });
         return;
       }
       const starter = getOrchestrateAutoStarter();
-      if (starter) starter.cancel(dispatchKey);
-      else ctx.store.cancel(dispatchKey);
+      if (starter) starter.cancel(dispatchKey, { dismissed });
+      else ctx.store.cancel(dispatchKey, { dismissed });
       broadcast?.({
         type: ORCHESTRATE_AUTO_START_CANCELLED_EVENT,
         sessionId: ctx.session.id,
         ownerUserId: ctx.session.owner_user_id ?? null,
         dispatchKey,
+        ...(dismissed ? { dismissed: true } : {}),
       });
       res.json({ dispatchKey });
     },

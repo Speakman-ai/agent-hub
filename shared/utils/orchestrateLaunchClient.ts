@@ -55,10 +55,15 @@ export interface ForwardCardRef {
   occurrence: number;
 }
 
+/** Cancel request body: `dismissed` closes the card on every device too. */
+export type ForwardCardCancel = ForwardCardRef & { dismissed?: boolean };
+
 export interface OrchestrateLaunchSnapshot {
   settings: { mode: SessionForwardMode; autoStart: boolean; revision: number };
   launched?: Array<ServerStartedForward & { dispatchKey: string }>;
   cancelled?: string[];
+  /** Cards the person dismissed; every client hides them. */
+  dismissed?: string[];
   pending?: Array<{ dispatchKey: string; remainingMs: number; waiting?: string }>;
   /** Per kanban card, the level the chat's epic starts its worker at; null outside an epic. */
   epicWorkerModes?: Record<string, string> | null;
@@ -91,7 +96,7 @@ export interface OrchestrateLaunchApi {
     sessionId: string,
     patch: { mode?: SessionForwardMode; autoStart?: boolean },
   ): Promise<{ settings?: OrchestrateLaunchSnapshot['settings'] }>;
-  cancelOrchestrateAutoStart(sessionId: string, card: ForwardCardRef): Promise<unknown>;
+  cancelOrchestrateAutoStart(sessionId: string, card: ForwardCardCancel): Promise<unknown>;
 }
 
 type UseSyncExternalStore = <T>(
@@ -137,6 +142,12 @@ export function createOrchestrateLaunchClient(deps: {
   const epicCardsRequested = new Set<string>();
   const started = new Map<string, ServerStartedForward>();
   const cancelled = new Set<string>();
+  const dismissed = new Set<string>();
+  // Chats whose launch state a forward card asked for and that loaded, or are loading.
+  const ensured = new Set<string>();
+  // Every chat a forward card asked for, kept even when the load failed, so a
+  // reconnect retries it.
+  const requested = new Set<string>();
   // When the server will start each card, on this device's clock.
   const deadlines = new Map<string, number>();
   // Why the server is retrying a card instead of counting down to its start.
@@ -208,9 +219,10 @@ export function createOrchestrateLaunchClient(deps: {
     notify(dispatchKey);
   }
 
-  function markCancelled(dispatchKey: string): void {
+  function markCancelled(dispatchKey: string, isDismissed = false): void {
     if (!dispatchKey) return;
     cancelled.add(dispatchKey);
+    if (isDismissed) dismissed.add(dispatchKey);
     deadlines.delete(dispatchKey);
     waiting.delete(dispatchKey);
     notify(dispatchKey);
@@ -246,6 +258,7 @@ export function createOrchestrateLaunchClient(deps: {
         markStarted(dispatchKey, record);
       }
       for (const dispatchKey of snapshot.cancelled ?? []) markCancelled(dispatchKey);
+      for (const dispatchKey of snapshot.dismissed ?? []) markCancelled(dispatchKey, true);
       // Countdowns can go either way, so the snapshot settles only the ones no
       // event has touched since the request went out.
       const pending = (snapshot.pending ?? []).filter((p) => !touched.has(p.dispatchKey));
@@ -278,7 +291,12 @@ export function createOrchestrateLaunchClient(deps: {
    * follows it.
    */
   function refreshAll(): Promise<void> {
-    const chats = new Set<string>([...settings.keys(), ...orchestrating, ...loads.keys()]);
+    const chats = new Set<string>([
+      ...settings.keys(),
+      ...orchestrating,
+      ...loads.keys(),
+      ...requested,
+    ]);
     for (const key of deadlines.keys()) {
       const chat = parseSessionForwardDispatchKey(key)?.sessionId;
       if (chat) chats.add(chat);
@@ -306,11 +324,40 @@ export function createOrchestrateLaunchClient(deps: {
       applySettings(sessionId, response?.settings);
     },
 
-    /** Stop the server countdown for a card. Rejects when the server did not take it. */
-    async cancel(sessionId: string, card: ForwardCardRef): Promise<void> {
-      await api.cancelOrchestrateAutoStart(sessionId, card);
-      const key = sessionForwardDispatchKey({ sessionId, ...card });
-      if (key) markCancelled(key);
+    /**
+     * Load a chat's launch state once, for a forward card in any chat (not
+     * only Orchestrate), so a card dismissed on another device stays closed.
+     * Reconnects refresh it through refreshAll.
+     */
+    ensureLoaded(sessionId: string | null | undefined): void {
+      if (!sessionId || ensured.has(sessionId)) return;
+      ensured.add(sessionId);
+      requested.add(sessionId);
+      void load(sessionId).catch(() => {
+        ensured.delete(sessionId);
+      });
+    },
+
+    /**
+     * Stop the server countdown for a card; with `dismissed` also close it on
+     * every device. Rejects when the server did not take it.
+     */
+    async cancel(
+      sessionId: string,
+      card: ForwardCardRef,
+      opts: { dismissed?: boolean } = {},
+    ): Promise<void> {
+      const ref: ForwardCardRef = {
+        messageId: card.messageId,
+        forwardId: card.forwardId,
+        occurrence: card.occurrence,
+      };
+      await api.cancelOrchestrateAutoStart(
+        sessionId,
+        opts.dismissed ? { ...ref, dismissed: true } : ref,
+      );
+      const key = sessionForwardDispatchKey({ sessionId, ...ref });
+      if (key) markCancelled(key, !!opts.dismissed);
     },
 
     /** Feed any WebSocket event; the four launch events are picked out here. */
@@ -343,7 +390,7 @@ export function createOrchestrateLaunchClient(deps: {
           break;
         }
         case ORCHESTRATE_AUTO_START_CANCELLED_EVENT:
-          markCancelled(key);
+          markCancelled(key, event.dismissed === true);
           break;
         case ORCHESTRATE_AUTO_START_ENDED_EVENT:
           dropCountdown(key);
@@ -448,6 +495,17 @@ export function createOrchestrateLaunchClient(deps: {
       );
     },
 
+    /** True once the person dismissed this card on any device. */
+    useDismissed(dispatchKey: string | null): boolean {
+      return useSyncExternalStore(
+        (listener) => subscribe(dispatchKey, listener),
+        () => Boolean(dispatchKey && dismissed.has(dispatchKey)),
+        () => false,
+      );
+    },
+    isDismissed: (dispatchKey: string | null): boolean =>
+      Boolean(dispatchKey && dismissed.has(dispatchKey)),
+
     /** The session the server started for this card, or null. */
     useStarted(dispatchKey: string | null): ServerStartedForward | null {
       return useSyncExternalStore(
@@ -481,6 +539,9 @@ export function createOrchestrateLaunchClient(deps: {
       epicCardsRequested.clear();
       started.clear();
       cancelled.clear();
+      dismissed.clear();
+      ensured.clear();
+      requested.clear();
       deadlines.clear();
       waiting.clear();
       loads.clear();
