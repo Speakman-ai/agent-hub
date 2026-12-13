@@ -31,10 +31,13 @@ export function buildHubModePreamble(args: {
   agentName?: string | null;
   /** The user's own instructions, appended after the built-in ones. */
   instructions?: string | null;
+  /** The channel this hub session backs; its focus line scopes this thread. */
+  channel?: { name: string; focus: string | null } | null;
 }): string {
   const { browserToolsEnabled = true } = args;
   const agentName = args.agentName?.trim() || DEFAULT_SERVER_AGENT_NAME;
   const instructions = args.instructions?.trim() || '';
+  const channelFocus = args.channel?.focus?.trim() || '';
   const browserLine = browserToolsEnabled
     ? 'The `browser` ReAct tool is available, but **do not scrape Agent Hub itself** — use Hub API wrappers (`ah-api.sh`, `board.sh`, `wiki-search.sh`, `server.sh`) for Hub data. Use `browser` only for external sites the user asks about.'
     : 'Host browser tools are turned **off** for this agent. Use Hub API wrappers and `web` / `wiki` ReAct tools.';
@@ -99,6 +102,15 @@ export function buildHubModePreamble(args: {
     '}',
     '```',
     '',
+    ...(channelFocus
+      ? [
+          `### Channel: ${args.channel?.name}`,
+          '',
+          `The user opened this channel for: ${channelFocus}`,
+          'Keep this thread on that focus.',
+          '',
+        ]
+      : []),
     ...(instructions
       ? [
           '### Instructions from the user',

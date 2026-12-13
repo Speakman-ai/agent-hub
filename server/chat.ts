@@ -299,6 +299,7 @@ import {
   buildSidebarSeedContext,
 } from './session-sidebar.js';
 import { buildHubModePreamble } from './hub-mode-prompt.js';
+import { hubChannelForSession } from './hub-channels.js';
 import { launchCancelDecision, type ModeSnapshot } from './session-chat-cancel.js';
 import {
   isSkillBuilderModeActive,
@@ -2848,6 +2849,7 @@ export function augmentChatTurnForHubMode(args: {
       browserToolsEnabled: args.browserToolsEnabled ?? true,
       agentName: args.serverAgent?.name,
       instructions: args.serverAgent?.instructions,
+      channel: hubChannelForSession(sessionId),
     }),
   };
 }

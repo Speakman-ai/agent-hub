@@ -15565,6 +15565,71 @@ components:
         - defaultName
         - effectiveName
       description: The caller's Server Agent name, instructions and added skills.
+    MeHubChannel:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Stable channel id. Survives clearing Everything.
+        sessionId:
+          type: string
+          description: The hub session (session_mode=hub) behind this channel.
+        name:
+          type: string
+        focus:
+          type: string
+          nullable: true
+        isMain:
+          type: boolean
+          description: True only for Everything.
+        createdAt:
+          type: string
+        lastMessageAt:
+          type: string
+          description: Latest message time, or the creation time when empty.
+        unreadCount:
+          type: integer
+          description: Assistant messages since the channel was last marked read.
+        needsInput:
+          type: boolean
+        needsInputKind:
+          type: string
+          nullable: true
+          enum:
+            - question
+            - credential
+            - approval
+            - sign_in
+            - review_disputed
+            - null
+      required:
+        - id
+        - sessionId
+        - name
+        - focus
+        - isMain
+        - createdAt
+        - lastMessageAt
+        - unreadCount
+        - needsInput
+        - needsInputKind
+      description: One of the caller's hub-assistant threads.
+    MeHubChannelResponse:
+      type: object
+      properties:
+        channel:
+          $ref: "#/components/schemas/MeHubChannel"
+      required:
+        - channel
+    MeHubChannelList:
+      type: object
+      properties:
+        channels:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeHubChannel"
+      required:
+        - channels
     NotificationPreferencesErrorResponse:
       type: object
       properties:
@@ -57675,7 +57740,7 @@ paths:
       tags:
         - Hub
       summary: Clear Hub assistant chat history
-      description: Archives the current Hub chat and creates a fresh empty session with the caller's Hub engine/model. Message history is recoverable from the archived session for 24h.
+      description: "Resets the main channel (Everything): archives its current Hub chat and binds a fresh empty session with the caller's Hub engine/model to the same channel id. Message history is recoverable from the archived session for 24h."
       responses:
         "200":
           description: New empty Hub session.
@@ -57795,6 +57860,181 @@ paths:
                   - projects
         "401":
           description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+  /api/me/channels:
+    get:
+      tags:
+        - Hub
+      summary: List the caller's hub channels
+      description: Main channel (Everything) first, then by lastMessageAt descending. Archived channels are omitted. Everything is created on first call, adopting an existing Hub session in place.
+      responses:
+        "200":
+          description: Channels.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubChannelList"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+    post:
+      tags:
+        - Hub
+      summary: Create a hub channel
+      description: Creates a new hub-assistant thread backed by its own Hub session. The focus line is added to that channel's prompt only.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 60
+                focus:
+                  type: string
+                  nullable: true
+                  maxLength: 500
+              required:
+                - name
+      responses:
+        "201":
+          description: Created channel.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubChannelResponse"
+        "400":
+          description: Missing or too-long name, the reserved name Everything, or a too-long focus.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+  /api/me/channels/{id}:
+    patch:
+      tags:
+        - Hub
+      summary: Rename a hub channel or edit its focus
+      description: Everything keeps its name and stays main; its focus can be edited.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 60
+                focus:
+                  type: string
+                  nullable: true
+                  maxLength: 500
+                isMain:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated channel.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubChannelResponse"
+        "400":
+          description: Invalid fields, renaming Everything, or changing isMain.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+        "404":
+          description: No live channel with this id for the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+    delete:
+      tags:
+        - Hub
+      summary: Archive a hub channel
+      description: Hides the channel and stops its running turn. Everything cannot be archived.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+      responses:
+        "204":
+          description: Archived.
+        "400":
+          description: Everything cannot be archived.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+        "404":
+          description: No live channel with this id for the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+  /api/me/channels/{id}/read:
+    post:
+      tags:
+        - Hub
+      summary: Mark a hub channel read
+      description: Sets unreadCount to 0. Assistant messages after this count again.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Channel after marking read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubChannelResponse"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeHubErrorResponse"
+        "404":
+          description: No live channel with this id for the caller.
           content:
             application/json:
               schema:

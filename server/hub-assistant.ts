@@ -16,6 +16,7 @@ import {
   HUB_PROJECT_ID,
   HUB_SESSION_MODE,
   HUB_SESSION_NAME,
+  MAIN_HUB_CHANNEL_NAME,
 } from '../shared/utils/hub.js';
 import { defaultModelForEngine } from './config.js';
 import { resolveEffectiveEngineAndModel } from './effective-model.js';
@@ -30,7 +31,21 @@ import {
 import { setSessionOwner } from './session-ownership.js';
 import { getUserPreferencesRow, type ServerAgentPrefs } from './user-preferences-store.js';
 import { HUB_SKILL_IDS } from './hub-mode-prompt.js';
-import type { Agent, AppConfig, BroadcastFn, Project, SessionRow, Stmts } from './types.js';
+import {
+  getMainHubChannel,
+  hubChannelSessionIds,
+  insertHubChannel,
+  rebindHubChannelSession,
+} from './hub-channels-store.js';
+import type {
+  Agent,
+  AppConfig,
+  BroadcastFn,
+  HubChannelRow,
+  Project,
+  SessionRow,
+  Stmts,
+} from './types.js';
 
 /** Retired Hub pane sessions — never treat these as the live Assistant chat. */
 const LEGACY_TROUBLESHOOT_SESSION_NAME = 'Troubleshooting';
@@ -148,37 +163,41 @@ export function ensureHubAssistantAgent(): Agent {
   return agent;
 }
 
-function liveNamedHubSession(
-  stmts: Stmts,
-  userId: string,
-  agentId: string,
-  name: string,
-): SessionRow | null {
-  const rows = stmts.getSessions.all(agentId) as SessionRow[];
+function isLiveHubRow(row: SessionRow, userId: string): boolean {
   return (
-    rows.find(
-      (row) =>
-        row.owner_user_id === userId &&
-        row.name === name &&
-        (row.session_mode === HUB_SESSION_MODE || !row.session_mode) &&
-        !row.deleted_at,
-    ) ?? null
+    row.owner_user_id === userId &&
+    (row.session_mode === HUB_SESSION_MODE || !row.session_mode) &&
+    !row.deleted_at
   );
 }
 
-function liveHubSessionForUser(stmts: Stmts, userId: string, agentId: string): SessionRow | null {
-  const named = liveNamedHubSession(stmts, userId, agentId, HUB_SESSION_NAME);
-  if (named) return named;
-  const rows = stmts.getSessions.all(agentId) as SessionRow[];
-  return (
-    rows.find(
-      (row) =>
-        row.owner_user_id === userId &&
-        row.name !== LEGACY_TROUBLESHOOT_SESSION_NAME &&
-        (row.session_mode === HUB_SESSION_MODE || !row.session_mode) &&
-        !row.deleted_at,
-    ) ?? null
+/**
+ * The hub session that predates channels: the user's live session named
+ * HUB_SESSION_NAME, else any other live hub session that no channel claims
+ * (retired Troubleshooting panes excluded).
+ */
+function unclaimedLegacyHubSession(
+  stmts: Stmts,
+  userId: string,
+  agentId: string,
+): SessionRow | null {
+  const claimed = hubChannelSessionIds(userId);
+  const rows = (stmts.getSessions.all(agentId) as SessionRow[]).filter(
+    (row) => isLiveHubRow(row, userId) && !claimed.has(row.id),
   );
+  return (
+    rows.find((row) => row.name === HUB_SESSION_NAME) ??
+    rows.find((row) => row.name !== LEGACY_TROUBLESHOOT_SESSION_NAME) ??
+    null
+  );
+}
+
+/** The live session behind the user's Everything channel, or null. */
+function liveMainHubSession(stmts: Stmts, userId: string): SessionRow | null {
+  const main = getMainHubChannel(userId);
+  if (!main) return null;
+  const session = stmts.getSession.get(main.session_id) as SessionRow | undefined;
+  return session && isLiveHubRow(session, userId) ? session : null;
 }
 
 /** The user's Server Agent name and instructions; null when unset or unreadable. */
@@ -256,29 +275,69 @@ export interface HubSessionArgs {
   config?: AppConfig;
 }
 
+/**
+ * Resolve (and if needed create) the user's Everything channel and its live
+ * hub session. A hub session that predates channels is adopted in place, so
+ * its history stays and no second session is made.
+ */
+export function ensureMainHubChannel(args: HubSessionArgs): {
+  agent: Agent;
+  channel: HubChannelRow;
+  session: SessionRow;
+  created: boolean;
+} {
+  const agent = ensureHubAssistantAgent();
+  const main = getMainHubChannel(args.userId);
+  let session = liveMainHubSession(args.stmts, args.userId);
+  let created = false;
+  if (!session) {
+    session = unclaimedLegacyHubSession(args.stmts, args.userId, agent.id);
+    if (session && session.session_mode !== HUB_SESSION_MODE) {
+      args.stmts.updateSessionMode.run(HUB_SESSION_MODE, session.id);
+      session.session_mode = HUB_SESSION_MODE;
+    }
+    if (!session) {
+      session = createHubOwnedSession(
+        args.stmts,
+        agent,
+        args.userId,
+        HUB_SESSION_NAME,
+        args.config,
+      );
+      created = true;
+    }
+    if (main) rebindHubChannelSession(main.id, session.id);
+  }
+  const channel =
+    (main ? getMainHubChannel(args.userId) : null) ??
+    insertHubChannel({
+      ownerUserId: args.userId,
+      sessionId: session.id,
+      name: MAIN_HUB_CHANNEL_NAME,
+      isMain: true,
+    });
+  return {
+    agent,
+    channel,
+    session: alignSessionToHubPick(args.stmts, session, args.config, args.userId),
+    created,
+  };
+}
+
+/** The user's main hub session (the Everything channel). */
 export function getOrCreateHubSession(args: HubSessionArgs): {
   agent: Agent;
   session: SessionRow;
   created: boolean;
 } {
+  const { agent, session, created } = ensureMainHubChannel(args);
+  return { agent, session, created };
+}
+
+/** A fresh hub session for a non-main channel. */
+export function createHubChannelSession(args: HubSessionArgs & { name: string }): SessionRow {
   const agent = ensureHubAssistantAgent();
-  const existing = liveHubSessionForUser(args.stmts, args.userId, agent.id);
-  if (existing) {
-    if (existing.session_mode !== HUB_SESSION_MODE) {
-      args.stmts.updateSessionMode.run(HUB_SESSION_MODE, existing.id);
-      existing.session_mode = HUB_SESSION_MODE;
-    }
-    return {
-      agent,
-      session: alignSessionToHubPick(args.stmts, existing, args.config, args.userId),
-      created: false,
-    };
-  }
-  return {
-    agent,
-    session: createHubOwnedSession(args.stmts, agent, args.userId, HUB_SESSION_NAME, args.config),
-    created: true,
-  };
+  return createHubOwnedSession(args.stmts, agent, args.userId, args.name, args.config);
 }
 
 export function liveHubSessionsForUser(stmts: Stmts, userId: string): SessionRow[] {
@@ -307,32 +366,50 @@ export function applyHubEngineAndModelToLiveSessions(args: {
   return ids;
 }
 
+type ProcessMap = Map<string, { kill: (signal?: NodeJS.Signals) => void }>;
+
+/** Stop a hub session's running CLI turn, if any. Best-effort. */
+export function stopHubSessionProcess(activeProcesses: ProcessMap | undefined, id: string): void {
+  const proc = activeProcesses?.get(id);
+  if (!proc) return;
+  try {
+    proc.kill('SIGTERM');
+  } catch {
+    /* best-effort */
+  }
+  activeProcesses?.delete(id);
+}
+
+/**
+ * Reset Everything: the current session is soft-deleted (history leaves the
+ * chat, as before channels) and a fresh empty session takes its place under
+ * the same channel id.
+ */
 export function clearHubChatSession(
   args: HubSessionArgs & {
-    activeProcesses?: Map<string, { kill: (signal?: NodeJS.Signals) => void }>;
+    activeProcesses?: ProcessMap;
     broadcast?: BroadcastFn;
   },
 ): { agent: Agent; session: SessionRow; clearedSessionId: string | null } {
-  const existing = liveHubSessionForUser(args.stmts, args.userId, ensureHubAssistantAgent().id);
-  if (!existing) {
-    const created = getOrCreateHubSession(args);
-    return { agent: created.agent, session: created.session, clearedSessionId: null };
+  const ensured = ensureMainHubChannel(args);
+  if (ensured.created) {
+    return { agent: ensured.agent, session: ensured.session, clearedSessionId: null };
   }
-  const proc = args.activeProcesses?.get(existing.id);
-  if (proc) {
-    try {
-      proc.kill('SIGTERM');
-    } catch {
-      /* best-effort */
-    }
-    args.activeProcesses?.delete(existing.id);
-  }
+  const existing = ensured.session;
+  stopHubSessionProcess(args.activeProcesses, existing.id);
   args.stmts.softDeleteSession.run(existing.id);
   try {
     args.broadcast?.({ type: 'session_deleted', sessionId: existing.id });
   } catch {
     /* best-effort */
   }
-  const next = getOrCreateHubSession(args);
-  return { agent: next.agent, session: next.session, clearedSessionId: existing.id };
+  const next = createHubOwnedSession(
+    args.stmts,
+    ensured.agent,
+    args.userId,
+    HUB_SESSION_NAME,
+    args.config,
+  );
+  rebindHubChannelSession(ensured.channel.id, next.id);
+  return { agent: ensured.agent, session: next, clearedSessionId: existing.id };
 }

@@ -11,6 +11,9 @@ export const HUB_ASSISTANT_AGENT_ID = '__hub_assistant__';
 export const HUB_ASSISTANT_ROLE = 'hub-assistant';
 export const HUB_SESSION_MODE = 'hub';
 export const HUB_SESSION_NAME = 'Hub';
+/** The undeletable main hub channel every user has. */
+export const MAIN_HUB_CHANNEL_NAME = 'Everything';
+export const HUB_CHANNEL_LIMITS = { name: 60, focus: 500 } as const;
 
 /** Name the Server Agent (the per-user Hub assistant) uses until the user renames it. */
 export const DEFAULT_SERVER_AGENT_NAME = 'Server Agent';
