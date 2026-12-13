@@ -226,6 +226,26 @@ export function withAutomation(raw: unknown, automation: TurnAutomation | null):
   });
 }
 
+/** Sources an older app may not know, and the capability that says it does. */
+const SOURCE_CAPABILITY: Partial<Record<TurnAutomation['source'], 'turn-source-hub-relay'>> = {
+  'hub-relay': 'turn-source-hub-relay',
+};
+
+/**
+ * Whether the machine can take this automation source on the turn frame. An
+ * older app refuses a frame with an unknown source; the Hub already admitted
+ * the turn, so the source is left off and the app runs it untagged.
+ */
+export function automationSourceKnown(
+  deps: Pick<DesktopTurnDeps, 'registry'>,
+  args: Pick<DesktopTurnArgs, 'ownerUserId'>,
+  target: Pick<DesktopRunnerTarget, 'machineId'>,
+  automation: TurnAutomation,
+): boolean {
+  const capability = SOURCE_CAPABILITY[automation.source];
+  return !capability || deps.registry.supports(args.ownerUserId, target.machineId, capability);
+}
+
 function errorText(err: unknown, machine: string): string {
   if (err instanceof DesktopRunnerTurnError) {
     // The session's engine could not start there: say which machine, once.
@@ -573,7 +593,9 @@ async function runDesktopRunnerTurnUnsignalled(
       deps.registry.supports(args.ownerUserId, target.machineId, 'turn-mode')
         ? { sessionMode: args.sessionMode }
         : {}),
-      ...(args.automation ? { automation: args.automation } : {}),
+      ...(args.automation && automationSourceKnown(deps, args, target, args.automation)
+        ? { automation: args.automation }
+        : {}),
       ...(args.sentFrom && !args.automation ? { sentFrom: args.sentFrom } : {}),
       ...(skillPaths?.skillFiles.length ? { skillFiles: skillPaths.skillFiles } : {}),
       ...(rulesOnMachine && args.rules ? { rules: args.rules.context } : {}),

@@ -95,6 +95,11 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
   'session-adopt',
   /** Takes the files the user attached to a turn's message (`turn.attachments`). */
   'turn-attachments',
+  /**
+   * Knows the `hub-relay` turn source. An older app refuses a turn frame
+   * naming a source it does not know, so the Hub leaves the source off for it.
+   */
+  'turn-source-hub-relay',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -1432,6 +1437,7 @@ export const DESKTOP_TURN_SOURCE_KINDS = [
   'phase-dispatch',
   'finalize-automation',
   'reviewer',
+  'hub-relay',
 ] as const;
 export type DesktopTurnSourceKind = (typeof DESKTOP_TURN_SOURCE_KINDS)[number];
 

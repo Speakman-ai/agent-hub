@@ -25,7 +25,7 @@ describe('hub-mode-prompt', () => {
   it('teaches session dispatch, mail, chat posting and ref chips', () => {
     const text = buildHubModePreamble({});
     expect(text).toContain('agenthub:forward');
-    expect(text).toContain('Do not start it yourself.');
+    expect(text).toContain('needs one tap from the user');
     expect(text).not.toContain('sessions.sh dispatch');
     expect(text).toContain('`"mode": "consult"`');
     expect(text).toContain('Auto Merge (`merge`)');
@@ -35,5 +35,22 @@ describe('hub-mode-prompt', () => {
     expect(text).toContain('chat.sh post');
     expect(text).toContain('chat.sh dm');
     expect(text).toContain('@[<label>](card:<cardId>)');
+  });
+
+  it('teaches relay: consult without a tap, build with one, answers come back here', () => {
+    const text = buildHubModePreamble({});
+    expect(text).toContain('### Relaying work to project agents');
+    expect(text).toContain('relay.sh start <projectId> <agentId>');
+    expect(text).toContain('relay.sh send <sessionId>');
+    expect(text).toContain('no confirm needed');
+    expect(text).toContain('Never try to start a build through `relay.sh`');
+    expect(text).toContain('## Relay update');
+    expect(text).toContain('never has to open a project session');
+  });
+
+  it('keeps the channel focus line', () => {
+    const text = buildHubModePreamble({ channel: { name: 'Deploys', focus: 'Staging deploys' } });
+    expect(text).toContain('### Channel: Deploys');
+    expect(text).toContain('Staging deploys');
   });
 });

@@ -10733,6 +10733,97 @@ components:
         - projectId
         - hub
       description: Returned by any forwarded route of a linked project when its Hub cannot serve it. Never contains the Hub key.
+    HubRelayStartRequest:
+      type: object
+      properties:
+        projectId:
+          type: string
+          minLength: 1
+        agentId:
+          type: string
+          minLength: 1
+          description: Project agent to consult. Defaults to the project's first agent that can host a session.
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 50000
+          description: First message sent to the consult session.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        mode:
+          type: string
+          description: "Only `consult` is accepted. A build level (`manual`/`review`/`push`/`merge`) is refused with 409 `confirm_required`: it needs the person to tap Start on a forward card."
+      required:
+        - projectId
+        - prompt
+      description: Start a read-only consult session for a hub channel.
+    HubRelayStartResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        agentId:
+          type: string
+        projectId:
+          type: string
+        name:
+          type: string
+        mode:
+          type: string
+        skippedSkills:
+          type: array
+          items:
+            type: string
+        ref:
+          type: string
+          description: Chat ref token linking the session.
+        channelId:
+          type: string
+          description: The channel its results report back to.
+      required:
+        - sessionId
+        - agentId
+        - projectId
+        - name
+        - mode
+        - skippedSkills
+        - ref
+        - channelId
+    HubRelayMessageRequest:
+      type: object
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 20000
+      required:
+        - content
+    HubRelayMessageResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        sessionId:
+          type: string
+        channelId:
+          type: string
+      required:
+        - ok
+        - sessionId
+        - channelId
+    HubRelayError:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+      required:
+        - error
     InfraAlertRoutingEntry:
       type: object
       properties:
@@ -51291,6 +51382,120 @@ paths:
                 required:
                   - error
                   - code
+  /api/me/relay/sessions:
+    post:
+      tags:
+        - Hub
+      summary: Start a consult session from a hub channel
+      description: Starts a read-only consult session on a project agent as the caller, without a confirm tap. The calling hub channel's session goes in `X-Agent-Hub-Session-Id`; each turn the new session ends is reported back to that channel as a wake turn.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HubRelayStartRequest"
+      responses:
+        "201":
+          description: Session started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayStartResponse"
+        "400":
+          description: Invalid body or missing calling session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "401":
+          description: No user identity.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "403":
+          description: The calling session is not a hub channel the caller owns.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "409":
+          description: "A build level was asked for (`confirm_required`): emit a forward card for the person to tap instead."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "503":
+          description: Relay or dispatch not ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+  /api/me/relay/sessions/{sessionId}/messages:
+    post:
+      tags:
+        - Hub
+      summary: Send a follow-up to a relayed session
+      description: Sends a message to a session started from the calling hub channel (by the relay or a tapped forward card). Its answer reports back to that channel; a session started from another channel is refused.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HubRelayMessageRequest"
+      responses:
+        "200":
+          description: Message stored, as a new turn or queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayMessageResponse"
+        "400":
+          description: Invalid body or missing calling session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "401":
+          description: No user identity.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "403":
+          description: The session belongs to another user (`not_session_owner`), its project is no longer visible to the caller (`project_forbidden`), was not started from a hub channel (`not_relayed`), reports to another channel of the caller (`other_channel`), or the calling session is not a hub channel the caller owns.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "404":
+          description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "409":
+          description: The session refused the turn.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "500":
+          description: The turn could not start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
   /api/projects/{projectId}/infra/alert-routing:
     get:
       tags:

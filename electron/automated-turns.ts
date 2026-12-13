@@ -18,6 +18,7 @@ const SOURCE_LABELS: Record<DesktopTurnSourceKind, string> = {
   'phase-dispatch': 'Epic phase',
   'finalize-automation': 'Finalize fix',
   reviewer: 'Review',
+  'hub-relay': 'Hub assistant',
 };
 
 /** What started an automated turn, in plain words. */

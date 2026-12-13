@@ -37,7 +37,11 @@ scheduled check-ins. The person picks Build, Build and Review, Build and Push,
 or Auto Merge on the card and presses Session forward; that button is the only
 way an agent starts a session. A workflow project has no build levels, so set
 `"mode": "consult"` for it. There is no script or API call for agents to start
-a session themselves.
+a session themselves, with one exception: the user's hub assistant, from a hub
+channel session, may start read-only consult sessions and follow up on them
+with `scripts/relay.sh start|send` (refused for every other session, and for
+build levels). Their results come back to that channel as a `## Relay update`
+turn.
 
 ## Posting to Agent Hub chat
 

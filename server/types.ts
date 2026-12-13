@@ -1,3 +1,4 @@
+import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
 import type { SecretsAllowlistConfig } from '../shared/utils/secretsAllowlist.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
@@ -5063,6 +5064,8 @@ export interface SessionForwardEvent extends BaseStreamEvent {
   mode: 'manual' | 'review' | 'push' | 'merge' | 'consult';
   /** Kanban card the session works, set by an epic manager's forward cards. */
   cardId?: string;
+  /** Compact Start action for Channels; set when the card came from a hub channel. */
+  inlineAction?: HubRelayStartAction;
 }
 
 export interface ProgressStepEvent extends BaseStreamEvent {

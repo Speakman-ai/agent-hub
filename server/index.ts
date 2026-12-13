@@ -196,6 +196,7 @@ import { serverAgentCaller } from './server-agent-skills.js';
 import { canViewProject } from './project-visibility.js';
 import { initBackgroundAgentSessionHook } from './background-agent-session.js';
 import { initAgentChannels, observeBroadcastForAgentChannels } from './hub-chat-agent-channels.js';
+import { initHubRelay, observeBroadcastForHubRelay } from './hub-relay.js';
 import {
   initQaAutoRerun,
   observeBroadcastForQaAutoRerun,
@@ -356,6 +357,7 @@ import createHubChatRoutes from './routes/hub-chat.js';
 import createProjectChatTriggerRoutes from './routes/project-chat-triggers.js';
 import createMeDashboardRoutes from './routes/me-dashboard.js';
 import createMeHubRoutes from './routes/me-hub.js';
+import createHubRelayRoutes from './routes/hub-relay.js';
 import createMeServerAgentOfferRoutes from './routes/me-server-agent-offers.js';
 import { runProactiveTick, type ProactiveDeps } from './proactive/check.js';
 import { noteBroadcastForProactive } from './proactive/events.js';
@@ -1174,6 +1176,12 @@ function broadcast(data: Record<string, unknown>): void {
     observeBroadcastForAgentChannels(data);
   } catch (err) {
     console.error('[hub-chat] agent channel relay failed:', (err as Error).message);
+  }
+  // Relayed project sessions report their turns back to the hub channel.
+  try {
+    observeBroadcastForHubRelay(data);
+  } catch (err) {
+    console.error('[hub-relay] relay observer failed:', (err as Error).message);
   }
   // QA plans rerun once their fixes are Done (and deployed, when linked).
   try {
@@ -3230,6 +3238,7 @@ app.use(createHubChatRoutes(routeDeps));
 app.use(createProjectChatTriggerRoutes(routeDeps));
 app.use(createMeDashboardRoutes(routeDeps));
 app.use(createMeHubRoutes(routeDeps));
+app.use(createHubRelayRoutes(routeDeps));
 app.use(createMeServerAgentOfferRoutes(routeDeps));
 app.use(createMeNotificationPreferencesRoutes(routeDeps));
 app.use(createMeToursRoutes(routeDeps));
@@ -4187,6 +4196,14 @@ initAgentChannels({
   stmts: stmts!,
   broadcast,
   findProject,
+  handleChat: (ws, msg) => handleChat!(ws, msg),
+  activeProcesses,
+});
+initHubRelay({
+  stmts: stmts!,
+  dispatchStmts: stmts!,
+  dispatchProject: dispatchProjectSession,
+  broadcast,
   handleChat: (ws, msg) => handleChat!(ws, msg),
   activeProcesses,
 });

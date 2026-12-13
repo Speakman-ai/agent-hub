@@ -1,3 +1,4 @@
+import { decorateHubForwardEvent } from './hub-relay-store.js';
 import { localSessionMoveRefusal } from './desktop-runner/local-session-handoff.js';
 import {
   beginLocalProjectTurn,
@@ -794,6 +795,8 @@ interface InternalChatMessage extends ChatMessage {
   _epicManagerRuling?: boolean;
   /** This turn carries a message the epic manager sent to its worker. */
   _epicManagerMessage?: boolean;
+  /** This turn is a hub channel wake with relayed session results (`hub-relay.ts`). */
+  _hubRelayWake?: boolean;
 }
 
 interface ProjectWithCommands extends Project {
@@ -4067,7 +4070,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           msg._sessionPollerRun ||
           msg._epicManagerWake ||
           msg._epicManagerRuling ||
-          msg._epicManagerMessage,
+          msg._epicManagerMessage ||
+          msg._hubRelayWake,
       });
 
       // Auto-rename while the title is still owned by the automatic title flow.
@@ -6622,10 +6626,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // Offload any inline base64 images (image file reads) to the uploads
         // store so the persisted + broadcast event stays under the payload cap
         // and the client can render the image from its served URL.
+        // A forward card in a hub channel also carries the compact Start action.
         const event: StreamEvent =
           incoming.type === 'tool_result' && incoming.images?.length
             ? offloadToolResultImages(incoming, uploadsDir)
-            : incoming;
+            : incoming.type === 'session_forward'
+              ? decorateHubForwardEvent(sessionId, incoming)
+              : incoming;
         try {
           // Clamp the serialized payload to MAX_PAYLOAD_BYTES so a single
           // huge tool_result / tool_use cannot blow up the table. See
