@@ -549,7 +549,8 @@ import {
   ORCHESTRATE_LAUNCH_UPDATED_EVENT,
   SESSION_FORWARD_STARTED_EVENT,
 } from '@shared/utils/orchestrateLaunchClient';
-import { mergeIncomingMessage } from './utils/mergeIncomingMessage';
+import { applyProactiveMessage, mergeIncomingMessage } from './utils/mergeIncomingMessage';
+import { PROACTIVE_MESSAGE_EVENT } from '@shared/utils/proactiveChannelMessage';
 import { deriveSessionTimelineMarkers } from '@shared/utils/sessionTimeline';
 import { shouldAutoPresentArtifact } from '@shared/utils/artifactView';
 
@@ -3000,6 +3001,19 @@ function HubApp({
               delete next[data.sessionId];
               return next;
             });
+          }
+          break;
+        case PROACTIVE_MESSAGE_EVENT:
+          // Proactive findings posted in Everything; owner-only, unlike
+          // `message_added`. Updates replace a loaded copy, never append.
+          if (forActiveSession && data.message?.id) {
+            setMessages((prev: any) =>
+              applyProactiveMessage(
+                prev,
+                data.message,
+                data.action === 'created' ? 'created' : 'updated',
+              ),
+            );
           }
           break;
         case 'message_added':

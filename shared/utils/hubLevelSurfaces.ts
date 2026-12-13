@@ -50,6 +50,7 @@ export const HUB_LEVEL_EVENT_TYPES: ReadonlySet<string> = new Set([
   'approval_resolved',
   'server_agent_offer',
   'server_agent_offer_update',
+  'server_agent_proactive_message',
   'hub_chat_message',
   'hub_chat_message_update',
   'hub_chat_read',

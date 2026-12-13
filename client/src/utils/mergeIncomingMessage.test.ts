@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeIncomingMessage } from './mergeIncomingMessage';
+import { mergeIncomingMessage, applyProactiveMessage } from './mergeIncomingMessage';
 
 describe('mergeIncomingMessage', () => {
   it('appends a message with a new id', () => {
@@ -27,5 +27,21 @@ describe('mergeIncomingMessage', () => {
   it('keeps the held copy of a duplicate non-system message', () => {
     const prev = [{ id: 'a', role: 'assistant', content: 'original' }];
     expect(mergeIncomingMessage(prev, { id: 'a', role: 'assistant', content: 'x' })).toBe(prev);
+  });
+});
+
+describe('applyProactiveMessage', () => {
+  const a = { id: 'm1', role: 'assistant', metadata: '{"v":1}' };
+
+  it('appends a newly posted message and replaces a loaded one on update', () => {
+    const added = applyProactiveMessage([], a, 'created');
+    expect(added).toEqual([a]);
+    const updated = { ...a, metadata: '{"v":2}' };
+    expect(applyProactiveMessage(added, updated, 'updated')).toEqual([updated]);
+  });
+
+  it('ignores an update for a message outside the loaded page', () => {
+    const loaded = [{ id: 'recent', role: 'user', content: 'hi' }];
+    expect(applyProactiveMessage(loaded, a, 'updated')).toBe(loaded);
   });
 });
