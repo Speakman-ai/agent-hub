@@ -203,7 +203,7 @@ export default function Sidebar({
    */
   onCollapseSidebar,
   /** Switch from the project tree to the messaging-style agent list. */
-  onOpenSimpleView,
+  onOpenChannels,
   /** Bell inbox: renders in the header only when both handlers are provided. */
   onOpenNotificationTarget,
   onOpenNotificationSettings,
@@ -453,16 +453,16 @@ export default function Sidebar({
             <BrandLogo size="md" />
           </button>
           <div className="min-w-0 flex-1" />
-          {onOpenSimpleView && (
+          {onOpenChannels && (
             <button
               type="button"
-              onClick={onOpenSimpleView}
+              onClick={onOpenChannels}
               className="shrink-0 rounded-lg px-2 py-1 text-[12px] text-gray-300 hover:bg-gray-800 hover:text-white transition-colors"
-              title="Simple chat view"
-              aria-label="Simple chat view"
-              data-testid="sidebar-open-simple"
+              title="Channels: chat with your assistant"
+              aria-label="Open Channels"
+              data-testid="sidebar-open-channels"
             >
-              Simple
+              Channels
             </button>
           )}
           {onCollapseSidebar && (

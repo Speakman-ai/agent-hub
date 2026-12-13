@@ -77,7 +77,8 @@ import {
   type CSSProperties,
 } from 'react';
 import Sidebar from './components/Sidebar';
-import SimpleRoster from './components/SimpleRoster';
+import ChannelList from './components/channels/ChannelList';
+import ProactiveMessage from './components/channels/ProactiveMessage';
 import NotificationBell, { NOTIFICATION_WS_EVENT } from './components/NotificationBell';
 import TopBarStatusActions from './components/TopBarStatusActions';
 import type { NotificationTarget } from './utils/notificationTarget';
@@ -114,6 +115,7 @@ import SessionTail from './components/SessionTail';
 import {
   SessionForwardDock,
   SessionForwardDockContext,
+  SessionForwardInlineContext,
   setSessionForwardPressedHereHandler,
   SessionForwardSourceMachineContext,
   SessionForwardChatProjectContext,
@@ -148,7 +150,6 @@ const SessionArtifactsPane = lazy(() => import('./components/SessionArtifactsPan
 const SessionTerminalPane = lazy(() => import('./components/SessionTerminalPane'));
 const SessionBrowserPane = lazy(() => import('./components/SessionBrowserPane'));
 const SessionSideBarPane = lazy(() => import('./components/SessionSideBarPane'));
-import SimpleOrchestrateToggle from './components/SimpleOrchestrateToggle';
 import SpawnedSessionsRail, { SPAWNED_SESSION_WS_EVENT } from './components/SpawnedSessionsRail';
 import EpicSessionBackLink from './components/EpicSessionBackLink';
 import SessionTerminalUnavailable from './components/SessionTerminalUnavailable';
@@ -398,7 +399,9 @@ import { cardStartedNotification, cardReviewNotification } from './utils/ticketN
 import { desktopNoticeForNotificationCreated, toastAllowed } from './utils/notificationDesktop';
 import { loadNotificationPrefs } from './utils/notificationPrefsStore';
 import {
+  Menu,
   MessageCircle,
+  SlidersHorizontal,
   Info,
   CheckCircle,
   AlertTriangle,
@@ -418,12 +421,9 @@ import { readSidebarCollapsed, writeSidebarCollapsed } from './utils/sidebarColl
 import { sidebarContentFor } from './utils/sidebarContent';
 import { getServerBase } from './utils/connection';
 import {
-  isSimpleShellSession,
-  pickNewestSession,
+  clearRetiredSimpleKeys,
+  initialShellMode,
   readShellMode,
-  sessionShowsNeedsYou,
-  simpleSessionKey,
-  simpleShellMustLeaveFor,
   rememberPreSimpleTarget,
   takePreSimpleTarget,
   writeShellMode,
@@ -479,6 +479,7 @@ import {
   getInitialNavigation,
   seedSessionDeepLink,
   parseNavigationPath,
+  readNavigationStateFromLocation,
 } from './utils/navigation';
 import CodeViewFrame from './components/codeview/CodeViewFrame';
 import CodePickSession from './components/codeview/CodePickSession';
@@ -550,7 +551,13 @@ import {
   SESSION_FORWARD_STARTED_EVENT,
 } from '@shared/utils/orchestrateLaunchClient';
 import { applyProactiveMessage, mergeIncomingMessage } from './utils/mergeIncomingMessage';
-import { PROACTIVE_MESSAGE_EVENT } from '@shared/utils/proactiveChannelMessage';
+import {
+  PROACTIVE_MESSAGE_EVENT,
+  parseProactiveMessageMetadata,
+} from '@shared/utils/proactiveChannelMessage';
+import { isHubRelayWakeContent } from '@shared/utils/hubRelay';
+import { useHubChannels } from './hooks/useHubChannels';
+import { channelsAssistantName, mainChannel } from './utils/hubChannels';
 import { deriveSessionTimelineMarkers } from '@shared/utils/sessionTimeline';
 import { shouldAutoPresentArtifact } from '@shared/utils/artifactView';
 
@@ -584,7 +591,11 @@ function HubApp({
   const initialNavigationRef = useRef<any>(null);
   // Whether the desktop launch project choice runs (`launchChoiceApplies`).
   const launchChoiceRef = useRef(false);
+  // The launch URL named a destination, so a stored Channels choice must not replace it.
+  const launchHasDestinationRef = useRef(false);
   if (!initialNavigationRef.current) {
+    launchHasDestinationRef.current =
+      !!initialView || !!legacyCodeMode || readNavigationStateFromLocation() !== null;
     initialNavigationRef.current = legacyCodeMode?.navigation ?? getInitialNavigation(initialView);
     // Before the agent selection below reads storage, so a desktop session
     // window opens on its session.
@@ -656,16 +667,28 @@ function HubApp({
   // Worktree state was removed when Agent Hub locked to worktree-only sessions.
   // The CLI-detection signal (`gitWorktreeDetected`) is similarly retired.
   const [sessionConsultMode, setSessionConsultMode] = useState(false);
-  const [currentView, setCurrentView] = useState(initialNavigation.view);
+  // Channels shows only the hub assistant, so a launch into it starts there.
+  const initialShell: ShellMode = initialShellMode({
+    urlShell: initialNavigation.shell,
+    hasExplicitDestination: launchHasDestinationRef.current,
+    stored: readShellMode(),
+  });
+  const [currentView, setCurrentView] = useState(
+    initialShell === 'simple' ? 'hub' : initialNavigation.view,
+  );
   const narrowViewport = useMediaQuery(NARROW_VIEWPORT_QUERY);
   const topBarFitsActions = useMediaQuery(
     topBarActionsQuery(typeof window !== 'undefined' && !!window.electronAPI?.isElectron),
   );
   const [hubPane, setHubPane] = useState<HubWorkspacePane>(() =>
-    parseHubPane(initialNavigation.hubPane || hubPaneFromLegacyView(initialNavigation.view)),
+    initialShell === 'simple'
+      ? 'agent'
+      : parseHubPane(initialNavigation.hubPane || hubPaneFromLegacyView(initialNavigation.view)),
   );
   const [hubMobileTab, setHubMobileTab] = useState<'assistant' | HubWorkspacePane>(() =>
-    parseHubPane(initialNavigation.hubPane || hubPaneFromLegacyView(initialNavigation.view)),
+    initialShell === 'simple'
+      ? 'agent'
+      : parseHubPane(initialNavigation.hubPane || hubPaneFromLegacyView(initialNavigation.view)),
   );
   // The Server Agent and its session belong to the Hub (or local server) that
   // answered; under another Hub they read as missing (`valueForHubScope`).
@@ -684,12 +707,10 @@ function HubApp({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   /** The left sidebar's slot for the web Code view's Changes rail. */
   const [codeRailTarget, setCodeRailTarget] = useState<HTMLElement | null>(null);
-  // Messaging-style shell. The URL (`shell=simple`) wins when it names the
-  // simple view; otherwise the last choice sticks, so a reload does not
-  // drop back to the full Hub.
-  const [shellMode, setShellMode] = useState<ShellMode>(() =>
-    initialNavigation.shell === 'simple' ? 'simple' : readShellMode(),
-  );
+  // Channels, the chat-only shell (stored and linked as `simple`). The URL
+  // (`shell=simple`) wins when it names it; otherwise the last choice sticks,
+  // so a reload does not drop back to the full Hub.
+  const [shellMode, setShellMode] = useState<ShellMode>(initialShell);
   const {
     width: sidebarWidth,
     isResizing: sidebarResizing,
@@ -1279,6 +1300,9 @@ function HubApp({
   useEffect(() => {
     writeShellMode(shellMode);
   }, [shellMode]);
+  useEffect(() => {
+    clearRetiredSimpleKeys();
+  }, []);
   const shellModeRef = useRef(shellMode);
   shellModeRef.current = shellMode;
   // Bumped by every navigation. An async roster open captures it at the
@@ -1495,7 +1519,9 @@ function HubApp({
         return;
       }
       if (route.shell === 'simple') captureShellReturnTarget();
-      applyNavigationState(route);
+      applyNavigationState(
+        route.shell === 'simple' ? { ...route, view: 'hub', hubPane: 'agent' } : route,
+      );
       // History entries name the shell. A URL with no shell is the full Hub.
       setShellMode(route.shell === 'simple' ? 'simple' : 'hub');
     };
@@ -2454,8 +2480,11 @@ function HubApp({
       .catch(() => setSkills([]));
   }, [projectDataReady]);
 
+  // Channels' list refetches on chat events for its sessions (set once the hook runs below).
+  const hubChannelsWsRef = useRef<((data: any) => void) | null>(null);
   const handleWsMessage = useCallback(
     (data: any) => {
+      hubChannelsWsRef.current?.(data);
       // Is this event for the session the user is currently viewing?
       const forActiveSession = data.sessionId && data.sessionId === activeSessionIdRef.current;
       // 'message' events use message.session_id rather than top-level sessionId.
@@ -4658,6 +4687,60 @@ function HubApp({
   const hubAssistantUnread = useHubAssistantUnread();
   const serverAgentSettings = useServerAgentSettings(connected);
   const serverAgentName = serverAgentDisplayName(serverAgentSettings);
+
+  // Channels: each channel is its own hub session. The hub composer and
+  // transcript follow the open channel while Channels is on screen, and go
+  // back to Everything in Full Hub.
+  // The hub transcript counts as seen only once its messages loaded for the
+  // session on screen; a failed or pending load acknowledges nothing.
+  const hubTranscriptShownSessionId =
+    shellMode === 'simple' &&
+    currentView === 'hub' &&
+    hubPane === 'agent' &&
+    !!activeSessionId &&
+    activeSessionId === hubSessionId &&
+    loadedMessagesSessionId === activeSessionId
+      ? activeSessionId
+      : null;
+  const hubChannels = useHubChannels(
+    shellMode === 'simple' && connected,
+    hubScope,
+    hubTranscriptShownSessionId,
+  );
+  // Channels names the assistant by its configured name on every transcript
+  // path: SessionTail prefers a stored message's agent_name, then
+  // fromAgent.name, over the agentName it is given.
+  const channelsDisplayName = channelsAssistantName(serverAgentName);
+  const channelsFromAgent = useMemo(
+    () => (activeAgent ? { ...activeAgent, name: channelsDisplayName } : activeAgent),
+    [activeAgent, channelsDisplayName],
+  );
+  const channelsMessages = useMemo(
+    () =>
+      shellMode === 'simple'
+        ? messages.map((m: any) =>
+            m?.role === 'assistant' && m.agent_name !== channelsDisplayName
+              ? { ...m, agent_name: channelsDisplayName }
+              : m,
+          )
+        : messages,
+    [shellMode, messages, channelsDisplayName],
+  );
+  hubChannelsWsRef.current = hubChannels.onWsEvent;
+  const channelSessionId = shellMode === 'simple' ? (hubChannels.active?.sessionId ?? null) : null;
+  useEffect(() => {
+    if (!channelSessionId || channelSessionId === hubSessionId) return;
+    setHubSessionEntry({ scope: hubScope, value: channelSessionId });
+  }, [channelSessionId, hubSessionId, hubScope]);
+  const everythingSessionId = mainChannel(hubChannels.channels)?.sessionId ?? null;
+  const hubSessionIsOtherChannel =
+    !!hubSessionId &&
+    hubSessionId !== everythingSessionId &&
+    hubChannels.channels.some((c) => c.sessionId === hubSessionId);
+  useEffect(() => {
+    if (shellMode === 'simple' || !everythingSessionId || !hubSessionIsOtherChannel) return;
+    setHubSessionEntry({ scope: hubScope, value: everythingSessionId });
+  }, [shellMode, everythingSessionId, hubSessionIsOtherChannel, hubScope]);
   // Opening the Server Agent mounts its scroll container at the top; snap it
   // back to the latest turn.
   useEffect(() => {
@@ -5239,13 +5322,8 @@ function HubApp({
   const handleOpenHandoffSession = useCallback(
     (targetAgentId: any, targetSessionId: any) => {
       if (!targetAgentId || !targetSessionId) return;
-      const row =
-        sessionsRef.current.find((session: any) => session.id === targetSessionId) ??
-        sessionsByIdRef.current.get(targetSessionId);
-      // A forwarded build is not a consult chat. Leave the simple shell so its
-      // ship controls are on screen. An unknown row is treated the same way:
-      // the list often has not loaded the session the card just started.
-      if (shellModeRef.current === 'simple' && !isSimpleShellSession(row)) {
+      // Channels shows only the hub assistant; a project session opens in Full Hub.
+      if (shellModeRef.current === 'simple') {
         writeShellMode('hub');
         setShellMode('hub');
       }
@@ -5282,10 +5360,9 @@ function HubApp({
         sessionsRef.current.find((x: any) => x.id === sessionId) ??
         sessionsByIdRef.current.get(sessionId);
       const resolvedAgentId = agentId || row?.agent_id;
-      // An explicit link (a dispatched build chip, a notification) can target
-      // any session. The simple shell keeps consult and Orchestrate chats;
-      // anything else opens in the full Hub with its build controls.
-      if (shellModeRef.current === 'simple' && !isSimpleShellSession(row)) {
+      // An explicit link (a relay result, a notification) can target any
+      // session. Channels shows only the hub assistant, so it opens in Full Hub.
+      if (shellModeRef.current === 'simple') {
         writeShellMode('hub');
         setShellMode('hub');
       }
@@ -5303,17 +5380,14 @@ function HubApp({
   );
   focusAgentSessionRef.current = focusAgentSession;
 
-  // Every path into the simple chat (restore, deep link, the sessions loader
-  // picking the newest row) must land on a consult or Orchestrate chat. A
-  // build session that slips in opens in the full Hub, where its build
-  // controls are visible.
+  // Channels shows only the hub assistant's channel pane. Any other page
+  // (a session link, a notification, a deep link) opens in Full Hub.
   useEffect(() => {
-    if (shellMode !== 'simple' || currentView !== 'chat' || !activeSessionId) return;
-    const row = sessions.find((session: any) => session.id === activeSessionId);
-    if (!simpleShellMustLeaveFor(row)) return;
+    if (shellMode !== 'simple') return;
+    if (currentView === 'hub' && hubPane === 'agent') return;
     writeShellMode('hub');
     setShellMode('hub');
-  }, [shellMode, currentView, activeSessionId, sessions]);
+  }, [shellMode, currentView, hubPane]);
 
   const openNotificationTarget = useCallback(
     (target: NotificationTarget) => {
@@ -6220,7 +6294,7 @@ function HubApp({
     setAddProjectOpen(true);
   }, []);
 
-  const openServerAgentInSimpleView = useCallback(() => {
+  const openChannels = useCallback(() => {
     bumpNavGeneration();
     captureShellReturnTarget();
     writeShellMode('simple');
@@ -6230,133 +6304,6 @@ function HubApp({
     setHubMobileTab('agent');
     setSidebarOpen(false);
   }, [bumpNavGeneration, captureShellReturnTarget]);
-
-  const consultCreateByAgentRef = useRef(new Map<string, Promise<any>>());
-  const openAgentInSimpleView = useCallback(
-    async (agentId: string, fresh = false) => {
-      const generation = bumpNavGeneration();
-      const superseded = () => navGenerationRef.current !== generation;
-      // Switch the view only once the consult chat is known, in the same
-      // batch as the session change. Switching first would leave the
-      // composer on the previous session (possibly a build) until the list
-      // or create call resolves.
-      const enterSimpleChat = () => {
-        captureShellReturnTarget();
-        writeShellMode('simple');
-        setShellMode('simple');
-        setCurrentView('chat');
-        setSidebarOpen(false);
-      };
-      try {
-        if (!agentId) {
-          enterSimpleChat();
-          return;
-        }
-        const agent = agents.find((item: any) => item.id === agentId);
-        const openRow =
-          agentId === activeAgentId
-            ? sessions.find((session: any) => session.id === activeSessionId)
-            : null;
-        const remember = (sessionId: string) => {
-          try {
-            localStorage.setItem(simpleSessionKey(agentId), sessionId);
-          } catch {
-            // The chat still opens if storage is blocked.
-          }
-        };
-        const startConsult = async () => {
-          // One create per agent at a time: a second click while the first is
-          // in flight joins it instead of making a second empty chat.
-          let pending = consultCreateByAgentRef.current.get(agentId);
-          if (!pending) {
-            pending = api
-              .createSession(agentId, 'Chat', { consultMode: true, simpleChat: true })
-              .finally(() => consultCreateByAgentRef.current.delete(agentId));
-            consultCreateByAgentRef.current.set(agentId, pending);
-          }
-          const session = await pending;
-          insertCreatedSession(agentId, session);
-          // Selection state (remembered chat, active session) is written only
-          // by the open that still owns the navigation.
-          if (superseded()) return;
-          remember(session.id);
-          enterSimpleChat();
-          pendingSessionIdRef.current = session.id;
-          setActiveAgentId(agentId);
-          setActiveSessionId(session.id);
-          setSessionEngine(session.engine || agent?.engine || 'claude-code');
-          setSessionModel(
-            session.model ||
-              modelConfig?.engineDefaultModels?.[
-                session.engine || agent?.engine || 'claude-code'
-              ] ||
-              'claude-opus-5-5',
-          );
-          setSessionConsultMode(true);
-          setMessages([]);
-        };
-        if (fresh) {
-          await startConsult();
-          return;
-        }
-        if (openRow && isSimpleShellSession(openRow)) {
-          enterSimpleChat();
-          remember(openRow.id);
-          return;
-        }
-        let list: any[] | undefined =
-          agentId === loadedSessionsAgentId ? sessions : sessionsByAgentId[agentId];
-        if (!list) {
-          try {
-            const data = await api.getSessions(agentId);
-            list = Array.isArray(data) ? data : [];
-            const loaded = list;
-            setSessionsByAgentId((prev: any) => ({ ...prev, [agentId]: loaded }));
-          } catch {
-            list = [];
-          }
-          if (superseded()) return;
-        }
-        let remembered: string | null = null;
-        try {
-          remembered = localStorage.getItem(simpleSessionKey(agentId));
-        } catch {
-          remembered = null;
-        }
-        const consults = (list || []).filter(isSimpleShellSession);
-        const chosen =
-          (remembered && consults.find((session: any) => session.id === remembered)) ||
-          pickNewestSession(consults);
-        if (chosen) {
-          enterSimpleChat();
-          pendingSessionIdRef.current = chosen.id;
-          setActiveAgentId(agentId);
-          setActiveSessionId(chosen.id);
-          remember(chosen.id);
-          return;
-        }
-        await startConsult();
-      } catch (err) {
-        // The previous view stays as it was; nothing switched yet.
-        console.error('Could not open the chat', err);
-      }
-    },
-    [
-      agents,
-      activeAgentId,
-      activeSessionId,
-      loadedSessionsAgentId,
-      sessions,
-      sessionsByAgentId,
-      insertCreatedSession,
-      modelConfig,
-      setActiveAgentId,
-      bumpNavGeneration,
-      captureShellReturnTarget,
-    ],
-  );
-
-  const openSimpleView = openServerAgentInSimpleView;
 
   const openFullHub = useCallback(() => {
     bumpNavGeneration();
@@ -6565,6 +6512,8 @@ function HubApp({
     const scope = hubScopeRef.current;
     try {
       handleCancel();
+      // A channel-list answer requested before Clear would bring back the old session.
+      hubChannels.invalidate();
       await applyIfHubScopeCurrent(scope, currentHubScope, api.clearHubSession(), (body) => {
         const session = body?.session as
           | { id?: string; engine?: string; model?: string }
@@ -6572,7 +6521,11 @@ function HubApp({
         if (!session?.id) return;
         // Clear mints a FRESH Hub session — advance the canonical Hub id too,
         // or the composer stays locked (activeSessionId !== hubSessionId) until
-        // the user leaves Hub and the GET re-runs.
+        // the user leaves Hub and the GET re-runs. Everything keeps its channel
+        // id, so the Channels list follows the new session.
+        const clearedSessionId =
+          typeof body?.clearedSessionId === 'string' ? body.clearedSessionId : null;
+        if (clearedSessionId) hubChannels.rebindSession(scope, clearedSessionId, session.id);
         setHubSessionEntry({ scope, value: session.id });
         pendingSessionIdRef.current = session.id;
         setActiveSessionId(session.id);
@@ -7177,13 +7130,18 @@ function HubApp({
   const sessionShipControlsHidden =
     hidesSessionShipControls(activeSession) ||
     sessionWorksInPlace(activeSession, activeChatProject, isLocalBundledDeployment());
-  const liveStream = resolveLiveStreamIdentity({
+  const resolvedLiveStream = resolveLiveStreamIdentity({
     streamingAgent,
     streamingEngine,
     sessionAgentName: activeAgent?.name,
     sessionAgentColor: activeAgent?.color,
     sessionModel,
   });
+  // Channels labels the assistant's live turn with its configured name.
+  const liveStream =
+    shellMode === 'simple' && !!activeSessionId && activeSessionId === hubSessionId
+      ? { ...resolvedLiveStream, agentName: channelsAssistantName(serverAgentName) }
+      : resolvedLiveStream;
 
   // "Run in terminal" on a code fence / Bash tool card: open the shared
   // terminal (it may be closed, and it shares the right-hand slot with the
@@ -7933,12 +7891,17 @@ function HubApp({
   // Shared live-turn chrome: thinking dots + streaming SessionTail. Hub and
   // project chat both mount this so Hub does not wait for the finished
   // assistant row before showing output.
+  // Channels names the assistant by its configured name, never the built-in label.
+  const channelsLiveName =
+    shellMode === 'simple' && activeSessionId === hubSessionId
+      ? channelsAssistantName(serverAgentName)
+      : null;
   const liveStreamingAssistantTurn = (
     <>
       {thinking && !streamingMsgId && (
         <ThinkingIndicator
           agentColor={streamingAgent?.agentColor || activeAgent?.color}
-          agentName={streamingAgent?.agentName}
+          agentName={channelsLiveName ?? streamingAgent?.agentName}
         />
       )}
       {streamingMsgId && (
@@ -7961,7 +7924,7 @@ function HubApp({
           onAskSubmit={handleAskSubmit}
           onCredentialSubmit={handleCredentialSubmit}
           askSubmittedIds={askSubmitted}
-          fromAgent={activeAgent}
+          fromAgent={channelsLiveName ? channelsFromAgent : activeAgent}
           agents={agents}
           projects={projects}
           sessionHandoffs={sessionHandoffs}
@@ -8079,7 +8042,14 @@ function HubApp({
       onModelChange={handleHubModelChange}
     />
   );
-  const hubClearButton = <HubClearChatButton onClear={clearActiveHubChat} clearing={hubClearing} />;
+  const inChannels = shellMode === 'simple';
+  const openChannel = inChannels ? hubChannels.active : null;
+  const assistantName = inChannels ? channelsAssistantName(serverAgentName) : serverAgentName;
+  // Clear resets Everything only; other channels are archived from their menu.
+  const hubClearButton =
+    inChannels && !openChannel?.isMain ? null : (
+      <HubClearChatButton onClear={clearActiveHubChat} clearing={hubClearing} />
+    );
   const handleOpenChatRef: HubChatRefOpenHandler = (ref) => {
     if (!ref.visible) return;
     if (ref.kind === 'card' && ref.projectId) {
@@ -8104,6 +8074,52 @@ function HubApp({
   const hubAssistantChat = (
     <HubChatRefOpenContext.Provider value={handleOpenChatRef}>
       <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-hidden">
+        {inChannels && (
+          <div
+            className="flex shrink-0 items-center gap-2 border-b border-gray-800 px-3 py-2 electron-no-drag"
+            data-testid="channel-header"
+          >
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="-ml-1 flex size-9 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-800 hover:text-white md:hidden"
+              aria-label="Open channels"
+              data-testid="channels-open-list"
+            >
+              <Menu size={20} />
+            </button>
+            <BrandLogo variant="mark" size="sm" className="shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div
+                className="truncate text-[14px] font-semibold text-gray-100"
+                data-testid="channel-assistant-name"
+              >
+                {assistantName}
+              </div>
+              {openChannel && (
+                <div className="truncate text-[12px] text-gray-500" data-testid="channel-title">
+                  #{openChannel.name}
+                  {!openChannel.isMain && openChannel.focus ? ` · ${openChannel.focus}` : ''}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                // Settings live in Full Hub; leaving the channel pane switches shells.
+                setCurrentView('hub');
+                setHubPane('agent-settings');
+                setHubMobileTab('agent-settings');
+              }}
+              className="flex size-8 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-800 hover:text-white"
+              title={`${assistantName} settings`}
+              aria-label={`${assistantName} settings`}
+              data-testid="channel-assistant-settings"
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+          </div>
+        )}
         <div
           ref={scrollContainerRef}
           onScroll={handleScrollEvent}
@@ -8112,72 +8128,101 @@ function HubApp({
           style={{ overflowAnchor: 'none' }}
         >
           <div className="min-w-0 max-w-full" ref={messagesColumnRef}>
-            <SessionForwardDockContext.Provider value>
-              {hubAssistantTranscriptLive &&
-                messages.length === 0 &&
-                !thinking &&
-                !streamingMsgId &&
-                !streamingContent && (
-                  <p className="text-sm text-gray-500 px-1" data-testid="server-agent-empty">
-                    Ask {serverAgentName} anything about Agent Hub: what to focus on next, to start
-                    an agent, to manage cards, wiki, or settings. It works through the API as you,
-                    so it sees only the projects you can access and can do what your role allows.
-                  </p>
-                )}
-              {hubAssistantTranscriptLive && (
-                <>
-                  {messages.map((msg: any) =>
-                    msg.role === 'assistant' ? (
-                      <SessionTail
-                        key={msg.id}
-                        message={msg}
-                        events={eventsByMessage[msg.id]}
-                        agentColor={msg.agent_color || chatAccentColor}
-                        agentName={serverAgentName}
-                        onEventsLoaded={handleEventsLoaded}
-                        onAskSubmit={handleAskSubmit}
-                        onCredentialSubmit={handleCredentialSubmit}
-                        askSubmittedIds={askSubmitted}
-                        fromAgent={activeAgent}
+            <SessionForwardDockContext.Provider value={!inChannels}>
+              <SessionForwardInlineContext.Provider value={inChannels}>
+                {hubAssistantTranscriptLive &&
+                  messages.length === 0 &&
+                  !thinking &&
+                  !streamingMsgId &&
+                  !streamingContent &&
+                  (inChannels ? (
+                    <p className="text-sm text-gray-500 px-1" data-testid="channel-empty">
+                      Ask {assistantName} anything. It passes work to your project agents and posts
+                      their answers here.
+                    </p>
+                  ) : (
+                    <p className="text-sm text-gray-500 px-1" data-testid="server-agent-empty">
+                      Ask {assistantName} anything about Agent Hub: what to focus on next, to start
+                      an agent, to manage cards, wiki, or settings. It works through the API as you,
+                      so it sees only the projects you can access and can do what your role allows.
+                    </p>
+                  ))}
+                {hubAssistantTranscriptLive && (
+                  <>
+                    {(inChannels ? channelsMessages : messages).map((msg: any) => {
+                      // Relay wake turns are the hub talking to the assistant, not the user.
+                      if (inChannels && msg.role === 'user' && isHubRelayWakeContent(msg.content)) {
+                        return null;
+                      }
+                      const proactive =
+                        inChannels && msg.role === 'assistant'
+                          ? parseProactiveMessageMetadata(msg.metadata)
+                          : null;
+                      if (proactive) {
+                        return (
+                          <ProactiveMessage
+                            key={msg.id}
+                            content={msg.content}
+                            metadata={proactive}
+                            assistantName={assistantName}
+                            accentColor={msg.agent_color || chatAccentColor}
+                          />
+                        );
+                      }
+                      return msg.role === 'assistant' ? (
+                        <SessionTail
+                          key={msg.id}
+                          message={msg}
+                          events={eventsByMessage[msg.id]}
+                          agentColor={msg.agent_color || chatAccentColor}
+                          agentName={assistantName}
+                          onEventsLoaded={handleEventsLoaded}
+                          onAskSubmit={handleAskSubmit}
+                          onCredentialSubmit={handleCredentialSubmit}
+                          askSubmittedIds={askSubmitted}
+                          fromAgent={inChannels ? channelsFromAgent : activeAgent}
+                          agents={agents}
+                          projects={projects}
+                          sessionHandoffs={sessionHandoffs}
+                          sessionDelegations={delegations[activeSessionId]}
+                          delegationDispatchError={delegationDispatchErrors[activeSessionId]}
+                          onOpenSession={handleOpenHandoffSession}
+                          browserScreenshots={
+                            browserScreensBySession[activeSessionId]?.[msg.id] ?? {}
+                          }
+                          hideStatus={shellMode === 'simple'}
+                        />
+                      ) : (
+                        <ChatMessage
+                          key={msg.id}
+                          message={msg}
+                          agentColor={chatAccentColor}
+                          projectId={activeChatProject?.id}
+                          hosted={activeChatProject?.gitHost === 'agenthub'}
+                          onOpenPrDetail={handleOpenPrDetail}
+                          onStartFollowUp={() => handleStartFollowUpSession(activeSessionId)}
+                          onAskAgent={askAgentFromChat}
+                        />
+                      );
+                    })}
+                    {(reactLoopStepsBySession[activeSessionId] || []).length > 0 && (
+                      <ReactLoopObservabilityPanel
+                        steps={reactLoopStepsBySession[activeSessionId]}
+                        streaming={Boolean(streamingMsgId || activeTasks[activeSessionId])}
+                      />
+                    )}
+                    {liveStreamingAssistantTurn}
+                    {!inChannels && (
+                      <SessionForwardDock
+                        chatSessionId={activeSessionId}
                         agents={agents}
                         projects={projects}
-                        sessionHandoffs={sessionHandoffs}
-                        sessionDelegations={delegations[activeSessionId]}
-                        delegationDispatchError={delegationDispatchErrors[activeSessionId]}
                         onOpenSession={handleOpenHandoffSession}
-                        browserScreenshots={
-                          browserScreensBySession[activeSessionId]?.[msg.id] ?? {}
-                        }
-                        hideStatus={shellMode === 'simple'}
                       />
-                    ) : (
-                      <ChatMessage
-                        key={msg.id}
-                        message={msg}
-                        agentColor={chatAccentColor}
-                        projectId={activeChatProject?.id}
-                        hosted={activeChatProject?.gitHost === 'agenthub'}
-                        onOpenPrDetail={handleOpenPrDetail}
-                        onStartFollowUp={() => handleStartFollowUpSession(activeSessionId)}
-                        onAskAgent={askAgentFromChat}
-                      />
-                    ),
-                  )}
-                  {(reactLoopStepsBySession[activeSessionId] || []).length > 0 && (
-                    <ReactLoopObservabilityPanel
-                      steps={reactLoopStepsBySession[activeSessionId]}
-                      streaming={Boolean(streamingMsgId || activeTasks[activeSessionId])}
-                    />
-                  )}
-                  {liveStreamingAssistantTurn}
-                  <SessionForwardDock
-                    chatSessionId={activeSessionId}
-                    agents={agents}
-                    projects={projects}
-                    onOpenSession={handleOpenHandoffSession}
-                  />
-                </>
-              )}
+                    )}
+                  </>
+                )}
+              </SessionForwardInlineContext.Provider>
             </SessionForwardDockContext.Provider>
           </div>
         </div>
@@ -8791,11 +8836,11 @@ function HubApp({
             </button>
             <button
               type="button"
-              onClick={openSimpleView}
+              onClick={openChannels}
               className="text-gray-400 hover:text-white p-2 rounded-lg hover:bg-gray-800 transition-colors"
-              title="Simple chat view"
-              aria-label="Simple chat view"
-              data-testid="rail-open-simple"
+              title="Channels: chat with your assistant"
+              aria-label="Open Channels"
+              data-testid="rail-open-channels"
             >
               <MessageCircle size={18} />
             </button>
@@ -8825,68 +8870,24 @@ function HubApp({
           }
         >
           {shellMode === 'simple' ? (
-            <SimpleRoster
-              agents={agents}
-              loadedSessionsAgentId={loadedSessionsAgentId}
-              activeSessions={sessions}
-              sessionsByAgentId={sessionsByAgentId}
-              activeTaskSessionIds={activeTasks}
-              needsInputBySession={needsInputBySession}
-              finalizeStatusBySession={finalizeStatusBySession}
-              activeAgentId={currentView === 'chat' ? activeAgentId : null}
-              activeSessionId={
-                currentView === 'chat' && activeSession?.session_mode === 'consult'
-                  ? activeSessionId
-                  : null
-              }
-              apiBase={getServerBase()}
-              serverAgent={{
-                id: HUB_ASSISTANT_AGENT_ID,
-                name: serverAgentName,
-                preview:
-                  hubSessionId &&
-                  sessionShowsNeedsYou(
-                    { id: hubSessionId },
-                    {
-                      activeTaskSessionIds: activeTasks,
-                      finalizeStatusBySession,
-                      needsInputBySession,
-                    },
-                  )
-                    ? 'Needs you'
-                    : hubSessionId && activeTasks[hubSessionId]
-                      ? 'Working…'
-                      : 'Ask about the Hub',
-                status:
-                  hubSessionId &&
-                  sessionShowsNeedsYou(
-                    { id: hubSessionId },
-                    {
-                      activeTaskSessionIds: activeTasks,
-                      finalizeStatusBySession,
-                      needsInputBySession,
-                    },
-                  )
-                    ? 'needs-you'
-                    : hubSessionId && activeTasks[hubSessionId]
-                      ? 'working'
-                      : 'idle',
-                selected: currentView === 'hub' && hubPane === 'agent',
-              }}
-              onOpenServerAgent={openServerAgentInSimpleView}
-              onOpenAgent={(agentId) => {
-                void openAgentInSimpleView(agentId);
-              }}
-              onOpenFullHub={openFullHub}
-              onEnsureSessions={loadSidebarAgentSessions}
-              activePane={currentView === 'hub' ? hubPane : hubPaneFromLegacyView(currentView)}
-              googleChatAvailable={chatEnabled}
-              onOpenPane={(pane) => {
+            <ChannelList
+              channels={hubChannels.channels}
+              loaded={hubChannels.loaded}
+              activeChannelId={hubChannels.active?.id ?? null}
+              onSelect={(channelId) => {
+                hubChannels.select(channelId);
                 setCurrentView('hub');
-                setHubPane(pane);
-                setHubMobileTab(pane);
+                setHubPane('agent');
+                setHubMobileTab('agent');
                 setSidebarOpen(false);
               }}
+              onCreate={async (input) => {
+                await hubChannels.create(input);
+                setSidebarOpen(false);
+              }}
+              onUpdate={hubChannels.update}
+              onArchive={hubChannels.archive}
+              onOpenFullHub={openFullHub}
             />
           ) : (
             <>
@@ -8930,7 +8931,7 @@ function HubApp({
                 googleChatAvailable={chatEnabled}
                 googleChatUnread={googleChatBadge}
                 onCollapseSidebar={() => setSidebarCollapsed(true)}
-                onOpenSimpleView={openSimpleView}
+                onOpenChannels={openChannels}
                 onOpenNotificationTarget={openNotificationTarget}
                 onOpenNotificationSettings={openNotificationSettings}
                 statusInTopBar={statusInTopBar}
@@ -9042,33 +9043,7 @@ function HubApp({
             <>
               {currentView === 'chat' && activeSessionId ? (
                 <>
-                  {shellMode === 'simple' && (
-                    <div className="sticky top-0 z-20 md:hidden flex w-full items-center px-3 py-2 border-b border-gray-800 bg-gray-950 electron-no-drag">
-                      <button
-                        type="button"
-                        onClick={() => setSidebarOpen((prev: any) => !prev)}
-                        className="text-gray-400 hover:text-white p-2 min-w-[44px] min-h-[44px] flex items-center justify-center"
-                        aria-label="Open sidebar"
-                        data-testid="simple-open-sidebar"
-                      >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          className="h-6 w-6"
-                          fill="none"
-                          viewBox="0 0 24 24"
-                          stroke="currentColor"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="M4 6h16M4 12h16M4 18h16"
-                          />
-                        </svg>
-                      </button>
-                    </div>
-                  )}
-                  {shellMode !== 'simple' && sessionTopBar}
+                  {sessionTopBar}
                   <HubGatewayOfflineBanner projectId={activeChatProject?.id} />
 
                   {codeModeFallback && codeModeFallback.session.id === activeSessionId && (
@@ -9089,30 +9064,6 @@ function HubApp({
                     />
                   )}
                 </>
-              ) : shellMode === 'simple' ? (
-                <div className="sticky top-0 z-20 md:hidden flex w-full items-center px-3 py-2 border-b border-gray-800 bg-gray-950 electron-no-drag">
-                  <button
-                    type="button"
-                    onClick={() => setSidebarOpen((prev: any) => !prev)}
-                    className="text-gray-400 hover:text-white p-2 min-w-[44px] min-h-[44px] flex items-center justify-center"
-                    aria-label="Open sidebar"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      className="h-6 w-6"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M4 6h16M4 12h16M4 18h16"
-                      />
-                    </svg>
-                  </button>
-                </div>
               ) : null}
 
               {currentView.startsWith('kanban:') ? (
@@ -9510,7 +9461,7 @@ function HubApp({
               ) : currentView === 'hub' && shellMode === 'simple' && hubPane === 'agent' ? (
                 <div
                   className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden lg:flex-row"
-                  data-testid="simple-server-chat"
+                  data-testid="channels-pane"
                 >
                   {hubAssistantChat}
                   {(hubSessionId || activeSessionId) &&
@@ -10068,9 +10019,7 @@ function HubApp({
                           ref={scrollContainerRef}
                           onScroll={handleScrollEvent}
                           data-testid="chat-scroll-container"
-                          className={`min-w-0 flex-1 overflow-x-hidden overflow-y-auto relative ${
-                            shellMode === 'simple' ? 'px-3 py-3 space-y-2' : 'p-3 md:p-6 border-t-2'
-                          }`}
+                          className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto relative p-3 md:p-6 border-t-2"
                           // `overflowAnchor: none` hands scroll-position ownership entirely to
                           // the JS in this component (auto-follow tail-pin + manual prepend
                           // restore). Left at the browser default `auto`, native scroll
@@ -10114,133 +10063,105 @@ function HubApp({
                                 streaming={Boolean(streamingMsgId || activeTasks[activeSessionId])}
                               />
                             )}
-                            {messages.length === 0 &&
-                              !thinking &&
-                              !streamingContent &&
-                              shellMode === 'simple' &&
-                              !sessionMessagesLoading &&
-                              !activeSessionWorkspaceEnsureError &&
-                              activeSessionComposerWorkspaceReady && (
-                                <p
-                                  className="text-sm text-gray-500 px-1"
-                                  data-testid="chat-empty-state"
-                                >
-                                  Ask {activeAgent?.name || 'this agent'} anything.
+                            {messages.length === 0 && !thinking && !streamingContent && (
+                              <div
+                                className="code-pane-state flex flex-col items-center justify-center h-full text-gray-500 py-20 px-6 text-center"
+                                data-state={activeSessionWorkspaceEnsureError ? 'error' : 'loading'}
+                                data-testid={
+                                  sessionMessagesLoading
+                                    ? 'chat-messages-loading'
+                                    : 'chat-empty-state'
+                                }
+                              >
+                                {sessionMessagesLoading ? (
+                                  <>
+                                    <Loader2
+                                      size={40}
+                                      className="mb-4 text-gray-500 animate-spin"
+                                    />
+                                    <p className="text-lg">Loading conversation</p>
+                                    <p className="text-sm mt-1 text-gray-500">Fetching messages…</p>
+                                  </>
+                                ) : activeSessionWorkspaceEnsureError ? (
+                                  <>
+                                    <AlertTriangle size={40} className="mb-4 text-amber-500" />
+                                    <p className="text-lg">Couldn't set up this session</p>
+                                    <p className="text-sm mt-1 text-gray-500 max-w-md">
+                                      {activeSessionWorkspaceEnsureError}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        activeSessionId &&
+                                        retrySessionWorkspaceEnsure(activeSessionId)
+                                      }
+                                      className="mt-4 px-4 py-2 rounded-md bg-gray-700 hover:bg-gray-600 text-gray-100 text-sm"
+                                    >
+                                      Retry
+                                    </button>
+                                  </>
+                                ) : !activeSessionComposerWorkspaceReady ? (
+                                  <>
+                                    <Loader2
+                                      size={40}
+                                      className="mb-4 text-gray-500 animate-spin"
+                                    />
+                                    <p className="text-lg">Setting up this session</p>
+                                    <p className="text-sm mt-1 text-gray-500">
+                                      Preparing the workspace and environment…
+                                    </p>
+                                  </>
+                                ) : (
+                                  <>
+                                    <MessageCircle size={40} className="mb-3 text-gray-600" />
+                                    {sessionsListLoading && projectDataReady && activeAgent ? (
+                                      <>
+                                        <p className="text-lg">Loading conversation</p>
+                                        <p className="text-sm mt-1 text-gray-500">
+                                          Sessions are syncing…
+                                        </p>
+                                      </>
+                                    ) : activeAgent ? (
+                                      <>
+                                        <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
+                                          Chat
+                                        </p>
+                                        <h2 className="text-xl font-semibold text-gray-200 mb-2">
+                                          Talk to {activeAgent.name}
+                                        </h2>
+                                        <p className="text-sm text-gray-500 max-w-md leading-relaxed">
+                                          This is a chat session with{' '}
+                                          <span className="text-gray-300">{activeAgent.name}</span>.
+                                          Type a message below to ask a question, hand off a task,
+                                          or pair on changes. Replies stream in real time.
+                                        </p>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
+                                          Chat
+                                        </p>
+                                        <h2 className="text-xl font-semibold text-gray-200 mb-2">
+                                          No agent selected
+                                        </h2>
+                                        <p className="text-sm text-gray-500 max-w-md leading-relaxed">
+                                          Pick an agent from the sidebar to start a conversation, or
+                                          jump to the dashboard to see what&apos;s happening across
+                                          your projects.
+                                        </p>
+                                        <OpenFolderStartAction
+                                          available={openFolderAvailable}
+                                          onOpenFolder={handleOpenFolder}
+                                        />
+                                      </>
+                                    )}
+                                  </>
+                                )}
+                                <p className={`text-xs text-gray-700 mt-5 hidden sm:block`}>
+                                  Ctrl+K to switch agents · Esc to cancel
                                 </p>
-                              )}
-                            {messages.length === 0 &&
-                              !thinking &&
-                              !streamingContent &&
-                              !(
-                                shellMode === 'simple' &&
-                                !sessionMessagesLoading &&
-                                !activeSessionWorkspaceEnsureError &&
-                                activeSessionComposerWorkspaceReady
-                              ) && (
-                                <div
-                                  className="code-pane-state flex flex-col items-center justify-center h-full text-gray-500 py-20 px-6 text-center"
-                                  data-state={
-                                    activeSessionWorkspaceEnsureError ? 'error' : 'loading'
-                                  }
-                                  data-testid={
-                                    sessionMessagesLoading
-                                      ? 'chat-messages-loading'
-                                      : 'chat-empty-state'
-                                  }
-                                >
-                                  {sessionMessagesLoading ? (
-                                    <>
-                                      <Loader2
-                                        size={40}
-                                        className="mb-4 text-gray-500 animate-spin"
-                                      />
-                                      <p className="text-lg">Loading conversation</p>
-                                      <p className="text-sm mt-1 text-gray-500">
-                                        Fetching messages…
-                                      </p>
-                                    </>
-                                  ) : activeSessionWorkspaceEnsureError ? (
-                                    <>
-                                      <AlertTriangle size={40} className="mb-4 text-amber-500" />
-                                      <p className="text-lg">Couldn't set up this session</p>
-                                      <p className="text-sm mt-1 text-gray-500 max-w-md">
-                                        {activeSessionWorkspaceEnsureError}
-                                      </p>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          activeSessionId &&
-                                          retrySessionWorkspaceEnsure(activeSessionId)
-                                        }
-                                        className="mt-4 px-4 py-2 rounded-md bg-gray-700 hover:bg-gray-600 text-gray-100 text-sm"
-                                      >
-                                        Retry
-                                      </button>
-                                    </>
-                                  ) : !activeSessionComposerWorkspaceReady ? (
-                                    <>
-                                      <Loader2
-                                        size={40}
-                                        className="mb-4 text-gray-500 animate-spin"
-                                      />
-                                      <p className="text-lg">Setting up this session</p>
-                                      <p className="text-sm mt-1 text-gray-500">
-                                        Preparing the workspace and environment…
-                                      </p>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <MessageCircle size={40} className="mb-3 text-gray-600" />
-                                      {sessionsListLoading && projectDataReady && activeAgent ? (
-                                        <>
-                                          <p className="text-lg">Loading conversation</p>
-                                          <p className="text-sm mt-1 text-gray-500">
-                                            Sessions are syncing…
-                                          </p>
-                                        </>
-                                      ) : activeAgent ? (
-                                        <>
-                                          <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
-                                            Chat
-                                          </p>
-                                          <h2 className="text-xl font-semibold text-gray-200 mb-2">
-                                            Talk to {activeAgent.name}
-                                          </h2>
-                                          <p className="text-sm text-gray-500 max-w-md leading-relaxed">
-                                            This is a chat session with{' '}
-                                            <span className="text-gray-300">
-                                              {activeAgent.name}
-                                            </span>
-                                            . Type a message below to ask a question, hand off a
-                                            task, or pair on changes. Replies stream in real time.
-                                          </p>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-600 mb-1">
-                                            Chat
-                                          </p>
-                                          <h2 className="text-xl font-semibold text-gray-200 mb-2">
-                                            No agent selected
-                                          </h2>
-                                          <p className="text-sm text-gray-500 max-w-md leading-relaxed">
-                                            Pick an agent from the sidebar to start a conversation,
-                                            or jump to the dashboard to see what&apos;s happening
-                                            across your projects.
-                                          </p>
-                                          <OpenFolderStartAction
-                                            available={openFolderAvailable}
-                                            onOpenFolder={handleOpenFolder}
-                                          />
-                                        </>
-                                      )}
-                                    </>
-                                  )}
-                                  <p className={`text-xs text-gray-700 mt-5 hidden sm:block`}>
-                                    Ctrl+K to switch agents · Esc to cancel
-                                  </p>
-                                </div>
-                              )}
+                              </div>
+                            )}
                             {(() => {
                               const queuedIds = new Set(
                                 (messageQueues[activeSessionId] || []).map((q: any) => q.id),
@@ -10863,11 +10784,7 @@ function HubApp({
                           queueLength={(messageQueues[activeSessionId] || []).length}
                           agentColor={chatAccentColor}
                           skills={skills}
-                          consultMode={
-                            shellMode === 'simple'
-                              ? activeSession?.session_mode === 'orchestrate'
-                              : sessionConsultActive
-                          }
+                          consultMode={sessionConsultActive}
                           composerPlaceholder={
                             orchestrateComposerCopy(activeSession?.session_mode)?.placeholder ??
                             null
@@ -10887,40 +10804,6 @@ function HubApp({
                             )?.id ?? null
                           }
                           rulesSessionId={activeSessionId || null}
-                          toolbarStart={
-                            shellMode === 'simple' ? (
-                              <div className="flex items-center gap-2 min-w-0 w-full flex-wrap">
-                                <HubModelPicker
-                                  modelConfig={modelConfig}
-                                  engine={sessionEngine}
-                                  model={sessionModel}
-                                  onEngineChange={handleEngineChange}
-                                  onModelChange={handleModelChange}
-                                />
-                                <SimpleOrchestrateToggle
-                                  enabled={activeSession?.session_mode === 'orchestrate'}
-                                  disabled={!connected}
-                                  onChange={(enabled) => {
-                                    void handleSessionControlChange(
-                                      enabled
-                                        ? {
-                                            session_mode: 'orchestrate',
-                                            finalize_automation: 'manual',
-                                          }
-                                        : { session_mode: 'consult' },
-                                    ).catch((err: any) =>
-                                      showToast(
-                                        err?.message || 'Could not change Orchestrate',
-                                        'error',
-                                        6000,
-                                      ),
-                                    );
-                                  }}
-                                />
-                                {simpleChatTools(activeSessionId)}
-                              </div>
-                            ) : null
-                          }
                         />
                       </div>
                     </div>

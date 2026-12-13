@@ -261,10 +261,20 @@ export function ServerAgentProactiveSection({
         Push new offers to my devices
       </label>
 
-      {suppressions.length > 0 && (
-        <div className="space-y-1" data-testid="server-agent-proactive-suppressions">
-          <div className="text-xs text-gray-400">Don&apos;t message me about</div>
-          {suppressions.map((s) => (
+      <div className="space-y-1" data-testid="server-agent-proactive-suppressions">
+        <div className="text-xs text-gray-400">
+          Messaging preferences: don&apos;t message me about
+        </div>
+        {suppressions.length === 0 ? (
+          <p
+            className="text-xs text-gray-500"
+            data-testid="server-agent-proactive-suppressions-empty"
+          >
+            Nothing yet. Choose &quot;Don&apos;t message me about this again&quot; on a message, or
+            tell the assistant in chat.
+          </p>
+        ) : (
+          suppressions.map((s) => (
             <div
               key={s.id}
               className="flex items-center justify-between rounded border border-gray-800 px-2 py-1 text-sm text-gray-300"
@@ -279,9 +289,9 @@ export function ServerAgentProactiveSection({
                 Remove
               </button>
             </div>
-          ))}
-        </div>
-      )}
+          ))
+        )}
+      </div>
 
       <div className="flex flex-wrap items-center gap-3">
         <button
