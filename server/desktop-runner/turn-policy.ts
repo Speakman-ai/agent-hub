@@ -14,6 +14,9 @@
  *   started the run (`finalize_runs.triggered_by_user_id`), or for a run
  *   automation started, who set the level (`sessions.finalize_automation_set_by`).
  *   See `finalizeAutomationActingFor`.
+ * - `hub-relay`: a follow-up the owner's hub assistant sends to a session it
+ *   relayed from one of their channels (`actingForUserId` = the relay owner,
+ *   `hub_relay_sessions.owner_user_id`).
  *
  * The caller resolves `actingForUserId` from what it stored when the
  * automation was set up. When it cannot (null), the turn is refused: the Hub
@@ -49,6 +52,7 @@ const SOURCE_LABELS: Record<DesktopTurnSourceKind, string> = {
   'phase-dispatch': 'Epic phase dispatch',
   'finalize-automation': 'Finalize automation',
   reviewer: 'Review automation',
+  'hub-relay': "The user's hub assistant",
 };
 
 export function desktopTurnSourceLabel(kind: DesktopTurnSourceKind): string {

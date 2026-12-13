@@ -11,6 +11,7 @@ export const QUEUED_TURN_KINDS = [
   'epic_manager_wake',
   'epic_manager_ruling',
   'epic_manager_message',
+  'hub_relay_wake',
 ] as const;
 export type QueuedTurnKind = (typeof QUEUED_TURN_KINDS)[number];
 
@@ -18,6 +19,7 @@ interface TurnKindFlags {
   _epicManagerWake?: boolean;
   _epicManagerRuling?: boolean;
   _epicManagerMessage?: boolean;
+  _hubRelayWake?: boolean;
 }
 
 /** The kind to store for a turn being queued, or null for a typed turn. */
@@ -25,6 +27,7 @@ export function queuedTurnKindOf(msg: TurnKindFlags): QueuedTurnKind | null {
   if (msg._epicManagerMessage) return 'epic_manager_message';
   if (msg._epicManagerRuling) return 'epic_manager_ruling';
   if (msg._epicManagerWake) return 'epic_manager_wake';
+  if (msg._hubRelayWake) return 'hub_relay_wake';
   return null;
 }
 
@@ -37,6 +40,8 @@ export function queuedTurnKindFlags(raw: string | null | undefined): TurnKindFla
       return { _epicManagerRuling: true };
     case 'epic_manager_wake':
       return { _epicManagerWake: true };
+    case 'hub_relay_wake':
+      return { _hubRelayWake: true };
     default:
       return {};
   }

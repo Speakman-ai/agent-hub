@@ -34,6 +34,7 @@ import { formatHubChatRefToken } from '../../shared/utils/hubChatRefTokens.js';
 import { parseSessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
 import { SESSION_FORWARD_STARTED_EVENT } from '../../shared/utils/orchestrateLaunchClient.js';
 import { publishSessionNeedsInput } from '../session-needs-input.js';
+import { recordHubRelayFromCallingSession } from '../hub-relay-store.js';
 import {
   epicModeDispatchError,
   orchestrateParentLinkError,
@@ -494,6 +495,15 @@ export function dispatchProjectSession(
       const forwardedFrom = parseSessionForwardDispatchKey(idempotencyKey);
       if (forwardedFrom && deps.broadcast) {
         publishSessionNeedsInput(forwardedFrom.sessionId, deps.stmts, deps.broadcast);
+      }
+      // A card tapped in a hub channel reports its session's turns back there.
+      if (forwardedFrom) {
+        recordHubRelayFromCallingSession({
+          callingSessionId: forwardedFrom.sessionId,
+          startedSessionId: result.sessionId,
+          ownerUserId,
+          mode: result.mode,
+        });
       }
       publishForwardStarted(deps, idempotencyKey, ownerUserId, {
         sessionId: result.sessionId,

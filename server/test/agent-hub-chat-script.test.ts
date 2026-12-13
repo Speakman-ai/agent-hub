@@ -49,6 +49,12 @@ function route(method: string, url: string): [number, unknown] {
   if (method === 'POST' && /^\/api\/chat\/channels\/[^/]+\/messages$/.test(url)) {
     return [201, { message: { id: 'm1' } }];
   }
+  if (method === 'POST' && url === '/api/me/relay/sessions') {
+    return [201, { sessionId: 'relayed', ref: '@[x](session:relayed)' }];
+  }
+  if (method === 'POST' && /^\/api\/me\/relay\/sessions\/[^/]+\/messages$/.test(url)) {
+    return [200, { ok: true }];
+  }
   if (method === 'POST' && /^\/api\/projects\/[^/]+\/sessions\/dispatch$/.test(url)) {
     return [201, { sessionId: 'new-sess', ref: '@[x](session:new-sess)' }];
   }
@@ -168,6 +174,45 @@ describe('sessions.sh', () => {
     const r = await run('sessions.sh', ['dispatch', 'web', '--prompt', 'Fix the login redirect']);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain('unknown subcommand: dispatch');
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe.skipIf(!hasPython)('relay.sh', () => {
+  it('starts a consult relay with the calling session header', async () => {
+    const r = await run(
+      'relay.sh',
+      ['start', 'web', 'web-dev', '-', '--name', 'Login flow'],
+      'How does "login" work?\n',
+    );
+    expect(r.status, r.stderr).toBe(0);
+    expect(calls).toEqual([
+      {
+        method: 'POST',
+        url: '/api/me/relay/sessions',
+        body: {
+          projectId: 'web',
+          agentId: 'web-dev',
+          prompt: 'How does "login" work?',
+          name: 'Login flow',
+        },
+        session: 'agent-sess',
+      },
+    ]);
+  });
+
+  it('sends a follow-up to a relayed session', async () => {
+    const r = await run('relay.sh', ['send', 's-9', 'And the logout path?']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(calls[0]).toMatchObject({
+      url: '/api/me/relay/sessions/s-9/messages',
+      body: { content: 'And the logout path?' },
+    });
+  });
+
+  it('has no build subcommand', async () => {
+    const r = await run('relay.sh', ['build', 'web', 'web-dev', 'Fix it']);
+    expect(r.status).not.toBe(0);
     expect(calls).toHaveLength(0);
   });
 });

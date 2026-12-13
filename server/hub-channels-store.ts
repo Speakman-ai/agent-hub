@@ -36,6 +36,15 @@ export function getOwnedHubChannel(ownerUserId: string, id: string): HubChannelR
   );
 }
 
+/** A live channel by id, whoever owns it, or null. */
+export function getLiveHubChannel(id: string): HubChannelRow | null {
+  return (
+    (getDb()
+      .prepare(`SELECT c.* FROM ${LIVE_CHANNEL_FROM} WHERE c.id = ? AND c.archived_at IS NULL`)
+      .get(id) as HubChannelRow | undefined) ?? null
+  );
+}
+
 /** The live channel a session backs, or null. */
 export function getHubChannelBySession(sessionId: string): HubChannelRow | null {
   return (

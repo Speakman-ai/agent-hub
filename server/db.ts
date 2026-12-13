@@ -596,6 +596,32 @@ function initDb(dataDir: string): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_channels_main
       ON hub_channels(owner_user_id) WHERE is_main = 1;
 
+    -- Hub relay: project sessions the hub assistant started (or a person
+    -- started from its forward card) and the channel their results go back
+    -- to. channel_id, not the hub session id, so a cleared channel still gets
+    -- its reports. Owned by hub-relay.ts.
+    CREATE TABLE IF NOT EXISTS hub_relay_sessions (
+      session_id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      owner_user_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      last_reported_message_id TEXT,
+      last_needs_input TEXT,
+      pending_error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_hub_relay_sessions_channel ON hub_relay_sessions(channel_id);
+    -- Results waiting for the next wake turn of their channel.
+    CREATE TABLE IF NOT EXISTS hub_relay_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      detail TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_hub_relay_reports_channel ON hub_relay_reports(channel_id, id);
+
     -- artifacts: per-session documents an agent generated (PDFs, scripts,
     -- reports, …). The bytes live in object storage (S3 or a local dir; see
     -- server/artifacts/artifact-store.ts); this table is the metadata index
