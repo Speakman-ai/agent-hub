@@ -965,7 +965,7 @@ export default function DrawerContent({ navigation }: any) {
           testID="drawer-open-simple"
           style={styles.dashboardItem}
           onPress={() => {
-            // Full Hub returns to the session open now, whatever Simple opens later.
+            // Full Hub returns to the session open now, whatever Channels opens later.
             const open = (sessions || []).find((row: any) => row.id === activeSessionId);
             void rememberPreSimpleTarget(
               activeAgentId === HUB_ASSISTANT_AGENT_ID ? null : activeAgentId,
@@ -976,9 +976,9 @@ export default function DrawerContent({ navigation }: any) {
             navigation.navigate('Simple');
             navigation.closeDrawer();
           }}
-          accessibilityLabel="Simple"
+          accessibilityLabel="Channels"
         >
-          <Text style={styles.navButtonText}>Simple</Text>
+          <Text style={styles.navButtonText}>Channels</Text>
         </TouchableOpacity>
         <View style={styles.connectionRow}>
           <Pressable

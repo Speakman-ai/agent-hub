@@ -516,6 +516,33 @@ describe('server agent offers', () => {
       params: { tab: 'agent' },
     });
   });
+
+  it('opens Everything in Channels at the message a proactive push names', () => {
+    // The payload server/notification-fanout.ts builds for one proactive message.
+    const data = {
+      type: 'server_agent_offer',
+      channelId: 'hub-ch-1',
+      sessionId: 'hub-sess-1',
+      messageId: 'm-7',
+      offerId: 'o1',
+      offerIds: ['o1', 'o2'],
+    };
+    const route = routeNotificationTap(data);
+    expect(route).toEqual({ kind: 'channel', channelId: 'hub-ch-1', messageId: 'm-7' });
+    expect(notificationRouteToNavigation(route)).toEqual({
+      screen: 'Simple',
+      params: { channelId: 'hub-ch-1', messageId: 'm-7' },
+    });
+  });
+
+  it('routes a proactive inbox row the same way as its push', () => {
+    const route = routeInboxNotification({
+      id: 'n1',
+      category: 'server_agent_offer',
+      data: { channelId: 'hub-ch-1', messageId: 'm-7' },
+    });
+    expect(route).toEqual({ kind: 'channel', channelId: 'hub-ch-1', messageId: 'm-7' });
+  });
 });
 
 describe('reminders', () => {

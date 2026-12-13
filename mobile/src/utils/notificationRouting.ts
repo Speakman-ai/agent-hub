@@ -10,6 +10,7 @@
  * @typedef {{ kind: 'deployments', projectId: string }} DeploymentsRoute
  * @typedef {{ kind: 'reminders' }} RemindersRoute
  * @typedef {{ kind: 'serverAgent' }} ServerAgentRoute
+ * @typedef {{ kind: 'channel', channelId: string, messageId: string | null }} ChannelRoute
  * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | RemindersRoute | ServerAgentRoute} Route
  */
 import type { InboxNotification } from '@shared/utils/notificationInbox';
@@ -138,8 +139,17 @@ export function routeNotificationTap(data: any, ctx: any = {}) {
     }
     case 'reminder':
       return { kind: 'reminders' as const };
-    case 'server_agent_offer':
-      return { kind: 'serverAgent' as const };
+    case 'server_agent_offer': {
+      // A proactive message names the hub channel (Everything) it was posted
+      // in; it opens there, scrolled to the message. Older offer pushes carry
+      // only the offer and open the Server Agent pane.
+      const channelId =
+        typeof data.channelId === 'string' && data.channelId ? data.channelId : null;
+      if (!channelId) return { kind: 'serverAgent' as const };
+      const messageId =
+        typeof data.messageId === 'string' && data.messageId ? data.messageId : null;
+      return { kind: 'channel' as const, channelId, messageId };
+    }
     case 'deploy_outcome': {
       const projectId = typeof data.projectId === 'string' ? data.projectId : null;
       if (!projectId) return null;
@@ -338,6 +348,11 @@ export function notificationRouteToNavigation(route: any) {
       return { screen: 'Hub', params: { tab: 'reminders' } };
     case 'serverAgent':
       return { screen: 'Hub', params: { tab: 'agent' } };
+    case 'channel':
+      return {
+        screen: 'Simple',
+        params: { channelId: route.channelId, messageId: route.messageId ?? undefined },
+      };
     default:
       return null;
   }

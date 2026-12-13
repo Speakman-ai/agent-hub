@@ -35,9 +35,17 @@ import {
   SessionForwardDock,
   SessionForwardDockContext,
   SessionForwardChatProjectContext,
+  SessionForwardInlineContext,
   createOpenForwardScanner,
   useDockedForwards,
 } from '../components/SessionForwardCard';
+import ProactiveMessageItems from '../components/ProactiveMessageItems';
+import { useChatAutoScroll } from '../hooks/useChatAutoScroll';
+import {
+  indexOfMessage,
+  proactiveMetadataOf,
+  visibleChannelMessages,
+} from '../utils/channelsShell';
 import { api } from '../utils/api';
 import { mapRowsFromMessageEventsApi } from '../utils/sessionTailEventsLoad';
 // FinalizeBar — single action row (Summary, View changes, Build, Finalize, Push).
@@ -96,6 +104,10 @@ export default function ChatScreen({
   embedded = false,
   simple = false,
   simpleServer = false,
+  channels = false,
+  focusMessageId = null,
+  focusRequest = 0,
+  assistantName,
   composePrefix = '',
   emptyHint,
   onClearChat,
@@ -106,6 +118,17 @@ export default function ChatScreen({
   simple?: boolean;
   /** The simple chat is the Server Agent, so sends stay on the Hub session. */
   simpleServer?: boolean;
+  /**
+   * The Channels shell: relay wake turns are hidden, forward events with a
+   * hub relay action render as a compact Start, and nothing is docked.
+   */
+  channels?: boolean;
+  /** Scroll to this message once it is loaded (a push tap). */
+  focusMessageId?: string | null;
+  /** Bumped for every push tap, so a second tap on the same message scrolls again. */
+  focusRequest?: number;
+  /** Label for assistant messages, overriding the stored agent name. */
+  assistantName?: string;
   composePrefix?: string;
   emptyHint?: string;
   onClearChat?: () => void;
@@ -154,7 +177,6 @@ export default function ChatScreen({
     sessionHandoffs,
     handleOpenHandoffSession,
     sessionConsultMode,
-    handleSimpleOrchestrateChange,
     askSubmitted,
     handleAskSubmit,
     handleCredentialSubmit,
@@ -205,14 +227,6 @@ export default function ChatScreen({
       }
     }, [activeSessionId, reloadMessages]),
   );
-  // Auto-scroll when messages change or the user interrupts a stream.
-  useEffect(() => {
-    if (messages.length > 0 || thinking || streamingContent || chatScrollNonce > 0) {
-      const scroll = () => flatListRef.current?.scrollToEnd({ animated: chatScrollNonce === 0 });
-      setTimeout(scroll, 50);
-      setTimeout(scroll, 150);
-    }
-  }, [messages, thinking, streamingContent, activeSessionId, chatScrollNonce]);
   const queuedIds = new Set((messageQueues[activeSessionId] || []).map((q: any) => q.id));
   const activeDelegation = delegations[activeSessionId];
   const pendingChanges = changesReady?.[activeSessionId];
@@ -342,13 +356,18 @@ export default function ChatScreen({
     enabled: showFinalizeBar && !workflowProject,
   });
   const hasCommittableChanges = useSessionCommittable(activeSessionId, { pendingChanges });
-  const liveStream = resolveLiveStreamIdentity({
+  const resolvedStream = resolveLiveStreamIdentity({
     streamingAgent,
     streamingEngine,
     sessionAgentName: activeAgent?.name,
     sessionAgentColor: activeAgent?.color,
     sessionModel,
   });
+  // Channels names the hub assistant by its configured name everywhere,
+  // including the live tail and the message row it streams into.
+  const liveStream = assistantName
+    ? { ...resolvedStream, agentName: assistantName }
+    : resolvedStream;
   const dockedForwards = useDockedForwards(activeSessionId);
   // Rows the FlatList never mounts still pin their open cards. The scanner
   // remembers only successful checks; a failed load is retried with backoff,
@@ -371,6 +390,8 @@ export default function ChatScreen({
   const [forwardScanRetry, setForwardScanRetry] = useState(0);
   const forwardScanAttempts = useRef(0);
   useEffect(() => {
+    // Channels shows its forwards in place and has no dock to pin them to.
+    if (channels) return undefined;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     void forwardScanner.scan(messages, eventsByMessage).then((failed) => {
@@ -390,10 +411,14 @@ export default function ChatScreen({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [forwardScanner, messages, eventsByMessage, forwardScanRetry]);
+  }, [channels, forwardScanner, messages, eventsByMessage, forwardScanRetry]);
   // Build list data: messages + thinking + streaming indicators
+  const shownMessages = useMemo(
+    () => (channels ? visibleChannelMessages(messages) : messages),
+    [channels, messages],
+  );
   const listData = [
-    ...messages.map((msg: any) => ({ type: 'message', key: msg.id, data: msg })),
+    ...shownMessages.map((msg: any) => ({ type: 'message', key: msg.id, data: msg })),
     ...(thinking ? [{ type: 'thinking', key: 'thinking' }] : []),
     ...(streamingContent
       ? [
@@ -405,7 +430,9 @@ export default function ChatScreen({
         ]
       : []),
     // Open Session forward cards stay at the end until launched or dismissed.
-    ...(dockedForwards.length > 0 ? [{ type: 'forward-dock', key: 'forward-dock' }] : []),
+    ...(dockedForwards.length > 0 && !channels
+      ? [{ type: 'forward-dock', key: 'forward-dock' }]
+      : []),
     ...(!simple && activeDelegation?.tasks?.length > 0
       ? [{ type: 'delegation', key: 'delegation', data: activeDelegation }]
       : []),
@@ -419,6 +446,27 @@ export default function ChatScreen({
       : []),
     // Finalize controls live in FinalizeBar below TopBar (not inline in the feed).
   ];
+  const focusIndex = indexOfMessage(listData, focusMessageId);
+  // Every automatic scroll (following the end, jumping to a pushed message)
+  // goes through this one controller; see useChatAutoScroll.
+  const autoScroll = useChatAutoScroll(
+    {
+      sessionId: activeSessionId ?? null,
+      focusKey: focusMessageId ? `${focusRequest}:${focusMessageId}` : null,
+      focusIndex,
+      count: messages.length,
+      nonce: chatScrollNonce,
+      hasContent: messages.length > 0 || !!thinking || !!streamingContent || chatScrollNonce > 0,
+    },
+    {
+      scrollToEnd: (animated) => flatListRef.current?.scrollToEnd({ animated }),
+      scrollToIndex: (index) =>
+        flatListRef.current?.scrollToIndex?.({ index, animated: true, viewPosition: 0 }),
+      scrollToOffset: (offset) =>
+        flatListRef.current?.scrollToOffset?.({ offset, animated: false }),
+    },
+    { messages, thinking, streaming: streamingContent },
+  );
   const renderItem = ({ item }: any) => {
     switch (item.type) {
       case 'message': {
@@ -427,9 +475,13 @@ export default function ChatScreen({
         return (
           <View>
             <ChatMessage
-              message={{ ...msg, queued: isQueued }}
+              message={{
+                ...msg,
+                queued: isQueued,
+                ...(assistantName && msg.role === 'assistant' ? { agent_name: assistantName } : {}),
+              }}
               agentColor={activeAgent?.color}
-              agentName={activeAgent?.name}
+              agentName={assistantName ?? activeAgent?.name}
               onDequeue={isQueued ? handleDequeue : undefined}
               onEditQueued={isQueued ? handleEditQueuedMessage : undefined}
               onInterrupt={isQueued && isProcessing ? handleInterruptQueuedMessage : undefined}
@@ -443,6 +495,7 @@ export default function ChatScreen({
               projectId={activeProject?.id ?? null}
               onAskAgent={askAgent}
             />
+            {proactiveMetadataOf(msg) ? <ProactiveMessageItems message={msg} /> : null}
             {msg.role === 'assistant' && (
               <SessionTail
                 message={msg}
@@ -871,25 +924,27 @@ export default function ChatScreen({
             <SessionPollerBanner sessionId={activeSessionId ?? null} />
             {/* Messages */}
             <SessionForwardChatProjectContext.Provider value={activeProject?.id ?? null}>
-              <SessionForwardDockContext.Provider value>
-                <FlatList
-                  ref={flatListRef}
-                  data={listData}
-                  renderItem={renderItem}
-                  keyExtractor={(item: any) => item.key}
-                  ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : null}
-                  contentContainerStyle={
-                    listData.length === 0 ? styles.emptyListContent : styles.listContent
-                  }
-                  showsVerticalScrollIndicator={false}
-                  onScrollToIndexFailed={() => undefined}
-                  onContentSizeChange={() => {
-                    if (listData.length > 0) {
-                      flatListRef.current?.scrollToEnd({ animated: false });
+              <SessionForwardInlineContext.Provider value={channels}>
+                <SessionForwardDockContext.Provider value={!channels}>
+                  <FlatList
+                    ref={flatListRef}
+                    data={listData}
+                    renderItem={renderItem}
+                    keyExtractor={(item: any) => item.key}
+                    ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : null}
+                    contentContainerStyle={
+                      listData.length === 0 ? styles.emptyListContent : styles.listContent
                     }
-                  }}
-                />
-              </SessionForwardDockContext.Provider>
+                    showsVerticalScrollIndicator={false}
+                    onScrollToIndexFailed={autoScroll.onScrollToIndexFailed}
+                    onContentSizeChange={() => {
+                      if (listData.length > 0) {
+                        autoScroll.onContentSizeChange();
+                      }
+                    }}
+                  />
+                </SessionForwardDockContext.Provider>
+              </SessionForwardInlineContext.Provider>
             </SessionForwardChatProjectContext.Provider>
 
             <SessionApprovalCard sessionId={activeSessionId ?? null} />
@@ -982,28 +1037,6 @@ export default function ChatScreen({
                         {sessionModel || 'Model'}
                       </Text>
                     </TouchableOpacity>
-                    {simple && !simpleServer ? (
-                      <TouchableOpacity
-                        testID="simple-orchestrate-toggle"
-                        accessibilityRole="switch"
-                        accessibilityLabel="Orchestrate"
-                        accessibilityState={{
-                          checked: activeSession?.session_mode === 'orchestrate',
-                        }}
-                        onPress={() =>
-                          void handleSimpleOrchestrateChange(
-                            activeSession?.session_mode !== 'orchestrate',
-                          )
-                        }
-                        style={[
-                          styles.orchestrateToggle,
-                          activeSession?.session_mode === 'orchestrate' &&
-                            styles.orchestrateToggleOn,
-                        ]}
-                      >
-                        <Text style={styles.hubModelLabel}>Orchestrate</Text>
-                      </TouchableOpacity>
-                    ) : null}
                   </View>
                 ) : null
               }
@@ -1168,18 +1201,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  orchestrateToggle: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: colors.gray900,
-    borderWidth: 1,
-    borderColor: colors.gray800,
-  },
-  orchestrateToggleOn: {
-    backgroundColor: 'rgba(14, 116, 144, 0.45)',
-    borderColor: '#0284c7',
   },
   composerBar: { flexGrow: 0, marginBottom: 6 },
   composerBarContent: { paddingHorizontal: 12, gap: 6 },

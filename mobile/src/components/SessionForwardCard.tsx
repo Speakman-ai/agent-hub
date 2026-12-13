@@ -1,3 +1,4 @@
+import type { HubRelayStartAction } from '@shared/utils/hubRelay';
 import {
   autoStartForwardMode,
   autoStartModeLabel,
@@ -19,6 +20,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   SESSION_FORWARD_MODE_OPTIONS,
+  initialSessionForwardMode,
   parseSessionForwardMode,
   resolveForwardTarget,
   sessionForwardModeLabel,
@@ -40,6 +42,7 @@ import { getAuthRecord } from '../utils/auth';
 import { getServerBaseUrl } from '../utils/config';
 import { isWorkflowProject } from '../utils/project-mode';
 import { eventsToBlocks } from '../utils/sessionTailBlocks';
+import { hubRelayStartActionOf } from '../utils/channelsShell';
 import { messageMayHoldForward } from '@shared/utils/userInputRequest';
 import {
   orchestrateLaunch,
@@ -142,6 +145,133 @@ async function readForwardRecord(key: string | null): Promise<ForwardRecord | nu
 }
 
 /**
+ * Start the session a forward proposes, once. The claim is in the module
+ * store, so a remounted card (or the Channels Start for the same event) sees a
+ * dispatch that is still in flight and cannot start a second one. The server
+ * starts at most one session per dispatch key for this user, so another tab or
+ * device pressing the same card gets the same session.
+ */
+async function dispatchForward(args: {
+  identity: string;
+  storageKey: string | null;
+  forward: ExtractedForward;
+  sessionId?: string | null;
+  messageId?: string | number | null;
+  occurrence: number;
+  projectId: string;
+  agentId: string;
+  mode: SessionForwardMode;
+  modeChosen: boolean;
+}): Promise<boolean> {
+  const { identity, storageKey, forward, sessionId, messageId, occurrence } = args;
+  if (!forwardStore.claim(identity)) return false;
+  try {
+    const idempotencyKey = sessionForwardDispatchKey({
+      sessionId,
+      messageId,
+      forwardId: forward.forwardId,
+      occurrence,
+    });
+    const request = {
+      prompt: forward.prompt,
+      agentId: args.agentId,
+      name: forward.name,
+      mode: args.mode,
+      ...(args.modeChosen ? { modeChosen: true } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    };
+    const started = sessionId
+      ? await api.dispatchSession(args.projectId, request, { parentSessionId: sessionId })
+      : await api.dispatchSession(args.projectId, request);
+    const next: ForwardRecord = {
+      sessionId: started.sessionId,
+      agentId: started.agentId || args.agentId,
+      name: started.name || forward.name,
+      mode: startedForwardMode(started.mode, args.mode),
+    };
+    try {
+      if (storageKey) await AsyncStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      /* the card still shows forwarded for this visit */
+    }
+    forwardStore.succeed(identity, next);
+    return true;
+  } catch (err) {
+    forwardStore.fail(identity, err instanceof Error ? err.message : 'Could not start the session');
+    return false;
+  }
+}
+
+/**
+ * Where one forward stands for this user: its saved record, whether it was
+ * started (here, on another device, or by the server's auto start) or
+ * dismissed (here, saved on this phone, or on another device per the
+ * server). The Session forward card and the Channels compact Start both read
+ * it, so the two surfaces always agree on the same event.
+ */
+function useForwardDispatchState({
+  identity,
+  storageKey,
+  dispatchKey,
+  forward,
+  agentId,
+}: {
+  identity: string;
+  storageKey: string | null;
+  dispatchKey: string | null;
+  forward: ExtractedForward;
+  agentId: string;
+}) {
+  // The saved record for one identity. Until it matches the current forward,
+  // it may already be forwarded, so starting it stays disabled.
+  const [loaded, setLoaded] = useState<{
+    key: string;
+    record: ForwardRecord | null;
+    dismissed: boolean;
+  } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([readForwardRecord(storageKey), readSavedState(storageKey)]).then(
+      ([saved, state]) => {
+        if (!cancelled)
+          setLoaded({ key: identity, record: saved, dismissed: state === 'dismissed' });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [identity, storageKey]);
+  const hydrated = loaded?.key === identity;
+  const entry = useForwardEntry(identity);
+  const pending = entry?.status === 'pending';
+  const error = entry?.status === 'failed' ? entry.message : null;
+  const record =
+    entry?.status === 'done' ? entry.record : hydrated ? (loaded?.record ?? null) : null;
+  const serverStarted = orchestrateLaunch.useStarted(dispatchKey);
+  // Dismissed on another device, whose saved state this one cannot see.
+  const serverDismissed = orchestrateLaunch.useDismissed(dispatchKey);
+  const dismissed =
+    !record &&
+    (entry?.status === 'dismissed' || serverDismissed || (hydrated && !!loaded?.dismissed));
+  useEffect(() => {
+    if (!serverStarted || !hydrated || record || pending) return;
+    const next: ForwardRecord = {
+      sessionId: serverStarted.sessionId,
+      agentId: serverStarted.agentId || agentId,
+      name: serverStarted.name || forward.name,
+      mode: parseSessionForwardMode(serverStarted.mode),
+    };
+    if (storageKey) {
+      AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {
+        /* the card still shows forwarded for this visit */
+      });
+    }
+    forwardStore.succeed(identity, next);
+  }, [serverStarted, hydrated, record, pending, storageKey, identity, forward, agentId]);
+  return { hydrated, record, dismissed, pending, error };
+}
+
+/**
  * Same confirm card as the web client. The dropdown is the four ship levels;
  * Session forward is what actually starts the session.
  */
@@ -209,37 +339,24 @@ export default function SessionForwardCard({
   });
   const setMode = (next: SessionForwardMode) => setChosen({ key: identity, mode: next });
   const [menuOpen, setMenuOpen] = useState(false);
-  // `loaded` is the saved record for one identity. Until it matches the
-  // current card, that card may already be forwarded, so Session forward
-  // stays disabled.
-  const [loaded, setLoaded] = useState<{
-    key: string;
-    record: ForwardRecord | null;
-    dismissed: boolean;
-  } | null>(null);
-  const hydrated = loaded?.key === identity;
-  const savedRecord = hydrated ? (loaded?.record ?? null) : null;
-  const entry = useForwardEntry(identity);
-  const pending = entry?.status === 'pending';
-  const error = entry?.status === 'failed' ? entry.message : null;
-  const record = entry?.status === 'done' ? entry.record : savedRecord;
   const selected = modeOptions.find((option) => option.value === mode) ?? modeOptions[0];
   const dispatchKey = useMemo(
     () =>
       sessionForwardDispatchKey({ sessionId, messageId, forwardId: forward.forwardId, occurrence }),
     [sessionId, messageId, forward.forwardId, occurrence],
   );
+  const { hydrated, record, dismissed, pending, error } = useForwardDispatchState({
+    identity,
+    storageKey,
+    dispatchKey,
+    forward,
+    agentId: targetAgentId,
+  });
   // The server runs the countdown and starts the card; the card shows it.
-  const serverStarted = orchestrateLaunch.useStarted(dispatchKey);
   const deadline = orchestrateLaunch.useDeadline(dispatchKey);
   // Set while the server retries a card it could not start yet (no free epic slot).
   const waitingReason = orchestrateLaunch.useWaiting(dispatchKey);
   const serverCancelled = orchestrateLaunch.useCancelled(dispatchKey);
-  // Dismissed on another device, whose saved state this one cannot see.
-  const serverDismissed = orchestrateLaunch.useDismissed(dispatchKey);
-  const dismissed =
-    !record &&
-    (entry?.status === 'dismissed' || serverDismissed || (hydrated && !!loaded?.dismissed));
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
@@ -248,82 +365,22 @@ export default function SessionForwardCard({
   );
   const toName = toAgent?.name || record?.agentId || targetAgentId;
 
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.all([readForwardRecord(storageKey), readSavedState(storageKey)]).then(
-      ([saved, state]) => {
-        if (!cancelled)
-          setLoaded({ key: identity, record: saved, dismissed: state === 'dismissed' });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [identity, storageKey]);
-
   const start = async (modeOverride?: SessionForwardMode): Promise<boolean> => {
-    const key = identity;
-    const savedKey = storageKey;
-    // The claim is in the module store, so a remounted card sees a dispatch
-    // that is still in flight and cannot start a second one.
-    if (!hydrated || record || dismissed || !forwardStore.claim(key)) return false;
-    const ship = modeOverride ?? mode;
+    if (!hydrated || record || dismissed) return false;
     // Only a pick on the card overrides an epic worker's level on the server.
-    const modeChosen = !modeOverride && chosenMode != null;
-    try {
-      // The server starts at most one session per card for this user, so a
-      // second tab or device pressing or auto-starting it gets the same one.
-      const idempotencyKey = sessionForwardDispatchKey({
-        sessionId,
-        messageId,
-        forwardId: forward.forwardId,
-        occurrence,
-      });
-      const request = {
-        prompt: forward.prompt,
-        agentId: targetAgentId,
-        name: forward.name,
-        mode: ship,
-        ...(modeChosen ? { modeChosen: true } : {}),
-        ...(idempotencyKey ? { idempotencyKey } : {}),
-      };
-      const started = sessionId
-        ? await api.dispatchSession(projectId, request, { parentSessionId: sessionId })
-        : await api.dispatchSession(projectId, request);
-      const next: ForwardRecord = {
-        sessionId: started.sessionId,
-        agentId: started.agentId || targetAgentId,
-        name: started.name || forward.name,
-        mode: startedForwardMode(started.mode, ship),
-      };
-      try {
-        if (savedKey) await AsyncStorage.setItem(savedKey, JSON.stringify(next));
-      } catch {
-        /* the card still shows forwarded for this visit */
-      }
-      forwardStore.succeed(key, next);
-      return true;
-    } catch (err) {
-      forwardStore.fail(key, err instanceof Error ? err.message : 'Could not start the session');
-      return false;
-    }
+    return dispatchForward({
+      identity,
+      storageKey,
+      forward,
+      sessionId,
+      messageId,
+      occurrence,
+      projectId,
+      agentId: targetAgentId,
+      mode: modeOverride ?? mode,
+      modeChosen: !modeOverride && chosenMode != null,
+    });
   };
-  useEffect(() => {
-    if (!serverStarted || !hydrated || record || pending) return;
-    const next: ForwardRecord = {
-      sessionId: serverStarted.sessionId,
-      agentId: serverStarted.agentId || targetAgentId,
-      name: serverStarted.name || forward.name,
-      mode: parseSessionForwardMode(serverStarted.mode),
-    };
-    if (storageKey) {
-      AsyncStorage.setItem(storageKey, JSON.stringify(next)).catch(() => {
-        /* the card still shows forwarded for this visit */
-      });
-    }
-    forwardStore.succeed(identity, next);
-  }, [serverStarted, hydrated, record, pending, storageKey, identity, forward, targetAgentId]);
-
   const counting =
     deadline != null && orchestrating && hydrated && !record && !dismissed && !serverCancelled;
   useEffect(() => {
@@ -602,17 +659,157 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   cancelText: { color: colors.gray300, fontSize: 13 },
+  inline: { marginHorizontal: 16, marginBottom: 8, gap: 6, alignItems: 'flex-start' },
+  inlineCaption: { color: colors.gray400, fontSize: 12 },
+  inlineButton: {
+    backgroundColor: colors.blue600,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  inlineButtonBusy: { opacity: 0.5 },
+  inlineButtonText: { color: colors.white, fontSize: 13, fontWeight: '600' },
+  inlineStarted: { color: colors.gray400, fontSize: 12 },
+  inlineLink: { color: colors.blue400, fontWeight: '600' },
 });
 
 type CardProps = Parameters<typeof SessionForwardCard>[0];
+
+/**
+ * True inside the Channels shell: a forward carrying a hub relay Start action
+ * renders as one compact button instead of the Session forward card.
+ */
+export const SessionForwardInlineContext = createContext(false);
+
+/**
+ * The compact Start for a hub channel's forward event (`inlineAction`). It
+ * shares the card's store, saved record and dispatch key, so pressing it and
+ * pressing the Full Hub card for the same event start one session.
+ */
+export function SessionForwardInlineStart({
+  forward,
+  action,
+  occurrence = 0,
+  sessionId,
+  messageId,
+  agents,
+  projects,
+  onOpenSession,
+}: CardProps & { action: HubRelayStartAction }) {
+  const chatProjectId = useContext(SessionForwardChatProjectContext);
+  const { projectId, agentId } = resolveForwardTarget(forward, {
+    chatProjectId,
+    projects,
+    agents,
+  });
+  const targetProject = (projects || []).find((project: any) => project?.id === projectId);
+  const mode = initialSessionForwardMode(
+    sessionForwardModesFor(targetProject ? isWorkflowProject(targetProject) : null, forward.mode),
+    forward.mode,
+  );
+  const { storageKey, identity } = useMemo(
+    () => cardKeys(sessionId, messageId, forward.forwardId, occurrence),
+    [sessionId, messageId, forward.forwardId, occurrence],
+  );
+  const dispatchKey = sessionForwardDispatchKey({
+    sessionId,
+    messageId,
+    forwardId: forward.forwardId,
+    occurrence,
+  });
+  // The same state the Session forward card reads: started or dismissed on
+  // either surface, this phone or another device.
+  const { hydrated, record, dismissed, pending, error } = useForwardDispatchState({
+    identity,
+    storageKey,
+    dispatchKey,
+    forward,
+    agentId,
+  });
+  useEffect(() => {
+    if (sessionId) orchestrateLaunch.ensureLoaded(sessionId);
+  }, [sessionId]);
+
+  if (record) {
+    return (
+      <Pressable
+        testID="session-forward-inline-open"
+        accessibilityRole="link"
+        accessibilityLabel={`Open ${record.name}`}
+        onPress={() => onOpenSession?.(record.agentId, record.sessionId)}
+        style={styles.inline}
+      >
+        <Text style={styles.inlineStarted} numberOfLines={1}>
+          Started: <Text style={styles.inlineLink}>{record.name}</Text>
+        </Text>
+      </Pressable>
+    );
+  }
+  if (dismissed) {
+    return (
+      <View testID="session-forward-inline" style={styles.inline}>
+        <Text testID="session-forward-inline-dismissed" style={styles.inlineStarted}>
+          Dismissed. Nothing was started.
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View testID="session-forward-inline" style={styles.inline}>
+      {action.summary ? (
+        <Text testID="session-forward-inline-caption" style={styles.inlineCaption}>
+          {action.summary}
+        </Text>
+      ) : null}
+      <Pressable
+        testID="session-forward-inline-start"
+        accessibilityRole="button"
+        accessibilityLabel={action.label}
+        disabled={!hydrated || pending}
+        onPress={() =>
+          dispatchForward({
+            identity,
+            storageKey,
+            forward,
+            sessionId,
+            messageId,
+            occurrence,
+            projectId,
+            agentId,
+            mode,
+            modeChosen: false,
+          })
+        }
+        style={[styles.inlineButton, (!hydrated || pending) && styles.inlineButtonBusy]}
+      >
+        <Text style={styles.inlineButtonText}>{pending ? 'Starting…' : action.label}</Text>
+      </Pressable>
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+    </View>
+  );
+}
 
 /**
  * The card's place in its message. While the card is open and the chat has a
  * dock, it is pinned to the end of the chat and this renders nothing; once it
  * is launched or dismissed it renders here, in the message that proposed it.
  * A streaming message keeps its card inline: it is already at the bottom.
+ * In Channels, a forward carrying a hub relay Start renders as that compact button instead.
  */
 export const SessionForwardSlot = memo(function SessionForwardSlot(
+  props: CardProps & { streaming?: boolean },
+) {
+  const { streaming: _streaming, ...cardProps } = props;
+  const inline = useContext(SessionForwardInlineContext);
+  const action = inline ? hubRelayStartActionOf(cardProps.forward) : null;
+  return action ? (
+    <SessionForwardInlineStart {...cardProps} action={action} />
+  ) : (
+    <SessionForwardCardSlot {...props} />
+  );
+});
+
+const SessionForwardCardSlot = memo(function SessionForwardCardSlot(
   props: CardProps & { streaming?: boolean },
 ) {
   const { streaming, ...cardProps } = props;
