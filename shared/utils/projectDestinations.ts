@@ -12,9 +12,10 @@
  * the switch being present; callers that render the switch drop them with
  * `omit`.
  * Git is omitted when it has no items. Support stays even when a workflow
- * project has nothing under it, except on a local (desktop) server: customer
- * issues, logs, replays and cloud accounts belong to a deployed Hub, so `local`
- * drops the whole group.
+ * project has nothing under it, except for a local-only project on a local
+ * (desktop) server: customer issues, logs, replays and cloud accounts belong to
+ * a deployed Hub, so `local` drops the whole group. A project linked to a Hub
+ * through the gateway keeps it, since its project pages are served by the Hub.
  */
 
 export interface ProjectDestinationProject {
@@ -24,6 +25,14 @@ export interface ProjectDestinationProject {
   awsEnabled?: boolean | null;
   infraEnabled?: boolean | null;
   agents?: Array<{ role?: string | null }> | null;
+  remoteLink?: { hubUrl?: string | null; gateway?: boolean | null } | null;
+}
+
+/** Whether the desktop gateway serves this project's pages from its Hub. */
+export function isHubGatewayProject(
+  project: Pick<ProjectDestinationProject, 'remoteLink'> | null | undefined,
+): boolean {
+  return !!project?.remoteLink?.gateway && !!project.remoteLink.hubUrl;
 }
 
 /**
@@ -64,6 +73,7 @@ export function projectDestinationGroups(
   { omit = [], local = false }: { omit?: string[]; local?: boolean } = {},
 ): ProjectDestinationGroup[] {
   const workflow = isWorkflowProjectMode(project);
+  const localOnly = local && !isHubGatewayProject(project);
   const hasRepo = project?.gitHost === 'agenthub';
   const hasPulls = (!!project?.githubRepo || project?.gitHost === 'agenthub') && !workflow;
   const agentList = Array.isArray(agents) ? agents : project?.agents || [];
@@ -253,7 +263,7 @@ export function projectDestinationGroups(
         (entry): entry is ProjectDestination => !!entry && !omit.includes(entry.key),
       ),
     }))
-    .filter((group) => (group.key === 'support' ? !local : group.entries.length > 0));
+    .filter((group) => (group.key === 'support' ? !localOnly : group.entries.length > 0));
 }
 
 /** The web route string for a destination (`kanban:p`, or `wiki` for a scoped one). */

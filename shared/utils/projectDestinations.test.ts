@@ -29,6 +29,20 @@ describe('projectDestinationGroups', () => {
     expect(projectDestinationGroups(project, []).map((g) => g.key)).toContain('support');
   });
 
+  it('keeps Support on a local server for a project linked to a Hub', () => {
+    const linked = {
+      gitHost: 'agenthub',
+      remoteLink: { hubUrl: 'https://hub.example', gateway: true },
+    };
+    expect(projectDestinationGroups(linked, [], { local: true }).map((g) => g.key)).toContain(
+      'support',
+    );
+    const pending = { remoteLink: { hubUrl: 'https://hub.example', gateway: false } };
+    expect(projectDestinationGroups(pending, [], { local: true }).map((g) => g.key)).not.toContain(
+      'support',
+    );
+  });
+
   it('lists every page a hosted dev project had in the sidebar', () => {
     expect(
       keys({
