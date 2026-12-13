@@ -216,7 +216,7 @@ import {
   CODE_VIEW_UPDATE_HUB_MESSAGE,
 } from './code-view-open.js';
 import { createCodeModeSessions } from './code-mode-sessions.js';
-import { parseBrowserOpenRequest } from './code-view-open-url.js';
+import { browserOpenTarget, parseBrowserOpenRequest } from './code-view-open-url.js';
 import {
   CODE_VIEW_ALLOWED_CHANNEL,
   CODE_VIEW_CLOSE_CHANNEL,
@@ -257,6 +257,7 @@ import {
   DEBUG_BROWSER_PARTITION,
   configureDebugBrowserSession,
   fetchFaviconDataUrl,
+  machineAddresses,
 } from './debug-browser.js';
 import {
   createMaskingStore,
@@ -1930,8 +1931,8 @@ ipcMain.handle(CODE_VIEW_OPEN_URL_CHANNEL, (event, payload): CodeModeOpenResult 
     if (!loaded.ok) return loaded;
     const request = parseBrowserOpenRequest(payload);
     if (!request.ok) return request;
-    const { url, focus } = request.value;
-    return codeModeSessions.openInBrowser(loaded.sessionId, url, { focus });
+    const url = browserOpenTarget(request.value, machineAddresses());
+    return codeModeSessions.openInBrowser(loaded.sessionId, url, { focus: request.value.focus });
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

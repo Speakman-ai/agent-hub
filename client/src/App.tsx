@@ -169,6 +169,7 @@ import {
   previewIdFromEvent,
   shouldShowSessionPreviewPane,
   previewUrlForCodeView,
+  previewLocalUrlForCodeView,
   resolvePreviewBrowsingOrigin,
   previewStateApiPath,
   resolvePreviewHydration,
@@ -5766,7 +5767,8 @@ function HubApp({
       });
       if (!url || codeViewPreviewOpenedRef.current[sid] === url) return;
       codeViewPreviewOpenedRef.current[sid] = url;
-      void openUrl(url, { focus: false }).then((result) => {
+      const localUrl = previewLocalUrlForCodeView(event) ?? undefined;
+      void openUrl(url, { focus: false, localUrl }).then((result) => {
         if (result.ok) return;
         // Not opened: a later change (the editor coming up) tries again.
         if (codeViewPreviewOpenedRef.current[sid] === url)

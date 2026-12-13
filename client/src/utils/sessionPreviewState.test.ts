@@ -29,6 +29,7 @@ import {
   previewAccess,
   nextLocalPreviewEvents,
   previewUrlForCodeView,
+  previewLocalUrlForCodeView,
 } from './sessionPreviewState';
 
 describe('derivePaneState', () => {
@@ -1121,5 +1122,23 @@ describe('previewUrlForCodeView', () => {
     });
     expect(sub).toContain(sid);
     expect(sub).toContain('preview.hub.test');
+  });
+});
+
+describe('previewLocalUrlForCodeView', () => {
+  it("builds the dev server's loopback address with the route", () => {
+    expect(previewLocalUrlForCodeView({ kind: 'preview', port: 4100, route: '/' })).toBe(
+      'http://localhost:4100/',
+    );
+    expect(previewLocalUrlForCodeView({ kind: 'preview', port: 4100, route: 'scan' })).toBe(
+      'http://localhost:4100/scan',
+    );
+  });
+
+  it('is null without a usable port or for another event kind', () => {
+    expect(previewLocalUrlForCodeView(null)).toBeNull();
+    expect(previewLocalUrlForCodeView({ kind: 'preview' })).toBeNull();
+    expect(previewLocalUrlForCodeView({ kind: 'preview', port: 0 })).toBeNull();
+    expect(previewLocalUrlForCodeView({ kind: 'preview_failed', port: 4100 })).toBeNull();
   });
 });
