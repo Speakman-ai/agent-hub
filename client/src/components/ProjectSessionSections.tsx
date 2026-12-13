@@ -70,7 +70,14 @@ export default function ProjectSessionSections({
 }) {
   const linkedDesktop = isLinkedDesktopProject(project);
   const localOnly = isDesktopLocalUi() && !project.remoteLink?.gateway;
-  const data = useSessionRunSections(api, project.id, localOnly, scopeKey, refreshKey);
+  // A linked desktop project shows only Hub and Local, so it never needs the machine list.
+  const data = useSessionRunSections(
+    api,
+    project.id,
+    localOnly || linkedDesktop,
+    scopeKey,
+    refreshKey,
+  );
   const hubState = useSyncExternalStore(subscribeHubGatewayStatus, () =>
     linkedDesktop ? hubGatewayState(project.id) : null,
   );

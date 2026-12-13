@@ -95,16 +95,32 @@ export function sessionRunSections<S extends SectionSession>({
       },
     ];
   }
-  const hubPlace: SectionCreateOptions = linkedDesktop ? { place: 'hub' } : {};
-  const hubBlocked = linkedDesktop ? hubUnavailable : null;
   const cloud: SessionRunSection<S> = {
     key: 'cloud',
     label: linkedDesktop ? 'Hub' : 'Cloud',
     sessions: [],
-    createOptions: hubPlace,
-    blockedReason: hubBlocked,
+    createOptions: linkedDesktop ? { place: 'hub' } : {},
+    blockedReason: linkedDesktop ? hubUnavailable : null,
     detachMachineId: null,
   };
+  // The desktop app offers two places: the Hub, where the team works, and
+  // Local, where you build and then Finalize through the Hub. A Hub session
+  // one of your machines runs stays under Hub rather than getting a section.
+  if (linkedDesktop) {
+    cloud.sessions.push(...sessions);
+    const sections = [cloud];
+    if (localAgent) {
+      sections.push({
+        key: 'local',
+        label: 'Local',
+        sessions: ownLocalSessions(localAgent.sessions),
+        createOptions: { place: 'local', agentId: localAgent.agentId },
+        blockedReason: null,
+        detachMachineId: null,
+      });
+    }
+    return sections;
+  }
   const detached = new Set(detachedMachineIds);
   const machines = new Map<string, SessionRunSection<S>>();
   const machine = (id: string, name?: string | null) => {
@@ -114,12 +130,10 @@ export function sessionRunSections<S extends SectionSession>({
     const label = runner?.machineName || name || (id === clientMachineId ? 'this machine' : id);
     const section: SessionRunSection<S> = {
       key: `machine:${id}`,
-      label:
-        id !== clientMachineId ? label : linkedDesktop ? 'Hub, on this computer' : 'This computer',
+      label: id !== clientMachineId ? label : 'This computer',
       sessions: [],
-      createOptions: { ...hubPlace, runner: { kind: 'desktop', machineId: id } },
+      createOptions: { runner: { kind: 'desktop', machineId: id } },
       blockedReason:
-        hubBlocked ||
         runnerError ||
         (!runner
           ? `Offline: ${label} is not connected`
@@ -146,27 +160,11 @@ export function sessionRunSections<S extends SectionSession>({
       !isOtherPersonsMachine(session);
     const section = mine ? machine(session.runner_machine_id!, session.runner_machine_name) : cloud;
     section.sessions.push(session);
-    if (
-      mine &&
-      !hubBlocked &&
-      !runnerError &&
-      !runners.some((r) => r.machineId === session.runner_machine_id)
-    ) {
+    if (mine && !runnerError && !runners.some((r) => r.machineId === session.runner_machine_id)) {
       section.blockedReason = desktopRunOfflineReason(session) || section.blockedReason;
     }
   }
-  const sections = [cloud, ...machines.values()];
-  if (linkedDesktop && localAgent) {
-    sections.push({
-      key: 'local',
-      label: 'Local',
-      sessions: ownLocalSessions(localAgent.sessions),
-      createOptions: { place: 'local', agentId: localAgent.agentId },
-      blockedReason: null,
-      detachMachineId: null,
-    });
-  }
-  return sections;
+  return [cloud, ...machines.values()];
 }
 
 /**
