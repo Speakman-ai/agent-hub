@@ -55,6 +55,12 @@ import ChatTriggersSection from './ChatTriggersSection';
 import FeatureMapSettingsSection from './FeatureMapSettingsSection';
 import RulesSettingsSection from './RulesSettingsSection';
 import { proposeAgentIdFor } from '@shared/utils/projectRules';
+import {
+  DEFAULT_PROJECT_SETTINGS_SECTION,
+  PROJECT_SETTINGS_SECTIONS,
+  isProjectSettingsSection,
+  type ProjectSettingsSection,
+} from '@shared/utils/projectSettingsSections';
 import { AVATAR_ICON_NAMES, buildIconAvatar, isIconAvatar } from '../utils/avatar';
 import {
   agentAcceptsAutonomousTickets,
@@ -715,12 +721,16 @@ export function GitHubSection() {
   );
 }
 
+function parseStartupLines(input: string): string[] {
+  return input
+    .split('\n')
+    .map((l: any) => l.trim())
+    .filter(Boolean);
+}
+
 /**
- * Install/build/test/lint, session startup, and orchestration budgets for one
- * project.
- *
- * Lives on Project Configuration (not Agents) — these are project workflow
- * settings, not per-agent identity.
+ * Install/build/test/lint and session startup commands for one project.
+ * Saves only those fields, so it never overwrites the ReAct budgets form.
  */
 function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }: any) {
   const projectId = project.id;
@@ -736,9 +746,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
       ? project.sessionStartupCommandsAll.join('\n')
       : '',
   );
-  const [orchestrationFields, setOrchestrationFields] = useState(() =>
-    orchestrationFieldsFromProject(project.orchestrationBudgets),
-  );
   const [saved, setSaved] = useState(false);
 
   const serverSnap = useMemo(
@@ -746,7 +753,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
       JSON.stringify({
         commands: project.commands ?? null,
         sessionStartupCommandsAll: project.sessionStartupCommandsAll ?? [],
-        orchestrationBudgets: project.orchestrationBudgets ?? null,
       }),
     [project],
   );
@@ -763,7 +769,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
         ? project.sessionStartupCommandsAll.join('\n')
         : '',
     );
-    setOrchestrationFields(orchestrationFieldsFromProject(project.orchestrationBudgets));
     // Re-sync only when the server snapshot for this project changes — not
     // on every parent re-render while the user is typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serverSnap is the intentional gate
@@ -771,38 +776,15 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
 
   const save = async () => {
     try {
-      const sessionStartupAllLines = sessionStartupAllInput
-        .split('\n')
-        .map((l: any) => l.trim())
-        .filter(Boolean);
-      const hasObTyping = ORCHESTRATION_FIELD_META.some(
-        ({ key }: any) => String(orchestrationFields[key] ?? '').trim() !== '',
-      );
-      const basePayload = {
+      await api.updateProject(projectId, {
         commands: {
           install: commands.install || null,
           build: commands.build || null,
           test: commands.test || null,
           lint: commands.lint || null,
         },
-        sessionStartupCommandsAll: sessionStartupAllLines,
-      };
-      let payload: any = basePayload;
-      if (!hasObTyping) {
-        payload = { ...basePayload, orchestrationBudgets: null };
-      } else {
-        const obParsed = buildOrchestrationBudgetsPayload(orchestrationFields);
-        if (obParsed === null) {
-          showToast?.(
-            'Orchestration budgets: values must be whole numbers (e.g. 4, 120000). Budgets were not saved — fix or clear the fields and try again.',
-            'error',
-          );
-          return;
-        }
-        payload = { ...basePayload, orchestrationBudgets: obParsed };
-      }
-
-      await api.updateProject(projectId, payload);
+        sessionStartupCommandsAll: parseStartupLines(sessionStartupAllInput),
+      });
       onProjectsChange?.();
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -854,33 +836,6 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
         />
       </div>
 
-      <div className="pt-2 border-t border-gray-700/50 space-y-2">
-        <label className="text-xs text-gray-400 font-semibold">ReAct / orchestration budgets</label>
-        <p className="text-[11px] text-gray-500">
-          Optional caps for auto-continuation, host ReAct actions, wiki hybrid RAG, and web search.
-          Leave all empty to clear project-level overrides (server defaults apply).
-        </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-          {ORCHESTRATION_FIELD_META.map(({ key, label, hint, placeholder }: any) => (
-            <div key={key}>
-              <label className="block text-[10px] text-gray-500 mb-0.5" title={hint}>
-                {label}
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={orchestrationFields[key] ?? ''}
-                onChange={(e: any) =>
-                  setOrchestrationFields((prev: any) => ({ ...prev, [key]: e.target.value }))
-                }
-                placeholder={placeholder}
-                className="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs text-gray-100 focus:outline-none focus:border-gray-600 font-mono"
-              />
-            </div>
-          ))}
-        </div>
-      </div>
-
       <button
         type="button"
         onClick={save}
@@ -892,6 +847,100 @@ function ProjectWorkflowCommandsEditor({ project, showToast, onProjectsChange }:
     </div>
   );
 }
+
+/**
+ * Project-level ReAct / orchestration budget overrides. Saves only
+ * `orchestrationBudgets`, so it never overwrites the commands form.
+ */
+function ProjectReactBudgetsEditor({ project, showToast, onProjectsChange }: any) {
+  const projectId = project.id;
+  const [orchestrationFields, setOrchestrationFields] = useState(() =>
+    orchestrationFieldsFromProject(project.orchestrationBudgets),
+  );
+  const [saved, setSaved] = useState(false);
+  const serverSnap = useMemo(() => JSON.stringify(project.orchestrationBudgets ?? null), [project]);
+
+  useEffect(() => {
+    setOrchestrationFields(orchestrationFieldsFromProject(project.orchestrationBudgets));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- serverSnap is the intentional gate
+  }, [serverSnap]);
+
+  const save = async () => {
+    const hasTyping = ORCHESTRATION_FIELD_META.some(
+      ({ key }: any) => String(orchestrationFields[key] ?? '').trim() !== '',
+    );
+    let orchestrationBudgets: any = null;
+    if (hasTyping) {
+      orchestrationBudgets = buildOrchestrationBudgetsPayload(orchestrationFields);
+      if (orchestrationBudgets === null) {
+        showToast?.(
+          'Orchestration budgets: values must be whole numbers (e.g. 4, 120000). Budgets were not saved. Fix or clear the fields and try again.',
+          'error',
+        );
+        return;
+      }
+    }
+    try {
+      await api.updateProject(projectId, { orchestrationBudgets });
+      onProjectsChange?.();
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (err: any) {
+      const msg = String(err?.message || err || 'Failed to save');
+      if (showToast) showToast(msg, 'error');
+      else alert(msg);
+    }
+  };
+
+  return (
+    <div className="space-y-2" data-testid={`project-react-budgets-${projectId}`}>
+      <label className="text-xs text-gray-400 font-semibold">ReAct / orchestration budgets</label>
+      <p className="text-[11px] text-gray-500">
+        Optional caps for auto-continuation, host ReAct actions, wiki hybrid RAG, and web search.
+        Leave all empty to clear project-level overrides (server defaults apply).
+      </p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+        {ORCHESTRATION_FIELD_META.map(({ key, label, hint, placeholder }: any) => (
+          <div key={key}>
+            <label className="block text-[10px] text-gray-500 mb-0.5" title={hint}>
+              {label}
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={orchestrationFields[key] ?? ''}
+              onChange={(e: any) =>
+                setOrchestrationFields((prev: any) => ({ ...prev, [key]: e.target.value }))
+              }
+              placeholder={placeholder}
+              className="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs text-gray-100 focus:outline-none focus:border-gray-600 font-mono"
+            />
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={save}
+        data-testid={`project-react-budgets-save-${projectId}`}
+        className="text-xs bg-blue-600 hover:bg-blue-500 text-white px-2 py-1 rounded-lg transition-colors"
+      >
+        {saved ? 'Saved' : 'Save budgets'}
+      </button>
+    </div>
+  );
+}
+
+const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
+  'session-setup': 'Commands, startup steps and defaults for new sessions in this project.',
+  optimization: 'Budgets and learning loops that tune how agents work in this project.',
+  secrets: "Environment secrets injected into this project's sessions.",
+  members: 'Who can see and open this project. Only Owners can change members.',
+  alerts: 'Where infrastructure alerts and project events are sent.',
+  'feature-map': "The project's feature map: routes, user steps and proof for each feature.",
+  rules: 'Committed and personal rules applied to agent turns in this project.',
+  git: 'Git hosting, commit authorship and push checks for this project.',
+  other: 'Optional project modules, and deleting the project.',
+};
 
 /**
  * ProjectsSection — per-project repository, workflow, and lifecycle settings.
@@ -911,7 +960,22 @@ export function ProjectsSection({
   projectId = null,
   /** Opens a session started from project settings (Rules, Propose to project). */
   onSessionStarted,
+  /** Section shown in single-project mode; controlled when `onSectionChange` is set. */
+  section,
+  onSectionChange,
 }: any) {
+  const [localSection, setLocalSection] = useState<ProjectSettingsSection>(() =>
+    isProjectSettingsSection(section) ? section : DEFAULT_PROJECT_SETTINGS_SECTION,
+  );
+  const activeSection: ProjectSettingsSection = onSectionChange
+    ? isProjectSettingsSection(section)
+      ? section
+      : DEFAULT_PROJECT_SETTINGS_SECTION
+    : localSection;
+  const selectSection = (key: ProjectSettingsSection) => {
+    setLocalSection(key);
+    onSectionChange?.(key);
+  };
   const visibleProjects = useMemo(
     () => (projectId ? projects.filter((p: any) => p.id === projectId) : projects),
     [projects, projectId],
@@ -1060,260 +1124,355 @@ export function ProjectsSection({
     }
   };
 
-  const projectSettingsBody = (p: any) => (
-    <div className={singleProjectMode ? 'space-y-4' : 'pl-8 pt-3 space-y-4'}>
-      <ProjectWorkflowCommandsEditor
-        project={p}
-        showToast={showToast}
-        onProjectsChange={onProjectsChange}
-      />
-
-      <ProjectSecretsEditor projectId={p.id} />
-
-      {/* Owner-managed visibility ACL — assign which users can see and open
-          this project. Self-hides for non-Owner callers (endpoint returns
-          403). */}
-      <ProjectMembersSection project={p} showToast={showToast} />
-
-      {/* Per-user default Finalize automation level for new sessions in this
-          project. Scoped to the signed-in user. */}
-      <ProjectDefaultAutomationSection projectId={p.id} />
-
-      <InfraAlertRoutingSection projectId={p.id} showToast={showToast} />
-
-      <ChatTriggersSection projectId={p.id} agents={p.agents} showToast={showToast} />
-
-      <FeatureMapSettingsSection projectId={p.id} />
-
-      <RulesSettingsSection
-        projectId={p.id}
-        proposeAgentId={proposeAgentIdFor(p)}
-        onSessionStarted={onSessionStarted}
-      />
-
-      {/* Agent Hub git hosting — host the repo on the Hub itself; GitHub
-          becomes an optional downstream mirror. Self-contained: fetches
-          its own status and hides when the endpoint is unavailable. */}
-      <GitHostSettingsSection
-        project={p}
-        showToast={showToast}
-        onProjectsChange={onProjectsChange}
-      />
-
-      {/* AWS toggle — when enabled, an "AWS" entry appears in the
-                        per-project sidebar where SSO profiles are managed. */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex-1 min-w-0">
-          <span className="text-sm text-gray-200">AWS</span>
-          <p className="text-xs text-gray-500">
-            Enable AWS IAM Identity Center (SSO) for this project. When on, an <strong>AWS</strong>{' '}
-            entry appears under the project in the sidebar for managing SSO profiles.
-          </p>
-        </div>
-        <button
-          onClick={() => toggleAwsEnabled(p)}
-          disabled={awsSaving[p.id]}
-          data-testid={`project-aws-enabled-${p.id}`}
-          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
-            p.awsEnabled ? 'bg-emerald-600' : 'bg-gray-600'
-          }`}
-        >
-          <span
-            className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-              p.awsEnabled ? 'translate-x-4' : 'translate-x-0.5'
-            }`}
-          />
-        </button>
-      </div>
-
-      {/* Infrastructure toggle — enables the per-project AWS monitoring module. */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex-1 min-w-0">
-          <span className="text-sm text-gray-200">Infrastructure</span>
-          <p className="text-xs text-gray-500">
-            Enable the Infrastructure module for this project. It stays idle until an explicit AWS
-            monitoring profile and collection scope are configured.
-          </p>
-        </div>
-        <button
-          onClick={() => toggleInfraEnabled(p)}
-          disabled={infraSaving[p.id]}
-          data-testid={`project-infra-enabled-${p.id}`}
-          aria-pressed={!!p.infraEnabled}
-          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
-            p.infraEnabled ? 'bg-emerald-600' : 'bg-gray-600'
-          }`}
-        >
-          <span
-            className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-              p.infraEnabled ? 'translate-x-4' : 'translate-x-0.5'
-            }`}
-          />
-        </button>
-      </div>
-
-      {/* Feature-request voting/approval toggle — when on, the Voting page is
-          shown and submitted feature requests are held for Admin approval before
-          they appear in the support queue. Off (default) = no Voting page and
-          requests appear immediately (classic). Can also be toggled from the
-          Customer Support page header. */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex-1 min-w-0">
-          <span className="text-sm text-gray-200">Voting &amp; feature-request approval</span>
-          <p className="text-xs text-gray-500">
-            When on, the <strong>Voting</strong> page appears and submitted feature requests stay
-            out of the support queue until an <strong>Admin</strong> approves them (customers can
-            still vote on them). Off (default) hides the Voting page and sends requests straight
-            into the queue. Existing votes are kept when toggled off.
-          </p>
-        </div>
-        <button
-          onClick={() => toggleVotingEnabled(p)}
-          disabled={votingSaving[p.id]}
-          data-testid={`project-voting-enabled-${p.id}`}
-          aria-pressed={!!p.voting?.enabled}
-          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
-            p.voting?.enabled ? 'bg-emerald-600' : 'bg-gray-600'
-          }`}
-        >
-          <span
-            className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-              p.voting?.enabled ? 'translate-x-4' : 'translate-x-0.5'
-            }`}
-          />
-        </button>
-      </div>
-
-      <ProjectWorkInPlaceToggle
-        project={p}
-        onProjectsChange={onProjectsChange}
-        showToast={showToast}
-      />
-
-      <ProjectAskBeforeCommandsToggle
-        project={p}
-        onProjectsChange={onProjectsChange}
-        showToast={showToast}
-      />
-
-      <ProjectSyncDefaultBranchToggle
-        project={p}
-        onProjectsChange={onProjectsChange}
-        showToast={showToast}
-      />
-
-      <ProjectRemoteLinkSection
-        project={p}
-        onProjectsChange={onProjectsChange}
-        showToast={showToast}
-      />
-
-      <ProjectSetupFollowups
-        project={p}
-        onProjectsChange={onProjectsChange}
-        showToast={showToast}
-      />
-
-      {/* No Guardrails toggle: offers the No Guardrails session mode, where the
-          agent may push and open PRs directly. Off by default; Admin only. */}
-      {p.mode !== 'workflow' && (
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex-1 min-w-0">
-            <span className="text-sm text-gray-200">No Guardrails sessions</span>
-            <p className="text-xs text-gray-500">
-              Adds a <strong>No Guardrails</strong> mode to the session picker. In that mode the
-              agent can run <code>git push</code> and open PRs on its own at any point, without
-              Finalize review or checks. Meant for one-off builds and deploys. Off by default;
-              requires the <strong>Admin</strong> role.
-            </p>
-          </div>
-          <button
-            onClick={() => toggleNoGuardrailsEnabled(p)}
-            disabled={noGuardrailsSaving[p.id]}
-            data-testid={`project-no-guardrails-enabled-${p.id}`}
-            aria-pressed={!!p.noGuardrails?.enabled}
-            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
-              p.noGuardrails?.enabled ? 'bg-amber-600' : 'bg-gray-600'
-            }`}
-          >
-            <span
-              className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                p.noGuardrails?.enabled ? 'translate-x-4' : 'translate-x-0.5'
-              }`}
+  const sectionContent = (p: any, key: ProjectSettingsSection) => {
+    switch (key) {
+      case 'session-setup':
+        return (
+          <>
+            <ProjectWorkflowCommandsEditor
+              project={p}
+              showToast={showToast}
+              onProjectsChange={onProjectsChange}
             />
-          </button>
-        </div>
-      )}
 
-      <CommitIdentitySection
-        project={p}
-        showToast={showToast}
-        onProjectsChange={onProjectsChange}
-      />
+            {/* Per-user default Finalize automation level for new sessions in this
+              project. Scoped to the signed-in user. */}
+            <ProjectDefaultAutomationSection projectId={p.id} />
 
-      {p.mode !== 'workflow' && (
-        <ReflectorSection project={p} showToast={showToast} onProjectsChange={onProjectsChange} />
-      )}
-
-      {p.mode !== 'workflow' && (
-        <PrePushHookSection project={p} showToast={showToast} onProjectsChange={onProjectsChange} />
-      )}
-
-      {p.mode !== 'workflow' && <FindingCheckThresholdSection project={p} showToast={showToast} />}
-
-      {/* Test Connection */}
-      <div className="pt-2 border-t border-gray-800">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => testProjectConnection(p)}
-            disabled={repoTesting[p.id]}
-            className="bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white text-xs px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
-          >
-            {repoTesting[p.id] ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : (
-              <Plug size={12} />
+            {/* No Guardrails toggle: offers the No Guardrails session mode, where the
+              agent may push and open PRs directly. Off by default; Admin only. */}
+            {p.mode !== 'workflow' && (
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex-1 min-w-0">
+                  <span className="text-sm text-gray-200">No Guardrails sessions</span>
+                  <p className="text-xs text-gray-500">
+                    Adds a <strong>No Guardrails</strong> mode to the session picker. In that mode
+                    the agent can run <code>git push</code> and open PRs on its own at any point,
+                    without Finalize review or checks. Meant for one-off builds and deploys. Off by
+                    default; requires the <strong>Admin</strong> role.
+                  </p>
+                </div>
+                <button
+                  onClick={() => toggleNoGuardrailsEnabled(p)}
+                  disabled={noGuardrailsSaving[p.id]}
+                  data-testid={`project-no-guardrails-enabled-${p.id}`}
+                  aria-pressed={!!p.noGuardrails?.enabled}
+                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
+                    p.noGuardrails?.enabled ? 'bg-amber-600' : 'bg-gray-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                      p.noGuardrails?.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
             )}
-            {repoTesting[p.id] ? 'Testing...' : 'Test Connection'}
-          </button>
-          {repoTestResult[p.id] && (
-            <span
-              className={`text-xs ${repoTestResult[p.id].ok ? 'text-emerald-400' : 'text-red-400'}`}
-            >
-              {repoTestResult[p.id].ok
-                ? `Connected to ${repoTestResult[p.id].detail}`
-                : repoTestResult[p.id].error}
-            </span>
-          )}
-        </div>
-      </div>
 
-      {/* Delete Project */}
-      <div className="pt-2 border-t border-gray-800">
-        <button
-          onClick={() => handleDeleteProject(p.id)}
-          className={`text-xs px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 ${
-            confirmDeleteProject === p.id
-              ? 'bg-red-600 text-white'
-              : 'text-gray-500 hover:text-red-400 hover:bg-gray-800'
-          }`}
-          title={
-            confirmDeleteProject === p.id
-              ? 'Click again to confirm deletion'
-              : 'Delete this project and all associated data'
-          }
-        >
-          <Trash2 size={12} />
-          {confirmDeleteProject === p.id ? 'Confirm Delete Project' : 'Delete Project'}
-        </button>
-        {confirmDeleteProject === p.id && (
-          <p className="text-xs text-red-400 mt-1">
-            This will permanently delete all agents, sessions, board, wiki, and other data.
-          </p>
-        )}
+            <ProjectWorkInPlaceToggle
+              project={p}
+              onProjectsChange={onProjectsChange}
+              showToast={showToast}
+            />
+
+            <ProjectAskBeforeCommandsToggle
+              project={p}
+              onProjectsChange={onProjectsChange}
+              showToast={showToast}
+            />
+
+            <ProjectSetupFollowups
+              project={p}
+              onProjectsChange={onProjectsChange}
+              showToast={showToast}
+            />
+          </>
+        );
+      case 'optimization':
+        return (
+          <>
+            <ProjectReactBudgetsEditor
+              project={p}
+              showToast={showToast}
+              onProjectsChange={onProjectsChange}
+            />
+
+            {p.mode !== 'workflow' && (
+              <ReflectorSection
+                project={p}
+                showToast={showToast}
+                onProjectsChange={onProjectsChange}
+              />
+            )}
+
+            {p.mode !== 'workflow' && (
+              <FindingCheckThresholdSection project={p} showToast={showToast} />
+            )}
+          </>
+        );
+      case 'secrets':
+        return <ProjectSecretsEditor projectId={p.id} />;
+      case 'members':
+        return (
+          <>
+            {/* Owner-managed visibility ACL — assign which users can see and open
+              this project. Self-hides for non-Owner callers (endpoint returns
+              403). */}
+            <ProjectMembersSection project={p} showToast={showToast} />
+          </>
+        );
+      case 'alerts':
+        return (
+          <>
+            <InfraAlertRoutingSection projectId={p.id} showToast={showToast} />
+
+            <ChatTriggersSection projectId={p.id} agents={p.agents} showToast={showToast} />
+          </>
+        );
+      case 'feature-map':
+        return <FeatureMapSettingsSection projectId={p.id} />;
+      case 'rules':
+        return (
+          <>
+            <RulesSettingsSection
+              projectId={p.id}
+              proposeAgentId={proposeAgentIdFor(p)}
+              onSessionStarted={onSessionStarted}
+            />
+          </>
+        );
+      case 'git':
+        return (
+          <>
+            {/* Agent Hub git hosting — host the repo on the Hub itself; GitHub
+              becomes an optional downstream mirror. Self-contained: fetches
+              its own status and hides when the endpoint is unavailable. */}
+            <GitHostSettingsSection
+              project={p}
+              showToast={showToast}
+              onProjectsChange={onProjectsChange}
+            />
+
+            <CommitIdentitySection
+              project={p}
+              showToast={showToast}
+              onProjectsChange={onProjectsChange}
+            />
+
+            {p.mode !== 'workflow' && (
+              <PrePushHookSection
+                project={p}
+                showToast={showToast}
+                onProjectsChange={onProjectsChange}
+              />
+            )}
+
+            <ProjectSyncDefaultBranchToggle
+              project={p}
+              onProjectsChange={onProjectsChange}
+              showToast={showToast}
+            />
+
+            <ProjectRemoteLinkSection
+              project={p}
+              onProjectsChange={onProjectsChange}
+              showToast={showToast}
+            />
+
+            {/* Test Connection */}
+            <div className="pt-2 border-t border-gray-800">
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => testProjectConnection(p)}
+                  disabled={repoTesting[p.id]}
+                  className="bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white text-xs px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
+                >
+                  {repoTesting[p.id] ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Plug size={12} />
+                  )}
+                  {repoTesting[p.id] ? 'Testing...' : 'Test Connection'}
+                </button>
+                {repoTestResult[p.id] && (
+                  <span
+                    className={`text-xs ${repoTestResult[p.id].ok ? 'text-emerald-400' : 'text-red-400'}`}
+                  >
+                    {repoTestResult[p.id].ok
+                      ? `Connected to ${repoTestResult[p.id].detail}`
+                      : repoTestResult[p.id].error}
+                  </span>
+                )}
+              </div>
+            </div>
+          </>
+        );
+      case 'other':
+        return (
+          <>
+            {/* AWS toggle — when enabled, an "AWS" entry appears in the
+                            per-project sidebar where SSO profiles are managed. */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <span className="text-sm text-gray-200">AWS</span>
+                <p className="text-xs text-gray-500">
+                  Enable AWS IAM Identity Center (SSO) for this project. When on, an{' '}
+                  <strong>AWS</strong> entry appears under the project in the sidebar for managing
+                  SSO profiles.
+                </p>
+              </div>
+              <button
+                onClick={() => toggleAwsEnabled(p)}
+                disabled={awsSaving[p.id]}
+                data-testid={`project-aws-enabled-${p.id}`}
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
+                  p.awsEnabled ? 'bg-emerald-600' : 'bg-gray-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                    p.awsEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Infrastructure toggle — enables the per-project AWS monitoring module. */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <span className="text-sm text-gray-200">Infrastructure</span>
+                <p className="text-xs text-gray-500">
+                  Enable the Infrastructure module for this project. It stays idle until an explicit
+                  AWS monitoring profile and collection scope are configured.
+                </p>
+              </div>
+              <button
+                onClick={() => toggleInfraEnabled(p)}
+                disabled={infraSaving[p.id]}
+                data-testid={`project-infra-enabled-${p.id}`}
+                aria-pressed={!!p.infraEnabled}
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
+                  p.infraEnabled ? 'bg-emerald-600' : 'bg-gray-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                    p.infraEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Feature-request voting/approval toggle — when on, the Voting page is
+              shown and submitted feature requests are held for Admin approval before
+              they appear in the support queue. Off (default) = no Voting page and
+              requests appear immediately (classic). Can also be toggled from the
+              Customer Support page header. */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <span className="text-sm text-gray-200">Voting &amp; feature-request approval</span>
+                <p className="text-xs text-gray-500">
+                  When on, the <strong>Voting</strong> page appears and submitted feature requests
+                  stay out of the support queue until an <strong>Admin</strong> approves them
+                  (customers can still vote on them). Off (default) hides the Voting page and sends
+                  requests straight into the queue. Existing votes are kept when toggled off.
+                </p>
+              </div>
+              <button
+                onClick={() => toggleVotingEnabled(p)}
+                disabled={votingSaving[p.id]}
+                data-testid={`project-voting-enabled-${p.id}`}
+                aria-pressed={!!p.voting?.enabled}
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 disabled:opacity-50 ${
+                  p.voting?.enabled ? 'bg-emerald-600' : 'bg-gray-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                    p.voting?.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Delete Project */}
+            <div className="pt-2 border-t border-gray-800">
+              <button
+                onClick={() => handleDeleteProject(p.id)}
+                className={`text-xs px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 ${
+                  confirmDeleteProject === p.id
+                    ? 'bg-red-600 text-white'
+                    : 'text-gray-500 hover:text-red-400 hover:bg-gray-800'
+                }`}
+                title={
+                  confirmDeleteProject === p.id
+                    ? 'Click again to confirm deletion'
+                    : 'Delete this project and all associated data'
+                }
+              >
+                <Trash2 size={12} />
+                {confirmDeleteProject === p.id ? 'Confirm Delete Project' : 'Delete Project'}
+              </button>
+              {confirmDeleteProject === p.id && (
+                <p className="text-xs text-red-400 mt-1">
+                  This will permanently delete all agents, sessions, board, wiki, and other data.
+                </p>
+              )}
+            </div>
+          </>
+        );
+    }
+  };
+
+  const sectionMeta = (key: ProjectSettingsSection) =>
+    PROJECT_SETTINGS_SECTIONS.find((s) => s.key === key)!;
+
+  const projectSettingsBody = (p: any) => {
+    if (singleProjectMode) {
+      return (
+        <div className="space-y-4">
+          <nav
+            aria-label="Project settings sections"
+            className="flex flex-wrap gap-1 border-b border-gray-700/60 pb-3"
+          >
+            {PROJECT_SETTINGS_SECTIONS.map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => selectSection(key)}
+                aria-current={activeSection === key ? 'page' : undefined}
+                data-testid={`project-settings-tab-${key}`}
+                className={`text-xs px-2.5 py-1 rounded-lg transition-colors ${
+                  activeSection === key
+                    ? 'bg-gray-700 text-white'
+                    : 'text-gray-400 hover:text-gray-200 hover:bg-gray-700/50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="space-y-4" data-testid={`project-settings-section-${activeSection}`}>
+            <p className="text-xs text-gray-500">{SECTION_HINTS[activeSection]}</p>
+            {sectionContent(p, activeSection)}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="pl-8 pt-3 space-y-6">
+        {PROJECT_SETTINGS_SECTIONS.map(({ key }) => (
+          <section key={key} className="space-y-4">
+            <h5 className="text-xs font-semibold uppercase tracking-wide text-gray-400">
+              {sectionMeta(key).label}
+            </h5>
+            {sectionContent(p, key)}
+          </section>
+        ))}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-6">

@@ -17,6 +17,7 @@
  * a deployed Hub, so `local` drops the whole group. A project linked to a Hub
  * through the gateway keeps it, since its project pages are served by the Hub.
  */
+import { parseProjectSettingsView } from './projectSettingsSections.js';
 
 export interface ProjectDestinationProject {
   githubRepo?: string | null;
@@ -285,6 +286,9 @@ export function webDestinationActive(
     return currentView === entry.web.view && scopedProjectIds[entry.web.view] === projectId;
   }
   if (entry.key === 'epics' && currentView.startsWith(`epic:${projectId}:`)) return true;
+  if (entry.key === 'project-settings') {
+    return parseProjectSettingsView(currentView)?.projectId === projectId;
+  }
   return currentView === `${entry.web.view}:${projectId}`;
 }
 

@@ -4,7 +4,11 @@ import ProjectMenuPage from './ProjectMenuPage';
 
 (vi as any).mock('./SettingsPage.jsx', () => ({
   AgentConfigSection: () => <div data-testid="agent-config-section" />,
-  ProjectsSection: () => <div data-testid="projects-section" />,
+  ProjectsSection: ({ section, onSectionChange }: any) => (
+    <button data-testid="projects-section" onClick={() => onSectionChange('git')}>
+      {section ?? 'default'}
+    </button>
+  ),
 }));
 
 describe('ProjectMenuPage', () => {
@@ -33,6 +37,14 @@ describe('ProjectMenuPage', () => {
     render(<ProjectMenuPage {...baseProps} tab="settings" />);
     expect(screen.getByTestId('projects-section')).toBeInTheDocument();
     expect(screen.getByText('Project settings')).toBeInTheDocument();
+  });
+
+  it('passes the route section in and navigates to the chosen section', () => {
+    render(<ProjectMenuPage {...baseProps} tab="settings" settingsSection="alerts" />);
+    const section = screen.getByTestId('projects-section');
+    expect(section).toHaveTextContent('alerts');
+    section.click();
+    expect(baseProps.onNavigate).toHaveBeenCalledWith('project-settings:p1:git');
   });
 
   it('falls back to Agents for the removed crons tab', () => {

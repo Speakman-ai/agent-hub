@@ -105,6 +105,7 @@ import {
   type ProjectDestination,
   type ProjectView,
 } from '@shared/utils/projectDestinations';
+import { parseProjectSettingsView } from '@shared/utils/projectSettingsSections';
 import TopBar from './components/TopBar';
 import ChatMessage from './components/ChatMessage';
 import ThinkingIndicator from './components/ThinkingIndicator';
@@ -1842,8 +1843,9 @@ function HubApp({
         projectId: currentView.slice('project-background-agents:'.length),
       };
     }
-    if (currentView.startsWith('project-settings:')) {
-      return { tab: 'settings', projectId: currentView.slice('project-settings:'.length) };
+    const settingsRoute = parseProjectSettingsView(currentView);
+    if (settingsRoute) {
+      return { tab: 'settings', ...settingsRoute };
     }
     return null;
   }, [currentView]);
@@ -9247,6 +9249,9 @@ function HubApp({
                   projectId={projectMenuRoute.projectId}
                   project={projects.find((p: any) => p.id === projectMenuRoute.projectId)}
                   tab={projectMenuRoute.tab}
+                  settingsSection={
+                    'section' in projectMenuRoute ? projectMenuRoute.section : undefined
+                  }
                   projects={projects}
                   agents={agents}
                   onAgentsChange={refreshAgents}

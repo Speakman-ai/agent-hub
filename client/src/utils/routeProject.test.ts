@@ -26,6 +26,7 @@ describe('route project', () => {
   it('resolves the Code picker and epic detail, and nothing for project-less views', () => {
     expect(projectIdFromRoute(codePickView('p9'))).toBe('p9');
     expect(projectIdFromRoute('epic:p9:e1')).toBe('p9');
+    expect(projectIdFromRoute('project-settings:p9:git')).toBe('p9');
     for (const view of ['chat', 'hub', 'settings', 'settings:remote-hubs', 'wiki', 'kanban:'])
       expect(projectIdFromRoute(view)).toBeNull();
   });
