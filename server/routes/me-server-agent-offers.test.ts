@@ -673,6 +673,53 @@ describe('offers listed in the Everything channel message', () => {
     );
   });
 
+  it('accepting from inside Everything returns the brief instead of queueing a second turn', async () => {
+    const { app, handleChat, broadcast } = mount(userA);
+    const offerId = await checkNow(app);
+    const { channel } = everything();
+    const res = await request(app)
+      .post(`/api/me/server-agent/offers/${offerId}/act`)
+      .set('X-Agent-Hub-Session-Id', channel.session_id)
+      .send({ action: 'accept' })
+      .expect(200);
+
+    expect(handleChat).not.toHaveBeenCalled();
+    expect(res.body.sessionId).toBe(channel.session_id);
+    expect(res.body.offer.status).toBe('accepted');
+    expect(res.body.instructions).toContain('**Do it:** Nudge c1');
+    const item = parseProactiveMessageMetadata(everything().msgs[0].metadata)!.items[0];
+    expect(item).toMatchObject({
+      offerId,
+      status: 'accepted',
+      actionSessionId: channel.session_id,
+    });
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'server_agent_proactive_message',
+        action: 'updated',
+        offerId,
+      }),
+    );
+    // A second accept of the same item is refused like any other.
+    await request(app)
+      .post(`/api/me/server-agent/offers/${offerId}/act`)
+      .set('X-Agent-Hub-Session-Id', channel.session_id)
+      .send({ action: 'accept' })
+      .expect(409);
+  });
+
+  it('accepting with another session header still posts the accept prompt', async () => {
+    const { app, handleChat } = mount(userA);
+    const offerId = await checkNow(app);
+    const res = await request(app)
+      .post(`/api/me/server-agent/offers/${offerId}/act`)
+      .set('X-Agent-Hub-Session-Id', 'some-other-session')
+      .send({ action: 'accept' })
+      .expect(200);
+    expect(handleChat).toHaveBeenCalledTimes(1);
+    expect(res.body).not.toHaveProperty('instructions');
+  });
+
   it('Not now and Never update the item state on the message', async () => {
     const { app } = mount(userA);
     const snoozeId = await checkNow(app);

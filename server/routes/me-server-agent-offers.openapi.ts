@@ -165,7 +165,8 @@ registerPath({
   summary: 'Accept, snooze or suppress an offer',
   description:
     '`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work ' +
-    '(if that dispatch fails the offer reopens and the route returns 502); ' +
+    '(if that dispatch fails the offer reopens and the route returns 502). Called from that ' +
+    'session itself, nothing is posted and the brief comes back in `instructions`; ' +
     'irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s ' +
     'subject for `snoozeHours` (default 24). `never` (Never for this kind) adds a suppression rule ' +
     'and retires every open offer of that kind.',
@@ -181,6 +182,14 @@ registerPath({
           offer: ProactiveOfferSchema,
           sessionId: z.string().nullable(),
           suppression: SuppressionSchema.nullable(),
+          instructions: z
+            .string()
+            .optional()
+            .describe(
+              'Set when the Server Agent accepts from inside its own Everything session ' +
+                '(`X-Agent-Hub-Session-Id` is that session): the offer brief to act on in the ' +
+                'current turn. No accept prompt is posted in that case.',
+            ),
         }),
       ),
     },

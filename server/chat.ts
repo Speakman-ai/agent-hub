@@ -234,6 +234,7 @@ import { probeAllEngineAvailability, type SupportedEngine } from './engine-avail
 import { sessionHasActiveUserPreview } from './preview/preview-worktree-sync.js';
 import { syncPreviewAfterWorktreeTurnIfDirty } from './code-change-tracker.js';
 import { followCheckedOutBranch, takeBranchFollowNotice } from './session-branch-follow.js';
+import { markProactiveMessagesSeen, proactiveContextForTurn } from './proactive/prompt-context.js';
 import { beginTurnTail, endTurnTail, isTurnTailPending } from './session-turn-tail.js';
 import {
   getSessionVerificationGate,
@@ -5530,6 +5531,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (verificationNotice) {
         cliContent = `${verificationNotice}\n\n${cliContent}`;
       }
+      // Proactive messages land in Everything outside any turn; show the hub
+      // assistant what it posted since its last turn. Marked seen on spawn.
+      const proactiveContext = isHubModeActive(session!)
+        ? proactiveContextForTurn(sessionId, getSessionOwner(sessionId) ?? null)
+        : { notice: '', messageIds: [] };
+      if (proactiveContext.notice) {
+        cliContent = `${proactiveContext.notice}\n\n${cliContent}`;
+      }
 
       const historyMessages = historyForBootstrap(priorMessages);
       const needsHistoryBootstrap = isNewEngineSession && historyMessages.length > 0;
@@ -6544,6 +6553,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // so this can never race ahead of a shell THIS turn starts. A spawn that
       // fails emits `error` instead and leaves the records for the next attempt.
       cliIo.onSpawned(() => clearEphemeralBackgroundBash(sessionId));
+      if (proactiveContext.messageIds.length > 0) {
+        cliIo.onSpawned(() => {
+          try {
+            markProactiveMessagesSeen(sessionId, proactiveContext.messageIds);
+          } catch (err) {
+            console.warn(
+              `[proactive] marking prompt context seen failed: ${(err as Error).message}`,
+            );
+          }
+        });
+      }
 
       activeProcesses.set(sessionId, activeHandle);
       if (turnStartLockHeld) {
