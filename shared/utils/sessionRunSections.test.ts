@@ -135,26 +135,26 @@ describe('sessionRunSections', () => {
     expect(sections[1].blockedReason).toBe('Hub unreachable');
   });
 
-  it('offers Hub, Hub on this computer and Local on a linked desktop project', () => {
+  it('offers only Hub and Local on a linked desktop project', () => {
     const own = { id: 'own' };
     const sections = sessionRunSections({
       clientMachineId: 'mac',
       sessions: [cloud, local],
-      runners: [machine],
+      runners: [machine, { machineId: 'pc', machineName: 'Ryan PC', linked: true }],
       linkedDesktop: true,
       localAgent: { agentId: 'dev', sessions: [own] },
     });
     expect(sections.map((s) => [s.key, s.label])).toEqual([
       ['cloud', 'Hub'],
-      ['machine:mac', 'Hub, on this computer'],
       ['local', 'Local'],
     ]);
-    expect(sections[0].createOptions).toEqual({ place: 'hub' });
-    expect(sections[1].createOptions).toEqual({
-      place: 'hub',
-      runner: { kind: 'desktop', machineId: 'mac' },
+    // A Hub session this computer runs is still a Hub session.
+    expect(sections[0]).toMatchObject({
+      sessions: [cloud, local],
+      createOptions: { place: 'hub' },
+      blockedReason: null,
     });
-    expect(sections[2]).toMatchObject({
+    expect(sections[1]).toMatchObject({
       sessions: [own],
       createOptions: { place: 'local', agentId: 'dev' },
       blockedReason: null,
@@ -202,7 +202,7 @@ describe('sessionRunSections', () => {
     expect(reason).toBe(
       'hub.example.com is unreachable. This project is offline until it answers.',
     );
-    expect(sections.map((s) => s.blockedReason)).toEqual([reason, reason, null]);
+    expect(sections.map((s) => s.blockedReason)).toEqual([reason, null]);
   });
 
   it('adds no Local section and keeps Cloud on web, mobile and unlinked rows', () => {
