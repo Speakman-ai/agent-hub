@@ -125,6 +125,82 @@ describe('createOrchestrateLaunchClient', () => {
     expect(client.getDeadline('session-forward:chat:7:f:0')).toBeNull();
   });
 
+  it('tells a dismiss from a countdown cancel, from a load, an event or its own call', async () => {
+    const { api, client } = setup();
+    api.getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: false, configured: false, revision: 0 },
+      cancelled: ['session-forward:chat:1:a:0', 'session-forward:chat:2:b:0'],
+      dismissed: ['session-forward:chat:2:b:0'],
+    });
+    await client.load('chat');
+    expect(client.useDismissed('session-forward:chat:1:a:0')).toBe(false);
+    expect(client.useDismissed('session-forward:chat:2:b:0')).toBe(true);
+
+    client.handleEvent({
+      type: 'orchestrate_auto_start_cancelled',
+      dispatchKey: 'session-forward:chat:3:c:0',
+      dismissed: true,
+    });
+    expect(client.useDismissed('session-forward:chat:3:c:0')).toBe(true);
+
+    await client.cancel(
+      'chat',
+      { messageId: 4, forwardId: 'd', occurrence: 0 },
+      { dismissed: true },
+    );
+    expect(api.cancelOrchestrateAutoStart).toHaveBeenLastCalledWith('chat', {
+      messageId: 4,
+      forwardId: 'd',
+      occurrence: 0,
+      dismissed: true,
+    });
+    expect(client.useDismissed('session-forward:chat:4:d:0')).toBe(true);
+
+    await client.cancel('chat', { messageId: 5, forwardId: 'e', occurrence: 0 });
+    expect(api.cancelOrchestrateAutoStart).toHaveBeenLastCalledWith('chat', {
+      messageId: 5,
+      forwardId: 'e',
+      occurrence: 0,
+    });
+    expect(client.useDismissed('session-forward:chat:5:e:0')).toBe(false);
+  });
+
+  it('loads a chat once for its forward cards and retries after a failure', async () => {
+    const { api, client } = setup();
+    api.getOrchestrateLaunch.mockRejectedValueOnce(new Error('offline'));
+    client.ensureLoaded('chat');
+    await vi.waitFor(() => expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(1));
+    // Let the failed load settle so the chat can be asked for again.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    api.getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: false, configured: false, revision: 0 },
+      dismissed: ['session-forward:chat:1:a:0'],
+    });
+    client.ensureLoaded('chat');
+    client.ensureLoaded('chat');
+    client.ensureLoaded(null);
+    await vi.waitFor(() => expect(client.useDismissed('session-forward:chat:1:a:0')).toBe(true));
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a chat on reconnect when its first load for a forward card failed', async () => {
+    const { api, client } = setup();
+    api.getOrchestrateLaunch.mockRejectedValueOnce(new Error('offline'));
+    client.ensureLoaded('chat');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(1);
+    expect(client.useDismissed('session-forward:chat:1:a:0')).toBe(false);
+
+    api.getOrchestrateLaunch.mockResolvedValue({
+      settings: { mode: 'manual', autoStart: false, configured: false, revision: 0 },
+      dismissed: ['session-forward:chat:1:a:0'],
+    });
+    await client.refreshAll();
+    expect(api.getOrchestrateLaunch).toHaveBeenCalledTimes(2);
+    expect(api.getOrchestrateLaunch).toHaveBeenLastCalledWith('chat');
+    expect(client.useDismissed('session-forward:chat:1:a:0')).toBe(true);
+  });
+
   it('tracks whether a chat is in Orchestrate', () => {
     const { client } = setup();
     client.setSessionActive('chat', true);

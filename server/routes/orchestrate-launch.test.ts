@@ -67,6 +67,7 @@ describe('orchestrate launch routes', () => {
       settings: { mode: 'manual', autoStart: false, configured: false, revision: 0 },
       launched: [],
       cancelled: [],
+      dismissed: [],
       // The server's own countdowns, as time left, for clients to count down to.
       pending: [{ dispatchKey: 'session-forward:orch:7:b:0', remainingMs: 12_000 }],
       epicWorkerModes: null,
@@ -111,7 +112,9 @@ describe('orchestrate launch routes', () => {
       .send({ messageId: 7, forwardId: 'a', occurrence: 0 });
     expect(res.status).toBe(200);
     expect(res.body.dispatchKey).toBe('session-forward:orch:7:a:0');
-    expect(starter.cancel).toHaveBeenCalledWith('session-forward:orch:7:a:0');
+    expect(starter.cancel).toHaveBeenCalledWith('session-forward:orch:7:a:0', {
+      dismissed: undefined,
+    });
     // Other open clients hear about it and stop their countdowns.
     expect(broadcast).toHaveBeenCalledWith({
       type: 'orchestrate_auto_start_cancelled',
@@ -130,6 +133,37 @@ describe('orchestrate launch routes', () => {
     store.cancel('session-forward:orch-other:1:a:0');
     const res = await app().get('/api/sessions/orch/orchestrate-launch');
     expect(res.body.cancelled).toEqual(['session-forward:orch:7:a:0']);
+  });
+
+  it('keeps a dismiss apart from a countdown cancel so every device hides only dismissed cards', async () => {
+    starter = {
+      ...starter,
+      cancel: (key: string, opts?: { dismissed?: boolean }) => store.cancel(key, opts),
+    } as typeof starter;
+    await app()
+      .post('/api/sessions/orch/orchestrate-launch/cancel')
+      .send({ messageId: 7, forwardId: 'a', occurrence: 0 });
+    const res = await app()
+      .post('/api/sessions/orch/orchestrate-launch/cancel')
+      .send({ messageId: 8, forwardId: 'b', occurrence: 0, dismissed: true });
+    expect(res.status).toBe(200);
+    expect(broadcast).toHaveBeenLastCalledWith({
+      type: 'orchestrate_auto_start_cancelled',
+      sessionId: 'orch',
+      ownerUserId: 'u1',
+      dispatchKey: 'session-forward:orch:8:b:0',
+      dismissed: true,
+    });
+    // A later countdown cancel of a dismissed card does not reopen it.
+    await app()
+      .post('/api/sessions/orch/orchestrate-launch/cancel')
+      .send({ messageId: 8, forwardId: 'b', occurrence: 0 });
+    const snapshot = await app().get('/api/sessions/orch/orchestrate-launch');
+    expect(snapshot.body.cancelled.sort()).toEqual([
+      'session-forward:orch:7:a:0',
+      'session-forward:orch:8:b:0',
+    ]);
+    expect(snapshot.body.dismissed).toEqual(['session-forward:orch:8:b:0']);
   });
 
   it('hides sessions the caller does not own', async () => {

@@ -72,6 +72,7 @@ describe('SessionForwardCard (mobile)', () => {
   beforeEach(() => {
     dispatchSession.mockReset();
     cancelOrchestrateAutoStart.mockReset().mockResolvedValue({});
+    getOrchestrateLaunch.mockReset();
     storage.store.clear();
     forwardStore.clear();
     forwardDock.clear();
@@ -390,6 +391,7 @@ describe('SessionForwardCard (mobile)', () => {
       messageId: 'm-1',
       forwardId: 'fwd-mobile',
       occurrence: 0,
+      dismissed: true,
     });
     first.unmount();
     forwardStore.clear();
@@ -479,6 +481,109 @@ describe('SessionForwardCard (mobile)', () => {
     expect(cards).toHaveLength(1);
     expect(forwardDock.snapshot().map((entry) => entry.messageId)).toEqual(['m-21']);
     renderer.unmount();
+  });
+
+  describe('dismissed on another device', () => {
+    const KEY = 'session-forward:chat-1:m-1:fwd-mobile:0';
+    const snapshot = (dismissed: string[]) => ({
+      settings: { mode: 'manual', autoStart: false, revision: 1 },
+      cancelled: dismissed,
+      dismissed,
+    });
+    const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    function chat() {
+      return TestRenderer.create(
+        <SessionForwardDockContext.Provider value>
+          <View testID="message-1">
+            <SessionForwardSlot forward={forward} sessionId="chat-1" messageId="m-1" />
+          </View>
+          <SessionForwardDock chatSessionId="chat-1" />
+        </SessionForwardDockContext.Provider>,
+      );
+    }
+
+    it('keeps the card closed from the server snapshot, with nothing saved on this phone', async () => {
+      getOrchestrateLaunch.mockResolvedValue(snapshot([KEY]));
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = chat();
+      });
+      await settle();
+      expect(getOrchestrateLaunch).toHaveBeenCalledWith('chat-1');
+      expect(storage.store.size).toBe(0);
+      expect(forwardDock.snapshot()).toHaveLength(0);
+      expect(has(renderer, 'session-forward-dock')).toBe(false);
+      const inMessage = byId(renderer, 'message-1').findAll(
+        (node) => node.props.testID === 'session-forward-dismissed',
+      );
+      expect(inMessage).toHaveLength(1);
+      renderer.unmount();
+    });
+
+    it('keeps a card open whose auto start was only cancelled', async () => {
+      getOrchestrateLaunch.mockResolvedValue({ ...snapshot([]), cancelled: [KEY] });
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = chat();
+      });
+      await settle();
+      expect(has(renderer, 'session-forward-dismissed')).toBe(false);
+      expect(forwardDock.snapshot()).toHaveLength(1);
+      renderer.unmount();
+    });
+
+    it('closes an open docked card when another device dismisses it', async () => {
+      getOrchestrateLaunch.mockResolvedValue(snapshot([]));
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = chat();
+      });
+      await settle();
+      expect(forwardDock.snapshot()).toHaveLength(1);
+      await act(async () => {
+        orchestrateLaunch.handleEvent({
+          type: 'orchestrate_auto_start_cancelled',
+          sessionId: 'chat-1',
+          dispatchKey: KEY,
+          dismissed: true,
+        });
+      });
+      expect(forwardDock.snapshot()).toHaveLength(0);
+      expect(has(renderer, 'session-forward-dock')).toBe(false);
+      expect(has(renderer, 'session-forward-dismissed')).toBe(true);
+      renderer.unmount();
+    });
+
+    it('unpins a scanner-pinned card whose row never mounted', async () => {
+      const stamp = JSON.stringify({
+        awaitingUserInput: true,
+        awaitingUserInputKinds: ['forward'],
+      });
+      const messages = Array.from({ length: 40 }, (_, i) => ({
+        id: `m-${i}`,
+        session_id: 'chat-1',
+        role: i % 2 ? 'assistant' : 'user',
+        content: '',
+        metadata: i === 1 ? stamp : null,
+      }));
+      const loadEvents = vi.fn(async () => [
+        { seq: 1, event: { type: 'session_forward', ...forward } },
+      ]);
+      getOrchestrateLaunch.mockResolvedValue(snapshot([KEY]));
+      // Nothing saved locally, so the scanner pins it; only the server knows.
+      await createOpenForwardScanner(loadEvents).scan(messages, {});
+      expect(forwardDock.snapshot().map((entry) => entry.messageId)).toEqual(['m-1']);
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = TestRenderer.create(<SessionForwardDock chatSessionId="chat-1" />);
+      });
+      await settle();
+      expect(getOrchestrateLaunch).toHaveBeenCalledWith('chat-1');
+      expect(forwardDock.snapshot()).toHaveLength(0);
+      expect(has(renderer, 'session-forward-card')).toBe(false);
+      renderer.unmount();
+    });
   });
 
   describe('open forward scanner', () => {

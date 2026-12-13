@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS orchestrate_launch_settings (
 );
 CREATE TABLE IF NOT EXISTS orchestrate_auto_start_cancels (
   dispatch_key TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  dismissed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_orchestrate_auto_start_cancels_created
   ON orchestrate_auto_start_cancels(created_at);
@@ -74,6 +75,13 @@ export class OrchestrateLaunchStore {
     } catch {
       db.exec(
         'ALTER TABLE orchestrate_launch_settings ADD COLUMN auto_start_after_message INTEGER',
+      );
+    }
+    try {
+      db.prepare('SELECT dismissed FROM orchestrate_auto_start_cancels LIMIT 1').get();
+    } catch {
+      db.exec(
+        'ALTER TABLE orchestrate_auto_start_cancels ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0',
       );
     }
     const hasTable = (name: string) =>
@@ -211,12 +219,20 @@ export class OrchestrateLaunchStore {
     ).map((row) => row.session_id);
   }
 
-  cancel(dispatchKey: string): void {
+  /**
+   * `dismissed` marks a card the person closed with Dismiss, not just a
+   * stopped countdown: every client hides it. A later plain cancel never
+   * clears it.
+   */
+  cancel(dispatchKey: string, opts: { dismissed?: boolean } = {}): void {
     // Kept for good: a card's cancel must hold for as long as the card can be
     // seen, the same as the permanent record of a started card.
     this.db
-      .prepare('INSERT OR IGNORE INTO orchestrate_auto_start_cancels (dispatch_key) VALUES (?)')
-      .run(dispatchKey);
+      .prepare(
+        `INSERT INTO orchestrate_auto_start_cancels (dispatch_key, dismissed) VALUES (?, ?)
+         ON CONFLICT(dispatch_key) DO UPDATE SET dismissed = MAX(dismissed, excluded.dismissed)`,
+      )
+      .run(dispatchKey, opts.dismissed ? 1 : 0);
   }
 
   isCancelled(dispatchKey: string): boolean {
@@ -306,6 +322,18 @@ export class OrchestrateLaunchStore {
       this.db
         .prepare(
           'SELECT dispatch_key FROM orchestrate_auto_start_cancels WHERE substr(dispatch_key, 1, length(?)) = ?',
+        )
+        .all(prefix, prefix) as Array<{ dispatch_key: string }>
+    ).map((row) => row.dispatch_key);
+  }
+
+  /** Dispatch keys of this chat's cards the person dismissed, on any device. */
+  listDismissed(sessionId: string): string[] {
+    const prefix = `session-forward:${sessionId}:`;
+    return (
+      this.db
+        .prepare(
+          'SELECT dispatch_key FROM orchestrate_auto_start_cancels WHERE dismissed = 1 AND substr(dispatch_key, 1, length(?)) = ?',
         )
         .all(prefix, prefix) as Array<{ dispatch_key: string }>
     ).map((row) => row.dispatch_key);

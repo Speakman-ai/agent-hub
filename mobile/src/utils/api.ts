@@ -3,7 +3,7 @@ import type { GithubDevicePollResponse, GithubDeviceStart } from '@shared/utils/
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
 import type { SectionRunner } from '@shared/utils/sessionRunSections';
 import type {
-  ForwardCardRef,
+  ForwardCardCancel,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
 import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
@@ -216,7 +216,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
-  cancelOrchestrateAutoStart: (sessionId: string, card: ForwardCardRef) =>
+  cancelOrchestrateAutoStart: (sessionId: string, card: ForwardCardCancel) =>
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/orchestrate-launch/cancel`, {
       method: 'POST',
       body: JSON.stringify(card),

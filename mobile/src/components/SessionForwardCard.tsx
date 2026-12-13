@@ -223,7 +223,6 @@ export default function SessionForwardCard({
   const pending = entry?.status === 'pending';
   const error = entry?.status === 'failed' ? entry.message : null;
   const record = entry?.status === 'done' ? entry.record : savedRecord;
-  const dismissed = !record && (entry?.status === 'dismissed' || (hydrated && !!loaded?.dismissed));
   const selected = modeOptions.find((option) => option.value === mode) ?? modeOptions[0];
   const dispatchKey = useMemo(
     () =>
@@ -236,6 +235,11 @@ export default function SessionForwardCard({
   // Set while the server retries a card it could not start yet (no free epic slot).
   const waitingReason = orchestrateLaunch.useWaiting(dispatchKey);
   const serverCancelled = orchestrateLaunch.useCancelled(dispatchKey);
+  // Dismissed on another device, whose saved state this one cannot see.
+  const serverDismissed = orchestrateLaunch.useDismissed(dispatchKey);
+  const dismissed =
+    !record &&
+    (entry?.status === 'dismissed' || serverDismissed || (hydrated && !!loaded?.dismissed));
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
@@ -331,16 +335,16 @@ export default function SessionForwardCard({
   const remaining = counting ? Math.max(0, Math.ceil((deadline - nowMs) / 1000)) : 0;
 
   /** Tell the server not to start this card. Resolves false when it did not take it. */
-  const cancelOnServer = async (): Promise<boolean> => {
+  const cancelOnServer = async (dismissCard = false): Promise<boolean> => {
     if (!sessionId || messageId == null) return true;
     setCancelling(true);
     setCancelError(null);
     try {
-      await orchestrateLaunch.cancel(sessionId, {
-        messageId,
-        forwardId: forward.forwardId,
-        occurrence,
-      });
+      await orchestrateLaunch.cancel(
+        sessionId,
+        { messageId, forwardId: forward.forwardId, occurrence },
+        { dismissed: dismissCard },
+      );
       return true;
     } catch {
       return false;
@@ -352,7 +356,7 @@ export default function SessionForwardCard({
   const dismiss = async () => {
     if (!hydrated || record || pending || cancelling) return;
     // A dismissed card must not be started by Auto start later either.
-    if (!(await cancelOnServer())) {
+    if (!(await cancelOnServer(true))) {
       setCancelError("Couldn't dismiss it on the server. Try again.");
       return;
     }
@@ -634,10 +638,16 @@ export const SessionForwardSlot = memo(function SessionForwardSlot(
     };
   }, [identity, storageKey]);
   const hydrated = saved?.key === identity;
+  const serverDismissed = orchestrateLaunch.useDismissed(
+    sessionForwardDispatchKey({ sessionId, messageId, forwardId: forward.forwardId, occurrence }),
+  );
+  useEffect(() => {
+    orchestrateLaunch.ensureLoaded(sessionId);
+  }, [sessionId]);
   const resolved =
     entry?.status === 'done' ||
     entry?.status === 'dismissed' ||
-    (entry?.status !== 'pending' && hydrated && saved?.state != null);
+    (entry?.status !== 'pending' && (serverDismissed || (hydrated && saved?.state != null)));
   const dockable = docked && !streaming && !!sessionId && messageId != null;
   const pin = dockable && hydrated && !resolved;
 
@@ -657,7 +667,23 @@ export const SessionForwardSlot = memo(function SessionForwardSlot(
 /** Leaves the dock on its own once resolved, even if its row is virtualized away. */
 function DockedCard({ identity, ...props }: CardProps & { identity: string }) {
   const entry = useForwardEntry(identity);
-  const resolved = entry?.status === 'done' || entry?.status === 'dismissed';
+  const serverDismissed = orchestrateLaunch.useDismissed(
+    sessionForwardDispatchKey({
+      sessionId: props.sessionId,
+      messageId: props.messageId,
+      forwardId: props.forward.forwardId,
+      occurrence: props.occurrence ?? 0,
+    }),
+  );
+  const resolved =
+    entry?.status === 'done' ||
+    entry?.status === 'dismissed' ||
+    (entry?.status !== 'pending' && serverDismissed);
+  // A card can be pinned from a message whose row never mounted, so its slot
+  // never asked for the chat's launch state.
+  useEffect(() => {
+    orchestrateLaunch.ensureLoaded(props.sessionId);
+  }, [props.sessionId]);
   useEffect(() => {
     if (resolved) forwardDock.unpin(identity);
   }, [resolved, identity]);

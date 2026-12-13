@@ -59896,6 +59896,11 @@ paths:
                     items:
                       type: string
                     description: Dispatch keys of cards whose auto start was cancelled on any device.
+                  dismissed:
+                    type: array
+                    items:
+                      type: string
+                    description: Dispatch keys of cards the person dismissed on any device. Clients hide these cards; a subset of cancelled.
                   pending:
                     type: array
                     items:
@@ -59967,6 +59972,7 @@ paths:
                   - settings
                   - launched
                   - cancelled
+                  - dismissed
                   - pending
                   - epicWorkerModes
         "404":
@@ -60019,7 +60025,7 @@ paths:
   /api/sessions/{sessionId}/orchestrate-launch/cancel:
     post:
       summary: Cancel a forward card's auto start
-      description: Stops the server countdown for the card for good (a manual press still starts it) and broadcasts `orchestrate_auto_start_cancelled` so open clients update the card.
+      description: "Stops the server countdown for the card for good (a manual press still starts it) and broadcasts `orchestrate_auto_start_cancelled` so open clients update the card. With `dismissed: true` the card is also closed on every client and device. Works in any chat, not only Orchestrate."
       tags:
         - Sessions
       parameters:
@@ -60049,6 +60055,9 @@ paths:
                   type: integer
                   minimum: 0
                   maximum: 1000
+                dismissed:
+                  type: boolean
+                  description: True when the person dismissed the card, so every client hides it. Without it only the countdown stops and the card stays open.
               required:
                 - messageId
                 - forwardId
