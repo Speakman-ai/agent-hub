@@ -12,6 +12,7 @@ const GLOBAL = 'vscode-web-state-db-global';
 const WORKSPACE = 'vscode-web-state-db-7c45cc1b-247a9'; // observed in published ah3
 const PINS = 'workbench.panel.pinnedPanels';
 const SIDEBAR = 'workbench.sideBar.hidden';
+const PANEL = 'workbench.panel.hidden';
 const MARKER = 'agentHub.layout.v1';
 let db: IDBFactory;
 let tmp: string;
@@ -123,6 +124,43 @@ describe('published ah3 layout storage contract', () => {
     ]);
     expect(JSON.parse(values.__$__targetStorageMarker as string)[PINS]).toBe(0);
     expect(values[MARKER]).toBe('1');
+  });
+  it('opens the panel, whose default container is the Terminal, in a new workspace', async () => {
+    await initialize();
+    const values = await contents(WORKSPACE);
+    expect(values[PANEL]).toBe('false');
+    expect(JSON.parse(values.__$__targetStorageMarker as string)[PANEL]).toBe(1);
+  });
+  it('keeps a closed panel closed, and leaves a checkpoint without panel state alone', async () => {
+    await contents(WORKSPACE, { [PANEL]: 'true' });
+    await initialize();
+    expect((await contents(WORKSPACE))[PANEL]).toBe('true');
+    const fresh = new IDBFactory();
+    await initialize({ saved: { workspace: { [SIDEBAR]: 'false', [MARKER]: '1' } } }, fresh);
+    const values = await contents(WORKSPACE, undefined, fresh);
+    expect(values[SIDEBAR]).toBe('false');
+    expect(values).not.toHaveProperty(PANEL);
+  });
+  it('checkpoints panel visibility so a closed panel stays closed on a new origin', async () => {
+    const file = path.join(tmp, 'layout.json');
+    const identity = { profile: 'folder', workspace: 'hub/session' };
+    const firstPage = page();
+    const first = createEditorLayouts(file, vi.fn()).forWorkbench(firstPage, identity);
+    disposers.push(first.dispose);
+    await first.load(URL_A, firstPage.loadURL);
+    await contents(WORKSPACE, { [PANEL]: 'true' });
+    await first.prepareClose();
+    first.dispose();
+    const nextDb = new IDBFactory();
+    const nextPage = page(nextDb);
+    const next = createEditorLayouts(file, vi.fn()).forWorkbench(nextPage, identity);
+    disposers.push(next.dispose);
+    await next.load(
+      'http://127.0.0.1:42000/?workspace=%2Ftmp%2Fnew.code-workspace',
+      nextPage.loadURL,
+    );
+    const ws = (await nextDb.databases()).find((d) => d.name !== GLOBAL)!;
+    expect((await contents(ws.name!, undefined, nextDb))[PANEL]).toBe('true');
   });
   it('migrates absent state in existing profiles without changing unrelated keys or targets', async () => {
     await contents(GLOBAL, { unrelated: 'keep', __$__targetStorageMarker: '{"unrelated":1}' });

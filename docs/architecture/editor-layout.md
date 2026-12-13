@@ -1,7 +1,8 @@
 # Editor layout initialization (ah3)
 
-The desktop app defaults a new editor workspace's primary sidebar to closed and
-its panel tabs to Terminal, Problems and Agent Hub CI. Output, Debug Console and
+The desktop app defaults a new editor workspace's primary sidebar to closed, its
+panel to open (on its default container, the Terminal) and its panel tabs to
+Terminal, Problems and Agent Hub CI. Output, Debug Console and
 Ports remain available through the panel context menu and editor commands.
 Search, SCM, Extensions and sidebar shortcuts retain their normal behavior.
 Supported chrome defaults remain in `code-server-defaults.ts`.
@@ -23,6 +24,7 @@ SQLite extension-state files. Its databases use version 1, object store
 | -------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | Panel pin/order list | Profile                  | `vscode-web-state-db-global` for the default profile, `vscode-web-state-db-global-<profile-id>` otherwise; `workbench.panel.pinnedPanels` |
 | Sidebar visibility   | Workspace                | `vscode-web-state-db-<workspace-id>-<path-hash>`; `workbench.sideBar.hidden` (`true` / `false`)                                           |
+| Panel visibility     | Workspace                | Same workspace database; `workbench.panel.hidden` (`true` / `false`). Defaulted only when there is no saved checkpoint for the workspace  |
 | Extension disables   | Profile                  | Same profile database; `extensionsIdentifiers/disabled` = JSON `[{id, uuid?}]`, removed by ah3 when empty                                 |
 | Ownership marker     | Each applicable database | `agentHub.layout.owner.v1` = hashed Hub/folder or Hub/session identity; `ambiguous` after reuse                                           |
 | Initializer marker   | Each applicable database | `agentHub.layout.v1` = `1`                                                                                                                |
