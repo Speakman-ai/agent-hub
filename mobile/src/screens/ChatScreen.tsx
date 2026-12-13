@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import {
   desktopRunComposerState,
   desktopRunMachineBoundReason,
+  sessionTerminalAvailable,
 } from '@shared/utils/desktopRunSession';
 import { runnerWorkspaceLabel } from '@shared/utils/desktopRunWorkspace';
 import {
@@ -54,6 +55,8 @@ import SessionTimelinePanel from '../components/SessionTimelinePanel';
 import MobileTerminalPane from '../components/MobileTerminalPane';
 import MobileBrowserPane from '../components/MobileBrowserPane';
 import { getAuthRecord } from '../utils/auth';
+import { useHostedTerminal } from '../hooks/useHostedTerminal';
+import { getApiBaseUrl } from '../utils/config';
 import MobilePreviewPane from '../components/MobilePreviewPane';
 import PreviewChatLayout from '../components/PreviewChatLayout';
 import MobileContextUsagePanel from '../components/MobileContextUsagePanel';
@@ -227,6 +230,9 @@ export default function ChatScreen({
   });
   // Its shell lives on that machine and opens only in the desktop app there.
   const terminalElsewhere = desktopRunMachineBoundReason(activeSession, null);
+  // Turned off on the server: no terminal row, chip or pane at all.
+  const hostedTerminal = useHostedTerminal(getApiBaseUrl());
+  const terminalAvailable = sessionTerminalAvailable(activeSession, hostedTerminal);
   // Embedded used to mean "this is the Hub assistant". A simple project chat
   // is also embedded, and must keep sending as that project agent.
   const hubBound = (embedded && !simple) || simpleServer;
@@ -246,6 +252,7 @@ export default function ChatScreen({
           consult: activeSession?.session_mode === 'consult',
           hubSession: !!hubSession,
           terminalElsewhere,
+          terminalAvailable,
           open: {
             timeline: showTimeline,
             artifacts: showArtifacts,
@@ -699,7 +706,10 @@ export default function ChatScreen({
                   </Text>
                 </TouchableOpacity>
               ) : null}
-              {!simple && activeSession?.session_mode !== 'consult' && !hubSession ? (
+              {!simple &&
+              activeSession?.session_mode !== 'consult' &&
+              !hubSession &&
+              terminalAvailable ? (
                 <TouchableOpacity
                   testID="toggle-mobile-terminal"
                   accessibilityRole="button"
@@ -805,7 +815,7 @@ export default function ChatScreen({
               }}
             />
           ) : null}
-          {showTerminal && !consultLike && !terminalElsewhere ? (
+          {showTerminal && !consultLike && !terminalElsewhere && terminalAvailable ? (
             <MobileTerminalPane
               sessionId={activeSessionId}
               onClose={() => setShowTerminal(false)}

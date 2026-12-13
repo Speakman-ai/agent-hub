@@ -19,6 +19,8 @@ export interface SessionPanelsBarInput {
   consult: boolean;
   hubSession: boolean;
   terminalElsewhere: string | null | false | undefined;
+  /** False when the session has no terminal at all; the chip is then left out. */
+  terminalAvailable?: boolean;
   open: Partial<Record<SessionPanelKey, boolean>>;
 }
 
@@ -28,12 +30,12 @@ export interface SessionPanelsBarInput {
  * the chat grows. Availability matches the Actions menu.
  */
 export function sessionPanelsBarChips(input: SessionPanelsBarInput): SessionPanelChip[] {
-  const { simple, consult, hubSession, terminalElsewhere, open } = input;
+  const { simple, consult, hubSession, terminalElsewhere, terminalAvailable = true, open } = input;
   if (hubSession && !simple) return [];
   const available: Array<[SessionPanelKey, string, boolean]> = [
     ['timeline', 'Timeline', !simple],
     ['artifacts', 'Artifacts', simple],
-    ['terminal', 'Terminal', !simple && !consult && !hubSession],
+    ['terminal', 'Terminal', !simple && !consult && !hubSession && terminalAvailable],
     ['browser', 'Browser', true],
     ['preview', 'Preview', !simple],
     ['context', 'Context', true],

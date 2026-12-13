@@ -26160,6 +26160,9 @@ paths:
                     type: boolean
                   activeOrgIsLocal:
                     type: boolean
+                  hostedTerminal:
+                    type: boolean
+                    description: Whether this server opens session terminals on its own host. When false, clients hide the terminal except for desktop-run sessions.
                   devAutoLogin:
                     type: object
                     properties:
@@ -26203,6 +26206,7 @@ paths:
                   - apiKeyConfigured
                   - needsMigration
                   - activeOrgIsLocal
+                  - hostedTerminal
   /api/auth/setup:
     post:
       tags:

@@ -47,6 +47,18 @@ export function isDesktopRunSession(s: DesktopRunSessionFields | null | undefine
   );
 }
 
+/**
+ * Whether the session has a terminal at all. A desktop-run session's shell is
+ * on its machine; any other session's shell is on the Hub, which may have
+ * terminals turned off (`hostedTerminal` from `/api/auth/status`).
+ */
+export function sessionTerminalAvailable(
+  s: DesktopRunSessionFields | null | undefined,
+  hostedTerminal: boolean,
+): boolean {
+  return hostedTerminal || isDesktopRunSession(s);
+}
+
 /** A desktop-run session on another person's machine (the Hub withholds which one). */
 export function isOtherPersonsMachine(s: DesktopRunSessionFields | null | undefined): boolean {
   return (

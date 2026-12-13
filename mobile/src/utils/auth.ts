@@ -415,6 +415,33 @@ export async function updateEmail({ baseUrl, email }: any) {
   await storeLogin(turn, { ...data, origin: baseUrl });
   return data;
 }
+// Keyed by server so a late probe of a server the user has left cannot set
+// the flag for the one they switched to.
+const hostedTerminalByServer = new Map<string, boolean>();
+
+function serverKey(baseUrl: unknown): string {
+  return String(baseUrl ?? '').replace(/\/+$/, '');
+}
+
+/**
+ * Whether the server at `baseUrl` opens terminals for sessions it runs itself
+ * (`hostedTerminal` from its last `/auth/status`). Assumed on until it says
+ * otherwise, so a server that predates the field keeps its terminal.
+ */
+export function isHostedTerminalEnabled(baseUrl: unknown): boolean {
+  return hostedTerminalByServer.get(serverKey(baseUrl)) !== false;
+}
+
+const hostedTerminalListeners = new Set<() => void>();
+
+/** Called whenever a probe records a server's terminal setting. */
+export function subscribeHostedTerminal(listener: () => void): () => void {
+  hostedTerminalListeners.add(listener);
+  return () => {
+    hostedTerminalListeners.delete(listener);
+  };
+}
+
 /** GET /api/auth/status — public probe. Pass `timeoutMs: 0` to disable the default 15s cap. */
 export async function getAuthStatus(baseUrl: any, { timeoutMs = 15000 }: any = {}) {
   const useTimeout = timeoutMs > 0;
@@ -434,7 +461,14 @@ export async function getAuthStatus(baseUrl: any, { timeoutMs = 15000 }: any = {
       }
       throw new Error(`Auth status failed: ${res.status}`);
     }
-    return res.json();
+    const status = await res.json();
+    const key = serverKey(baseUrl);
+    const enabled = status?.hostedTerminal !== false;
+    if (isHostedTerminalEnabled(key) !== enabled || !hostedTerminalByServer.has(key)) {
+      hostedTerminalByServer.set(key, enabled);
+      for (const listener of hostedTerminalListeners) listener();
+    }
+    return status;
   } catch (err: any) {
     if (controller && err?.name === 'AbortError') {
       throw new Error('Auth status request timed out');

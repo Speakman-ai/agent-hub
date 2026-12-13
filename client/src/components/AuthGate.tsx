@@ -13,6 +13,7 @@ import {
   getAuthStatus,
   getAuthRecord,
   setActiveOrgIsLocal,
+  setHostedTerminal,
   setToken,
   needsEmailUpdate,
   updateEmail,
@@ -82,6 +83,7 @@ export default function AuthGate({ children }: any) {
           });
         }
         setActiveOrgIsLocal(!!res.activeOrgIsLocal);
+        setHostedTerminal(res.hostedTerminal);
         setStatus({
           state: 'ready',
           required: !!res.authConfigured,

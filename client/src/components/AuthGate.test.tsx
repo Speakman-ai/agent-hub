@@ -8,6 +8,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
   needsEmailUpdate: vi.fn(),
   updateEmail: vi.fn(),
   setActiveOrgIsLocal: vi.fn(),
+  setHostedTerminal: vi.fn(),
   setToken: vi.fn(),
 }));
 
