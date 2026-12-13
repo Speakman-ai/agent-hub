@@ -48,6 +48,7 @@ import {
   type ProactiveDeps,
 } from '../proactive/check.js';
 import type { RouteDeps } from '../types.js';
+import { readSessionIdHeader } from '../kanban-caller-session.js';
 import {
   OfferActBodySchema,
   OfferListQuerySchema,
@@ -259,6 +260,18 @@ export default function createMeServerAgentOfferRoutes(
       return;
     }
     broadcastOfferUpdate(deps.broadcast, 'updated', offer);
+    // The assistant accepting from inside its own Everything turn (a typed
+    // "start the second one") does the work in that turn. Posting the accept
+    // prompt would queue a second turn behind it that repeats the work.
+    if (readSessionIdHeader(req) === session.id) {
+      res.json({
+        offer: publicOffer(offer),
+        sessionId: session.id,
+        suppression: null,
+        instructions: buildAcceptPrompt(offer),
+      });
+      return;
+    }
     // The turn can run for minutes, so the route waits only a short grace
     // period. A dispatch that fails inside it is reported to the caller; one
     // that fails later still reopens the offer so the user can retry (or, if
