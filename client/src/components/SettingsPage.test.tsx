@@ -776,7 +776,12 @@ describe('SettingsPage — sidebar navigation', () => {
       { id: 'p1', name: 'Acme', color: '#ff0000', cwd: '/tmp/a', githubRepo: '', agents: [] },
     ];
     const { getByTestId } = render(
-      <ProjectsSection projects={projects} projectId="p1" onProjectsChange={onAgentsChange} />,
+      <ProjectsSection
+        projects={projects}
+        projectId="p1"
+        section="other"
+        onProjectsChange={onAgentsChange}
+      />,
     );
     const toggle = getByTestId('project-aws-enabled-p1');
     fireEvent.click(toggle as any);
@@ -794,7 +799,12 @@ describe('SettingsPage — sidebar navigation', () => {
       { id: 'p1', name: 'Acme', color: '#ff0000', cwd: '/tmp/a', githubRepo: '', agents: [] },
     ];
     const { getByTestId } = render(
-      <ProjectsSection projects={projects} projectId="p1" onProjectsChange={onProjectsChange} />,
+      <ProjectsSection
+        projects={projects}
+        projectId="p1"
+        section="other"
+        onProjectsChange={onProjectsChange}
+      />,
     );
     fireEvent.click(getByTestId('project-infra-enabled-p1') as any);
     await waitFor(() => {
@@ -811,7 +821,12 @@ describe('SettingsPage — sidebar navigation', () => {
       { id: 'p1', name: 'Acme', color: '#ff0000', cwd: '/tmp/a', githubRepo: '', agents: [] },
     ];
     const { getByTestId } = render(
-      <ProjectsSection projects={projects} projectId="p1" onProjectsChange={onProjectsChange} />,
+      <ProjectsSection
+        projects={projects}
+        projectId="p1"
+        section="other"
+        onProjectsChange={onProjectsChange}
+      />,
     );
     const toggle = getByTestId('project-voting-enabled-p1');
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
@@ -1455,5 +1470,109 @@ describe('settings ownership scopes', () => {
     fireEvent.click(view.getByRole('button', { name: 'CLI paths and default folder' }));
     await view.findByDisplayValue('/local/claude');
     expect(view.getByLabelText('Default folder')).toBeTruthy();
+  });
+});
+
+describe('ProjectsSection: project settings sections', () => {
+  const projects = [
+    {
+      id: 'p1',
+      name: 'Acme',
+      color: '#ff0000',
+      cwd: '/tmp/a',
+      githubRepo: '',
+      agents: [],
+      commands: { install: 'npm ci', build: '', test: '', lint: '' },
+      orchestrationBudgets: { maxContinuationDepth: 3 },
+    },
+  ];
+
+  it('opens on Session setup and shows only that section', async () => {
+    const view = render(<ProjectsSection projects={projects} projectId="p1" />);
+    const nav = view.getByLabelText('Project settings sections');
+    expect(
+      within(nav)
+        .getAllByRole('button')
+        .map((b: any) => b.textContent),
+    ).toEqual([
+      'Session setup',
+      'Optimization',
+      'Secrets',
+      'Members',
+      'Alerts',
+      'Feature Map',
+      'Rules',
+      'Git',
+      'Other',
+    ]);
+    expect(await view.findByText('Project Commands')).toBeTruthy();
+    expect(view.queryByTestId('project-react-budgets-p1')).toBeNull();
+    expect(view.queryByTestId('project-aws-enabled-p1')).toBeNull();
+    expect(view.queryByText('Delete Project')).toBeNull();
+  });
+
+  it('switches sections locally when uncontrolled', async () => {
+    const view = render(<ProjectsSection projects={projects} projectId="p1" />);
+    fireEvent.click(view.getByTestId('project-settings-tab-other'));
+    expect(view.getByTestId('project-aws-enabled-p1')).toBeTruthy();
+    expect(view.getByText('Delete Project')).toBeTruthy();
+    expect(view.queryByText('Project Commands')).toBeNull();
+
+    fireEvent.click(view.getByTestId('project-settings-tab-optimization'));
+    expect(view.getByTestId('project-react-budgets-p1')).toBeTruthy();
+    expect(view.queryByTestId('project-aws-enabled-p1')).toBeNull();
+  });
+
+  it('reports the chosen section to the route when controlled', () => {
+    const onSectionChange = vi.fn();
+    const view = render(
+      <ProjectsSection
+        projects={projects}
+        projectId="p1"
+        section="git"
+        onSectionChange={onSectionChange}
+      />,
+    );
+    expect(view.getByTestId('project-settings-section-git')).toBeTruthy();
+    expect(view.getByText('Test Connection')).toBeTruthy();
+    fireEvent.click(view.getByTestId('project-settings-tab-alerts'));
+    expect(onSectionChange).toHaveBeenCalledWith('alerts');
+    // The route owns the section, so nothing moves until it changes.
+    expect(view.getByTestId('project-settings-section-git')).toBeTruthy();
+  });
+
+  it('saves commands without touching ReAct budgets', async () => {
+    const updateSpy = vi.spyOn(api, 'updateProject').mockResolvedValue({} as any);
+    const view = render(<ProjectsSection projects={projects} projectId="p1" />);
+    fireEvent.click(view.getByTestId('project-workflow-commands-save-p1'));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+    const payload = updateSpy.mock.calls[0][1] as any;
+    expect(payload).toEqual({
+      commands: { install: 'npm ci', build: null, test: null, lint: null },
+      sessionStartupCommandsAll: [],
+    });
+    expect('orchestrationBudgets' in payload).toBe(false);
+    updateSpy.mockRestore();
+  });
+
+  it('saves ReAct budgets without touching commands', async () => {
+    const updateSpy = vi.spyOn(api, 'updateProject').mockResolvedValue({} as any);
+    const view = render(
+      <ProjectsSection projects={projects} projectId="p1" section="optimization" />,
+    );
+    fireEvent.click(view.getByTestId('project-react-budgets-save-p1'));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+    const payload = updateSpy.mock.calls[0][1] as any;
+    expect(Object.keys(payload)).toEqual(['orchestrationBudgets']);
+    expect(payload.orchestrationBudgets).toEqual({ maxContinuationDepth: 3 });
+    updateSpy.mockRestore();
+  });
+
+  it('lists every section under a heading on the all-projects view', async () => {
+    const view = render(<ProjectsSection projects={projects} initialExpandedProjectId="p1" />);
+    expect(await view.findByText('Project Commands')).toBeTruthy();
+    expect(view.getByTestId('project-react-budgets-p1')).toBeTruthy();
+    expect(view.getByTestId('project-aws-enabled-p1')).toBeTruthy();
+    expect(view.queryByLabelText('Project settings sections')).toBeNull();
   });
 });

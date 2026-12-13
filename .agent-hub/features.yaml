@@ -310,10 +310,10 @@ features:
     name: Feature map
     aliases: [features.yaml, feature list]
     description: This file. Edited in project settings or committed in the repo.
-    route: /#/settings
+    route: /#/project-settings%3A<project-id>%3Afeature-map
     steps:
-      - Open Settings (gear in the top bar), then the project's settings
-      - Find the "Feature map" section, edit the YAML and click Save
+      - In the sidebar click Project Configuration, then the Feature Map tab
+      - Edit the YAML and click Save
     proof:
       - Parsed features list under the editor after saving
       - A malformed file shows an error naming its line and key path, and nothing is written
@@ -331,10 +331,10 @@ features:
     name: Project rules
     aliases: [rules, personal rules, committed rules, .agent-hub/rules]
     description: Committed rules from the repo and the user's own personal rules, in project settings.
-    route: /#/settings
+    route: /#/project-settings%3A<project-id>%3Arules
     steps:
-      - Open Settings (gear in the top bar), then the project's settings, or on mobile the project's Project Configuration screen
-      - Find the "Rules" section; click a committed rule's name to read its body
+      - In the sidebar click Project Configuration, then the Rules tab, or on mobile the project's Project Configuration screen
+      - Click a committed rule's name to read its body
       - Click "New rule", fill in name, scope, description, globs or Always apply, and the text, then Create rule
       - Type a file path under "Test a path" and click Test
       - Click "Propose to project" on a personal rule
@@ -886,12 +886,12 @@ features:
     aliases:
       [remote link, link to remote hub, linked project, unlink remote project, hub git remote]
     description: Desktop app in local mode, work-in-place projects only. Project settings has a Remote Hub section that picks a signed-in remote Hub and one of its projects, checks the folder's git remotes for the project's hosted repo (<hub>/git/<projectId>.git, compared without scheme, userinfo, default port or .git), and links. When no remote matches it offers to add one (default name agenthub) or repoint an existing remote; only the plain URL is written, never the key. A folder that is not a git repo, or a remote project with no hosted repo, cannot be linked. The session header shows a Local badge with "Linked to <project> on <host>", or "Signed out of <host>". Unlink clears the link and leaves the git remote.
-    route: /#/project-settings%3A<project-id>
+    route: /#/project-settings%3A<project-id>%3Agit
     steps:
       - Run the desktop app in local mode, sign in to a remote Hub under Settings, Remote Hubs, and open a git folder as a project
-      - In project settings, under Remote Hub, pick the Hub and a project
+      - In project settings, open the Git tab and under Remote Hub pick the Hub and a project
       - Click "Add remote and link" (or "Link" when a remote already matches)
-      - Open a session in the project, then click Unlink in project settings
+      - Open a session in the project, then click Unlink in project settings, Git tab
     proof:
       - git remote -v in the folder lists agenthub pointing at <hub>/git/<projectId>.git with no credentials in the URL or .git/config
       - The session header shows "Linked to <project> on <host>"
@@ -1593,7 +1593,7 @@ features:
     route: /#/project-settings%3A<project-id>
     steps:
       - Run the server in local mode and open a folder as a work-in-place project
-      - In project settings, turn on "Ask before commands" (below "Work directly in the folder")
+      - In project settings, Session setup tab, turn on "Ask before commands" (below "Work directly in the folder")
       - Start a Claude session and ask it to run a shell command
       - Answer the approval card in chat with Allow once, Always allow, or Deny
       - Open Settings, Approvals and find the saved rule under Command rules, grouped by project name
@@ -1757,15 +1757,18 @@ features:
   - id: project-settings
     name: Project settings
     aliases: [project configuration, project config]
-    description: Per-project configuration such as git hosting, automation defaults and the feature map.
+    description: Per-project configuration, split into tabs. Session setup (project and session startup commands, default automation, No Guardrails, desktop work-in-place options), Optimization (ReAct budgets, reflector, finding check threshold), Secrets, Members, Alerts (infra alert routing, chat triggers), Feature Map, Rules, Git (git hosting, commit identity, pre-push hook, default branch sync, remote Hub link, test connection) and Other (AWS, Infrastructure and Voting modules, delete project). The tab is part of the route (project-settings:<id>:<section>); the bare route opens Session setup. Commands and ReAct budgets save separately. The all-projects list shows every section under a heading.
     route: /#/project-settings%3Aagent-hub
     steps:
       - In the sidebar click Project Configuration
+      - Click a tab such as Git; the URL gains the section and a reload stays on it
     proof:
-      - The "Project settings" tab renders the project's fields
+      - Each tab shows only its own controls and the sidebar entry stays marked
       - A saved change persists after a reload
     paths:
       - client/src/components/ProjectMenuPage.tsx
+      - client/src/components/SettingsPage.tsx
+      - shared/utils/projectSettingsSections.ts
       - server/routes/projects.ts
 
   - id: app-settings
