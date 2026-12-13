@@ -12,6 +12,7 @@ import {
   type EpicManagerDeps,
 } from './epic-manager.js';
 import type { KanbanCardRow, KanbanEpicRow, SessionRow } from './types.js';
+import type { NeedsInputKind } from '../shared/utils/sessionState.js';
 import { extractForwardBlocks } from '../shared/utils/extractForwardBlocks.js';
 
 const OWNER = 'owner-user';
@@ -1488,6 +1489,172 @@ describe('EpicManager inactivity fallback', () => {
     tick(h);
     await h.runTimers();
     expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+  });
+
+  describe('while the epic waits on a person', () => {
+    const waiting = () => {
+      const needs = new Map<string, NeedsInputKind>();
+      const h = setup({ sessionNeedsInput: (id) => needs.get(id) ?? null });
+      return { h, needs };
+    };
+    const addWorker = (h: Harness, title: string, column = 'In Progress'): string => {
+      const card = h.card(title, column);
+      const id = uuidv4();
+      getStmts().createSession.run(id, 'dev-1', title, 'claude-code', 'm', 1, 0, 1);
+      getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(id, card.id);
+      return id;
+    };
+
+    it('does not wake while every worker waits on an approval', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      needs.set(addWorker(h, 'Deploy'), 'approval');
+      needs.set(addWorker(h, 'Migrate', 'Review'), 'credential');
+      tick(h);
+      for (let i = 0; i < 4; i++) {
+        h.now.value += idleMs;
+        tick(h);
+        await h.runTimers();
+      }
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+    });
+
+    it('does not wake while the manager waits on its own question', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      needs.set(h.managerId!, 'question');
+      tick(h);
+      h.now.value += idleMs * 2;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+    });
+
+    it('treats a disputed run as waiting once the manager took it to the person', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      const workerId = addWorker(h, 'Disputed', 'Review');
+      const card = epicCards(h).find((c) => c.session_id === workerId)!;
+      const runId = uuidv4();
+      getDb()
+        .prepare(
+          `INSERT INTO finalize_runs (
+            id, card_id, session_id, project_id, branch, head_sha, idempotency_key, status, phase,
+            trigger_source, triggered_by_user_id, author_name, author_email, started_at
+          ) VALUES (?, ?, ?, 'proj', 'b', 'abc', ?, 'disputed', 'review', 'agent_block', 'u', 'T',
+            't@x', 1)`,
+        )
+        .run(runId, card.id, workerId, `idem-${runId}`);
+      tick(h);
+      h.now.value += idleMs;
+      tick(h);
+      await h.runTimers();
+      // The ruling is the manager's until it asks the person.
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+      h.dispatchChat.mockClear();
+      needs.set(h.managerId!, 'question');
+      h.now.value += idleMs * 2;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+    });
+
+    it('does not wake while the only open card is a stalled To Do card', async () => {
+      const { h } = waiting();
+      await briefed(h);
+      const card = h.card('Stuck');
+      getDb()
+        .prepare(
+          `INSERT INTO epic_manager_offers (card_id, epic_id, offered_at, offer_count, attempts, stalled_at)
+           VALUES (?, ?, NULL, 3, 0, ?)`,
+        )
+        .run(card.id, h.epic().id, h.now.value);
+      tick(h);
+      h.now.value += idleMs * 2;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+    });
+
+    it('still wakes when one worker waits on a person and another has stalled', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      needs.set(addWorker(h, 'Deploy'), 'approval');
+      addWorker(h, 'Stalled');
+      tick(h);
+      h.now.value += idleMs;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+      expect(h.dispatchChat.mock.calls[0][0].content).toContain('30 minutes without activity');
+    });
+
+    it('still wakes for an idle third-attempt worker beside one waiting on approval', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      needs.set(addWorker(h, 'Deploy'), 'approval');
+      const lastTry = addWorker(h, 'Third try');
+      const card = epicCards(h).find((c) => c.session_id === lastTry)!;
+      for (let i = 0; i < 3; i++) h.manager.noteWorkerStarted(card.id, h.epic().id);
+      expect(h.manager.isAtRetryCap(card.id)).toBe(true);
+      tick(h);
+      h.now.value += idleMs;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('still wakes for a card at the retry cap that was not reported to a person', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      needs.set(addWorker(h, 'Deploy'), 'approval');
+      const card = h.card('Capped', 'In Progress');
+      for (let i = 0; i < 3; i++) h.manager.noteWorkerStarted(card.id, h.epic().id);
+      tick(h);
+      h.now.value += idleMs;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('still wakes when an open card has no live worker', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      needs.set(addWorker(h, 'Deploy'), 'approval');
+      h.card('Orphaned', 'Review');
+      tick(h);
+      h.now.value += idleMs;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('restarts the quiet period once the approval is answered', async () => {
+      const { h, needs } = waiting();
+      await briefed(h);
+      const workerId = addWorker(h, 'Deploy');
+      needs.set(workerId, 'approval');
+      tick(h);
+      h.now.value += idleMs * 3;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+      // Answered: the worker no longer waits, and the answer is activity.
+      needs.delete(workerId);
+      h.manager.noteBroadcast({
+        type: 'session_needs_input',
+        sessionId: workerId,
+        needsInput: null,
+      });
+      h.now.value += idleMs - 1;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+      h.now.value++;
+      tick(h);
+      await h.runTimers();
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('drops a fallback held behind a busy manager when its turn ends', async () => {
