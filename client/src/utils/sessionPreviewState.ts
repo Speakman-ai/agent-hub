@@ -691,6 +691,20 @@ export function previewUrlForCodeView(
   return typeof resolved === 'string' && resolved ? resolved : null;
 }
 
+/**
+ * The ready preview's dev server on its loopback port, with the event's route,
+ * or null when the event names no port. The desktop app opens this instead of
+ * `previewUrlForCodeView` when that address turns out to be this machine.
+ */
+export function previewLocalUrlForCodeView(event: any): string | null {
+  if (!event || typeof event !== 'object' || event.kind !== 'preview') return null;
+  const port = event.port;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  const route = typeof event.route === 'string' ? event.route.trim() : '';
+  const path = !route || route === '/' ? '/' : route.startsWith('/') ? route : `/${route}`;
+  return `http://localhost:${port}${path}`;
+}
+
 /** The machine a desktop-run session's preview runs on, or null for a Hub preview. */
 export function localPreviewMachine(
   event: any,

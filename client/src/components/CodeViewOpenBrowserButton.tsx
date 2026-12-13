@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { Globe, Loader2 } from 'lucide-react';
-import { previewUrlForCodeView, resolvePreviewBrowsingOrigin } from '../utils/sessionPreviewState';
+import {
+  previewLocalUrlForCodeView,
+  previewUrlForCodeView,
+  resolvePreviewBrowsingOrigin,
+} from '../utils/sessionPreviewState';
 import { fetchPreviewRouting } from '../utils/previewRouting';
 import {
   sessionActionControlClass,
@@ -23,7 +27,9 @@ export default function CodeViewOpenBrowserButton({
 }: {
   variant?: SessionActionControlVariant;
   previewEvent: unknown;
-  openUrl: ((url: string, opts?: { focus?: boolean }) => Promise<OpenResult>) | null;
+  openUrl:
+    | ((url: string, opts?: { focus?: boolean; localUrl?: string }) => Promise<OpenResult>)
+    | null;
   showBrowser: () => Promise<OpenResult>;
   onError?: (message: string) => void;
 }) {
@@ -40,7 +46,10 @@ export default function CodeViewOpenBrowserButton({
           origin: resolvePreviewBrowsingOrigin(),
           ...routing,
         });
-        if (url) result = await openUrl(url, { focus: true });
+        if (url) {
+          const localUrl = previewLocalUrlForCodeView(previewEvent) ?? undefined;
+          result = await openUrl(url, { focus: true, localUrl });
+        }
       }
       if (!result) result = await showBrowser();
       if (!result.ok) onError?.(result.error);

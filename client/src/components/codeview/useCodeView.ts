@@ -327,7 +327,8 @@ export function useCodeView(params: UseCodeViewParams) {
   const openUrl = useMemo(
     () =>
       onScreen && ref && editorReady && typeof openUrlApi === 'function'
-        ? (url: string, opts?: { focus?: boolean }) => openUrlApi({ ...ref, url, ...opts })
+        ? (url: string, opts?: { focus?: boolean; localUrl?: string }) =>
+            openUrlApi({ ...ref, url, ...opts })
         : null,
     [onScreen, ref, editorReady, openUrlApi],
   );
