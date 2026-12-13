@@ -28,6 +28,7 @@ in the shared core tree (`agent-hub/scripts/`).
 scripts/sessions.sh list <agentId>           # sessions for an agent
 scripts/sessions.sh messages <sessionId>     # full message history
 scripts/sessions.sh ask-mode <sessionId> true|false
+scripts/sessions.sh send <workerSessionId> "Continue: …"  # epic manager → its worker
 ```
 
 To start another session, emit one fenced `agenthub:forward` card and stop.

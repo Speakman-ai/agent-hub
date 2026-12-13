@@ -34,10 +34,10 @@ export function liveEpicManager(
 }
 
 /**
- * The running epic whose live manager handles this worker's outcomes, or
- * null. A paused epic drops the manager's wakes, so it does not count.
+ * The epic and live manager a worker session belongs to, running or paused,
+ * or null. Used to let the manager talk to its workers.
  */
-export function runningEpicManagerForWorker(
+export function epicManagerForWorker(
   stmts: EpicLookupStmts,
   workerSessionId: string,
 ): { epic: KanbanEpicRow; card: KanbanCardRow; manager: SessionRow } | null {
@@ -45,10 +45,27 @@ export function runningEpicManagerForWorker(
     const card = stmts.getKanbanCardBySession.get(workerSessionId) as KanbanCardRow | undefined;
     if (!card?.epic_id) return null;
     const epic = stmts.getKanbanEpic.get(card.epic_id) as KanbanEpicRow | undefined;
-    if (!epic || !epicIsRunning(stmts, epic)) return null;
+    if (!epic) return null;
     const manager = liveEpicManager(stmts, epic);
     if (!manager || manager.id === workerSessionId) return null;
     return { epic, card, manager };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The running epic whose live manager handles this worker's outcomes, or
+ * null. A paused epic drops the manager's wakes, so it does not count.
+ */
+export function runningEpicManagerForWorker(
+  stmts: EpicLookupStmts,
+  workerSessionId: string,
+): { epic: KanbanEpicRow; card: KanbanCardRow; manager: SessionRow } | null {
+  const found = epicManagerForWorker(stmts, workerSessionId);
+  if (!found) return null;
+  try {
+    return epicIsRunning(stmts, found.epic) ? found : null;
   } catch {
     return null;
   }

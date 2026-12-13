@@ -7398,6 +7398,42 @@ components:
             - true
       required:
         - ok
+    EpicManagerMessageRequest:
+      type: object
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 20000
+          description: What the worker should read, as a chat message.
+      required:
+        - content
+      description: A message from an epic manager to one of its workers.
+    EpicManagerMessageResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        sessionId:
+          type: string
+        epicId:
+          type: string
+      required:
+        - ok
+        - sessionId
+        - epicId
+    EpicManagerMessageError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
     KnownDesktopMachine:
       type: object
       properties:
@@ -40920,6 +40956,60 @@ paths:
                   - error
                   - previewStatus
                   - message
+  /api/sessions/{sessionId}/epic-manager-message:
+    post:
+      tags:
+        - Sessions
+      summary: Send a message from an epic manager to one of its worker sessions
+      description: Starts a turn in the worker session with the message, or queues it while the worker is busy. The caller must name the epic's manager session in `X-Agent-Hub-Session-Id` and own it. The worker's card must belong to that manager's epic; the epic may be running or paused.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EpicManagerMessageRequest"
+      responses:
+        "200":
+          description: Message stored in the worker, as a new turn or queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicManagerMessageResponse"
+        "400":
+          description: Invalid body, or no single calling session header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicManagerMessageError"
+        "403":
+          description: The caller does not own the calling session, or it is not the manager of the worker's epic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicManagerMessageError"
+        "404":
+          description: Worker session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicManagerMessageError"
+        "409":
+          description: The worker refused the turn (machine offline or full, queue full, or project admission refused); nothing was sent or queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicManagerMessageError"
+        "500":
+          description: The worker turn could not start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicManagerMessageError"
   /api/projects/{projectId}/board/epics/{epicId}/run-target:
     get:
       tags:
