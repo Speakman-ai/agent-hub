@@ -1774,6 +1774,13 @@ function initDb(dataDir: string): void {
   } catch {
     /* column already exists */
   }
+  // Which automated sender queued the turn (queued-turn-kind.ts), so a
+  // drained turn is still treated as automated.
+  try {
+    db.exec('ALTER TABLE message_queue ADD COLUMN turn_kind TEXT DEFAULT NULL');
+  } catch {
+    /* column already exists */
+  }
 
   // session_replays.updated_at — added for the continuous-replay dashboard's
   // live/in-progress signal. ALTER ADD COLUMN can't take a non-constant default,
@@ -7157,6 +7164,7 @@ function initDb(dataDir: string): void {
     setQueuedDesktopSentFrom: db.prepare(
       'UPDATE message_queue SET desktop_sent_from = ? WHERE id = ?',
     ),
+    setQueuedTurnKind: db.prepare('UPDATE message_queue SET turn_kind = ? WHERE id = ?'),
     // A cancelled or expired queued message never ran; its transcript row goes too.
     deleteQueuedUserMessage: db.prepare(
       "DELETE FROM messages WHERE id = ? AND session_id = ? AND role = 'user'",

@@ -458,6 +458,7 @@ import { clipUtf8StringToMaxBytes } from './utf8-clip.js';
 import { applyAssistantTextChunk } from './assistant-stream-buffer.js';
 import { createAgentPlanEmitter } from './agent-plan.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
+import { queuedTurnKindOf, type QueuedTurnKind } from './queued-turn-kind.js';
 import { runPendingEpicSiblingRebase } from './epic-sibling-rebase.js';
 import type {
   Project,
@@ -785,6 +786,8 @@ interface InternalChatMessage extends ChatMessage {
   _epicManagerWake?: boolean;
   /** This turn carries an epic manager's ruling on the worker's disputed review. */
   _epicManagerRuling?: boolean;
+  /** This turn carries a message the epic manager sent to its worker. */
+  _epicManagerMessage?: boolean;
 }
 
 interface ProjectWithCommands extends Project {
@@ -2995,6 +2998,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     userMsgId: string | null;
     desktopSource: unknown;
     desktopSentFrom: DesktopSentFrom | null;
+    turnKind: QueuedTurnKind | null;
     machine: string;
     machineMessage: string;
   }): boolean {
@@ -3016,6 +3020,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (args.desktopSource) {
         stmts.setQueuedDesktopTurnSource.run(JSON.stringify(args.desktopSource), queueId);
       }
+      if (args.turnKind) stmts.setQueuedTurnKind.run(args.turnKind, queueId);
       if (args.desktopSentFrom) {
         stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(args.desktopSentFrom), queueId);
       }
@@ -3553,7 +3558,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             autoResume: msg._autoResume === true,
             sessionPollerRun: msg._sessionPollerRun === true,
             epicManagerWake: msg._epicManagerWake === true,
-            epicManagerRuling: msg._epicManagerRuling === true,
+            epicManagerRuling: msg._epicManagerRuling === true || msg._epicManagerMessage === true,
             backgroundShellWake: msg._backgroundShellWake === true,
             finalizeInternal: msg._finalizeInternal === true,
             fromAutonomousDispatch: msg._fromAutonomousDispatch === true,
@@ -3910,6 +3915,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (desktopSource) {
           stmts.setQueuedDesktopTurnSource.run(JSON.stringify(desktopSource), queueMsgId);
         }
+        const turnKind = queuedTurnKindOf(msg);
+        if (turnKind) stmts.setQueuedTurnKind.run(turnKind, queueMsgId);
         if (desktopSentFrom) {
           stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(desktopSentFrom), queueMsgId);
         }
@@ -4051,7 +4058,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           msg._backgroundShellWake ||
           msg._sessionPollerRun ||
           msg._epicManagerWake ||
-          msg._epicManagerRuling,
+          msg._epicManagerRuling ||
+          msg._epicManagerMessage,
       });
 
       // Auto-rename while the title is still owned by the automatic title flow.
@@ -4997,6 +5005,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 userMsgId,
                 desktopSource,
                 desktopSentFrom,
+                turnKind: queuedTurnKindOf(msg),
                 machine: machineLabelOf(desktopTarget),
                 machineMessage,
               }),

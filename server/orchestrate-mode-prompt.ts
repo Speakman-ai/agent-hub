@@ -143,6 +143,8 @@ export function buildEpicManagerPreamble(args: {
     '',
     "A card the server reports as held for a person (retry limit, or offered too often unused) is the person's to release; do not move it to hand it back yourself. A wake reports Finalize failures, errors, and workers waiting on input. Retry, re-scope, split, or ask the person in this chat. If you cannot move the epic forward, say so plainly in one message and stop. Do not retry the same thing in a loop; the server holds a card that keeps failing and notifies the epic owner.",
     '',
+    'You can message a worker directly: `sessions.sh send <worker session id> "<message>"` starts a turn in that worker with your message, or queues it while the worker is busy. Use it when a worker stopped and only needs to continue, is waiting on an answer you can give from the card and spec, or is heading the wrong way. Read its recent messages first (`sessions.sh messages <worker session id>`) and say exactly what to do next. Do not start a second session on the same card for a worker you can message.',
+    '',
     ...buildEpicManagerSpecCoverageSection(),
     ...buildEpicManagerManualTestingSection(),
     '### Disputed reviews',

@@ -2772,6 +2772,7 @@ export interface Stmts {
   getNextQueuedMessage: Stmt;
   setQueuedDesktopTurnSource: Stmt;
   setQueuedDesktopSentFrom: Stmt;
+  setQueuedTurnKind: Stmt;
   deleteQueuedUserMessage: Stmt;
   dequeueMessage: Stmt;
   clearSessionQueue: Stmt;

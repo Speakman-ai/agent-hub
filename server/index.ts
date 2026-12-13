@@ -296,6 +296,8 @@ import createLocalBranchMergeRoutes from './routes/local-branch-merge.js';
 import createDefaultBranchSyncRoutes from './routes/default-branch-sync.js';
 import { startDefaultBranchSyncer } from './default-branch-sync.js';
 import createFinalizeDisputeRulingRoutes from './routes/finalize-dispute-ruling.js';
+import createEpicManagerMessageRoutes from './routes/epic-manager-message.js';
+import { drainedQueueChatMessage, type DrainedQueueRow } from './queued-turn-kind.js';
 import createFinalizeFindingReplyRoutes from './routes/finalize-finding-replies.js';
 import createOnDemandReviewRoutes from './routes/on-demand-review.js';
 import { createOnDemandReviewService } from './on-demand-review/service.js';
@@ -398,12 +400,11 @@ import {
   desktopQueuedMessageExpiredNote,
   desktopQueuedSessionsForMachine,
   isQueueHeldForBusyMachine,
-  parseDesktopSentFrom,
   releaseBusyMachineHold,
   setDesktopQueuedMessageDropper,
   takeExpiredDesktopQueuedMessages,
 } from './desktop-runner/queued-messages.js';
-import { desktopTurnSourceLabel, queuedDesktopTurnSource } from './desktop-runner/turn-policy.js';
+import { desktopTurnSourceLabel } from './desktop-runner/turn-policy.js';
 import {
   attachDesktopRunnerStatusBroadcast,
   setDesktopRunnerOwnerLookup,
@@ -3041,6 +3042,7 @@ app.use(createFinalizeQuarantineRoutes(routeDeps));
 app.use(createLocalBranchMergeRoutes(routeDeps));
 app.use(createDefaultBranchSyncRoutes(routeDeps));
 app.use(createFinalizeDisputeRulingRoutes(routeDeps));
+app.use(createEpicManagerMessageRoutes(routeDeps));
 app.use(createFinalizeFindingReplyRoutes());
 // Desktop app only: checks that an engine CLI starts before a machine turn,
 // review or local on-demand review uses it.
@@ -4300,17 +4302,7 @@ function drainQueue(sessionId: string): void {
 
   drainingLock.add(sessionId);
   try {
-    const next = stmts!.getNextQueuedMessage.get(sessionId) as
-      | {
-          id: string;
-          agent_id: string;
-          session_id: string;
-          content: string;
-          attachments: string | null;
-          desktop_turn_source?: string | null;
-          desktop_sent_from?: string | null;
-        }
-      | undefined;
+    const next = stmts!.getNextQueuedMessage.get(sessionId) as DrainedQueueRow | undefined;
     if (!next) {
       drainingLock.delete(sessionId);
       return;
@@ -4323,19 +4315,7 @@ function drainQueue(sessionId: string): void {
       queue: stmts!.getQueuedMessages.all(sessionId),
     });
 
-    handleChat!(null, {
-      type: 'chat',
-      agentId: next.agent_id,
-      sessionId: next.session_id,
-      content: next.content,
-      images: next.attachments ? JSON.parse(next.attachments) : undefined,
-      _fromQueue: true,
-      _existingMsgId: next.id,
-      ...queuedDesktopTurnSource(next.desktop_turn_source),
-      ...(parseDesktopSentFrom(next.desktop_sent_from)
-        ? { _desktopSentFrom: parseDesktopSentFrom(next.desktop_sent_from)! }
-        : {}),
-    });
+    handleChat!(null, drainedQueueChatMessage(next) as unknown as ChatMessage);
   } finally {
     drainingLock.delete(sessionId);
   }
