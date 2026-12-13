@@ -51,6 +51,10 @@ import {
 import { HUB_CHAT_MESSAGE_EVENT, mentionedUserIds } from './hub-chat-events.js';
 import { REMINDER_DUE_EVENT } from './reminders-events.js';
 import { PROACTIVE_OFFER_EVENT } from '../shared/utils/serverAgentProactive.js';
+import {
+  PROACTIVE_MESSAGE_EVENT,
+  parseProactiveMessageMetadata,
+} from '../shared/utils/proactiveChannelMessage.js';
 import { SESSION_POLLER_NOTIFY_EVENT } from './session-pollers/session-poller-scheduler.js';
 import { DEFAULT_BRANCH_CI_FAILED_EVENT } from './finalize/default-branch-events.js';
 import { pushCategoryIdFor } from '../shared/utils/approvals.js';
@@ -545,6 +549,43 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         // Offers are the user's own: authorized by ownership, like reminders.
         projectId: null,
         sourceKey: `server_agent_offer:${id}`,
+        recipients: { kind: 'self', userId: owner },
+      };
+    }
+
+    case PROACTIVE_MESSAGE_EVENT: {
+      // One push per proactive channel message, however many offers it
+      // lists. It opens the Everything channel the message was posted in.
+      if (data.action !== 'created' || data.push !== true) return null;
+      const owner = str(data.ownerUserId);
+      const messageId = str(data.messageId);
+      const channelId = str(data.channelId);
+      const meta = parseProactiveMessageMetadata(data.metadata);
+      if (!owner || !messageId || !channelId || !meta || meta.items.length === 0) return null;
+      const [first] = meta.items;
+      const clip = (v: string, max: number) => (v.length > max ? `${v.slice(0, max - 3)}...` : v);
+      const title =
+        meta.items.length === 1 ? first.title : `${meta.items.length} things came up for you`;
+      const body =
+        meta.items.length === 1
+          ? first.reason || 'Tap to review'
+          : meta.items.map((it) => it.title).join(' · ');
+      return {
+        category: 'server_agent_offer',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title: clip(title || 'Your assistant has something for you', 120),
+        body: clip(body, 200),
+        data: {
+          type: 'server_agent_offer',
+          channelId,
+          sessionId: str(data.sessionId),
+          messageId,
+          offerId: first.offerId,
+          offerIds: meta.items.map((it) => it.offerId),
+        },
+        projectId: null,
+        sourceKey: `server_agent_offer_message:${messageId}`,
         recipients: { kind: 'self', userId: owner },
       };
     }

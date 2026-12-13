@@ -170,6 +170,15 @@ describe('offers: dedupe, snooze, never', () => {
         type: 'server_agent_offer_update',
         ownerUserId: userId,
         action: 'created',
+        push: false,
+      }),
+    );
+    // The push belongs to the channel message that lists the offer.
+    expect(t.broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'server_agent_proactive_message',
+        ownerUserId: userId,
+        action: 'created',
         push: true,
       }),
     );

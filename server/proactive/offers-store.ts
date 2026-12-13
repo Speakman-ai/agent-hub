@@ -44,7 +44,9 @@ export const PROACTIVE_SCHEMA = `
     snoozed_until TEXT,
     acted_at TEXT,
     action_session_id TEXT,
-    revision INTEGER NOT NULL DEFAULT 0
+    revision INTEGER NOT NULL DEFAULT 0,
+    message_id TEXT,
+    channel_pending INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS server_agent_offers_user_status
     ON server_agent_offers(user_id, status, created_at DESC);
@@ -141,6 +143,14 @@ function db(): Database.Database {
     if (!offerCols.some((c) => c.name === 'revision')) {
       d.exec('ALTER TABLE server_agent_offers ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
     }
+    if (!offerCols.some((c) => c.name === 'message_id')) {
+      d.exec('ALTER TABLE server_agent_offers ADD COLUMN message_id TEXT');
+    }
+    if (!offerCols.some((c) => c.name === 'channel_pending')) {
+      d.exec(
+        'ALTER TABLE server_agent_offers ADD COLUMN channel_pending INTEGER NOT NULL DEFAULT 0',
+      );
+    }
     initialized.add(d);
   }
   return d;
@@ -229,6 +239,12 @@ export interface InsertOfferInput {
   target: ProactiveOfferTarget;
   fact: Record<string, unknown>;
   now: Date;
+  /**
+   * Not yet posted in Everything. Checks set it at insert so a restart or a
+   * failed post before the channel message exists never loses the offer:
+   * every delivery reads this flag, and linking to a message clears it.
+   */
+  channelPending?: boolean;
 }
 
 export function insertOffer(input: InsertOfferInput): StoredOffer {
@@ -239,8 +255,8 @@ export function insertOffer(input: InsertOfferInput): StoredOffer {
     .prepare(
       `INSERT INTO server_agent_offers
          (id, user_id, dedupe_key, kind, area, title, reason, action, urgency, status, source,
-          target_json, fact_json, created_at, updated_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
+          target_json, fact_json, created_at, updated_at, expires_at, channel_pending)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -258,6 +274,7 @@ export function insertOffer(input: InsertOfferInput): StoredOffer {
       nowIso,
       nowIso,
       expiresAt,
+      input.channelPending ? 1 : 0,
     );
   return getOffer(input.userId, id)!;
 }
@@ -360,6 +377,53 @@ export function reopenAcceptedOffer(userId: string, id: string, now: Date): Stor
     )
     .run(now.toISOString(), id, userId);
   return res.changes > 0 ? getOffer(userId, id) : null;
+}
+
+/** Record the Everything channel message that lists these offers. */
+export function linkOffersToMessage(
+  userId: string,
+  offerIds: readonly string[],
+  messageId: string,
+): void {
+  const stmt = db().prepare(
+    'UPDATE server_agent_offers SET message_id = ?, channel_pending = 0 WHERE id = ? AND user_id = ?',
+  );
+  db().transaction(() => {
+    for (const id of offerIds) stmt.run(messageId, id, userId);
+  })();
+}
+
+/** Set or clear the not-yet-posted mark (see `InsertOfferInput.channelPending`). */
+export function setOffersChannelPending(
+  userId: string,
+  offerIds: readonly string[],
+  pending: boolean,
+): void {
+  const stmt = db().prepare(
+    'UPDATE server_agent_offers SET channel_pending = ? WHERE id = ? AND user_id = ?',
+  );
+  db().transaction(() => {
+    for (const id of offerIds) stmt.run(pending ? 1 : 0, id, userId);
+  })();
+}
+
+/** Offers waiting to be posted in Everything, oldest first. */
+export function listChannelPendingOffers(userId: string): StoredOffer[] {
+  return (
+    db()
+      .prepare(
+        'SELECT * FROM server_agent_offers WHERE user_id = ? AND channel_pending = 1 ORDER BY created_at, rowid',
+      )
+      .all(userId) as OfferRow[]
+  ).map(toOffer);
+}
+
+/** The channel message listing this offer, or null (none posted, or older offer). */
+export function offerMessageId(userId: string, offerId: string): string | null {
+  const row = db()
+    .prepare('SELECT message_id FROM server_agent_offers WHERE id = ? AND user_id = ?')
+    .get(offerId, userId) as { message_id: string | null } | undefined;
+  return row?.message_id ?? null;
 }
 
 export function setOfferActionSession(userId: string, id: string, sessionId: string): void {

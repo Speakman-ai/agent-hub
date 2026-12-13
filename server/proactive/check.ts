@@ -62,6 +62,8 @@ import {
   countOffersSince,
   expireOffers,
   getProactiveState,
+  listChannelPendingOffers,
+  setOffersChannelPending,
   insertOffer,
   publicOffer,
   recordProactiveCheck,
@@ -69,6 +71,7 @@ import {
   type ProactiveDeferReason,
   type StoredOffer,
 } from './offers-store.js';
+import { deliverProactiveOffers, syncOfferMessageItem } from './channel-delivery.js';
 
 const MODEL_TIMEOUT_MS = 180_000;
 export const MAX_FACTS_PER_PROMPT = 40;
@@ -127,6 +130,8 @@ export interface ProactiveDeps {
   /** Network refresh run before a scheduled/manual snapshot (tests stub it). */
   refreshCalendar?: typeof refreshProactiveCalendarCache;
   refreshSso?: typeof refreshAwsSsoExpiry;
+  /** Posts a check's offers in Everything (tests stub it). */
+  deliver?: typeof deliverProactiveOffers;
 }
 
 export const DEFAULT_COLLECTORS: Partial<Record<ProactiveArea, FactCollector>> = {
@@ -339,11 +344,16 @@ async function defaultClassify(
 
 const URGENCY_RANK: Record<ProactiveUrgency, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
 
+/**
+ * Tell the owner's clients about an offer. Push is never requested here: a
+ * check's offers notify once, through the channel message that lists them
+ * (`deliverProactiveOffers`). Updates also rewrite the offer's item on that
+ * message.
+ */
 export function broadcastOfferUpdate(
   broadcast: BroadcastFn,
   action: 'created' | 'updated',
   offer: StoredOffer,
-  opts: { push?: boolean } = {},
 ): void {
   try {
     broadcast({
@@ -352,11 +362,86 @@ export function broadcastOfferUpdate(
       action,
       offerId: offer.id,
       offer: publicOffer(offer),
-      push: action === 'created' && opts.push === true,
+      push: false,
     });
   } catch {
     /* best-effort live update */
   }
+  if (action === 'updated') {
+    try {
+      syncOfferMessageItem(offer, broadcast);
+    } catch (err) {
+      console.warn(`[proactive] channel message sync failed: ${(err as Error).message}`);
+    }
+  }
+}
+
+/**
+ * Post every offer still marked pending (`channel_pending`) as one message in
+ * Everything. A check inserts its offers already pending and calls this once
+ * at the end; the minute tick calls it too, so offers left by a restart, a
+ * failed post or quiet hours are posted later, exactly once (the post and the
+ * flag clear are one transaction).
+ *
+ * Each offer is judged by the same live gate that decided its insert
+ * (`LiveGate.offerVerdict`): not open any more, proactive mode or its area
+ * switched off, kind suppressed or access lost drops it; quiet hours
+ * (non-urgent, non-manual) keep it pending. Listed items carry current state.
+ * Everything from the read to the link is synchronous, so no act slips in.
+ */
+function deliverToChannel(
+  userId: string,
+  deps: ProactiveDeps,
+  startPrefs: ServerAgentProactivePrefs,
+  opts: { source: ProactiveCheckOptions['source']; createdIds?: ReadonlySet<string> },
+): void {
+  try {
+    const pending = listChannelPendingOffers(userId);
+    if (pending.length === 0) return;
+    // The live gate that decided each insert, applied again to the offer as
+    // it is now: enabled, areas, suppressions, access, quiet hours. The check's
+    // own source (a manual check skips quiet hours) covers only the offers it
+    // created; older pending offers are judged as scheduled ones.
+    const checkGate = liveGate(userId, startPrefs, deps, { source: opts.source });
+    const scheduledGate =
+      opts.source === 'scheduled'
+        ? checkGate
+        : liveGate(userId, startPrefs, deps, { source: 'scheduled' });
+    const post: StoredOffer[] = [];
+    const gone: string[] = [];
+    for (const o of pending) {
+      const gate = opts.createdIds?.has(o.id) ? checkGate : scheduledGate;
+      const verdict = gate.offerVerdict(o);
+      if (verdict === 'ok') post.push(o);
+      else if (verdict === 'drop') gone.push(o.id);
+      // 'quiet': stays pending until quiet hours end.
+    }
+    setOffersChannelPending(userId, gone, false);
+    if (post.length === 0) return;
+    (deps.deliver ?? deliverProactiveOffers)(
+      userId,
+      post,
+      { stmts: deps.stmts, broadcast: deps.broadcast, config: deps.config },
+      { push: checkGate.prefs.push, now: checkGate.now, timeZone: checkGate.prefs.timeZone },
+    );
+  } catch (err) {
+    // The offers stay pending (the post is one transaction); the next tick retries.
+    console.warn(`[proactive] channel delivery failed for ${userId}: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * Post offers that are still pending: held by quiet hours, or left by a
+ * restart or a failed post. The minute tick calls it for every proactive
+ * user; a check in flight for the user delivers its own at the end.
+ */
+export function deliverPendingProactiveOffers(
+  userId: string,
+  prefs: ServerAgentProactivePrefs,
+  deps: ProactiveDeps,
+): void {
+  if (running.has(userId)) return;
+  deliverToChannel(userId, deps, prefs, { source: 'scheduled' });
 }
 
 /**
@@ -556,6 +641,10 @@ async function runProactiveCheckNow(
       const message = (err as Error).message;
       // A failed model run did no work: retry soon instead of next interval.
       record({ status: 'error', error: message, ranModel: true, defer: ['error'] });
+      deliverToChannel(userId, deps, prefs, {
+        source: opts.source,
+        createdIds: new Set(created.map((o) => o.id)),
+      });
       return { status: 'error', ranModel: true, offers: created, eligible, error: message };
     }
     const current = await currentFactIds(userId, prefs, deps, opts, batch, modelOffers);
@@ -572,6 +661,10 @@ async function runProactiveCheckNow(
     }
   }
   record({ status: 'ok', ranModel, defer: deferralFor({ heldQuiet, heldCap }) });
+  deliverToChannel(userId, deps, prefs, {
+    source: opts.source,
+    createdIds: new Set(created.map((o) => o.id)),
+  });
   return { status: 'ok', ranModel, offers: created, eligible };
 }
 
@@ -588,6 +681,12 @@ interface LiveGate {
   disabled: boolean;
   /** `drop`: no longer eligible; `quiet`: held until quiet hours end. */
   verdict(fact: ProactiveFact): 'ok' | 'drop' | 'quiet';
+  /**
+   * The same rule for an offer that already exists, before it is posted in
+   * Everything: open, proactive on, and its fact still passing `verdict`
+   * (its own key is the block, and event scope only chose facts).
+   */
+  offerVerdict(offer: StoredOffer): 'ok' | 'drop' | 'quiet';
   /** Offers still allowed in the rolling 24h window. */
   capRoom(): number;
   /** Record an inserted offer (blocks its key, uses a cap slot). */
@@ -635,6 +734,23 @@ function accessCheckerFor(userId: string, deps: ProactiveDeps): (fact: Proactive
   return accessible;
 }
 
+/** The fact an offer was raised for, rebuilt from what the offer stored. */
+function offerFact(offer: StoredOffer): ProactiveFact {
+  const detail = offer.fact.detail;
+  return {
+    id: offer.dedupeKey,
+    kind: offer.kind,
+    summary: typeof offer.fact.summary === 'string' ? offer.fact.summary : '',
+    detail:
+      detail && typeof detail === 'object' && !Array.isArray(detail)
+        ? (detail as ProactiveFact['detail'])
+        : {},
+    target: offer.target,
+    fingerprint: '',
+    urgent: offer.fact.urgent === true,
+  };
+}
+
 function liveGate(
   userId: string,
   startPrefs: ServerAgentProactivePrefs,
@@ -650,17 +766,24 @@ function liveGate(
     prefs.maxOffersPerDay -
     countOffersSince(userId, new Date(now.getTime() - DAY_MS).toISOString());
   const accessible = accessCheckerFor(userId, deps);
+  const disabled = !prefs.enabled && opts.source !== 'manual';
+  const eligible = (fact: ProactiveFact): 'ok' | 'drop' | 'quiet' => {
+    if (disabled || !prefs.areas[factArea(fact)] || suppressed.has(fact.kind)) return 'drop';
+    if (!accessible(fact)) return 'drop';
+    return quiet && !fact.urgent ? 'quiet' : 'ok';
+  };
   return {
     prefs,
     now,
-    disabled: !prefs.enabled && opts.source !== 'manual',
+    disabled,
     verdict(fact) {
-      if (!prefs.areas[factArea(fact)] || suppressed.has(fact.kind) || blocked.has(fact.id)) {
-        return 'drop';
-      }
+      if (blocked.has(fact.id)) return 'drop';
       if (opts.scope && !opts.scope.matches(fact)) return 'drop';
-      if (!accessible(fact)) return 'drop';
-      return quiet && !fact.urgent ? 'quiet' : 'ok';
+      return eligible(fact);
+    },
+    offerVerdict(offer) {
+      if (offer.status !== 'open') return 'drop';
+      return eligible(offerFact(offer));
     },
     capRoom: () => room,
     offered(fact) {
@@ -785,12 +908,19 @@ function insertRevalidated(
       urgency: fact.urgent && o.urgency !== 'urgent' ? 'urgent' : o.urgency,
       source: opts.source,
       target: fact.target,
-      fact: { id: fact.id, kind: fact.kind, summary: fact.summary, detail: fact.detail ?? {} },
+      fact: {
+        id: fact.id,
+        kind: fact.kind,
+        summary: fact.summary,
+        detail: fact.detail ?? {},
+        urgent: fact.urgent === true,
+      },
       now: gate.now,
+      channelPending: true,
     });
     gate.offered(fact);
     outcome.offers.push(offer);
-    broadcastOfferUpdate(deps.broadcast, 'created', offer, { push: gate.prefs.push });
+    broadcastOfferUpdate(deps.broadcast, 'created', offer);
   }
   if (gate.capRoom() <= 0) return { ...outcome, stop: true, stopReason: 'cap' };
   return outcome;
@@ -938,6 +1068,11 @@ async function runProactiveTickNow(
     // Earlier users' model calls can take minutes; read this user's settings
     // now rather than trusting the copy listed when the tick began.
     const prefs = proactivePrefsForUser(userId) ?? listed.prefs;
+    try {
+      deliverPendingProactiveOffers(userId, prefs, deps);
+    } catch (err) {
+      console.warn(`[proactive] pending delivery failed for ${userId}: ${(err as Error).message}`);
+    }
     let state: Parameters<typeof isProactiveCheckDue>[1] = {
       lastCheckAt: null,
       deferredReasons: [],

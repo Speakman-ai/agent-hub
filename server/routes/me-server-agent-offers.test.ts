@@ -21,6 +21,9 @@ const store = await import('../proactive/offers-store.js');
 const extra = await import('../proactive/facts-extra.js');
 const { createTodo } = await import('../user-todos-store.js');
 const { getOrgsDb } = await import('../orgs.js');
+const { getMainHubChannel } = await import('../hub-channels-store.js');
+const { parseProactiveMessageMetadata } =
+  await import('../../shared/utils/proactiveChannelMessage.js');
 
 let userA = '';
 let userB = '';
@@ -620,5 +623,99 @@ describe('proactive routes', () => {
       expect(content.match(/```/g)).toHaveLength(2);
       expect(subjectOf(content).target.threadId).toBe('t1');
     });
+  });
+});
+
+describe('offers listed in the Everything channel message', () => {
+  function everything() {
+    const channel = getMainHubChannel(userA)!;
+    const msgs = getStmts().getMessages.all(channel.session_id) as Array<{
+      id: string;
+      metadata: string | null;
+    }>;
+    return { channel, msgs };
+  }
+
+  async function checkNow(app: Express): Promise<string> {
+    const res = await request(app).post('/api/me/server-agent/proactive/check').expect(200);
+    expect(res.body.offers).toHaveLength(1);
+    return res.body.offers[0].id as string;
+  }
+
+  it('Start posts the accept prompt into Everything and marks the item accepted', async () => {
+    const { app, handleChat, broadcast } = mount(userA);
+    const offerId = await checkNow(app);
+    const res = await request(app)
+      .post(`/api/me/server-agent/offers/${offerId}/act`)
+      .send({ action: 'accept' })
+      .expect(200);
+
+    const { channel, msgs } = everything();
+    expect(res.body.sessionId).toBe(channel.session_id);
+    const sent = handleChat.mock.calls[0][1] as { sessionId: string; content: string };
+    expect(sent.sessionId).toBe(channel.session_id);
+    expect(sent.content).toContain('Nudge c1');
+
+    expect(msgs).toHaveLength(1);
+    const item = parseProactiveMessageMetadata(msgs[0].metadata)!.items[0];
+    expect(item).toMatchObject({
+      offerId,
+      status: 'accepted',
+      actionSessionId: channel.session_id,
+    });
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'server_agent_proactive_message',
+        action: 'updated',
+        offerId,
+        ownerUserId: userA,
+      }),
+    );
+  });
+
+  it('Not now and Never update the item state on the message', async () => {
+    const { app } = mount(userA);
+    const snoozeId = await checkNow(app);
+    await request(app)
+      .post(`/api/me/server-agent/offers/${snoozeId}/act`)
+      .send({ action: 'snooze' })
+      .expect(200);
+    let meta = parseProactiveMessageMetadata(everything().msgs[0].metadata)!;
+    expect(meta.items[0].status).toBe('dismissed');
+
+    store.insertOffer({
+      userId: userA,
+      dedupeKey: 'stale_card:c2',
+      kind: 'stale_card',
+      title: 'Nudge c2',
+      reason: '',
+      action: '',
+      urgency: 'low',
+      source: 'scheduled',
+      target: { cardId: 'c2' },
+      fact: {},
+      now: new Date(),
+    });
+    const fresh = store.listOffers(userA).find((o) => o.title === 'Nudge c2')!;
+    store.linkOffersToMessage(userA, [fresh.id], everything().msgs[0].id);
+    // Linked but not listed on the message: its item list is left alone.
+    await request(app)
+      .post(`/api/me/server-agent/offers/${fresh.id}/act`)
+      .send({ action: 'never' })
+      .expect(200);
+    meta = parseProactiveMessageMetadata(everything().msgs[0].metadata)!;
+    expect(meta.items).toHaveLength(1);
+    expect(meta.items[0].status).toBe('dismissed');
+  });
+
+  it('Never marks every listed offer of that kind suppressed', async () => {
+    const { app } = mount(userA);
+    const offerId = await checkNow(app);
+    await request(app)
+      .post(`/api/me/server-agent/offers/${offerId}/act`)
+      .send({ action: 'never' })
+      .expect(200);
+    const meta = parseProactiveMessageMetadata(everything().msgs[0].metadata)!;
+    expect(meta.items[0].status).toBe('suppressed');
   });
 });

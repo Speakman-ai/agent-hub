@@ -417,7 +417,11 @@ describe('google_chat_draft_update', () => {
 });
 
 describe('bell inbox events', () => {
-  for (const type of ['notification_created', 'notification_read']) {
+  for (const type of [
+    'notification_created',
+    'notification_read',
+    'server_agent_proactive_message',
+  ]) {
     it(`${type} reaches only its owner and denies when the owner is missing`, () => {
       const deps = makeDeps();
       const owner: WsVisibilityStamp = { userId: 'u1', role: 'User' };
