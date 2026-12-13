@@ -705,6 +705,7 @@ import {
   resumeEpicDispatchOnRunnerChanges,
 } from './autonomous.js';
 import { EpicManager, setEpicManager } from './epic-manager.js';
+import { epicWorkerCommitsAhead } from './epic-worker-commits.js';
 import { getSessionOwner, setSessionOwner, validClientMachineId } from './session-ownership.js';
 import { configureReflector } from './reflector.js';
 import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
@@ -2309,6 +2310,7 @@ const epicManager = new EpicManager({
       ? null
       : machineLabel(target);
   },
+  workerCommitsAhead: (worker) => epicWorkerCommitsAhead(stmts!, worker),
   // A board change (often the manager's own override) re-runs readiness for
   // projects with a running epic. Debounced: one change usually broadcasts
   // several kanban updates.

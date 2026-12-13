@@ -1201,6 +1201,117 @@ describe('EpicManager worker events', () => {
     expect(h.dispatchChat).not.toHaveBeenCalled();
   });
 
+  describe('idle worker with nothing to merge', () => {
+    async function settle() {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    }
+    function addMessage(sessionId: string) {
+      getStmts().addMessage.run(
+        uuidv4(),
+        sessionId,
+        'assistant',
+        'report written',
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      );
+    }
+
+    it('wakes the manager once per turn end, naming the card', async () => {
+      const commitsAhead = vi.fn(async () => 0);
+      const h = setup({ workerCommitsAhead: commitsAhead });
+      const manager = await briefed(h);
+      const a = worker(h, manager);
+      addMessage(a.sessionId);
+
+      h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+      await settle();
+      h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+      await settle();
+      await h.runTimers();
+
+      expect(commitsAhead).toHaveBeenCalledTimes(1);
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+      const content = (h.dispatchChat.mock.calls[0][0] as { content: string }).content;
+      expect(content).toContain(`idle with no commits and no Finalize: \`${a.card.id}\``);
+      expect(content).toContain('sessions.sh send');
+      // The server leaves the card where it is; the manager decides.
+      const card = getStmts().getKanbanCard.get(a.card.id) as KanbanCardRow;
+      expect(card.column_id).toBe(h.cols['In Progress']);
+
+      // The next turn end is checked again.
+      h.dispatchChat.mockClear();
+      addMessage(a.sessionId);
+      h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+      await settle();
+      await h.runTimers();
+      expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not wake for a worker with commits ahead of its base', async () => {
+      const h = setup({ workerCommitsAhead: async () => 2 });
+      const manager = await briefed(h);
+      const a = worker(h, manager);
+      addMessage(a.sessionId);
+      h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+      await settle();
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+    });
+
+    it('does not wake while the worker has a Finalize run in flight', async () => {
+      const commitsAhead = vi.fn(async () => 0);
+      const h = setup({ workerCommitsAhead: commitsAhead });
+      const manager = await briefed(h);
+      const a = worker(h, manager);
+      addMessage(a.sessionId);
+      const runId = uuidv4();
+      getDb()
+        .prepare(
+          `INSERT INTO finalize_runs (
+            id, card_id, session_id, project_id, branch, head_sha, idempotency_key, status, phase,
+            trigger_source, triggered_by_user_id, author_name, author_email, started_at
+          ) VALUES (?, ?, ?, 'proj', 'b', 'abc', ?, 'running', 'review', 'agent_block', 'u', 'T',
+            't@x', 1)`,
+        )
+        .run(runId, a.card.id, a.sessionId, `idem-${runId}`);
+      h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+      await settle();
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+      expect(commitsAhead).not.toHaveBeenCalled();
+    });
+
+    it('does not wake for a worker waiting on a person', async () => {
+      const h = setup({
+        workerCommitsAhead: async () => 0,
+        sessionNeedsInput: () => 'question',
+      });
+      const manager = await briefed(h);
+      const a = worker(h, manager);
+      addMessage(a.sessionId);
+      h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+      await settle();
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+    });
+
+    it('does not wake once the worker closed its card', async () => {
+      const h = setup({ workerCommitsAhead: async () => 0 });
+      const manager = await briefed(h);
+      const a = worker(h, manager, 'Done');
+      addMessage(a.sessionId);
+      h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: a.sessionId });
+      await settle();
+      await h.runTimers();
+      expect(h.dispatchChat).not.toHaveBeenCalled();
+    });
+  });
+
   it('drops a queued turn-end row instead of waking with it', async () => {
     const h = setup();
     const manager = await briefed(h);

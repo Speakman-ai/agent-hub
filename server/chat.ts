@@ -287,7 +287,11 @@ import {
   buildEpicModeManagerLead,
   buildOrchestrateModePreamble,
 } from './orchestrate-mode-prompt.js';
-import { EPIC_MANAGER_HOLD_LABEL, EPIC_MANAGER_MAX_WORKER_ATTEMPTS } from './epic-manager.js';
+import {
+  EPIC_MANAGER_HOLD_LABEL,
+  EPIC_MANAGER_MAX_WORKER_ATTEMPTS,
+  EPIC_WORKER_NO_CODE_CLOSE_NOTE,
+} from './epic-manager.js';
 import { buildSessionForwardGuidance } from './session-forward-prompt.js';
 import { buildQaModePreamble } from './qa-mode-prompt.js';
 import { qaBorrowedPreviewStartRefusal, qaRunPreviewOwnerSessionId } from './qa-run-kickoff.js';
@@ -1967,6 +1971,7 @@ Do not omit \`Evidence\`. **\`Next step\` is optional and must NOT be a parking 
   if (options.epicWorker) {
     prompt += `\n\n${EPIC_WORKER_MANUAL_TESTING_NOTE}`;
     prompt += `\n\n${EPIC_WORKER_SPEC_GAP_NOTE}`;
+    prompt += `\n\n${EPIC_WORKER_NO_CODE_CLOSE_NOTE}`;
   }
 
   // Active-PR awareness. When a previous session for this kanban card

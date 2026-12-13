@@ -14,8 +14,11 @@
  * Worker outcomes wake the manager: a card reaching Done, Cancelled or
  * back in To Do, a Finalize failure or disputed review, an error, or a
  * worker that needs a person. A worker's turn ending is not an outcome:
- * it fires on every turn and buried the real signals. Wakes are batched per epic and never sent while the manager's
- * own turn is running; they wait for it to end. The autonomous tick only
+ * it fires on every turn and buried the real signals. The exception is a
+ * turn that ends with nothing to merge (no commits ahead of base, no
+ * Finalize): that card can never close by merging, so the manager hears it.
+ * Wakes are batched per epic and never sent while the manager's own turn is
+ * running; they wait for it to end. The autonomous tick only
  * nudges an otherwise quiet manager after 30 minutes without output,
  * outcomes, or card changes, and not while everything open waits on a person.
  *
@@ -100,6 +103,22 @@ const DISPUTE_GUIDE = [
   '- If you can tell who is right from the code, the card and the spec, rule with `ah-api.sh POST /api/sessions/<worker session id>/finalize/dispute-ruling -d \'{"runId":"<run id>","ruling":"reviewer"|"agent","note":"<why>"}\'`. `reviewer` sends the worker back to make the change. `agent` re-runs Finalize and the reviewer treats those findings as settled.',
   '- If it turns on a product or scope call only the person can make, ask them in this chat with one `agenthub:ask` picker (options: side with the worker, side with the reviewer). Then rule with their answer.',
 ].join('\n');
+/**
+ * Worker prompt rule: a card only reaches Done when its work merges, so a
+ * ticket whose result is not a code change has to close itself.
+ */
+export const EPIC_WORKER_NO_CODE_CLOSE_NOTE = [
+  '## Tickets with no code change',
+  '',
+  'This card moves to Done when its change merges. If the deliverable is not a code change (a report, a download, research, a plan) there is nothing to merge, so the card would stay In Progress. When that work is complete, end your closing message with this block, its note summarising the result (where the report or file is, what you found):',
+  '',
+  '<agenthub:close-card>{"reason":"already-done","note":"<one-line summary of the result>"}</agenthub:close-card>',
+  '',
+  'Emit it as a naked tag, not in a code fence. Do not use it when you changed code: commit instead and let Finalize ship it.',
+].join('\n');
+
+const IDLE_NO_COMMITS_GUIDE =
+  'A worker below ended its turn with no commits ahead of its base branch and no Finalize run, so nothing will merge and close its card. Read its transcript. If the ticket\'s result was not a code change and the work is complete, close the card (move it to Done with a comment summarising the result). If the worker stopped early or forgot to commit, tell it what to do with `sessions.sh send <worker session id> "<message>"`. It may also just be waiting on its next turn; then leave it.';
 const MAX_DESCRIPTION_CHARS = 4_000;
 const MAX_DETAIL_CHARS = 300;
 
@@ -124,6 +143,11 @@ export interface EpicManagerDeps {
   managerMachineWait?: (manager: SessionRow) => string | null;
   /** What a session waits on a person for, or null. Defaults to the live needs-input state. */
   sessionNeedsInput?: (sessionId: string) => NeedsInputKind | null;
+  /**
+   * Commits the worker's branch has on top of its base, or null when unknown.
+   * Without it the idle-worker check is off.
+   */
+  workerCommitsAhead?: (worker: SessionRow) => Promise<number | null>;
   debounceMs?: number;
   kickoffDelayMs?: number;
   offerTtlMs?: number;
@@ -209,6 +233,7 @@ const EVENT_LABEL: Record<EpicWorkerEventKind, string> = {
   finalize_wait: 'waiting for Finalize',
   finalize_parked: 'Finalize parked at ready to push',
   merge_blocked: 'pushed, auto-merge refused',
+  idle_no_commits: 'idle with no commits and no Finalize',
 };
 
 // Lower sorts first in the wake message; also decides which of a worker's
@@ -227,6 +252,7 @@ const EVENT_RANK: Record<EpicWorkerEventKind, number> = {
   requeued: 9,
   finalize_wait: 10,
   machine_wait: 11,
+  idle_no_commits: 12,
 };
 
 /**
@@ -241,6 +267,8 @@ export function withdrawEpicManagerOffer(db: Database, cardId: string): void {
 
 export class EpicManager implements EpicManagerPort {
   private readonly wakes = new Map<string, WakeTimer>();
+  /** Worker session -> the turn whose end was last checked for idle-with-nothing-to-merge. */
+  private readonly idleChecked = new Map<string, string>();
   /** Epics whose manager waits for its offline machine, with the machine's name. */
   private readonly machineWaits = new Map<string, string>();
   /** Whose machine each wait is for, so other viewers are not told its name. */
@@ -761,6 +789,10 @@ export class EpicManager implements EpicManagerPort {
     const epic = this.deps.stmts.getKanbanEpic.get(card.epic_id) as KanbanEpicRow | undefined;
     if (!epic || !this.managerFor(epic)) return;
     if (epicIsRunning(this.deps.stmts, epic)) this.noteActivity(epic.id);
+    if (type === 'awaiting_input') {
+      void this.checkIdleWorker(epic.id, card.id, sessionId);
+      return;
+    }
     let event: EpicWorkerEvent | null = null;
     if (type === 'error') {
       const detail = typeof data.error === 'string' ? data.error : null;
@@ -817,6 +849,46 @@ export class EpicManager implements EpicManagerPort {
     }
     if (!event) return;
     this.noteWorkerEvent(card.epic_id, { ...event, cardId: card.id });
+  }
+
+  /**
+   * A worker's turn ended. If its branch has nothing to merge and no Finalize
+   * is open, the card will never close on its own: tell the manager, once per
+   * turn end. The manager decides; a worker may only be between turns.
+   */
+  private async checkIdleWorker(epicId: string, cardId: string, sessionId: string): Promise<void> {
+    const commitsAhead = this.deps.workerCommitsAhead;
+    if (!commitsAhead) return;
+    // The latest message marks the turn; a repeated turn-end broadcast for
+    // the same turn finds the same mark.
+    const latest = this.deps.stmts.getMessagesPageLatest.all(sessionId, 1) as MessageRow[];
+    const turnMark = latest[0]?.id ?? '';
+    if (this.idleChecked.get(sessionId) === turnMark) return;
+    this.idleChecked.set(sessionId, turnMark);
+    if (this.deps.stmts.getUnfinishedFinalizeRunForSession.get(sessionId)) return;
+    const worker = this.deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+    if (!worker || worker.deleted_at) return;
+    let ahead: number | null;
+    try {
+      ahead = await commitsAhead(worker);
+    } catch (err) {
+      console.warn('[epic-manager] commit count failed:', (err as Error).message);
+      return;
+    }
+    if (ahead !== 0) return;
+    // Re-read after the git call: the worker may have started Finalize, a new
+    // turn, or closed its card meanwhile.
+    if (this.deps.isSessionBusy(sessionId)) return;
+    if (this.deps.stmts.getUnfinishedFinalizeRunForSession.get(sessionId)) return;
+    // Waiting on a person is not finished; the manager hears that as needs_input.
+    if (this.needsInput(sessionId)) return;
+    const card = this.deps.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
+    if (!card || card.session_id !== sessionId || card.epic_id !== epicId) return;
+    const column = this.deps.stmts.getKanbanColumn.get(card.column_id) as
+      | KanbanColumnRow
+      | undefined;
+    if (isColumnDone(column?.name) || isColumnCancelled(column?.name)) return;
+    this.noteWorkerEvent(epicId, { kind: 'idle_no_commits', cardId, sessionId });
   }
 
   private onManagerTurnEnded(sessionId: string): void {
@@ -1338,6 +1410,7 @@ export class EpicManager implements EpicManagerPort {
         out.push(`- ${EVENT_LABEL[event.kind]}: ${who}${ref}${detail}`);
       }
       if (disputes.length) out.push('', '### Disputed reviews', '', DISPUTE_GUIDE, ...disputes);
+      if (events.some((e) => e.kind === 'idle_no_commits')) out.push('', IDLE_NO_COMMITS_GUIDE);
     }
     const runsOn = epicRunTarget(epic);
     if (runsOn) {
@@ -1444,6 +1517,7 @@ export class EpicManager implements EpicManagerPort {
     }
     this.wakes.clear();
     this.lastActivity.clear();
+    this.idleChecked.clear();
   }
 }
 
