@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +21,8 @@ import {
   archivedSessionIds,
   ensureLinkTransferSchema,
   isArchivedSession,
+  ARCHIVED_SESSION_SOFT_DELETE,
+  type ArchivedSessionSoftDelete,
 } from './project-link-transfer.js';
 import { importProjectBundle } from './project-transfer.js';
 import { createHubGatewayMiddleware } from './hub-gateway.js';
@@ -703,7 +706,6 @@ describe('archive protection by enumeration', () => {
     expect((await request(app).put(`/api/sessions/${sessionId}/settings`).send({})).status).toBe(
       409,
     );
-    expect((await request(app).delete(`/api/sessions/${sessionId}`)).status).toBe(409);
     expect((await request(app).patch(`/api/messages/${archivedMessage}`).send({})).status).toBe(
       409,
     );
@@ -720,6 +722,178 @@ describe('archive protection by enumeration', () => {
     saveLinkTransfer(project.id, { ...getLinkTransfer(project.id)!, phase: 'uploading' });
     expect((await request(app).post(agentSessions)).status).toBe(409);
     expect((await request(app).put(`/api/sessions/${local}/settings`).send({})).status).toBe(409);
+  });
+
+  /**
+   * The barrier plus a stand-in for the session archive route: awaits
+   * `teardown` like the real route's runtime teardown, then soft deletes
+   * through the barrier's archive wrapper.
+   */
+  const archiveRouteApp = (teardown: () => Promise<void>) => {
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createLinkTransferBarrier({
+        findProject: (id) => (id === project.id ? project : null),
+        findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+      }),
+    );
+    app.delete('/api/sessions/:id', async (req, res) => {
+      try {
+        await teardown();
+      } catch {
+        return res.status(500).json({ error: 'teardown failed' });
+      }
+      const softDelete = () => getStmts().softDeleteSession.run(req.params.id);
+      const release = res.locals[ARCHIVED_SESSION_SOFT_DELETE] as
+        | ArchivedSessionSoftDelete
+        | undefined;
+      if (release) release(softDelete);
+      else softDelete();
+      res.json({ ok: true, archived: true });
+    });
+    app.use((_req, res) => res.json({ ok: true }));
+    return app;
+  };
+  const deferred = () => {
+    let resolve!: () => void;
+    let reject!: (err: Error) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const deletedAt = (id: string) =>
+    (getStmts().getSession.get(id) as { deleted_at: string | null }).deleted_at;
+
+  it('lets an archived session be archived, releasing only that row from the archive', async () => {
+    await link();
+    const other = randomUUID();
+    db.prepare(
+      'INSERT INTO project_link_archived_sessions(session_id, project_id) VALUES (?, ?)',
+    ).run(other, project.id);
+    const app = archiveRouteApp(async () => {});
+
+    const refused = await request(app).put(`/api/sessions/${sessionId}/settings`).send({});
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).not.toMatch(/Resume linking/);
+
+    expect((await request(app).delete(`/api/sessions/${sessionId}`)).status).toBe(200);
+    expect(isArchivedSession(sessionId)).toBe(false);
+    expect(deletedAt(sessionId)).toBeTruthy();
+    // The rest of the archive stays read-only.
+    expect(isArchivedSession(other)).toBe(true);
+    expect((await request(app).put(`/api/projects/${project.id}`).send({ name: 'x' })).status).toBe(
+      409,
+    );
+  });
+
+  it('keeps the session protected while teardown runs and after it fails', async () => {
+    await link();
+    const teardown = deferred();
+    let started!: () => void;
+    const teardownStarted = new Promise<void>((r) => (started = r));
+    const app = archiveRouteApp(() => {
+      started();
+      return teardown.promise;
+    });
+    const archiving = request(app)
+      .delete(`/api/sessions/${sessionId}`)
+      .then((r) => r);
+    await teardownStarted;
+    // Mid-teardown the session is still archive: the barrier and the triggers refuse writes.
+    expect(isArchivedSession(sessionId)).toBe(true);
+    expect((await request(app).put(`/api/sessions/${sessionId}/settings`).send({})).status).toBe(
+      409,
+    );
+    expect(() => db.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(sessionId)).toThrow(
+      /read-only/,
+    );
+    expect(beginLocalProjectTurn(project.id, { sessionId, hubRunnerTurn: false })).toBeNull();
+    teardown.reject(new Error('boom'));
+    expect((await archiving).status).toBe(500);
+    expect(isArchivedSession(sessionId)).toBe(true);
+    expect(deletedAt(sessionId)).toBeNull();
+  });
+
+  it('keeps the session in the archive when the client disconnects and teardown then fails', async () => {
+    await link();
+    const teardown = deferred();
+    let started!: () => void;
+    const teardownStarted = new Promise<void>((r) => (started = r));
+    const server = archiveRouteApp(() => {
+      started();
+      return teardown.promise;
+    }).listen(0);
+    try {
+      const port = (server.address() as import('node:net').AddressInfo).port;
+      // The suite stubs fetch, so the request goes through node:http directly.
+      const closed = new Promise<void>((resolve) => {
+        const req = http.request({
+          host: '127.0.0.1',
+          port,
+          method: 'DELETE',
+          path: `/api/sessions/${sessionId}`,
+        });
+        req.on('error', () => resolve());
+        req.on('close', () => resolve());
+        req.end();
+        void teardownStarted.then(() => req.destroy());
+      });
+      await teardownStarted;
+      await closed;
+      teardown.reject(new Error('boom'));
+      await new Promise((r) => setImmediate(r));
+      expect(isArchivedSession(sessionId)).toBe(true);
+      expect(deletedAt(sessionId)).toBeNull();
+      expect(() =>
+        db.prepare("UPDATE sessions SET name = 'x' WHERE id = ?").run(sessionId),
+      ).toThrow(/read-only/);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('releases nothing when the soft delete itself fails', async () => {
+    await link();
+    const app = express();
+    app.use(
+      createLinkTransferBarrier({
+        findProject: (id) => (id === project.id ? project : null),
+        findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+      }),
+    );
+    app.delete('/api/sessions/:id', (_req, res) => {
+      const release = res.locals[ARCHIVED_SESSION_SOFT_DELETE] as ArchivedSessionSoftDelete;
+      try {
+        release(() => {
+          throw new Error('disk full');
+        });
+      } catch {
+        return res.status(500).end();
+      }
+      res.json({ ok: true });
+    });
+    expect((await request(app).delete(`/api/sessions/${sessionId}`)).status).toBe(500);
+    expect(isArchivedSession(sessionId)).toBe(true);
+  });
+
+  it('keeps archived sessions undeletable while the project is still uploading', async () => {
+    await link();
+    saveLinkTransfer(project.id, { ...getLinkTransfer(project.id)!, phase: 'uploading' });
+    const app = express();
+    app.use(
+      createLinkTransferBarrier({
+        findProject: (id) => (id === project.id ? project : null),
+        findAgent: (id) => (id === project.agents[0].id ? { project } : null),
+      }),
+    );
+    app.use((_req, res) => res.json({ ok: true }));
+    const res = await request(app).delete(`/api/sessions/${sessionId}`);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/Resume linking/);
+    expect(isArchivedSession(sessionId)).toBe(true);
   });
 
   it('enumerates an archive linked by an older build once at startup', async () => {
