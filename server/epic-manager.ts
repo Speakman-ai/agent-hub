@@ -17,7 +17,7 @@
  * it fires on every turn and buried the real signals. Wakes are batched per epic and never sent while the manager's
  * own turn is running; they wait for it to end. The autonomous tick only
  * nudges an otherwise quiet manager after 30 minutes without output,
- * outcomes, or card changes.
+ * outcomes, or card changes, and not while everything open waits on a person.
  *
  * A manager session that runs on its owner's machine gets its wakes there.
  * While that machine is offline the queue is kept, not delivered: the wake
@@ -57,7 +57,8 @@ import {
   EPIC_MANAGER_STALLED_EVENT,
   hasHoldLabel,
 } from './epic-manager-events.js';
-import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
+import { SESSION_NEEDS_INPUT_EVENT, computeSessionNeedsInput } from './session-needs-input.js';
+import type { NeedsInputKind } from '../shared/utils/sessionState.js';
 import { formatEpicSpecDecisionsForContext, loadChosenSpecItemsForEpic } from './epic-spec.js';
 import {
   describeFinalizePhaseDetail,
@@ -121,6 +122,8 @@ export interface EpicManagerDeps {
    * null for Hub sessions and connected machines.
    */
   managerMachineWait?: (manager: SessionRow) => string | null;
+  /** What a session waits on a person for, or null. Defaults to the live needs-input state. */
+  sessionNeedsInput?: (sessionId: string) => NeedsInputKind | null;
   debounceMs?: number;
   kickoffDelayMs?: number;
   offerTtlMs?: number;
@@ -555,6 +558,12 @@ export class EpicManager implements EpicManagerPort {
       this.noteActivity(epic.id);
       return;
     }
+    // Nudging the manager cannot move work that waits on a person. Answering
+    // broadcasts session_needs_input, so the quiet period restarts from there.
+    if (this.waitsOnlyOnPeople(epic)) {
+      this.noteActivity(epic.id);
+      return;
+    }
     const last = this.lastActivity.get(epic.id);
     if (last === undefined) {
       this.noteActivity(epic.id);
@@ -563,6 +572,72 @@ export class EpicManager implements EpicManagerPort {
     if (this.now() - last < EPIC_MANAGER_IDLE_MS || this.queued(epic.id).length > 0) return;
     this.enqueue(epic.id, { kind: 'inactivity' });
     this.schedule(epic.id, this.debounceMs);
+  }
+
+  private needsInput(sessionId: string): NeedsInputKind | null {
+    try {
+      return this.deps.sessionNeedsInput
+        ? this.deps.sessionNeedsInput(sessionId)
+        : computeSessionNeedsInput(this.deps.stmts, sessionId);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The card was handed to a person: `reportStall` posted the notice (unused
+   * offers or the retry cap), or someone put the hold label on it. The retry
+   * cap alone is not this: it is reached when the last allowed worker starts.
+   */
+  private reportedToPerson(card: KanbanCardRow): boolean {
+    return this.offer(card.id)?.stalled_at != null || hasHoldLabel(card.labels);
+  }
+
+  /**
+   * True when at least one thing waits on a person and nothing else is open.
+   * A live worker is judged by its own state, whatever its card's attempts or
+   * labels: it waits only while it has a request open for a person, or while
+   * its Finalize run is disputed and the manager has taken that to the person
+   * (the manager itself waits; until then the ruling is the manager's). A card
+   * with no live worker waits when it was reported to a person; otherwise an
+   * In Progress or Review card is a stall. To Do cards that are not reported
+   * are not runnable unless offered, and a live offer means work is open.
+   */
+  private waitsOnlyOnPeople(epic: KanbanEpicRow): boolean {
+    const manager = this.managerFor(epic);
+    if (!manager) return false;
+    if (this.liveOffers(epic.id).length > 0) return false;
+    const managerWaits = this.needsInput(manager.id) !== null;
+    let anyWaits = managerWaits;
+    const columns = this.deps.stmts.getKanbanColumns.all(epic.board_id) as KanbanColumnRow[];
+    const columnName = new Map(columns.map((c) => [c.id, c.name.trim().toLowerCase()]));
+    const cards = this.deps.stmts.getKanbanCardsByEpic.all(epic.id) as KanbanCardRow[];
+    for (const card of cards) {
+      const column = columnName.get(card.column_id) ?? '';
+      if (isColumnDone(column) || isColumnCancelled(column)) continue;
+      const workerColumn = column === 'in progress' || column === 'review';
+      const session =
+        workerColumn && card.session_id
+          ? (this.deps.stmts.getSession.get(card.session_id) as SessionRow | undefined)
+          : undefined;
+      if (session && !session.deleted_at && session.id !== manager.id) {
+        if (this.needsInput(session.id) !== null) {
+          anyWaits = true;
+          continue;
+        }
+        const run = this.deps.stmts.getLatestFinalizeRunForSession.get(session.id) as
+          | { status?: string }
+          | undefined;
+        if (managerWaits && run?.status === 'disputed') continue;
+        return false;
+      }
+      if (this.reportedToPerson(card)) {
+        anyWaits = true;
+        continue;
+      }
+      if (workerColumn) return false;
+    }
+    return anyWaits;
   }
 
   /**
