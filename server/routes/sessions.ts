@@ -12,6 +12,10 @@ import { Router, Request, Response } from 'express';
 import type { z } from 'zod';
 import { resolveSessionCliSpawnEnv, EngineAuthRequiredError } from '../per-user-cli-spawn.js';
 import {
+  ARCHIVED_SESSION_SOFT_DELETE,
+  type ArchivedSessionSoftDelete,
+} from '../project-link-transfer.js';
+import {
   resolveAgentSpawnEngineAndModel,
   resolveEffectiveEngineAndModel,
   resolveEffectiveModel,
@@ -2026,7 +2030,12 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
 
     closeManagedEpicBestEffort(sessionId);
     syncSessionCardBestEffort(sessionId, 'closed');
-    stmts.softDeleteSession.run(sessionId);
+    const softDelete = () => stmts.softDeleteSession.run(sessionId);
+    const archiveRelease = res.locals[ARCHIVED_SESSION_SOFT_DELETE] as
+      | ArchivedSessionSoftDelete
+      | undefined;
+    if (archiveRelease) archiveRelease(softDelete);
+    else softDelete();
     queueDesktopWorktreeCleanup(session, 'archived');
     closeSidebarsBestEffort(sessionId);
 

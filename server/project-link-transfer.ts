@@ -697,6 +697,26 @@ export function createLinkTransferBarrier(deps: {
     // sessions that live only here; only the enumerated pre-link archive is
     // read-only. Board, wiki and settings writes stay refused.
     if (state.phase === 'archived') {
+      // Archiving a session of the pre-link archive drops this computer's copy
+      // from the archive; the Hub keeps the uploaded copy, and unlink restores
+      // from there. The archive protects the row until the route soft deletes
+      // it, in the same transaction, so a failed or abandoned archive leaves
+      // it protected.
+      if (
+        req.method === 'DELETE' &&
+        parts[1] === 'sessions' &&
+        parts.length === 3 &&
+        sessionId &&
+        isArchivedSession(sessionId, db)
+      ) {
+        const id = sessionId;
+        res.locals[ARCHIVED_SESSION_SOFT_DELETE] = (softDelete: () => void) =>
+          db.transaction(() => {
+            db.prepare('DELETE FROM project_link_archived_sessions WHERE session_id = ?').run(id);
+            softDelete();
+          })();
+        return next();
+      }
       const createsOnAgent =
         parts[1] === 'agents' &&
         parts.length === 4 &&
@@ -722,11 +742,22 @@ export function createLinkTransferBarrier(deps: {
     return res.status(409).json({
       code: 'project_transfer_locked',
       error:
-        'Local project data is read-only while linking or archived on this computer. Resume linking in project settings.',
+        state.phase === 'archived'
+          ? 'This project moved to its Hub. Its board, wiki, settings and the sessions from before the move are a read-only archive on this computer; edit them on the Hub.'
+          : 'Local project data is read-only while this project moves to its Hub. Resume linking in project settings.',
       bundleId: state.bundleId,
     });
   };
 }
+
+/**
+ * `res.locals` key the barrier sets on the archive request of a pre-link
+ * archive session: a wrapper that runs the route's soft delete together with
+ * releasing the row from the archive.
+ */
+export const ARCHIVED_SESSION_SOFT_DELETE = 'archivedSessionSoftDelete';
+
+export type ArchivedSessionSoftDelete = (softDelete: () => void) => void;
 
 // ── unlink: download the Hub's copy and restore local ownership ───────────
 
