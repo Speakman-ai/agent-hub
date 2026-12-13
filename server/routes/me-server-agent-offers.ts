@@ -1,10 +1,12 @@
 /**
- * Server Agent proactive mode: offers, "Never for this kind" rules, settings
- * and a manual "check now". All routes are scoped to the caller.
+ * Server Agent proactive mode: offers, messaging preferences ("Don't message
+ * me about this again"), settings and a manual "check now". All routes are
+ * scoped to the caller.
  *
  *   GET    /api/me/server-agent/offers
  *   POST   /api/me/server-agent/offers/:id/act
  *   GET    /api/me/server-agent/suppressions
+ *   POST   /api/me/server-agent/suppressions
  *   DELETE /api/me/server-agent/suppressions/:id
  *   GET    /api/me/server-agent/proactive
  *   PUT    /api/me/server-agent/proactive
@@ -17,7 +19,7 @@ import { HUB_ASSISTANT_AGENT_ID } from '../../shared/utils/hub.js';
 import {
   DEFAULT_PROACTIVE_PREFS,
   normalizeProactivePrefs,
-  proactiveKindLabel,
+  type ProactiveOfferKind,
   type ServerAgentProactivePrefs,
 } from '../../shared/utils/serverAgentProactive.js';
 import { getOrCreateHubSession } from '../hub-assistant.js';
@@ -34,6 +36,7 @@ import {
   getProactiveState,
   listOffers,
   listSuppressions,
+  offerSubjectScope,
   publicOffer,
   removeSuppression,
   reopenAcceptedOffer,
@@ -53,6 +56,7 @@ import {
   OfferActBodySchema,
   OfferListQuerySchema,
   ProactivePrefsPatchSchema,
+  SuppressionCreateBodySchema,
 } from './me-server-agent-offers.openapi.js';
 
 const SUBJECT_VALUE_MAX = 300;
@@ -140,6 +144,28 @@ export default function createMeServerAgentOfferRoutes(
   });
 
   /**
+   * Save a preference for `offer`: its subject scope (falling back to the
+   * whole kind when the offer has none), or the whole kind when asked.
+   * Broadcasts every offer it retires so the Everything message items update.
+   */
+  function suppressForOffer(
+    userId: string,
+    offer: StoredOffer,
+    breadth: 'item' | 'kind',
+    label: string | undefined,
+    now: Date,
+  ) {
+    const subject = breadth === 'item' ? offerSubjectScope(offer) : null;
+    const { suppression, retired } = addSuppression(
+      userId,
+      { kind: offer.kind, scope: subject?.scope ?? null, label: label ?? subject?.label ?? null },
+      now,
+    );
+    for (const o of retired) broadcastOfferUpdate(deps.broadcast, 'updated', o);
+    return { suppression, retired };
+  }
+
+  /**
    * Expire this user's overdue offers now, rather than waiting for the next
    * check or tick, and tell their clients. Reads and actions call it first so
    * an overdue offer is never shown or treated as open.
@@ -204,14 +230,20 @@ export default function createMeServerAgentOfferRoutes(
     const now = new Date();
     const { action } = parsed.data;
 
-    if (action === 'never') {
-      const { suppression, retired } = addSuppression(userId, existing.kind, now);
-      for (const offer of retired) broadcastOfferUpdate(deps.broadcast, 'updated', offer);
+    if (action === 'never' || action === 'never_kind') {
+      const { suppression, retired } = suppressForOffer(
+        userId,
+        existing,
+        action === 'never' ? 'item' : 'kind',
+        undefined,
+        now,
+      );
       const offer = getOffer(userId, existing.id)!;
       res.json({
         offer: publicOffer(offer),
         sessionId: null,
-        suppression: { ...suppression, label: proactiveKindLabel(suppression.kind) },
+        suppression,
+        retiredOfferIds: retired.map((o) => o.id),
       });
       return;
     }
@@ -322,19 +354,56 @@ export default function createMeServerAgentOfferRoutes(
   router.get('/api/me/server-agent/suppressions', (req, res) => {
     const userId = uid(req, res);
     if (!userId) return;
-    res.json({
-      suppressions: listSuppressions(userId).map((s) => ({
-        ...s,
-        label: proactiveKindLabel(s.kind),
-      })),
-    });
+    res.json({ suppressions: listSuppressions(userId) });
+  });
+
+  // The assistant saves "stop telling me about X" from chat here: for one of
+  // its offers (this subject or the whole kind), for a kind, or as free text.
+  router.post('/api/me/server-agent/suppressions', (req, res) => {
+    const userId = uid(req, res);
+    if (!userId) return;
+    const parsed = SuppressionCreateBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid body' });
+      return;
+    }
+    const body = parsed.data;
+    const now = new Date();
+    expireOverdue(userId);
+    if (body.offerId) {
+      const offer = getOffer(userId, body.offerId);
+      if (!offer) {
+        res.status(404).json({ error: 'Offer not found' });
+        return;
+      }
+      const { suppression, retired } = suppressForOffer(
+        userId,
+        offer,
+        body.scope ?? 'item',
+        body.label,
+        now,
+      );
+      res.json({ suppression, retiredOfferIds: retired.map((o) => o.id) });
+      return;
+    }
+    const { suppression, retired } = addSuppression(
+      userId,
+      {
+        kind: (body.kind as ProactiveOfferKind | undefined) ?? null,
+        scope: null,
+        label: body.label ?? null,
+      },
+      now,
+    );
+    for (const o of retired) broadcastOfferUpdate(deps.broadcast, 'updated', o);
+    res.json({ suppression, retiredOfferIds: retired.map((o) => o.id) });
   });
 
   router.delete('/api/me/server-agent/suppressions/:id', (req, res) => {
     const userId = uid(req, res);
     if (!userId) return;
     if (!removeSuppression(userId, req.params.id)) {
-      res.status(404).json({ error: 'Rule not found' });
+      res.status(404).json({ error: 'Preference not found' });
       return;
     }
     res.json({ ok: true });

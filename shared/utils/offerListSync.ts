@@ -32,6 +32,8 @@ export class OfferListSync {
   private pending = new Map<number, number>();
   /** Kinds hidden by "Never for this kind" → local clock when hidden. */
   private hiddenKinds = new Map<ProactiveOffer['kind'], number>();
+  /** Offers hidden by a scoped "Don't message me" → local clock when hidden. */
+  private hiddenIds = new Map<string, number>();
 
   constructor(private readonly onChange: (offers: ProactiveOffer[]) => void) {}
 
@@ -59,8 +61,11 @@ export class OfferListSync {
       if (!seen || row.revision > seen.offer.revision) {
         // A kind the user hid after this fetch began stays hidden: the
         // snapshot predates the "Never" and can't overrule it.
-        const hiddenAt = this.hiddenKinds.get(row.kind);
-        const hidden = hiddenAt !== undefined && hiddenAt > startedAt;
+        const kindHiddenAt = this.hiddenKinds.get(row.kind);
+        const idHiddenAt = this.hiddenIds.get(row.id);
+        const hidden =
+          (kindHiddenAt !== undefined && kindHiddenAt > startedAt) ||
+          (idHiddenAt !== undefined && idHiddenAt > startedAt);
         this.entries.set(row.id, { offer: row, at: startedAt, hidden });
       }
     }
@@ -101,6 +106,27 @@ export class OfferListSync {
       }
     }
     this.emit();
+  }
+
+  /**
+   * Hide these offers (the ones a scoped "Don't message me about this again"
+   * retired). Like `removeKind`, a snapshot that began before the removal
+   * can't bring them back, including ids not seen yet; a newer live version
+   * can still show.
+   */
+  removeOffers(ids: readonly string[]): void {
+    const at = ++this.clock;
+    let changed = false;
+    for (const id of ids) {
+      this.hiddenIds.set(id, at);
+      const entry = this.entries.get(id);
+      if (entry && !entry.hidden) {
+        entry.hidden = true;
+        entry.at = at;
+        changed = true;
+      }
+    }
+    if (changed) this.emit();
   }
 
   private emit(): void {

@@ -13,7 +13,7 @@ import { colors } from '../theme/colors';
 
 interface Suppression {
   id: string;
-  kind: string;
+  kind: string | null;
   label: string;
 }
 
@@ -245,7 +245,7 @@ export function ServerAgentProactiveSection({
 
       {suppressions.length > 0 ? (
         <View>
-          <Text style={styles.label}>Never offer</Text>
+          <Text style={styles.label}>Don't message me about</Text>
           {suppressions.map((s) => (
             <View key={s.id} style={styles.row}>
               <Text style={[styles.body, styles.flex]}>{s.label}</Text>

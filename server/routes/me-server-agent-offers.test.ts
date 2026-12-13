@@ -192,7 +192,7 @@ describe('proactive routes', () => {
     const { app } = mount(userA);
     const res = await request(app)
       .post(`/api/me/server-agent/offers/${offer.id}/act`)
-      .send({ action: 'never' })
+      .send({ action: 'never_kind' })
       .expect(200);
     expect(res.body.suppression.kind).toBe('finalize_failed');
     expect(res.body.suppression.label).toBe('Failed Finalize runs');
@@ -336,7 +336,7 @@ describe('proactive routes', () => {
     // While A's dispatch is pending, the user picks Never on B (same kind).
     await request(app)
       .post(`/api/me/server-agent/offers/${b.id}/act`)
-      .send({ action: 'never' })
+      .send({ action: 'never_kind' })
       .expect(200);
     expect(store.getOffer(userA, a.id)?.status).toBe('accepted');
     fail(new Error('crashed'));

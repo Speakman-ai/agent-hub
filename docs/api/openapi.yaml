@@ -16220,6 +16220,7 @@ components:
           type: string
         kind:
           type: string
+          nullable: true
           enum:
             - finalize_failed
             - ci_failed
@@ -16236,15 +16237,24 @@ components:
             - aws_sso_expiring
             - todo_overdue
             - follow_up
+            - null
+          description: Offer kind; null for a free-text preference saved from chat.
+        scope:
+          type: string
+          nullable: true
+          description: Subject scope (`<field>:<value>`, e.g. `deploy:shop:staging`, `sender:ana@example.com`). Null covers every offer of the kind.
         label:
           type: string
+          description: Readable label, e.g. 'Deploy failures on staging'.
         createdAt:
           type: string
       required:
         - id
         - kind
+        - scope
         - label
         - createdAt
+      description: A messaging preference ("Don't message me about this again"). Kind + scope stop matching offers from being created; every label is listed in the hub assistant prompt.
     TourStateErrorResponse:
       type: object
       properties:
@@ -58580,7 +58590,7 @@ paths:
       tags:
         - Hub
       summary: Accept, snooze or suppress an offer
-      description: "`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work (if that dispatch fails the offer reopens and the route returns 502). Called from that session itself, nothing is posted and the brief comes back in `instructions`; irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s subject for `snoozeHours` (default 24). `never` (Never for this kind) adds a suppression rule and retires every open offer of that kind."
+      description: "`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work (if that dispatch fails the offer reopens and the route returns 502). Called from that session itself, nothing is posted and the brief comes back in `instructions`; irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and retires open offers about it; an offer with no subject scope falls back to the whole kind. `never_kind` saves a kind-wide preference and retires every open offer of the kind."
       parameters:
         - schema:
             type: string
@@ -58599,6 +58609,7 @@ paths:
                     - accept
                     - snooze
                     - never
+                    - never_kind
                 snoozeHours:
                   type: number
                   minimum: 1
@@ -58623,6 +58634,11 @@ paths:
                     allOf:
                       - $ref: "#/components/schemas/ServerAgentOfferSuppression"
                       - nullable: true
+                  retiredOfferIds:
+                    type: array
+                    items:
+                      type: string
+                    description: "`never` / `never_kind`: every open offer the new preference retired."
                   instructions:
                     type: string
                     description: "Set when the Server Agent accepts from inside its own Everything session (`X-Agent-Hub-Session-Id` is that session): the offer brief to act on in the current turn. No accept prompt is posted in that case."
@@ -58674,7 +58690,8 @@ paths:
     get:
       tags:
         - Hub
-      summary: '"Never for this kind" rules'
+      summary: The caller's messaging preferences
+      description: Newest first, each with its kind, subject scope and readable label.
       responses:
         "200":
           description: Suppression rules.
@@ -58695,12 +58712,93 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ServerAgentProactiveError"
+    post:
+      tags:
+        - Hub
+      summary: Save a messaging preference
+      description: "How the hub assistant saves \"stop telling me about X\" from chat. With `offerId`: that offer's subject (or its whole kind with `scope: kind`). With `kind`: every offer of the kind. With only `label`: a free-text preference that filters no offers but is listed in the assistant prompt. Saving the same preference again returns the existing one. Open offers it covers are retired."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                offerId:
+                  type: string
+                  minLength: 1
+                  description: An offer to take kind and subject from (any status, the caller's own).
+                scope:
+                  type: string
+                  enum:
+                    - item
+                    - kind
+                  description: "With `offerId`: `item` (default) is this subject only, `kind` every offer of its kind."
+                kind:
+                  type: string
+                  enum:
+                    - finalize_failed
+                    - ci_failed
+                    - session_needs_input
+                    - session_stuck
+                    - pr_review
+                    - stale_card
+                    - idle_epic
+                    - email_reply
+                    - meeting_prep
+                    - calendar_conflict
+                    - infra_alert
+                    - deploy_failed
+                    - aws_sso_expiring
+                    - todo_overdue
+                    - follow_up
+                  description: "Without `offerId`: suppress every offer of this kind."
+                label:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: Readable label. Required for a free-text preference (no `offerId` or `kind`).
+              additionalProperties: false
+      responses:
+        "200":
+          description: Saved (or already saved) preference.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppression:
+                    $ref: "#/components/schemas/ServerAgentOfferSuppression"
+                  retiredOfferIds:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - suppression
+                  - retiredOfferIds
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerAgentProactiveError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerAgentProactiveError"
+        "404":
+          description: Offer not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerAgentProactiveError"
   /api/me/server-agent/suppressions/{id}:
     delete:
       tags:
         - Hub
-      summary: Remove a suppression rule
-      description: Accepts the rule id or the offer kind.
+      summary: Remove a messaging preference
+      description: Accepts the preference id, or an offer kind to remove its kind-wide preference.
       parameters:
         - schema:
             type: string
@@ -58728,7 +58826,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ServerAgentProactiveError"
         "404":
-          description: Rule not found.
+          description: Preference not found.
           content:
             application/json:
               schema:

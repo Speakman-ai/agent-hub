@@ -7,6 +7,7 @@
  */
 import { isHubModeActive } from './session-mode.js';
 import { DEFAULT_SERVER_AGENT_NAME } from '../shared/utils/hub.js';
+import { buildMessagingPrefsSection } from './proactive/messaging-prefs-prompt.js';
 
 export const HUB_SKILL_IDS = [
   'agent-hub',
@@ -33,6 +34,8 @@ export function buildHubModePreamble(args: {
   instructions?: string | null;
   /** The channel this hub session backs; its focus line scopes this thread. */
   channel?: { name: string; focus: string | null } | null;
+  /** Labels of the user's "don't message me about" preferences, for every channel. */
+  messagingPreferences?: readonly string[];
 }): string {
   const { browserToolsEnabled = true } = args;
   const agentName = args.agentName?.trim() || DEFAULT_SERVER_AGENT_NAME;
@@ -112,6 +115,7 @@ export function buildHubModePreamble(args: {
     '}',
     '```',
     '',
+    buildMessagingPrefsSection(args.messagingPreferences ?? []),
     ...(channelFocus
       ? [
           `### Channel: ${args.channel?.name}`,

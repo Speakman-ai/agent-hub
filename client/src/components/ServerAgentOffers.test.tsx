@@ -94,9 +94,37 @@ describe('ServerAgentOffers', () => {
     });
     render(<ServerAgentOffers />);
     await screen.findByText('Fix a');
+    fireEvent.click(screen.getAllByTestId('server-agent-offer-never-kind')[0]);
+    await waitFor(() =>
+      expect(mocked.actOnServerAgentOffer).toHaveBeenCalledWith('a', 'never_kind'),
+    );
+    await waitFor(() => expect(screen.queryByText('Fix b')).toBeNull());
+    expect(screen.getByText('Fix c')).toBeTruthy();
+  });
+
+  it("Don't message me about this again removes only the offers it retired", async () => {
+    mocked.listServerAgentOffers.mockResolvedValue({
+      offers: [offer('a'), offer('b'), offer('c')],
+    });
+    mocked.actOnServerAgentOffer.mockResolvedValue({
+      offer: offer('a', { status: 'suppressed', revision: 2 }),
+      sessionId: null,
+      suppression: {
+        id: 'r',
+        kind: 'finalize_failed',
+        scope: 'session:s1',
+        label: "Failed Finalize runs on session 'One'",
+        createdAt: '',
+      },
+      retiredOfferIds: ['a', 'b'],
+    });
+    render(<ServerAgentOffers />);
+    await screen.findByText('Fix a');
     fireEvent.click(screen.getAllByTestId('server-agent-offer-never')[0]);
     await waitFor(() => expect(mocked.actOnServerAgentOffer).toHaveBeenCalledWith('a', 'never'));
     await waitFor(() => expect(screen.queryByText('Fix b')).toBeNull());
+    expect(screen.queryByText('Fix a')).toBeNull();
+    // Same kind, different subject: still shown.
     expect(screen.getByText('Fix c')).toBeTruthy();
   });
 

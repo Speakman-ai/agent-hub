@@ -67,10 +67,11 @@ import {
   insertOffer,
   publicOffer,
   recordProactiveCheck,
-  suppressedKinds,
+  suppressionMatcher,
   type ProactiveDeferReason,
   type StoredOffer,
 } from './offers-store.js';
+import { subjectScopeOf } from './subject-scope.js';
 import { deliverProactiveOffers, syncOfferMessageItem } from './channel-delivery.js';
 
 const MODEL_TIMEOUT_MS = 180_000;
@@ -554,14 +555,14 @@ async function runProactiveCheckNow(
   // A decline counts only while the fact is unchanged (same fingerprint) and
   // only when the model actually saw it; offered, capped or revalidation-
   // dropped facts stay undecided and come back on their own.
-  const suppressed = suppressedKinds(userId);
+  const suppressed = factSuppressedFor(userId);
   const blocked = blockedDedupeKeys(userId, now);
   const declined = opts.force ? new Map<string, string>() : declinedFacts(userId, now);
   let heldForQuiet = 0;
   let alreadyDeclined = 0;
   const accessible = accessCheckerFor(userId, deps);
   const isEligible = (f: ProactiveFact): boolean => {
-    if (!prefs.areas[factArea(f)] || suppressed.has(f.kind) || blocked.has(f.id)) return false;
+    if (!prefs.areas[factArea(f)] || suppressed(f) || blocked.has(f.id)) return false;
     // Access before any cap: a fact the user can no longer read must not
     // take a slot an accessible one needs.
     if (!accessible(f)) return false;
@@ -734,6 +735,12 @@ function accessCheckerFor(userId: string, deps: ProactiveDeps): (fact: Proactive
   return accessible;
 }
 
+/** Whether one of the user's messaging preferences covers the fact (kind + subject). */
+function factSuppressedFor(userId: string): (fact: ProactiveFact) => boolean {
+  const matches = suppressionMatcher(userId);
+  return (fact) => matches({ kind: fact.kind, scope: subjectScopeOf(fact)?.scope ?? null });
+}
+
 /** The fact an offer was raised for, rebuilt from what the offer stored. */
 function offerFact(offer: StoredOffer): ProactiveFact {
   const detail = offer.fact.detail;
@@ -759,7 +766,7 @@ function liveGate(
 ): LiveGate {
   const now = deps.now?.() ?? new Date();
   const prefs = proactivePrefsForUser(userId) ?? startPrefs;
-  const suppressed = suppressedKinds(userId);
+  const suppressed = factSuppressedFor(userId);
   const blocked = blockedDedupeKeys(userId, now);
   const quiet = opts.source !== 'manual' && isWithinQuietHours(prefs, now);
   let room =
@@ -768,7 +775,7 @@ function liveGate(
   const accessible = accessCheckerFor(userId, deps);
   const disabled = !prefs.enabled && opts.source !== 'manual';
   const eligible = (fact: ProactiveFact): 'ok' | 'drop' | 'quiet' => {
-    if (disabled || !prefs.areas[factArea(fact)] || suppressed.has(fact.kind)) return 'drop';
+    if (disabled || !prefs.areas[factArea(fact)] || suppressed(fact)) return 'drop';
     if (!accessible(fact)) return 'drop';
     return quiet && !fact.urgent ? 'quiet' : 'ok';
   };

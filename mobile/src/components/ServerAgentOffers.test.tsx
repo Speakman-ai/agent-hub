@@ -58,23 +58,30 @@ function texts(): string[] {
 }
 
 describe('mobile OfferCard', () => {
-  it('shows the offer and sends each of the three actions', () => {
+  it('shows the offer and sends each of the four actions', () => {
     const onAct = vi.fn();
     act(() => {
       renderer = TestRenderer.create(React.createElement(OfferCard, { offer, onAct }));
     });
     expect(texts()).toEqual(
-      expect.arrayContaining(['Fix Finalize', 'Do it', 'Not now', 'Never for this kind']),
+      expect.arrayContaining([
+        'Fix Finalize',
+        'Do it',
+        'Not now',
+        "Don't message me about this again",
+        'Never for this kind',
+      ]),
     );
     for (const [id, action] of [
       ['server-agent-offer-accept', 'accept'],
       ['server-agent-offer-snooze', 'snooze'],
       ['server-agent-offer-never', 'never'],
+      ['server-agent-offer-never-kind', 'never_kind'],
     ] as const) {
       act(() => renderer.root.findByProps({ testID: id }).props.onPress());
       expect(onAct).toHaveBeenLastCalledWith(action);
     }
-    expect(onAct).toHaveBeenCalledTimes(3);
+    expect(onAct).toHaveBeenCalledTimes(4);
   });
 
   it('disables every button while an action is in flight', () => {
@@ -87,6 +94,7 @@ describe('mobile OfferCard', () => {
       'server-agent-offer-accept',
       'server-agent-offer-snooze',
       'server-agent-offer-never',
+      'server-agent-offer-never-kind',
     ]) {
       expect(renderer.root.findByProps({ testID: id }).props.disabled).toBe(true);
     }
