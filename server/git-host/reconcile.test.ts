@@ -156,6 +156,19 @@ describe('git-host mirror reconcile', () => {
     });
   });
 
+  it('reports the pulled default branch so CI on push runs it, and only then', async () => {
+    await seedShared('r2a');
+    const onBranchMoved = vi.fn();
+    const project = makeProject('r2a');
+
+    expect((await reconcileMirror(project, { ...deps(), onBranchMoved })).action).toBe('none');
+    expect(onBranchMoved).not.toHaveBeenCalled();
+
+    commitOnto(githubBare, 'release', 'package.json', '{"version":"2.8.0"}\n');
+    expect((await reconcileMirror(project, { ...deps(), onBranchMoved })).action).toBe('pulled');
+    expect(onBranchMoved).toHaveBeenCalledExactlyOnceWith(project, 'main');
+  });
+
   it('creates the GitHub branch when the mirror target is empty (no default branch yet)', async () => {
     const { bare, sha } = await seedHubOnly('r7');
 
@@ -198,9 +211,14 @@ describe('git-host mirror reconcile', () => {
     const hubSha = commitOnto(bare, 'hubwork', 'hub.txt', 'hub\n');
     const ghSha = commitOnto(githubBare, 'release', 'package.json', '{"version":"2.8.0"}\n');
 
-    const result = await reconcileMirror(makeProject('r4'), deps());
+    const onBranchMoved = vi.fn();
+    const result = await reconcileMirror(makeProject('r4'), { ...deps(), onBranchMoved });
 
     expect(result.action).toBe('merged');
+    expect(onBranchMoved).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'r4' }),
+      'main',
+    );
     expect(result.status).toBe('synced');
     const hubTip = git(bare, 'rev-parse refs/heads/main');
     // Merge commit has both sides as parents and is now on GitHub too.

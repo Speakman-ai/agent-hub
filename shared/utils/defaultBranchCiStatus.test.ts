@@ -84,4 +84,24 @@ describe('defaultBranchCiStatus', () => {
     );
     expect(s.tone).toBe('failed');
   });
+
+  it('shows a run a restart interrupted as interrupted, not failing', () => {
+    const s = defaultBranchCiStatus(
+      run({
+        status: 'infra_error',
+        failure_reason: 'Finalize run interrupted (server restart or crash)',
+        ended_at: 500,
+      }),
+    );
+    expect(s.tone).toBe('cancelled');
+    expect(s.label).toBe('CI interrupted on main');
+    expect(s.at).toBe(500);
+  });
+
+  it('still reports other infra errors as failing', () => {
+    const s = defaultBranchCiStatus(
+      run({ status: 'infra_error', failure_reason: 'runner image pull failed' }),
+    );
+    expect(s.tone).toBe('failed');
+  });
 });

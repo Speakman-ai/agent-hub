@@ -19,6 +19,8 @@ export interface DefaultBranchCiStatus {
 const PASSED = new Set(['succeeded', 'ready_to_push', 'pushed']);
 const FAILED = new Set(['failed', 'timed_out', 'infra_error', 'disputed']);
 const IN_FLIGHT_JOB_STATES = new Set(['queued', 'running']);
+/** `failure_reason` prefix the server stamps on a run a restart or a dead orchestrator ended. */
+const INTERRUPTED_REASON_PREFIX = 'Finalize run interrupted';
 
 /** True when the project has CI on push turned on. */
 export function ciOnPushEnabled(project: unknown): boolean {
@@ -63,11 +65,16 @@ export function defaultBranchCiStatus(run: Record<string, any> | null): DefaultB
   const jobsInFlight = jobs.some((j) => IN_FLIGHT_JOB_STATES.has(j?.state));
   const status = String(run.status ?? '');
   const name = branch ?? 'default branch';
+  // Nothing failed in a run the Hub itself cut short, so it must not read as red.
+  const interrupted =
+    status === 'infra_error' &&
+    String(run.failure_reason ?? '').startsWith(INTERRUPTED_REASON_PREFIX);
 
   let tone: DefaultBranchCiTone;
   // A run can turn `failed` on the first red shard while others still run;
   // red wins over "running" since the outcome is already decided.
-  if (FAILED.has(status)) tone = 'failed';
+  if (interrupted) tone = 'cancelled';
+  else if (FAILED.has(status)) tone = 'failed';
   else if (PASSED.has(status) && !jobsInFlight) tone = 'passed';
   else if (status === 'cancelled' && !jobsInFlight) tone = 'cancelled';
   else tone = 'running';
@@ -80,6 +87,7 @@ export function defaultBranchCiStatus(run: Record<string, any> | null): DefaultB
         ? `CI failing on ${name}: ${n} failed job${n === 1 ? '' : 's'}`
         : `CI failing on ${name}`;
   } else if (tone === 'passed') label = `CI passing on ${name}`;
+  else if (interrupted) label = `CI interrupted on ${name}`;
   else if (tone === 'cancelled') label = `CI cancelled on ${name}`;
   else label = `CI running on ${name}`;
 

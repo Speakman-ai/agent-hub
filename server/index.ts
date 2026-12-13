@@ -4485,7 +4485,13 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // on GitHub (e.g. a release bot's version bump) and pulls them into the
     // Hub, and surfaces a true divergence the outbound mirror can't cross.
     try {
-      startMirrorReconcilePoller({ getProjects, broadcast });
+      startMirrorReconcilePoller({
+        getProjects,
+        broadcast,
+        // A release bump pulled from GitHub is a new default-branch head too.
+        onBranchMoved: (project, branch) =>
+          void maybeRunPushCi(project, [`refs/heads/${branch}`], { stmts: stmts!, broadcast }),
+      });
     } catch (e) {
       console.error('[git-host] mirror reconcile poller failed to start:', (e as Error).message);
     }
