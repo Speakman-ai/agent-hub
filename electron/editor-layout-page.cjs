@@ -8,6 +8,9 @@ async function editorLayoutPage(input) {
   const marker = 'agentHub.layout.v1';
   const ownerKey = 'agentHub.layout.owner.v1';
   const sidebar = 'workbench.sideBar.hidden';
+  // Hidden panel is the editor's own default; the panel opens on its default
+  // container, which is the Terminal.
+  const panel = 'workbench.panel.hidden';
   const pins = 'workbench.panel.pinnedPanels';
   const targets = '__$__targetStorageMarker';
   // Per-profile extension disables. ah3 keeps them in this origin-bound
@@ -15,7 +18,7 @@ async function editorLayoutPage(input) {
   // owned database is reported as an empty list: re-enabling is a choice too.
   const disabled = 'extensionsIdentifiers/disabled';
   const profileKeys = [pins, marker, disabled];
-  const workspaceKeys = [sidebar, marker];
+  const workspaceKeys = [sidebar, panel, marker];
   const defaults = [
     ['terminal', true],
     ['workbench.panel.markers', true],
@@ -30,6 +33,7 @@ async function editorLayoutPage(input) {
       if (!allowed.includes(k) || typeof v !== 'string') throw new Error('unknown layout record');
       if (k === marker && v !== '1') throw new Error('unknown initializer version');
       if (k === sidebar && v !== 'true' && v !== 'false') throw new Error('invalid sidebar state');
+      if (k === panel && v !== 'true' && v !== 'false') throw new Error('invalid panel visibility');
       if (k === disabled) {
         const list = JSON.parse(v);
         if (
@@ -435,6 +439,9 @@ async function editorLayoutPage(input) {
             const combined = { ...changes, ...selected };
             if (isWorkspace) {
               if (!Object.hasOwn(combined, sidebar)) changes[sidebar] = 'true';
+              // A checkpoint saved before panel visibility was tracked restores
+              // a workspace the user already arranged: leave its panel alone.
+              if (!saved && !Object.hasOwn(combined, panel)) changes[panel] = 'false';
             } else if (!Object.hasOwn(combined, pins)) {
               changes[pins] = JSON.stringify(defaults);
             }

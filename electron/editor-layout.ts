@@ -79,6 +79,9 @@ function validateCheckpoint(data: StoredLayouts): void {
       } else if (workspace && key === 'workbench.sideBar.hidden') {
         if (value !== 'true' && value !== 'false')
           throw new Error('Invalid saved sidebar visibility');
+      } else if (workspace && key === 'workbench.panel.hidden') {
+        if (value !== 'true' && value !== 'false')
+          throw new Error('Invalid saved panel visibility');
       } else if (!workspace && key === 'extensionsIdentifiers/disabled') {
         const list: unknown = JSON.parse(value);
         if (
