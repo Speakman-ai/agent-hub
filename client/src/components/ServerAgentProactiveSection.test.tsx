@@ -88,3 +88,31 @@ describe('ServerAgentProactiveSection saving', () => {
     expect(box('dev').checked).toBe(true);
   });
 });
+
+describe('ServerAgentProactiveSection messaging preferences', () => {
+  it('says when there are none yet', async () => {
+    render(<ServerAgentProactiveSection />);
+    expect(await screen.findByTestId('server-agent-proactive-suppressions-empty')).toBeTruthy();
+  });
+
+  it('lists saved preferences by label and removes one', async () => {
+    mocked.listServerAgentSuppressions.mockResolvedValue({
+      suppressions: [
+        {
+          id: 'p1',
+          kind: 'deploy_failed',
+          scope: 'shop:staging',
+          label: 'Deploy failures on staging',
+        },
+        { id: 'p2', kind: null, scope: null, label: 'Anything about lunch' },
+      ],
+    });
+    mocked.deleteServerAgentSuppression.mockResolvedValue({ ok: true });
+    render(<ServerAgentProactiveSection />);
+    expect(await screen.findByText('Deploy failures on staging')).toBeTruthy();
+    expect(screen.getByText('Anything about lunch')).toBeTruthy();
+    fireEvent.click(screen.getAllByTestId('server-agent-proactive-suppression-remove')[0]);
+    await waitFor(() => expect(mocked.deleteServerAgentSuppression).toHaveBeenCalledWith('p1'));
+    await waitFor(() => expect(screen.queryByText('Deploy failures on staging')).toBeNull());
+  });
+});

@@ -15,6 +15,7 @@ import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
 import type { FindingCheckSuggestion } from '@shared/utils/correctionCheck';
 import type { ServerAgentSkillRef } from '@shared/utils/hub';
+import type { HubChannel } from './hubChannels';
 import type { ServerAgentSkillOptions } from '@shared/utils/serverAgentSkills';
 import type { ProactivePrefsPatch } from '@shared/utils/proactivePrefsQueue';
 import type {
@@ -1723,6 +1724,24 @@ export const api = {
       agent: Record<string, unknown>;
       clearedSessionId: string | null;
     }>('/me/hub-session/clear', { method: 'POST' }),
+  /** The caller's hub channels: Everything first, then most recent. */
+  listHubChannels: () => fetchJSON<{ channels: HubChannel[] }>('/me/channels'),
+  createHubChannel: (body: { name: string; focus?: string | null }) =>
+    fetchJSON<{ channel: HubChannel }>('/me/channels', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateHubChannel: (id: string, body: { name?: string; focus?: string | null }) =>
+    fetchJSON<{ channel: HubChannel }>(`/me/channels/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  archiveHubChannel: (id: string) =>
+    fetchJSON<void>(`/me/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  markHubChannelRead: (id: string) =>
+    fetchJSON<{ channel: HubChannel }>(`/me/channels/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+    }),
   getServerAgentSettings: () => fetchJSON<ServerAgentSettingsWire>('/me/server-agent'),
   getServerAgentSkillOptions: () =>
     fetchJSON<ServerAgentSkillOptions>('/me/server-agent/skill-options'),

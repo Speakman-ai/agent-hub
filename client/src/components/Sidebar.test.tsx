@@ -273,6 +273,23 @@ describe('Sidebar — session action icon row', () => {
       machines.mockRestore();
     }
   });
+  it('lists a chat the retired Simple view opened and opens it', () => {
+    const onFocusSession = vi.fn();
+    render(
+      <Sidebar
+        {...buildProps({
+          onFocusSession,
+          sessions: [
+            { id: 'plain', name: 'Build chat' },
+            { id: 'old-simple', name: 'Old simple chat', session_mode: 'consult', simple_chat: 1 },
+          ],
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByText('Old simple chat'));
+    expect(onFocusSession).toHaveBeenCalledWith(AGENT_ID, 'old-simple');
+  });
+
   it('lists a local-only project agent sessions under Local', async () => {
     codeModeFlags.localUi = true;
     render(<Sidebar {...buildProps()} />);

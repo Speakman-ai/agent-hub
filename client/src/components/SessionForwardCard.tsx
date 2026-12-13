@@ -20,6 +20,7 @@ import remarkGfm from 'remark-gfm';
 import { ArrowRight, ExternalLink, X } from 'lucide-react';
 import {
   SESSION_FORWARD_MODE_OPTIONS,
+  initialSessionForwardMode,
   parseSessionForwardMode,
   resolveForwardTarget,
   sessionForwardModeLabel,
@@ -29,6 +30,7 @@ import {
   type SessionForwardMode,
 } from '@shared/utils/extractForwardBlocks';
 import { createSessionForwardStore } from '@shared/utils/sessionForwardStore';
+import { hubRelayStartAction, type HubRelayStartAction } from '@shared/utils/hubRelay';
 import {
   SESSION_FORWARD_TARGET_LABELS,
   sessionForwardTargetText,
@@ -75,6 +77,12 @@ export const SessionForwardDockContext = createContext(false);
  * linked local project (`resolveForwardTarget`).
  */
 export const SessionForwardChatProjectContext = createContext<string | null>(null);
+
+/**
+ * True inside Channels: a forward renders as one compact Start button on the
+ * assistant's message instead of the Session forward card.
+ */
+export const SessionForwardInlineContext = createContext(false);
 
 /** The machine the chat showing the cards runs on; null for cloud sessions. */
 export const SessionForwardSourceMachineContext = createContext<string | null>(null);
@@ -169,48 +177,39 @@ function agentName(agents: any[] | undefined, agentId: string): string {
   return match?.name || agentId;
 }
 
+type ForwardCardIdentity = {
+  forward: ExtractedForward;
+  occurrence?: number;
+  sessionId?: string | null;
+  messageId?: string | number | null;
+  agents?: any[];
+  projects?: any[];
+};
+
 /**
- * Confirm-then-start card. The session does not exist until Session forward
- * is pressed, and the dropdown is the ship level that press will use.
+ * Dispatch state for one forward card, shared by the Session forward card
+ * (Full Hub) and the compact Start button (Channels). Both use the same
+ * module store identity and the same server idempotency key, so whichever
+ * surface is pressed first starts the one session and the other shows it.
  */
-function SessionForwardCard({
+function useSessionForwardDispatch({
   forward,
   occurrence = 0,
   sessionId,
   messageId,
   agents,
   projects,
-  onOpenSession,
-}: {
-  forward: ExtractedForward;
-  /** Position among cards with this id in the same message. */
-  occurrence?: number;
-  /** Chat session and message the card was posted in. */
-  sessionId?: string | null;
-  messageId?: string | number | null;
-  agents?: any[];
-  projects?: any[];
-  onOpenSession?: (agentId: string, sessionId: string) => void;
-}) {
+}: ForwardCardIdentity) {
   const chatProjectId = useContext(SessionForwardChatProjectContext);
   const { projectId, agentId: targetAgentId } = resolveForwardTarget(forward, {
     chatProjectId,
     projects,
     agents,
   });
-  const targetProject = (projects || []).find((project: any) => project?.id === projectId);
-  const allowedModes = sessionForwardModesFor(
-    targetProject ? isWorkflowProject(targetProject) : null,
-    forward.mode,
-  );
-  const modeOptions = SESSION_FORWARD_MODE_OPTIONS.filter((option) =>
-    allowedModes.includes(option.value),
-  );
   const { storageKey, identity } = useMemo(
     () => cardKeys(sessionId, messageId, forward.forwardId, occurrence),
     [sessionId, messageId, forward.forwardId, occurrence],
   );
-  const [chosen, setChosen] = useState<{ key: string; mode: SessionForwardMode } | null>(null);
   const machineId = clientMachineId();
   const sourceMachineId = useContext(SessionForwardSourceMachineContext);
   // Forwarding to this computer needs a Hub page that knows a linked folder
@@ -221,40 +220,9 @@ function SessionForwardCard({
     sourceMachineId,
     cardId: forward.cardId,
   });
-  const [chosenTarget, setChosenTarget] = useState<{
-    key: string;
-    target: SessionForwardTarget;
-  } | null>(null);
-  // The Orchestrate chat's settings, from the server (null until loaded).
-  const launch = orchestrateLaunch.useSettings(sessionId);
-  const railMode = launch?.mode ?? 'manual';
-  // Auto start belongs to Orchestrate: once the chat leaves that mode, the
-  // rail holding the switch is gone and cards go back to a manual press.
-  const orchestrating = useOrchestrateSessionActive(sessionId);
-  // A card for one of the epic's kanban cards starts at the epic's level, not Default build.
-  const epicMode = orchestrateLaunch.useEpicWorkerMode(sessionId, forward.cardId);
-  const managesEpic = orchestrateLaunch.useManagesEpic(sessionId);
-  const epicRunTarget = orchestrateLaunch.useEpicRunTarget(sessionId);
-  useEffect(() => {
-    if (managesEpic) orchestrateLaunch.refreshEpicCard(sessionId, forward.cardId);
-  }, [managesEpic, sessionId, forward.cardId]);
-  // The level the server starts this card at; a workflow target resolves to consult.
-  const autoStartMode = autoStartForwardMode(allowedModes, railMode, epicMode);
-  const chosenMode = chosen?.key === identity ? chosen.mode : null;
-  const mode = forwardCardMode({
-    allowed: allowedModes,
-    chosen: chosenMode,
-    suggested: forward.mode,
-    orchestrating,
-    railMode,
-    epicMode,
-  });
-  const setMode = (next: SessionForwardMode) => setChosen({ key: identity, mode: next });
-  const picked = chosenTarget?.key === identity ? chosenTarget.target : null;
-  const target = picked && targets.options.includes(picked) ? picked : targets.defaultTarget;
   // `loaded` is the saved record for one identity. Until it matches the
-  // current card, that card may already be forwarded, so Session forward
-  // stays disabled.
+  // current card, that card may already be forwarded, so starting stays
+  // disabled.
   const [loaded, setLoaded] = useState<{
     key: string;
     record: ForwardRecord | null;
@@ -266,7 +234,6 @@ function SessionForwardCard({
   const pending = entry?.status === 'pending';
   const error = entry?.status === 'failed' ? entry.message : null;
   const record = entry?.status === 'done' ? entry.record : savedRecord;
-  const selected = modeOptions.find((option) => option.value === mode) ?? modeOptions[0];
   const dispatchKey = useMemo(
     () =>
       sessionForwardDispatchKey({ sessionId, messageId, forwardId: forward.forwardId, occurrence }),
@@ -274,18 +241,11 @@ function SessionForwardCard({
   );
   // The server runs the countdown and starts the card; the card shows it.
   const serverStarted = orchestrateLaunch.useStarted(dispatchKey);
-  const deadline = orchestrateLaunch.useDeadline(dispatchKey);
-  // Set while the server retries a card it could not start yet (no free epic slot).
-  const waitingReason = orchestrateLaunch.useWaiting(dispatchKey);
-  const serverCancelled = orchestrateLaunch.useCancelled(dispatchKey);
   // Dismissed on another device or browser, whose localStorage this one cannot see.
   const serverDismissed = orchestrateLaunch.useDismissed(dispatchKey);
   const dismissed =
     !record &&
     (entry?.status === 'dismissed' || serverDismissed || (hydrated && !!loaded?.dismissed));
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [cancelling, setCancelling] = useState(false);
-  const [cancelError, setCancelError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoaded({
@@ -295,31 +255,28 @@ function SessionForwardCard({
     });
   }, [identity, storageKey]);
 
-  const start = async (modeOverride?: SessionForwardMode): Promise<boolean> => {
+  const start = async (opts: {
+    mode: SessionForwardMode;
+    modeChosen?: boolean;
+    target?: SessionForwardTarget;
+  }): Promise<boolean> => {
     const key = identity;
     const savedKey = storageKey;
     // The claim is in the module store, so a remounted card sees a dispatch
     // that is still in flight and cannot start a second one.
     if (!hydrated || record || dismissed || !forwardStore.claim(key)) return false;
-    const ship = modeOverride ?? mode;
-    // Only a pick on the card overrides an epic worker's level on the server.
-    const modeChosen = !modeOverride && chosenMode != null;
+    const ship = opts.mode;
     try {
       // The server starts at most one session per card for this user, so a
       // second tab or device pressing or auto-starting it gets the same one.
-      const idempotencyKey = sessionForwardDispatchKey({
-        sessionId,
-        messageId,
-        forwardId: forward.forwardId,
-        occurrence,
-      });
-      const runner = sessionForwardRunner(target, machineId);
+      const idempotencyKey = dispatchKey;
+      const runner = sessionForwardRunner(opts.target ?? targets.defaultTarget, machineId);
       const request = {
         prompt: forward.prompt,
         agentId: targetAgentId,
         name: forward.name,
         mode: ship,
-        ...(modeChosen ? { modeChosen: true } : {}),
+        ...(opts.modeChosen ? { modeChosen: true } : {}),
         ...(idempotencyKey ? { idempotencyKey } : {}),
         ...(runner ? { runner } : {}),
       };
@@ -361,6 +318,116 @@ function SessionForwardCard({
     writeForwardRecord(storageKey, next);
     forwardStore.succeed(identity, next);
   }, [serverStarted, hydrated, record, pending, storageKey, identity, forward, targetAgentId]);
+
+  return {
+    projectId,
+    targetAgentId,
+    storageKey,
+    identity,
+    targets,
+    hydrated,
+    loaded,
+    pending,
+    error,
+    record,
+    dismissed,
+    dispatchKey,
+    start,
+  };
+}
+
+/**
+ * Confirm-then-start card. The session does not exist until Session forward
+ * is pressed, and the dropdown is the ship level that press will use.
+ */
+function SessionForwardCard({
+  forward,
+  occurrence = 0,
+  sessionId,
+  messageId,
+  agents,
+  projects,
+  onOpenSession,
+}: ForwardCardIdentity & {
+  onOpenSession?: (agentId: string, sessionId: string) => void;
+}) {
+  const dispatch = useSessionForwardDispatch({
+    forward,
+    occurrence,
+    sessionId,
+    messageId,
+    agents,
+    projects,
+  });
+  const {
+    projectId,
+    targetAgentId,
+    storageKey,
+    identity,
+    targets,
+    hydrated,
+    pending,
+    error,
+    record,
+    dismissed,
+    dispatchKey,
+  } = dispatch;
+  const targetProject = (projects || []).find((project: any) => project?.id === projectId);
+  const allowedModes = sessionForwardModesFor(
+    targetProject ? isWorkflowProject(targetProject) : null,
+    forward.mode,
+  );
+  const modeOptions = SESSION_FORWARD_MODE_OPTIONS.filter((option) =>
+    allowedModes.includes(option.value),
+  );
+  const [chosen, setChosen] = useState<{ key: string; mode: SessionForwardMode } | null>(null);
+  const [chosenTarget, setChosenTarget] = useState<{
+    key: string;
+    target: SessionForwardTarget;
+  } | null>(null);
+  // The Orchestrate chat's settings, from the server (null until loaded).
+  const launch = orchestrateLaunch.useSettings(sessionId);
+  const railMode = launch?.mode ?? 'manual';
+  // Auto start belongs to Orchestrate: once the chat leaves that mode, the
+  // rail holding the switch is gone and cards go back to a manual press.
+  const orchestrating = useOrchestrateSessionActive(sessionId);
+  // A card for one of the epic's kanban cards starts at the epic's level, not Default build.
+  const epicMode = orchestrateLaunch.useEpicWorkerMode(sessionId, forward.cardId);
+  const managesEpic = orchestrateLaunch.useManagesEpic(sessionId);
+  const epicRunTarget = orchestrateLaunch.useEpicRunTarget(sessionId);
+  useEffect(() => {
+    if (managesEpic) orchestrateLaunch.refreshEpicCard(sessionId, forward.cardId);
+  }, [managesEpic, sessionId, forward.cardId]);
+  // The level the server starts this card at; a workflow target resolves to consult.
+  const autoStartMode = autoStartForwardMode(allowedModes, railMode, epicMode);
+  const chosenMode = chosen?.key === identity ? chosen.mode : null;
+  const mode = forwardCardMode({
+    allowed: allowedModes,
+    chosen: chosenMode,
+    suggested: forward.mode,
+    orchestrating,
+    railMode,
+    epicMode,
+  });
+  const setMode = (next: SessionForwardMode) => setChosen({ key: identity, mode: next });
+  const picked = chosenTarget?.key === identity ? chosenTarget.target : null;
+  const target = picked && targets.options.includes(picked) ? picked : targets.defaultTarget;
+  const selected = modeOptions.find((option) => option.value === mode) ?? modeOptions[0];
+  const deadline = orchestrateLaunch.useDeadline(dispatchKey);
+  // Set while the server retries a card it could not start yet (no free epic slot).
+  const waitingReason = orchestrateLaunch.useWaiting(dispatchKey);
+  const serverCancelled = orchestrateLaunch.useCancelled(dispatchKey);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // Only a pick on the card overrides an epic worker's level on the server.
+  const start = (modeOverride?: SessionForwardMode) =>
+    dispatch.start({
+      mode: modeOverride ?? mode,
+      modeChosen: !modeOverride && chosenMode != null,
+      target,
+    });
 
   const counting =
     deadline != null && orchestrating && hydrated && !record && !dismissed && !serverCancelled;
@@ -604,6 +671,13 @@ type CardProps = Parameters<typeof SessionForwardCard>[0];
 export const SessionForwardSlot = memo(function SessionForwardSlot(
   props: CardProps & { streaming?: boolean },
 ) {
+  const inline = useContext(SessionForwardInlineContext);
+  return inline ? <SessionForwardInlineStart {...props} /> : <SessionForwardSlotCard {...props} />;
+});
+
+const SessionForwardSlotCard = memo(function SessionForwardSlotCard(
+  props: CardProps & { streaming?: boolean },
+) {
   const { streaming, ...cardProps } = props;
   const { forward, sessionId, messageId } = cardProps;
   const occurrence = cardProps.occurrence ?? 0;
@@ -695,6 +769,121 @@ export function SessionForwardDock({
           onOpenSession={onOpenSession}
         />
       ))}
+    </div>
+  );
+}
+
+/**
+ * The Start action a forward offers in Channels: the `inlineAction` the
+ * server put on a hub channel's `session_forward` event, or the same action
+ * built from the forward when it came from the message text.
+ */
+export function inlineStartActionFor(forward: ExtractedForward): HubRelayStartAction {
+  const carried = (forward as ExtractedForward & { inlineAction?: unknown }).inlineAction as
+    | Partial<HubRelayStartAction>
+    | undefined;
+  if (
+    carried &&
+    carried.kind === 'hub_relay_start' &&
+    typeof carried.label === 'string' &&
+    carried.label.trim()
+  ) {
+    return {
+      kind: 'hub_relay_start',
+      forwardId: carried.forwardId || forward.forwardId,
+      projectId: carried.projectId || forward.projectId,
+      agentId: carried.agentId || forward.agentId,
+      name: carried.name || forward.name,
+      summary: typeof carried.summary === 'string' ? carried.summary : forward.summary,
+      mode: (carried.mode as HubRelayStartAction['mode']) || forward.mode,
+      label: carried.label,
+    };
+  }
+  return hubRelayStartAction({
+    forwardId: forward.forwardId,
+    projectId: forward.projectId,
+    agentId: forward.agentId,
+    name: forward.name,
+    summary: forward.summary,
+    mode: forward.mode,
+  });
+}
+
+/**
+ * Channels' build confirm: one Start button with the summary as its caption.
+ * Same dispatch as the Session forward card, so pressing it here or the card
+ * in Full Hub starts one session between them.
+ */
+export function SessionForwardInlineStart(props: CardProps & { streaming?: boolean }) {
+  const { forward, occurrence = 0, sessionId, messageId, agents, projects, onOpenSession } = props;
+  const action = inlineStartActionFor(forward);
+  const dispatch = useSessionForwardDispatch({
+    forward,
+    occurrence,
+    sessionId,
+    messageId,
+    agents,
+    projects,
+  });
+  useEffect(() => {
+    orchestrateLaunch.ensureLoaded(sessionId);
+  }, [sessionId]);
+  const targetProject = (projects || []).find((project: any) => project?.id === dispatch.projectId);
+  const allowed = sessionForwardModesFor(
+    targetProject ? isWorkflowProject(targetProject) : null,
+    forward.mode,
+  );
+  const mode = initialSessionForwardMode(allowed, parseSessionForwardMode(action.mode));
+  const { record, dismissed, pending, hydrated, error } = dispatch;
+
+  return (
+    <div
+      className="my-1.5 flex flex-wrap items-center gap-2"
+      data-testid="session-forward-inline"
+      data-dispatch-key={dispatch.dispatchKey ?? ''}
+    >
+      {dismissed ? (
+        <span className="text-[12px] italic text-gray-500">Not started.</span>
+      ) : record ? (
+        <>
+          <span className="text-[12px] text-gray-400">
+            Started {record.name} ({sessionForwardModeLabel(record.mode)}).
+          </span>
+          {typeof onOpenSession === 'function' && (
+            <button
+              type="button"
+              data-testid="session-forward-inline-open"
+              onClick={() => onOpenSession(record.agentId, record.sessionId)}
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-sky-300 hover:text-sky-200 hover:underline"
+            >
+              <ExternalLink size={12} />
+              Open session
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          <button
+            type="button"
+            data-testid="session-forward-inline-start"
+            disabled={pending || !hydrated}
+            onClick={() => void dispatch.start({ mode })}
+            className="inline-flex items-center gap-1.5 rounded-md bg-sky-700 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-sky-600 disabled:opacity-60"
+          >
+            <ArrowRight size={12} />
+            {pending ? 'Starting…' : action.label}
+          </button>
+          {action.summary && (
+            <span
+              className="min-w-0 flex-1 truncate text-[12px] text-gray-400"
+              title={action.summary}
+            >
+              {action.summary}
+            </span>
+          )}
+        </>
+      )}
+      {error && !record && <span className="w-full text-[12px] text-red-300">{error}</span>}
     </div>
   );
 }
