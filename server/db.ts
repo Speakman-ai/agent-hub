@@ -575,6 +575,27 @@ function initDb(dataDir: string): void {
       PRIMARY KEY (user_id, space_name)
     );
 
+    -- Hub channels: named hub-assistant threads per user, each backed by one
+    -- hub session (session_mode = hub). The main channel (Everything) adopts
+    -- the user's existing hub session in place; clearing it swaps session_id
+    -- and keeps the channel id. unread_count is kept by a trigger on messages.
+    CREATE TABLE IF NOT EXISTS hub_channels (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      focus TEXT,
+      is_main INTEGER NOT NULL DEFAULT 0,
+      unread_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      archived_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_hub_channels_owner ON hub_channels(owner_user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_channels_session ON hub_channels(session_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_channels_main
+      ON hub_channels(owner_user_id) WHERE is_main = 1;
+
     -- artifacts: per-session documents an agent generated (PDFs, scripts,
     -- reports, …). The bytes live in object storage (S3 or a local dir; see
     -- server/artifacts/artifact-store.ts); this table is the metadata index
@@ -3989,6 +4010,26 @@ function initDb(dataDir: string): void {
     BEGIN
       UPDATE sessions SET spawned_from_session_id = NULL
        WHERE spawned_from_session_id = OLD.id;
+    END;
+  `);
+  // Hub channel unread count: bumped on each assistant message, zeroed on
+  // read. A counter, not a cursor compared against created_at or rowid:
+  // timestamps tie within a second and rowids are reused after deletes.
+  // Created after the messages table rebuild above so it is not dropped.
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_messages_hub_channel_unread_ai
+    AFTER INSERT ON messages
+    WHEN NEW.role = 'assistant'
+    BEGIN
+      UPDATE hub_channels SET unread_count = unread_count + 1
+       WHERE session_id = NEW.session_id;
+    END;
+    -- A purged session takes its non-main channel with it. Everything keeps
+    -- its row; ensureMainHubChannel binds it to a fresh session.
+    CREATE TRIGGER IF NOT EXISTS trg_sessions_hub_channel_ad
+    AFTER DELETE ON sessions
+    BEGIN
+      DELETE FROM hub_channels WHERE session_id = OLD.id AND is_main = 0;
     END;
   `);
   // Rows orphaned before the triggers existed.

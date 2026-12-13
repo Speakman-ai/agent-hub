@@ -4,6 +4,8 @@
  * POST /api/me/hub-session/clear — archive Hub chat and start a fresh empty session.
  * GET/PUT /api/me/server-agent — the caller's Server Agent name, instructions and added skills.
  * GET /api/me/server-agent/skill-options — skills the caller may add to their Server Agent.
+ * GET/POST /api/me/channels, PATCH/DELETE /api/me/channels/:id, POST /api/me/channels/:id/read
+ *   — the caller's hub channels. /api/me/hub-session resolves to the main channel, Everything.
  */
 import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -14,6 +16,14 @@ import {
   getOrCreateHubSession,
   resolveHubEngineAndModel,
 } from '../hub-assistant.js';
+import {
+  archiveOwnedHubChannel,
+  createHubChannel,
+  HubChannelError,
+  listHubChannels,
+  markOwnedHubChannelRead,
+  updateHubChannelFields,
+} from '../hub-channels.js';
 import { getEnrichedAgent } from '../project-model.js';
 import {
   getUserPreferencesRow,
@@ -228,6 +238,73 @@ export default function createMeHubRoutes(deps: RouteDeps): Router {
     res.json(listServerAgentSkillOptions(serverAgentCaller(areq.authUserId)));
   }
 
+  function channelRoute(
+    status: number,
+    run: (userId: string, req: Request) => unknown,
+  ): (req: Request, res: Response) => void {
+    return (req, res) => {
+      const areq = req as AuthenticatedRequest;
+      if (!areq.authUserId) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      try {
+        const body = run(areq.authUserId, req);
+        if (body === undefined) res.status(204).end();
+        else res.status(status).json(body);
+      } catch (err) {
+        if (err instanceof HubChannelError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        throw err;
+      }
+    };
+  }
+
+  const hubArgs = (userId: string) => ({ stmts: deps.stmts, userId, config: cfg });
+
+  router.get(
+    '/api/me/channels',
+    channelRoute(200, (userId) => ({ channels: listHubChannels(hubArgs(userId)) })),
+  );
+  router.post(
+    '/api/me/channels',
+    channelRoute(201, (userId, req) => ({
+      channel: createHubChannel({
+        ...hubArgs(userId),
+        name: req.body?.name,
+        focus: req.body?.focus,
+      }),
+    })),
+  );
+  router.patch(
+    '/api/me/channels/:id',
+    channelRoute(200, (userId, req) => ({
+      channel: updateHubChannelFields({
+        ...hubArgs(userId),
+        id: String(req.params.id),
+        body: (req.body ?? {}) as Record<string, unknown>,
+      }),
+    })),
+  );
+  router.delete(
+    '/api/me/channels/:id',
+    channelRoute(204, (userId, req) => {
+      archiveOwnedHubChannel({
+        ...hubArgs(userId),
+        id: String(req.params.id),
+        activeProcesses: deps.activeProcesses,
+      });
+      return undefined;
+    }),
+  );
+  router.post(
+    '/api/me/channels/:id/read',
+    channelRoute(200, (userId, req) => ({
+      channel: markOwnedHubChannelRead({ ...hubArgs(userId), id: String(req.params.id) }),
+    })),
+  );
   router.get('/api/me/server-agent', handleGetServerAgent);
   router.get('/api/me/server-agent/skill-options', handleGetSkillOptions);
   router.put('/api/me/server-agent', handlePutServerAgent);

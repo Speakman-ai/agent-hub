@@ -3,7 +3,11 @@
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { SessionComponent } from './sessions.openapi.js';
-import { SERVER_AGENT_LIMITS } from '../../shared/utils/hub.js';
+import {
+  HUB_CHANNEL_LIMITS,
+  MAIN_HUB_CHANNEL_NAME,
+  SERVER_AGENT_LIMITS,
+} from '../../shared/utils/hub.js';
 
 const ErrorResponse = registerComponent(
   'MeHubErrorResponse',
@@ -133,8 +137,7 @@ registerPath({
   path: '/api/me/hub-session/clear',
   tags: ['Hub'],
   summary: 'Clear Hub assistant chat history',
-  description:
-    "Archives the current Hub chat and creates a fresh empty session with the caller's Hub engine/model. Message history is recoverable from the archived session for 24h.",
+  description: `Resets the main channel (${MAIN_HUB_CHANNEL_NAME}): archives its current Hub chat and binds a fresh empty session with the caller's Hub engine/model to the same channel id. Message history is recoverable from the archived session for 24h.`,
   responses: {
     200: {
       description: 'New empty Hub session.',
@@ -259,5 +262,137 @@ registerPath({
       ),
     },
     401: errorResponse('Authentication required.'),
+  },
+});
+
+const HubChannel = registerComponent(
+  'MeHubChannel',
+  z
+    .object({
+      id: z.string().openapi({ description: 'Stable channel id. Survives clearing Everything.' }),
+      sessionId: z
+        .string()
+        .openapi({ description: 'The hub session (session_mode=hub) behind this channel.' }),
+      name: z.string(),
+      focus: z.string().nullable(),
+      isMain: z.boolean().openapi({ description: `True only for ${MAIN_HUB_CHANNEL_NAME}.` }),
+      createdAt: z.string(),
+      lastMessageAt: z
+        .string()
+        .openapi({ description: 'Latest message time, or the creation time when empty.' }),
+      unreadCount: z
+        .number()
+        .int()
+        .openapi({ description: 'Assistant messages since the channel was last marked read.' }),
+      needsInput: z.boolean(),
+      needsInputKind: z
+        .enum(['question', 'credential', 'approval', 'sign_in', 'review_disputed'])
+        .nullable(),
+    })
+    .openapi({ description: "One of the caller's hub-assistant threads." }),
+);
+
+const HubChannelEnvelope = registerComponent(
+  'MeHubChannelResponse',
+  z.object({ channel: HubChannel }),
+);
+
+const ChannelIdParams = z.object({ id: z.string() });
+
+registerPath({
+  method: 'get',
+  path: '/api/me/channels',
+  tags: ['Hub'],
+  summary: "List the caller's hub channels",
+  description: `Main channel (${MAIN_HUB_CHANNEL_NAME}) first, then by lastMessageAt descending. Archived channels are omitted. ${MAIN_HUB_CHANNEL_NAME} is created on first call, adopting an existing Hub session in place.`,
+  responses: {
+    200: {
+      description: 'Channels.',
+      content: jsonContent(
+        registerComponent('MeHubChannelList', z.object({ channels: z.array(HubChannel) })),
+      ),
+    },
+    401: errorResponse('Authentication required.'),
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/me/channels',
+  tags: ['Hub'],
+  summary: 'Create a hub channel',
+  description:
+    "Creates a new hub-assistant thread backed by its own Hub session. The focus line is added to that channel's prompt only.",
+  request: {
+    body: {
+      content: jsonContent(
+        z.object({
+          name: z.string().min(1).max(HUB_CHANNEL_LIMITS.name),
+          focus: z.string().max(HUB_CHANNEL_LIMITS.focus).nullable().optional(),
+        }),
+      ),
+    },
+  },
+  responses: {
+    201: { description: 'Created channel.', content: jsonContent(HubChannelEnvelope) },
+    400: errorResponse(
+      `Missing or too-long name, the reserved name ${MAIN_HUB_CHANNEL_NAME}, or a too-long focus.`,
+    ),
+    401: errorResponse('Authentication required.'),
+  },
+});
+
+registerPath({
+  method: 'patch',
+  path: '/api/me/channels/{id}',
+  tags: ['Hub'],
+  summary: 'Rename a hub channel or edit its focus',
+  description: `${MAIN_HUB_CHANNEL_NAME} keeps its name and stays main; its focus can be edited.`,
+  request: {
+    params: ChannelIdParams,
+    body: {
+      content: jsonContent(
+        z.object({
+          name: z.string().min(1).max(HUB_CHANNEL_LIMITS.name).optional(),
+          focus: z.string().max(HUB_CHANNEL_LIMITS.focus).nullable().optional(),
+          isMain: z.boolean().optional(),
+        }),
+      ),
+    },
+  },
+  responses: {
+    200: { description: 'Updated channel.', content: jsonContent(HubChannelEnvelope) },
+    400: errorResponse(`Invalid fields, renaming ${MAIN_HUB_CHANNEL_NAME}, or changing isMain.`),
+    401: errorResponse('Authentication required.'),
+    404: errorResponse('No live channel with this id for the caller.'),
+  },
+});
+
+registerPath({
+  method: 'delete',
+  path: '/api/me/channels/{id}',
+  tags: ['Hub'],
+  summary: 'Archive a hub channel',
+  description: `Hides the channel and stops its running turn. ${MAIN_HUB_CHANNEL_NAME} cannot be archived.`,
+  request: { params: ChannelIdParams },
+  responses: {
+    204: { description: 'Archived.' },
+    400: errorResponse(`${MAIN_HUB_CHANNEL_NAME} cannot be archived.`),
+    401: errorResponse('Authentication required.'),
+    404: errorResponse('No live channel with this id for the caller.'),
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/me/channels/{id}/read',
+  tags: ['Hub'],
+  summary: 'Mark a hub channel read',
+  description: 'Sets unreadCount to 0. Assistant messages after this count again.',
+  request: { params: ChannelIdParams },
+  responses: {
+    200: { description: 'Channel after marking read.', content: jsonContent(HubChannelEnvelope) },
+    401: errorResponse('Authentication required.'),
+    404: errorResponse('No live channel with this id for the caller.'),
   },
 });

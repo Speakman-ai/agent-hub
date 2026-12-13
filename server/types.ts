@@ -30,6 +30,21 @@ export interface ToolErrorRow {
   raw_line: string;
 }
 
+/** A hub channel: one named hub-assistant thread backed by a hub session. */
+export interface HubChannelRow {
+  id: string;
+  owner_user_id: string;
+  session_id: string;
+  name: string;
+  focus: string | null;
+  is_main: number;
+  /** Assistant messages since the last read, kept by a messages trigger. */
+  unread_count: number;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
 export interface SessionRow {
   id: string;
   agent_id: string;
