@@ -12,7 +12,8 @@
  * For the default branch (when CI on push is on) and the head branch of every
  * open native PR into it, this looks at the newest push/PR CI run on the
  * branch. When the boot sweep ended it and the branch still points at that
- * commit, it starts a fresh run for the same commit. The run's success fires
+ * commit, it starts a fresh run for the same commit. When the default branch
+ * has moved on, it runs CI on push for the new head instead. The run's success fires
  * the normal checks-passed hook, so any merge still goes through
  * `maybeAutoMergeAfterChecks` and all of its gates; nothing merges from here.
  *
@@ -27,7 +28,13 @@ import config from '../config.js';
 import type { FinalizeRunRow, Project, PullRequestRow } from '../types.js';
 import { resolveBootRetriggerMaxGenerations } from '../finalize/boot-retrigger.js';
 import { gitHostRepoPath, hostedRepoDefaultBranch, hostedRepoExists } from './repo-store.js';
-import { ciOnPushEnabled, isShaFinalizeValidated, rerunCiRun, type PushCiDeps } from './push-ci.js';
+import {
+  ciOnPushEnabled,
+  isShaFinalizeValidated,
+  maybeRunPushCi,
+  rerunCiRun,
+  type PushCiDeps,
+} from './push-ci.js';
 
 const execFileP = promisify(execFile);
 
@@ -40,7 +47,8 @@ export interface BootCiRerunResult {
   branch: string;
   headSha: string;
   sweptRunId: string;
-  outcome: 'rerun' | 'skipped';
+  /** `new_head`: the default branch moved past the swept run, so CI on push ran its new head instead. */
+  outcome: 'rerun' | 'new_head' | 'skipped';
   reason?: string;
 }
 
@@ -124,6 +132,21 @@ export async function rerunInterruptedCiOnBoot(
         };
 
         const head = await liveHead(bare, branch);
+        if (head && head !== latest.head_sha && branch === defaultBranch) {
+          // The commit that moved it may have landed while the Hub was down
+          // or without a push notification (a mirror pull of a release
+          // bump), so nothing has run on it. Without a run the default
+          // branch stays on the interrupted one. maybeRunPushCi skips a head
+          // that already has a run.
+          result.outcome = 'new_head';
+          result.reason = `head moved to ${head.slice(0, 8)}`;
+          runs.push(maybeRunPushCi(project, [`refs/heads/${branch}`], deps));
+          console.log(
+            `[push-ci] boot ${project.id} ${branch}: interrupted run=${latest.id} is behind ` +
+              `the head, running CI on ${head.slice(0, 8)}`,
+          );
+          continue;
+        }
         if (head !== latest.head_sha) {
           skip(head ? `head moved to ${head.slice(0, 8)}` : 'branch is gone');
           continue;

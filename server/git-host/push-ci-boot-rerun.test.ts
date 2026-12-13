@@ -387,4 +387,63 @@ describe('boot re-runs push/PR CI a restart interrupted', () => {
     expect(runJobPhase).toHaveBeenCalledOnce();
     expect(ciRunsForHead(stmts, w).map((r) => r.status)).toEqual(['infra_error', 'succeeded']);
   });
+
+  it('runs CI on a default-branch head that moved past the interrupted run', async () => {
+    vi.resetModules();
+    const { getStmts } = await import('../db.js');
+    const stmts = getStmts() as Stmts;
+    const { createHostedRepo, gitHostRepoPath } = await import('./repo-store.js');
+    const projectId = `boot-main-${uuidv4().slice(0, 8)}`;
+    const work = path.join(os.tmpdir(), `${projectId}-work`);
+    mkdirSync(work, { recursive: true });
+    git(work, ['init', '-q', '--initial-branch=main']);
+    git(work, ['config', 'user.email', 't@example.com']);
+    git(work, ['config', 'user.name', 'T']);
+    const interruptedSha = commitFile(work, '.agent-hub/ci.yaml', CI_YAML);
+    await createHostedRepo({ id: projectId, cwd: work, repoUrl: null }, {});
+    const bare = gitHostRepoPath(projectId);
+    const project = {
+      id: projectId,
+      name: projectId,
+      cwd: work,
+      ahw: '',
+      gitHost: 'agenthub',
+      ciOnPush: { enabled: true },
+    } as Project;
+    const sweptId = insertCiRun(
+      stmts,
+      project,
+      'main',
+      interruptedSha,
+      'git_push',
+      `git-push|${projectId}|${interruptedSha}`,
+    );
+    // A release bump reaches main with no push notification, then the Hub restarts.
+    const newHead = commitFile(work, 'VERSION', '2\n');
+    git(bare, ['fetch', '-q', work, '+HEAD:refs/heads/main']);
+
+    vi.resetModules();
+    const fresh = (await import('../db.js')).getStmts() as Stmts;
+    (await import('../finalize/boot-recovery.js')).failStuckFinalizeRunsOnBoot(fresh);
+    const { rerunInterruptedCiOnBoot } = await import('./push-ci-boot-rerun.js');
+    const runJobPhase = okJobPhase();
+    const rerun = await rerunInterruptedCiOnBoot([project], {
+      stmts: fresh,
+      broadcast: () => {},
+      runJobPhase: runJobPhase as never,
+      mergeSecrets: () => {},
+    });
+    await rerun.done;
+
+    expect(rerun.results).toEqual([
+      expect.objectContaining({ branch: 'main', sweptRunId: sweptId, outcome: 'new_head' }),
+    ]);
+    expect(runJobPhase).toHaveBeenCalledOnce();
+    expect(runJobPhase.mock.calls[0]).toEqual([
+      expect.anything(),
+      expect.objectContaining({ headSha: newHead, branch: 'main' }),
+    ]);
+    const latest = fresh.getLatestCiRunForBranch.get(projectId, 'main') as FinalizeRunRow;
+    expect(latest).toMatchObject({ head_sha: newHead, status: 'succeeded' });
+  });
 });

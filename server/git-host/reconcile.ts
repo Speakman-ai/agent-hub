@@ -56,6 +56,11 @@ const TRACKING_PREFIX = 'refs/git-host-mirror/github/';
 export interface ReconcileDeps extends MirrorSyncDeps {
   /** Override GitHub fetch/push target (tests use a local bare repo). */
   fetchUrlOverride?: string;
+  /**
+   * Called after this moved the Hub's default branch (a pull or an auto-merge).
+   * `update-ref` fires no post-receive hook, so CI on push hangs off this.
+   */
+  onBranchMoved?: (project: Project, branch: string) => void;
 }
 
 export type ReconcileAction =
@@ -139,6 +144,18 @@ async function remoteBranchAbsent(
  * Used after a push/merge/FF succeeds so the persisted state and the API
  * response reflect the final tips rather than the pre-operation inputs.
  */
+function notifyBranchMoved(project: Project, branch: string, deps: ReconcileDeps): void {
+  try {
+    deps.onBranchMoved?.(project, branch);
+  } catch (err: unknown) {
+    console.warn(
+      `[git-host] branch-moved hook failed for ${project.id}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}
+
 function syncedResult(action: ReconcileAction, sha: string): ReconcileResult {
   return { status: 'synced', action, hubSha: sha, githubSha: sha, aheadBy: 0, behindBy: 0 };
 }
@@ -317,6 +334,7 @@ async function doReconcile(project: Project, deps: ReconcileDeps): Promise<Recon
       });
     }
     deps.broadcast({ type: 'git_host_mirror', projectId: project.id, status: 'pulled', branch });
+    notifyBranchMoved(project, branch, deps);
     // Hub fast-forwarded to GitHub's tip → both sides are now at githubSha.
     return finalize(project, deps, dataDir, syncedResult('pulled', githubSha));
   }
@@ -403,6 +421,7 @@ async function doReconcile(project: Project, deps: ReconcileDeps): Promise<Recon
   // Push landed on GitHub → now fast-forward the served Hub ref onto it.
   try {
     await git(['-C', repoPath, 'update-ref', `refs/heads/${branch}`, mergeCommit, hubSha]);
+    notifyBranchMoved(project, branch, deps);
   } catch {
     // Extremely rare: a concurrent session push moved the Hub ref between
     // our read and here, so the compare-and-swap failed. GitHub already
@@ -467,6 +486,7 @@ function finalize(
 export function startMirrorReconcilePoller(deps: {
   getProjects: () => Project[];
   broadcast: (data: Record<string, unknown>) => void;
+  onBranchMoved?: ReconcileDeps['onBranchMoved'];
   intervalMs?: number;
 }): () => void {
   const envMs = Number.parseInt(process.env.GIT_HOST_MIRROR_POLL_MS ?? '', 10);
@@ -481,7 +501,10 @@ export function startMirrorReconcilePoller(deps: {
       for (const project of deps.getProjects()) {
         if (!mirrorPolicy(project).enabled) continue;
         try {
-          await reconcileMirror(project, { broadcast: deps.broadcast });
+          await reconcileMirror(project, {
+            broadcast: deps.broadcast,
+            onBranchMoved: deps.onBranchMoved,
+          });
         } catch (err: unknown) {
           console.warn(
             `[git-host] reconcile poll failed for ${project.id}: ${
