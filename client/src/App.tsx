@@ -58,6 +58,7 @@ import {
   desktopRunFinalizeBlock,
   isDesktopRunnerStatusEvent,
   publishDesktopRunnerStatus,
+  sessionTerminalAvailable,
 } from '@shared/utils/desktopRunSession';
 import {
   bulkEpicCloseConfirmMessage,
@@ -346,6 +347,7 @@ import { shouldSuppressToast } from './utils/toastPolicy';
 import {
   canCompleteInstanceOnboarding,
   getAuthRecord,
+  isHostedTerminalEnabled,
   isLocalBundledDeployment,
 } from './utils/auth';
 import { createRefreshScheduler, kanbanEventTargetsProject } from '@shared/utils/kanbanRefresh';
@@ -5835,7 +5837,9 @@ function HubApp({
   const terminalExplicitChoice: boolean | undefined = activeSessionId
     ? terminalPaneOpenBySession[activeSessionId]
     : undefined;
-  const terminalRequested = terminalExplicitChoice === true;
+  // With the terminal turned off there is nothing to show: no pane, toggle or tab.
+  const terminalAvailable = sessionTerminalAvailable(activeSession, isHostedTerminalEnabled());
+  const terminalRequested = terminalAvailable && terminalExplicitChoice === true;
   // Read once per session switch: later choices also land in
   // `terminalPaneOpenBySession`, which takes precedence over the saved value.
   const savedTerminalPaneChoice = useMemo(
@@ -5843,6 +5847,7 @@ function HubApp({
     [activeSessionId],
   );
   const terminalDefaultOpen =
+    terminalAvailable &&
     terminalExplicitChoice === undefined &&
     !isSessionConsultModeEnabled(activeSession) &&
     resolveTerminalDefaultOpen({
@@ -7149,7 +7154,10 @@ function HubApp({
   const sessionConsultActive = isSessionConsultModeEnabled(activeSession);
   // The Code view docks the session terminal under the code, beside the chat.
   const codeViewTerminal =
-    codeView.changesOnScreen && !chatProjectIsWorkflow && !sessionConsultActive;
+    codeView.changesOnScreen &&
+    !chatProjectIsWorkflow &&
+    !sessionConsultActive &&
+    terminalAvailable;
   // An in-place local folder session has no branch to pick and nothing for
   // Finalize to ship: the user's own git owns the folder.
   const sessionShipControlsHidden =
@@ -7181,7 +7189,7 @@ function HubApp({
   // Mirrors the Terminal toggle button's own availability rules — no terminal
   // to send to means no button in the transcript.
   const runInTerminalHandler =
-    activeSessionId && !chatProjectIsWorkflow && !sessionConsultActive
+    activeSessionId && !chatProjectIsWorkflow && !sessionConsultActive && terminalAvailable
       ? runCommandInSessionTerminal
       : null;
 
@@ -10655,7 +10663,10 @@ function HubApp({
                                   icon: SquareTerminal,
                                   title:
                                     'Shared session terminal — docks under preview when one is running',
-                                  hidden: chatProjectIsWorkflow || sessionConsultActive,
+                                  hidden:
+                                    chatProjectIsWorkflow ||
+                                    sessionConsultActive ||
+                                    !terminalAvailable,
                                   pressed: terminalOpen,
                                   onSelect: () => {
                                     const opening = !terminalOpen;
@@ -10935,7 +10946,7 @@ function HubApp({
                           }));
                         }}
                         terminal={
-                          !chatProjectIsWorkflow && !sessionConsultActive ? (
+                          !chatProjectIsWorkflow && !sessionConsultActive && terminalAvailable ? (
                             <Suspense
                               fallback={
                                 <div className="flex h-full items-center justify-center">

@@ -450,6 +450,7 @@ describe('GET /api/auth/status', () => {
       apiKeyConfigured: false,
       needsMigration: false,
       activeOrgIsLocal: false,
+      hostedTerminal: false,
     });
   });
 
@@ -468,6 +469,7 @@ describe('GET /api/auth/status', () => {
       apiKeyConfigured: false,
       needsMigration: false,
       activeOrgIsLocal: false,
+      hostedTerminal: false,
     });
   });
 
@@ -489,6 +491,25 @@ describe('GET /api/auth/status', () => {
       role: 'Owner',
     });
     expect(res.body.username).toBeUndefined();
+  });
+});
+
+describe('GET /api/auth/status — hostedTerminal field', () => {
+  const originalFlag = process.env.AGENT_HUB_HOSTED_TERMINAL;
+  afterEach(() => {
+    if (originalFlag === undefined) delete process.env.AGENT_HUB_HOSTED_TERMINAL;
+    else process.env.AGENT_HUB_HOSTED_TERMINAL = originalFlag;
+  });
+
+  it('follows AGENT_HUB_HOSTED_TERMINAL so clients can hide a disabled terminal', async () => {
+    process.env.AGENT_HUB_HOSTED_TERMINAL = 'off';
+    let res = await supertest(buildApp()).get('/api/auth/status');
+    expect(res.status).toBe(200);
+    expect(res.body.hostedTerminal).toBe(false);
+
+    process.env.AGENT_HUB_HOSTED_TERMINAL = 'on';
+    res = await supertest(buildApp()).get('/api/auth/status');
+    expect(res.body.hostedTerminal).toBe(true);
   });
 });
 

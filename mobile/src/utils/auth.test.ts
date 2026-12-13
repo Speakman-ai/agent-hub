@@ -31,6 +31,7 @@ import {
   login,
   setup,
   getAuthStatus,
+  isHostedTerminalEnabled,
   logout,
   completeMfaLogin,
   forgotPassword,
@@ -709,5 +710,33 @@ describe('logout against a server that never answers', () => {
       globalThis.fetch = realFetch;
       vi.useRealTimers();
     }
+  });
+
+  describe('hostedTerminal from /auth/status', () => {
+    it("keeps each server's setting when probes finish out of order", async () => {
+      const realFetch = globalThis.fetch;
+      const finish: Record<string, () => void> = {};
+      globalThis.fetch = vi.fn(
+        (url: string) =>
+          new Promise((r) => {
+            const hosted = url.startsWith('https://a.example');
+            finish[hosted ? 'a' : 'b'] = () =>
+              r({ ok: true, json: async () => ({ hostedTerminal: hosted }) });
+          }),
+      ) as any;
+      try {
+        const probeA = getAuthStatus('https://a.example/api', { timeoutMs: 0 });
+        const probeB = getAuthStatus('https://b.example/api', { timeoutMs: 0 });
+        finish.b();
+        await probeB;
+        finish.a();
+        await probeA;
+        expect(isHostedTerminalEnabled('https://b.example/api')).toBe(false);
+        expect(isHostedTerminalEnabled('https://a.example/api/')).toBe(true);
+        expect(isHostedTerminalEnabled('https://never-probed.example/api')).toBe(true);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    });
   });
 });

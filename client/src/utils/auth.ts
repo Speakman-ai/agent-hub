@@ -63,6 +63,20 @@ export function isLocalBundledDeployment() {
   return _isLocalBundledDeployment;
 }
 
+// Assumed on until /auth/status says otherwise, so a server that predates the
+// field keeps its terminal.
+let _hostedTerminal = true;
+
+/** Called by AuthGate with the `/auth/status` `hostedTerminal` field. */
+export function setHostedTerminal(val: unknown) {
+  _hostedTerminal = val !== false;
+}
+
+/** Whether the server opens terminals for sessions it runs itself. */
+export function isHostedTerminalEnabled() {
+  return _hostedTerminal;
+}
+
 function safeGet() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

@@ -44,6 +44,16 @@ describe('sessionPanelsBarChips', () => {
     expect(chips.find((c) => c.key === 'terminal')).toMatchObject({ open: false, disabled: true });
   });
 
+  it('leaves the terminal out entirely when it is turned off', () => {
+    const chips = sessionPanelsBarChips({
+      ...base,
+      terminalAvailable: false,
+      open: { terminal: true, browser: true },
+    });
+    expect(chips.length).toBeGreaterThan(0);
+    expect(chips.some((c) => c.key === 'terminal')).toBe(false);
+  });
+
   it('is empty in the full-mode Hub session', () => {
     expect(sessionPanelsBarChips({ ...base, hubSession: true, open: { browser: true } })).toEqual(
       [],

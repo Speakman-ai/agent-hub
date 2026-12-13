@@ -101,7 +101,11 @@ vi.mock('../utils/api', () => {
   );
   return { api };
 });
-vi.mock('../utils/auth', () => ({ getAuthRecord: () => null }));
+vi.mock('../utils/auth', () => ({
+  getAuthRecord: () => null,
+  isHostedTerminalEnabled: () => true,
+  subscribeHostedTerminal: () => () => {},
+}));
 
 const session = {
   id: 's1',

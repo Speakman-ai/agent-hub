@@ -10,6 +10,7 @@ import {
   epicManagerWaitLabel,
   isDesktopRunnerStatusEvent,
   runsOnLabel,
+  sessionTerminalAvailable,
 } from './desktopRunSession';
 
 const desktop = {
@@ -22,6 +23,13 @@ const desktop = {
 };
 
 describe('desktop-run session helpers', () => {
+  it('has a terminal when the Hub allows one or the shell is on a desktop', () => {
+    expect(sessionTerminalAvailable({ runner_kind: null }, true)).toBe(true);
+    expect(sessionTerminalAvailable({ runner_kind: null }, false)).toBe(false);
+    expect(sessionTerminalAvailable(null, false)).toBe(false);
+    expect(sessionTerminalAvailable(desktop, false)).toBe(true);
+  });
+
   it('labels only desktop-run sessions', () => {
     expect(runsOnLabel(desktop)).toBe('Runs on Alice Mac');
     expect(runsOnLabel({ runner_kind: null })).toBeNull();

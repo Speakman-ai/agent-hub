@@ -44,6 +44,7 @@ import {
 } from '../auth-store.js';
 import { requireRole, hasAtLeastRole, parseRole, type Role } from '../roles.js';
 import { isAgentRequest, isLocalBundledServer, type AuthenticatedRequest } from '../auth.js';
+import { isHostedTerminalEnabled } from '../terminal/hosted-terminal.js';
 import { ensureDevEmailUser } from '../dev-email-user.js';
 import { getActiveOrgId, getOrg } from '../orgs.js';
 import { adoptLocalOrgGithubConnection } from '../github-connection-user.js';
@@ -256,6 +257,11 @@ registerPath({
             apiKeyConfigured: z.boolean(),
             needsMigration: z.boolean(),
             activeOrgIsLocal: z.boolean(),
+            hostedTerminal: z
+              .boolean()
+              .describe(
+                'Whether this server opens session terminals on its own host. When false, clients hide the terminal except for desktop-run sessions.',
+              ),
             devAutoLogin: z
               .object({
                 token: z.string(),
@@ -2606,6 +2612,7 @@ export default function createAuthRoutes(options: AuthRoutesOptions = {}): Route
       apiKeyConfigured,
       needsMigration,
       activeOrgIsLocal,
+      hostedTerminal: isHostedTerminalEnabled(),
       ...(devAutoLogin ? { devAutoLogin } : {}),
     });
   });
