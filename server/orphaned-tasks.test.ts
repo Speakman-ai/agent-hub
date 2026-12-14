@@ -134,3 +134,55 @@ describe('orphaned task recovery', () => {
     expect(f.recover()).toEqual([]);
   });
 });
+
+describe('orphan whose output already reached the transcript', () => {
+  function assistantMessages(f: ReturnType<typeof fixture>): string[] {
+    return (
+      f.db
+        .prepare(
+          "SELECT content FROM messages WHERE session_id = 'original' AND role = 'assistant'",
+        )
+        .all() as Array<{ content: string }>
+    ).map((m) => m.content);
+  }
+
+  it('leaves the saved partial out of the notice and tells the agent not to repeat it', () => {
+    const f = fixture(false, false);
+    f.interrupt();
+    // The turn's partial was saved under the turn's own message id.
+    f.stmts.addMessage.run(
+      'message',
+      'original',
+      'assistant',
+      'Implementation in progress',
+      'grok-cli',
+      'grok-4.6',
+      null,
+      null,
+      'agent',
+      'Dev',
+      null,
+    );
+
+    const resumes = f.recover();
+    expect(resumes.map((r) => r.sessionId)).toEqual(['original']);
+    expect(resumes[0].content).toContain('Do not repeat it');
+    const messages = assistantMessages(f);
+    expect(messages.filter((m) => m.includes('Implementation in progress'))).toHaveLength(1);
+    const notice = messages.find((m) => m.includes('Resuming automatically'));
+    expect(notice).toBeDefined();
+    expect(notice).not.toContain('Partial output before interruption');
+  });
+
+  it('still shows a crash partial that never reached the transcript', () => {
+    const f = fixture(false, false);
+    f.interrupt();
+
+    const resumes = f.recover();
+    expect(resumes).toHaveLength(1);
+    expect(resumes[0].content).not.toContain('Do not repeat it');
+    expect(assistantMessages(f)).toEqual([
+      expect.stringContaining('Partial output before interruption:\nImplementation in progress'),
+    ]);
+  });
+});

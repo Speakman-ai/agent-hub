@@ -397,6 +397,7 @@ import {
   consumeSessionTermination,
   finalizeChatRunAfterTermination,
   broadcastRunTerminated,
+  isTurnCompletingEvent,
   formatChatExitLog,
   markSessionTermination,
   resolveChatTerminationOnClose,
@@ -6116,6 +6117,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // until the user answers. The close handler treats that stop as a clean
       // turn end rather than a cancel.
       let haltedForUserInput = false;
+      // The engine reported its final `result`: the turn finished, even if the
+      // CLI was signalled afterwards.
+      let turnResultSeen = false;
       // The parsers lift well-formed ask fences out of the text into
       // `ask_user_question` events, so the saved text alone can't show them.
       let askedUserThisTurn = false;
@@ -6778,6 +6782,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // and an `error` event into `{type:'unknown', text:"codex error: ..."}`.
         // Without this, the close handler only sees stderr — which for Codex
         // is usually just the "Reading additional input from stdin..." notice.
+        if (isTurnCompletingEvent(event)) turnResultSeen = true;
         if (event.type === 'result' && event.isError && event.text) {
           if (!streamErrorMessage) streamErrorMessage = event.text;
         }
@@ -7017,7 +7022,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           });
           return;
         }
-        settleActiveTaskOnClose(S, sessionId, code, signal);
+        settleActiveTaskOnClose(S, sessionId, turnResultSeen);
 
         // If spawn already failed with ENOENT/EACCES/etc, the 'error' listener
         // has already saved a clearer message. Bail out before we clobber it.
@@ -7071,7 +7076,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
         const assembled = (finalText || partialFallback).trim();
 
-        let termination = resolveChatTerminationOnClose(sessionId, code, signal);
+        let termination = resolveChatTerminationOnClose(sessionId, code, signal, {
+          turnCompleted: turnResultSeen,
+        });
         // Our own awaiting-input stop is recorded as no reason (`unknown_signal`).
         // A real Stop / interrupt that raced it keeps its recorded reason and
         // still takes the cancel path.
