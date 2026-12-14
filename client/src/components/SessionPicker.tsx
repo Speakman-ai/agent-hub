@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, Laptop, MessageSquare, Plus, Search } from 'lucide-react';
 import TopBarMenu from './TopBarMenu';
+import { hubAgentBaseId } from '@shared/utils/sessionRunSections';
 import { LOCAL_LINKED_SESSION_TOOLTIP } from '../utils/sessionDerivedState';
 
 export interface PickerSession {
@@ -15,17 +16,38 @@ export interface PickerSession {
   created_at?: string | null;
   /** A linked project's local session, the sidebar's Local section. */
   local?: boolean;
+  hub_runner_session?: boolean | null;
+}
+
+/**
+ * This computer's runner copy of a Hub session: a marked row under a local
+ * agent. The Hub row of the same session carries its real name, so the copy
+ * (always named 'Cloud session') is left out, as the sidebar does.
+ */
+function isRunnerCopy(session: PickerSession): boolean {
+  return session.hub_runner_session === true && !hubAgentBaseId(session.agent_id ?? null);
 }
 
 function stamp(session: PickerSession): string {
   return session.last_message_at || session.updated_at || session.created_at || '';
 }
 
-/** Most recent first; one row per session id. */
-export function sortSessionsForPicker(sessions: PickerSession[]): PickerSession[] {
+/**
+ * Most recent first; one row per session id. Runner copies are dropped
+ * unless the copy is the session in view.
+ */
+export function sortSessionsForPicker(
+  sessions: PickerSession[],
+  activeSessionId: string | null = null,
+): PickerSession[] {
   const byId = new Map<string, PickerSession>();
   for (const session of sessions) {
-    if (session?.id && !byId.has(session.id)) byId.set(session.id, session);
+    if (!session?.id || isRunnerCopy(session)) continue;
+    if (!byId.has(session.id)) byId.set(session.id, session);
+  }
+  if (activeSessionId && !byId.has(activeSessionId)) {
+    const active = sessions.find((s) => s?.id === activeSessionId);
+    if (active) byId.set(active.id, active);
   }
   return [...byId.values()].sort((a, b) => stamp(b).localeCompare(stamp(a)));
 }
@@ -55,7 +77,10 @@ export function SessionPickList({
   autoFocus?: boolean;
 }) {
   const [query, setQuery] = useState('');
-  const sorted = useMemo(() => sortSessionsForPicker(sessions), [sessions]);
+  const sorted = useMemo(
+    () => sortSessionsForPicker(sessions, activeSessionId),
+    [sessions, activeSessionId],
+  );
   const shown = filterSessionsForPicker(sorted, query).slice(0, limit);
   return (
     <div data-testid="session-pick-list">
