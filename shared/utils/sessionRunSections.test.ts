@@ -3,6 +3,7 @@ import {
   defaultSessionPlace,
   hubAgentBaseId,
   hubUnavailableReason,
+  linkedAgentPairs,
   pairLinkedAgents,
   sectionRowsFor,
   sessionRunSections,
@@ -240,6 +241,44 @@ describe('sessionRunSections', () => {
       { agent: hubQa, localAgent: null },
       { agent: extra, localAgent: null },
     ]);
+  });
+
+  it("pairs a local dev agent whose id differs from the Hub dev agent's", () => {
+    const hubDev = { id: 'hub~0123456789ab~acme-app-dev', role: 'dev' };
+    const hubQa = { id: 'hub~0123456789ab~acme-app-qa', role: 'qa' };
+    const dev = { id: 'acmeapp-dev', local: true, role: 'dev' };
+    expect(pairLinkedAgents([hubDev, hubQa, dev])).toEqual([
+      { agent: hubDev, localAgent: dev },
+      { agent: hubQa, localAgent: null },
+    ]);
+    expect(linkedAgentPairs([hubDev, hubQa, dev])).toEqual(new Map([[hubDev.id, dev.id]]));
+  });
+
+  it('prefers an exact id match and pairs by role only one dev with one dev', () => {
+    const hubA = { id: 'hub~0123456789ab~a-dev', role: 'dev' };
+    const hubB = { id: 'hub~0123456789ab~b-dev', role: 'dev' };
+    const a = { id: 'a-dev', local: true, role: 'dev' };
+    const other = { id: 'other-dev', local: true, role: 'dev' };
+    // a-dev matches exactly, so other-dev pairs with the one Hub dev left.
+    expect(linkedAgentPairs([hubA, hubB, a, other])).toEqual(
+      new Map([
+        [hubA.id, a.id],
+        [hubB.id, other.id],
+      ]),
+    );
+    // Two unmatched Hub devs: no guess.
+    expect(linkedAgentPairs([hubA, hubB, other])).toEqual(new Map());
+  });
+
+  it('pairs the same way from the full agent list as from the sidebar rows', () => {
+    const hubDev = { id: 'hub~0123456789ab~acme-app-dev', role: 'dev' };
+    const hubOld = { id: 'hub~0123456789ab~acme-old-dev', role: 'dev', active: false };
+    const dev = { id: 'acmeapp-dev', local: true, role: 'dev' };
+    const all = [hubDev, hubOld, dev];
+    const shown = [hubDev, dev];
+    expect(linkedAgentPairs(all)).toEqual(new Map([[hubDev.id, dev.id]]));
+    expect(linkedAgentPairs(all)).toEqual(linkedAgentPairs(shown));
+    expect(pairLinkedAgents(shown)).toEqual([{ agent: hubDev, localAgent: dev }]);
   });
 });
 

@@ -14,7 +14,7 @@ const COLOR = '#6b7280';
 export function buildLinkedProjectRow(row: NewLinkedProjectRow): Project {
   const dataDir = getProjectDataDir(row.id);
   const agent: Agent = {
-    id: `${row.id}-dev`,
+    id: row.agentId || `${row.id}-dev`,
     name: `${row.name} Dev`,
     engine: row.engine,
     systemPrompt: `You work on ${row.name}. Edit files in the session folder.`,

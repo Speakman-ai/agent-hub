@@ -3,6 +3,7 @@ import {
   isOtherPersonsMachine,
   type DesktopRunSessionFields,
 } from './desktopRunSession';
+import { isSidebarHiddenAgent } from './sidebarAgents';
 
 export interface SectionSession extends DesktopRunSessionFields {
   id: string;
@@ -205,23 +206,67 @@ export function hubAgentBaseId(agentId: string | null | undefined): string | nul
   return m ? m[1] : null;
 }
 
+type LinkedAgent = {
+  id: string;
+  local?: boolean | null;
+  role?: string | null;
+  active?: boolean | null;
+};
+
+/** Agents that get a sidebar row: active and not a helper with its own page. */
+function pairable(agent: LinkedAgent): boolean {
+  return agent.active !== false && !isSidebarHiddenAgent(agent);
+}
+
 /**
- * A linked project's agent rows: each Hub agent with the local agent of the
- * same id (shown in its Local section), then local agents with no Hub
- * counterpart on their own rows. A matched local agent gets no row of its own.
+ * Which local agent each Hub agent of a linked project holds, by Hub agent id.
+ * The local agent of the same id first. Failing that, the project's one
+ * unmatched local dev agent goes with its one unmatched Hub dev agent: a
+ * project added before local agents took the Hub dev agent's id has its local
+ * agent named `<project>-dev`, and renaming it would orphan its sessions.
+ * Only agents the sidebar shows take part, so a caller holding the whole agent
+ * list gets the same pairs as the sidebar.
  */
-export function pairLinkedAgents<A extends { id: string; local?: boolean | null }>(
-  agents: readonly A[],
-): Array<{ agent: A; localAgent: A | null }> {
-  const locals = new Map(agents.filter((a) => a.local).map((a) => [a.id, a]));
-  const paired = new Set<string>();
-  const rows: Array<{ agent: A; localAgent: A | null }> = [];
+export function linkedAgentPairs(all: readonly LinkedAgent[]): Map<string, string> {
+  const agents = all.filter(pairable);
+  const pairs = new Map<string, string>();
+  const localIds = new Set(agents.filter((a) => a.local).map((a) => a.id));
+  const used = new Set<string>();
   for (const agent of agents) {
     if (agent.local) continue;
     const base = hubAgentBaseId(agent.id);
-    const localAgent = (base && locals.get(base)) || null;
-    if (localAgent) paired.add(localAgent.id);
-    rows.push({ agent, localAgent });
+    if (base && localIds.has(base) && !used.has(base)) {
+      pairs.set(agent.id, base);
+      used.add(base);
+    }
+  }
+  const hubDevs = agents.filter(
+    (a) => !a.local && a.role === 'dev' && hubAgentBaseId(a.id) && !pairs.has(a.id),
+  );
+  const localDevs = agents.filter((a) => a.local && a.role === 'dev' && !used.has(a.id));
+  if (hubDevs.length === 1 && localDevs.length === 1) {
+    pairs.set(hubDevs[0].id, localDevs[0].id);
+  }
+  return pairs;
+}
+
+/**
+ * A linked project's agent rows: each Hub agent with the local agent it holds
+ * (see `linkedAgentPairs`, shown in its Local section), then local agents with
+ * no Hub counterpart on their own rows. A matched local agent gets no row of
+ * its own.
+ */
+export function pairLinkedAgents<A extends LinkedAgent>(
+  agents: readonly A[],
+): Array<{ agent: A; localAgent: A | null }> {
+  const pairs = linkedAgentPairs(agents);
+  const locals = new Map(agents.filter((a) => a.local).map((a) => [a.id, a]));
+  const paired = new Set(pairs.values());
+  const rows: Array<{ agent: A; localAgent: A | null }> = [];
+  for (const agent of agents) {
+    if (agent.local) continue;
+    const localId = pairs.get(agent.id);
+    rows.push({ agent, localAgent: (localId && locals.get(localId)) || null });
   }
   for (const agent of locals.values()) {
     if (!paired.has(agent.id)) rows.push({ agent, localAgent: null });

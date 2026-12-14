@@ -9,6 +9,7 @@ import createLocalProjectLinkRoutes from './local-project-link.js';
 import { getDb } from '../db.js';
 import { getLinkTransfer } from '../project-link-transfer.js';
 import { gatewayLinkFor } from '../hub-gateway.js';
+import { buildLinkedProjectRow } from '../linked-project-row.js';
 import { setRemoteHubBridge, type RemoteHub, type RemoteHubBridge } from '../remote-hubs.js';
 import type { Project } from '../types.js';
 
@@ -515,24 +516,26 @@ describe('remote project repo source', () => {
 describe('POST /api/local/linked-projects', () => {
   let projects: Project[];
 
-  function makeCreateApp() {
+  function makeCreateApp(opts: { real?: boolean; takenAgents?: string[] } = {}) {
     const app = express();
     app.use(express.json());
     app.use(
       createLocalProjectLinkRoutes({
         findProject: (id) => projects.find((p) => p.id === id) ?? null,
         getProjects: () => projects,
-        findAgent: () => null,
+        findAgent: (id) => (opts.takenAgents?.includes(id) ? ({ id } as never) : null),
         saveProjects,
         broadcast,
-        buildProject: (row) =>
-          ({
-            id: row.id,
-            name: row.name,
-            cwd: row.cwd,
-            ahw: `/data/${row.id}`,
-            agents: [{ id: `${row.id}-dev`, role: 'dev', engine: row.engine }],
-          }) as unknown as Project,
+        buildProject: opts.real
+          ? buildLinkedProjectRow
+          : (row) =>
+              ({
+                id: row.id,
+                name: row.name,
+                cwd: row.cwd,
+                ahw: `/data/${row.id}`,
+                agents: [{ id: `${row.id}-dev`, role: 'dev', engine: row.engine }],
+              }) as unknown as Project,
       }),
     );
     return app;
@@ -578,6 +581,36 @@ describe('POST /api/local/linked-projects', () => {
     expect(again.body.code).toBe('already_added');
     expect(again.body.projectId).toBe('acme');
     expect(projects).toHaveLength(1);
+  });
+
+  it("names the local dev agent after the Hub project's dev agent", async () => {
+    remoteEntry = {
+      id: 'acmeapp',
+      name: 'Acme App',
+      agents: [
+        { id: 'acme-app-qa', role: 'qa' },
+        { id: 'acme-app-dev', role: 'dev' },
+      ],
+    };
+    const res = await request(makeCreateApp({ real: true }))
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acmeapp' });
+    expect(res.status).toBe(201);
+    expect(res.body.project.id).toBe('acmeapp');
+    expect(res.body.project.agents.map((a: { id: string }) => a.id)).toEqual(['acme-app-dev']);
+  });
+
+  it('falls back to <project>-dev when the Hub dev agent id is taken locally', async () => {
+    remoteEntry = {
+      id: 'acmeapp',
+      name: 'Acme App',
+      agents: [{ id: 'acme-app-dev', role: 'dev' }],
+    };
+    const res = await request(makeCreateApp({ real: true, takenAgents: ['acme-app-dev'] }))
+      .post('/api/local/linked-projects')
+      .send({ hubId: 'h1', remoteProjectId: 'acmeapp' });
+    expect(res.status).toBe(201);
+    expect(res.body.project.agents.map((a: { id: string }) => a.id)).toEqual(['acmeapp-dev']);
   });
 
   it('picks a free id when the remote id is taken locally', async () => {

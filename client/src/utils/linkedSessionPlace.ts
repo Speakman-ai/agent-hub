@@ -1,7 +1,7 @@
 import {
   defaultSessionPlace,
-  hubAgentBaseId,
   hubUnavailableReason,
+  linkedAgentPairs,
   type LinkedHubStatus,
   type SessionPlace,
 } from '@shared/utils/sessionRunSections';
@@ -32,7 +32,12 @@ export function resolveNewSessionTarget({
   place,
 }: {
   agentId: string;
-  agents: ReadonlyArray<{ id: string; local?: boolean | null }>;
+  agents: ReadonlyArray<{
+    id: string;
+    local?: boolean | null;
+    role?: string | null;
+    active?: boolean | null;
+  }>;
   linkedDesktop: boolean;
   hubStatus: LinkedHubStatus | null | undefined;
   hub?: string | null;
@@ -41,20 +46,20 @@ export function resolveNewSessionTarget({
   if (!linkedDesktop) return { agentId, place: null, blocked: null };
   const wanted = place ?? defaultSessionPlace(hubStatus);
   const agent = agents.find((a) => a.id === agentId);
+  const pairs = linkedAgentPairs(agents);
   if (agent?.local) {
     // With no place named, a local agent's Hub counterpart takes the session
     // while the Hub answers; a local agent with no counterpart stays local.
-    const hubAgent =
+    const hubAgentId =
       wanted === 'hub' && !place
-        ? agents.find((a) => !a.local && hubAgentBaseId(a.id) === agentId)
+        ? [...pairs].find(([, localId]) => localId === agentId)?.[0]
         : undefined;
-    if (hubAgent) return { agentId: hubAgent.id, place: 'hub', blocked: null };
+    if (hubAgentId) return { agentId: hubAgentId, place: 'hub', blocked: null };
     return { agentId, place: 'local', blocked: null };
   }
-  const base = hubAgentBaseId(agentId);
-  const localAgent = base ? agents.find((a) => a.local && a.id === base) : undefined;
-  if (wanted === 'local' && localAgent) {
-    return { agentId: localAgent.id, place: 'local', blocked: null };
+  const localAgentId = pairs.get(agentId);
+  if (wanted === 'local' && localAgentId) {
+    return { agentId: localAgentId, place: 'local', blocked: null };
   }
   return { agentId, place: 'hub', blocked: hubUnavailableReason(hubStatus, hub) };
 }

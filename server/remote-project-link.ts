@@ -268,6 +268,8 @@ export interface RemoteProjectInfo {
   cloneUrl: string | null;
   /** `owner/repo` as the remote project spells it. GitHub source only. */
   githubRepo: string | null;
+  /** Id of the remote project's dev agent, or null when it has none. */
+  devAgentId: string | null;
 }
 
 /** A link's repo source; links saved before GitHub links existed are Hub-hosted. */
@@ -334,8 +336,15 @@ export async function fetchRemoteProjectInfo(
 ): Promise<RemoteProjectInfo> {
   const list = await remoteJson(hub, '/api/projects');
   const entry = (Array.isArray(list) ? list : []).find(
-    (p): p is { id: string; name?: unknown; githubRepo?: unknown; repoUrl?: unknown } =>
-      !!p && (p as { id?: unknown }).id === remoteProjectId,
+    (
+      p,
+    ): p is {
+      id: string;
+      name?: unknown;
+      githubRepo?: unknown;
+      repoUrl?: unknown;
+      agents?: unknown;
+    } => !!p && (p as { id?: unknown }).id === remoteProjectId,
   );
   if (!entry) {
     throw new ProjectLinkError(
@@ -360,7 +369,29 @@ export async function fetchRemoteProjectInfo(
     cloneUrl:
       hubHosted && typeof status?.cloneUrl === 'string' ? stripUserinfo(status.cloneUrl) : null,
     githubRepo: github ? `${github.owner}/${github.repo}` : null,
+    devAgentId: devAgentIdOf(entry.agents, remoteProjectId),
   };
+}
+
+const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/**
+ * The dev agent of a remote project's agent list: `<project>-dev` when it is
+ * one, else the first agent with role `dev`. Ids that would not make a safe
+ * folder name are skipped.
+ */
+function devAgentIdOf(agents: unknown, projectId: string): string | null {
+  const devs = (Array.isArray(agents) ? agents : [])
+    .filter(
+      (a): a is { id: string } =>
+        !!a &&
+        typeof (a as { id?: unknown }).id === 'string' &&
+        (a as { role?: unknown }).role === 'dev' &&
+        AGENT_ID_RE.test((a as { id: string }).id) &&
+        !(a as { id: string }).id.includes('..'),
+    )
+    .map((a) => a.id);
+  return devs.find((id) => id === `${projectId}-dev`) ?? devs[0] ?? null;
 }
 
 export interface RemoteRepoSourceInfo {
@@ -1108,6 +1139,11 @@ export interface NewLinkedProjectRow {
   /** Empty when the project has no folder on this computer. */
   cwd: string;
   engine: string;
+  /**
+   * Id for the local dev agent: the Hub project's dev agent id, so the Hub
+   * agent's row holds it. Omitted when the Hub has none or the id is taken.
+   */
+  agentId?: string;
 }
 
 export interface CreateLinkedDeps extends LinkDeps {
@@ -1264,11 +1300,17 @@ async function createLinkedProjectNow(
     project = existing;
     created = false;
   } else {
+    const id = projectIdFor(info.id, deps.idTaken);
+    const agentId =
+      info.devAgentId && info.devAgentId !== id && !deps.idTaken(info.devAgentId)
+        ? info.devAgentId
+        : null;
     project = deps.buildProject({
-      id: projectIdFor(info.id, deps.idTaken),
+      id,
       name: info.name,
       cwd: folder ?? '',
       engine: input.engine?.trim() || 'claude-code',
+      ...(agentId ? { agentId } : {}),
     });
     project.workInPlace = true;
     project.remoteLink = remoteLink;
