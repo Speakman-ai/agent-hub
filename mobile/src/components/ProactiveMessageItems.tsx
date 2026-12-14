@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import type { ProactiveMessageItem } from '@shared/utils/proactiveChannelMessage';
+import {
+  PROACTIVE_MESSAGE_ITEM_ACTION_LABELS,
+  type ProactiveMessageItem,
+} from '@shared/utils/proactiveChannelMessage';
 import type { ProactiveOfferAction } from '@shared/utils/serverAgentProactive';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
@@ -18,7 +21,13 @@ import {
  * items; this adds the buttons. Server updates arrive as new message
  * metadata (`server_agent_proactive_message`).
  */
-export default function ProactiveMessageItems({ message }: { message: any }) {
+export default function ProactiveMessageItems({
+  message,
+  onOpenSession,
+}: {
+  message: any;
+  onOpenSession?: (agentId: string, sessionId: string) => void;
+}) {
   const meta = useMemo(() => proactiveMetadataOf(message), [message]);
   const [local, setLocal] = useState<Record<string, ProactiveMessageItem>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -47,6 +56,29 @@ export default function ProactiveMessageItems({ message }: { message: any }) {
     }
   };
 
+  // Following the session link means the user is handling it, so an open
+  // item closes. Navigation never waits on the close. An item without an
+  // agent (the server could not resolve one) looks it up from the session row.
+  const openLinkedSession = async (item: ProactiveMessageItem) => {
+    const sessionId = item.sessionId;
+    if (!sessionId || !onOpenSession) return;
+    let agentId = item.agentId;
+    if (!agentId) {
+      try {
+        const row = (await api.getSession(sessionId)) as { agent_id?: unknown } | null;
+        agentId = typeof row?.agent_id === 'string' && row.agent_id ? row.agent_id : null;
+      } catch {
+        agentId = null;
+      }
+      if (!agentId) {
+        setError('That session is no longer available.');
+        return;
+      }
+    }
+    if (item.status === 'open' && busy !== item.offerId) void act(item, 'open');
+    onOpenSession(agentId, sessionId);
+  };
+
   return (
     <View testID={`proactive-items-${message.id}`} style={styles.wrap}>
       {meta.items.map((serverItem) => {
@@ -59,6 +91,16 @@ export default function ProactiveMessageItems({ message }: { message: any }) {
             <Text style={styles.title} numberOfLines={2}>
               {item.title}
             </Text>
+            {item.sessionId && onOpenSession ? (
+              <Pressable
+                testID={`proactive-item-open-session-${item.offerId}`}
+                accessibilityRole="link"
+                accessibilityLabel={PROACTIVE_MESSAGE_ITEM_ACTION_LABELS.open}
+                onPress={() => void openLinkedSession(item)}
+              >
+                <Text style={styles.link}>{PROACTIVE_MESSAGE_ITEM_ACTION_LABELS.open}</Text>
+              </Pressable>
+            ) : null}
             {statusText ? (
               <Text testID={`proactive-item-status-${item.offerId}`} style={styles.status}>
                 {statusText}
@@ -108,6 +150,7 @@ const styles = StyleSheet.create({
   },
   title: { color: colors.gray100, fontSize: 13, fontWeight: '600' },
   status: { color: colors.gray500, fontSize: 12 },
+  link: { color: colors.blue400, fontSize: 12, fontWeight: '600' },
   buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   button: {
     borderRadius: 999,

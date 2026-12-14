@@ -10,7 +10,8 @@ vi.mock('react-native', () => ({
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 
 const actOnServerAgentOffer = vi.hoisted(() => vi.fn());
-vi.mock('../utils/api', () => ({ api: { actOnServerAgentOffer } }));
+const getSession = vi.hoisted(() => vi.fn());
+vi.mock('../utils/api', () => ({ api: { actOnServerAgentOffer, getSession } }));
 
 // The production React build has no `act`; load the development one.
 const originalNodeEnv = process.env.NODE_ENV;
@@ -21,7 +22,14 @@ const { default: ProactiveMessageItems } = await import('./ProactiveMessageItems
 process.env.NODE_ENV = originalNodeEnv;
 const act = TestRenderer.act;
 
-const item = (offerId: string, title: string, status = 'open', revision = 1) => ({
+const item = (
+  offerId: string,
+  title: string,
+  status = 'open',
+  revision = 1,
+  sessionId: string | null = null,
+  agentId: string | null = null,
+) => ({
   offerId,
   kind: 'deploy_failed',
   title,
@@ -31,6 +39,8 @@ const item = (offerId: string, title: string, status = 'open', revision = 1) => 
   status,
   revision,
   actionSessionId: null,
+  sessionId,
+  agentId,
 });
 
 function message(items: unknown[]) {
@@ -49,6 +59,66 @@ function has(renderer: ReactTestRenderer, testID: string) {
 describe('ProactiveMessageItems', () => {
   beforeEach(() => {
     actOnServerAgentOffer.mockReset();
+    getSession.mockReset();
+  });
+
+  it('opens the linked session and closes the open item', async () => {
+    actOnServerAgentOffer.mockResolvedValue({});
+    const onOpenSession = vi.fn();
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <ProactiveMessageItems
+          message={message([
+            item('o1', 'Waiting on you', 'open', 1, 's1', 'agent-x'),
+            item('o2', 'Staging failed'),
+          ])}
+          onOpenSession={onOpenSession}
+        />,
+      );
+    });
+    expect(has(renderer, 'proactive-item-open-session-o2')).toBe(false);
+    await act(async () => {
+      renderer.root.findByProps({ testID: 'proactive-item-open-session-o1' }).props.onPress();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('agent-x', 's1');
+    expect(actOnServerAgentOffer).toHaveBeenCalledWith('o1', 'open');
+    const status = renderer.root.findByProps({ testID: 'proactive-item-status-o1' });
+    expect(status.props.children).toBe('Opened');
+  });
+
+  it('links a session item with no agent, resolving the agent from the session', async () => {
+    actOnServerAgentOffer.mockResolvedValue({});
+    getSession.mockImplementation(async (id: string) =>
+      id === 's1' ? { id: 's1', agent_id: 'agent-y' } : Promise.reject(new Error('404')),
+    );
+    const onOpenSession = vi.fn();
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <ProactiveMessageItems
+          message={message([
+            item('o1', 'Waiting on you', 'open', 1, 's1', null),
+            item('o2', 'Stuck', 'open', 1, 'gone', null),
+          ])}
+          onOpenSession={onOpenSession}
+        />,
+      );
+    });
+    expect(has(renderer, 'proactive-item-open-session-o1')).toBe(true);
+    await act(async () => {
+      await renderer.root.findByProps({ testID: 'proactive-item-open-session-o1' }).props.onPress();
+    });
+    expect(getSession).toHaveBeenCalledWith('s1');
+    expect(onOpenSession).toHaveBeenCalledWith('agent-y', 's1');
+    expect(actOnServerAgentOffer).toHaveBeenCalledWith('o1', 'open');
+
+    // A session that no longer exists: no navigation, the item stays open.
+    await act(async () => {
+      await renderer.root.findByProps({ testID: 'proactive-item-open-session-o2' }).props.onPress();
+    });
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(actOnServerAgentOffer).toHaveBeenCalledTimes(1);
   });
 
   it('shows the three actions on each open item and nothing for a plain message', async () => {

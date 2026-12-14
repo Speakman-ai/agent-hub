@@ -2046,7 +2046,10 @@ export const api = {
   // Server Agent proactive mode. Writes broadcast `server_agent_offer_update`.
   listServerAgentOffers: (status = 'open') =>
     fetchJSON(`/me/server-agent/offers?status=${encodeURIComponent(status)}`),
-  actOnServerAgentOffer: (id: string, action: 'accept' | 'snooze' | 'never' | 'never_kind') =>
+  actOnServerAgentOffer: (
+    id: string,
+    action: 'accept' | 'snooze' | 'never' | 'never_kind' | 'open',
+  ) =>
     fetchJSON(`/me/server-agent/offers/${encodeURIComponent(id)}/act`, {
       method: 'POST',
       body: JSON.stringify({ action }),

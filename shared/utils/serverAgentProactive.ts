@@ -53,6 +53,8 @@ export function proactiveKindLabel(kind: string): string {
 export const PROACTIVE_OFFER_STATUSES = [
   'open',
   'accepted',
+  /** The user opened the session the offer is about and handled it there. */
+  'opened',
   'dismissed',
   'expired',
   'suppressed',
@@ -65,9 +67,10 @@ export type ProactiveUrgency = (typeof PROACTIVE_URGENCIES)[number];
 /**
  * What the offer buttons send. `never` saves a preference for this item's
  * subject (one repo, deploy environment, sender, card); `never_kind` covers
- * every offer of the kind.
+ * every offer of the kind. `open` is sent when the user follows the item's
+ * session link: they are handling it themselves, so the item closes.
  */
-export const PROACTIVE_OFFER_ACTIONS = ['accept', 'snooze', 'never', 'never_kind'] as const;
+export const PROACTIVE_OFFER_ACTIONS = ['accept', 'snooze', 'never', 'never_kind', 'open'] as const;
 export type ProactiveOfferAction = (typeof PROACTIVE_OFFER_ACTIONS)[number];
 
 export const PROACTIVE_OFFER_BUTTON_LABELS: Record<ProactiveOfferAction, string> = {
@@ -75,6 +78,7 @@ export const PROACTIVE_OFFER_BUTTON_LABELS: Record<ProactiveOfferAction, string>
   snooze: 'Not now',
   never: "Don't message me about this again",
   never_kind: 'Never for this kind',
+  open: 'Open session',
 };
 
 /**

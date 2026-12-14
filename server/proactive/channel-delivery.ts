@@ -75,7 +75,21 @@ export function buildProactiveMessageContent(
   return [lead, '', ...bullets].join('\n');
 }
 
+/** The agent that owns `sessionId`, so a client can open the session from the item. */
+function sessionAgentId(sessionId: string | undefined): string | null {
+  if (!sessionId) return null;
+  try {
+    const row = getDb().prepare('SELECT agent_id FROM sessions WHERE id = ?').get(sessionId) as
+      | { agent_id: string | null }
+      | undefined;
+    return row?.agent_id ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function itemFor(offer: StoredOffer): ProactiveMessageItem {
+  const sessionId = offer.target.sessionId ?? null;
   return {
     offerId: offer.id,
     kind: offer.kind,
@@ -86,6 +100,8 @@ function itemFor(offer: StoredOffer): ProactiveMessageItem {
     status: offer.status,
     revision: offer.revision,
     actionSessionId: offer.actionSessionId,
+    sessionId,
+    agentId: sessionId ? sessionAgentId(sessionId) : null,
   };
 }
 

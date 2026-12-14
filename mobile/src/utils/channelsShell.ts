@@ -147,6 +147,8 @@ export function proactiveItemStatusText(item: ProactiveMessageItem): string | nu
       return null;
     case 'accepted':
       return 'Started';
+    case 'opened':
+      return 'Opened';
     case 'dismissed':
       return 'Not now';
     case 'expired':
@@ -167,7 +169,13 @@ export function proactiveItemAfterAction(
   action: ProactiveOfferAction,
 ): ProactiveMessageItem {
   const status =
-    action === 'accept' ? 'accepted' : action === 'snooze' ? 'dismissed' : 'suppressed';
+    action === 'accept'
+      ? 'accepted'
+      : action === 'snooze'
+        ? 'dismissed'
+        : action === 'open'
+          ? 'opened'
+          : 'suppressed';
   return { ...item, status };
 }
 
