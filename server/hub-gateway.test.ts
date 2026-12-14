@@ -20,6 +20,7 @@ import {
   hubGatewayTransportStatus,
   setHubGatewayStatus,
   setHubGatewayStatusListener,
+  setHubGatewayAgentsListener,
   localAgentId,
   localRedirectLocation,
   lookupGatewayOwners,
@@ -1067,6 +1068,28 @@ describe('session, agent and message routing', () => {
     const skills = await request(app).get(`/api/projects/local-a/skills?agentId=${NS_A}acme-dev`);
     expect(calls().at(-1)?.url).toBe(`${HUB_A}/api/projects/acme/skills?agentId=acme-dev`);
     expect(skills.body).toEqual({ agentId: `${NS_A}acme-dev` });
+  });
+
+  it("hands each linked project's Hub agents to the agents listener before answering", async () => {
+    localLists = { projects: [], agents: [] };
+    fakeHubs({
+      [HUB_A]: {
+        'GET /api/projects': () =>
+          json([{ id: 'acme', agents: [{ id: 'acme-reviewer', role: 'reviewer' }] }]),
+      },
+      // The Hub no longer lists this project: nothing to mirror.
+      [HUB_B]: { 'GET /api/projects': () => json([]) },
+    });
+    const seen: Array<[string, unknown]> = [];
+    setHubGatewayAgentsListener(async (target, agents) => {
+      seen.push([target.project.id, agents]);
+    });
+    try {
+      await request(makeApp()).get('/api/projects').expect(200);
+    } finally {
+      setHubGatewayAgentsListener(null);
+    }
+    expect(seen).toEqual([['local-a', [{ id: 'acme-reviewer', role: 'reviewer' }]]]);
   });
 
   it("lists a linked project's Hub agents in the project and agent lists", async () => {

@@ -16,6 +16,7 @@ import ProjectAskBeforeCommandsToggle from './ProjectAskBeforeCommandsToggle';
 import ProjectSyncDefaultBranchToggle from './ProjectSyncDefaultBranchToggle';
 import ProjectSetupFollowups from './ProjectSetupFollowups';
 import { api } from '../utils/api';
+import { isSettingsListedAgent } from '@shared/utils/linkedAgentSettings';
 import {
   buildOrchestrationBudgetsPayload,
   orchestrationFieldsFromProject,
@@ -2576,7 +2577,7 @@ export function AgentConfigSection({
   }, [initialAgents]);
 
   const configurableAgents = useMemo(() => {
-    let list = agents.filter((agent: any) => agent.role !== 'reviewer');
+    let list = agents.filter((agent: any) => isSettingsListedAgent(agent));
     if (projectId) list = list.filter((agent: any) => agent.projectId === projectId);
     return list;
   }, [agents, projectId]);

@@ -37,6 +37,7 @@ import {
 } from './project-link-transfer.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { forgetHubGatewayProject } from './hub-gateway.js';
+import { unlinkedRoster } from './linked-agent-roster.js';
 import { linkedRemoteFetch, RemoteBoardError, remoteHost } from './linked-remote.js';
 import { projectWorksInPlace } from './project-mode.js';
 import {
@@ -984,6 +985,7 @@ export function unlinkLocalProject(deps: LinkDeps, project: Project | null): voi
       'This project keeps its data on the Hub. Unlink downloads a copy first.',
     );
   delete p.remoteLink;
+  p.agents = unlinkedRoster(p.agents ?? []);
   forgetHubGatewayProject(p.id);
   deps.saveProjects();
   deps.broadcast?.({ type: 'projects_updated', reason: 'project-remote-link' });
@@ -1097,11 +1099,14 @@ export async function unlinkWithDownload(
         );
       }
       const previous = project.remoteLink;
+      const previousAgents = project.agents;
       delete project.remoteLink;
+      project.agents = unlinkedRoster(project.agents ?? []);
       try {
         deps.saveProjects();
       } catch (err) {
         project.remoteLink = previous;
+        project.agents = previousAgents;
         restoring.error = (err as Error)?.message || 'Saving the project failed';
         saveLinkTransfer(project.id, restoring, db);
         throw err;
