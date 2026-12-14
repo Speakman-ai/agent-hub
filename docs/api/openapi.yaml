@@ -68130,6 +68130,194 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/outcomes/runs:
+    get:
+      tags:
+        - Projects
+      summary: Finalize runs in a window, one row per run
+      description: |-
+        Lists the runs behind `/outcomes` newest first, each with its session, session owner, agent, outcome, fix rounds and timestamps.
+
+        Org Admins/Owners and the break-glass API key see every run, and can read each listed session through `/api/sessions/{sessionId}/messages`. Other callers see only runs of sessions they own.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Same syntax as `/outcomes`. Defaults to `30d`.
+          required: false
+          description: Same syntax as `/outcomes`. Defaults to `30d`.
+          name: range
+          in: query
+        - schema:
+            type: string
+            enum:
+              - passed
+              - failed
+              - cancelled
+              - changes_requested
+          required: false
+          name: outcome
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            description: Defaults to 200.
+          required: false
+          description: Defaults to 200.
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: Runs in the window.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  range:
+                    type: object
+                    properties:
+                      from_ms:
+                        type: integer
+                      to_ms:
+                        type: integer
+                      from_iso:
+                        type: string
+                      to_iso:
+                        type: string
+                    required:
+                      - from_ms
+                      - to_ms
+                      - from_iso
+                      - to_iso
+                  scope:
+                    type: string
+                    enum:
+                      - all
+                      - own
+                    description: "`all` for org Admins/Owners and the break-glass API key; `own` limits the list to runs of sessions the caller owns."
+                  truncated:
+                    type: boolean
+                    description: More runs matched than `limit`.
+                  runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        run_id:
+                          type: string
+                        session_id:
+                          type: string
+                          nullable: true
+                        session_owner_user_id:
+                          type: string
+                          nullable: true
+                          description: Owner of the session the run finalized. Null for a run with no session or an unowned session.
+                        agent_id:
+                          type: string
+                          nullable: true
+                        card_id:
+                          type: string
+                          nullable: true
+                        branch:
+                          type: string
+                          nullable: true
+                        pr_url:
+                          type: string
+                          nullable: true
+                        outcome:
+                          type: string
+                          enum:
+                            - passed
+                            - failed
+                            - cancelled
+                            - changes_requested
+                          description: "`passed` for a green run (pushed, succeeded, ready_to_push); `changes_requested` for a run that did not pass on a reviewer rejection; otherwise `failed` or `cancelled`."
+                        final_status:
+                          type: string
+                          description: Raw finalize_runs status at completion.
+                        reviewer_verdict:
+                          type: string
+                          nullable: true
+                        failure_reason:
+                          type: string
+                          nullable: true
+                        fix_round_count:
+                          type: integer
+                          nullable: true
+                        started_at:
+                          type: integer
+                          nullable: true
+                          description: Unix ms.
+                        ended_at:
+                          type: integer
+                          nullable: true
+                          description: Unix ms.
+                        completed_at:
+                          type: integer
+                          description: Unix ms the outcome was recorded.
+                      required:
+                        - run_id
+                        - session_id
+                        - session_owner_user_id
+                        - agent_id
+                        - card_id
+                        - branch
+                        - pr_url
+                        - outcome
+                        - final_status
+                        - reviewer_verdict
+                        - failure_reason
+                        - fix_round_count
+                        - started_at
+                        - ended_at
+                        - completed_at
+                required:
+                  - project_id
+                  - range
+                  - scope
+                  - truncated
+                  - runs
+        "400":
+          description: "`invalid_range`, `invalid_outcome` or `invalid_limit`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Runs could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/transfer/export:
     get:
       tags:

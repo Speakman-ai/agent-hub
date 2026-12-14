@@ -16,6 +16,7 @@ import {
   inheritOwnerFromSession,
   userOwnsSession,
   userCanReadSession,
+  callerCanReadAllSessions,
   isReviewerSession,
   resolveOwnerUserId,
   parseWsClientMachineId,
@@ -194,6 +195,26 @@ describe('userOwnsSession — global apiKey / local-bundled break-glass under st
     expect(userCanReadSession({ authViaApiKey: true }, id)).toBe(false);
     expect(userCanReadSession({ authLocalOrgBypass: true }, id)).toBe(false);
     expect(userOwnsSession({ authUserId: 'admin', authRole: 'Admin' }, id)).toBe(false);
+  });
+
+  it("every caller allowed to list all users' runs can read those sessions", () => {
+    const id = seedSession();
+    setSessionOwner(id, 'creator');
+    const callers = [
+      { authUserId: 'admin', authRole: 'Admin' as const },
+      { authUserId: 'owner', authRole: 'Owner' as const },
+      { authViaApiKey: true },
+      { authLocalOrgBypass: true },
+      { authUserId: 'someone-else', authRole: 'User' as const },
+      {},
+    ];
+    for (const caller of callers) {
+      if (callerCanReadAllSessions(caller)) {
+        expect(userCanReadSession(caller, id)).toBe(true);
+      }
+    }
+    expect(callerCanReadAllSessions({ authUserId: 'someone-else', authRole: 'User' })).toBe(false);
+    expect(callerCanReadAllSessions({})).toBe(false);
   });
 
   it('org admin read grace does NOT leak into the mutation predicate', () => {

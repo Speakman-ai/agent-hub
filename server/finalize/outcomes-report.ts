@@ -270,3 +270,128 @@ export function loadOutcomeLedger(
     .all(...window) as OutcomeToolErrorInput[];
   return { runs, findings, toolErrors };
 }
+
+export const OUTCOME_RUN_RESULTS = ['passed', 'failed', 'cancelled', 'changes_requested'] as const;
+export type OutcomeRunResult = (typeof OUTCOME_RUN_RESULTS)[number];
+
+export function isOutcomeRunResult(value: unknown): value is OutcomeRunResult {
+  return typeof value === 'string' && (OUTCOME_RUN_RESULTS as readonly string[]).includes(value);
+}
+
+/**
+ * Same pass/cancel split as the aggregate figures; a run that did not pass
+ * and ended on a `changes_requested` verdict is reported as such so a caller
+ * can tell a review rejection from a red check.
+ */
+export function classifyRunOutcome(
+  finalStatus: string,
+  reviewerVerdict: string | null,
+): OutcomeRunResult {
+  if (OUTCOME_PASS_STATUSES.has(finalStatus)) return 'passed';
+  if (finalStatus === 'cancelled') return 'cancelled';
+  if (reviewerVerdict === 'changes_requested') return 'changes_requested';
+  return 'failed';
+}
+
+export interface OutcomeRunRow {
+  run_id: string;
+  session_id: string | null;
+  session_owner_user_id: string | null;
+  agent_id: string | null;
+  card_id: string | null;
+  branch: string | null;
+  pr_url: string | null;
+  outcome: OutcomeRunResult;
+  final_status: string;
+  reviewer_verdict: string | null;
+  failure_reason: string | null;
+  fix_round_count: number | null;
+  started_at: number | null;
+  ended_at: number | null;
+  completed_at: number;
+}
+
+export const OUTCOME_RUNS_DEFAULT_LIMIT = 200;
+export const OUTCOME_RUNS_MAX_LIMIT = 1000;
+
+/**
+ * SQL twin of `classifyRunOutcome`, so the outcome filter and the limit run in
+ * the query. Parameters: the pass statuses, in `OUTCOME_PASS_STATUSES` order.
+ */
+const OUTCOME_SQL = `CASE
+    WHEN m.final_status IN (${[...OUTCOME_PASS_STATUSES].map(() => '?').join(', ')}) THEN 'passed'
+    WHEN m.final_status = 'cancelled' THEN 'cancelled'
+    WHEN m.reviewer_verdict = 'changes_requested' THEN 'changes_requested'
+    ELSE 'failed'
+  END`;
+
+/**
+ * One row per outcome-ledger run in `[fromMs, toMs)`, newest first.
+ * `ownerUserId` set to a string keeps only runs whose session that user owns;
+ * `null` keeps none (callers pass it for an anonymous non-admin); omitted
+ * lists every run. Dedup (newest row of a run wins), the outcome filter and the
+ * limit all run in SQL, so the query returns at most `limit + 1` rows; the
+ * extra row only reports truncation.
+ */
+export function loadOutcomeRuns(
+  db: Database.Database,
+  args: {
+    projectId: string;
+    fromMs: number;
+    toMs: number;
+    ownerUserId?: string | null;
+    outcome?: OutcomeRunResult;
+    limit?: number;
+  },
+): { runs: OutcomeRunRow[]; truncated: boolean } {
+  const limit = Math.min(
+    Math.max(1, Math.floor(args.limit ?? OUTCOME_RUNS_DEFAULT_LIMIT)),
+    OUTCOME_RUNS_MAX_LIMIT,
+  );
+  if (args.ownerUserId === null) return { runs: [], truncated: false };
+  const passStatuses = [...OUTCOME_PASS_STATUSES];
+  const params: unknown[] = [
+    ...passStatuses,
+    args.projectId,
+    args.fromMs,
+    args.toMs,
+    args.fromMs,
+    args.toMs,
+  ];
+  let extra = '';
+  if (args.ownerUserId !== undefined) {
+    extra += ' AND s.owner_user_id = ?';
+    params.push(args.ownerUserId);
+  }
+  if (args.outcome) {
+    extra += ` AND ${OUTCOME_SQL} = ?`;
+    params.push(...passStatuses, args.outcome);
+  }
+  params.push(limit + 1);
+  const rows = db
+    .prepare(
+      `SELECT m.run_id, m.session_id, s.owner_user_id AS session_owner_user_id,
+              m.agent_id, r.card_id, r.branch, r.pr_url,
+              ${OUTCOME_SQL} AS outcome,
+              m.final_status, m.reviewer_verdict, m.failure_reason, m.fix_round_count,
+              r.started_at, r.ended_at, m.observed_at AS completed_at
+         FROM finalize_metrics m
+         LEFT JOIN finalize_runs r ON r.id = m.run_id
+         LEFT JOIN sessions s ON s.id = m.session_id
+        WHERE m.project_id = ? AND m.metric_name = 'finalize_run_completed'
+          AND m.final_status IS NOT NULL AND m.run_id IS NOT NULL
+          AND m.observed_at >= ? AND m.observed_at < ?
+          AND NOT EXISTS (
+            SELECT 1 FROM finalize_metrics d
+             WHERE d.run_id = m.run_id AND d.project_id = m.project_id
+               AND d.metric_name = 'finalize_run_completed' AND d.final_status IS NOT NULL
+               AND d.observed_at >= ? AND d.observed_at < ?
+               AND (d.observed_at > m.observed_at OR (d.observed_at = m.observed_at AND d.id > m.id))
+          )${extra}
+        ORDER BY m.observed_at DESC, m.id DESC
+        LIMIT ?`,
+    )
+    .all(...params) as OutcomeRunRow[];
+  const truncated = rows.length > limit;
+  return { runs: truncated ? rows.slice(0, limit) : rows, truncated };
+}

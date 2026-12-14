@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateOutcomes,
+  classifyRunOutcome,
   splitCardLabels,
   type OutcomeLedger,
   type OutcomeRunInput,
@@ -103,5 +104,15 @@ describe('splitCardLabels', () => {
   it('trims, drops blanks and dedupes', () => {
     expect(splitCardLabels(' a, b,,a ')).toEqual(['a', 'b']);
     expect(splitCardLabels(null)).toEqual([]);
+  });
+});
+
+describe('classifyRunOutcome', () => {
+  it('splits passed, cancelled, review rejections and failures', () => {
+    expect(classifyRunOutcome('pushed', null)).toBe('passed');
+    expect(classifyRunOutcome('ready_to_push', 'changes_requested')).toBe('passed');
+    expect(classifyRunOutcome('cancelled', 'changes_requested')).toBe('cancelled');
+    expect(classifyRunOutcome('failed', 'changes_requested')).toBe('changes_requested');
+    expect(classifyRunOutcome('failed', 'approved')).toBe('failed');
   });
 });
