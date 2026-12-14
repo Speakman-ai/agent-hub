@@ -931,7 +931,7 @@ export default function ChatScreen({
                     data={listData}
                     renderItem={renderItem}
                     keyExtractor={(item: any) => item.key}
-                    ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : null}
+                    ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : undefined}
                     contentContainerStyle={
                       listData.length === 0 ? styles.emptyListContent : styles.listContent
                     }

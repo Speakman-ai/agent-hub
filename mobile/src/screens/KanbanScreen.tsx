@@ -2023,7 +2023,7 @@ export default function KanbanScreen({ route, navigation }: any) {
             <View style={styles.listFooter}>
               <ActivityIndicator color={colors.gray400} />
             </View>
-          ) : null
+          ) : undefined
         }
       />
 

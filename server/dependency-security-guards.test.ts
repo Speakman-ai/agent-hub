@@ -1434,19 +1434,6 @@ describe('unpatched advisories (containment guards)', () => {
     flags?: { dev?: boolean; optional?: boolean };
     why: string;
   }> = [
-    // Memory exhaustion validating oversized constrained collections. Patched
-    // only on zod 4.6.6 with no 3.x backport. @expo/cli declares `zod ^3.25.76`
-    // and imports the 3.x API, so an override across the major would break the
-    // dev CLI. It validates the project's own app config and dev-server
-    // messages on the developer's machine; nothing ships in the app bundle.
-    {
-      workspace: 'mobile',
-      pkg: 'zod',
-      advisory: ['GHSA-mrhx-c7xc-m3w5'],
-      vulnerableRange: '< 4.6.6',
-      dependents: ['@expo/cli'],
-      why: 'the fix is only on zod 4 and @expo/cli declares ^3.25.76; the only consumer is the local Expo dev CLI validating first-party config',
-    },
     // Stack exhaustion on deeply nested brace patterns. Vulnerable `<= 3.0.3`;
     // 3.0.3 is the newest braces release and `first_patched_version` is null.
     // The input is a glob pattern, and every pattern reaching braces comes from
@@ -1510,22 +1497,6 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['roarr'],
       flags: { dev: true, optional: true },
       why: 'no sprintf-js release fixes it; the roarr logger formats its own log templates during Electron packaging, and the copy is dev-only and optional',
-    },
-    // Low severity: mergeObject() can return an object whose prototype is
-    // poisoned by a `__proto__` key in the source. Vulnerable `>= 4.2.0,
-    // <= 4.3.1`; 4.3.1 (2023) is the newest release and
-    // `first_patched_version` is null. Only reachable by merging attacker
-    // JSON, and neither consumer below does that.
-    {
-      workspace: 'mobile',
-      pkg: 'deepmerge',
-      advisory: ['GHSA-gcqx-w48m-w2h4'],
-      vulnerableRange: '>= 4.2.0, <= 4.3.1',
-      // @expo/config merges app.json / app.config.* from this repo when the
-      // Expo CLI or prebuild reads the project config; nothing ships in the
-      // app bundle.
-      dependents: ['@expo/config'],
-      why: 'no deepmerge release fixes it; @expo/config only merges the app config committed to this repo, at dev/build time',
     },
     // Patched but incompatible. GHSA-g3hv-75wg-m249 (globparts amplification
     // DoS) is fixed only in minimatch 11.0.1 and GHSA-3g3m-2fjr-6pw4 (an
@@ -1718,6 +1689,18 @@ describe('unpatched advisories (containment guards)', () => {
       pkg: 'sprintf-js',
       advisory: ['GHSA-hp3w-g68c-fv3c'],
       how: 'the Expo SDK 57 upgrade dropped the jest / js-yaml 3 / argparse 1 chain that pulled it in',
+    },
+    {
+      workspace: 'mobile',
+      pkg: 'zod',
+      advisory: ['GHSA-mrhx-c7xc-m3w5'],
+      how: 'the Expo SDK 58 upgrade moved @expo/cli off zod 3',
+    },
+    {
+      workspace: 'mobile',
+      pkg: 'deepmerge',
+      advisory: ['GHSA-gcqx-w48m-w2h4'],
+      how: 'the Expo SDK 58 upgrade moved @expo/config off deepmerge',
     },
   ];
 

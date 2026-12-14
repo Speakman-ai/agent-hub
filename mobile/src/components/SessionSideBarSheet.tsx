@@ -11,6 +11,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  type ScrollViewInstance,
 } from 'react-native';
 import Markdown from 'react-native-markdown-display';
 import { MessageCircleQuestion, RotateCcw, Send, Square, Trash2, X } from 'lucide-react-native';
@@ -79,7 +80,7 @@ export default function SessionSideBarSheet({
     subscribe:
       typeof subscribeSideBarEvents === 'function' ? subscribeSideBarEvents : noSubscription,
   });
-  const scrollRef = useRef<ScrollView | null>(null);
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
 
   const submit = useCallback(async () => {
     const content = input.trim();

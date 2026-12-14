@@ -204,7 +204,7 @@ export default function DesignViewScreen({ route, navigation }: any) {
                   <ActivityIndicator size="small" color={colors.gray500} />
                   <Text style={styles.thinkingText}>Thinking…</Text>
                 </View>
-              ) : null
+              ) : undefined
             }
             ListEmptyComponent={
               <Text style={styles.emptyText}>
