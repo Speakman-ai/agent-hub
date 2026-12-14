@@ -58,4 +58,32 @@ function withAppNodeModulesResolverPaths(existingPaths, appNodeModules) {
   return [appNodeModules, ...existing.filter((p) => p !== appNodeModules)];
 }
 
-module.exports = { sharedJsFallbackSpecifier, withAppNodeModulesResolverPaths };
+const APP_PINNED_PACKAGES = ['react', 'react-native'];
+const DEFAULT_SHARED_ROOT = path.resolve(__dirname, '..', 'shared');
+
+/**
+ * Decide whether an import must resolve from the app instead of the importing
+ * file's location.
+ *
+ * A local `npm run install:all` installs `shared/node_modules`, which carries a
+ * different React major than `mobile/node_modules`. Hierarchical lookup from a
+ * `shared/` file then bundles that second React, and every hook it runs has no
+ * renderer ("Invalid hook call"). React and React Native must have exactly one
+ * copy in the bundle, so imports of them from `shared/` are pinned to the app.
+ *
+ * @returns true when `moduleName` is `react` / `react-native` or a subpath of
+ *   either (e.g. `react/jsx-runtime`) and `originModulePath` is inside
+ *   `sharedRoot`.
+ */
+function shouldPinToApp(moduleName, originModulePath, sharedRoot = DEFAULT_SHARED_ROOT) {
+  if (typeof moduleName !== 'string' || typeof originModulePath !== 'string') return false;
+  if (typeof sharedRoot !== 'string' || sharedRoot.length === 0) return false;
+  const isPinned = APP_PINNED_PACKAGES.some(
+    (pkg) => moduleName === pkg || moduleName.startsWith(pkg + '/'),
+  );
+  if (!isPinned) return false;
+  const normalizedRoot = sharedRoot.endsWith(path.sep) ? sharedRoot : sharedRoot + path.sep;
+  return originModulePath.startsWith(normalizedRoot);
+}
+
+module.exports = { sharedJsFallbackSpecifier, shouldPinToApp, withAppNodeModulesResolverPaths };

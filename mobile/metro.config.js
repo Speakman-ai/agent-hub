@@ -3,6 +3,7 @@ const { getDefaultConfig } = require('expo/metro-config');
 const path = require('path');
 const {
   sharedJsFallbackSpecifier,
+  shouldPinToApp,
   withAppNodeModulesResolverPaths,
 } = require('./metro-shared-js-resolver.cjs');
 
@@ -33,11 +34,23 @@ config.resolver.nodeModulesPaths = withAppNodeModulesResolverPaths(
 );
 
 const sharedRoot = path.join(repoRoot, 'shared');
+// Any file inside the app works as the origin; hierarchical lookup from here
+// lands on mobile/node_modules.
+const appOriginModulePath = path.join(projectRoot, 'index.ts');
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (moduleName.startsWith('@shared/')) {
     const subpath = moduleName.slice('@shared/'.length);
     return context.resolveRequest(context, path.join(sharedRoot, subpath), platform);
+  }
+  // A local install can leave a second React in shared/node_modules; resolve
+  // react / react-native from shared/ as the app would so the bundle holds one copy.
+  if (shouldPinToApp(moduleName, context.originModulePath || '', sharedRoot)) {
+    return context.resolveRequest(
+      { ...context, originModulePath: appOriginModulePath },
+      moduleName,
+      platform,
+    );
   }
   // Shared TS files use explicit ".js" ESM specifiers on relative sibling
   // imports; Metro resolves them literally and fails against the ".ts" source.

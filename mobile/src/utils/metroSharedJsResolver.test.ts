@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { describe, it, expect } from 'vitest';
-import { sharedJsFallbackSpecifier } from '../../metro-shared-js-resolver.cjs';
+import { sharedJsFallbackSpecifier, shouldPinToApp } from '../../metro-shared-js-resolver.cjs';
 
 // Metro (unlike tsc/Vite) does not remap ".js" ESM specifiers to their ".ts"
 // source. shared/ uses ".js" specifiers on relative sibling imports, which
@@ -56,5 +56,35 @@ describe('sharedJsFallbackSpecifier', () => {
     expect(sharedJsFallbackSpecifier(undefined, '/repo/shared/utils/x.ts', sharedRoot)).toBeNull();
     expect(sharedJsFallbackSpecifier('./foo.js', undefined, sharedRoot)).toBeNull();
     expect(sharedJsFallbackSpecifier('./foo.js', '/repo/shared/utils/x.ts', '')).toBeNull();
+  });
+});
+
+describe('shouldPinToApp', () => {
+  const origin = '/repo/shared/hooks/useComposerRules.ts';
+
+  it('pins bare react and react-native imported from shared', () => {
+    expect(shouldPinToApp('react', origin, sharedRoot)).toBe(true);
+    expect(shouldPinToApp('react-native', origin, sharedRoot)).toBe(true);
+  });
+
+  it('pins subpaths such as react/jsx-runtime', () => {
+    expect(shouldPinToApp('react/jsx-runtime', origin, sharedRoot)).toBe(true);
+    expect(shouldPinToApp('react-native/Libraries/Image/Image', origin, sharedRoot)).toBe(true);
+  });
+
+  it('leaves imports from outside shared alone', () => {
+    expect(shouldPinToApp('react', '/repo/mobile/src/App.tsx', sharedRoot)).toBe(false);
+    expect(shouldPinToApp('react', '/repo/shared-other/x.ts', sharedRoot)).toBe(false);
+  });
+
+  it('does not match lookalike packages', () => {
+    for (const name of ['react-native-svg', 'react-dom', 'reactive', '@types/react', './react']) {
+      expect(shouldPinToApp(name, origin, sharedRoot)).toBe(false);
+    }
+  });
+
+  it('defaults sharedRoot to the repo shared/ directory', () => {
+    const realShared = require('path').resolve(__dirname, '..', '..', '..', 'shared');
+    expect(shouldPinToApp('react', `${realShared}/hooks/useLogTail.ts`)).toBe(true);
   });
 });
