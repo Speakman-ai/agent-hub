@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { stripAssistantControlBlocks } from '../shared/utils/stripAssistantControlBlocks.js';
-import type { BroadcastFn, MessageRow, SessionRow, Stmts } from './types.js';
+import type { BroadcastFn, MessageRow, SessionRow, Stmts, StreamEvent } from './types.js';
 
 /**
  * Why the Hub sent SIGTERM/SIGKILL to a session-scoped CLI child.
@@ -292,16 +292,50 @@ function saveTerminatedTurnPartial(params: FinalizeTerminatedChatTurnParams): vo
 }
 
 /**
+ * The engine's final `result` for the turn itself. A subagent's `result`
+ * (tagged with `parentToolUseId`) ends only that subagent; the parent turn is
+ * still running.
+ */
+export function isTurnCompletingEvent(event: StreamEvent): boolean {
+  return event.type === 'result' && !event.parentToolUseId;
+}
+
+/**
+ * True when a CLI close belongs to a turn the Hub stopped to shut down before
+ * it finished, so boot must resume it. Completion wins: once the engine sent
+ * its final `result` the work is done, even if the shutdown signal reached the
+ * CLI before it exited. Without a `result`, any exit shape counts, because a
+ * CLI may trap SIGTERM and exit with a plain code (0 or 1, no signal).
+ */
+export function isShutdownInterruptedClose(
+  reason: ProcessTerminationReason | null,
+  turnCompleted: boolean,
+): boolean {
+  return reason === 'server_shutdown' && !turnCompleted;
+}
+
+/**
  * If the child exited from a signal, consume the pending reason (or unknown).
+ * Pass `turnCompleted` from the chat close handler so a shutdown-stopped CLI
+ * that exited with a plain code still resolves as `server_shutdown`. A finished
+ * turn the shutdown signal still reached resolves as `server_shutdown` too, so
+ * its text is saved without starting follow-up work, but it is not resumed.
  */
 export function resolveChatTerminationOnClose(
   sessionId: string,
   code: number | null,
   signal: NodeJS.Signals | null,
+  opts: { turnCompleted?: boolean } = {},
 ): ResolvedChatTermination | null {
   // Consumed on every close: a reason recorded for a process that then exited
   // on its own must not label a later turn's termination.
   const recorded = consumeSessionTermination(sessionId);
+  if (
+    opts.turnCompleted !== undefined &&
+    isShutdownInterruptedClose(recorded, opts.turnCompleted)
+  ) {
+    return { terminated: true, reason: 'server_shutdown' };
+  }
   if (!isSignalTermination(code, signal)) return null;
   return { terminated: true, reason: recorded ?? 'unknown_signal' };
 }
@@ -310,7 +344,8 @@ export function resolveChatTerminationOnClose(
  * Clear or keep the turn's `active_tasks` row when its CLI closes. Call before
  * `resolveChatTerminationOnClose`, which consumes the reason.
  *
- * A turn killed by the shutdown drain keeps its row, so boot reconcile
+ * A turn the shutdown drain stopped before it finished (see
+ * `isShutdownInterruptedClose`) keeps its row, so boot reconcile
  * (`reconcileOrphanedTasks`) resumes it under the resume-attempt cap like a
  * crash-orphaned turn. Its streamed output is cleared because the close
  * handler saves the partial as a message, and the resume notice would repeat
@@ -319,13 +354,9 @@ export function resolveChatTerminationOnClose(
 export function settleActiveTaskOnClose(
   stmts: Pick<Stmts, 'deleteActiveTask' | 'appendActiveTaskOutput'>,
   sessionId: string,
-  code: number | null,
-  signal: NodeJS.Signals | null,
+  turnCompleted: boolean,
 ): 'kept_for_boot_resume' | 'deleted' {
-  if (
-    peekSessionTermination(sessionId) === 'server_shutdown' &&
-    isSignalTermination(code, signal)
-  ) {
+  if (isShutdownInterruptedClose(peekSessionTermination(sessionId), turnCompleted)) {
     try {
       stmts.appendActiveTaskOutput.run('', sessionId);
       return 'kept_for_boot_resume';

@@ -10,6 +10,18 @@ import {
 import { clearBootResumePending, markBootResumePending } from './boot-resume-pending.js';
 import type { ActiveTaskRow, ChatMessage, SessionRow, Stmts } from './types.js';
 
+/**
+ * A graceful shutdown saves the turn's partial output as an assistant message
+ * under the turn's own message id, so the user already saw it.
+ */
+function partialAlreadyInTranscript(stmts: Stmts, messageId: string): boolean {
+  try {
+    return Boolean(stmts.getMessageById.get(messageId));
+  } catch {
+    return false;
+  }
+}
+
 export interface ResumeEntry {
   sessionId: string;
   agentId: string;
@@ -42,7 +54,8 @@ export function reconcileOrphanedTasks(deps: OrphanedTaskDeps): ResumeEntry[] {
   const toResume: ResumeEntry[] = [];
 
   for (const t of orphans) {
-    const partial = (t.streamed_output || '').trim();
+    const partialShown = partialAlreadyInTranscript(stmts, t.message_id);
+    const partial = partialShown ? '' : (t.streamed_output || '').trim();
 
     // Epic/card membership is not a reason to create a replacement session.
     // Keep the card assigned and in its current lane so autonomous dispatch
@@ -142,6 +155,7 @@ export function reconcileOrphanedTasks(deps: OrphanedTaskDeps): ResumeEntry[] {
       hasEngineSession: Boolean(session.engine_session_id),
       taskPrompt: t.prompt,
       killedShells,
+      partialAlreadyShown: partialShown,
     });
 
     // Record the attempt before re-spawning. Automatic resumes and their

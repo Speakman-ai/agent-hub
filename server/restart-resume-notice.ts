@@ -92,7 +92,12 @@ export interface RestartResumePromptOptions {
   /** The interrupted task's original prompt, replayed when there is no engine session. */
   taskPrompt?: string | null;
   killedShells?: readonly KilledBackgroundShell[];
+  /** The user already saw the interrupted turn's output (a graceful shutdown saved it). */
+  partialAlreadyShown?: boolean;
 }
+
+const ALREADY_SHOWN_SENTENCE =
+  'The user already saw what you wrote before the restart. Do not repeat it; continue from where that output stopped.';
 
 /**
  * The turn content handed to the resumed CLI. The kill statement leads, because
@@ -109,6 +114,7 @@ export function buildRestartResumePrompt(options: RestartResumePromptOptions): s
     KILLED_PROCESSES_SENTENCE,
     formatKilledShellLines(options.killedShells ?? []),
     DO_NOT_WAIT_SENTENCE,
+    options.partialAlreadyShown ? ALREADY_SHOWN_SENTENCE : null,
     tail,
   ]);
 }
