@@ -79,3 +79,47 @@ describe('mobile metro.config wiring', () => {
     expect(typeof config.resolver.resolveRequest).toBe('function');
   });
 });
+
+// Local checkouts that ran `npm run install:all` have `shared/node_modules`
+// with a different React major. Metro resolving `react` from a `shared/` file
+// would bundle that second copy and crash every hook with "Invalid hook call".
+describe('mobile metro.config React pinning', () => {
+  function resolveFrom(moduleName: string, originModulePath: string) {
+    const config = require('../../metro.config.js');
+    const calls: Array<{ moduleName: string; origin: string }> = [];
+    const context = {
+      originModulePath,
+      resolveRequest: (ctx, name) => {
+        calls.push({ moduleName: name, origin: ctx.originModulePath });
+        return { type: 'sourceFile', filePath: name };
+      },
+    };
+    config.resolver.resolveRequest(context, moduleName, 'ios');
+    return calls;
+  }
+
+  it('resolves `react` imported from shared/ as if the app imported it', () => {
+    const calls = resolveFrom(
+      'react',
+      path.join(repoRoot, 'shared', 'hooks', 'useComposerRules.ts'),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].moduleName).toBe('react');
+    expect(path.dirname(calls[0].origin)).toBe(projectRoot);
+  });
+
+  it('pins `react/jsx-runtime` from shared/ to the app as well', () => {
+    const calls = resolveFrom(
+      'react/jsx-runtime',
+      path.join(repoRoot, 'shared', 'hooks', 'useLogTail.ts'),
+    );
+    expect(path.dirname(calls[0].origin)).toBe(projectRoot);
+  });
+
+  it('leaves app-originated and lookalike imports alone', () => {
+    const appOrigin = path.join(projectRoot, 'src', 'App.tsx');
+    expect(resolveFrom('react', appOrigin)[0].origin).toBe(appOrigin);
+    const sharedOrigin = path.join(repoRoot, 'shared', 'hooks', 'useLogTail.ts');
+    expect(resolveFrom('react-native-svg', sharedOrigin)[0].origin).toBe(sharedOrigin);
+  });
+});
