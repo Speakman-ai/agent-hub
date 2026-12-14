@@ -560,6 +560,41 @@ describe('project routes', () => {
     });
   });
 
+  describe('the session header without an agent key', () => {
+    it("sends a person's Session forward to the Hub, and keeps an agent's local", async () => {
+      fakeHubs({
+        [HUB_A]: {
+          'POST /api/projects/acme/sessions/dispatch': () => json({ sessionId: 'new-1' }, 201),
+          'GET /api/projects/acme/board': () => json({ columns: [] }),
+        },
+      });
+      const app = makeApp();
+      const forward = await request(app)
+        .post('/api/projects/local-a/sessions/dispatch')
+        .set('X-Agent-Hub-Session-Id', 'parent-sess')
+        .send({ prompt: 'go' });
+      expect(forward.status).toBe(201);
+      expect(forward.body).toEqual({ sessionId: 'new-1' });
+
+      const agent = await request(app)
+        .post('/api/projects/local-a/sessions/dispatch')
+        .set('X-Agent-Hub-Session-Id', 'parent-sess')
+        .set('x-api-key', 'ahub_spawn')
+        .send({ prompt: 'go' });
+      expect(agent.body).toMatchObject({ local: true });
+
+      const board = await request(app)
+        .get('/api/projects/local-a/board')
+        .set('X-Agent-Hub-Session-Id', 'parent-sess');
+      expect(board.body).toEqual({ columns: [] });
+
+      expect(calls().map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+        'POST /api/projects/acme/sessions/dispatch',
+        'GET /api/projects/acme/board',
+      ]);
+    });
+  });
+
   describe('agent callers (wrappers in a Local session)', () => {
     it('forwards board, wiki and skill calls and reads of notes and memory to the Hub', async () => {
       fakeHubs({

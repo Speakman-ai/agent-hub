@@ -912,6 +912,24 @@ export function agentFinalizeReadRoute(
 const CARD_CREATE_RE = /^board\/cards$/;
 const EPIC_CREATE_RE = /^board\/epics$/;
 
+/**
+ * Whether the gateway routes this request as an agent's. The window also sends
+ * the session header (a Session forward names its parent session), so the
+ * header alone is not an agent credential: it needs a key, or a keyless call
+ * on a path agents proxy to the Hub. The local bypass verifies no key, so a
+ * presented `x-api-key` is the agent signal there.
+ */
+function gatewayAgentCaller(req: Request, pathname: string): boolean {
+  if (!isAgentCaller(req)) return false;
+  const r = req as AuthenticatedRequest;
+  if (r.authViaApiKey || r.authViaUserApiKey || r.authViaAgentKey || r.authSpawnSessionId) {
+    return true;
+  }
+  if (req.get('x-api-key')) return true;
+  const rest = PROJECT_ROUTE_RE.exec(pathname)?.[2];
+  return rest !== undefined && isAgentGatewayPath(rest, req.method);
+}
+
 /** The session an agent caller runs in, from the session header or its spawn key. */
 function agentCallerSessionId(req: Request): string | null {
   const raw = req.get('x-agent-hub-session-id');
@@ -1952,15 +1970,16 @@ export function createHubGatewayMiddleware(
     const q = url.indexOf('?');
     const pathname = q >= 0 ? url.slice(0, q) : url;
     const query = new URLSearchParams(q >= 0 ? url.slice(q + 1) : '');
-    const agentFinalize = isAgentCaller(req)
+    const agentCaller = gatewayAgentCaller(req, pathname);
+    const agentFinalize = agentCaller
       ? agentFinalizeReadRoute(deps, req.method, pathname, agentCallerSessionId(req))
       : null;
     // Agents reach a linked project's board and wiki here; every other path
     // they call stays local.
     const agentOnRunner =
-      isAgentCaller(req) && !agentFinalize && agentOwnRunnerSessionPath(deps, req, pathname);
+      agentCaller && !agentFinalize && agentOwnRunnerSessionPath(deps, req, pathname);
     const agentRest =
-      isAgentCaller(req) && !agentFinalize && !agentOnRunner
+      agentCaller && !agentFinalize && !agentOnRunner
         ? (PROJECT_ROUTE_RE.exec(pathname)?.[2] ?? '')
         : null;
     // That includes Hub-level surfaces: an agent's are the machine's it runs on.
