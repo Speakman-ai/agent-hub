@@ -116,23 +116,42 @@ async function fetchGithubPrMetadata(
   }
 }
 
+type NativePrResolution =
+  | { ok: true; ref: ParsedNativePR; project: Project; nativePr: NativePrService }
+  | { ok: false; status: number; error: string };
+
 /**
  * Native-PR resolution for the /api/pr/* surface (which is keyed on
  * `prUrl`, not project-scoped, so the project visibility gate does not
- * run). Resolves the URL → project, enforces visibility (mask as null →
- * 400/404 to the caller), and requires the project to still be hosted.
+ * run). Returns null when the URL is not a native PR URL, so the caller
+ * tries the GitHub path. A native URL that cannot be served gets its own
+ * error: falling through to the GitHub parser would report "Invalid PR URL"
+ * for a well-formed link. An invisible project reads as missing, like the
+ * project-scoped gate.
  */
 function resolveNativePrRef(
   req: Request,
   prUrl: string | null | undefined,
   deps: Pick<RouteDeps, 'findProject' | 'nativePr'>,
-): { ref: ParsedNativePR; project: Project; nativePr: NativePrService } | null {
+): NativePrResolution | null {
   const parsed = parseNativePrUrl(prUrl);
-  if (!parsed || !deps.nativePr) return null;
+  if (!parsed) return null;
+  if (!deps.nativePr) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Agent Hub-hosted pull requests are not available on this server',
+    };
+  }
   const project = deps.findProject(parsed.projectId);
-  if (!project || project.gitHost !== 'agenthub') return null;
-  if (!canViewProject(project, resolveVisibilityCaller(req))) return null;
+  if (!project || !canViewProject(project, resolveVisibilityCaller(req))) {
+    return { ok: false, status: 404, error: 'Project not found' };
+  }
+  if (project.gitHost !== 'agenthub') {
+    return { ok: false, status: 400, error: 'Project is not hosted on Agent Hub' };
+  }
   return {
+    ok: true,
     ref: { kind: 'agenthub', projectId: parsed.projectId, number: parsed.number },
     project,
     nativePr: deps.nativePr,
@@ -160,6 +179,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
 
     const native = resolveNativePrRef(req, prUrl, deps);
     if (native) {
+      if (!native.ok) return res.status(native.status).json({ error: native.error });
       if (mergeMethod === 'rebase') {
         return res
           .status(400)
@@ -262,6 +282,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
 
     const native = resolveNativePrRef(req, prUrl, deps);
     if (native) {
+      if (!native.ok) return res.status(native.status).json({ error: native.error });
       return res.status(400).json({
         error:
           'Auto-merge toggle is not supported for Agent Hub-hosted PRs — use the session Finalize automation level instead.',
@@ -315,6 +336,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
 
     const native = resolveNativePrRef(req, prUrl, deps);
     if (native) {
+      if (!native.ok) return res.status(native.status).json({ error: native.error });
       try {
         native.nativePr.close({ project: native.project, number: native.ref.number });
         return res.json({ ok: true, method: 'agenthub', pr: String(native.ref.number) });
@@ -356,6 +378,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
 
     const native = resolveNativePrRef(req, prUrl, deps);
     if (native) {
+      if (!native.ok) return res.status(native.status).json({ error: native.error });
       try {
         const detail = await native.nativePr.getDetail({
           project: native.project,
@@ -455,6 +478,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
   router.get('/api/pr/data', async (req: Request, res: Response) => {
     const native = nativeFromQuery(req);
     if (native) {
+      if (!native.ok) return res.status(native.status).json({ error: native.error });
       try {
         const detail = await native.nativePr.getDetail({
           project: native.project,
@@ -502,6 +526,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
   router.get('/api/pr/diff', async (req: Request, res: Response) => {
     const native = nativeFromQuery(req);
     if (native) {
+      if (!native.ok) return res.status(native.status).json({ error: native.error });
       try {
         const result = await native.nativePr.diff({
           project: native.project,
@@ -541,6 +566,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
   router.get('/api/pr/files', async (req: Request, res: Response) => {
     const native = nativeFromQuery(req);
     if (native) {
+      if (!native.ok) return res.status(native.status).json({ error: native.error });
       try {
         const result = await native.nativePr.files({
           project: native.project,

@@ -30,6 +30,11 @@ import { isHubAssistantRole } from '../shared/utils/hub.js';
  *   in `X-Agent-Hub-Project`, when that project is a gateway project. With a
  *   local project or none the local server answers. Agent callers never are.
  *
+ * - `/api/pr/*` actions (merge, close, status, reads) on an Agent Hub-hosted PR
+ *   (`prUrl` is `/projects/<remoteId>/pulls/<n>`): to the Hub whose linked
+ *   project has that remote id, preferring the shown project
+ *   (`nativePrActionRoute`). The local server has no such project, and
+ *   GitHub PR URLs stay local.
  * - `finalize.sh` reads from a desktop-run session (`agentFinalizeReadRoute`):
  *   the session's own latest Finalize run and step output, from the Hub
  *   whose review loop runs it.
@@ -58,6 +63,7 @@ import { REMOTE_PROXY_TIMEOUT_MS, remoteHost } from './linked-remote.js';
 import { isCloudRunLocalSession } from './desktop-runner/turn-context.js';
 import { runnerSessionRouteOwner } from './hub-gateway-session-routes.js';
 import { collapseSessionIdList, isSingleSessionId } from './session-id-list.js';
+import { parseNativePrUrl } from './native-pr/url.js';
 import type { AuthenticatedRequest } from './auth.js';
 import type { Project, ProjectRemoteLink } from './types.js';
 
@@ -1333,6 +1339,46 @@ async function uploadRoute(
   return target ? { target, path: pathname } : null;
 }
 
+const PR_ACTION_PATH_RE = /^\/api\/pr\/(?:merge|close|auto-merge|status|data|diff|files)$/;
+
+/**
+ * An `/api/pr/*` call on a native PR of a linked project. The URL carries the
+ * Hub's project id, which the local server does not know, so the Hub that
+ * owns it answers. The shown project (`hint`) wins when it links that id; else
+ * the one linked project with that remote id. A local project of that id that
+ * is not linked keeps the call here.
+ */
+export function nativePrActionRoute(
+  deps: Pick<HubGatewayDeps, 'findProject' | 'getProjects'>,
+  method: string,
+  pathname: string,
+  query: URLSearchParams,
+  hint: string | null,
+  body: unknown,
+): GatewayRoute | null {
+  if (!PR_ACTION_PATH_RE.test(pathname)) return null;
+  const raw =
+    method === 'POST'
+      ? body && typeof body === 'object'
+        ? (body as { prUrl?: unknown }).prUrl
+        : null
+      : (query.get('prUrl') ?? query.get('url'));
+  const parsed = typeof raw === 'string' ? parseNativePrUrl(raw) : null;
+  if (!parsed) return null;
+  const hinted = hint ? deps.findProject(hint) : null;
+  const hintedLink = gatewayLinkFor(hinted);
+  if (hinted && hintedLink?.projectId === parsed.projectId) {
+    return { target: { project: hinted, link: hintedLink }, path: pathname };
+  }
+  const local = deps.findProject(parsed.projectId);
+  if (local && !gatewayLinkFor(local)) return null;
+  const matches = gatewayTargets(deps.getProjects).filter(
+    (t) => t.link.projectId === parsed.projectId,
+  );
+  if (matches.length > 1) throw ambiguous(matches);
+  return matches[0] ? { target: matches[0], path: pathname } : null;
+}
+
 /** Where a request goes, or null when the local server handles it. */
 export async function resolveRoute(
   deps: HubGatewayDeps,
@@ -1369,6 +1415,9 @@ export async function resolveRoute(
       projectSettings: rest === 'settings',
     };
   }
+
+  const prAction = nativePrActionRoute(deps, method, pathname, query, hint, body);
+  if (prAction) return prAction;
 
   const userRules = userRulesRoute(deps, method, pathname, query, body);
   if (userRules !== undefined) return userRules;

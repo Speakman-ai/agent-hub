@@ -15,6 +15,9 @@ export const GATEWAY_PROJECT_HEADER = 'X-Agent-Hub-Project';
 const ID_ROUTE_RE = /(?:^|\/api)\/(?:sessions|agents|messages)\/[^/?#]+/;
 // A chat attachment upload for a named session, routed like the session.
 const SESSION_UPLOAD_RE = /(?:^|\/api)\/upload(?:\/file)?\?(?:[^#]*&)?sessionId=/;
+// PR actions keyed by URL (merge, close, status). An Agent Hub-hosted PR's
+// URL names the Hub's project id; the header picks which linked Hub owns it.
+const PR_ACTION_RE = /(?:^|\/api)\/pr\/[^/?#]+(?:[?#]|$)/;
 
 let currentProjectId: string | null = null;
 let currentHubScope = 'local';
@@ -61,7 +64,8 @@ export function gatewayProjectHeaders(url: string): Record<string, string> {
   if (
     !ID_ROUTE_RE.test(url) &&
     !HUB_LEVEL_CLIENT_URL_RE.test(url) &&
-    !SESSION_UPLOAD_RE.test(url)
+    !SESSION_UPLOAD_RE.test(url) &&
+    !PR_ACTION_RE.test(url)
   ) {
     return {};
   }

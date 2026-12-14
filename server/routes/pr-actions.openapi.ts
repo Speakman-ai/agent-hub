@@ -64,7 +64,12 @@ registerPath({
     },
     400: {
       description:
-        'Missing/invalid `enabled`, invalid merge method, invalid PR URL, or a native (Agent Hub-hosted) PR.',
+        'Missing/invalid `enabled`, invalid merge method, invalid PR URL, a native (Agent Hub-hosted) PR, or a native PR URL naming a project not hosted on Agent Hub.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    404: {
+      description:
+        'A native PR URL (`/projects/<id>/pulls/<n>`) naming a project that does not exist or that the caller cannot view.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
     412: {
@@ -75,6 +80,10 @@ registerPath({
     422: {
       description:
         'GitHub rejected the mutation (e.g. repo has "Allow auto-merge" disabled, or the PR is already mergeable with nothing to wait on).',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
+    503: {
+      description: 'A native PR URL on a server without Agent Hub-hosted PR support wired.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
   },
