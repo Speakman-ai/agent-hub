@@ -20,6 +20,7 @@ export default function SessionViewSwitch({
   hasProject = true,
   hubActive = false,
   onOpenHub,
+  badges,
 }: {
   view: ProjectView | SessionView | null;
   onChange: (view: ProjectView) => void;
@@ -29,6 +30,8 @@ export default function SessionViewSwitch({
   /** A Hub pane is on screen; no project view is marked then. */
   hubActive?: boolean;
   onOpenHub?: () => void;
+  /** Count drawn on a view's button, e.g. open pull requests on Repository. Hidden at 0. */
+  badges?: Partial<Record<ProjectView, number>>;
 }) {
   const btn = (active: boolean) =>
     `rounded px-1.5 py-0.5 md:px-2 lg:px-2.5 disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -56,6 +59,7 @@ export default function SessionViewSwitch({
       {(hasProject ? PROJECT_VIEWS : []).map(({ id, label }, index) => {
         const disabled = id === 'code' && !codeOffered;
         const active = !hubActive && view === id;
+        const badge = badges?.[id] ?? 0;
         return (
           <button
             key={id}
@@ -65,7 +69,11 @@ export default function SessionViewSwitch({
             title={
               disabled
                 ? (codeDisabledReason ?? undefined)
-                : `${label} (${formatShortcut(`Mod+${index + 1}`)})`
+                : `${label} (${formatShortcut(`Mod+${index + 1}`)})${
+                    id === 'repo' && badge > 0
+                      ? ` · ${badge} open pull request${badge === 1 ? '' : 's'}`
+                      : ''
+                  }`
             }
             onClick={() => onChange(id)}
             className={btn(active)}
@@ -79,6 +87,15 @@ export default function SessionViewSwitch({
               </>
             ) : (
               label
+            )}
+            {badge > 0 && (
+              <span
+                className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-500 px-1 align-middle text-[10px] font-bold leading-none text-white"
+                data-testid={`code-view-toggle-${id}-badge`}
+                aria-label={id === 'repo' ? `${badge} open pull requests` : undefined}
+              >
+                {badge > 99 ? '99+' : badge}
+              </span>
             )}
           </button>
         );

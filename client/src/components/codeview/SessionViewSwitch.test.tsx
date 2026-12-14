@@ -137,3 +137,23 @@ it.each(['cloud', 'web'] as const)(
     expect(result.current.onScreen).toBe(false);
   },
 );
+
+describe('view switch badges', () => {
+  it('shows the open pull request count on Repository', () => {
+    render(<CodeViewToggle view="chat" onChange={() => {}} badges={{ repo: 3 }} />);
+    expect(screen.getByTestId('code-view-toggle-repo-badge').textContent).toBe('3');
+    expect(screen.getByTestId('code-view-toggle-repo').getAttribute('title')).toContain(
+      '3 open pull requests',
+    );
+    expect(screen.queryByTestId('code-view-toggle-board-badge')).toBeNull();
+  });
+
+  it('hides the badge at zero and caps it at 99+', () => {
+    const { rerender } = render(
+      <CodeViewToggle view="chat" onChange={() => {}} badges={{ repo: 0 }} />,
+    );
+    expect(screen.queryByTestId('code-view-toggle-repo-badge')).toBeNull();
+    rerender(<CodeViewToggle view="chat" onChange={() => {}} badges={{ repo: 140 }} />);
+    expect(screen.getByTestId('code-view-toggle-repo-badge').textContent).toBe('99+');
+  });
+});

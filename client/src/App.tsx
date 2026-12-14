@@ -8516,6 +8516,7 @@ function HubApp({
       onViewChange={switchProjectView}
       codeOffered={!sessionInTopBarProject || !!codeView.codeKind}
       codeDisabledReason={sessionInTopBarProject ? codeView.codeDisabledReason : null}
+      viewBadges={topBarProjectId ? { repo: openPullCounts[topBarProjectId] || 0 } : undefined}
       onOpenSettings={() => navigateTo('settings')}
       settingsActive={currentView.startsWith('settings')}
       actions={
