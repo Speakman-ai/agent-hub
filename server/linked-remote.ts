@@ -3,7 +3,6 @@
  * to, with the user's key from the desktop app held only for the request.
  */
 import { isLocalBundledServer } from './local-mode.js';
-import { projectWorksInPlace } from './project-mode.js';
 import { RemoteHubBridgeError, remoteHubFetch, remoteKeyRejected } from './remote-hubs.js';
 import type { Project, ProjectRemoteLink } from './types.js';
 
@@ -13,10 +12,13 @@ export const BOARD_PROJECT_ENV = 'AGENT_HUB_BOARD_PROJECT_ID';
 
 type RemoteTarget = Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'>;
 
-/** The project's remote link when its sessions should read the remote wiki. */
+/**
+ * The project's remote link when its sessions should read the remote wiki.
+ * Holds for every linked project, worktree or in place, matching the gateway
+ * that sends their agents' wiki calls to the Hub.
+ */
 export function linkedRemoteFor(project: Project | null | undefined): ProjectRemoteLink | null {
   if (!isLocalBundledServer() || !project?.remoteLink) return null;
-  if (!projectWorksInPlace(project)) return null;
   const link = project.remoteLink;
   return link.hubUrl && link.projectId ? link : null;
 }
