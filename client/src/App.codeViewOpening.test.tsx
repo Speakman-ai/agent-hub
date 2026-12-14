@@ -234,7 +234,7 @@ async function start(rows = [ctl.CONSULT]) {
 }
 
 describe('explicit local session opens in the main window', () => {
-  it.each(['composer', 'folder', 'forward'] as const)(
+  it.each(['composer', 'folder'] as const)(
     'opens from %s in the hosted Code view',
     async (source) => {
       await start();
@@ -244,18 +244,6 @@ describe('explicit local session opens in the main window', () => {
           const session = await ctl.folder.startSession('agent-a');
           ctl.folder.openSession(session, PROJECT_FIXTURE[0], { created: true });
         });
-      if (source === 'forward') {
-        const session = { ...ctl.NEW_SESSION, runner_kind: 'desktop', runner_machine_id: 'mac-1' };
-        await act(async () => ctl.ws({ type: 'session_created', agentId: 'agent-a', session }));
-        await act(async () =>
-          ctl.forward({
-            agentId: 'agent-a',
-            projectId: 'proj-1',
-            sessionId: session.id,
-            machineId: 'mac-1',
-          }),
-        );
-      }
       await waitFor(() =>
         expect(bridge.codeView.show).toHaveBeenCalledWith(
           expect.objectContaining({ sessionId: ctl.NEW_SESSION.id, projectId: 'proj-1' }),
@@ -265,6 +253,22 @@ describe('explicit local session opens in the main window', () => {
       expect(bridge.openCodeMode).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps a forwarded Hub session this computer runs out of the editor', async () => {
+    await start();
+    const session = { ...ctl.NEW_SESSION, runner_kind: 'desktop', runner_machine_id: 'mac-1' };
+    await act(async () => ctl.ws({ type: 'session_created', agentId: 'agent-a', session }));
+    await act(async () =>
+      ctl.forward({
+        agentId: 'agent-a',
+        projectId: 'proj-1',
+        sessionId: session.id,
+        machineId: 'mac-1',
+      }),
+    );
+    expect(bridge.codeView.show).not.toHaveBeenCalled();
+    expect(bridge.openCodeMode).not.toHaveBeenCalled();
+  });
 
   it('adds automated sessions without changing the selected session or its view', async () => {
     await start();
@@ -367,33 +371,19 @@ it('opens an uncached session of the active agent after fetching it', async () =
   expect(ctl.createSession).not.toHaveBeenCalled();
 });
 
-it.each(['folder', 'forward'] as const)(
-  'opens an uncached same-agent session from %s without a session-created event',
-  async (source) => {
-    await start();
-    if (source === 'folder') {
-      await act(async () =>
-        ctl.folder.openSession(ctl.NEW_SESSION, PROJECT_FIXTURE[0], { created: false }),
-      );
-    } else {
-      await act(async () =>
-        ctl.forward({
-          agentId: 'agent-a',
-          projectId: 'proj-1',
-          sessionId: ctl.NEW_SESSION.id,
-          machineId: 'mac-1',
-        }),
-      );
-    }
-    await waitFor(() =>
-      expect(bridge.codeView.show).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionId: ctl.NEW_SESSION.id, projectId: 'proj-1' }),
-      ),
-    );
-    expect(screen.getByTestId('code-view-toggle-code')).toHaveAttribute('aria-pressed', 'true');
-    expect(ctl.createSession).not.toHaveBeenCalled();
-  },
-);
+it('opens an uncached same-agent session from folder without a session-created event', async () => {
+  await start();
+  await act(async () =>
+    ctl.folder.openSession(ctl.NEW_SESSION, PROJECT_FIXTURE[0], { created: false }),
+  );
+  await waitFor(() =>
+    expect(bridge.codeView.show).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: ctl.NEW_SESSION.id, projectId: 'proj-1' }),
+    ),
+  );
+  expect(screen.getByTestId('code-view-toggle-code')).toHaveAttribute('aria-pressed', 'true');
+  expect(ctl.createSession).not.toHaveBeenCalled();
+});
 it('mounts one whole-window status bar beneath the desktop workspace', async () => {
   await start();
   expect(screen.getAllByLabelText('Session status')).toHaveLength(1);

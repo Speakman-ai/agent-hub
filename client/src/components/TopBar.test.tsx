@@ -378,32 +378,32 @@ describe('<TopBar /> computer tool switch', () => {
   });
 });
 
-describe('<TopBar /> Open in Code mode', () => {
-  const session = {
-    id: 'session-1',
-    runner_kind: 'desktop',
-    runner_machine_id: 'mac-1',
-    runner_machine_name: 'Ana Mac',
-    runner_online: true,
-  };
-
-  function withBridge(bridge: Record<string, unknown> | undefined, run: () => void) {
+describe('<TopBar /> Code mode', () => {
+  it('offers no editor for a Hub session this computer runs', () => {
     const previous = window.electronAPI;
-    (window as any).electronAPI = bridge;
+    (window as any).electronAPI = { desktopRunnerMachineId: 'mac-1', openCodeMode: vi.fn() };
     try {
-      run();
+      renderTopBar({
+        desktopRunSession: {
+          id: 'session-1',
+          runner_kind: 'desktop',
+          runner_machine_id: 'mac-1',
+          runner_online: true,
+        },
+      });
+      expect(screen.queryByTestId('topbar-open-code-mode')).toBeNull();
+      expect(screen.queryByTestId('topbar-code-mode-elsewhere')).toBeNull();
     } finally {
       (window as any).electronAPI = previous;
     }
-  }
+  });
 
-  it('keeps Open in Code mode on older desktop apps without codeView and calls the legacy bridge', async () => {
-    const openCodeMode = vi.fn().mockResolvedValue({ ok: true });
-    const bridge = { desktopRunnerMachineId: 'mac-1', openCodeMode };
+  it('opens a local session of the desktop app in the editor', () => {
     const previous = window.electronAPI;
-    (window as any).electronAPI = bridge;
+    const openCodeMode = vi.fn().mockResolvedValue({ ok: true });
+    (window as any).electronAPI = { openCodeMode, codeModeLocalUi: true };
     try {
-      renderTopBar({ desktopRunSession: session });
+      renderTopBar({ desktopRunSession: { id: 'session-1', worktree_path: '/ws/s1' } });
       fireEvent.click(screen.getByTestId('topbar-open-code-mode'));
       expect(openCodeMode).toHaveBeenCalledWith(
         expect.objectContaining({ projectId: 'proj-a', sessionId: 'session-1' }),
@@ -411,51 +411,6 @@ describe('<TopBar /> Open in Code mode', () => {
     } finally {
       (window as any).electronAPI = previous;
     }
-  });
-
-  it('shows the error when the desktop app refuses', async () => {
-    const showToast = vi.fn();
-    const openCodeMode = vi.fn().mockResolvedValue({ ok: false, error: 'No folder here.' });
-    const previous = window.electronAPI;
-    (window as any).electronAPI = { desktopRunnerMachineId: 'mac-1', openCodeMode };
-    try {
-      renderTopBar({ desktopRunSession: session, showToast });
-      fireEvent.click(screen.getByTestId('topbar-open-code-mode'));
-      await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith('No folder here.', 'error'));
-    } finally {
-      (window as any).electronAPI = previous;
-    }
-  });
-
-  it('is hidden in a browser', () => {
-    withBridge(undefined, () => {
-      renderTopBar({ desktopRunSession: session });
-      expect(screen.queryByTestId('topbar-open-code-mode')).toBeNull();
-    });
-  });
-
-  it('says where it opens, disabled, in the desktop app on another machine', () => {
-    withBridge({ desktopRunnerMachineId: 'other', openCodeMode: vi.fn() }, () => {
-      renderTopBar({ desktopRunSession: session });
-      expect(screen.queryByTestId('topbar-open-code-mode')).toBeNull();
-      const elsewhere = screen.getByTestId('topbar-code-mode-elsewhere') as HTMLButtonElement;
-      expect(elsewhere.textContent).toBe('Code mode: Opens on Ana Mac');
-      expect(elsewhere.disabled).toBe(true);
-    });
-  });
-
-  it('shows neither in a browser, which never has Code mode', () => {
-    withBridge(undefined, () => {
-      renderTopBar({ desktopRunSession: session });
-      expect(screen.queryByTestId('topbar-code-mode-elsewhere')).toBeNull();
-    });
-  });
-
-  it('is hidden for sessions the Hub runs', () => {
-    withBridge({ desktopRunnerMachineId: 'mac-1', openCodeMode: vi.fn() }, () => {
-      renderTopBar({ desktopRunSession: { id: 'session-1', runner_kind: null } });
-      expect(screen.queryByTestId('topbar-open-code-mode')).toBeNull();
-    });
   });
 });
 

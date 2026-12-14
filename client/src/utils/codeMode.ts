@@ -1,7 +1,8 @@
-import { canOpenCodeModeHere, desktopRunMachineBoundReason } from '@shared/utils/desktopRunSession';
+import { canOpenCodeModeHere } from '@shared/utils/desktopRunSession';
 import type { PanelTab } from '@shared/utils/editorNavigation';
 import { currentHubUrl } from './currentHubUrl';
 import { clientMachineId } from './clientMachine';
+import { sessionOwnership } from './sessionDerivedState';
 
 interface CodeModeSession {
   id?: string | null;
@@ -11,6 +12,8 @@ interface CodeModeSession {
   worktree_path?: string | null;
   use_worktree?: number | null;
   sidebar_parent_id?: string | null;
+  agent_id?: string | null;
+  hub_runner_session?: boolean | null;
 }
 
 /**
@@ -27,37 +30,19 @@ export function isDesktopLocalUi(): boolean {
 }
 
 /**
- * Whether this window can open the session in Code mode: the desktop app on a
- * Hub page it trusts, for a desktop-run session on this machine, or the app's
- * local UI, for a local-server session with a worktree or one that works in
- * place in its project folder.
+ * Whether this window can open the session in Code mode (the code-server
+ * editor): only the desktop app's local UI, for a session of its own server
+ * with a worktree or one that works in place in its project folder. Hub
+ * sessions, including ones this computer runs, use the diff viewer instead.
  */
 export function codeModeAvailable(session: CodeModeSession | null | undefined): boolean {
   if (typeof window === 'undefined' || typeof window.electronAPI?.openCodeMode !== 'function') {
     return false;
   }
-  return (
-    !!session?.id &&
-    canOpenCodeModeHere(session, {
-      clientMachineId: clientMachineId(),
-      localUi: isDesktopLocalUi(),
-    })
-  );
-}
-
-/**
- * In the desktop app on another machine, why a desktop-run session does not
- * open in Code mode here (its worktree is on the machine that runs it), so the
- * header can say so instead of hiding the action. Null elsewhere.
- */
-export function codeModeElsewhereReason(
-  session: CodeModeSession | null | undefined,
-): string | null {
-  if (typeof window === 'undefined' || typeof window.electronAPI?.openCodeMode !== 'function') {
-    return null;
-  }
-  if (codeModeAvailable(session)) return null;
-  return desktopRunMachineBoundReason(session, clientMachineId());
+  if (!session?.id || !isDesktopLocalUi()) return false;
+  const ownership = sessionOwnership(session, true);
+  if (ownership !== 'local' && ownership !== 'local-linked') return false;
+  return canOpenCodeModeHere(session, { clientMachineId: clientMachineId(), localUi: true });
 }
 
 /** Ask the desktop app to select this session's Code view; older apps open a window. */
