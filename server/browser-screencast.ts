@@ -36,6 +36,7 @@ import {
   incrementBrowserToolOpEntered,
   notifyBrowserToolOpEnded,
   subscribeBrowserSessionLifecycle,
+  subscribeBrowserSessionPageChanged,
   subscribeBrowserToolOpActivity,
   type BrowserSession,
 } from './browser.js';
@@ -45,9 +46,7 @@ import type { CdpSessionLike } from './browser-context-fetch-guard.js';
 import { PREVIEW_OFF_ORIGIN_HINT } from './browser-navigation-url.js';
 import {
   browserScreencastSurfaceOf,
-  isPreviewBrowserRegistryId,
-  PREVIEW_BROWSER_SESSION_PREFIX,
-  previewBrowserRegistryId,
+  chatSessionIdOfBrowserRegistryId,
   resolveChatBrowserScreencastTarget,
   type BrowserScreencastSurface,
 } from './browser-screencast-target.js';
@@ -251,6 +250,7 @@ class ScreencastFeed {
   private holdActive = false;
   private starting: Promise<void> | null = null;
   private unsubscribeLifecycle: (() => void) | null = null;
+  private unsubscribePageChanged: (() => void) | null = null;
   private params = {
     maxWidth: SCREENCAST_DEFAULT_MAX_WIDTH,
     maxHeight: SCREENCAST_DEFAULT_MAX_HEIGHT,
@@ -263,6 +263,18 @@ class ScreencastFeed {
       if (ev.type === 'registered') void this.start();
       else this.onSessionClosed();
     });
+    this.unsubscribePageChanged = subscribeBrowserSessionPageChanged((id) => {
+      if (id === this.browserSessionId) void this.onPageChanged();
+    });
+  }
+
+  /** The browser now shows another page: stream that one instead. */
+  private async onPageChanged(): Promise<void> {
+    if (this.starting) await this.starting.catch(() => {});
+    if (this.viewers.size === 0 || !this.session) return;
+    this.detachCdp();
+    this.lastFrame = null;
+    await this.start();
   }
 
   get session(): BrowserSession | undefined {
@@ -471,6 +483,10 @@ class ScreencastFeed {
 
   private acquireHold(): void {
     if (this.holdActive) return;
+    // The script browser stays open on the script's activity alone: a pane
+    // left open after the script finished must not keep Chromium alive or
+    // shield it from capacity eviction.
+    if (browserScreencastSurfaceOf(this.browserSessionId) === 'script') return;
     this.holdActive = true;
     incrementBrowserToolOpEntered(this.browserSessionId);
   }
@@ -509,6 +525,8 @@ class ScreencastFeed {
     feeds.delete(this.browserSessionId);
     this.unsubscribeLifecycle?.();
     this.unsubscribeLifecycle = null;
+    this.unsubscribePageChanged?.();
+    this.unsubscribePageChanged = null;
     this.releaseHold();
     this.detachCdp();
     this.viewers.clear();
@@ -561,7 +579,7 @@ function resolveTarget(
 }
 
 function isRegistryIdForChat(chatSessionId: string, registryId: string): boolean {
-  return registryId === chatSessionId || registryId === previewBrowserRegistryId(chatSessionId);
+  return chatSessionIdOfBrowserRegistryId(registryId) === chatSessionId;
 }
 
 /**
@@ -688,6 +706,31 @@ export function attachBrowserScreencastViewer(
   return router.addViewer(viewer);
 }
 
+/**
+ * Attach a viewer to one registry id's feed directly, without following the
+ * chat's other Chromiums. The desktop relay uses it to stream a session's
+ * script browser to the Hub. Returns the detach function.
+ */
+export function attachBrowserRegistryViewer(
+  browserSessionId: string,
+  viewer: ScreencastViewer,
+): () => void {
+  return attachFeedViewer(browserSessionId, viewer);
+}
+
+/** Apply a viewer's input to one registry id's page (see {@link attachBrowserRegistryViewer}). */
+export async function dispatchRegistryViewerInput(
+  browserSessionId: string,
+  input: BrowserViewerInput,
+): Promise<BrowserViewerInputResult> {
+  const session = getBrowserSession(browserSessionId);
+  const page = session ? pageOf(session) : null;
+  if (!page) {
+    return { ok: false, code: 'no_browser', message: 'The script browser has no page open.' };
+  }
+  return applyViewerInput(page, input);
+}
+
 /** Current feed state without attaching (for diagnostics / tests). */
 export function getBrowserScreencastState(chatSessionId: string): ScreencastState {
   const router = routers.get(chatSessionId);
@@ -715,6 +758,9 @@ function resolveViewerRegistryId(chatSessionId: string): string | null {
 }
 
 // Human input
+
+export const SCRIPT_NO_URL_BAR_MESSAGE =
+  "The agent's script drives this browser. Click and type in the page; the script chooses where it goes.";
 
 const AGENT_BUSY_MESSAGE =
   'The agent is driving the browser right now — wait for its step to finish.';
@@ -864,6 +910,9 @@ async function navigateBrowserViewerNow(
   if (isAgentDrivingBrowser(chatSessionId)) {
     return { ok: false, code: 'agent_busy', message: AGENT_BUSY_MESSAGE };
   }
+  if (browserSessionId && browserScreencastSurfaceOf(browserSessionId) === 'script') {
+    return { ok: false, code: 'refused', message: SCRIPT_NO_URL_BAR_MESSAGE };
+  }
   const previewOrigins =
     browserSessionId && browserScreencastSurfaceOf(browserSessionId) === 'preview'
       ? previewAllowOrigins(session)
@@ -917,10 +966,7 @@ browserDemoRecorder.configure({
 });
 // Agent op start/end are observation points for crediting URL changes.
 subscribeBrowserToolOpActivity((ev) => {
-  const chatSessionId = isPreviewBrowserRegistryId(ev.id)
-    ? ev.id.slice(PREVIEW_BROWSER_SESSION_PREFIX.length)
-    : ev.id;
-  browserDemoRecorder.observeAgentActivity(chatSessionId);
+  browserDemoRecorder.observeAgentActivity(chatSessionIdOfBrowserRegistryId(ev.id));
 });
 
 /** Test-only: drop every feed without touching Chromium. */

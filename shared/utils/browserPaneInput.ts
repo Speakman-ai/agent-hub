@@ -9,7 +9,7 @@
 export type BrowserPaneStatus = 'connecting' | 'waiting' | 'live' | 'closed' | 'error';
 
 /** What the live pane is mirroring: one of the agent's Chromiums, or its desktop computer. */
-export type BrowserPaneSurface = 'web' | 'preview' | 'desktop';
+export type BrowserPaneSurface = 'web' | 'preview' | 'script' | 'desktop';
 
 export interface BrowserPaneFrame {
   data: string;
@@ -153,7 +153,7 @@ export function browserPaneStatusLabel(status: BrowserPaneStatus): string {
 }
 
 export function parseBrowserPaneSurface(raw: unknown): BrowserPaneSurface | null {
-  return raw === 'preview' || raw === 'web' || raw === 'desktop' ? raw : null;
+  return raw === 'preview' || raw === 'web' || raw === 'script' || raw === 'desktop' ? raw : null;
 }
 
 /**
@@ -174,6 +174,7 @@ export function browserPaneStateKeepsFrame(
 export function browserPaneSurfaceBadge(surface: BrowserPaneSurface | null): string | null {
   if (surface === 'preview') return 'preview';
   if (surface === 'web') return 'public web';
+  if (surface === 'script') return 'script';
   if (surface === 'desktop') return 'desktop';
   return null;
 }
@@ -182,13 +183,17 @@ export function browserPaneSurfaceBadge(surface: BrowserPaneSurface | null): str
 export function browserPaneSurfaceDescription(surface: BrowserPaneSurface | null): string | null {
   if (surface === 'preview') return "The agent's preview-drive browser, pinned to the running app";
   if (surface === 'web') return "The agent's public-internet browser, not the iframe preview";
+  if (surface === 'script') return "The browser the agent's own Playwright scripts run in";
   if (surface === 'desktop') return "The agent's Linux desktop computer";
   return null;
 }
 
-/** The desktop has no page URL, so the URL bar does not apply to it. */
+/**
+ * The desktop has no page URL, and the agent's script decides where the
+ * script browser goes, so neither gets a URL bar.
+ */
 export function browserPaneHasUrlBar(surface: BrowserPaneSurface | null): boolean {
-  return surface !== 'desktop';
+  return surface !== 'desktop' && surface !== 'script';
 }
 
 /** `src` for a frame image; JPEG unless the server said otherwise. */

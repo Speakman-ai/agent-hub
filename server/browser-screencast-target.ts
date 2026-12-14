@@ -1,15 +1,18 @@
 /**
  * Which Chromium the Agent browser pane should mirror for a chat session.
  *
- * A session can have two live Playwright contexts: public-web (`<chatId>`)
- * and the origin-pinned preview drive (`preview:<chatId>`). The pane attaches
- * with the chat id; this helper picks the registry id that is actually being
- * driven so humans can watch preview verify, not only public-web browsing.
+ * A session can have three live Chromiums: public-web (`<chatId>`), the
+ * origin-pinned preview drive (`preview:<chatId>`), and the script browser
+ * (`script:<chatId>`) that the agent's own Playwright scripts connect to. The
+ * pane attaches with the chat id; this helper picks the registry id that is
+ * actually being driven so humans can watch whichever one is in use.
  */
 
 export const PREVIEW_BROWSER_SESSION_PREFIX = 'preview:';
 
-export type BrowserScreencastSurface = 'web' | 'preview';
+export const SCRIPT_BROWSER_SESSION_PREFIX = 'script:';
+
+export type BrowserScreencastSurface = 'web' | 'preview' | 'script';
 
 export function previewBrowserRegistryId(chatSessionId: string): string {
   return `${PREVIEW_BROWSER_SESSION_PREFIX}${chatSessionId}`;
@@ -19,8 +22,29 @@ export function isPreviewBrowserRegistryId(id: string): boolean {
   return id.startsWith(PREVIEW_BROWSER_SESSION_PREFIX);
 }
 
+export function scriptBrowserRegistryId(chatSessionId: string): string {
+  return `${SCRIPT_BROWSER_SESSION_PREFIX}${chatSessionId}`;
+}
+
+export function isScriptBrowserRegistryId(id: string): boolean {
+  return id.startsWith(SCRIPT_BROWSER_SESSION_PREFIX);
+}
+
 export function browserScreencastSurfaceOf(registryId: string): BrowserScreencastSurface {
-  return isPreviewBrowserRegistryId(registryId) ? 'preview' : 'web';
+  if (isPreviewBrowserRegistryId(registryId)) return 'preview';
+  if (isScriptBrowserRegistryId(registryId)) return 'script';
+  return 'web';
+}
+
+/** The chat session a registry id (`<chatId>`, `preview:<chatId>`, `script:<chatId>`) belongs to. */
+export function chatSessionIdOfBrowserRegistryId(registryId: string): string {
+  if (isPreviewBrowserRegistryId(registryId)) {
+    return registryId.slice(PREVIEW_BROWSER_SESSION_PREFIX.length);
+  }
+  if (isScriptBrowserRegistryId(registryId)) {
+    return registryId.slice(SCRIPT_BROWSER_SESSION_PREFIX.length);
+  }
+  return registryId;
 }
 
 export interface ChatBrowserScreencastTarget {
@@ -43,34 +67,25 @@ export interface ResolveChatBrowserScreencastTargetOpts {
 /**
  * Pick the Chromium to screencast for `chatSessionId`.
  *
- * Priority: the surface with an in-flight agent op, then the last-driven
- * surface if it is still live, then whichever Chromium exists. When both are
- * idle with no last-driven hint, prefer preview so session-preview verify is
- * visible in the Agent browser pane.
+ * Priority: the surface with an in-flight agent op (preview, web, then
+ * script), then the last-driven surface if it is still live, then whichever
+ * Chromium exists. When several are idle with no last-driven hint, prefer
+ * preview so session-preview verify is visible in the Agent browser pane,
+ * then web.
  */
 export function resolveChatBrowserScreencastTarget(
   chatSessionId: string,
   opts: ResolveChatBrowserScreencastTargetOpts,
 ): ChatBrowserScreencastTarget | null {
-  const webId = chatSessionId;
-  const previewId = previewBrowserRegistryId(chatSessionId);
-  const previewLive = opts.hasSession(previewId);
-  const webLive = opts.hasSession(webId);
-  if (!previewLive && !webLive) return null;
-
-  const previewOps = previewLive ? opts.agentOpsInFlight(previewId) : 0;
-  const webOps = webLive ? opts.agentOpsInFlight(webId) : 0;
-  if (previewOps > 0) return { targetId: previewId, surface: 'preview' };
-  if (webOps > 0) return { targetId: webId, surface: 'web' };
-
-  if (opts.lastDriven === 'preview' && previewLive) {
-    return { targetId: previewId, surface: 'preview' };
-  }
-  if (opts.lastDriven === 'web' && webLive) {
-    return { targetId: webId, surface: 'web' };
-  }
-
-  if (previewLive && !webLive) return { targetId: previewId, surface: 'preview' };
-  if (webLive && !previewLive) return { targetId: webId, surface: 'web' };
-  return { targetId: previewId, surface: 'preview' };
+  const candidates: ChatBrowserScreencastTarget[] = [
+    { targetId: previewBrowserRegistryId(chatSessionId), surface: 'preview' },
+    { targetId: chatSessionId, surface: 'web' },
+    { targetId: scriptBrowserRegistryId(chatSessionId), surface: 'script' },
+  ];
+  const live = candidates.filter((c) => opts.hasSession(c.targetId));
+  if (live.length === 0) return null;
+  const busy = live.find((c) => opts.agentOpsInFlight(c.targetId) > 0);
+  if (busy) return busy;
+  const last = opts.lastDriven ? live.find((c) => c.surface === opts.lastDriven) : undefined;
+  return last ?? live[0];
 }

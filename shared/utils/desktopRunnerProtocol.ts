@@ -687,6 +687,12 @@ export interface RunnerScreencastStateFrame {
   viewport: { width: number; height: number } | null;
   /** An agent preview op is running in the window; human input is refused. */
   busy: boolean;
+  /**
+   * `script`: the state of the session's script browser (the local server's
+   * Chromium the agent's Playwright scripts connect to). Absent: the preview
+   * window.
+   */
+  surface?: 'script';
 }
 
 export interface RunnerScreencastFrame {
@@ -699,6 +705,8 @@ export interface RunnerScreencastFrame {
   viewportWidth: number;
   viewportHeight: number;
   url: string | null;
+  /** `script`: a frame of the script browser. Absent: the preview window. */
+  surface?: 'script';
 }
 
 export type ScreencastInputErrorCode =
@@ -745,6 +753,11 @@ export interface HubScreencastStartFrame {
   maxWidth: number;
   maxHeight: number;
   quality: number;
+  /**
+   * The Hub shows the script browser too, so the machine may stream it with
+   * `surface: 'script'`. An older Hub leaves this off and never gets those.
+   */
+  script?: boolean;
 }
 
 export interface HubScreencastStopFrame {
@@ -757,6 +770,8 @@ export interface HubScreencastInputFrame {
   sessionId: string;
   inputId: string;
   input: ScreencastViewerInput;
+  /** `script`: for the script browser. Absent: for the preview window. */
+  surface?: 'script';
 }
 
 export interface HubScreencastNavigateFrame {
@@ -2328,6 +2343,11 @@ function viewerInput(raw: unknown): ScreencastViewerInput {
   }
 }
 
+/** `surface: 'script'` when the frame says so; any other value means the preview window. */
+function scriptSurface(o: Obj): { surface?: 'script' } {
+  return o.surface === 'script' ? { surface: 'script' } : {};
+}
+
 function viewport(o: Obj): { width: number; height: number } | null {
   const v = o.viewport;
   if (v === undefined || v === null) return null;
@@ -2556,6 +2576,7 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         url: optUrl(o, 'url'),
         viewport: viewport(o),
         busy: bool(o, 'busy'),
+        ...scriptSurface(o),
       };
     }
     case 'screencast-frame':
@@ -2568,6 +2589,7 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         viewportWidth: int(o, 'viewportWidth', 1, MAX_DIMENSION),
         viewportHeight: int(o, 'viewportHeight', 1, MAX_DIMENSION),
         url: optUrl(o, 'url'),
+        ...scriptSurface(o),
       };
     case 'screencast-input-result': {
       const ok = bool(o, 'ok');
@@ -2943,6 +2965,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         maxWidth: int(o, 'maxWidth', 16, MAX_DIMENSION),
         maxHeight: int(o, 'maxHeight', 16, MAX_DIMENSION),
         quality: int(o, 'quality', 10, 100),
+        ...(o.script === true ? { script: true } : {}),
       };
     case 'screencast-stop':
       return { type: 'screencast-stop', sessionId: id(o, 'sessionId') };
@@ -2952,6 +2975,7 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         sessionId: id(o, 'sessionId'),
         inputId: id(o, 'inputId'),
         input: viewerInput(o.input),
+        ...scriptSurface(o),
       };
     case 'screencast-navigate':
       return {

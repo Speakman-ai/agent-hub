@@ -110,6 +110,59 @@ const frame = (data = 'QUJD') => ({
 });
 
 describe('desktop preview screencast (Hub)', () => {
+  it("streams the machine's script browser while it is live, then falls back to the preview", async () => {
+    const t = setup();
+    t.sc.attach('s1', t.viewer());
+    expect(t.runner.sent[0]).toMatchObject({ type: 'screencast-start', script: true });
+    t.runner.reg.handleFrame({ ...live, busy: true });
+    expect(t.states.at(-1)?.surface).toBe('preview');
+
+    t.runner.reg.handleFrame({
+      ...live,
+      url: 'http://localhost:4200/series/3',
+      viewport: null,
+      surface: 'script',
+    });
+    expect(t.states.at(-1)).toEqual({
+      status: 'live',
+      url: 'http://localhost:4200/series/3',
+      viewport: null,
+      surface: 'script',
+    });
+    // While the script shows, preview frames are dropped and script frames pass.
+    t.runner.reg.handleFrame(frame('UFJF'));
+    t.runner.reg.handleFrame({ ...frame('U0NS'), surface: 'script' });
+    expect(t.frames.map((f) => f.data)).toEqual(['U0NS']);
+
+    // A busy preview does not block input to the script, which is addressed to it.
+    expect(t.sc.isAgentDriving('s1')).toBe(false);
+    const pending = t.sc.input('s1', { kind: 'text', text: 'a' });
+    const sentInput = t.runner.sent.find((f) => f.type === 'screencast-input');
+    expect(sentInput).toMatchObject({ surface: 'script' });
+    t.runner.reg.handleFrame({
+      type: 'screencast-input-result',
+      sessionId: 's1',
+      inputId: (sentInput as { inputId: string }).inputId,
+      ok: true,
+    });
+    await expect(pending).resolves.toEqual({ ok: true });
+    await expect(t.sc.navigate('s1', 'http://localhost:4200/')).resolves.toMatchObject({
+      ok: false,
+      code: 'refused',
+    });
+
+    // The script browser closes: the pane is back on the preview window.
+    t.runner.reg.handleFrame({
+      ...live,
+      status: 'closed',
+      url: null,
+      viewport: null,
+      surface: 'script',
+    });
+    expect(t.states.at(-1)).toMatchObject({ status: 'live', surface: 'preview' });
+    expect(t.sc.isAgentDriving('s1')).toBe(true);
+  });
+
   it('starts on the first viewer, stops after the last, and relays frames as the preview surface', () => {
     const t = setup();
     const detach1 = t.sc.attach('s1', t.viewer('v1'));

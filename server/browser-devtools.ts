@@ -320,7 +320,9 @@ const log = (m: string) => console.warn(m);
 
 /** Design surfaces are host-internal renders; nothing reads them. */
 export function recordsBrowserId(id: string): boolean {
-  return !id.startsWith('design:');
+  // The script browser's pages belong to the agent's script, which reads its
+  // own console and network; no Hub tool reads them.
+  return !id.startsWith('design:') && !id.startsWith('script:');
 }
 
 function pageAndContext(

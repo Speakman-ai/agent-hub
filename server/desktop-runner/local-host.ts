@@ -12,6 +12,7 @@
  * engine/model and the system prompt it built. The session uses the cloud
  * session id, so the board/wiki proxy and the terminal key off the same id.
  */
+import { createLocalScriptScreencast } from './local-script-screencast.js';
 import { buildRunCancelledSystemMessage } from '../process-termination.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -743,6 +744,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   };
 
   const preview: LocalPreviewManager | null = deps.createPreview?.(out) ?? null;
+  const scriptScreencast = createLocalScriptScreencast({
+    send: out,
+    hubKeyOf: (hubUrl) => hubKeyOf({ hubUrl }),
+  });
 
   /**
    * The turn-error for an engine that could not start: one readable message,
@@ -2270,6 +2275,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const key = hubKeyOf(hub);
     // Before closing terminals: their close reports would go to a dead connection.
     closedHubs.add(key);
+    scriptScreencast.hubClosed(hub.hubUrl);
     for (const [sessionId, last] of [...reported]) {
       if (last.hubKey === key) reported.delete(sessionId);
     }
@@ -3298,6 +3304,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'preview-start':
       case 'preview-stop':
         void handlePreviewFrame(hub, frame);
+        break;
+      // Main streams the preview window itself and forwards these for the script browser.
+      case 'screencast-start':
+      case 'screencast-stop':
+      case 'screencast-input':
+        scriptScreencast.handleHubFrame(hub.hubUrl, frame);
         break;
       case 'verify-reply':
         verifyReply(hub, frame);

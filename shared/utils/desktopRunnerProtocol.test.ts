@@ -542,6 +542,60 @@ describe('screencast and verify frames', () => {
     ).toBe(true);
   });
 
+  it('keeps the script surface on screencast frames both ways', () => {
+    const state = parseRunnerToHubFrame({
+      type: 'screencast-state',
+      sessionId: 's1',
+      status: 'live',
+      url: null,
+      viewport: null,
+      busy: false,
+      surface: 'script',
+    });
+    expect(state).toMatchObject({ ok: true, frame: { surface: 'script' } });
+    const other = parseRunnerToHubFrame({
+      type: 'screencast-state',
+      sessionId: 's1',
+      status: 'live',
+      busy: false,
+      surface: 'web',
+    });
+    expect(other.ok && 'surface' in other.frame).toBe(false);
+    expect(
+      parseRunnerToHubFrame({
+        type: 'screencast-frame',
+        sessionId: 's1',
+        data: 'QUJD',
+        width: 640,
+        height: 400,
+        viewportWidth: 640,
+        viewportHeight: 400,
+        url: null,
+        surface: 'script',
+      }),
+    ).toMatchObject({ ok: true, frame: { surface: 'script' } });
+    expect(
+      parseHubToRunnerFrame({
+        type: 'screencast-start',
+        sessionId: 's1',
+        remoteProjectId: 'p',
+        maxWidth: 1280,
+        maxHeight: 800,
+        quality: 60,
+        script: true,
+      }),
+    ).toMatchObject({ ok: true, frame: { script: true } });
+    expect(
+      parseHubToRunnerFrame({
+        type: 'screencast-input',
+        sessionId: 's1',
+        inputId: 'i1',
+        input: { kind: 'text', text: 'a' },
+        surface: 'script',
+      }),
+    ).toMatchObject({ ok: true, frame: { surface: 'script' } });
+  });
+
   it('round-trips verify frames with a size-capped screenshot', () => {
     const record = {
       type: 'verify-record',

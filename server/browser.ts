@@ -355,6 +355,31 @@ function emitBrowserSessionLifecycle(ev: BrowserSessionLifecycleEvent): void {
   }
 }
 
+const pageChangedListeners = new Set<(id: string) => void>();
+
+/**
+ * Observe a registered browser switching the page it shows. Sessions whose
+ * page is fixed at launch never fire this; the script browser does whenever
+ * the agent's script opens, navigates or closes a page.
+ */
+export function subscribeBrowserSessionPageChanged(listener: (id: string) => void): () => void {
+  pageChangedListeners.add(listener);
+  return () => {
+    pageChangedListeners.delete(listener);
+  };
+}
+
+export function notifyBrowserSessionPageChanged(id: string): void {
+  if (!sessions.has(id)) return;
+  for (const l of Array.from(pageChangedListeners)) {
+    try {
+      l(id);
+    } catch (err) {
+      console.warn(`[browser] page-changed listener failed: ${String(err)}`);
+    }
+  }
+}
+
 /** Number of in-flight agent `browser` steps against `id` (0 when idle or unknown). */
 export function browserToolOpsInFlight(id: string): number {
   return activeBrowserToolOpsBySessionId.get(id) ?? 0;
@@ -562,37 +587,58 @@ async function launchWithHooks(opts: BrowserSessionOptions): Promise<BrowserSess
   return session;
 }
 
-async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise<BrowserSession> {
+/**
+ * Drop `session`'s registry entry and per-id state, but only while it is
+ * still the one registered under `id`. A close that finishes after another
+ * launch took the id over must not unregister, untime or un-count that one.
+ */
+function releaseRegistration(id: string, session: BrowserSession): void {
+  if (sessions.get(id) !== session) return;
+  clearBrowserIdleTimer(id);
+  activeBrowserToolOpsBySessionId.delete(id);
+  sessions.delete(id);
+  emitBrowserSessionLifecycle({ type: 'closed', id });
+}
+
+/**
+ * Reclaim idle browsers until this (already reserved) launch fits, or throw.
+ * Callers hold a `pendingBrowserConstruction` reservation around it.
+ */
+async function makeRoomForReservedLaunch(): Promise<void> {
   const maxContexts = getBrowserMaxConcurrentContexts();
+  // At capacity, reclaim the longest-idle browser rather than refusing: the
+  // idle window is long so a human can finish a form between turns, and that
+  // must not lock other sessions out of a browser.
+  while (
+    exceedsBrowserConcurrencyAfterReservation(
+      sessions.size,
+      pendingBrowserConstruction,
+      maxContexts,
+    )
+  ) {
+    const victim = pickBrowserSessionToEvict();
+    if (!victim) break;
+    console.warn(`[browser] At capacity (${maxContexts}); closing idle session ${victim}`);
+    await closeBrowserSession(victim).catch(() => false);
+    if (sessions.has(victim)) break;
+  }
+  if (
+    exceedsBrowserConcurrencyAfterReservation(
+      sessions.size,
+      pendingBrowserConstruction,
+      maxContexts,
+    )
+  ) {
+    throw new Error(
+      `Host browser capacity reached (${maxContexts} concurrent contexts). Close an idle browser session or retry later.`,
+    );
+  }
+}
+
+async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise<BrowserSession> {
   pendingBrowserConstruction++;
   try {
-    // At capacity, reclaim the longest-idle browser rather than refusing: the
-    // idle window is long so a human can finish a form between turns, and that
-    // must not lock other sessions out of a browser.
-    while (
-      exceedsBrowserConcurrencyAfterReservation(
-        sessions.size,
-        pendingBrowserConstruction,
-        maxContexts,
-      )
-    ) {
-      const victim = pickBrowserSessionToEvict();
-      if (!victim) break;
-      console.warn(`[browser] At capacity (${maxContexts}); closing idle session ${victim}`);
-      await closeBrowserSession(victim).catch(() => false);
-      if (sessions.has(victim)) break;
-    }
-    if (
-      exceedsBrowserConcurrencyAfterReservation(
-        sessions.size,
-        pendingBrowserConstruction,
-        maxContexts,
-      )
-    ) {
-      throw new Error(
-        `Host browser capacity reached (${maxContexts} concurrent contexts). Close an idle browser session or retry later.`,
-      );
-    }
+    await makeRoomForReservedLaunch();
     const chromium = await loadPlaywrightChromium();
     const effectiveOpts: BrowserSessionOptions = { ...opts };
     if (!effectiveOpts.executablePath) {
@@ -703,10 +749,7 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
       timeoutMs,
       ...(profileBinding ? { profile: profileBinding } : {}),
       close: async () => {
-        clearBrowserIdleTimer(id);
-        activeBrowserToolOpsBySessionId.delete(id);
-        const wasRegistered = sessions.delete(id);
-        if (wasRegistered) emitBrowserSessionLifecycle({ type: 'closed', id });
+        releaseRegistration(id, session);
         // Save before tearing the context down; storageState needs it alive.
         try {
           await profileBinding?.close();
@@ -725,6 +768,77 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
         }
         try {
           await launchedBrowser.close();
+        } catch (err) {
+          console.warn(`[browser] Failed to close session ${id}: ${String(err)}`);
+        }
+      },
+    };
+    sessions.set(id, session);
+    scheduleBrowserIdleClose(id);
+    emitBrowserSessionLifecycle({ type: 'registered', id, session });
+    return session;
+  } finally {
+    pendingBrowserConstruction--;
+  }
+}
+
+/** What {@link launchCustomBrowserSession} needs from a caller-built Chromium. */
+export interface CustomBrowserLaunch {
+  /** Live page/context getters, read on every use (the page may change). */
+  session: Pick<BrowserSession, 'page' | 'context' | 'timeoutMs'>;
+  /** Tear the Chromium down. Called once, after the registry dropped it. */
+  dispose: () => Promise<void>;
+}
+
+/**
+ * Register a Chromium the caller launches itself (a launch shape the agent
+ * browser does not use) under `id`, with the same capacity gate, idle close,
+ * lifecycle events and shutdown as {@link launchBrowserSession}. Launch hooks
+ * do not run. Concurrent calls for the same id share one launch, and a live
+ * session under `id` is returned as is.
+ */
+export async function launchCustomBrowserSession(
+  id: string,
+  build: () => Promise<CustomBrowserLaunch>,
+): Promise<BrowserSession> {
+  const hit = sessions.get(id);
+  if (hit) return hit;
+  let inflight = launchInFlight.get(id);
+  if (!inflight) {
+    inflight = performCustomLaunch(id, build).finally(() => {
+      launchInFlight.delete(id);
+    });
+    launchInFlight.set(id, inflight);
+  }
+  return inflight;
+}
+
+async function performCustomLaunch(
+  id: string,
+  build: () => Promise<CustomBrowserLaunch>,
+): Promise<BrowserSession> {
+  pendingBrowserConstruction++;
+  try {
+    await makeRoomForReservedLaunch();
+    const built = await build();
+    const live = built.session;
+    let disposed = false;
+    const session: BrowserSession = {
+      id,
+      get page() {
+        return live.page;
+      },
+      get context() {
+        return live.context;
+      },
+      createdAt: Date.now(),
+      timeoutMs: live.timeoutMs,
+      close: async () => {
+        releaseRegistration(id, session);
+        if (disposed) return;
+        disposed = true;
+        try {
+          await built.dispose();
         } catch (err) {
           console.warn(`[browser] Failed to close session ${id}: ${String(err)}`);
         }
