@@ -162,11 +162,15 @@ import {
 } from './worktree.js';
 import { applySessionCommitIdentity } from './commit-identity.js';
 import { handleWorktreeFailure } from './worktree-failure.js';
-import { installShutdownHandlers, registerShutdownTask } from './process-groups.js';
+import {
+  installShutdownHandlers,
+  isServerShuttingDown,
+  registerShutdownTask,
+} from './process-groups.js';
 import { installUnhandledRejectionLogger } from './unhandled-rejection.js';
 import { installFetchDispatcher } from './fetch-dispatcher.js';
 import { closeAllBrowserSessions } from './browser.js';
-import { markSessionTermination } from './process-termination.js';
+import { markServerShutdownTermination } from './process-termination.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
 import { trustProxyValueFromEnv } from './trust-proxy.js';
 import { uriDecodeGuard, uriErrorHandler } from './uri-error-handler.js';
@@ -4307,6 +4311,9 @@ function handleEditQueueItem(sessionId: string, messageId: string, content: stri
 }
 
 function drainQueue(sessionId: string): void {
+  // A turn started now would die in the drain and replace the interrupted
+  // turn's resume row. Queued messages stay in the DB for the next boot.
+  if (isServerShuttingDown()) return;
   if (activeProcesses.has(sessionId)) return;
   if (isSessionWorktreeLocked(sessionId)) return;
   // The previous turn's tail still runs; it drains the queue when it finishes.
@@ -4420,7 +4427,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       console.warn('[shutdown] infra write queue flush failed:', (err as Error).message);
     }
     for (const sessionId of activeProcesses.keys()) {
-      markSessionTermination(sessionId, 'server_shutdown');
+      if (!markServerShutdownTermination(sessionId)) continue;
       console.info(
         `[shutdown] server_shutdown: marked session=${sessionId} before drain (${signal})`,
       );

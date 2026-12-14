@@ -400,6 +400,7 @@ import {
   formatChatExitLog,
   markSessionTermination,
   resolveChatTerminationOnClose,
+  settleActiveTaskOnClose,
 } from './process-termination.js';
 import { ensureSpawnCwd } from './spawn-cwd.js';
 import { shouldPinLocalCommitReminder, withLocalCommitReminder } from './local-commit-reminder.js';
@@ -7016,9 +7017,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           });
           return;
         }
-        try {
-          S.deleteActiveTask.run(sessionId);
-        } catch {}
+        settleActiveTaskOnClose(S, sessionId, code, signal);
 
         // If spawn already failed with ENOENT/EACCES/etc, the 'error' listener
         // has already saved a clearer message. Bail out before we clobber it.

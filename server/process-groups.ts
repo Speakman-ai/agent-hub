@@ -112,6 +112,11 @@ export function killAllTrackedProcessGroups(graceMs = 5000): Promise<void> {
   });
 }
 
+/** True once a shutdown signal started the drain. */
+export function isServerShuttingDown(): boolean {
+  return shuttingDown;
+}
+
 /**
  * Install SIGTERM/SIGINT handlers that drain all tracked process groups before
  * the server exits. Idempotent — safe to call from multiple init sites. Runs
