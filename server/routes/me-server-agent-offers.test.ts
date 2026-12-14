@@ -14,7 +14,7 @@ import { HUB_ASSISTANT_AGENT_ID } from '../../shared/utils/hub.js';
 
 const { initOrgsDb, setOrgsDbPathForTests } = await import('../orgs.js');
 const { createUser } = await import('../users-store.js');
-const { initDb, getStmts } = await import('../db.js');
+const { initDb, getStmts, getDb } = await import('../db.js');
 const { default: createRoutes } = await import('./me-server-agent-offers.js');
 const { default: createMeHubRoutes } = await import('./me-hub.js');
 const store = await import('../proactive/offers-store.js');
@@ -22,6 +22,7 @@ const extra = await import('../proactive/facts-extra.js');
 const { createTodo } = await import('../user-todos-store.js');
 const { getOrgsDb } = await import('../orgs.js');
 const { getMainHubChannel } = await import('../hub-channels-store.js');
+const { getHubRelaySession } = await import('../hub-relay-store.js');
 const { parseProactiveMessageMetadata } =
   await import('../../shared/utils/proactiveChannelMessage.js');
 
@@ -79,6 +80,18 @@ function mount(
   );
   app.use(createMeHubRoutes(deps));
   return { app, broadcast, handleChat };
+}
+
+/** The background runs started for accepted offers, with whether each is archived. */
+function offerRuns(): Array<{ id: string; closed: boolean }> {
+  return (
+    getDb()
+      .prepare(
+        `SELECT s.id, s.deleted_at FROM hub_relay_sessions r JOIN sessions s ON s.id = r.session_id
+         WHERE r.mode = 'background' ORDER BY s.rowid`,
+      )
+      .all() as Array<{ id: string; deleted_at: string | null }>
+  ).map((row) => ({ id: row.id, closed: Boolean(row.deleted_at) }));
 }
 
 function seedOffer(userId: string, key = 'finalize_failed:r1') {
@@ -146,7 +159,7 @@ describe('proactive routes', () => {
     expect(all.body.offers).toHaveLength(2);
   });
 
-  it('Do it accepts once and posts the offer to the Server Agent session', async () => {
+  it('Start accepts once and runs the offer in a Server Agent worker session', async () => {
     const offer = seedOffer(userA);
     const { app, handleChat } = mount(userA);
     const res = await request(app)
@@ -165,6 +178,19 @@ describe('proactive routes', () => {
     expect(msg.sessionId).toBe(res.body.sessionId);
     expect(msg.content).toContain('Fix Finalize');
     expect(msg.content).toContain('approval');
+    // The worker hangs off Everything and reports back to it.
+    const channel = getMainHubChannel(userA)!;
+    const worker = getStmts().getSession.get(msg.sessionId) as {
+      spawned_from_session_id: string | null;
+      session_mode: string | null;
+    };
+    expect(msg.sessionId).not.toBe(channel.session_id);
+    expect(worker.spawned_from_session_id).toBe(channel.session_id);
+    expect(worker.session_mode).toBe('hub');
+    expect(getHubRelaySession(msg.sessionId)).toMatchObject({
+      channel_id: channel.id,
+      owner_user_id: userA,
+    });
 
     await request(app)
       .post(`/api/me/server-agent/offers/${offer.id}/act`)
@@ -298,6 +324,8 @@ describe('proactive routes', () => {
       .expect(502);
     expect(res.body.error).toContain('engine unavailable');
     expect(res.body.offer.status).toBe('open');
+    // The run that never started is archived, not left attached to Everything.
+    expect(offerRuns()).toEqual([expect.objectContaining({ closed: true })]);
     expect(store.getOffer(userA, offer.id)?.status).toBe('open');
     expect(store.blockedDedupeKeys(userA, new Date()).has('finalize_failed:r1')).toBe(true);
     expect(broadcast).toHaveBeenLastCalledWith(
@@ -481,8 +509,10 @@ describe('proactive routes', () => {
       .send({ action: 'accept' })
       .expect(200);
     expect(store.getOffer(userA, offer.id)?.status).toBe('accepted');
+    expect(offerRuns()).toEqual([expect.objectContaining({ closed: false })]);
     fail(new Error('crashed'));
     await vi.waitFor(() => expect(store.getOffer(userA, offer.id)?.status).toBe('open'));
+    expect(offerRuns()).toEqual([expect.objectContaining({ closed: true })]);
   });
 
   it("a second Check now during the first one's refresh gets 409", async () => {
@@ -664,7 +694,7 @@ describe('offers listed in the Everything channel message', () => {
     return res.body.offers[0].id as string;
   }
 
-  it('Start posts the accept prompt into Everything and marks the item accepted', async () => {
+  it('Start posts nothing into Everything and marks the item accepted', async () => {
     const { app, handleChat, broadcast } = mount(userA);
     const offerId = await checkNow(app);
     const res = await request(app)
@@ -673,17 +703,29 @@ describe('offers listed in the Everything channel message', () => {
       .expect(200);
 
     const { channel, msgs } = everything();
-    expect(res.body.sessionId).toBe(channel.session_id);
+    const workerId = res.body.sessionId as string;
+    expect(workerId).not.toBe(channel.session_id);
+    expect(handleChat).toHaveBeenCalledTimes(1);
     const sent = handleChat.mock.calls[0][1] as { sessionId: string; content: string };
-    expect(sent.sessionId).toBe(channel.session_id);
+    expect(sent.sessionId).toBe(workerId);
     expect(sent.content).toContain('Nudge c1');
+    expect(getStmts().getSpawnedSessions.all(channel.session_id)).toEqual([
+      expect.objectContaining({ id: workerId }),
+    ]);
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'session_created',
+        session: expect.objectContaining({ id: workerId }),
+      }),
+    );
 
+    // Only the offer message: no prompt was added to the channel.
     expect(msgs).toHaveLength(1);
     const item = parseProactiveMessageMetadata(msgs[0].metadata)!.items[0];
     expect(item).toMatchObject({
       offerId,
       status: 'accepted',
-      actionSessionId: channel.session_id,
+      actionSessionId: workerId,
     });
     expect(broadcast).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -695,7 +737,7 @@ describe('offers listed in the Everything channel message', () => {
     );
   });
 
-  it('accepting from inside Everything returns the brief instead of queueing a second turn', async () => {
+  it('accepting from inside Everything starts the worker and tells the assistant not to repeat it', async () => {
     const { app, handleChat, broadcast } = mount(userA);
     const offerId = await checkNow(app);
     const { channel } = everything();
@@ -705,15 +747,20 @@ describe('offers listed in the Everything channel message', () => {
       .send({ action: 'accept' })
       .expect(200);
 
-    expect(handleChat).not.toHaveBeenCalled();
-    expect(res.body.sessionId).toBe(channel.session_id);
+    // The work goes to the worker; nothing is queued behind the channel's own turn.
+    expect(handleChat).toHaveBeenCalledTimes(1);
+    const sent = handleChat.mock.calls[0][1] as { sessionId: string };
+    expect(sent.sessionId).toBe(res.body.sessionId);
+    expect(res.body.sessionId).not.toBe(channel.session_id);
     expect(res.body.offer.status).toBe('accepted');
-    expect(res.body.instructions).toContain('**Do it:** Nudge c1');
+    expect(res.body.instructions).toContain('Started as a background run');
+    // The run closes itself, so the assistant is given nothing to link.
+    expect(res.body.instructions).not.toContain(res.body.sessionId);
     const item = parseProactiveMessageMetadata(everything().msgs[0].metadata)!.items[0];
     expect(item).toMatchObject({
       offerId,
       status: 'accepted',
-      actionSessionId: channel.session_id,
+      actionSessionId: res.body.sessionId,
     });
     expect(broadcast).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -730,7 +777,7 @@ describe('offers listed in the Everything channel message', () => {
       .expect(409);
   });
 
-  it('accepting with another session header still posts the accept prompt', async () => {
+  it('accepting with another session header gets no instructions', async () => {
     const { app, handleChat } = mount(userA);
     const offerId = await checkNow(app);
     const res = await request(app)

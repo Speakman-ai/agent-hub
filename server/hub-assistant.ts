@@ -37,6 +37,7 @@ import {
   insertHubChannel,
   rebindHubChannelSession,
 } from './hub-channels-store.js';
+import { getHubRelaySession } from './hub-relay-store.js';
 import type {
   Agent,
   AppConfig,
@@ -182,8 +183,9 @@ function unclaimedLegacyHubSession(
   agentId: string,
 ): SessionRow | null {
   const claimed = hubChannelSessionIds(userId);
+  // A detached background worker of a channel (a relayed session) is never a channel.
   const rows = (stmts.getSessions.all(agentId) as SessionRow[]).filter(
-    (row) => isLiveHubRow(row, userId) && !claimed.has(row.id),
+    (row) => isLiveHubRow(row, userId) && !claimed.has(row.id) && !getHubRelaySession(row.id),
   );
   return (
     rows.find((row) => row.name === HUB_SESSION_NAME) ??
@@ -332,6 +334,19 @@ export function getOrCreateHubSession(args: HubSessionArgs): {
 } {
   const { agent, session, created } = ensureMainHubChannel(args);
   return { agent, session, created };
+}
+
+/**
+ * A Server Agent session that works in the background for a channel: listed
+ * as the channel's worker (`spawned_from_session_id`), never as a channel.
+ */
+export function createHubWorkerSession(
+  args: HubSessionArgs & { name: string; parentSessionId: string },
+): SessionRow {
+  const agent = ensureHubAssistantAgent();
+  const session = createHubOwnedSession(args.stmts, agent, args.userId, args.name, args.config);
+  args.stmts.markSessionSpawnedFrom.run(args.parentSessionId, session.id);
+  return args.stmts.getSession.get(session.id) as SessionRow;
 }
 
 /** A fresh hub session for a non-main channel. */

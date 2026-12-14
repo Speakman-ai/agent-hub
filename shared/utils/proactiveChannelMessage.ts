@@ -44,7 +44,7 @@ export interface ProactiveMessageItem {
   status: ProactiveOfferStatus;
   /** Offer revision this state was copied from (newer wins on the client). */
   revision: number;
-  /** Session the accepted work runs in (Everything), once started. */
+  /** Background run the accepted work started (closes itself when done), once started. */
   actionSessionId: string | null;
   /** Session the item is about (from the offer target), linked from the item. */
   sessionId: string | null;

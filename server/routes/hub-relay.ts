@@ -1,12 +1,14 @@
 /**
  * Hub relay routes, called by a hub channel's assistant (`relay.sh`):
  *
- * POST /api/me/relay/sessions — start a consult session on a project agent.
+ * POST /api/me/relay/sessions — start a consult or build session on a project agent.
  * POST /api/me/relay/sessions/:sessionId/messages — follow up on a relayed session.
+ * POST /api/me/relay/background — offload a task to a background run of the channel.
  *
- * Both run as the hub session's owner. A session reports back to the channel
+ * All run as the hub session's owner. A session reports back to the channel
  * that started it, and only that channel may send it follow-ups.
- * Build sessions are refused here: they start from a forward card the person taps.
+ * Push and Auto Merge sessions are refused here: they start from a forward
+ * card the person taps.
  */
 import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -17,7 +19,14 @@ import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
 import { resolveGoogleConnectionUserId } from '../google-connection-user.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { HUB_RELAY_LIMITS } from '../../shared/utils/hubRelay.js';
-import { sendHubRelayMessage, startHubRelayConsult } from '../hub-relay.js';
+import appConfig from '../config.js';
+import { ownedChannelOfSession } from '../hub-relay-store.js';
+import {
+  buildBackgroundTaskPrompt,
+  startBackgroundRun,
+  type BackgroundRunStart,
+} from '../hub-background-run.js';
+import { failBackgroundRun, sendHubRelayMessage, startHubRelayConsult } from '../hub-relay.js';
 
 const HubRelayStartRequest = registerComponent(
   'HubRelayStartRequest',
@@ -26,18 +35,33 @@ const HubRelayStartRequest = registerComponent(
       projectId: z.string().min(1),
       agentId: z.string().min(1).optional().openapi({
         description:
-          "Project agent to consult. Defaults to the project's first agent that can host a session.",
+          "Project agent to start the session on. Defaults to the project's first agent that can host a session.",
       }),
       prompt: z.string().trim().min(1).max(50_000).openapi({
-        description: 'First message sent to the consult session.',
+        description: 'First message sent to the session.',
       }),
       name: z.string().trim().min(1).max(120).optional(),
       mode: z.string().optional().openapi({
         description:
-          'Only `consult` is accepted. A build level (`manual`/`review`/`push`/`merge`) is refused with 409 `confirm_required`: it needs the person to tap Start on a forward card.',
+          '`consult` (default, read-only), `manual` (Build) or `review` (Build and Review). `push` and `merge` are refused with 409 `confirm_required`: they need the person to tap Start on a forward card.',
       }),
     })
-    .openapi({ description: 'Start a read-only consult session for a hub channel.' }),
+    .openapi({ description: 'Start a consult or build session for a hub channel.' }),
+);
+
+const HubRelayBackgroundRequest = registerComponent(
+  'HubRelayBackgroundRequest',
+  z.object({
+    name: z.string().trim().min(1).max(120).openapi({ description: 'Short title of the task.' }),
+    task: z.string().trim().min(1).max(HUB_RELAY_LIMITS.messageChars).openapi({
+      description: 'What the person asked for, with the context the run needs.',
+    }),
+  }),
+);
+
+const HubRelayBackgroundResponse = registerComponent(
+  'HubRelayBackgroundResponse',
+  z.object({ sessionId: z.string(), channelId: z.string(), name: z.string() }),
 );
 
 const HubRelayStartResponse = registerComponent(
@@ -75,9 +99,9 @@ registerPath({
   method: 'post',
   path: '/api/me/relay/sessions',
   tags: ['Hub'],
-  summary: 'Start a consult session from a hub channel',
+  summary: 'Start a consult or build session from a hub channel',
   description:
-    "Starts a read-only consult session on a project agent as the caller, without a confirm tap. The calling hub channel's session goes in `X-Agent-Hub-Session-Id`; each turn the new session ends is reported back to that channel as a wake turn.",
+    "Starts a session on a project agent as the caller, without a confirm tap: a read-only consult, or a build at `manual` or `review`. It is an ordinary project session, listed in that project. The calling session goes in `X-Agent-Hub-Session-Id` (a hub channel's session, or a background run of one); each turn the new session ends is reported back to that channel as a wake turn.",
   request: { body: { content: json(HubRelayStartRequest) } },
   responses: {
     201: { description: 'Session started.', content: json(HubRelayStartResponse) },
@@ -90,7 +114,7 @@ registerPath({
     404: { description: 'Project not found or not visible.', content: json(HubRelayError) },
     409: {
       description:
-        'A build level was asked for (`confirm_required`): emit a forward card for the person to tap instead.',
+        'Push or Auto Merge was asked for (`confirm_required`): emit a forward card for the person to tap instead.',
       content: json(HubRelayError),
     },
     503: { description: 'Relay or dispatch not ready.', content: json(HubRelayError) },
@@ -126,6 +150,26 @@ registerPath({
   },
 });
 
+registerPath({
+  method: 'post',
+  path: '/api/me/relay/background',
+  tags: ['Hub'],
+  summary: 'Offload a task to a background run of a hub channel',
+  description:
+    'Starts a background run for the calling hub channel (`X-Agent-Hub-Session-Id`): a hidden Server Agent session that does the task out of sight, launching or messaging project sessions through the relay where needed. Its closing summary comes back to the channel as a wake turn, and the run closes itself once that is queued unless it is waiting on the person.',
+  request: { body: { content: json(HubRelayBackgroundRequest) } },
+  responses: {
+    201: { description: 'Run started.', content: json(HubRelayBackgroundResponse) },
+    400: { description: 'Invalid body or missing calling session.', content: json(HubRelayError) },
+    401: { description: 'No user identity.', content: json(HubRelayError) },
+    403: {
+      description: 'The calling session is not a hub channel the caller owns.',
+      content: json(HubRelayError),
+    },
+    502: { description: 'The run could not start.', content: json(HubRelayError) },
+  },
+});
+
 function callingSessionId(req: Request): string | null {
   return (
     (req as AuthenticatedRequest).authSpawnSessionId?.trim() ||
@@ -134,9 +178,15 @@ function callingSessionId(req: Request): string | null {
   );
 }
 
+/** How long the background route waits for a run's turn to fail before answering. */
+export const BACKGROUND_START_GRACE_MS = 1_500;
+
 export default function createHubRelayRoutes(
-  deps: Pick<RouteDeps, 'findProject' | 'findAgent' | 'stmts'>,
+  deps: Pick<RouteDeps, 'findProject' | 'findAgent' | 'stmts'> &
+    Partial<Pick<RouteDeps, 'broadcast' | 'handleChat' | 'config'>>,
+  opts: { backgroundStartGraceMs?: number } = {},
 ): Router {
+  const backgroundStartGraceMs = opts.backgroundStartGraceMs ?? BACKGROUND_START_GRACE_MS;
   const router = Router();
 
   router.post('/api/me/relay/sessions', (req: Request, res: Response) => {
@@ -199,6 +249,94 @@ export default function createHubRelayRoutes(
       content: parsed.data.content,
     });
     res.status(outcome.status).json(outcome.body);
+  });
+
+  router.post('/api/me/relay/background', async (req: Request, res: Response) => {
+    const parsed = HubRelayBackgroundRequest.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid request',
+        code: 'invalid_request',
+      });
+      return;
+    }
+    const ownerUserId = resolveGoogleConnectionUserId(req, { getSession: deps.stmts.getSession });
+    if (!ownerUserId) {
+      res.status(401).json({ error: 'Authentication required', code: 'authentication_required' });
+      return;
+    }
+    const calling = callingSessionId(req);
+    if (!calling) {
+      res.status(400).json({
+        error: "Send the hub channel's session id in X-Agent-Hub-Session-Id.",
+        code: 'calling_session_required',
+      });
+      return;
+    }
+    // Only the channel itself offloads work: a background run cannot start another.
+    const channel = ownedChannelOfSession(calling, ownerUserId);
+    if (!channel) {
+      res.status(403).json({
+        error: 'Only a hub channel session can start a background run.',
+        code: 'not_hub_channel',
+      });
+      return;
+    }
+    if (!deps.handleChat || !deps.broadcast) {
+      res.status(503).json({ error: 'Hub relay is not ready.', code: 'relay_not_ready' });
+      return;
+    }
+    let run: BackgroundRunStart;
+    try {
+      run = startBackgroundRun(
+        {
+          stmts: deps.stmts,
+          broadcast: deps.broadcast,
+          handleChat: deps.handleChat,
+          config: deps.config ?? appConfig,
+        },
+        {
+          userId: ownerUserId,
+          channelSessionId: calling,
+          name: parsed.data.name,
+          prompt: buildBackgroundTaskPrompt(parsed.data.task),
+        },
+      );
+    } catch (err) {
+      res.status(502).json({
+        error: `Could not start the background run: ${(err as Error).message}`,
+        code: 'background_start_failed',
+      });
+      return;
+    }
+    // The turn can run for minutes, so the route waits only a short grace
+    // period. A start that fails inside it is reported to the caller, which is
+    // the channel's own assistant; one that fails later is reported to the
+    // channel. Either way the run is closed so no chip is left behind.
+    let failure: Error | null = null;
+    const tracked = run.turn.then(
+      () => undefined,
+      (err: unknown) => {
+        failure = err instanceof Error ? err : new Error(String(err));
+      },
+    );
+    await Promise.race([tracked, new Promise((r) => setTimeout(r, backgroundStartGraceMs))]);
+    const early = failure as Error | null;
+    if (early) {
+      failBackgroundRun(run.sessionId, early.message, { report: false });
+      res.status(502).json({
+        error: `Could not start the background run: ${early.message}`,
+        code: 'background_start_failed',
+      });
+      return;
+    }
+    void tracked.then(() => {
+      const late = failure as Error | null;
+      if (late) failBackgroundRun(run.sessionId, late.message, { report: true });
+    });
+    res
+      .status(201)
+      .json({ sessionId: run.sessionId, channelId: channel.id, name: parsed.data.name });
   });
 
   return router;

@@ -151,6 +151,7 @@ const SessionTerminalPane = lazy(() => import('./components/SessionTerminalPane'
 const SessionBrowserPane = lazy(() => import('./components/SessionBrowserPane'));
 const SessionSideBarPane = lazy(() => import('./components/SessionSideBarPane'));
 import SpawnedSessionsRail, { SPAWNED_SESSION_WS_EVENT } from './components/SpawnedSessionsRail';
+import { isBackgroundActivityEvent } from '@shared/utils/backgroundActivity';
 import EpicSessionBackLink from './components/EpicSessionBackLink';
 import SessionTerminalUnavailable from './components/SessionTerminalUnavailable';
 import { RunInTerminalProvider } from './components/RunInTerminalContext';
@@ -555,7 +556,7 @@ import {
   PROACTIVE_MESSAGE_EVENT,
   parseProactiveMessageMetadata,
 } from '@shared/utils/proactiveChannelMessage';
-import { isHubRelayWakeContent } from '@shared/utils/hubRelay';
+import { HUB_RELAY_SESSION_EVENT, isHubRelayWakeContent } from '@shared/utils/hubRelay';
 import { useHubChannels } from './hooks/useHubChannels';
 import { channelsAssistantName, mainChannel } from './utils/hubChannels';
 import { deriveSessionTimelineMarkers } from '@shared/utils/sessionTimeline';
@@ -2740,6 +2741,15 @@ function HubApp({
             return { ...prev, [messageId]: next };
           });
 
+          // The channel's background strip words what each run is doing.
+          if (data.sessionId && isBackgroundActivityEvent(event)) {
+            window.dispatchEvent(
+              new CustomEvent(SPAWNED_SESSION_WS_EVENT, {
+                detail: { type: 'session-event', sessionId: data.sessionId, event },
+              }),
+            );
+          }
+
           // Track subagent spawns and completions per session
           if (event?.type === 'tool_use' && (event.tool === 'Task' || event.tool === 'Agent')) {
             const sid = data.sessionId;
@@ -4183,6 +4193,11 @@ function HubApp({
             }
             return next;
           });
+          break;
+
+        case HUB_RELAY_SESSION_EVENT:
+          // A project session now reports to a channel: its strip lists it.
+          window.dispatchEvent(new CustomEvent(SPAWNED_SESSION_WS_EVENT, { detail: data }));
           break;
 
         case 'session_created': {
@@ -6988,6 +7003,52 @@ function HubApp({
           null
         : null;
   const railParentEpicMode = railParentSession?.session_mode === 'scoping';
+  const workerOpenedFromShellRef = useRef<string | null>(null);
+  // A Server Agent channel lists the sessions it started; it has no launch settings.
+  const railParentIsChannel =
+    !!railParentId && (railParentId === hubSessionId || railParentSession?.session_mode === 'hub');
+  const openSpawnedSession = (row: { id: string; name?: string | null; agent_id: string }) => {
+    // The way back from a channel's worker is the Server Agent chat in the
+    // shell the worker was opened from, not the channel's raw session.
+    if (railParentIsChannel && row.id === railParentId && row.id !== activeSessionIdRef.current) {
+      if (workerOpenedFromShellRef.current === 'simple') {
+        openChannels();
+      } else {
+        bumpNavGeneration();
+        setCurrentView('hub');
+        setHubPane('agent');
+        setHubMobileTab('agent');
+      }
+      return;
+    }
+    workerOpenedFromShellRef.current = shellModeRef.current;
+    const existing =
+      sessionsRef.current.find((s: any) => s.id === row.id) ?? sessionsByIdRef.current.get(row.id);
+    // Latest click wins: a later open, or any navigation that
+    // bumps the generation or changes the chat, drops this one.
+    const generation = bumpNavGeneration();
+    const fromSessionId = activeSessionIdRef.current;
+    // Workers are not in the agent list, so the board summary is
+    // all we hold. Load the full row (mode, engine, automation,
+    // worktree) before activating it.
+    void openSpawnedSessionWhenCurrent({
+      summary: row,
+      cached: existing,
+      fetchFull: (id) => api.getSession(id) as Promise<Record<string, unknown>>,
+      isCurrent: () =>
+        navGenerationRef.current === generation && activeSessionIdRef.current === fromSessionId,
+      activate: (stored) => {
+        sessionsByIdRef.current.set(row.id, stored);
+        setSessionsIndexTick((t: any) => t + 1);
+        setSessions((prev: any) => {
+          const next = upsertSessionRow(prev, stored);
+          sessionsRef.current = next;
+          return next;
+        });
+        focusAgentSession(String(stored.agent_id || row.agent_id), row.id);
+      },
+    });
+  };
   // Forward cards auto start from Orchestrate and from Epic mode once planning is off.
   const hostsWorkers = activeSession ? sessionHostsSpawnedWorkers(activeSession) : null;
   const lastLaunchModeRef = useRef<{ id: string; hosts: boolean } | null>(null);
@@ -8133,6 +8194,21 @@ function HubApp({
             </button>
           </div>
         )}
+        {hubAssistantTranscriptLive && activeSessionId ? (
+          <SpawnedSessionsRail
+            key={activeSessionId}
+            parentSessionId={activeSessionId}
+            activeSessionId={activeSessionId}
+            agents={agents}
+            activeTaskSessionIds={activeTasks}
+            finalizeStatusBySession={finalizeStatusBySession}
+            needsInputBySession={needsInputBySession}
+            onDeleteSession={(row) => handleDeleteSession(row.id)}
+            onRestoreSession={(row) => handleRestoreSession(row.id)}
+            channelMode
+            onOpenSession={openSpawnedSession}
+          />
+        ) : null}
         <div
           ref={scrollContainerRef}
           onScroll={handleScrollEvent}
@@ -8164,7 +8240,7 @@ function HubApp({
                   <>
                     {(inChannels ? channelsMessages : messages).map((msg: any) => {
                       // Relay wake turns are the hub talking to the assistant, not the user.
-                      if (inChannels && msg.role === 'user' && isHubRelayWakeContent(msg.content)) {
+                      if (msg.role === 'user' && isHubRelayWakeContent(msg.content)) {
                         return null;
                       }
                       const proactive =
@@ -10003,37 +10079,8 @@ function HubApp({
                           projectId={activeChatProject?.id ?? null}
                           epicId={activeSession?.linked_epic_id ?? null}
                           epicMode={railParentEpicMode}
-                          onOpenSession={(row) => {
-                            const existing =
-                              sessionsRef.current.find((s: any) => s.id === row.id) ??
-                              sessionsByIdRef.current.get(row.id);
-                            // Latest click wins: a later open, or any navigation that
-                            // bumps the generation or changes the chat, drops this one.
-                            const generation = bumpNavGeneration();
-                            const fromSessionId = activeSessionIdRef.current;
-                            // Workers are not in the agent list, so the board summary is
-                            // all we hold. Load the full row (mode, engine, automation,
-                            // worktree) before activating it.
-                            void openSpawnedSessionWhenCurrent({
-                              summary: row,
-                              cached: existing,
-                              fetchFull: (id) =>
-                                api.getSession(id) as Promise<Record<string, unknown>>,
-                              isCurrent: () =>
-                                navGenerationRef.current === generation &&
-                                activeSessionIdRef.current === fromSessionId,
-                              activate: (stored) => {
-                                sessionsByIdRef.current.set(row.id, stored);
-                                setSessionsIndexTick((t: any) => t + 1);
-                                setSessions((prev: any) => {
-                                  const next = upsertSessionRow(prev, stored);
-                                  sessionsRef.current = next;
-                                  return next;
-                                });
-                                focusAgentSession(String(stored.agent_id || row.agent_id), row.id);
-                              },
-                            });
-                          }}
+                          channelMode={railParentIsChannel}
+                          onOpenSession={openSpawnedSession}
                         />
                       ) : null}
                       {activeSessionId && <SessionPollerBanner sessionId={activeSessionId} />}

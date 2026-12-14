@@ -112,7 +112,7 @@ export interface ProactiveOffer {
   expiresAt: string | null;
   snoozedUntil: string | null;
   actedAt: string | null;
-  /** The session "Do it" ran in, once accepted. */
+  /** The background run the accepted offer started. It closes itself when done. */
   actionSessionId: string | null;
   /**
    * Bumped by the server on every write. Clients order updates for one offer

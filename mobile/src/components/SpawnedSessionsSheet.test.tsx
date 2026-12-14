@@ -163,6 +163,38 @@ describe('SpawnedSessionsSheet', () => {
     renderer.unmount();
   });
 
+  it("hands the picked row to the host's opener when one is given", async () => {
+    getSpawnedSessions.mockResolvedValue({
+      parent,
+      sessions: [{ id: 'bg-run', name: 'Add dark mode', agent_id: '__hub_assistant__' }],
+      archived: [],
+    });
+    const onOpenSession = vi.fn();
+    const onClose = vi.fn();
+    let renderer!: ReactTestRenderer;
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(
+        <SpawnedSessionsSheet
+          visible
+          channelMode
+          parentSessionId="parent-1"
+          activeSessionId="parent-1"
+          onClose={onClose}
+          onOpenSession={onOpenSession}
+        />,
+      );
+    });
+    await TestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+    await TestRenderer.act(async () => {
+      byId(renderer, 'spawned-session-bg-run').props.onPress();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'bg-run' }));
+    expect(openSpawnedSession).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it('hides Default build and Auto start when the parent chat is in Epic mode', async () => {
     const renderer = await renderSheet('parent-1', true);
     expect(renderer.root.findAllByProps({ testID: 'orchestrate-default-build' })).toHaveLength(0);

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import { execFileSync } from 'child_process';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -31,7 +39,8 @@ describe('Agent Hub preview config', () => {
   it.each(['', 'remote'])(
     'starts the isolated preview without login when the parent mode is %j',
     (inheritedMode) => {
-      const workspace = mkdtempSync(path.join(tmpdir(), 'hub-preview-start-'));
+      // realpath: on macOS tmpdir is a symlink, and $(pwd) in the command resolves it.
+      const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), 'hub-preview-start-')));
       try {
         mkdirSync(path.join(workspace, 'server/node_modules'), { recursive: true });
         const binDir = path.join(workspace, 'bin');
@@ -63,6 +72,39 @@ describe('Agent Hub preview config', () => {
       }
     },
   );
+
+  it('switches to the .nvmrc Node through nvm when nvm is installed', () => {
+    // A desktop host's login PATH can put a newer Node first, and `predev`
+    // refuses anything but the .nvmrc version.
+    const workspace = mkdtempSync(path.join(tmpdir(), 'hub-preview-nvm-'));
+    try {
+      mkdirSync(path.join(workspace, 'server/node_modules'), { recursive: true });
+      const binDir = path.join(workspace, 'bin');
+      const nvmBin = path.join(workspace, 'nvm-node/bin');
+      const nvmDir = path.join(workspace, 'nvm');
+      mkdirSync(binDir);
+      mkdirSync(nvmBin, { recursive: true });
+      mkdirSync(nvmDir);
+      writeFileSync(path.join(binDir, 'npm'), '#!/bin/sh\necho host-npm\n', { mode: 0o755 });
+      writeFileSync(path.join(nvmBin, 'npm'), '#!/bin/sh\necho nvm-npm "$*"\n', { mode: 0o755 });
+      writeFileSync(
+        path.join(nvmDir, 'nvm.sh'),
+        `nvm() { echo "nvm $*" >&2; PATH="${nvmBin}:$PATH"; export PATH; }\n`,
+      );
+      const run = (env: Record<string, string>) =>
+        execFileSync('/bin/sh', ['-c', parseSnapshotDevServer().startCommand], {
+          cwd: workspace,
+          env: { PATH: binDir, ...env },
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }).trim();
+
+      expect(run({ NVM_DIR: nvmDir })).toBe('nvm-npm run dev');
+      expect(run({ NVM_DIR: path.join(workspace, 'missing'), HOME: workspace })).toBe('host-npm');
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
 
   it('points the Claude CLI at a stand-in whose reply the claude-code parser reads', () => {
     const fake = path.join(repoRoot, 'server/preview-fixture/fake-agent-cli.sh');

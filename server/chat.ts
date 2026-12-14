@@ -1,4 +1,8 @@
-import { decorateHubForwardEvent } from './hub-relay-store.js';
+import {
+  decorateHubForwardEvent,
+  getHubRelaySession,
+  HUB_RELAY_BACKGROUND_MODE,
+} from './hub-relay-store.js';
 import { localSessionMoveRefusal } from './desktop-runner/local-session-handoff.js';
 import {
   beginLocalProjectTurn,
@@ -2869,8 +2873,19 @@ export function augmentChatTurnForHubMode(args: {
       instructions: args.serverAgent?.instructions,
       channel: hubChannelForSession(sessionId),
       messagingPreferences: hubMessagingPreferences(sessionId),
+      backgroundRun: isHubBackgroundRun(sessionId),
     }),
   };
+}
+
+/** A background run gets its own instructions: it starts sessions, the channel offloads. */
+function isHubBackgroundRun(sessionId: string): boolean {
+  try {
+    return getHubRelaySession(sessionId)?.mode === HUB_RELAY_BACKGROUND_MODE;
+  } catch (err) {
+    console.warn(`[hub-relay] background lookup for prompt failed: ${(err as Error).message}`);
+    return false;
+  }
 }
 
 function hubMessagingPreferences(sessionId: string): string[] {

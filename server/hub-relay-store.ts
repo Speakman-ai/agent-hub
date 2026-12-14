@@ -5,8 +5,15 @@
  * dispatch route can import it without pulling those in.
  */
 import { getDb } from './db.js';
-import { getHubChannelBySession } from './hub-channels-store.js';
-import { hubRelayStartAction } from '../shared/utils/hubRelay.js';
+import { getHubChannelBySession, getLiveHubChannel } from './hub-channels-store.js';
+import { HUB_RELAY_SESSION_EVENT, hubRelayStartAction } from '../shared/utils/hubRelay.js';
+
+/**
+ * Relay mode of a Server Agent background run: a session a channel starts to
+ * do one task out of sight. It acts for its channel on the relay, and closes
+ * itself once its result is queued for that channel.
+ */
+export const HUB_RELAY_BACKGROUND_MODE = 'background';
 
 export interface HubRelaySessionRow {
   session_id: string;
@@ -56,6 +63,46 @@ export function ownedChannelOfSession(sessionId: string | null | undefined, owne
 }
 
 /**
+ * The live channel a session acts for on the relay: the channel it backs, or
+ * for a background run the channel that started it.
+ */
+export function relayChannelOfSession(sessionId: string | null | undefined, ownerUserId: string) {
+  if (!sessionId) return null;
+  const own = ownedChannelOfSession(sessionId, ownerUserId);
+  if (own) return own;
+  const relay = getHubRelaySession(sessionId);
+  if (!relay || relay.mode !== HUB_RELAY_BACKGROUND_MODE || relay.owner_user_id !== ownerUserId)
+    return null;
+  const channel = getLiveHubChannel(relay.channel_id);
+  return channel && channel.owner_user_id === ownerUserId ? channel : null;
+}
+
+/** Live project sessions reporting to a channel, newest first. Background runs are not project sessions. */
+export function listChannelRelaySessionIds(channelId: string): string[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT r.session_id FROM hub_relay_sessions r
+         JOIN sessions s ON s.id = r.session_id AND s.deleted_at IS NULL
+        WHERE r.channel_id = ? AND r.mode != ?
+        ORDER BY s.created_at DESC`,
+    )
+    .all(channelId, HUB_RELAY_BACKGROUND_MODE) as Array<{ session_id: string }>;
+  return rows.map((row) => row.session_id);
+}
+
+/** The event that tells the channel's open views a session now reports to it. */
+export function hubRelaySessionEvent(
+  session: { id: string } & Record<string, unknown>,
+  channelSessionId: string,
+): Record<string, unknown> {
+  return {
+    type: HUB_RELAY_SESSION_EVENT,
+    sessionId: session.id,
+    session: { ...session, relay_parent_session_id: channelSessionId },
+  };
+}
+
+/**
  * A forward card tapped in a hub channel started `startedSessionId`: report
  * its turns back to that channel. No-op for any other calling session.
  */
@@ -64,20 +111,20 @@ export function recordHubRelayFromCallingSession(args: {
   startedSessionId: string;
   ownerUserId: string;
   mode: string;
-}): boolean {
+}): { channelSessionId: string } | null {
   try {
     const channel = ownedChannelOfSession(args.callingSessionId, args.ownerUserId);
-    if (!channel) return false;
+    if (!channel) return null;
     recordHubRelaySession({
       sessionId: args.startedSessionId,
       channelId: channel.id,
       ownerUserId: args.ownerUserId,
       mode: args.mode,
     });
-    return true;
+    return { channelSessionId: channel.session_id };
   } catch (err) {
     console.error('[hub-relay] could not record the relayed session:', (err as Error).message);
-    return false;
+    return null;
   }
 }
 

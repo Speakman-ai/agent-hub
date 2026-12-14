@@ -14,9 +14,22 @@ export function isHubRelayWakeContent(content: unknown): boolean {
   return typeof content === 'string' && content.startsWith(HUB_RELAY_WAKE_HEADING);
 }
 
-/** Build levels that need a person's tap before the session starts. */
+/** Every build level a session can start at. */
 export const HUB_RELAY_BUILD_MODES = ['manual', 'review', 'push', 'merge'] as const;
 export type HubRelayBuildMode = (typeof HUB_RELAY_BUILD_MODES)[number];
+
+/**
+ * Build levels the relay starts with no tap: the work stays on the session's
+ * branch. Push and Auto Merge leave the machine, so they keep the tap.
+ */
+export const HUB_RELAY_AUTO_BUILD_MODES = ['manual', 'review'] as const;
+
+/**
+ * Broadcast when a project session starts reporting to a hub channel. The
+ * session is an ordinary project session; `session.relay_parent_session_id`
+ * names the channel's session so the channel can show it while it works.
+ */
+export const HUB_RELAY_SESSION_EVENT = 'hub_relay_session';
 
 export const HUB_RELAY_LIMITS = {
   /** Characters of a relayed session's reply quoted in the wake turn. */

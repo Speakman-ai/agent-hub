@@ -9,7 +9,8 @@
  *
  * Inbound: the Hub sends its user every broadcast they may see. An event is
  * relayed when it belongs to a linked project on that Hub (its `projectId`,
- * else its session's owner as learned by the REST gateway, else its agent,
+ * else its session's owner as learned by the REST gateway, else the owner of
+ * the session that started it, else its agent,
  * else a lookup on the Hub), with ids made local (`toLocalIds`). The Hub's
  * list snapshots (`LINKED_SNAPSHOT_LISTS`), its connect ones and its periodic
  * active-tasks broadcast alike, are relayed with only the linked entries and
@@ -581,22 +582,32 @@ export function createHubGatewayWs(
     if (typeof projectId === 'string' && projectId && !serverAgent) {
       return onHub.find((t) => t.link.projectId === projectId) ?? null;
     }
-    const sessionId = relayedSessionId(event);
-    if (sessionId) {
-      const owners = (await lookupGatewayOwners('session', sessionId)).filter(
+    const learnedTarget = async (id: string): Promise<GatewayTarget | null | undefined> => {
+      const owners = (await lookupGatewayOwners('session', id)).filter(
         (o) => normHub(o.hubUrl) === up.key,
       );
-      if (owners.length) {
-        return (
-          onHub.find((t) => owners.some((o) => o.remoteProjectId === t.link.projectId)) ?? null
-        );
-      }
+      if (!owners.length) return undefined;
+      return onHub.find((t) => owners.some((o) => o.remoteProjectId === t.link.projectId)) ?? null;
+    };
+    const sessionId = relayedSessionId(event);
+    if (sessionId) {
+      const own = await learnedTarget(sessionId);
+      if (own !== undefined) return own;
     }
-    if (serverAgent) return null;
     const nested =
       event.session && typeof event.session === 'object'
         ? (event.session as Record<string, unknown>)
         : null;
+    // A session started from a learned one (a Server Agent channel's
+    // background run, created on the Hub with no request from here) belongs
+    // with its parent. The caller records it, so its later events resolve
+    // by its own id.
+    const parentId = nested?.spawned_from_session_id;
+    if (typeof parentId === 'string' && parentId) {
+      const viaParent = await learnedTarget(parentId);
+      if (viaParent !== undefined) return viaParent;
+    }
+    if (serverAgent) return null;
     const agentId = event.agentId ?? nested?.agent_id;
     if (typeof agentId === 'string' && agentId) {
       const byAgent = linkedTargetForHubAgent(deps.getProjects, up.baseUrl, agentId);

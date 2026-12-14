@@ -152,8 +152,9 @@ export function buildProactiveContextNotice(messages: readonly UnseenProactiveMe
   lines.push(
     'To act on an open item the user names, call ' +
       '`ah-api.sh POST /api/me/server-agent/offers/<offerId>/act -d \'{"action":"accept"}\'` ' +
-      '(or `"snooze"` for "not now"). Accept marks the item started and returns the offer brief in ' +
-      '`instructions`: do that work in this turn. Only `open` items can be acted on; ' +
+      '(or `"snooze"` for "not now"). Accept starts the work as a background run that closes itself when done, and returns a ' +
+      'note in `instructions`: do not do the work yourself, tell the user in one line that it ' +
+      'started, and report when its `## Relay update` arrives. Only `open` items can be acted on; ' +
       '`GET /api/me/server-agent/offers` lists the current ones.',
   );
   return lines.join('\n');

@@ -157,6 +157,89 @@ describe('SpawnedSessionsRail', () => {
     );
   });
 
+  it('shows a Server Agent channel only its work in progress, as chips worded by activity', async () => {
+    getSpawnedSessions.mockResolvedValue({
+      parent,
+      sessions: [{ id: 'old-1', name: 'Finished consult', agent_id: 'agent-2', state: 'idle' }],
+      archived: [{ id: 'gone-1', name: 'Closed run', agent_id: 'agent-1', deleted_at: 'x' }],
+    });
+    const onOpenSession = vi.fn();
+    render(
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="parent-1"
+        channelMode
+        onOpenSession={onOpenSession}
+      />,
+    );
+    await waitFor(() => expect(getSpawnedSessions).toHaveBeenCalled());
+    // Finished and closed work is not listed, so the strip is absent.
+    expect(screen.queryByTestId('spawned-sessions-rail')).toBeNull();
+    expect(getOrchestrateLaunch).not.toHaveBeenCalled();
+
+    const send = (detail: unknown) =>
+      act(() => {
+        window.dispatchEvent(new CustomEvent(SPAWNED_SESSION_WS_EVENT, { detail }));
+      });
+    send({
+      type: 'session_created',
+      session: {
+        id: 'worker-1',
+        name: 'Send the invoice',
+        agent_id: 'agent-1',
+        state: 'working',
+        spawned_from_session_id: 'parent-1',
+      },
+    });
+    expect(await screen.findByText('Send the invoice')).toBeTruthy();
+    expect(screen.getByTestId('spawned-session-status-worker-1')).toHaveTextContent('Working');
+    expect(screen.queryByText('Finished consult')).toBeNull();
+    expect(screen.queryByText('Closed run')).toBeNull();
+    expect(screen.queryByTestId('orchestrate-default-build')).toBeNull();
+    expect(screen.queryByTestId('spawned-sessions-live-summary')).toBeNull();
+
+    send({
+      type: 'session-event',
+      sessionId: 'worker-1',
+      event: { type: 'tool_use', id: 't1', tool: 'WebFetch', input: {} },
+    });
+    expect(screen.getByTestId('spawned-session-status-worker-1')).toHaveTextContent(
+      'Reading a page',
+    );
+    // A result says nothing new: the label stays.
+    send({
+      type: 'session-event',
+      sessionId: 'worker-1',
+      event: { type: 'tool_result', id: 't1' },
+    });
+    expect(screen.getByTestId('spawned-session-status-worker-1')).toHaveTextContent(
+      'Reading a page',
+    );
+
+    fireEvent.click(screen.getByTestId('spawned-session-worker-1'));
+    expect(onOpenSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'worker-1' }));
+
+    // A real project session that reports to the channel gets a chip too.
+    send({
+      type: 'hub_relay_session',
+      sessionId: 'build-1',
+      session: {
+        id: 'build-1',
+        name: 'Add dark mode',
+        agent_id: 'agent-2',
+        state: 'working',
+        relay_parent_session_id: 'parent-1',
+      },
+    });
+    expect(await screen.findByText('Add dark mode')).toBeTruthy();
+    send({ type: 'session_state', sessionId: 'build-1', state: 'waiting_for_user_input' });
+    await waitFor(() => expect(screen.queryByText('Add dark mode')).toBeNull());
+
+    // The run closes itself when it is done, and its chip goes with it.
+    send({ type: 'session_deleted', sessionId: 'worker-1' });
+    await waitFor(() => expect(screen.queryByTestId('spawned-sessions-rail')).toBeNull());
+  });
+
   it('prepends a worker announced over the session websocket', async () => {
     render(
       <SpawnedSessionsRail
