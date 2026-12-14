@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ExtractedForward } from '@shared/utils/extractForwardBlocks';
 import { orchestrateLaunch, setOrchestrateSessionActive } from '../utils/orchestrateLaunchSettings';
+import { setActiveOrgIsLocal } from '../utils/auth';
 
 const { dispatchSession, cancelOrchestrateAutoStart, getOrchestrateLaunch } = vi.hoisted(() => ({
   dispatchSession: vi.fn(),
@@ -158,7 +159,27 @@ describe('SessionForwardCard', () => {
       expect(dispatchSession.mock.calls[0][1].runner).toBeUndefined();
     });
 
-    it('offers Cloud only in the desktop app, which shows its own local server', async () => {
+    it("shows This computer on the desktop app's local server and starts there", async () => {
+      desktopApp(false);
+      setActiveOrgIsLocal(true);
+      try {
+        dispatchSession.mockResolvedValue(started);
+        render(
+          <SessionForwardSourceMachineContext.Provider value="mac-1">
+            <SessionForwardCard forward={forward} />
+          </SessionForwardSourceMachineContext.Provider>,
+        );
+        expect(screen.getByTestId('session-forward-target').textContent).toBe('This computer');
+        fireEvent.click(screen.getByTestId('session-forward'));
+        await waitFor(() => expect(dispatchSession).toHaveBeenCalled());
+        // The local server runs it itself: no desktop runner in the body.
+        expect(dispatchSession.mock.calls[0][1].runner).toBeUndefined();
+      } finally {
+        setActiveOrgIsLocal(false);
+      }
+    });
+
+    it('offers Cloud only in the desktop app on a Hub page with no linked folder', async () => {
       desktopApp(true);
       render(
         <SessionForwardSourceMachineContext.Provider value="mac-1">
