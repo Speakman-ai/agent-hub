@@ -36,6 +36,7 @@ export default function AppTopBar({
   onViewChange,
   codeOffered = true,
   codeDisabledReason = null,
+  viewBadges,
   onOpenSettings,
   settingsActive = false,
   actions,
@@ -60,6 +61,8 @@ export default function AppTopBar({
   onViewChange: (view: ProjectView) => void;
   codeOffered?: boolean;
   codeDisabledReason?: string | null;
+  /** Counts on the view switch, e.g. open pull requests on Repository. */
+  viewBadges?: Partial<Record<ProjectView, number>>;
   onOpenSettings: () => void;
   settingsActive?: boolean;
   /** Controls drawn left of the Settings gear (connection status, inbox, bug report). */
@@ -142,6 +145,7 @@ export default function AppTopBar({
             hasProject={hasProject}
             hubActive={hubActive}
             onOpenHub={onOpenHub}
+            badges={viewBadges}
           />
         )}
       </div>
