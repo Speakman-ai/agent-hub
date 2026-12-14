@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, Laptop, MessageSquare, Plus, Search } from 'lucide-react';
 import TopBarMenu from './TopBarMenu';
+import { LOCAL_LINKED_SESSION_TOOLTIP } from '../utils/sessionDerivedState';
 
 export interface PickerSession {
   id: string;
@@ -12,6 +13,8 @@ export interface PickerSession {
   updated_at?: string | null;
   last_message_at?: string | null;
   created_at?: string | null;
+  /** A linked project's local session, the sidebar's Local section. */
+  local?: boolean;
 }
 
 function stamp(session: PickerSession): string {
@@ -98,7 +101,16 @@ export function SessionPickList({
           >
             <MessageSquare size={13} className="shrink-0 text-gh-muted" />
             <span className="min-w-0 flex-1 truncate">{session.name || 'Untitled session'}</span>
-            {session.runner_kind === 'desktop' && (
+            {session.local ? (
+              <span
+                className="shrink-0 rounded bg-emerald-900/60 px-1 text-[9px] font-medium uppercase tracking-wide text-emerald-300"
+                title={LOCAL_LINKED_SESSION_TOOLTIP}
+                aria-label="Local session"
+                data-testid={`session-pick-local-${session.id}`}
+              >
+                Local
+              </span>
+            ) : session.runner_kind === 'desktop' ? (
               <span
                 className="flex shrink-0 items-center gap-1 text-[11px] text-gh-muted"
                 title={
@@ -110,7 +122,7 @@ export function SessionPickList({
                 <Laptop size={11} />
                 Local
               </span>
-            )}
+            ) : null}
             {session.agentName && (
               <span className="max-w-[40%] shrink-0 truncate text-[11px] text-gh-muted">
                 {session.agentName}

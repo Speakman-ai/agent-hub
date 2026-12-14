@@ -8315,11 +8315,17 @@ function HubApp({
     !!topBarProjectId &&
     !hubSessionActive &&
     activeChatProject?.id === topBarProjectId;
+  const localUi = isDesktopLocalUi();
   const topBarSessions: PickerSession[] = topBarAgents.flatMap((agent: any) => {
     const live = loadedSessionsAgentId === agent.id ? sessions : [];
     return [...live, ...(sessionsByAgentId[agent.id] || [])]
       .filter((row: any) => row?.agent_id === agent.id || !row?.agent_id)
-      .map((row: any) => ({ ...row, agent_id: agent.id, agentName: agent.name }));
+      .map((row: any) => ({
+        ...row,
+        agent_id: agent.id,
+        agentName: agent.name,
+        local: isLocalLinkedSession({ ...row, agent_id: agent.id }, topBarProject, localUi),
+      }));
   });
   if (
     sessionInTopBarProject &&
@@ -8327,7 +8333,11 @@ function HubApp({
     !topBarSessions.some((s) => s.id === activeSessionId)
   ) {
     const agent = topBarAgents.find((a: any) => a.id === activeSession.agent_id);
-    topBarSessions.push({ ...activeSession, agentName: agent?.name ?? null });
+    topBarSessions.push({
+      ...activeSession,
+      agentName: agent?.name ?? null,
+      local: isLocalLinkedSession(activeSession, topBarProject, localUi),
+    });
   }
   const topBarView = projectViewForRoute({
     currentView,
