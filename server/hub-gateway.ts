@@ -1864,6 +1864,7 @@ const FILE_ROUTES: Array<[method: string, re: RegExp]> = [
   ['*', /^\/api\/projects\/[^/]+\/email-logo(?:\/raw)?\/?$/],
   ['*', /^\/api\/projects\/[^/]+\/(?:transfer\/)?(?:export|import)\/?$/],
   ['POST', UPLOAD_PATH_RE],
+  ['POST', /^\/api\/transcribe\/?$/],
   ['POST', /^\/api\/google\/chat\/spaces\/[^/]+\/attachments\/?$/],
   ['GET', /^\/api\/google\/chat\/spaces\/[^/]+\/messages\/[^/]+\/attachments\/[^/]+\/content\/?$/],
 ];

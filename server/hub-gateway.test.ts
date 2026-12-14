@@ -1327,6 +1327,33 @@ describe('Hub-level surfaces', () => {
     expect(b.body).toEqual({ from: HUB_B });
   });
 
+  it("sends a Hub project's voice audio to its Hub, bytes untouched, and keeps a local project's here", async () => {
+    fetchMock.mockImplementation(async () => json({ transcript: 'hello' }));
+    const app = makeApp();
+    const audio = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0xff]);
+    const res = await request(app)
+      .post('/api/transcribe')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .set('Content-Type', 'audio/webm')
+      .send(audio);
+    expect(res.body).toEqual({ transcript: 'hello' });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${HUB_A}/api/transcribe`);
+    expect(new Headers(init.headers).get('content-type')).toBe('audio/webm');
+    expect(new Headers(init.headers).get('x-api-key')).toBe(KEYS[HUB_A]);
+    const sent = Buffer.from(await new Response(init.body as BodyInit).arrayBuffer());
+    expect(sent.equals(audio)).toBe(true);
+
+    fetchMock.mockClear();
+    const local = await request(app)
+      .post('/api/transcribe')
+      .set(GATEWAY_PROJECT_HEADER, 'plain')
+      .set('Content-Type', 'audio/webm')
+      .send(audio);
+    expect(local.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('answers locally for a local project, no project, an unknown project or a non-gateway link', async () => {
     projects.push(linked('not-gateway', HUB_A, 'old', false));
     const app = makeApp();

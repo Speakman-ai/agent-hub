@@ -1,5 +1,10 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { getAuthHeaders } from '../utils/connection';
+import { gatewayProjectHeaders } from '../utils/gatewayProject';
+
+// In the desktop app a Hub project's audio goes to its Hub, which holds the
+// provider key, so the request carries the shown project.
+const TRANSCRIBE_URL = '/api/transcribe';
 
 // Ordered preference list for MediaRecorder mimeType. webm/opus first
 // (Chrome/Firefox/Edge); audio/mp4 for Safari which lacks webm support.
@@ -103,12 +108,13 @@ export async function transcribeSegment(
 ): Promise<SegmentResult> {
   try {
     const language = transcriptionLanguage();
-    const res = await fetch('/api/transcribe', {
+    const res = await fetch(TRANSCRIBE_URL, {
       method: 'POST',
       headers: {
         'Content-Type': contentType,
         ...(language ? { 'X-Language': language } : {}),
         ...getAuthHeaders(),
+        ...gatewayProjectHeaders(TRANSCRIBE_URL),
       },
       body: blob,
       signal,
@@ -119,7 +125,7 @@ export async function transcribeSegment(
         ok: false,
         message:
           body.hint ||
-          'Voice transcription not configured. Ask your admin to set the API key in Account settings.',
+          'Voice transcription not configured. Ask your admin to set the API key in Global API Keys settings.',
       };
     }
     if (res.status === 415) {
