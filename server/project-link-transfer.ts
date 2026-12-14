@@ -723,6 +723,17 @@ export function createLinkTransferBarrier(deps: {
         req.method === 'POST' &&
         AGENT_SESSION_CREATES.has(parts[3]);
       if (createsOnAgent) return next();
+      // A Session forward card pressed in a Local session starts a new local
+      // session the same way (the gateway sends one pressed in a Hub session to
+      // the Hub). The route refuses the one dispatch that writes the board: an
+      // epic card's worker.
+      const dispatchesSession =
+        parts[1] === 'projects' &&
+        parts.length === 5 &&
+        parts[3] === 'sessions' &&
+        parts[4] === 'dispatch' &&
+        req.method === 'POST';
+      if (dispatchesSession) return next();
       if (sessionId && isLocalSession(sessionId, db)) return next();
     }
     // Existing turns and shells must remain stoppable while waiting for idle.

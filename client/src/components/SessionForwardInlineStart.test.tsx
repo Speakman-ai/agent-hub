@@ -11,10 +11,17 @@ const { dispatchSession, getOrchestrateLaunch } = vi.hoisted(() => ({
 vi.mock('../utils/api', () => ({
   api: { dispatchSession, getOrchestrateLaunch, cancelOrchestrateAutoStart: vi.fn() },
 }));
+// The desktop app's own window, where a linked project starts cards by place.
+const desktopLocalUi = vi.hoisted(() => ({ on: false }));
+vi.mock('../utils/codeMode', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/codeMode')>()),
+  isDesktopLocalUi: () => desktopLocalUi.on,
+}));
 
 const {
   SessionForwardSlot,
   SessionForwardInlineContext,
+  SessionForwardChatProvider,
   forwardStore,
   forwardDock,
   inlineStartActionFor,
@@ -114,5 +121,38 @@ describe('SessionForwardInlineStart', () => {
       forwardId: 'fwd-1',
     });
     expect(inlineStartActionFor(event).label).toBe('Start build and review');
+  });
+
+  it("keeps Start off, with the reason, for a Local chat's card no local agent can start", () => {
+    desktopLocalUi.on = true;
+    try {
+      const projects = [
+        {
+          id: 'app',
+          mode: 'dev',
+          remoteLink: { hubUrl: 'https://hub.example.com', projectId: 'app', gateway: true },
+          agents: [{ id: 'hub~0123456789ab~qa', local: false, role: 'qa' }],
+        },
+      ];
+      render(
+        <SessionForwardInlineContext.Provider value>
+          <SessionForwardChatProvider projectId="app" sourcePlace="local">
+            <SessionForwardSlot
+              forward={{ ...event, agentId: 'hub~0123456789ab~qa' }}
+              sessionId="hub-1"
+              messageId="m-1"
+              projects={projects}
+            />
+          </SessionForwardChatProvider>
+        </SessionForwardInlineContext.Provider>,
+      );
+      const button = screen.getByTestId('session-forward-inline-start') as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(screen.getByText(/no local agent/)).toBeTruthy();
+      fireEvent.click(button);
+      expect(dispatchSession).not.toHaveBeenCalled();
+    } finally {
+      desktopLocalUi.on = false;
+    }
   });
 });

@@ -12,6 +12,12 @@ const { dispatchSession, cancelOrchestrateAutoStart, getOrchestrateLaunch } = vi
 vi.mock('../utils/api', () => ({
   api: { dispatchSession, cancelOrchestrateAutoStart, getOrchestrateLaunch },
 }));
+// The desktop app's own window, where a linked project offers Hub and Local.
+const desktopLocalUi = vi.hoisted(() => ({ on: false }));
+vi.mock('../utils/codeMode', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/codeMode')>()),
+  isDesktopLocalUi: () => desktopLocalUi.on,
+}));
 
 /** The server's settings for a chat, as its broadcast delivers them. */
 function serverSettings(sessionId: string, mode: string, autoStart: boolean, revision = 1) {
@@ -48,6 +54,7 @@ const {
   SessionForwardDockContext,
   SessionForwardSourceMachineContext,
   SessionForwardChatProjectContext,
+  SessionForwardChatProvider,
 } = await import('./SessionForwardCard');
 
 const forward: ExtractedForward = {
@@ -334,6 +341,151 @@ describe('SessionForwardCard', () => {
     await waitFor(() => expect(dispatchSession).toHaveBeenCalledTimes(1));
     expect(dispatchSession.mock.calls[0][0]).toBe('agent-hub-2');
     expect(dispatchSession.mock.calls[0][1].agentId).toBe('hub~0123456789ab~agent-hub-ops');
+  });
+
+  describe('in a linked project on the desktop app', () => {
+    const HUB_DEV = 'hub~0123456789ab~dev';
+    const projects = [
+      {
+        id: 'app',
+        mode: 'dev',
+        remoteLink: { hubUrl: 'https://hub.example.com', projectId: 'app', gateway: true },
+        agents: [
+          { id: HUB_DEV, local: false },
+          { id: 'dev', local: true },
+        ],
+      },
+    ];
+    const agents = [
+      { id: HUB_DEV, name: 'Dev', projectId: 'app' },
+      { id: 'dev', name: 'Dev', projectId: 'app', local: true },
+    ];
+    beforeEach(() => {
+      desktopLocalUi.on = true;
+      (window as unknown as { electronAPI?: unknown }).electronAPI = {
+        desktopRunnerMachineId: 'mac-1',
+      };
+      dispatchSession.mockResolvedValue({
+        sessionId: 'sess-1',
+        agentId: 'dev',
+        projectId: 'app',
+        name: 'Fix login',
+        skippedSkills: [],
+        ref: '',
+      });
+    });
+    afterEach(() => {
+      desktopLocalUi.on = false;
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    });
+    const renderIn = (sourcePlace: 'hub' | 'local') =>
+      render(
+        <SessionForwardChatProvider projectId="app" sourcePlace={sourcePlace}>
+          <SessionForwardCard
+            forward={{ ...forward, agentId: 'dev' }}
+            sessionId="chat-1"
+            messageId="m-1"
+            projects={projects}
+            agents={agents}
+          />
+        </SessionForwardChatProvider>,
+      );
+    const pressWith = async (target?: string) => {
+      if (target) {
+        fireEvent.change(screen.getByTestId('session-forward-target'), {
+          target: { value: target },
+        });
+      }
+      fireEvent.click(screen.getByTestId('session-forward'));
+      await waitFor(() => expect(dispatchSession).toHaveBeenCalledTimes(1));
+      return dispatchSession.mock.calls[0][1];
+    };
+
+    it("starts a Local chat's card on this computer only, with the local agent", async () => {
+      renderIn('local');
+      // One place, so no picker: the card just names it.
+      expect(screen.getByTestId('session-forward-target').textContent).toBe('This computer');
+      const sent = await pressWith();
+      expect(sent.agentId).toBe('dev');
+      expect(sent.runner).toBeUndefined();
+      // The parent chat goes along, so the gateway keeps the card on its chat's server.
+      expect(dispatchSession.mock.calls[0][2]).toEqual({ parentSessionId: 'chat-1' });
+    });
+
+    it('offers a Hub chat both places, Hub first', () => {
+      renderIn('hub');
+      const select = screen.getByTestId('session-forward-target') as HTMLSelectElement;
+      expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+        'Hub',
+        'This computer',
+      ]);
+    });
+
+    it('starts beside a Hub session on the Hub', async () => {
+      renderIn('hub');
+      expect((screen.getByTestId('session-forward-target') as HTMLSelectElement).value).toBe(
+        'cloud',
+      );
+      const sent = await pressWith();
+      expect(sent.agentId).toBe(HUB_DEV);
+      expect(sent.runner).toBeUndefined();
+    });
+
+    it("cannot start a Local chat's card whose Hub agent has no local agent", () => {
+      const withQa = [
+        {
+          ...projects[0],
+          agents: [...projects[0].agents, { id: 'hub~0123456789ab~qa', local: false, role: 'qa' }],
+        },
+      ];
+      render(
+        <SessionForwardChatProvider projectId="app" sourcePlace="local">
+          <SessionForwardCard
+            forward={{ ...forward, agentId: 'hub~0123456789ab~qa' }}
+            sessionId="chat-1"
+            messageId="m-1"
+            projects={withQa}
+            agents={agents}
+          />
+        </SessionForwardChatProvider>,
+      );
+      expect(screen.getByTestId('session-forward-target').textContent).toBe('Unavailable');
+      expect(screen.getByTestId('session-forward-unavailable').textContent).toMatch(
+        /no local agent/,
+      );
+      const button = screen.getByTestId('session-forward') as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+      expect(dispatchSession).not.toHaveBeenCalled();
+    });
+
+    it("leaves an epic card's worker out of the place picker", async () => {
+      render(
+        <SessionForwardChatProvider projectId="app" sourcePlace="hub">
+          <SessionForwardCard
+            forward={{ ...forward, agentId: 'dev', cardId: 'card-7' }}
+            sessionId="chat-1"
+            messageId="m-1"
+            projects={projects}
+            agents={agents}
+          />
+        </SessionForwardChatProvider>,
+      );
+      expect(screen.getByTestId('session-forward-target').tagName).toBe('SPAN');
+      fireEvent.click(screen.getByTestId('session-forward'));
+      await waitFor(() => expect(dispatchSession).toHaveBeenCalledTimes(1));
+      // No place mapping: the card's own resolved agent, which the chat's
+      // server checks against the epic.
+      expect(dispatchSession.mock.calls[0][1].agentId).toBe(HUB_DEV);
+      expect(dispatchSession.mock.calls[0][1].runner).toBeUndefined();
+    });
+
+    it("runs a Hub chat's This computer pick as a Hub session on this machine", async () => {
+      renderIn('hub');
+      const sent = await pressWith('this-computer');
+      expect(sent.agentId).toBe(HUB_DEV);
+      expect(sent.runner).toEqual({ kind: 'desktop', machineId: 'mac-1' });
+    });
   });
 
   it('keeps the ship levels for a dev project', () => {

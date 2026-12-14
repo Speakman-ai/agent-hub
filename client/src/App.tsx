@@ -19,7 +19,7 @@ import {
   noteRemoteHubsUpdated,
 } from './utils/hubGatewayStatus';
 import { resolveNewSessionTarget } from './utils/linkedSessionPlace';
-import { isLinkedDesktopProject } from './utils/linkedAgents';
+import { isLinkedDesktopProject, linkedChatPlace } from './utils/linkedAgents';
 import type { SessionPlace } from '@shared/utils/sessionRunSections';
 import HubSignInPrompt from './components/HubSignInPrompt';
 import {
@@ -118,7 +118,7 @@ import {
   SessionForwardInlineContext,
   setSessionForwardPressedHereHandler,
   SessionForwardSourceMachineContext,
-  SessionForwardChatProjectContext,
+  SessionForwardChatProvider,
 } from './components/SessionForwardCard';
 import MessageInput from './components/MessageInput';
 import AgentSwitcher from './components/AgentSwitcher';
@@ -10179,8 +10179,9 @@ function HubApp({
                                       : null
                                   }
                                 >
-                                  <SessionForwardChatProjectContext.Provider
-                                    value={activeChatProject?.id ?? null}
+                                  <SessionForwardChatProvider
+                                    projectId={activeChatProject?.id ?? null}
+                                    sourcePlace={linkedChatPlace(activeChatProject, activeSession)}
                                   >
                                     <SessionForwardDockContext.Provider value>
                                       {nonQueued.map((msg: any) =>
@@ -10370,7 +10371,7 @@ function HubApp({
                                         />
                                       ))}
                                     </SessionForwardDockContext.Provider>
-                                  </SessionForwardChatProjectContext.Provider>
+                                  </SessionForwardChatProvider>
                                 </SessionForwardSourceMachineContext.Provider>
                               );
                             })()}

@@ -741,6 +741,91 @@ describe('project routes', () => {
 });
 
 describe('session, agent and message routing', () => {
+  describe('Session forward cards pressed in the window', () => {
+    const dispatch = '/api/projects/local-a/sessions/dispatch';
+    const started = () => json({ sessionId: 'new', agentId: 'dev' }, 201);
+
+    it('sends a forward pressed in a Hub session to the Hub, naming that session', async () => {
+      fakeHubs({ [HUB_A]: { 'POST /api/projects/acme/sessions/dispatch': started } });
+      const app = makeApp();
+      const res = await request(app)
+        .post(dispatch)
+        .set('X-Agent-Hub-Session-Id', 'hub-sess-1')
+        .send({ prompt: 'p' });
+      expect(res.status).toBe(201);
+      expect(calls()).toHaveLength(1);
+      expect(calls()[0].headers.get('x-agent-hub-session-id')).toBe('hub-sess-1');
+      expect(calls()[0].body).toEqual({ prompt: 'p' });
+    });
+
+    it('sends a forward pressed in a runner row to the Hub that owns it', async () => {
+      fakeHubs({ [HUB_A]: { 'POST /api/projects/acme/sessions/dispatch': started } });
+      localSessions.add('runner-1');
+      runnerSessions.add('runner-1');
+      const res = await request(makeApp())
+        .post(dispatch)
+        .set('X-Agent-Hub-Session-Id', 'runner-1')
+        .send({ prompt: 'p' });
+      expect(res.status).toBe(201);
+      expect(calls()[0].headers.get('x-agent-hub-session-id')).toBe('runner-1');
+    });
+
+    it('keeps a forward pressed in a Local session on this computer', async () => {
+      localSessions.add('local-1');
+      const res = await request(makeApp())
+        .post(dispatch)
+        .set('X-Agent-Hub-Session-Id', 'local-1')
+        .send({ prompt: 'p' });
+      expect(res.body).toEqual({ local: true, path: dispatch });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps a Local chat's card on this computer, whatever agent it names", async () => {
+      localSessions.add('local-1');
+      const res = await request(makeApp())
+        .post(dispatch)
+        .set('X-Agent-Hub-Session-Id', 'local-1')
+        .send({
+          prompt: 'p',
+          agentId: `${NS_A}dev`,
+          idempotencyKey: 'session-forward:local-1:m:f:0',
+        });
+      expect(res.body).toEqual({ local: true, path: dispatch });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("sends a Hub chat's card to the Hub, a This computer pick included", async () => {
+      fakeHubs({ [HUB_A]: { 'POST /api/projects/acme/sessions/dispatch': started } });
+      const res = await request(makeApp())
+        .post(dispatch)
+        .set('X-Agent-Hub-Session-Id', 'hub-sess-1')
+        .send({
+          prompt: 'p',
+          agentId: `${NS_A}dev`,
+          runner: { kind: 'desktop', machineId: 'mac-1' },
+        });
+      expect(res.status).toBe(201);
+      expect(calls()[0].body).toEqual({
+        prompt: 'p',
+        agentId: 'dev',
+        runner: { kind: 'desktop', machineId: 'mac-1' },
+      });
+      expect(calls()[0].headers.get('x-agent-hub-session-id')).toBe('hub-sess-1');
+    });
+
+    it("keeps an agent's dispatch local, as before", async () => {
+      for (const app of [makeApp({ agentCaller: true }), makeApp()]) {
+        const res = await request(app)
+          .post(dispatch)
+          .set('X-Agent-Hub-Session-Id', 'hub-sess-1')
+          .set('x-api-key', 'k')
+          .send({ prompt: 'p' });
+        expect(res.body.local).toBe(true);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   it("sends Finalize on a linked project's Local session to its Hub, target branch included", async () => {
     let sent: unknown;
     fakeHubs({

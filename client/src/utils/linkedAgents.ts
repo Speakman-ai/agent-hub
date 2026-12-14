@@ -1,4 +1,4 @@
-import { linkedAgentPairs } from '@shared/utils/sessionRunSections';
+import { hubAgentBaseId, linkedAgentPairs } from '@shared/utils/sessionRunSections';
 import { isDesktopLocalUi } from './codeMode';
 
 type LinkedProject = {
@@ -50,4 +50,19 @@ export function hubRowForLocalAgent(
     if (localId === agentId) return hubId;
   }
   return null;
+}
+
+/**
+ * Where a chat in a linked desktop project runs: a Hub session (a Hub agent's,
+ * or this computer's runner row of one) or a Local session. Null outside a
+ * linked desktop project.
+ */
+export function linkedChatPlace(
+  project: LinkedProject | null | undefined,
+  session: { agent_id?: string | null; hub_runner_session?: boolean | null } | null | undefined,
+): 'hub' | 'local' | null {
+  if (!session || !isLinkedDesktopProject(project)) return null;
+  return session.hub_runner_session === true || hubAgentBaseId(session.agent_id ?? null)
+    ? 'hub'
+    : 'local';
 }

@@ -699,6 +699,9 @@ describe('archive protection by enumeration', () => {
       "INSERT INTO messages(id, session_id, role, content) VALUES (?, ?, 'user', 'x')",
     ).run(localMessage, local);
     expect((await request(app).patch(`/api/messages/${localMessage}`).send({})).status).toBe(200);
+    // A Session forward card starts a new local session the same way.
+    const dispatch = `/api/projects/${project.id}/sessions/dispatch`;
+    expect((await request(app).post(dispatch).send({ prompt: 'x' })).status).toBe(200);
     // The archive, the board, the wiki, settings and agent edits stay refused.
     const archivedMessage = (
       db.prepare('SELECT id FROM messages WHERE session_id = ?').get(sessionId) as { id: string }
@@ -715,12 +718,15 @@ describe('archive protection by enumeration', () => {
     );
     expect((await request(app).post(`/api/projects/${project.id}/board/cards`)).status).toBe(409);
     expect((await request(app).post(`/api/projects/${project.id}/wiki`)).status).toBe(409);
+    expect((await request(app).post(`/api/projects/${project.id}/sessions`)).status).toBe(409);
+    expect((await request(app).put(dispatch).send({})).status).toBe(409);
     expect((await request(app).put(`/api/projects/${project.id}`).send({ name: 'x' })).status).toBe(
       409,
     );
     // Uploading is unchanged too.
     saveLinkTransfer(project.id, { ...getLinkTransfer(project.id)!, phase: 'uploading' });
     expect((await request(app).post(agentSessions)).status).toBe(409);
+    expect((await request(app).post(dispatch).send({ prompt: 'x' })).status).toBe(409);
     expect((await request(app).put(`/api/sessions/${local}/settings`).send({})).status).toBe(409);
   });
 

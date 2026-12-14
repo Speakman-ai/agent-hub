@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./codeMode', () => ({ isDesktopLocalUi: () => true }));
 
-import { hubRowForLocalAgent, pairedLocalAgentId } from './linkedAgents';
+import { hubRowForLocalAgent, linkedChatPlace, pairedLocalAgentId } from './linkedAgents';
 
 const hubDev = 'hub~0123456789ab~acme-app-dev';
 const projects = [
@@ -41,5 +41,25 @@ describe('linked agent rows', () => {
     const unlinked = [{ ...projects[0], remoteLink: null }];
     expect(pairedLocalAgentId(unlinked, hubDev)).toBeNull();
     expect(hubRowForLocalAgent(unlinked, 'acmeapp-dev')).toBeNull();
+  });
+});
+
+describe('linkedChatPlace', () => {
+  const linked = projects[0];
+
+  it("names a Hub agent's session and a runner row Hub", () => {
+    expect(linkedChatPlace(linked, { agent_id: hubDev })).toBe('hub');
+    expect(linkedChatPlace(linked, { agent_id: 'acmeapp-dev', hub_runner_session: true })).toBe(
+      'hub',
+    );
+  });
+
+  it("names the project's own agent's session Local", () => {
+    expect(linkedChatPlace(linked, { agent_id: 'acmeapp-dev' })).toBe('local');
+  });
+
+  it('is null outside a linked project or without a session', () => {
+    expect(linkedChatPlace({ remoteLink: null }, { agent_id: 'acmeapp-dev' })).toBeNull();
+    expect(linkedChatPlace(linked, null)).toBeNull();
   });
 });
