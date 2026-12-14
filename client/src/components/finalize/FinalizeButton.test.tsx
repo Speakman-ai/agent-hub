@@ -1025,6 +1025,10 @@ describe('FinalizeButton: review engine could not start on the machine', () => {
   describe('on a Local session of a linked project', () => {
     const refusal = (body: Record<string, unknown>) =>
       Object.assign(new Error(String(body.message)), { status: 409, body });
+    const acceptLevel = async () => {
+      await screen.findByTestId('move-to-hub-levels');
+      fireEvent.click(screen.getByTestId('move-to-hub-ok'));
+    };
 
     it('says it moves the session to the Hub and finalizes it there', async () => {
       render(
@@ -1047,13 +1051,24 @@ describe('FinalizeButton: review engine could not start on the machine', () => {
       const opened = vi.fn();
       window.addEventListener(OPEN_SESSION_EVENT, opened);
       render(
-        <FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />,
+        <FinalizeButton
+          {...baseProps}
+          allowPush={false}
+          moveToHub={{ machineId: 'mac-1', automation: 'push' }}
+        />,
       );
       fireEvent.click(await screen.findByTestId('finalize-button'));
+      expect(
+        ((await screen.findByTestId('move-to-hub-level-push')) as HTMLInputElement).checked,
+      ).toBe(true);
+      expect((api as any).moveSessionToHub).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('move-to-hub-level-merge'));
+      fireEvent.click(screen.getByTestId('move-to-hub-ok'));
       await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
       window.removeEventListener(OPEN_SESSION_EVENT, opened);
       expect((api as any).moveSessionToHub).toHaveBeenCalledWith('session-1', {
         machineId: 'mac-1',
+        automation: 'merge',
       });
       expect(api.startFinalizeRun).not.toHaveBeenCalled();
       expect(api.startFinalizeRunForSession).not.toHaveBeenCalled();
@@ -1077,7 +1092,24 @@ describe('FinalizeButton: review engine could not start on the machine', () => {
         />,
       );
       fireEvent.click(await screen.findByTestId('finalize-button'));
+      await acceptLevel();
       await waitFor(() => expect(onError).toHaveBeenCalledWith('The Hub is offline.'));
+    });
+
+    it('offers all four levels and moves nothing when the level question is cancelled', async () => {
+      render(
+        <FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />,
+      );
+      fireEvent.click(await screen.findByTestId('finalize-button'));
+      const levels = await screen.findByTestId('move-to-hub-levels');
+      expect(levels).toHaveTextContent('Build');
+      expect(levels).toHaveTextContent('Build and Review');
+      expect(levels).toHaveTextContent('Build and Push');
+      expect(levels).toHaveTextContent('Auto Merge');
+      fireEvent.click(screen.getByTestId('move-to-hub-cancel'));
+      await waitFor(() => expect(screen.queryByTestId('move-to-hub-dialog')).toBeNull());
+      expect((api as any).moveSessionToHub).not.toHaveBeenCalled();
+      expect(screen.getByTestId('finalize-button')).not.toBeDisabled();
     });
   });
 });
@@ -1085,7 +1117,8 @@ describe('FinalizeButton: review engine could not start on the machine', () => {
 describe('moveSessionToHubWithPrompts', () => {
   const refusal = (body: Record<string, unknown>) =>
     Object.assign(new Error(String(body.message)), { status: 409, body });
-  const asking = (confirm: boolean, branch: string | null) => ({
+  const asking = (confirm: boolean, branch: string | null, level: string | null = 'merge') => ({
+    chooseLevel: vi.fn(async (_current: string) => level),
     confirm: vi.fn(async (_message: string) => confirm),
     prompt: vi.fn(async (_message: string, _value: string) => branch),
   });
@@ -1099,11 +1132,13 @@ describe('moveSessionToHubWithPrompts', () => {
       )
       .mockResolvedValueOnce({ sessionId: 'hub-1', agentId: 'a' });
     const ask = asking(true, null);
-    const out = await moveSessionToHubWithPrompts('s1', 'mac-1', ask);
+    const out = await moveSessionToHubWithPrompts('s1', 'mac-1', ask, 'review');
     expect(out).toEqual({ sessionId: 'hub-1', agentId: 'a' });
+    expect(ask.chooseLevel).toHaveBeenCalledWith('review');
     expect(ask.confirm.mock.calls[0][0]).toContain('Commit message: Fix login');
     expect((api as any).moveSessionToHub).toHaveBeenLastCalledWith('s1', {
       machineId: 'mac-1',
+      automation: 'merge',
       commitAll: true,
       commitMessage: 'Fix login\n\nbody',
     });
@@ -1116,6 +1151,43 @@ describe('moveSessionToHubWithPrompts', () => {
     const out = await moveSessionToHubWithPrompts('s1', 'mac-1', asking(false, null));
     expect(out).toBeNull();
     expect((api as any).moveSessionToHub).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers to finish at the level an unconfirmed move sent instead of the one picked', async () => {
+    (api as any).moveSessionToHub
+      .mockRejectedValueOnce(
+        refusal({
+          error: 'level_locked',
+          message: 'Already sent at Auto Merge.',
+          automation: 'merge',
+        }),
+      )
+      .mockResolvedValueOnce({ sessionId: 'hub-1', agentId: 'a' });
+    const ask = asking(true, null, 'manual');
+    const out = await moveSessionToHubWithPrompts('s1', 'mac-1', ask);
+    expect(out).toEqual({ sessionId: 'hub-1', agentId: 'a' });
+    expect(ask.confirm).toHaveBeenCalledWith('Already sent at Auto Merge.');
+    expect((api as any).moveSessionToHub).toHaveBeenLastCalledWith('s1', {
+      machineId: 'mac-1',
+      automation: 'merge',
+    });
+  });
+
+  it('moves nothing when the person declines the level an unconfirmed move sent', async () => {
+    (api as any).moveSessionToHub.mockRejectedValueOnce(
+      refusal({ error: 'level_locked', message: 'Already sent.', automation: 'merge' }),
+    );
+    const out = await moveSessionToHubWithPrompts('s1', 'mac-1', asking(false, null, 'manual'));
+    expect(out).toBeNull();
+    expect((api as any).moveSessionToHub).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing else and sends nothing when no level is chosen', async () => {
+    const ask = asking(true, null, null);
+    const out = await moveSessionToHubWithPrompts('s1', 'mac-1', ask);
+    expect(out).toBeNull();
+    expect(ask.chooseLevel).toHaveBeenCalledWith('manual');
+    expect((api as any).moveSessionToHub).not.toHaveBeenCalled();
   });
 });
 
@@ -1138,6 +1210,8 @@ describe('Finalize on Hub dialogs (no window.prompt in the desktop app)', () => 
       .mockResolvedValueOnce({ sessionId: 'hub-1', agentId: 'a', relinkFailed: [] });
     render(<FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />);
     fireEvent.click(await screen.findByTestId('finalize-button'));
+    await screen.findByTestId('move-to-hub-levels');
+    fireEvent.click(screen.getByTestId('move-to-hub-ok'));
     const input = (await screen.findByTestId('move-to-hub-branch')) as HTMLInputElement;
     expect(input.value).toBe('agent-hub/dev/s');
     fireEvent.change(input, { target: { value: 'feat/mine' } });
@@ -1145,6 +1219,7 @@ describe('Finalize on Hub dialogs (no window.prompt in the desktop app)', () => 
     await waitFor(() =>
       expect((api as any).moveSessionToHub).toHaveBeenLastCalledWith('session-1', {
         machineId: 'mac-1',
+        automation: 'manual',
         branchName: 'feat/mine',
       }),
     );
@@ -1159,8 +1234,11 @@ describe('Finalize on Hub dialogs (no window.prompt in the desktop app)', () => 
     );
     render(<FinalizeButton {...baseProps} allowPush={false} moveToHub={{ machineId: 'mac-1' }} />);
     fireEvent.click(await screen.findByTestId('finalize-button'));
-    const dialog = await screen.findByTestId('move-to-hub-dialog');
-    expect(dialog).toHaveTextContent('3 uncommitted changes.');
+    await screen.findByTestId('move-to-hub-levels');
+    fireEvent.click(screen.getByTestId('move-to-hub-ok'));
+    await waitFor(() =>
+      expect(screen.getByTestId('move-to-hub-dialog')).toHaveTextContent('3 uncommitted changes.'),
+    );
     fireEvent.click(screen.getByTestId('move-to-hub-cancel'));
     await waitFor(() => expect(screen.queryByTestId('move-to-hub-dialog')).toBeNull());
     expect((api as any).moveSessionToHub).toHaveBeenCalledTimes(1);

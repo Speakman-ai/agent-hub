@@ -34,6 +34,8 @@ export default function createLocalSessionMoveRoutes(
       commitAll: body.commitAll,
       commitMessage: body.commitMessage,
       branchName: body.branchName,
+      automation: body.automation,
+      setBy: (req as AuthenticatedRequest).authUserId ?? null,
     });
     if (result.ok) return res.status(200).json(result);
     const { status, ...rest } = result;

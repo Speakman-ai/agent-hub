@@ -18,6 +18,10 @@ const MoveError = registerComponent(
       .string()
       .optional()
       .openapi({ description: '`needs_branch`: a branch name to offer.' }),
+    automation: z
+      .enum(['manual', 'review', 'push', 'merge'])
+      .optional()
+      .openapi({ description: '`level_locked`: the level the unconfirmed earlier move sent.' }),
   }),
 );
 
@@ -61,6 +65,10 @@ registerPath({
             commitAll: z.boolean().optional(),
             commitMessage: z.string().optional(),
             branchName: z.string().optional(),
+            automation: z.enum(['manual', 'review', 'push', 'merge']).optional().openapi({
+              description:
+                "Finalize automation level the Hub runs at (Build, Build and Review, Build and Push, Auto Merge). Saved on the session before it moves; absent keeps the session's own level.",
+            }),
           }),
         },
       },
@@ -71,10 +79,12 @@ registerPath({
       description: 'The session is on the Hub and Finalize started there.',
       content: { 'application/json': { schema: MoveResult } },
     },
-    400: error('Not a Local session of a linked project, no machine id, or a bad branch name.'),
+    400: error(
+      'Not a Local session of a linked project, no machine id, a bad branch name, or an unknown `automation` level (`bad_automation`).',
+    ),
     404: error('Session not found, or not the desktop app.'),
     409: error(
-      'A turn or a move is running, no worktree, uncommitted changes (`uncommitted`), a branch is needed (`needs_branch`), git failed, the Hub cards this session created could not be read (`cards_unreadable`), the Hub refused the move (`hub_refused`), or an earlier move is still unconfirmed (`move_unconfirmed`).',
+      'A turn or a move is running, no worktree, uncommitted changes (`uncommitted`), a branch is needed (`needs_branch`), git failed, the Hub cards this session created could not be read (`cards_unreadable`), the Hub refused the move (`hub_refused`), an earlier move is still unconfirmed (`move_unconfirmed`), or a retry of an unconfirmed move asked for a different level than it sent (`level_locked`).',
     ),
     502: error(
       'The Hub could not be reached or the sign-in is gone (`hub_offline`, nothing moved), or its answer to the move was lost (`move_unconfirmed`): the session then takes no messages until Finalize on Hub runs again.',

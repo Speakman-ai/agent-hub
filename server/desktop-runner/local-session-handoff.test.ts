@@ -197,6 +197,93 @@ describe('moveLocalSessionToHub', () => {
     expect(handoffAliasFor(hubId)).toBeNull();
   });
 
+  it('sends the level the person chose for the Hub to finalize at', async () => {
+    const project = linkedProject();
+    const session = seedSession(project);
+    const h = harness(project);
+    const out = await moveLocalSessionToHub(h.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      automation: 'review',
+    });
+    expect(out.ok).toBe(true);
+    const [, , init] = h.importCalls()[0]!;
+    const row = String(init!.body)
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+      .find((l) => l.type === 'session')!.row;
+    expect(row.finalize_automation).toBe('review');
+  });
+
+  it('sends the chosen level even when another client changes it while the move awaits the Hub', async () => {
+    const project = linkedProject();
+    const session = seedSession(project);
+    stmts.updateSessionFinalizeAutomation.run('review', session.id);
+    // Refused, so the session and its notes stay here to inspect.
+    const h = harness(project, { hubAnswer: { status: 409, body: { message: 'No.' } } });
+    const inner = h.deps.hubFetch!;
+    let changed = false;
+    h.deps.hubFetch = (async (...args: Parameters<typeof inner>) => {
+      if (!changed) {
+        changed = true; // during the reachability check
+        stmts.updateSessionFinalizeAutomation.run('merge', session.id);
+      }
+      return inner(...args);
+    }) as typeof inner;
+    await moveLocalSessionToHub(h.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      automation: 'review',
+    });
+    const [, , init] = h.importCalls()[0]!;
+    const row = String(init!.body)
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+      .find((l) => l.type === 'session')!.row;
+    expect(row.finalize_automation).toBe('review');
+    expect(notes(session.id).join('\n')).toContain('starting Finalize at Build and Review there');
+  });
+
+  it('names the level it exported when no level was chosen and the saved one changed', async () => {
+    const project = linkedProject();
+    const session = seedSession(project);
+    const h = harness(project, { hubAnswer: { status: 409, body: { message: 'No.' } } });
+    const inner = h.deps.hubFetch!;
+    let changed = false;
+    h.deps.hubFetch = (async (...args: Parameters<typeof inner>) => {
+      if (!changed) {
+        changed = true;
+        stmts.updateSessionFinalizeAutomation.run('push', session.id);
+      }
+      return inner(...args);
+    }) as typeof inner;
+    await moveLocalSessionToHub(h.deps, { sessionId: session.id, machineId: 'mac-1' });
+    const [, , init] = h.importCalls()[0]!;
+    const row = String(init!.body)
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+      .find((l) => l.type === 'session')!.row;
+    expect(row.finalize_automation).toBe('push');
+    expect(notes(session.id).join('\n')).toContain('starting Finalize at Build and Push there');
+  });
+
+  it('refuses an unknown level before anything is sent', async () => {
+    const project = linkedProject();
+    const session = seedSession(project);
+    const h = harness(project);
+    const out = await moveLocalSessionToHub(h.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      automation: 'yolo',
+    });
+    expect(out).toMatchObject({ ok: false, status: 400, error: 'bad_automation' });
+    expect(h.hubFetch).not.toHaveBeenCalled();
+    expect((stmts.getSession.get(session.id) as SessionRow).finalize_automation).toBe('merge');
+  });
+
   it('asks before committing uncommitted work, then commits it all with the generated message', async () => {
     const project = linkedProject();
     const session = seedSession(project);
@@ -459,6 +546,47 @@ describe('moveLocalSessionToHub', () => {
     expect(done.ok).toBe(true);
     expect(retry.removeWorktree).toHaveBeenCalledWith(session.worktree_path);
     expect(localSessionMoveRefusal(session.id, db)).toBeNull();
+  });
+
+  it('refuses a different level after a lost answer and finishes at the level first sent', async () => {
+    const project = linkedProject();
+    const session = seedSession(project);
+    const lost = harness(project, {
+      onImport: () => {
+        throw new HubGatewayError('hub_offline', 502, project.id, '127.0.0.1', 'Hub unreachable.');
+      },
+    });
+    const out = await moveLocalSessionToHub(lost.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      automation: 'merge',
+    });
+    expect(out).toMatchObject({ ok: false, error: 'move_unconfirmed' });
+    // The session menu changing the level meanwhile does not change what was sent.
+    stmts.updateSessionFinalizeAutomation.run('push', session.id);
+
+    const retry = harness(project);
+    const changed = await moveLocalSessionToHub(retry.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      automation: 'manual',
+    });
+    expect(changed).toMatchObject({
+      ok: false,
+      status: 409,
+      error: 'level_locked',
+      automation: 'merge',
+    });
+    expect((changed as { message: string }).message).toContain('Auto Merge');
+    expect(retry.hubFetch).not.toHaveBeenCalled();
+    expect((stmts.getSession.get(session.id) as SessionRow).finalize_automation).toBe('push');
+
+    const done = await moveLocalSessionToHub(retry.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      automation: 'merge',
+    });
+    expect(done.ok).toBe(true);
   });
 
   it('keeps a worktree that is past the commit the Hub has', async () => {
