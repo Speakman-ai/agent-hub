@@ -30,6 +30,16 @@ describe('gatewayProjectHeaders', () => {
     expect(gatewayProjectHeaders('/projects/p/sessions/x')).toEqual({});
   });
 
+  it('names the current project on PR actions keyed by URL', () => {
+    setGatewayProjectHint('local-a');
+    const named = { 'X-Agent-Hub-Project': 'local-a' };
+    expect(gatewayProjectHeaders('/pr/merge')).toEqual(named);
+    expect(gatewayProjectHeaders('/pr/status?prUrl=%2Fprojects%2Facme%2Fpulls%2F1')).toEqual(named);
+    expect(gatewayProjectHeaders('http://127.0.0.1:3051/api/pr/close')).toEqual(named);
+    expect(gatewayProjectHeaders('/projects/local-a/pr/merge')).toEqual({});
+    expect(gatewayProjectHeaders('/projects/local-a/pulls/1')).toEqual({});
+  });
+
   it('sends nothing without a current project', () => {
     expect(gatewayProjectHeaders('/api/sessions/s1')).toEqual({});
   });

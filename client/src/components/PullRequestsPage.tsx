@@ -198,7 +198,7 @@ function PrListItem({
   const mergeTitle = mergeBusy
     ? 'Merging…'
     : !pr.html_url
-      ? 'No GitHub URL on this PR'
+      ? 'No PR URL available'
       : mergeState.reason;
   const resolveTitle = !resolveAgentId
     ? 'No agents configured'
@@ -2969,7 +2969,7 @@ function PullRequestsPageInner({
     const pr = detail?.pr;
     if (!pr?.html_url) {
       if (typeof onToast === 'function') {
-        onToast('Cannot merge: no GitHub URL on this PR.', 'error', 5000);
+        onToast('Cannot merge: this PR has no URL.', 'error', 5000);
       }
       return;
     }
@@ -3006,7 +3006,7 @@ function PullRequestsPageInner({
       const pr = pulls.find((p: any) => p.number === prNumber);
       if (!pr?.html_url) {
         if (typeof onToast === 'function') {
-          onToast(`PR #${prNumber}: no GitHub URL.`, 'error', 5000);
+          onToast(`Cannot merge PR #${prNumber}: it has no URL.`, 'error', 5000);
         }
         return;
       }

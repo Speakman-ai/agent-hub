@@ -1351,6 +1351,66 @@ describe('Hub-level surfaces', () => {
   });
 });
 
+describe('PR actions on an Agent Hub-hosted PR', () => {
+  it('sends a merge of a linked project PR to its Hub as the signed-in user, prUrl unchanged', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      json({ ok: true, method: 'agenthub', from: new URL(url).origin }),
+    );
+    const res = await request(makeApp())
+      .post('/api/pr/merge')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .send({ prUrl: '/projects/acme/pulls/3152', mergeMethod: 'squash' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, method: 'agenthub', from: HUB_A });
+    const [sent] = calls();
+    expect(sent.url).toBe(`${HUB_A}/api/pr/merge`);
+    expect(sent.headers.get('x-api-key')).toBe(KEYS[HUB_A]);
+    expect(sent.body).toEqual({ prUrl: '/projects/acme/pulls/3152', mergeMethod: 'squash' });
+  });
+
+  it('finds the Hub by the remote project id when no project is shown, for reads too', async () => {
+    fetchMock.mockImplementation(async (url: string) => json({ from: new URL(url).origin }));
+    const res = await request(makeApp())
+      .get('/api/pr/status')
+      .query({ prUrl: '/projects/beta/pulls/7' });
+    expect(res.body).toEqual({ from: HUB_B });
+    expect(calls()[0].url).toBe(`${HUB_B}/api/pr/status?prUrl=%2Fprojects%2Fbeta%2Fpulls%2F7`);
+  });
+
+  it('keeps GitHub PRs, unlinked ids and unlinked local projects local', async () => {
+    projects.push({ id: 'acme', name: 'acme', cwd: '/tmp/acme', agents: [] } as unknown as Project);
+    const app = makeApp();
+    for (const prUrl of [
+      'https://github.com/o/r/pull/1',
+      '/projects/nowhere/pulls/1',
+      '/projects/acme/pulls/1',
+    ]) {
+      const res = await request(app).post('/api/pr/merge').send({ prUrl });
+      expect(res.body.local, prUrl).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('asks for the project when two Hubs link the same remote id', async () => {
+    projects.push(linked('local-c', HUB_B, 'acme'));
+    const res = await request(makeApp())
+      .post('/api/pr/close')
+      .send({ prUrl: '/projects/acme/pulls/1' });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('project_ambiguous');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('never forwards for an agent caller', async () => {
+    const res = await request(makeApp({ agentCaller: true }))
+      .post('/api/pr/merge')
+      .set(GATEWAY_PROJECT_HEADER, 'local-a')
+      .send({ prUrl: '/projects/acme/pulls/1' });
+    expect(res.body.local).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('file bodies', () => {
   it('keeps a JSON Google Chat attachment byte for byte, both ways', async () => {
     const file = '{"projectId":"local-a","agent_id":"' + NS_A + 'dev"}';

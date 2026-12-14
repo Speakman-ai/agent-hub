@@ -196,6 +196,85 @@ describe('PR Actions route', () => {
     });
   });
 
+  describe('native PR URL that cannot be resolved', () => {
+    const asApiKey: express.RequestHandler = (req, _res, next) => {
+      (req as unknown as { authViaApiKey: boolean }).authViaApiKey = true;
+      next();
+    };
+    const asJwtUser: express.RequestHandler = (req, _res, next) => {
+      Object.assign(req, { authUserId: 'u-other', authUser: 'other', authRole: 'User' });
+      next();
+    };
+    const nativeUrl = '/projects/demo/pulls/3';
+
+    type Call = { method: 'post' | 'get'; path: string };
+    const calls: Call[] = [
+      { method: 'post', path: '/api/pr/merge' },
+      { method: 'post', path: '/api/pr/close' },
+      { method: 'post', path: '/api/pr/auto-merge' },
+      { method: 'get', path: '/api/pr/status' },
+      { method: 'get', path: '/api/pr/data' },
+      { method: 'get', path: '/api/pr/diff' },
+      { method: 'get', path: '/api/pr/files' },
+    ];
+    function send(app: express.Express, call: Call) {
+      return call.method === 'post'
+        ? request(app).post(call.path).send({ prUrl: nativeUrl, enabled: true })
+        : request(app).get(call.path).query({ prUrl: nativeUrl });
+    }
+
+    it.each(calls)('$path: unknown project is 404 Project not found', async (call) => {
+      const app = await buildApp(
+        { nativePr: { merge: vi.fn() } as never, findProject: vi.fn(() => null) as never },
+        asApiKey,
+      );
+      const res = await send(app, call);
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBe('Project not found');
+    });
+
+    it.each(calls)('$path: GitHub-hosted project is 400 not hosted on Agent Hub', async (call) => {
+      const app = await buildApp(
+        {
+          nativePr: { merge: vi.fn() } as never,
+          findProject: vi.fn(() => ({ id: 'demo', gitHost: 'github' })) as never,
+        },
+        asApiKey,
+      );
+      const res = await send(app, call);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('Project is not hosted on Agent Hub');
+    });
+
+    it.each(calls)('$path: project the caller cannot view reads as missing', async (call) => {
+      const app = await buildApp(
+        {
+          nativePr: { merge: vi.fn() } as never,
+          findProject: vi.fn(() => ({
+            id: 'demo',
+            gitHost: 'agenthub',
+            visibility: 'private',
+            ownerUserId: 'u-owner',
+          })) as never,
+        },
+        asJwtUser,
+      );
+      const res = await send(app, call);
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBe('Project not found');
+    });
+
+    it.each(calls)('$path: server without native PRs wired is 503', async (call) => {
+      const app = await buildApp(
+        { findProject: vi.fn(() => ({ id: 'demo', gitHost: 'agenthub' })) as never },
+        asApiKey,
+      );
+      const res = await send(app, call);
+      expect(res.status).toBe(503);
+      expect(res.body.error).not.toMatch(/Invalid PR URL/);
+    });
+  });
+
   describe('GitHub merge card metadata', () => {
     it('fetches PR metadata after merging before marking the linked card done', async () => {
       const calls: Array<{ endpoint: string; method?: string }> = [];
