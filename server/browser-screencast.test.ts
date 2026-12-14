@@ -5,6 +5,7 @@ import {
   __unregisterBrowserSessionForTests,
   browserToolOpsInFlight,
   incrementBrowserToolOpEntered,
+  notifyBrowserSessionPageChanged,
   notifyBrowserToolOpEnded,
   DEFAULT_TIMEOUT_MS,
   type BrowserSession,
@@ -120,6 +121,48 @@ afterEach(async () => {
 });
 
 describe('browser screencast feed', () => {
+  it('restarts the screencast on the new page when the script browser switches pages', async () => {
+    const first = makeFakeSession('script:chat-1', 'http://localhost:4200/');
+    const second = makeFakeSession('unused', 'http://localhost:4200/series/3');
+    let current: unknown = first.page;
+    const session: BrowserSession = {
+      ...first.session,
+      get page() {
+        return current;
+      },
+      context: {
+        newCDPSession: vi.fn(async (p: unknown) => (p === first.page ? first.cdp : second.cdp)),
+      },
+    };
+    __registerBrowserSessionForTests(session);
+    const a = makeViewer('a');
+    attachBrowserScreencastViewer('chat-1', a.viewer);
+    await vi.waitFor(() => expect(a.states.at(-1)?.status).toBe('live'));
+    expect(a.states.at(-1)?.surface).toBe('script');
+    expect(first.cdp.sent.map((c) => c.method)).toContain('Page.startScreencast');
+
+    current = second.page;
+    notifyBrowserSessionPageChanged('script:chat-1');
+
+    await vi.waitFor(() =>
+      expect(second.cdp.sent.map((c) => c.method)).toContain('Page.startScreencast'),
+    );
+    expect(first.cdp.sent.map((c) => c.method)).toContain('Page.stopScreencast');
+    await vi.waitFor(() => expect(a.states.at(-1)?.url).toBe('http://localhost:4200/series/3'));
+  });
+
+  it('refuses URL-bar navigation on the script browser', async () => {
+    const { session } = makeFakeSession('script:chat-1', 'http://localhost:4200/');
+    __registerBrowserSessionForTests(session);
+    const a = makeViewer('a');
+    attachBrowserScreencastViewer('chat-1', a.viewer);
+    await vi.waitFor(() => expect(a.states.at(-1)?.status).toBe('live'));
+
+    const r = await navigateBrowserViewer('chat-1', 'https://example.com/');
+
+    expect(r).toMatchObject({ ok: false, code: 'refused' });
+  });
+
   it('starts a CDP screencast for the first viewer, fans frames out, and acks each one', async () => {
     const { session, cdp } = makeFakeSession('chat-1');
     __registerBrowserSessionForTests(session);

@@ -1,24 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import {
   browserScreencastSurfaceOf,
+  chatSessionIdOfBrowserRegistryId,
   previewBrowserRegistryId,
+  scriptBrowserRegistryId,
   resolveChatBrowserScreencastTarget,
 } from './browser-screencast-target.js';
 
 function resolve(
-  live: Array<'web' | 'preview'>,
+  live: Array<'web' | 'preview' | 'script'>,
   extras: {
     previewOps?: number;
     webOps?: number;
-    lastDriven?: 'web' | 'preview' | null;
+    scriptOps?: number;
+    lastDriven?: 'web' | 'preview' | 'script' | null;
   } = {},
 ) {
   const has = new Set(live);
   return resolveChatBrowserScreencastTarget('chat-1', {
     hasSession: (id) =>
-      (id === 'chat-1' && has.has('web')) || (id === 'preview:chat-1' && has.has('preview')),
+      (id === 'chat-1' && has.has('web')) ||
+      (id === 'preview:chat-1' && has.has('preview')) ||
+      (id === 'script:chat-1' && has.has('script')),
     agentOpsInFlight: (id) => {
       if (id === 'preview:chat-1') return extras.previewOps ?? 0;
+      if (id === 'script:chat-1') return extras.scriptOps ?? 0;
       if (id === 'chat-1') return extras.webOps ?? 0;
       return 0;
     },
@@ -67,5 +73,37 @@ describe('resolveChatBrowserScreencastTarget', () => {
       targetId: 'preview:chat-1',
       surface: 'preview',
     });
+  });
+
+  it('follows the script browser while the agent script drives it', () => {
+    expect(resolve(['web', 'preview', 'script'], { scriptOps: 1, lastDriven: 'web' })).toEqual({
+      targetId: 'script:chat-1',
+      surface: 'script',
+    });
+  });
+
+  it('lets a tool op on web or preview win over a busy script browser', () => {
+    expect(resolve(['web', 'script'], { scriptOps: 1, webOps: 1 })).toEqual({
+      targetId: 'chat-1',
+      surface: 'web',
+    });
+  });
+
+  it('stays on the script browser once it was driven last', () => {
+    expect(resolve(['web', 'script'], { lastDriven: 'script' })).toEqual({
+      targetId: 'script:chat-1',
+      surface: 'script',
+    });
+    expect(resolve(['script'])).toEqual({ targetId: 'script:chat-1', surface: 'script' });
+  });
+});
+
+describe('scriptBrowserRegistryId', () => {
+  it('maps registry ids back to their chat session', () => {
+    expect(scriptBrowserRegistryId('abc')).toBe('script:abc');
+    expect(browserScreencastSurfaceOf('script:abc')).toBe('script');
+    expect(chatSessionIdOfBrowserRegistryId('script:abc')).toBe('abc');
+    expect(chatSessionIdOfBrowserRegistryId('preview:abc')).toBe('abc');
+    expect(chatSessionIdOfBrowserRegistryId('abc')).toBe('abc');
   });
 });

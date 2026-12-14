@@ -149,6 +149,7 @@ import {
 import { resolveSessionPrBaseBranch } from '../kanban-pr-base.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-io.js';
 import { closeBrowserSession } from '../browser.js';
+import { scriptBrowserRegistryId } from '../browser-screencast-target.js';
 import { checkDesktopRunnerCreate } from '../desktop-runner/session-create.js';
 import { desktopRunnerTarget, isDesktopRunSession } from '../desktop-runner/session-runner.js';
 import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
@@ -303,12 +304,14 @@ function parseBody<T extends z.ZodTypeAny>(
 }
 
 function closeBrowserBestEffort(sessionId: string): void {
-  void closeBrowserSession(sessionId).catch((err) => {
-    console.warn(
-      `[sessions] closeBrowserSession failed (${sessionId}):`,
-      err instanceof Error ? err.message : String(err),
-    );
-  });
+  for (const id of [sessionId, scriptBrowserRegistryId(sessionId)]) {
+    void closeBrowserSession(id).catch((err) => {
+      console.warn(
+        `[sessions] closeBrowserSession failed (${id}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    });
+  }
 }
 
 export function buildTranscript(

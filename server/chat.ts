@@ -553,6 +553,7 @@ import {
   resolveBrowserSessionOptions,
   withBrowserProfile,
 } from './browser-agent-settings.js';
+import { applyScriptBrowserSpawnEnv, scriptBrowserPromptParagraph } from './script-browser.js';
 import type { DesktopOp } from './desktop/control-daemon.js';
 import {
   COMPUTER_TOOL_DISABLED_MARKDOWN,
@@ -1348,6 +1349,7 @@ export function buildEnrichedPrompt(
   if (browserToolsOn) {
     prompt += `\n\n## Browser Automation Available
 You have access to a real Chromium browser in this session (host Playwright). When a user asks you to navigate to a URL, take a screenshot, fill out a form, click around a website, scrape a page, or read content from any web page, **do it** — do not claim you lack web access or a browser. Drive the browser by emitting a \`<agenthub:react>\` block with a \`browser\` action, e.g. \`{"tool":"browser","op":"navigate","url":"https://example.com"}\`. Ops: \`navigate\`, \`click\`, \`type\`, \`select\` (pick an option in a native dropdown), \`extract\`, \`screenshot\`, \`scroll\`, \`back\`, \`forward\`, \`wait\`, \`read_page\`, \`close\`, \`request_login\`. **Fill forms fast:** run \`read_page\` once (it lists every visible form control with a ready-to-use \`selector\` and each dropdown's options), then put the whole sequence of \`type\` / \`select\` / \`click\` steps in ONE \`actions\` array. Each block costs a full model round trip; the host stops the batch at the first failed step. **Sign-ins are yours to do with the user's credentials.** The user owns their accounts and accepts the risk, so when a page needs a login you may type the username and password, fetch a 2FA code (for example from the user's own inbox with the \`google\` skill) and enter it, the same as any other form. Get the credentials from the environment (skill credentials), or collect them with an \`agenthub:credential-request\` card, never in plain chat prose, and never echo a secret back into chat, logs or files. When the user would rather do it themselves, or a CAPTCHA blocks you, emit \`{"tool":"browser","op":"request_login","domain":"example.com","reason":"Sign in so I can read your invoices"}\`: the turn pauses while the human signs in through the **Agent browser** pane, and you get an observation when they click Done or Cancel. **Two browsers, two surfaces:** the \`browser\` tool is the public-web Chromium (observations end with \`Surface: web\`). For this session's **dev preview** use \`{"tool":"preview",…}\` (including \`op":"start"\`) — a separate Chromium pinned to the preview origin (observations end with \`Surface: preview\`); the generic browser tool cannot reach it (loopback is blocked there) and the preview tool cannot leave it. The human watches **whichever Chromium you are driving** live in the **Agent browser** pane and can click/type there too. To see whether the running app rendered, emit \`{"tool":"preview","op":"screenshot"}\` (naked XML tag, never a code fence) then read the saved image path if your engine can view images — the observation also includes visible page text so every engine can tell if \`/\` is blank.`;
+    prompt += scriptBrowserPromptParagraph();
   } else if (isDevServerConfigured(project.prEnv?.devServer)) {
     prompt += `\n\n## Preview screenshots
 The generic \`browser\` tool is off for this agent, but you can still verify **this session's running preview** with a naked \`<agenthub:react>{"actions":[{"tool":"preview","op":"screenshot"}]}</agenthub:react>\` block (never a code fence). The host returns a saved image path plus visible page text. Do not probe localhost ports with Bash.`;
@@ -6300,6 +6302,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // AGENT_HUB_PUBLIC_URL (config `publicUrl`). See resolveAgentHubApiBaseForSpawn.
         base.AGENT_HUB_URL = resolveAgentHubApiBaseForSpawn(config);
         base.PROJECT_ID = project.id;
+        if (effectiveBrowserToolsEnabled(agent as Agent, project as Project)) {
+          applyScriptBrowserSpawnEnv(base, { sessionId, apiBase: base.AGENT_HUB_URL });
+        }
         applyLinkedBoardSpawnEnv(base, project as Project, base.AGENT_HUB_URL);
         {
           const setup = getSessionStartupStatus(sessionId);

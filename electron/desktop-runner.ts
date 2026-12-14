@@ -876,10 +876,20 @@ export function createDesktopRunner(deps: DesktopRunnerDeps) {
             });
           }
         };
-        if (
-          !deps.screencast ||
-          (frame.type === 'screencast-start' && !linked(conn, frame.remoteProjectId))
-        ) {
+        if (frame.type === 'screencast-start' && !linked(conn, frame.remoteProjectId)) {
+          refuse();
+          return;
+        }
+        // The local server streams the session's script browser (see
+        // local-script-screencast.ts). Input addressed to it goes only there.
+        const scriptPart =
+          frame.type === 'screencast-start'
+            ? frame.script === true
+            : frame.type === 'screencast-stop' ||
+              (frame.type === 'screencast-input' && frame.surface === 'script');
+        if (scriptPart) forward();
+        if (frame.type === 'screencast-input' && frame.surface === 'script') return;
+        if (!deps.screencast) {
           refuse();
           return;
         }

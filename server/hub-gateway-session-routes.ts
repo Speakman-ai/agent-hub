@@ -116,6 +116,8 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'GET /api/sessions/:sessionId/background-shells/:shellId/logs': 'local',
   'POST /api/sessions/:sessionId/background-shells/:shellId/stop': 'local',
   'POST /api/sessions/:sessionId/background-shells/watch/cancel': 'local',
+  // The script browser runs beside the agent's scripts, on the machine running the CLI.
+  'POST /api/sessions/:sessionId/script-browser': 'local',
   'GET /api/sessions/:sessionId/preview/processes': 'local',
   '_ALL /api/sessions/:sessionId/preview/proxy': 'local',
   '_ALL /api/sessions/:sessionId/preview/proxy/*': 'local',

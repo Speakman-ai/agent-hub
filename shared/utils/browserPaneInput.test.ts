@@ -113,6 +113,8 @@ describe('browserPaneSurfaceBadge', () => {
     expect(browserPaneSurfaceBadge(null)).toBeNull();
     expect(parseBrowserPaneSurface('desktop')).toBe('desktop');
     expect(browserPaneSurfaceBadge('desktop')).toBe('desktop');
+    expect(parseBrowserPaneSurface('script')).toBe('script');
+    expect(browserPaneSurfaceBadge('script')).toBe('script');
   });
 
   it('builds frame sources per mime and hides the URL bar for the desktop', () => {
@@ -122,6 +124,7 @@ describe('browserPaneSurfaceBadge', () => {
       'data:image/jpeg;base64,AA',
     );
     expect(browserPaneHasUrlBar('desktop')).toBe(false);
+    expect(browserPaneHasUrlBar('script')).toBe(false);
     expect(browserPaneHasUrlBar('web')).toBe(true);
     expect(browserPaneHasUrlBar(null)).toBe(true);
   });

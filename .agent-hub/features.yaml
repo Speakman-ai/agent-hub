@@ -436,17 +436,21 @@ features:
   - id: agent-browser
     name: Agent browser
     aliases: [browser pane, screencast]
-    description: Live view of the Chromium an agent drives; the human can click and type in it.
+    description: Live view of the Chromium an agent drives; the human can click and type in it. Playwright scripts the agent writes connect to the session's script browser (script-browser.sh prints its address) and show here too, with no URL bar. For a session that runs on a desktop machine, the machine streams its script browser to the Hub's pane.
     route: /#/chat
     steps:
       - Ask the agent in a session to open a web page
       - Open "Session actions", then "Agent browser"
+      - Ask the agent to reproduce a UI bug with a Playwright script
     proof:
       - The "Agent browser" pane streams the page the agent is on
-      - The badge shows web or preview for the surface being driven
+      - The badge shows web, preview or script for the surface being driven
+      - While the agent's script runs, the pane opens on its own and follows the page the script uses
     paths:
       - client/src/components/SessionBrowserPane.tsx
       - server/browser*.ts
+      - server/script-browser.ts
+      - server/routes/script-browser.ts
 
   - id: session-pollers
     name: Session pollers

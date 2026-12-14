@@ -783,6 +783,41 @@ describe('desktop runner (Electron main)', () => {
     expect(closed).toEqual([HUB.url]);
   });
 
+  it('also forwards script-browser screencast frames to the local server', async () => {
+    const handled: string[] = [];
+    const t = setup({
+      screencast: {
+        handleHubFrame: (_hubUrl, frame) => handled.push(frame.type),
+        hubClosed: () => {},
+      },
+    });
+    t.runner.sync();
+    const socket = await connected(t);
+    socket.receive({
+      type: 'screencast-start',
+      sessionId: 's1',
+      remoteProjectId: 'proj',
+      maxWidth: 1280,
+      maxHeight: 800,
+      quality: 60,
+      script: true,
+    });
+    socket.receive({
+      type: 'screencast-input',
+      sessionId: 's1',
+      inputId: 'i1',
+      input: { kind: 'text', text: 'a' },
+      surface: 'script',
+    });
+    socket.receive({ type: 'screencast-stop', sessionId: 's1' });
+
+    // Main still streams the preview; script input goes only to the server.
+    expect(handled).toEqual(['screencast-start', 'screencast-stop']);
+    const types = t.forwarded.map((m) => (m as { frame: { type: string } }).frame.type);
+    expect(types).toEqual(['screencast-start', 'screencast-input', 'screencast-stop']);
+    expect((t.forwarded[1] as { frame: { surface?: string } }).frame.surface).toBe('script');
+  });
+
   it('refuses screencast input when main has no screencaster', async () => {
     const t = setup();
     t.runner.sync();

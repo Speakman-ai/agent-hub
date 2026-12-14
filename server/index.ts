@@ -258,6 +258,7 @@ import createVerificationEvidenceRoutes from './routes/verification-evidence.js'
 import createPullIntentRoutes from './routes/pull-intent.js';
 import createRoutineRoutes from './routes/routines.js';
 import createBackgroundShellRoutes from './routes/background-shells.js';
+import createScriptBrowserRoutes from './routes/script-browser.js';
 import createSessionPollerRoutes from './routes/session-pollers.js';
 import { SessionPollerStore } from './session-pollers/session-poller-store.js';
 import {
@@ -3073,6 +3074,7 @@ app.use(
     getBackgroundShellRuntime: () => backgroundShellRuntime,
   }),
 );
+app.use(createScriptBrowserRoutes(routeDeps));
 app.use(
   createOrchestrateLaunchRoutes({
     ...routeDeps,

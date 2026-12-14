@@ -17,7 +17,7 @@
  * surfaces apply. Desktop input is serialized per chat so a press, a drag
  * and typed text land in the order the human made them.
  */
-import { previewBrowserRegistryId } from './browser-screencast-target.js';
+import { chatSessionIdOfBrowserRegistryId } from './browser-screencast-target.js';
 import { subscribeBrowserToolOpActivity } from './browser.js';
 import {
   attachBrowserScreencastViewer,
@@ -87,8 +87,6 @@ export type AgentPaneFeedHost = BrowserScreencastFeedHost & { dispose(): void };
 /** Bound on remembered last-driven entries per surface; oldest are forgotten first. */
 const MAX_DRIVE_ENTRIES = 1000;
 
-const PREVIEW_PREFIX = previewBrowserRegistryId('');
-
 export const defaultAgentPaneBrowserSource: AgentPaneBrowserSource = {
   attach: attachBrowserScreencastViewer,
   input: dispatchBrowserViewerInput,
@@ -96,7 +94,7 @@ export const defaultAgentPaneBrowserSource: AgentPaneBrowserSource = {
   isAgentDriving: isAgentDrivingBrowser,
   subscribeActivity: (listener) =>
     subscribeBrowserToolOpActivity((ev) => {
-      listener(ev.id.startsWith(PREVIEW_PREFIX) ? ev.id.slice(PREVIEW_PREFIX.length) : ev.id);
+      listener(chatSessionIdOfBrowserRegistryId(ev.id));
     }),
 };
 

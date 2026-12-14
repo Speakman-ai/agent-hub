@@ -3169,6 +3169,15 @@ function HubApp({
           }
           break;
         }
+        case 'script_browser_started': {
+          // The agent's Playwright script got its own browser. Open the pane
+          // so the human sees the script run, unless they closed it.
+          const sid = data.sessionId;
+          if (typeof sid === 'string' && browserPaneOpenBySessionRef.current[sid] === undefined) {
+            openBrowserPaneForSession(sid);
+          }
+          break;
+        }
         case 'background_shell_log': {
           setBackgroundShellLogsBySession((prev: Record<string, Record<string, string>>) =>
             applyBackgroundShellLog(prev, data),

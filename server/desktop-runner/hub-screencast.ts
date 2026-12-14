@@ -14,6 +14,12 @@
  * refused here while an agent step is in flight, and again on the machine,
  * which also keeps navigation on the preview's localhost origin.
  *
+ * The machine also streams the session's script browser (the Chromium the
+ * agent's Playwright scripts connect to) as `surface: 'script'` frames, once
+ * `screencast-start` says this Hub shows it. The pane shows the script
+ * browser while it is live and the preview window otherwise; input follows
+ * what is shown, and the script browser has no URL bar.
+ *
  * Owner-only: frames are accepted only from the session's machine under its
  * owner, and the pane socket checks the viewer is the owner.
  */
@@ -28,6 +34,7 @@ import {
   SCREENCAST_DEFAULT_MAX_HEIGHT,
   SCREENCAST_DEFAULT_MAX_WIDTH,
   SCREENCAST_DEFAULT_QUALITY,
+  SCRIPT_NO_URL_BAR_MESSAGE,
   type BrowserViewerInput,
   type BrowserViewerInputResult,
   type BrowserViewerNavigateResult,
@@ -84,12 +91,16 @@ interface Feed {
   machineId: string;
   projectId: string;
   viewers: Map<string, ScreencastViewer>;
+  /** What the pane shows: the script browser while it is live, else the preview window. */
   state: ScreencastState;
+  preview: ScreencastState;
+  script: ScreencastState;
   frame: ScreencastFrame | null;
   busy: boolean;
   lastFrameAt: number;
   /** The newest frame held back by the rate limit; delivered when the gap ends. */
   trailing: ScreencastFrame | null;
+  trailingSurface: 'preview' | 'script';
   trailingTimer: unknown;
   pending: Map<string, PendingInput>;
 }
@@ -153,13 +164,24 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
     for (const l of [...listeners]) safe(() => l(sessionId));
   }
 
-  function setState(feed: Feed, state: ScreencastState) {
-    feed.state = state;
-    if (state.status !== 'live') {
+  function shown(feed: Feed): 'preview' | 'script' {
+    return feed.script.status === 'live' ? 'script' : 'preview';
+  }
+
+  /** Update one source's state and show whichever source the pane should. */
+  function setState(feed: Feed, state: ScreencastState, which?: 'preview' | 'script') {
+    const before = shown(feed);
+    if (which !== 'script') feed.preview = state;
+    if (which !== 'preview') feed.script = state;
+    const now = shown(feed);
+    const visible = now === 'script' ? feed.script : feed.preview;
+    if (now !== before || visible.status !== 'live') {
       feed.frame = null;
       clearTrailing(feed);
     }
-    for (const v of feed.viewers.values()) safe(() => v.onState(state));
+    feed.state = visible;
+    for (const v of feed.viewers.values()) safe(() => v.onState(visible));
+    if (now !== before) notify(feed.sessionId);
   }
 
   function setBusy(feed: Feed, busy: boolean) {
@@ -186,6 +208,7 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
       maxWidth: first?.maxWidth ?? SCREENCAST_DEFAULT_MAX_WIDTH,
       maxHeight: first?.maxHeight ?? SCREENCAST_DEFAULT_MAX_HEIGHT,
       quality: first?.quality ?? SCREENCAST_DEFAULT_QUALITY,
+      script: true,
     });
     if (sent === 'unsupported' || sent === 'not_linked') setState(feed, CLOSED);
     else if (sent === 'offline') setState(feed, WAITING);
@@ -215,17 +238,24 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
     // Only the session's own machine, under its owner, and only while watched.
     if (!feed || feed.owner !== userId || feed.machineId !== machineId) return;
     switch (frame.type) {
-      case 'screencast-state':
-        setBusy(feed, frame.busy);
-        setState(feed, {
-          status: frame.status,
-          url: frame.url,
-          viewport: frame.viewport,
-          surface: frame.status === 'live' ? 'preview' : null,
-        });
+      case 'screencast-state': {
+        const which = frame.surface === 'script' ? 'script' : 'preview';
+        if (which === 'preview') setBusy(feed, frame.busy);
+        setState(
+          feed,
+          {
+            status: frame.status,
+            url: frame.url,
+            viewport: frame.viewport,
+            surface: frame.status === 'live' ? which : null,
+          },
+          which,
+        );
         return;
+      }
       case 'screencast-frame': {
         if (feed.state.status !== 'live') return;
+        if ((frame.surface === 'script' ? 'script' : 'preview') !== shown(feed)) return;
         if (frame.data.length > SCREENCAST_FRAME_MAX_BASE64) return;
         const f: ScreencastFrame = {
           data: frame.data,
@@ -243,11 +273,17 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
         }
         // Keep the newest frame of a burst: it may be the last repaint the machine sends.
         feed.trailing = f;
+        feed.trailingSurface = shown(feed);
         if (feed.trailingTimer === null) {
           feed.trailingTimer = setTimer(() => {
             feed.trailingTimer = null;
             const t = feed.trailing;
-            if (t && feeds.get(feed.sessionId) === feed && feed.state.status === 'live') {
+            if (
+              t &&
+              feeds.get(feed.sessionId) === feed &&
+              feed.state.status === 'live' &&
+              feed.trailingSurface === shown(feed)
+            ) {
               deliver(feed, t);
             }
           }, wait);
@@ -333,10 +369,13 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
           projectId,
           viewers: new Map(),
           state: WAITING,
+          preview: WAITING,
+          script: WAITING,
           frame: null,
           busy: false,
           lastFrameAt: 0,
           trailing: null,
+          trailingSurface: 'preview',
           trailingTimer: null,
           pending: new Map(),
         };
@@ -361,7 +400,8 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
       if (!feed || feed.state.status !== 'live') {
         return { ok: false, code: 'no_browser', message: 'The preview window is not open.' };
       }
-      if (feed.busy) {
+      const toScript = shown(feed) === 'script';
+      if (feed.busy && !toScript) {
         return { ok: false, code: 'agent_busy', message: DESKTOP_SCREENCAST_AGENT_BUSY_MESSAGE };
       }
       const r = await request(feed, 'input', (inputId) =>
@@ -370,6 +410,7 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
           sessionId,
           inputId,
           input,
+          ...(toScript ? { surface: 'script' as const } : {}),
         }),
       );
       if (r === 'not_sent') {
@@ -386,6 +427,9 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
       const feed = feeds.get(sessionId);
       if (!feed || feed.state.status !== 'live') {
         return { ok: false, code: 'no_browser', message: 'The preview window is not open.' };
+      }
+      if (shown(feed) === 'script') {
+        return { ok: false, code: 'refused', message: SCRIPT_NO_URL_BAR_MESSAGE };
       }
       if (feed.busy) {
         return { ok: false, code: 'agent_busy', message: DESKTOP_SCREENCAST_AGENT_BUSY_MESSAGE };
@@ -407,7 +451,8 @@ export function createDesktopPreviewScreencast(deps: DesktopScreencastDeps) {
         : { ok: false, code: navigateCode(r.code), message: r.message ?? 'Navigation refused.' };
     },
     isAgentDriving(sessionId) {
-      return feeds.get(sessionId)?.busy ?? false;
+      const feed = feeds.get(sessionId);
+      return !!feed && feed.busy && shown(feed) === 'preview';
     },
     subscribeActivity(listener) {
       listeners.add(listener);

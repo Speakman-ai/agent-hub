@@ -778,6 +778,12 @@ describe('devtools step: site policy', () => {
 });
 
 describe('devtools prompt section', () => {
+  it('steers UI repros into the debug browser instead of a private Playwright script', () => {
+    expect(devtoolsPromptSection(true)).toMatch(
+      /reproduce UI bugs there rather than in a Playwright script/,
+    );
+  });
+
   it('documents every op on the first turn and stays short after', () => {
     const full = devtoolsPromptSection(true);
     for (const op of [
