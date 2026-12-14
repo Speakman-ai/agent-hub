@@ -8,7 +8,9 @@
  * local sessions are allowed for the Hub), and never for an epic card's
  * worker: that runs where the epic's run target says (the cloud or the epic
  * starter's machine), shown as `EPIC_CARD_TARGET_LABEL`. Everywhere else the
- * card shows Cloud only.
+ * card shows one place: the server that serves the page. That is Cloud on a
+ * Hub, and This computer on the desktop app's own local server, where the
+ * session starts on the person's machine (see `sessionForwardTargetLabel`).
  */
 export type SessionForwardTarget = 'this-computer' | 'cloud';
 
@@ -16,6 +18,18 @@ export const SESSION_FORWARD_TARGET_LABELS: Record<SessionForwardTarget, string>
   'this-computer': 'This computer',
   cloud: 'Cloud',
 };
+
+/**
+ * The name of a target as the card shows it. `localServer` is whether the page
+ * is served by the desktop app's local server (`AGENT_HUB_MODE=local`): there
+ * the no-runner target starts on that server, which is this computer.
+ */
+export function sessionForwardTargetLabel(
+  target: SessionForwardTarget,
+  localServer = false,
+): string {
+  return SESSION_FORWARD_TARGET_LABELS[localServer ? 'this-computer' : target];
+}
 
 /** "Runs on" for an epic card's worker before the epic's target is known. */
 export const EPIC_CARD_TARGET_LABEL = "The epic's run target";
@@ -34,8 +48,9 @@ export function sessionForwardTargetText(
   target: SessionForwardTarget,
   cardId: string | null | undefined,
   epicTarget?: EpicForwardRunTarget | null,
+  localServer = false,
 ): string {
-  if (!cardId) return SESSION_FORWARD_TARGET_LABELS[target];
+  if (!cardId) return sessionForwardTargetLabel(target, localServer);
   if (!epicTarget) return EPIC_CARD_TARGET_LABEL;
   const place =
     epicTarget.kind === 'desktop'

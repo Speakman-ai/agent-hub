@@ -45,7 +45,7 @@ import {
   parseSavedForwardState,
 } from '@shared/utils/sessionForwardDock';
 import { api } from '../utils/api';
-import { getAuthRecord } from '../utils/auth';
+import { getAuthRecord, isLocalBundledDeployment } from '../utils/auth';
 import { getServerBase } from '../utils/connection';
 import { isWorkflowProject } from '../utils/projectMode';
 import { orchestrateLaunch, useOrchestrateSessionActive } from '../utils/orchestrateLaunchSettings';
@@ -213,7 +213,8 @@ function useSessionForwardDispatch({
   const machineId = clientMachineId();
   const sourceMachineId = useContext(SessionForwardSourceMachineContext);
   // Forwarding to this computer needs a Hub page that knows a linked folder
-  // here; the desktop app shows its own server, so forwards run in the cloud.
+  // here. The desktop app's own server starts forwards on itself, so its card
+  // offers one target, labelled This computer.
   const targets = sessionForwardTargets({
     machineId,
     projectLinked: null,
@@ -395,6 +396,7 @@ function SessionForwardCard({
   const epicMode = orchestrateLaunch.useEpicWorkerMode(sessionId, forward.cardId);
   const managesEpic = orchestrateLaunch.useManagesEpic(sessionId);
   const epicRunTarget = orchestrateLaunch.useEpicRunTarget(sessionId);
+  const localServer = isLocalBundledDeployment();
   useEffect(() => {
     if (managesEpic) orchestrateLaunch.refreshEpicCard(sessionId, forward.cardId);
   }, [managesEpic, sessionId, forward.cardId]);
@@ -616,7 +618,7 @@ function SessionForwardCard({
                 </select>
               ) : (
                 <span data-testid="session-forward-target" className="py-1.5 text-sm text-gray-300">
-                  {sessionForwardTargetText(target, forward.cardId, epicRunTarget)}
+                  {sessionForwardTargetText(target, forward.cardId, epicRunTarget, localServer)}
                 </span>
               )}
             </label>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   sessionForwardRunner,
+  sessionForwardTargetLabel,
   sessionForwardTargetText,
   sessionForwardTargets,
 } from './sessionForwardTarget';
@@ -71,5 +72,26 @@ describe('sessionForwardTargetText', () => {
     expect(sessionForwardTargetText('cloud', 'card-7', { kind: 'local' })).toBe(
       "This computer (epic's target)",
     );
+  });
+});
+
+describe('sessionForwardTargetLabel', () => {
+  it('names the default target Cloud on a Hub', () => {
+    expect(sessionForwardTargetLabel('cloud')).toBe('Cloud');
+    expect(sessionForwardTargetLabel('cloud', false)).toBe('Cloud');
+    expect(sessionForwardTargetLabel('this-computer', false)).toBe('This computer');
+    expect(sessionForwardTargetText('cloud', null, null, false)).toBe('Cloud');
+  });
+
+  it("names it This computer on the desktop app's local server", () => {
+    expect(sessionForwardTargetLabel('cloud', true)).toBe('This computer');
+    expect(sessionForwardTargetText('cloud', null, null, true)).toBe('This computer');
+  });
+
+  it("keeps an epic card's target text on the local server", () => {
+    expect(sessionForwardTargetText('cloud', 'card-7', { kind: 'local' }, true)).toBe(
+      "This computer (epic's target)",
+    );
+    expect(sessionForwardTargetText('cloud', 'card-7', null, true)).toBe("The epic's run target");
   });
 });
