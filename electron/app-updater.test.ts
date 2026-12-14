@@ -6,6 +6,7 @@ import {
   CHECK_JITTER_MS,
   FIRST_CHECK_DELAY_MS,
   REPROMPT_AFTER_MS,
+  RETRY_DELAYS_MS,
   UPDATE_DISABLE_ENV,
   createAppUpdater,
   createUpdateSettings,
@@ -13,6 +14,7 @@ import {
   resolvePackagedFeedUrl,
   firstCheckDelayMs,
   isNewerVersion,
+  isTransientNetworkError,
   macAppBundlePath,
   nextCheckDelayMs,
   parseCodesignDetails,
@@ -476,6 +478,162 @@ describe('check schedule', () => {
   });
 });
 
+// ── Network retries ─────────────────────────────────────────────────────────
+
+describe('network failure retries', () => {
+  function failsWith(t: ReturnType<typeof setup>, message: string) {
+    t.updater.nextCheck = async (u) => {
+      const err = new Error(message);
+      u.emit('error', err);
+      throw err;
+    };
+  }
+
+  it('tells a dropped connection from an answer of the feed', () => {
+    for (const m of [
+      'net::ERR_CONNECTION_RESET',
+      'net::ERR_NETWORK_CHANGED',
+      'net::ERR_INTERNET_DISCONNECTED',
+      'net::ERR_TIMED_OUT',
+      'getaddrinfo ENOTFOUND bucket.s3.amazonaws.com',
+      'read ECONNRESET',
+    ]) {
+      expect(isTransientNetworkError(m)).toBe(true);
+    }
+    for (const m of ['HttpError: 403 Forbidden', '503', 'sha512 checksum mismatch']) {
+      expect(isTransientNetworkError(m)).toBe(false);
+    }
+  });
+
+  it('retries a reset connection within minutes, then falls back to the normal schedule', async () => {
+    const t = setup();
+    failsWith(t, 'net::ERR_CONNECTION_RESET');
+    await t.app.start();
+    for (const delay of RETRY_DELAYS_MS) {
+      await t.fire();
+      expect(t.pending().at(-1)!.ms).toBe(delay);
+      expect(t.app.state()).toMatchObject({ status: 'error', retryAt: 1_000_000 + delay });
+    }
+    expect(t.updater.checks).toBe(RETRY_DELAYS_MS.length);
+    await t.fire();
+    expect(t.pending().at(-1)!.ms).toBe(CHECK_INTERVAL_MS);
+    expect(t.app.state()).not.toHaveProperty('retryAt');
+  });
+
+  it('counts a failure reported both as an event and a rejection once', async () => {
+    const t = setup();
+    failsWith(t, 'net::ERR_CONNECTION_RESET');
+    await t.app.start();
+    await t.fire();
+    await t.fire();
+    expect(t.pending().at(-1)!.ms).toBe(RETRY_DELAYS_MS[1]);
+  });
+
+  it('a success resets the retries', async () => {
+    const t = setup();
+    failsWith(t, 'net::ERR_CONNECTION_RESET');
+    await t.app.start();
+    await t.fire();
+    t.updater.nextCheck = new FakeUpdater().nextCheck;
+    await t.fire();
+    expect(t.pending().at(-1)!.ms).toBe(CHECK_INTERVAL_MS);
+    failsWith(t, 'net::ERR_CONNECTION_RESET');
+    await t.fire();
+    expect(t.pending().at(-1)!.ms).toBe(RETRY_DELAYS_MS[0]);
+  });
+
+  it('an answer from the feed keeps the normal schedule', async () => {
+    const t = setup();
+    failsWith(t, 'HttpError: 403 Forbidden');
+    await t.app.start();
+    await t.fire();
+    expect(t.pending().at(-1)!.ms).toBe(CHECK_INTERVAL_MS);
+    expect(t.app.state()).not.toHaveProperty('retryAt');
+  });
+
+  it('a manual check that fails retries early too, unless automatic updates are off', async () => {
+    const t = setup();
+    failsWith(t, 'net::ERR_NETWORK_CHANGED');
+    await t.app.start();
+    await t.app.checkNow();
+    expect(t.pending()).toHaveLength(1);
+    expect(t.pending()[0].ms).toBe(RETRY_DELAYS_MS[0]);
+
+    const off = setup({ settings: memorySettings({ automatic: false }) });
+    failsWith(off, 'net::ERR_NETWORK_CHANGED');
+    await off.app.start();
+    expect(await off.app.checkNow()).not.toHaveProperty('retryAt');
+    expect(off.pending()).toHaveLength(0);
+  });
+
+  it('turning automatic updates off drops the pending retry; on again uses the normal interval', async () => {
+    const t = setup();
+    failsWith(t, 'net::ERR_CONNECTION_RESET');
+    await t.app.start();
+    await t.fire();
+    expect(t.app.state()).toHaveProperty('retryAt');
+    t.app.setAutomatic(false);
+    expect(t.pending()).toHaveLength(0);
+    expect(t.app.state()).toMatchObject({ status: 'error', message: 'net::ERR_CONNECTION_RESET' });
+    expect(t.app.state()).not.toHaveProperty('retryAt');
+    expect(t.states.at(-1)).not.toHaveProperty('retryAt');
+    t.app.setAutomatic(true);
+    await vi.waitFor(() => expect(t.pending()).toHaveLength(1));
+    expect(t.pending()[0].ms).toBe(CHECK_INTERVAL_MS);
+    expect(t.app.state()).not.toHaveProperty('retryAt');
+  });
+
+  it('a manual check joining a background check keeps the early retry', async () => {
+    const t = setup();
+    let fail!: (err: Error) => void;
+    t.updater.nextCheck = (u) =>
+      new Promise((_, reject) => {
+        fail = (err) => {
+          u.emit('error', err);
+          reject(err);
+        };
+      });
+    await t.app.start();
+    const first = t.pending()[0];
+    first.cleared = true;
+    first.fn();
+    await vi.waitFor(() => expect(t.updater.checks).toBe(1));
+    const manual = t.app.checkNow();
+    fail(new Error('net::ERR_CONNECTION_RESET'));
+    await manual;
+    await vi.waitFor(() => expect(t.pending()).toHaveLength(1));
+    await Promise.resolve();
+    expect(t.pending()).toHaveLength(1);
+    expect(t.pending()[0].ms).toBe(RETRY_DELAYS_MS[0]);
+    expect(t.app.state()).toMatchObject({ retryAt: 1_000_000 + RETRY_DELAYS_MS[0] });
+  });
+
+  it('a failed download says so and brings the next check forward', async () => {
+    const t = setup();
+    t.updater.nextCheck = async (u) => {
+      u.emit('update-available', { version: '1.1.0' });
+      return { isUpdateAvailable: true, downloadPromise: new Promise(() => {}) };
+    };
+    await t.app.start();
+    await t.fire();
+    expect(t.pending().at(-1)!.ms).toBe(CHECK_INTERVAL_MS);
+    t.updater.emit('error', new Error('net::ERR_CONNECTION_RESET'));
+    expect(t.app.state()).toMatchObject({
+      status: 'error',
+      during: 'download',
+      message: 'net::ERR_CONNECTION_RESET',
+    });
+    expect(t.pending()).toHaveLength(1);
+    expect(t.pending()[0].ms).toBe(RETRY_DELAYS_MS[0]);
+    expect(t.log.filter((l) => l.includes('failed'))).toEqual([
+      '[updater] update failed: net::ERR_CONNECTION_RESET',
+    ]);
+    // A repeat of the same failure keeps saying it was the download.
+    t.updater.emit('error', new Error('net::ERR_CONNECTION_RESET'));
+    expect(t.app.state()).toMatchObject({ status: 'error', during: 'download' });
+  });
+});
+
 // ── Prompt ──────────────────────────────────────────────────────────────────
 
 describe('prompt decision', () => {
@@ -708,6 +866,71 @@ describe('macOS staging before restart', () => {
     expect(done).toBe(true);
     // Once staged, later restarts go straight ahead.
     await t.app.waitUntilInstallable();
+  });
+
+  it('a Squirrel staging failure after electron-updater reported the download is a failed download', async () => {
+    const native = nativeFake();
+    const t = setup({ native });
+    t.updater.offers('1.1.0');
+    await t.app.start();
+    await t.app.checkNow();
+    expect(t.app.state().status).toBe('ready');
+    // MacUpdater forwards Squirrel's error as its own, then rejects the download.
+    const err = new Error('net::ERR_CONNECTION_RESET');
+    native.emit('error', err);
+    t.updater.emit('error', err);
+    t.updater.emit('error', err);
+    expect(t.app.state()).toMatchObject({
+      status: 'error',
+      during: 'download',
+      retryAt: 1_000_000 + RETRY_DELAYS_MS[0],
+    });
+    expect(t.log.filter((l) => l.includes('failed'))).toHaveLength(1);
+  });
+
+  it('consecutive staging failures back off, since a reported download is not a finished one', async () => {
+    const native = nativeFake();
+    const t = setup({ native });
+    t.updater.offers('1.1.0');
+    const squirrelFails = () => {
+      const err = new Error('net::ERR_CONNECTION_RESET');
+      native.emit('error', err);
+      t.updater.emit('error', err);
+    };
+    await t.app.start();
+    await t.fire();
+    squirrelFails();
+    expect(t.pending().at(-1)!.ms).toBe(RETRY_DELAYS_MS[0]);
+    for (const delay of RETRY_DELAYS_MS.slice(1)) {
+      await t.fire();
+      expect(t.app.state().status).toBe('ready');
+      squirrelFails();
+      expect(t.pending()).toHaveLength(1);
+      expect(t.pending()[0].ms).toBe(delay);
+    }
+    await t.fire();
+    squirrelFails();
+    expect(t.pending()).toHaveLength(1);
+    expect(t.pending()[0].ms).toBe(CHECK_INTERVAL_MS);
+    expect(t.app.state()).not.toHaveProperty('retryAt');
+
+    // Once Squirrel stages one, the next network failure starts over.
+    await t.fire();
+    native.emit('update-downloaded');
+    t.updater.emit('error', new Error('net::ERR_CONNECTION_RESET'));
+    expect(t.app.state()).toMatchObject({ retryAt: 1_000_000 + RETRY_DELAYS_MS[0] });
+  });
+
+  it('a failure after Squirrel staged the update is not blamed on the download', async () => {
+    const native = nativeFake();
+    const t = setup({ native });
+    t.updater.offers('1.1.0');
+    await t.app.start();
+    await t.app.checkNow();
+    native.emit('update-downloaded');
+    t.updater.emit('error', new Error('install failed'));
+    expect(t.app.state()).toMatchObject({ status: 'error', message: 'install failed' });
+    expect(t.app.state()).not.toHaveProperty('during');
   });
 
   it('a native staging error after Restart now rejects, so nothing is stopped', async () => {

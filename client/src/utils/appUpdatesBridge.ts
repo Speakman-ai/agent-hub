@@ -10,7 +10,13 @@ export type AppUpdateState =
   | { status: 'up-to-date'; checkedAt: number }
   | { status: 'downloading'; version: string; percent: number | null }
   | { status: 'ready'; version: string; note: string | null; waitingForTurns?: boolean }
-  | { status: 'error'; message: string; at: number };
+  | {
+      status: 'error';
+      message: string;
+      at: number;
+      during?: 'download';
+      retryAt?: number;
+    };
 
 export interface AppUpdatesSnapshot {
   version: string;
@@ -36,6 +42,14 @@ export function selfUpdating(snapshot: AppUpdatesSnapshot | null): boolean {
   return !!snapshot && snapshot.state.status !== 'disabled';
 }
 
+function errorLine(state: Extract<AppUpdateState, { status: 'error' }>): string {
+  const lead = state.during === 'download' ? 'The download failed' : 'The last check failed';
+  const message = state.message.replace(/[.\s]+$/, '');
+  if (state.retryAt === undefined) return `${lead}: ${message}`;
+  const at = new Date(state.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `${lead}: ${message}. Trying again at ${at}.`;
+}
+
 /** One line for the settings card. */
 export function describeAppUpdateState(state: AppUpdateState): string {
   switch (state.status) {
@@ -56,6 +70,6 @@ export function describeAppUpdateState(state: AppUpdateState): string {
         ? `${state.version} is ready. Agent Hub restarts when the running turns finish.`
         : `${state.version} is ready. Restart to install it, or it installs the next time you quit.`;
     case 'error':
-      return `The last check failed: ${state.message}`;
+      return errorLine(state);
   }
 }

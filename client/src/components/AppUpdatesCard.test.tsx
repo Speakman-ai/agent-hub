@@ -157,6 +157,21 @@ describe('app update state copy', () => {
     expect(describeAppUpdateState(states[6])).toMatch(/when the running turns finish/);
   });
 
+  it('says whether the check or the download failed, and when it retries', () => {
+    expect(describeAppUpdateState({ status: 'error', message: 'offline', at: 1 })).toBe(
+      'The last check failed: offline',
+    );
+    expect(
+      describeAppUpdateState({
+        status: 'error',
+        message: 'net::ERR_CONNECTION_RESET',
+        at: 1,
+        during: 'download',
+        retryAt: new Date(2026, 11, 14, 16, 5).getTime(),
+      }),
+    ).toMatch(/^The download failed: net::ERR_CONNECTION_RESET\. Trying again at .*4.*05.*\.$/);
+  });
+
   it('counts an install as self-updating unless the updater skipped it', () => {
     expect(selfUpdating(null)).toBe(false);
     expect(selfUpdating({ version: '1', automatic: false, state: { status: 'idle' } })).toBe(true);

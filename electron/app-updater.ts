@@ -251,6 +251,21 @@ export const CHECK_INTERVAL_MS = 4 * 60 * 60_000;
 /** Plus or minus, so a fleet of laptops does not hit the bucket at the same minute. */
 export const CHECK_JITTER_MS = 30 * 60_000;
 
+/**
+ * After a network failure (sleep and wake, a VPN switch, a dropped Wi-Fi), the
+ * next tries come this soon instead of hours later. Past the last one the
+ * normal schedule takes over.
+ */
+export const RETRY_DELAYS_MS = [2 * 60_000, 10 * 60_000, 30 * 60_000] as const;
+
+const TRANSIENT_NETWORK_ERROR =
+  /\bnet::ERR_(CONNECTION_(RESET|CLOSED|ABORTED|REFUSED|TIMED_OUT|FAILED)|NETWORK_(CHANGED|IO_SUSPENDED|ACCESS_DENIED)|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|ADDRESS_UNREACHABLE|TIMED_OUT|EMPTY_RESPONSE|HTTP2_PROTOCOL_ERROR|QUIC_PROTOCOL_ERROR|PROXY_CONNECTION_FAILED|SOCKET_NOT_CONNECTED)\b|\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE)\b/;
+
+/** A failure of the connection itself, which a later try may not hit, as opposed to an answer from the feed. */
+export function isTransientNetworkError(message: string): boolean {
+  return TRANSIENT_NETWORK_ERROR.test(message);
+}
+
 export function firstCheckDelayMs(random: () => number): number {
   return FIRST_CHECK_DELAY_MS + Math.floor(random() * FIRST_CHECK_SPREAD_MS);
 }
@@ -381,7 +396,15 @@ export type UpdateState =
       /** Restart now was chosen; it happens when the turns running here finish. */
       waitingForTurns?: boolean;
     }
-  | { status: 'error'; message: string; at: number };
+  | {
+      status: 'error';
+      message: string;
+      at: number;
+      /** Set when the download failed rather than the check. */
+      during?: 'download';
+      /** When the next try runs, set when a network failure gets an early retry. */
+      retryAt?: number;
+    };
 
 export interface UpdateInfoLike {
   version: string;
@@ -457,12 +480,39 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
   let promptOpen = false;
   let errorLogged = false;
   let disposed = false;
+  // Network failures in a row since the last operation that finished.
+  let networkFailures = 0;
+  // When an early retry after a network failure is due. Every scheduler reads
+  // it without consuming it, so callers finishing the same check agree; it is
+  // cleared when a check starts or automatic updates go off.
+  let retryAt: number | null = null;
+  let checkInFlight = false;
+  // What the updater is doing, tracked from its events rather than read off
+  // `state`: on macOS the state is already `ready` while Squirrel still
+  // fetches and stages the download, and an error reported twice sees `error`.
+  let phase: 'check' | 'download' | null = null;
+  // What the first report of the current failure decided; repeats reuse it.
+  let failureDuring: 'download' | undefined;
   // Squirrel.Mac has the current download staged. Without a native updater
   // (platforms other than macOS) electron-updater's download is the install.
   let nativeStaged = !deps.native;
   const stagingWaiters = new Set<{ resolve(): void; reject(err: Error): void }>();
+
+  /**
+   * The current check or download really finished: no update, or the update
+   * can install (on macOS only once Squirrel staged it, since
+   * electron-updater reports the download before Squirrel fetches it). The
+   * only place the phase ends well and the failure count resets; logError is
+   * the only place they end badly.
+   */
+  function finished(): void {
+    phase = null;
+    networkFailures = 0;
+  }
+
   deps.native?.on('update-downloaded', () => {
     nativeStaged = true;
+    finished();
     for (const w of stagingWaiters) w.resolve();
     stagingWaiters.clear();
   });
@@ -477,12 +527,52 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
     deps.onState?.(next);
   }
 
+  /** The delay before the next scheduled check: the pending retry if one is due, else the normal interval. */
+  function nextDelay(): number {
+    return retryAt === null ? nextCheckDelayMs(random) : Math.max(0, retryAt - now());
+  }
+
+  /** Drop a pending retry, and the card's "Trying again at" with it. */
+  function cancelRetry(): void {
+    retryAt = null;
+    if (state.status === 'error' && state.retryAt !== undefined) {
+      const next: UpdateState = { ...state };
+      delete next.retryAt;
+      setState(next);
+    }
+  }
+
   function logError(err: unknown, context: string): void {
     const message = errorText(err);
-    setState({ status: 'error', message, at: now() });
-    if (errorLogged) return;
+    // electron-updater both emits `error` and rejects for one failure: decide
+    // the phase and the retry once, on the first report.
+    const first = !errorLogged;
+    if (first) {
+      failureDuring = phase === 'download' ? 'download' : undefined;
+      phase = null;
+      retryAt = null;
+      if (
+        isTransientNetworkError(message) &&
+        networkFailures < RETRY_DELAYS_MS.length &&
+        !disposed &&
+        deps.settings.automatic()
+      ) {
+        retryAt = now() + RETRY_DELAYS_MS[networkFailures++];
+      }
+    }
+    setState({
+      status: 'error',
+      message,
+      at: now(),
+      ...(failureDuring ? { during: failureDuring } : {}),
+      ...(retryAt === null ? {} : { retryAt }),
+    });
+    if (!first) return;
     errorLogged = true;
     deps.log(`[updater] ${context} failed: ${message}`);
+    // A download fails after its check returned and the next check was
+    // scheduled, so bring that one forward here.
+    if (retryAt !== null && !checkInFlight) schedule(nextDelay());
   }
 
   async function offer(version: string, note: string | null, manual: boolean): Promise<void> {
@@ -523,10 +613,12 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
       }
     });
     u.on('update-not-available', () => {
+      finished();
       if (state.status !== 'ready') setState({ status: 'up-to-date', checkedAt: now() });
     });
     u.on('update-available', (info: UpdateInfoLike) => {
       if (state.status === 'ready' && state.version === info.version) return;
+      phase = 'download';
       if (deps.native) nativeStaged = false;
       setState({ status: 'downloading', version: info.version, percent: null });
     });
@@ -540,10 +632,14 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
       if (!isNewerVersion(info.version, deps.currentVersion)) {
         // isUpdateSupported should have stopped this; never stage a downgrade.
         u.autoInstallOnAppQuit = false;
+        finished();
         deps.log(`[updater] refusing to install ${info.version} over ${deps.currentVersion}`);
         setState({ status: 'up-to-date', checkedAt: now() });
         return;
       }
+      // On macOS Squirrel still has to fetch and stage it, and the native
+      // update-downloaded finishes it.
+      if (nativeStaged) finished();
       const wasReady = state.status === 'ready' && state.version === info.version;
       const note = updateNoteLine(info.releaseNotes);
       if (!wasReady) {
@@ -583,24 +679,31 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
     if (disposed || !deps.settings.automatic()) return;
     timer = setTimer(() => {
       timer = null;
-      void runCheck(false).finally(() => schedule(nextCheckDelayMs(random)));
+      void runCheck(false).finally(() => schedule(nextDelay()));
     }, delayMs);
   }
 
   async function runCheck(manual: boolean): Promise<UpdateState> {
     if (!(await ensureReady()) || !updater) return state;
     if (state.status === 'ready') {
+      retryAt = null;
       // A background check reminds after Later, no sooner than REPROMPT_AFTER_MS.
       void offer(state.version, state.note, manual);
       return state;
     }
-    if (state.status === 'downloading') return state;
+    if (state.status === 'downloading') {
+      retryAt = null;
+      return state;
+    }
     if (checking) {
       if (manual) manualCheck = true;
       return checking;
     }
     manualCheck = manual;
     errorLogged = false;
+    checkInFlight = true;
+    retryAt = null;
+    phase = 'check';
     const u = updater;
     checking = (async () => {
       setState({ status: 'checking' });
@@ -610,6 +713,8 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
         } | null;
         // Download failures also arrive as an `error` event, which logs them.
         result?.downloadPromise?.catch(() => {});
+        // No update-available came, so the check is all there was.
+        if (phase === 'check') finished();
         if (state.status === 'checking') setState({ status: 'up-to-date', checkedAt: now() });
       } catch (err) {
         logError(err, 'update check');
@@ -620,6 +725,7 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
       return await checking;
     } finally {
       checking = null;
+      checkInFlight = false;
     }
   }
 
@@ -633,7 +739,7 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
     async checkNow(): Promise<UpdateState> {
       const result = await runCheck(true);
       // A manual check restarts the clock for the next background one.
-      if (deps.settings.automatic()) schedule(nextCheckDelayMs(random));
+      if (deps.settings.automatic()) schedule(nextDelay());
       return result;
     },
     state: (): UpdateState => state,
@@ -643,6 +749,7 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
       if (!on) {
         if (timer !== null) clearTimer(timer);
         timer = null;
+        cancelRetry();
         return;
       }
       void ensureReady().then((ok) => {
