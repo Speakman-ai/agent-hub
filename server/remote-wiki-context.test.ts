@@ -151,6 +151,22 @@ describe('wiki retrieval for a linked project', () => {
     );
   });
 
+  it.each([
+    ['uses worktrees', { workInPlace: false }],
+    ['is a workflow project', { mode: 'workflow' }],
+  ])('searches the remote wiki when the linked project %s', async (_label, patch) => {
+    Object.assign(linked, patch);
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/wiki/search')
+        ? json({ mode: 'hybrid', results: [row] })
+        : json([{ title: 'Remote Page', category: 'general', updated_at: '2026-11-30' }]),
+    );
+    expect(await retrieveWikiRows('local-acme', 'deploy')).toEqual([row]);
+    expect(searchWikiMock).not.toHaveBeenCalled();
+    await refreshRemoteWikiContext(linked);
+    expect(remoteWikiContextFor('local-acme')).toContain('**Remote Page**');
+  });
+
   it('searches the local wiki for an unlinked project', async () => {
     searchWikiMock.mockResolvedValue([row]);
     expect(await retrieveWikiRows('plain', 'deploy')).toEqual([row]);
