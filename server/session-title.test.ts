@@ -568,7 +568,7 @@ describe('generateLlmTitle', () => {
     };
     expect(body.system).toContain("user's first message");
     expect(body.system).not.toContain('OVERALL theme');
-    expect(body.messages[0].content).toBe('Fix the streaming reconnect bug');
+    expect(body.messages[0].content).toBe('<message>\nFix the streaming reconnect bug\n</message>');
   });
 
   it('falls back to content when messages is omitted (backward compatible)', async () => {
@@ -589,7 +589,7 @@ describe('generateLlmTitle', () => {
       messages: Array<{ content: string }>;
     };
     expect(body.system).toContain("user's first message");
-    expect(body.messages[0].content).toBe('why are webhook replays failing');
+    expect(body.messages[0].content).toBe('<message>\nwhy are webhook replays failing\n</message>');
   });
 
   it('returns null on empty content', async () => {
@@ -714,7 +714,7 @@ describe('generateLlmTitle', () => {
 
   it('caps the title at 60 chars even if the model is verbose', async () => {
     const verbose =
-      'A really really really really really really really really really long title that keeps going';
+      'Investigate intermittent websocket reconnection failures during streaming responses';
     const fetchImpl = vi.fn(async () => ({
       ok: true,
       json: async () => ({ content: [{ type: 'text', text: verbose }] }),
@@ -727,6 +727,18 @@ describe('generateLlmTitle', () => {
     });
     expect(out).not.toBeNull();
     expect(out!.length).toBeLessThanOrEqual(60);
+  });
+
+  it('rejects a verbose sentence the cap would cut mid-way', async () => {
+    const verbose =
+      'A really really really really really really really really really long title that keeps going';
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ content: [{ type: 'text', text: verbose }] }),
+    })) as unknown as typeof fetch;
+    await expect(
+      generateLlmTitle({ content: 'x', anthropicApiKey: 'sk-ant', fetchImpl }),
+    ).resolves.toBeNull();
   });
 
   it('does not split a surrogate-pair emoji at the byte boundary', async () => {
