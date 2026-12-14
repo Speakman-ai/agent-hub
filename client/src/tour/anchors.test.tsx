@@ -27,7 +27,6 @@ vi.mock('../utils/api.js', () => ({
 }));
 vi.mock('../utils/codeMode', () => ({
   codeModeAvailable: () => true,
-  codeModeElsewhereReason: () => null,
 }));
 
 const HUB = 'https://hub.example.com';

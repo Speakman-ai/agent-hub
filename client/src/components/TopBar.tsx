@@ -16,12 +16,7 @@ import {
   saveConversationAsNote,
 } from '../utils/export';
 import { CodeXml, GitBranch, Laptop, Radio } from 'lucide-react';
-import {
-  codeModeAvailable,
-  codeModeElsewhereReason,
-  isDesktopLocalUi,
-  openCodeMode,
-} from '../utils/codeMode';
+import { codeModeAvailable, isDesktopLocalUi, openCodeMode } from '../utils/codeMode';
 import { getAuthRecord } from '../utils/auth';
 import OnDemandReviewButton from './OnDemandReviewButton';
 import SessionMoveButton from './SessionMoveButton';
@@ -412,18 +407,6 @@ function SessionHeaderActions({
                   >
                     <CodeXml size={11} className="flex-shrink-0" />
                     Open in Code mode
-                  </button>
-                )}
-                {!simple && !overflow && codeModeElsewhereReason(desktopRunSession) && (
-                  <button
-                    type="button"
-                    disabled
-                    className="hidden sm:inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-gray-800 bg-gray-900 px-2 py-0.5 text-[11px] text-gray-500 cursor-not-allowed"
-                    title="Its worktree is on the machine that runs this session"
-                    data-testid="topbar-code-mode-elsewhere"
-                  >
-                    <CodeXml size={11} className="flex-shrink-0" />
-                    Code mode: {codeModeElsewhereReason(desktopRunSession)}
                   </button>
                 )}
                 {!simple && activeSessionId && (

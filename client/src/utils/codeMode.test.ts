@@ -132,10 +132,21 @@ describe('codeModeAvailable', () => {
     expect(codeModeAvailable(desktop)).toBe(false);
   });
 
-  it('shows the action for a desktop-run session on this machine', () => {
+  it('keeps the editor off every Hub session, including ones this computer runs', () => {
+    (window as any).electronAPI = {
+      openCodeMode: vi.fn(),
+      desktopRunnerMachineId: 'mac-1',
+      codeModeLocalUi: true,
+    };
+    expect(codeModeAvailable(desktop)).toBe(false);
+    expect(codeModeAvailable({ ...local, hub_runner_session: true })).toBe(false);
+    expect(codeModeAvailable({ ...local, agent_id: 'hub~0123456789ab~dev' })).toBe(false);
+    expect(codeModeAvailable({ ...local, agent_id: 'dev' })).toBe(true);
+  });
+
+  it('keeps the editor off a desktop-run session on a Hub page', () => {
     (window as any).electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'mac-1' };
-    expect(codeModeAvailable(desktop)).toBe(true);
-    expect(codeModeAvailable({ ...desktop, runner_machine_id: 'mac-2' })).toBe(false);
+    expect(codeModeAvailable(desktop)).toBe(false);
     expect(codeModeAvailable(local)).toBe(false);
   });
 
@@ -159,32 +170,11 @@ describe('localSessionWorktreePending', () => {
 
 describe('openPressedLocalForward', () => {
   const STARTED = { agentId: 'ada', sessionId: 's-9', projectId: 'acme', machineId: 'mac-1' };
-  const SESSION_9 = {
-    id: 's-9',
-    project_id: 'acme',
-    runner_kind: 'desktop',
-    runner_machine_id: 'mac-1',
-  };
-
-  it('opens the forwarded session through the New local session path', async () => {
+  it('leaves a forwarded Hub session out of Code mode', () => {
     (window as any).electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'mac-1' };
-    const d = deps();
-    const result = openPressedLocalForward(STARTED, (_agentId, session) =>
-      routeNewLocalSession(session, d),
-    );
-    await expect(result).resolves.toBe('code-mode');
-    expect(d.openCodeMode).toHaveBeenCalledWith(SESSION_9);
-    expect(d.showInSidebar).toHaveBeenCalledWith(SESSION_9);
-    expect(d.openChat).not.toHaveBeenCalled();
-  });
-
-  it('falls back to the chat view with the reason when the editor cannot start', async () => {
-    (window as any).electronAPI = { openCodeMode: vi.fn(), desktopRunnerMachineId: 'mac-1' };
-    const d = deps({ openCodeMode: vi.fn(async () => 'Could not download the code editor') });
-    const openLocal = vi.fn((_agentId: string, session: any) => routeNewLocalSession(session, d));
-    await expect(openPressedLocalForward(STARTED, openLocal)).resolves.toBe('chat');
-    expect(openLocal).toHaveBeenCalledWith('ada', SESSION_9);
-    expect(d.openChat).toHaveBeenCalledWith(SESSION_9, 'Could not download the code editor');
+    const openLocal = vi.fn();
+    expect(openPressedLocalForward(STARTED, openLocal)).toBeNull();
+    expect(openLocal).not.toHaveBeenCalled();
   });
 
   it('does nothing in a plain browser', () => {

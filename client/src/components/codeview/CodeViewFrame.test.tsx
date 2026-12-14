@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../utils/codeMode', () => ({
   codeModeAvailable: () => true,
-  codeModeElsewhereReason: () => null,
 }));
 vi.mock('../../utils/currentHubUrl', () => ({ currentHubUrl: () => 'https://hub.example.com' }));
 vi.mock('../EpicView', () => ({

@@ -112,18 +112,15 @@ export function projectViewForRoute({
 
 /**
  * How Code shows the session: `editor` is the desktop app's code-server over
- * the workbench; `changes` is the diff viewer and light editor built on the
- * session file API, which serves every session the Hub can reach: its own
- * worktrees and, through the desktop runner, a session's folder on the
- * machine that runs it.
+ * the workbench, for local sessions only; `changes` is the diff viewer and
+ * light editor built on the session file API, which serves every Hub session,
+ * including one this computer runs (through the desktop runner).
  */
 export type CodeViewKind = 'editor' | 'changes';
 
 /**
- * The editor when this window hosts the session, otherwise the diff viewer:
- * a desktop-run session on another machine, or a desktop app too old to host
- * the editor, still reads and edits its files through the Hub. Code is only
- * unavailable without a session.
+ * The editor for a local session of the desktop app, otherwise the diff
+ * viewer. Code is only unavailable without a session.
  */
 export function sessionCodeViewChoice(
   session: Parameters<typeof codeModeAvailable>[0],
