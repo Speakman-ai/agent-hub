@@ -84,4 +84,29 @@ describe('resolveNewSessionTarget', () => {
       }),
     ).toEqual({ agentId: 'scratch', place: 'local', blocked: null });
   });
+
+  it('routes between a Hub dev agent and a local dev agent of a different id', () => {
+    const mismatched = [
+      { id: 'hub~0123456789ab~acme-app-dev', role: 'dev' },
+      { id: 'hub~0123456789ab~acme-old-dev', role: 'dev', active: false },
+      { id: 'acmeapp-dev', local: true, role: 'dev' },
+    ];
+    const hubId = mismatched[0].id;
+    expect(
+      resolveNewSessionTarget({
+        agentId: hubId,
+        agents: mismatched,
+        linkedDesktop: true,
+        hubStatus: 'offline',
+      }),
+    ).toEqual({ agentId: 'acmeapp-dev', place: 'local', blocked: null });
+    expect(
+      resolveNewSessionTarget({
+        agentId: 'acmeapp-dev',
+        agents: mismatched,
+        linkedDesktop: true,
+        hubStatus: 'ok',
+      }),
+    ).toEqual({ agentId: hubId, place: 'hub', blocked: null });
+  });
 });
