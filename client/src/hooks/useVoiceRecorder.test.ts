@@ -10,6 +10,10 @@ import {
 } from './useVoiceRecorder';
 
 vi.mock('../utils/connection', () => ({ getAuthHeaders: () => ({}) }));
+vi.mock('../utils/gatewayProject', () => ({
+  gatewayProjectHeaders: (url: string) =>
+    url === '/api/transcribe' ? { 'X-Agent-Hub-Project': 'linked-proj' } : {},
+}));
 
 const events: string[] = [];
 let recorders: FakeMediaRecorder[] = [];
@@ -106,6 +110,15 @@ describe('transcribeSegment', () => {
     const init = (fetch as any).mock.calls[0][1];
     expect(init.headers['X-Language']).toBe('uk');
     expect(init.headers['Content-Type']).toBe('audio/webm');
+  });
+
+  it('names the shown project so the desktop app sends the audio to its Hub', async () => {
+    const pending = transcribeSegment(new Blob(['a']), 'audio/webm', new AbortController().signal);
+    fetchResolvers[0](ok('hi'));
+    await pending;
+    const [url, init] = (fetch as any).mock.calls[0];
+    expect(url).toBe('/api/transcribe');
+    expect(init.headers['X-Agent-Hub-Project']).toBe('linked-proj');
   });
 
   it('shows the provider detail instead of the generic error on upstream failures', async () => {

@@ -21,8 +21,7 @@
  *   the provider and then discarded. Only the transcript is returned. This
  *   sidesteps privacy / storage questions from the intake ticket.
  * • Graceful degradation: if the selected provider's API key is not configured
- *   the endpoint returns 501 so the client can fall back to on-device
- *   recognition (Web Speech API on web/Electron) without a hard error.
+ *   the endpoint returns 501 with a hint naming the setting to fix.
  * • Size limits come from the providers, not from us. The body parser admits
  *   up to the largest provider limit (xAI, 500 MB); a request routed to
  *   Whisper is then held to Whisper's 25 MB. Clients split long recordings
@@ -336,7 +335,7 @@ export default function createTranscribeRoutes(deps: RouteDeps): Router {
           res.status(501).json({
             error: 'Transcription not configured',
             provider,
-            hint: `Set the ${label} API key in Account settings (or change the transcription provider) or use on-device transcription.`,
+            hint: `Set the ${label} API key in Global API Keys settings, or change the transcription provider.`,
           });
 
         if (provider === 'xai') {
@@ -384,7 +383,7 @@ export default function createTranscribeRoutes(deps: RouteDeps): Router {
           // No fallback available. Distinguish the two failure reasons so the
           // client gets an actionable response instead of an opaque error.
           if (!config.xaiApiKey) {
-            // Nothing configured at all → 501 so the client falls back on-device.
+            // Nothing configured at all: 501 with the setup hint.
             return notConfigured('xAI');
           }
           // xAI key present but the container is unsupported and no OpenAI

@@ -24,5 +24,7 @@ describe('HUB_LEVEL_API_PATH_RE', () => {
     expect(HUB_LEVEL_API_PATH_RE.test('/api/me/reminders')).toBe(true);
     expect(HUB_LEVEL_API_PATH_RE.test('/api/sessions/s/preview/proxy/api/chat')).toBe(false);
     expect(HUB_LEVEL_API_PATH_RE.test('/api/auth/google/callback')).toBe(false);
+    expect(HUB_LEVEL_API_PATH_RE.test('/api/transcribe')).toBe(true);
+    expect(HUB_LEVEL_API_PATH_RE.test('/api/transcribe-batch')).toBe(false);
   });
 });

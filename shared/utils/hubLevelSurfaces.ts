@@ -2,7 +2,9 @@
  * Hub-level surfaces: pages that belong to the signed-in person on a Hub, not
  * to one project: everything under `/me` (reminders, todos, the Server Agent,
  * notification preferences, approvals and their rules, browser profiles and
- * their site policy, the dashboard), the bell inbox, Google and Hub chat.
+ * their site policy, the dashboard), the bell inbox, Google, Hub chat and
+ * voice transcription (it uses the Hub's provider key, which the desktop app
+ * hides behind "Open Hub admin" for a Hub project).
  *
  * In the desktop app they follow the project the UI shows: when that project
  * is served by a Hub, the local server forwards these calls to that Hub and
@@ -23,7 +25,7 @@ const ME_ROUTED_APART = ['rules', 'project-groups'];
 
 // The OAuth callback is Google redirecting a browser to a server directly; it
 // never carries the project header and stays wherever it lands.
-const BODY = String.raw`\/(?:me\/(?!(?:${ME_ROUTED_APART.join('|')})(?:[/?#]|$))[^/?#]+|google|auth\/google\/(?!callback(?:[/?#]|$))[^/?#]+|chat|notifications)(?:[/?#]|$)`;
+const BODY = String.raw`\/(?:me\/(?!(?:${ME_ROUTED_APART.join('|')})(?:[/?#]|$))[^/?#]+|google|auth\/google\/(?!callback(?:[/?#]|$))[^/?#]+|chat|notifications|transcribe)(?:[/?#]|$)`;
 
 /** A server request pathname (`/api/...`) for a Hub-level surface. */
 export const HUB_LEVEL_API_PATH_RE = new RegExp(`^\\/api${BODY}`);
