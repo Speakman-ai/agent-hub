@@ -55,6 +55,10 @@ vi.mock('lucide-react-native', () => {
     Package: stub,
     Bell: stub,
     Settings: stub,
+    FastForward: stub,
+    Lightbulb: stub,
+    ArrowLeft: stub,
+    List: stub,
   };
 });
 import { APP_LUCIDE_ICONS, resolveAppLucideIcon } from './appIconLucide';
@@ -116,6 +120,10 @@ const USED_ICON_NAMES = [
   'archive-outline',
   'notifications-outline',
   'settings-outline',
+  'play-forward-outline',
+  'bulb-outline',
+  'arrow-back-outline',
+  'list-outline',
 ];
 describe('resolveAppLucideIcon', () => {
   it('maps every icon name used in the mobile app', () => {
@@ -127,5 +135,29 @@ describe('resolveAppLucideIcon', () => {
     for (const name of Object.keys(APP_LUCIDE_ICONS)) {
       expect(typeof APP_LUCIDE_ICONS[name]).toBe('function');
     }
+  });
+});
+
+describe('AppIcon name literals in mobile source', () => {
+  it('every literal <AppIcon name="..."> has a Lucide mapping', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const srcRoot = path.resolve(__dirname, '..');
+    const unmapped: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.tsx?$/.test(entry.name) && !/\.test\./.test(entry.name)) {
+          const source = fs.readFileSync(full, 'utf8');
+          for (const m of source.matchAll(/<AppIcon\b[^>]*?\bname="([^"]+)"/gs)) {
+            if (!resolveAppLucideIcon(m[1]))
+              unmapped.push(`${m[1]} (${path.relative(srcRoot, full)})`);
+          }
+        }
+      }
+    };
+    walk(srcRoot);
+    expect(unmapped).toEqual([]);
   });
 });
