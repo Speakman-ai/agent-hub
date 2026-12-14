@@ -840,7 +840,7 @@ export interface LlmTitleOptions {
 
 const TITLE_PROMPT = [
   'You generate concise session titles for a chat app.',
-  "Given the user's first message, write a 4-to-8 word title that captures the topic or intent.",
+  "Given the user's first message (quoted inside <message> tags), write a 4-to-8 word title that captures the topic or intent. Name the message; never answer it.",
   'Rules:',
   '- Output ONLY the title text. No quotes, no trailing punctuation, no preamble.',
   '- Title case is fine; sentence case is fine. No ALL CAPS.',
@@ -850,7 +850,7 @@ const TITLE_PROMPT = [
 
 const SESSION_TITLE_PROMPT = [
   'You generate concise session titles for a chat app.',
-  "Given the user's messages from one chat session (oldest first, latest last), write a 4-to-8 word title that captures the OVERALL theme or goal of the whole session — not just the most recent message.",
+  "Given the user's messages from one chat session (quoted inside <messages> tags, oldest first, latest last), write a 4-to-8 word title that captures the OVERALL theme or goal of the whole session — not just the most recent message.",
   'Rules:',
   '- Output ONLY the title text. No quotes, no trailing punctuation, no preamble.',
   '- Title case is fine; sentence case is fine. No ALL CAPS.',
@@ -858,6 +858,43 @@ const SESSION_TITLE_PROMPT = [
   '- Capture the through-line of the session. If a later message narrows or shifts focus, prefer the dominant overall topic over any single turn.',
   '- Focus on the subject, not the speaker (avoid "User wants to...").',
 ].join('\n');
+
+// Openers that start a reply to the user rather than a name for their request.
+const REPLY_OPENER_RE =
+  /^(?:i(?:['\u2019](?:m|ll|ve|d))?\s|i\s*can(?:['\u2019]?t|not)?\b|you(?:['\u2019](?:re|ll|ve|d))?\s|sure\b|here(?:['\u2019]s|\s+is|\s+are)\b|okay\b|ok[,!.]|certainly\b|of course\b|got it\b|sorry\b|unfortunately\b|let me\b|yes[,!.]|no[,!.]|thanks?\b|thank you\b|happy to\b|absolutely\b|as an ai\b|we(?:['\u2019](?:re|ll|ve))?\s+(?:can|will|need|should|have)\b)/i;
+
+/** Above this many words a line is prose, not a 4-to-8 word title. */
+const MAX_TITLE_WORDS = 10;
+
+/**
+ * True when a title model's raw output reads as an answer to the message
+ * instead of a name for it ("I can't set up this poller from here. This
+ * session is ..."). Checked on the raw text, before trimming and truncation
+ * hide the evidence. Such output is dropped so the fallback title stays.
+ */
+export function isReplyShapedTitle(raw: string | null | undefined): boolean {
+  const lines = (raw ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+  if (lines.length > 1) return true;
+  const line = lines[0].replace(/^["'`*_]+|["'`*_]+$/g, '').trim();
+  if (REPLY_OPENER_RE.test(line)) return true;
+  // Two sentences: terminator, space, then a capitalised word.
+  if (/[.!?]\s+["'(]?\p{Lu}/u.test(line)) return true;
+  // A sentence that would be cut mid-way by the length cap.
+  const words = line.split(/\s+/).length;
+  if (line.length > MAX_TITLE_LEN && words > MAX_TITLE_WORDS) return true;
+  return false;
+}
+
+/** Validate and clean a title model reply; null when it is not a usable title. */
+function acceptLlmTitle(raw: string | null | undefined): string | null {
+  if (isReplyShapedTitle(raw)) return null;
+  const cleaned = sanitizeLlmTitle(raw ?? '');
+  return cleaned && !isLowSignalTitle(cleaned) ? cleaned : null;
+}
 
 function sanitizeLlmTitle(raw: string): string {
   let t = raw.trim();
@@ -889,27 +926,36 @@ export async function generateLlmTitle(opts: LlmTitleOptions): Promise<string | 
   if (useSessionTheme) {
     // `buildTitleTranscript` already collapses whitespace and clips each
     // message + the total on UTF-8 codepoint boundaries.
-    content = buildTitleTranscript(messages);
+    content = quoteTitleSource(buildTitleTranscript(messages), 'messages');
     systemPrompt = SESSION_TITLE_PROMPT;
   } else {
     const single = messages.length === 1 ? messages[0] : (opts.content ?? '').toString();
     // Byte-aware clip so a 4-byte emoji at the boundary doesn't end up as a
     // lone UTF-16 surrogate or a mojibake replacement char in the JSON body.
-    content = clipUtf8StringToMaxBytes(single, MAX_CONTENT_BYTES);
+    content = quoteTitleSource(clipUtf8StringToMaxBytes(single, MAX_CONTENT_BYTES), 'message');
     systemPrompt = TITLE_PROMPT;
   }
-  if (!content.trim()) return null;
+  if (!content) return null;
 
   const keyed = await generateKeyedLlmTitle(opts, content, systemPrompt);
-  if (keyed && !isLowSignalTitle(keyed)) return keyed;
+  if (keyed) return keyed;
   if (!opts.complete) return null;
   try {
-    const raw = await opts.complete({ system: systemPrompt, content });
-    const cleaned = sanitizeLlmTitle((raw ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '');
-    return cleaned && !isLowSignalTitle(cleaned) ? cleaned : null;
+    return acceptLlmTitle(await opts.complete({ system: systemPrompt, content }));
   } catch {
     return null;
   }
+}
+
+/**
+ * Wrap the user's text as quoted data so the title model names it instead of
+ * replying to it. Returns '' for blank input. A closing tag inside the text is
+ * defanged so it cannot end the quote early.
+ */
+function quoteTitleSource(text: string, tag: 'message' | 'messages'): string {
+  if (!text.trim()) return '';
+  const body = text.replace(new RegExp(`</${tag}>`, 'gi'), `</ ${tag}>`);
+  return `<${tag}>\n${body}\n</${tag}>`;
 }
 
 async function generateKeyedLlmTitle(
@@ -950,8 +996,7 @@ async function generateKeyedLlmTitle(
         content?: Array<{ type?: string; text?: string }>;
       };
       const text = json.content?.find((b) => b.type === 'text')?.text ?? '';
-      const cleaned = sanitizeLlmTitle(text);
-      return cleaned || null;
+      return acceptLlmTitle(text);
     }
     if (opts.openaiApiKey) {
       const model = opts.openaiModel || DEFAULT_TITLE_OPENAI_MODEL;
@@ -976,8 +1021,7 @@ async function generateKeyedLlmTitle(
         choices?: Array<{ message?: { content?: string } }>;
       };
       const text = json.choices?.[0]?.message?.content ?? '';
-      const cleaned = sanitizeLlmTitle(text);
-      return cleaned || null;
+      return acceptLlmTitle(text);
     }
     return null;
   } catch {
