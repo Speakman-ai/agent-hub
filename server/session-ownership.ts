@@ -81,6 +81,17 @@ function callerCanAdministerOrg(req: OwnerResolvable | undefined): boolean {
 }
 
 /**
+ * True when the caller may see every user's sessions in the active org: an
+ * org Admin/Owner, the break-glass API key, or the single-tenant local
+ * server. Cross-user listings (Finalize outcome runs) gate on this so every
+ * session they name is also readable through `userCanReadSession`.
+ */
+export function callerCanReadAllSessions(req: OwnerResolvable | undefined): boolean {
+  if (req?.authViaApiKey || req?.authLocalOrgBypass) return true;
+  return callerCanAdministerOrg(req);
+}
+
+/**
  * Snapshot of a WebSocket caller's visibility context. Mirrors the
  * `VisibilityCaller` shape used by REST routes (see
  * `project-visibility-middleware.ts#resolveVisibilityCaller`) so the
@@ -311,7 +322,7 @@ export function userCanReadSession(req: OwnerResolvable | undefined, sessionId: 
   // reachable via the dashboard deep-link. Reads only: `userOwnsSession`
   // (the mutation predicate) deliberately does NOT grant this, so send /
   // finalize / delete stay owner-only.
-  if (callerCanAdministerOrg(req)) return true;
+  if (callerCanReadAllSessions(req)) return true;
   return false;
 }
 

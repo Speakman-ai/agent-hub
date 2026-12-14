@@ -29,10 +29,17 @@ import { parseRange } from '../finalize/metrics.js';
 import {
   aggregateOutcomes,
   isOutcomeGroupBy,
+  isOutcomeRunResult,
   loadOutcomeLedger,
+  loadOutcomeRuns,
   OUTCOME_GROUP_BYS,
+  OUTCOME_RUN_RESULTS,
+  OUTCOME_RUNS_DEFAULT_LIMIT,
+  OUTCOME_RUNS_MAX_LIMIT,
   OUTCOME_TOP_N,
 } from '../finalize/outcomes-report.js';
+import type { AuthenticatedRequest } from '../auth.js';
+import { callerCanReadAllSessions, resolveOwnerUserId } from '../session-ownership.js';
 
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
@@ -307,6 +314,83 @@ registerPath({
   },
 });
 
+const OutcomeRunSchema = z.object({
+  run_id: z.string(),
+  session_id: z.string().nullable(),
+  session_owner_user_id: z.string().nullable().openapi({
+    description:
+      'Owner of the session the run finalized. Null for a run with no session or an unowned session.',
+  }),
+  agent_id: z.string().nullable(),
+  card_id: z.string().nullable(),
+  branch: z.string().nullable(),
+  pr_url: z.string().nullable(),
+  outcome: z.enum(OUTCOME_RUN_RESULTS).openapi({
+    description:
+      '`passed` for a green run (pushed, succeeded, ready_to_push); `changes_requested` for a run that did not pass on a reviewer rejection; otherwise `failed` or `cancelled`.',
+  }),
+  final_status: z.string().openapi({ description: 'Raw finalize_runs status at completion.' }),
+  reviewer_verdict: z.string().nullable(),
+  failure_reason: z.string().nullable(),
+  fix_round_count: z.number().int().nullable(),
+  started_at: z.number().int().nullable().openapi({ description: 'Unix ms.' }),
+  ended_at: z.number().int().nullable().openapi({ description: 'Unix ms.' }),
+  completed_at: z.number().int().openapi({ description: 'Unix ms the outcome was recorded.' }),
+});
+
+const OutcomeRunsResponseSchema = z.object({
+  project_id: z.string(),
+  range: z.object({
+    from_ms: z.number().int(),
+    to_ms: z.number().int(),
+    from_iso: z.string(),
+    to_iso: z.string(),
+  }),
+  scope: z.enum(['all', 'own']).openapi({
+    description:
+      '`all` for org Admins/Owners and the break-glass API key; `own` limits the list to runs of sessions the caller owns.',
+  }),
+  truncated: z.boolean().openapi({ description: 'More runs matched than `limit`.' }),
+  runs: z.array(OutcomeRunSchema),
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/outcomes/runs',
+  tags: ['Projects'],
+  summary: 'Finalize runs in a window, one row per run',
+  description: [
+    'Lists the runs behind `/outcomes` newest first, each with its session, session owner, agent, outcome, fix rounds and timestamps.',
+    '',
+    'Org Admins/Owners and the break-glass API key see every run, and can read each listed session through `/api/sessions/{sessionId}/messages`. Other callers see only runs of sessions they own.',
+  ].join('\n'),
+  request: {
+    params: z.object({ projectId: z.string() }),
+    query: z.object({
+      range: z.string().optional().openapi({
+        description: 'Same syntax as `/outcomes`. Defaults to `30d`.',
+      }),
+      outcome: z.enum(OUTCOME_RUN_RESULTS).optional(),
+      limit: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(OUTCOME_RUNS_MAX_LIMIT)
+        .optional()
+        .openapi({ description: `Defaults to ${OUTCOME_RUNS_DEFAULT_LIMIT}.` }),
+    }),
+  },
+  responses: {
+    200: { description: 'Runs in the window.', content: jsonContent(OutcomeRunsResponseSchema) },
+    400: {
+      description: '`invalid_range`, `invalid_outcome` or `invalid_limit`.',
+      content: jsonContent(ErrorResponse),
+    },
+    404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
+    500: { description: 'Runs could not be read.', content: jsonContent(ErrorResponse) },
+  },
+});
+
 export default function createProjectStatsRoutes(deps: RouteDeps): Router {
   const router = Router();
 
@@ -420,6 +504,51 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to read outcomes',
+      });
+    }
+  });
+
+  router.get('/api/projects/:projectId/outcomes/runs', (req: Request, res: Response) => {
+    const project = findProjectOr404(req, res);
+    if (!project) return;
+    const range = parseRange(typeof req.query.range === 'string' ? req.query.range : '30d');
+    if (!range) return res.status(400).json({ error: 'invalid_range' });
+    const outcome = req.query.outcome;
+    if (outcome !== undefined && !isOutcomeRunResult(outcome)) {
+      return res.status(400).json({ error: 'invalid_outcome' });
+    }
+    let limit: number | undefined;
+    if (req.query.limit !== undefined) {
+      limit = Number(req.query.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > OUTCOME_RUNS_MAX_LIMIT) {
+        return res.status(400).json({ error: 'invalid_limit' });
+      }
+    }
+    const authReq = req as AuthenticatedRequest;
+    const seeAll = callerCanReadAllSessions(authReq);
+    try {
+      const { runs, truncated } = loadOutcomeRuns(getDb(), {
+        projectId: project.id,
+        ...range,
+        ...(seeAll ? {} : { ownerUserId: resolveOwnerUserId(authReq) }),
+        outcome,
+        limit,
+      });
+      res.json({
+        project_id: project.id,
+        range: {
+          from_ms: range.fromMs,
+          to_ms: range.toMs,
+          from_iso: new Date(range.fromMs).toISOString(),
+          to_iso: new Date(range.toMs).toISOString(),
+        },
+        scope: seeAll ? 'all' : 'own',
+        truncated,
+        runs,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to read outcome runs',
       });
     }
   });
