@@ -590,7 +590,7 @@ export const PROACTIVE_ACCEPTED_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
  * something that can end, so no status hides a subject forever:
  *
  *   - `open`: until the offer is acted on or expires.
- *   - `accepted`: for {@link PROACTIVE_ACCEPTED_COOLDOWN_MS} after the accept.
+ *   - `accepted` / `opened`: for {@link PROACTIVE_ACCEPTED_COOLDOWN_MS} after the action.
  *   - `suppressed`: only while a "Never for this kind" rule for its kind exists.
  *   - `dismissed` ("Not now"): until `snoozed_until`.
  *   - `expired`: for {@link PROACTIVE_EXPIRED_COOLDOWN_MS}.
@@ -604,7 +604,7 @@ export function blockedDedupeKeys(userId: string, now: Date): Set<string> {
       `SELECT DISTINCT o.dedupe_key FROM server_agent_offers o
        WHERE o.user_id = ? AND (
          o.status = 'open'
-         OR (o.status = 'accepted' AND COALESCE(o.acted_at, o.updated_at) > ?)
+         OR (o.status IN ('accepted', 'opened') AND COALESCE(o.acted_at, o.updated_at) > ?)
          OR (o.status = 'suppressed' AND EXISTS (
                SELECT 1 FROM server_agent_offer_suppressions s
                WHERE s.user_id = o.user_id AND s.kind = o.kind

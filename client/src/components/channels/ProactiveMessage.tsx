@@ -8,10 +8,12 @@ import type {
   ProactiveOfferAction,
   ProactiveOfferStatus,
 } from '@shared/utils/serverAgentProactive';
+import { OPEN_SESSION_EVENT } from '@shared/utils/correctionCheck';
 import { api } from '../../utils/api';
 
 const STATUS_TEXT: Record<Exclude<ProactiveOfferStatus, 'open'>, string> = {
   accepted: 'Started',
+  opened: 'Opened',
   dismissed: 'Not now',
   expired: 'No longer needed',
   suppressed: "Won't message you about this again",
@@ -28,6 +30,11 @@ export function proactiveLeadLine(content: unknown): string {
 }
 
 type ActFn = (offerId: string, action: ProactiveOfferAction) => Promise<unknown>;
+type OpenSessionFn = (agentId: string | null, sessionId: string) => void;
+
+function dispatchOpenSession(agentId: string | null, sessionId: string): void {
+  window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: { agentId, sessionId } }));
+}
 
 /**
  * A proactive check's message in Channels: the lead line, then one bullet per
@@ -41,12 +48,14 @@ export default function ProactiveMessage({
   assistantName,
   accentColor,
   act = (offerId, action) => api.actOnServerAgentOffer(offerId, action),
+  openSession = dispatchOpenSession,
 }: {
   content: unknown;
   metadata: ProactiveMessageMetadata;
   assistantName: string;
   accentColor?: string;
   act?: ActFn;
+  openSession?: OpenSessionFn;
 }) {
   const lead = proactiveLeadLine(content);
   return (
@@ -57,7 +66,7 @@ export default function ProactiveMessage({
       {lead && <p className="mb-2 text-sm text-gray-200">{lead}</p>}
       <ul className="space-y-2">
         {metadata.items.map((item) => (
-          <ProactiveItem key={item.offerId} item={item} act={act} />
+          <ProactiveItem key={item.offerId} item={item} act={act} openSession={openSession} />
         ))}
       </ul>
     </div>
@@ -88,7 +97,15 @@ export function itemStatus(
   return metadataBehind ? answered.status : item.status;
 }
 
-function ProactiveItem({ item, act }: { item: ProactiveMessageItem; act: ActFn }) {
+function ProactiveItem({
+  item,
+  act,
+  openSession,
+}: {
+  item: ProactiveMessageItem;
+  act: ActFn;
+  openSession: OpenSessionFn;
+}) {
   const [pending, setPending] = useState<ProactiveOfferAction | null>(null);
   const [choosingNever, setChoosingNever] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +139,14 @@ function ProactiveItem({ item, act }: { item: ProactiveMessageItem; act: ActFn }
     }
   };
 
+  // Following the link means the user is handling it, so an open item closes.
+  // Navigation never waits on the close: a failed call leaves the item open.
+  const openLinkedSession = () => {
+    if (!item.sessionId) return;
+    if (open && !pending) void run('open');
+    openSession(item.agentId, item.sessionId);
+  };
+
   const button =
     'rounded-md border border-gray-700 px-2 py-0.5 text-[12px] text-gray-200 hover:bg-gray-800 disabled:opacity-50';
 
@@ -134,6 +159,16 @@ function ProactiveItem({ item, act }: { item: ProactiveMessageItem; act: ActFn }
       <span aria-hidden className="mt-[7px] size-1.5 shrink-0 rounded-full bg-gray-500" />
       <div className="min-w-0 flex-1">
         <div className={`font-medium ${open ? '' : 'text-gray-400'}`}>{item.title}</div>
+        {item.sessionId && (
+          <button
+            type="button"
+            onClick={openLinkedSession}
+            data-testid={`proactive-open-session-${item.offerId}`}
+            className="text-[13px] text-sky-400 underline-offset-2 hover:text-sky-300 hover:underline"
+          >
+            {PROACTIVE_MESSAGE_ITEM_ACTION_LABELS.open}
+          </button>
+        )}
         {item.reason && <div className="text-[13px] text-gray-400">{item.reason}</div>}
         {open && item.action && (
           <div className="text-[13px] text-gray-500">If you start it: {item.action}</div>

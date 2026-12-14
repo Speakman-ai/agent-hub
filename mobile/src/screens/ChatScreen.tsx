@@ -495,7 +495,12 @@ export default function ChatScreen({
               projectId={activeProject?.id ?? null}
               onAskAgent={askAgent}
             />
-            {proactiveMetadataOf(msg) ? <ProactiveMessageItems message={msg} /> : null}
+            {proactiveMetadataOf(msg) ? (
+              <ProactiveMessageItems
+                message={msg}
+                onOpenSession={onOpenSession ?? handleOpenHandoffSession}
+              />
+            ) : null}
             {msg.role === 'assistant' && (
               <SessionTail
                 message={msg}

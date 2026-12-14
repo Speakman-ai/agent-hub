@@ -209,7 +209,7 @@ registerPath({
   method: 'post',
   path: '/api/me/server-agent/offers/{id}/act',
   tags: ['Hub'],
-  summary: 'Accept, snooze or suppress an offer',
+  summary: 'Accept, snooze, suppress or close an opened offer',
   description:
     '`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work ' +
     '(if that dispatch fails the offer reopens and the route returns 502). Called from that ' +
@@ -218,7 +218,8 @@ registerPath({
     "subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a " +
     "preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and " +
     'retires open offers about it; an offer with no subject scope falls back to the whole kind. ' +
-    '`never_kind` saves a kind-wide preference and retires every open offer of the kind.',
+    '`never_kind` saves a kind-wide preference and retires every open offer of the kind. ' +
+    '`open` closes the offer as `opened`: the caller followed its session link to handle it there.',
   request: {
     params: z.object({ id: z.string() }),
     body: { content: json(OfferActBodySchema) },

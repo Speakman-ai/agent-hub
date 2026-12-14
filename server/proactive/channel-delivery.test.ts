@@ -19,7 +19,7 @@ import type { ProactiveFact } from './facts.js';
 
 const { initOrgsDb, setOrgsDbPathForTests } = await import('../orgs.js');
 const { createUser } = await import('../users-store.js');
-const { initDb, getStmts } = await import('../db.js');
+const { initDb, getStmts, getDb } = await import('../db.js');
 const { mutateUserPreferencesJson } = await import('../user-preferences-store.js');
 const { getMainHubChannel } = await import('../hub-channels-store.js');
 const { mapBroadcastToNotification } = await import('../notification-fanout.js');
@@ -224,6 +224,28 @@ describe('proactive channel delivery', () => {
     const [update] = eventsOf(t.broadcast, 'server_agent_proactive_message');
     expect(update).toMatchObject({ action: 'updated', offerId: target.id, push: false });
     expect(mapBroadcastToNotification(update)).toBeNull();
+  });
+
+  it('links each item to the session it is about, with the owning agent', async () => {
+    getDb()
+      .prepare('INSERT INTO sessions (id, agent_id, name) VALUES (?, ?, ?)')
+      .run('a', 'agent-x', 'A');
+    const t = deps(() => [fact('a'), fact('gone')]);
+    await check.runProactiveCheck(userId, prefs(), t.deps, { source: 'scheduled' });
+    const meta = parseProactiveMessageMetadata(everythingMessages()[0].metadata)!;
+    const bySession = Object.fromEntries(meta.items.map((i) => [i.sessionId, i.agentId]));
+    expect(bySession).toEqual({ a: 'agent-x', gone: null });
+  });
+
+  it('shows an opened item as opened once the offer closes', async () => {
+    const t = deps(() => [fact('a')]);
+    const [offer] = (
+      await check.runProactiveCheck(userId, prefs(), t.deps, { source: 'scheduled' })
+    ).offers;
+    const opened = store.transitionOffer(userId, offer.id, 'opened', NOON)!;
+    check.broadcastOfferUpdate(t.broadcast, 'updated', opened);
+    const meta = parseProactiveMessageMetadata(everythingMessages()[0].metadata)!;
+    expect(meta.items[0]).toMatchObject({ status: 'opened', sessionId: 'a' });
   });
 
   it('never rolls an item back to an older revision', async () => {

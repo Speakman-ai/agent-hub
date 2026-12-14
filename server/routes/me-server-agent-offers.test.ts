@@ -186,6 +186,28 @@ describe('proactive routes', () => {
     expect(store.blockedDedupeKeys(userA, new Date()).has('finalize_failed:r1')).toBe(true);
   });
 
+  it('opening the linked session closes the offer without starting work', async () => {
+    const offer = seedOffer(userA);
+    const { app, handleChat, broadcast } = mount(userA);
+    const res = await request(app)
+      .post(`/api/me/server-agent/offers/${offer.id}/act`)
+      .send({ action: 'open' })
+      .expect(200);
+    expect(res.body.offer.status).toBe('opened');
+    expect(handleChat).not.toHaveBeenCalled();
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'server_agent_offer_update', offerId: offer.id }),
+    );
+    // Not raised again for the same fact, and gone from the open list.
+    expect(store.blockedDedupeKeys(userA, new Date()).has('finalize_failed:r1')).toBe(true);
+    const open = await request(app).get('/api/me/server-agent/offers').expect(200);
+    expect(open.body.offers).toHaveLength(0);
+    await request(app)
+      .post(`/api/me/server-agent/offers/${offer.id}/act`)
+      .send({ action: 'open' })
+      .expect(409);
+  });
+
   it('Never for this kind adds a removable suppression rule', async () => {
     const offer = seedOffer(userA);
     seedOffer(userA, 'finalize_failed:r2');

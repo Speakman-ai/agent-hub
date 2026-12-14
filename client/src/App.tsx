@@ -5341,6 +5341,10 @@ function HubApp({
       const detail = (event as CustomEvent<CorrectionCheckStartedDetail>).detail;
       if (detail?.agentId && detail?.sessionId) {
         handleOpenHandoffSession(detail.agentId, detail.sessionId);
+      } else if (detail?.sessionId) {
+        // No agent known (a Server Agent item about a deleted agent's session):
+        // the sidebar lookup resolves it from the loaded session rows.
+        focusAgentSessionRef.current?.(null, detail.sessionId);
       }
     };
     window.addEventListener(CORRECTION_CHECK_STARTED_EVENT, handler);

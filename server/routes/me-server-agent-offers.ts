@@ -248,6 +248,18 @@ export default function createMeServerAgentOfferRoutes(
       return;
     }
 
+    if (action === 'open') {
+      // The user followed the item's session link and is handling it there.
+      const offer = transitionOffer(userId, existing.id, 'opened', now);
+      if (!offer) {
+        res.status(409).json({ error: 'Offer is no longer open' });
+        return;
+      }
+      broadcastOfferUpdate(deps.broadcast, 'updated', offer);
+      res.json({ offer: publicOffer(offer), sessionId: null, suppression: null });
+      return;
+    }
+
     if (action === 'snooze') {
       const ms = (parsed.data.snoozeHours ?? PROACTIVE_SNOOZE_MS / 3_600_000) * 3_600_000;
       const offer = transitionOffer(userId, existing.id, 'dismissed', now, {

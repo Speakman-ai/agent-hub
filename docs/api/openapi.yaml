@@ -16079,6 +16079,7 @@ components:
           enum:
             - open
             - accepted
+            - opened
             - dismissed
             - expired
             - suppressed
@@ -58545,6 +58546,7 @@ paths:
             enum:
               - open
               - accepted
+              - opened
               - dismissed
               - expired
               - suppressed
@@ -58589,8 +58591,8 @@ paths:
     post:
       tags:
         - Hub
-      summary: Accept, snooze or suppress an offer
-      description: "`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work (if that dispatch fails the offer reopens and the route returns 502). Called from that session itself, nothing is posted and the brief comes back in `instructions`; irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and retires open offers about it; an offer with no subject scope falls back to the whole kind. `never_kind` saves a kind-wide preference and retires every open offer of the kind."
+      summary: Accept, snooze, suppress or close an opened offer
+      description: "`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work (if that dispatch fails the offer reopens and the route returns 502). Called from that session itself, nothing is posted and the brief comes back in `instructions`; irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and retires open offers about it; an offer with no subject scope falls back to the whole kind. `never_kind` saves a kind-wide preference and retires every open offer of the kind. `open` closes the offer as `opened`: the caller followed its session link to handle it there."
       parameters:
         - schema:
             type: string
@@ -58610,6 +58612,7 @@ paths:
                     - snooze
                     - never
                     - never_kind
+                    - open
                 snoozeHours:
                   type: number
                   minimum: 1

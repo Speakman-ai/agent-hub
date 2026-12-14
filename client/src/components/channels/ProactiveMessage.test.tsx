@@ -48,6 +48,34 @@ describe('ProactiveMessage', () => {
     expect(proactiveLeadLine(null)).toBe('');
   });
 
+  it('links an item to its session, and opening it closes the open item', async () => {
+    const act = vi.fn().mockResolvedValue({ offer: { status: 'opened', revision: 2 } });
+    const openSession = vi.fn();
+    render(
+      <ProactiveMessage
+        content={CONTENT}
+        metadata={meta([
+          item({ offerId: 'o1', sessionId: 's1', agentId: 'agent-x' }),
+          item({ offerId: 'o2', sessionId: null, agentId: null }),
+        ])}
+        assistantName="Jarvis"
+        act={act}
+        openSession={openSession}
+      />,
+    );
+    expect(screen.queryByTestId('proactive-open-session-o2')).toBeNull();
+    fireEvent.click(screen.getByTestId('proactive-open-session-o1'));
+    expect(openSession).toHaveBeenCalledWith('agent-x', 's1');
+    expect(act).toHaveBeenCalledWith('o1', 'open');
+    await waitFor(() =>
+      expect(screen.getByTestId('proactive-item-status-o1').textContent).toBe('Opened'),
+    );
+    // A closed item still links to the session but sends nothing more.
+    fireEvent.click(screen.getByTestId('proactive-open-session-o1'));
+    expect(openSession).toHaveBeenCalledTimes(2);
+    expect(act).toHaveBeenCalledTimes(1);
+  });
+
   it('starts and snoozes through the offer act endpoint', async () => {
     const act = vi.fn().mockResolvedValue({ offer: { status: 'accepted' } });
     render(

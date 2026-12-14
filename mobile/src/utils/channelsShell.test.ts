@@ -52,6 +52,8 @@ const item = (over: Partial<ProactiveMessageItem> = {}): ProactiveMessageItem =>
   status: 'open',
   revision: 1,
   actionSessionId: null,
+  sessionId: null,
+  agentId: null,
   ...over,
 });
 
@@ -163,6 +165,7 @@ describe('proactive items', () => {
   it('settles each action to the status the server moves the offer to', () => {
     expect(proactiveItemAfterAction(item(), 'accept').status).toBe('accepted');
     expect(proactiveItemAfterAction(item(), 'snooze').status).toBe('dismissed');
+    expect(proactiveItemAfterAction(item(), 'open').status).toBe('opened');
     expect(proactiveItemAfterAction(item(), 'never').status).toBe('suppressed');
   });
 

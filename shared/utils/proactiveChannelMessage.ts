@@ -30,6 +30,7 @@ export const PROACTIVE_MESSAGE_ITEM_ACTION_LABELS: Record<ProactiveOfferAction, 
   snooze: 'Not now',
   never: "Don't message me about this again",
   never_kind: "Don't message me about anything like this",
+  open: 'Open session',
 };
 
 export interface ProactiveMessageItem {
@@ -45,6 +46,10 @@ export interface ProactiveMessageItem {
   revision: number;
   /** Session the accepted work runs in (Everything), once started. */
   actionSessionId: string | null;
+  /** Session the item is about (from the offer target), linked from the item. */
+  sessionId: string | null;
+  /** Agent that owns `sessionId`, so clients can open it directly. */
+  agentId: string | null;
 }
 
 export interface ProactiveMessageMetadata {
@@ -96,6 +101,8 @@ export function parseProactiveMessageMetadata(raw: unknown): ProactiveMessageMet
       status: status as ProactiveOfferStatus,
       revision: typeof r.revision === 'number' ? r.revision : 0,
       actionSessionId: str(r.actionSessionId),
+      sessionId: str(r.sessionId),
+      agentId: str(r.agentId),
     });
   }
   return { kind: PROACTIVE_CHANNEL_MESSAGE_KIND, channelId, items };
