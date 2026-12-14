@@ -55,6 +55,10 @@ import {
   Settings,
   SquareCheck,
   ClipboardCheck,
+  FastForward,
+  Lightbulb,
+  ArrowLeft,
+  List,
 } from 'lucide-react-native';
 /** @type {Record<string, React.ComponentType<{ size?: number, color?: string, strokeWidth?: number, style?: object }>>} */
 export const APP_LUCIDE_ICONS: Record<string, any> = {
@@ -120,6 +124,10 @@ export const APP_LUCIDE_ICONS: Record<string, any> = {
   'archive-outline': Package,
   'notifications-outline': Bell,
   'settings-outline': Settings,
+  'play-forward-outline': FastForward,
+  'bulb-outline': Lightbulb,
+  'arrow-back-outline': ArrowLeft,
+  'list-outline': List,
 };
 /**
  * @param {string} name
