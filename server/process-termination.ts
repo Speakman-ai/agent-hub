@@ -30,6 +30,17 @@ export function peekSessionTermination(sessionId: string): ProcessTerminationRea
   return pendingBySession.get(sessionId) ?? null;
 }
 
+/**
+ * Record a shutdown against a running turn. A reason already pending (a Stop,
+ * an interrupt, a mode change) wins: that turn was ended on purpose and must
+ * not come back on the next boot as a resumable shutdown.
+ */
+export function markServerShutdownTermination(sessionId: string): boolean {
+  if (pendingBySession.has(sessionId)) return false;
+  pendingBySession.set(sessionId, 'server_shutdown');
+  return true;
+}
+
 export function consumeSessionTermination(sessionId: string): ProcessTerminationReason | null {
   const reason = pendingBySession.get(sessionId) ?? null;
   pendingBySession.delete(sessionId);
@@ -293,4 +304,35 @@ export function resolveChatTerminationOnClose(
   const recorded = consumeSessionTermination(sessionId);
   if (!isSignalTermination(code, signal)) return null;
   return { terminated: true, reason: recorded ?? 'unknown_signal' };
+}
+
+/**
+ * Clear or keep the turn's `active_tasks` row when its CLI closes. Call before
+ * `resolveChatTerminationOnClose`, which consumes the reason.
+ *
+ * A turn killed by the shutdown drain keeps its row, so boot reconcile
+ * (`reconcileOrphanedTasks`) resumes it under the resume-attempt cap like a
+ * crash-orphaned turn. Its streamed output is cleared because the close
+ * handler saves the partial as a message, and the resume notice would repeat
+ * it. Every other close, including a user Stop, deletes the row.
+ */
+export function settleActiveTaskOnClose(
+  stmts: Pick<Stmts, 'deleteActiveTask' | 'appendActiveTaskOutput'>,
+  sessionId: string,
+  code: number | null,
+  signal: NodeJS.Signals | null,
+): 'kept_for_boot_resume' | 'deleted' {
+  if (
+    peekSessionTermination(sessionId) === 'server_shutdown' &&
+    isSignalTermination(code, signal)
+  ) {
+    try {
+      stmts.appendActiveTaskOutput.run('', sessionId);
+      return 'kept_for_boot_resume';
+    } catch {}
+  }
+  try {
+    stmts.deleteActiveTask.run(sessionId);
+  } catch {}
+  return 'deleted';
 }
