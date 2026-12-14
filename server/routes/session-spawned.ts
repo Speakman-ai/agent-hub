@@ -4,10 +4,15 @@
  */
 import { Router, type Request, type Response } from 'express';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
-import type { RouteDeps, SessionRow } from '../types.js';
+import type { Project, RouteDeps, SessionRow } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { userOwnsSession } from '../session-ownership.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
+import { getHubChannelBySession } from '../hub-channels-store.js';
+import { listChannelRelaySessionIds } from '../hub-relay-store.js';
+import { canViewProject } from '../project-visibility.js';
+import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
+import { isInternalSystemProject } from '../../shared/utils/hub.js';
 
 const SpawnedSessionSchema = registerComponent(
   'SpawnedSession',
@@ -16,6 +21,10 @@ const SpawnedSessionSchema = registerComponent(
       id: z.string(),
       name: z.string(),
       agent_id: z.string(),
+      relay_parent_session_id: z.string().optional().openapi({
+        description:
+          'Set on a project session that reports to this hub channel without being its worker.',
+      }),
       state: z.string(),
       updated_at: z.string(),
       finalize_status: z.string().nullable(),
@@ -66,7 +75,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'List sessions spawned from an Orchestrate chat',
   description:
-    'Owner-only. Returns worker sessions whose `spawned_from_session_id` is this session, newest first, plus soft-deleted workers still inside the 24-hour recovery window. Live rows are omitted from the agent session list.',
+    'Owner-only. Returns worker sessions whose `spawned_from_session_id` is this session, newest first, plus soft-deleted workers still inside the 24-hour recovery window. Live rows are omitted from the agent session list. For a hub channel session it also returns the live project sessions that report to that channel and whose project the caller can still see, marked with `relay_parent_session_id`; those stay in their own agent session list.',
   request: { params: z.object({ sessionId: z.string() }) },
   responses: {
     200: {
@@ -109,6 +118,26 @@ export default function createSessionSpawnedRoutes(
     }
     const project = findAgent(parent.agent_id)?.project ?? null;
     const rows = stmts.getSpawnedSessions.all(sessionId) as SessionRow[];
+    // A hub channel also shows the project sessions that report to it. Those
+    // are ordinary project sessions, not workers: only the channel's views
+    // list them here.
+    // Owning the channel is not enough for those: the caller must still be
+    // able to see the session's project, as the relay requires for its reports.
+    const relayed = new Map<string, Project>();
+    const channel = getHubChannelBySession(sessionId);
+    if (channel) {
+      const caller = resolveVisibilityCaller(req);
+      for (const id of listChannelRelaySessionIds(channel.id)) {
+        if (rows.some((row) => row.id === id)) continue;
+        const row = stmts.getSession.get(id) as SessionRow | undefined;
+        if (!row || row.deleted_at || row.owner_user_id !== parent.owner_user_id) continue;
+        const rowProject = findAgent(row.agent_id)?.project ?? null;
+        if (!rowProject || isInternalSystemProject(rowProject)) continue;
+        if (!canViewProject(rowProject, caller)) continue;
+        rows.push(row);
+        relayed.set(id, rowProject);
+      }
+    }
     const archived = stmts.getArchivedSpawnedSessions.all(sessionId) as SessionRow[];
     res.json({
       parent: {
@@ -118,8 +147,9 @@ export default function createSessionSpawnedRoutes(
         up: upLink(req as AuthenticatedRequest, parent),
       },
       sessions: rows.map((row) => {
-        const enriched = enrichSessionForClient(row, stmts, project);
+        const enriched = enrichSessionForClient(row, stmts, relayed.get(row.id) ?? project);
         return {
+          ...(relayed.has(row.id) ? { relay_parent_session_id: sessionId } : {}),
           id: enriched.id,
           name: enriched.name,
           agent_id: enriched.agent_id,

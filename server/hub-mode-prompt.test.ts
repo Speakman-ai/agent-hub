@@ -43,7 +43,8 @@ describe('hub-mode-prompt', () => {
     expect(text).toContain('relay.sh start <projectId> <agentId>');
     expect(text).toContain('relay.sh send <sessionId>');
     expect(text).toContain('no confirm needed');
-    expect(text).toContain('Never try to start a build through `relay.sh`');
+    expect(text).toContain('relay.sh background');
+    expect(text).toContain('launches a real build session');
     expect(text).toContain('## Relay update');
     expect(text).toContain('never has to open a project session');
   });

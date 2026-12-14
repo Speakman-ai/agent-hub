@@ -112,6 +112,7 @@ export default function ChatScreen({
   emptyHint,
   onClearChat,
   onOpenSession,
+  onOpenSpawnedSession,
 }: {
   embedded?: boolean;
   /** Messaging shell: no finalize, timeline, progress, or status chrome. */
@@ -134,6 +135,8 @@ export default function ChatScreen({
   onClearChat?: () => void;
   /** Opens a session linked from the transcript. Defaults to switching in place. */
   onOpenSession?: (agentId: string, sessionId: string) => void;
+  /** Opens a row picked in the sessions sheet. Defaults to switching in place. */
+  onOpenSpawnedSession?: (row: { id: string; agent_id: string }) => void;
 } = {}) {
   const {
     agents,
@@ -253,12 +256,17 @@ export default function ChatScreen({
   const hubSession = hubBound || activeSession?.session_mode === 'hub';
   const consultLike = sessionConsultMode || activeSession?.session_mode === 'consult' || hubSession;
   const orchestrateCopy = orchestrateComposerCopy(activeSession?.session_mode);
-  const orchestrateParentId = orchestrateRailParentId(activeSession);
-  const orchestrateParentEpicMode =
-    (orchestrateParentId === activeSession?.id
+  // A Server Agent channel lists the sessions it started, like an Orchestrate chat.
+  const orchestrateParentId =
+    orchestrateRailParentId(activeSession) ?? (hubSession ? (activeSession?.id ?? null) : null);
+  const orchestrateParent =
+    orchestrateParentId === activeSession?.id
       ? activeSession
-      : sessions?.find((s: any) => s.id === orchestrateParentId)
-    )?.session_mode === 'scoping';
+      : sessions?.find((s: any) => s.id === orchestrateParentId);
+  const orchestrateParentEpicMode = orchestrateParent?.session_mode === 'scoping';
+  const orchestrateParentIsChannel =
+    orchestrateParent?.session_mode === 'hub' ||
+    (hubSession && orchestrateParentId === activeSession?.id);
   const panelChips =
     activeSessionId && (simple || !hubSession)
       ? sessionPanelsBarChips({
@@ -1084,7 +1092,9 @@ export default function ChatScreen({
           parentSessionId={orchestrateParentId}
           activeSessionId={activeSessionId}
           epicMode={orchestrateParentEpicMode}
+          channelMode={orchestrateParentIsChannel}
           onClose={() => setSpawnedOpen(false)}
+          onOpenSession={onOpenSpawnedSession}
         />
       ) : null}
       {/* Agent Switcher Modal */}

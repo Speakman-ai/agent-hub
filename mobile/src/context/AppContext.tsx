@@ -9,6 +9,7 @@ import {
   reseedNeedsInputFromSessions,
   type NeedsInputMap,
 } from '@shared/utils/sessionState';
+import { HUB_RELAY_SESSION_EVENT } from '@shared/utils/hubRelay';
 import {
   applyDesktopRunnerStatus,
   isDesktopRunnerStatusEvent,
@@ -592,7 +593,8 @@ export function AppProvider({ children }: any) {
         data?.type === 'session_deleted' ||
         data?.type === 'session_created' ||
         data?.type === 'session_restored' ||
-        data?.type === 'session_forwarded'
+        data?.type === 'session_forwarded' ||
+        data?.type === HUB_RELAY_SESSION_EVENT
       ) {
         spawnedListenersRef.current.forEach((cb) => {
           try {

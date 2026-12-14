@@ -11,6 +11,7 @@ import type { PreviewRuntimeLike } from './preview-block.js';
 import { handlePreviewBlock, resolvePreviewHandlerReadyTimeoutMs } from './preview-block.js';
 import type { PreviewTask } from './preview-block.js';
 import { previewRoutingBlockReason, type PreviewRoutingInputs } from './preview-routing-mode.js';
+import { withLinkedHubDevServer, type HubProjectReader } from './linked-hub-dev-server.js';
 
 /**
  * Which start path to run:
@@ -34,6 +35,8 @@ export type StartSessionPreviewDeps = {
   getSession: (sessionId: string) => SessionRow | undefined;
   /** Deployment URL shape; see `previewRoutingBlockReason`. */
   routing?: PreviewRoutingInputs;
+  /** Reads the linked Hub project; tests stub it. */
+  readHubProject?: HubProjectReader;
 };
 
 /**
@@ -126,7 +129,7 @@ export async function startSessionPreview(
     return { ok: false, error: 'Agent not found', statusCode: 404 };
   }
 
-  const { project } = found;
+  const project = await withLinkedHubDevServer(found.project, deps.readHubProject);
   if (sessionUsesWorktree(session) && !session.worktree_path) {
     return {
       ok: false,

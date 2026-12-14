@@ -56,6 +56,7 @@ const app = vi.hoisted(() => ({
   hubSessionId: null as string | null,
   clearHubChat: vi.fn(),
   handleOpenHandoffSession: vi.fn(),
+  openSpawnedSession: vi.fn(async (_row: unknown) => undefined),
   setActiveSessionId: vi.fn(),
   setHubFocused: vi.fn(),
   setHubSessionId: vi.fn(),
@@ -153,6 +154,7 @@ describe('ChannelsScreen', () => {
     hubChannels.list.mockResolvedValue({ channels: [WORK, EVERYTHING] });
     hubChannels.markRead.mockResolvedValue({});
     app.handleOpenHandoffSession.mockReset();
+    app.openSpawnedSession.mockClear();
     app.setHubSessionId.mockReset();
     app.setActiveSessionId.mockReset();
     app.activeAgentId = 'proj-agent';
@@ -281,6 +283,33 @@ describe('ChannelsScreen', () => {
     await act(async () => {
       renderer.update(<ChannelsScreen />);
     });
+    expect(app.setActiveSessionId).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('opens a background run picked in the sessions sheet in Full Hub, not in the channel', async () => {
+    const renderer = await mount();
+    app.activeAgentId = '__hub_assistant__';
+    app.hubSessionId = 'hub-1';
+    app.activeSessionId = 'hub-1';
+    await act(async () => {
+      renderer.update(<ChannelsScreen />);
+    });
+    app.setActiveSessionId.mockClear();
+    const run = { id: 'bg-run', agent_id: '__hub_assistant__', name: 'Add dark mode' };
+    const order: string[] = [];
+    nav.navigate.mockImplementation(() => order.push('navigate'));
+    app.openSpawnedSession.mockImplementation(async () => {
+      order.push('open');
+    });
+    await act(async () => {
+      chatProps.last.onOpenSpawnedSession(run);
+    });
+    expect(nav.navigate).toHaveBeenCalledWith('Chat');
+    expect(app.openSpawnedSession).toHaveBeenCalledWith(run);
+    // Channels is left before the run becomes the active session, so its
+    // rebind (the run shares the channel's agent) cannot take the chat back.
+    expect(order).toEqual(['navigate', 'open']);
     expect(app.setActiveSessionId).not.toHaveBeenCalled();
     renderer.unmount();
   });

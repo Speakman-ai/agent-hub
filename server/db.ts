@@ -4014,7 +4014,8 @@ function initDb(dataDir: string): void {
   db.exec('DELETE FROM session_dispatch_keys WHERE session_id IS NOT NULL AND mode IS NULL');
 
   // Workers are hidden from the session list only while their parent can show
-  // them. When the parent leaves Orchestrate, is archived, or is removed, its
+  // them (Orchestrate, Epic mode with planning off, or a Server Agent channel,
+  // whose accepted offers run as its workers). When the parent leaves that mode, is archived, or is removed, its
   // workers are detached and go back to their agent's normal list (live rows to
   // the list, archived rows to the archive). Restoring the parent does not
   // re-attach them. Triggers cover every write path, including the purge tick.
@@ -4024,7 +4025,7 @@ function initDb(dataDir: string): void {
     AFTER UPDATE OF session_mode, deleted_at, epic_planning ON sessions
     WHEN NEW.deleted_at IS NOT NULL
       OR NOT (
-        COALESCE(NEW.session_mode, '') = 'orchestrate'
+        COALESCE(NEW.session_mode, '') IN ('orchestrate', 'hub')
         OR (COALESCE(NEW.session_mode, '') = 'scoping' AND COALESCE(NEW.epic_planning, 1) = 0)
       )
     BEGIN
@@ -4067,7 +4068,7 @@ function initDb(dataDir: string): void {
           WHERE p.id = sessions.spawned_from_session_id
             AND p.deleted_at IS NULL
             AND (
-              p.session_mode = 'orchestrate'
+              p.session_mode IN ('orchestrate', 'hub')
               OR (p.session_mode = 'scoping' AND p.epic_planning = 0)
             )
        )

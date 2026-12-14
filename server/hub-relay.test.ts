@@ -22,11 +22,13 @@ vi.mock('./background-agent-session.js', async (importOriginal) => {
 const { initOrgsDb, setOrgsDbPathForTests } = await import('./orgs.js');
 const { createUser } = await import('./users-store.js');
 const { initDb, getStmts, getDb } = await import('./db.js');
-const { ensureMainHubChannel, clearHubChatSession } = await import('./hub-assistant.js');
+const { ensureMainHubChannel, clearHubChatSession, createHubWorkerSession } =
+  await import('./hub-assistant.js');
 const { createHubChannel } = await import('./hub-channels.js');
 const { setSessionOwner } = await import('./session-ownership.js');
 const relay = await import('./hub-relay.js');
 const { default: createHubRelayRoutes } = await import('./routes/hub-relay.js');
+const { augmentChatTurnForHubMode } = await import('./chat.js');
 const { default: createSessionDispatchRoutes, dispatchProjectSession } =
   await import('./routes/session-dispatch.js');
 const { HUB_RELAY_WAKE_HEADING } = await import('../shared/utils/hubRelay.js');
@@ -77,7 +79,7 @@ let accept = true;
 const activeProcesses = new Map<string, unknown>();
 let needsInput: Record<string, NeedsInputKind | null> = {};
 
-function mount(authUserId: string): Express {
+function mount(authUserId: string, backgroundStartGraceMs?: number): Express {
   const app = express();
   app.use(express.json());
   app.use((req: Request, _res: Response, next: NextFunction) => {
@@ -94,8 +96,11 @@ function mount(authUserId: string): Express {
           ? { project: secretProject, agent: secretProject.agents[0] }
           : null,
     broadcast: () => undefined,
+    handleChat: (ws: unknown, msg: unknown) =>
+      (handleChat as unknown as (ws: unknown, msg: unknown) => Promise<void>)(ws, msg),
+    config: HUB_CFG,
   } as unknown as RouteDeps;
-  app.use(createHubRelayRoutes(deps));
+  app.use(createHubRelayRoutes(deps, { backgroundStartGraceMs }));
   app.use(createSessionDispatchRoutes(deps));
   return app;
 }
@@ -222,6 +227,8 @@ describe('POST /api/me/relay/sessions', () => {
       ownerUserId: userA,
       prompt: 'How does login work?',
     });
+    // An ordinary project session: listed in its project, not hidden as a worker.
+    expect(mocks.dispatch.mock.calls[0]![2]).not.toHaveProperty('spawnedFromSessionId');
     expect(relay.getHubRelaySession('started-1')).toMatchObject({
       channel_id: channelA,
       owner_user_id: userA,
@@ -229,8 +236,50 @@ describe('POST /api/me/relay/sessions', () => {
     });
   });
 
-  it('refuses a build mode: it needs the person to tap Start', async () => {
-    for (const mode of ['manual', 'review', 'push', 'merge']) {
+  it('starts a build at Build or Build and Review without a tap', async () => {
+    for (const mode of ['manual', 'review']) {
+      mocks.dispatch.mockClear();
+      const res = await request(mount(userA))
+        .post('/api/me/relay/sessions')
+        .set('X-Agent-Hub-Session-Id', hubA)
+        .send({ projectId: 'web', agentId: 'web-dev', prompt: 'Add a --version flag', mode })
+        .expect(201);
+      expect(res.body).toMatchObject({ sessionId: 'started-1', mode, channelId: channelA });
+      expect(mocks.dispatch.mock.calls[0]![1]).toMatchObject({ sessionMode: mode });
+      expect(mocks.dispatch.mock.calls[0]![2]).not.toHaveProperty('spawnedFromSessionId');
+    }
+    expect(relay.getHubRelaySession('started-1')).toMatchObject({ channel_id: channelA });
+  });
+
+  it('tells the channel a project session now reports to it', async () => {
+    const broadcast = vi.fn();
+    relay.resetHubRelay();
+    relay.initHubRelay({ ...relayDeps(), broadcast });
+    mocks.dispatch.mockImplementation((_p: unknown, opts: { sessionMode?: string }) => {
+      projectSession('started-live', userA);
+      return {
+        sessionId: 'started-live',
+        agentId: 'web-dev',
+        mode: opts.sessionMode ?? 'manual',
+        skippedSkills: [],
+      };
+    });
+    await request(mount(userA))
+      .post('/api/me/relay/sessions')
+      .set('X-Agent-Hub-Session-Id', hubA)
+      .send({ projectId: 'web', agentId: 'web-dev', prompt: 'Add a flag', mode: 'manual' })
+      .expect(201);
+    expect(broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'hub_relay_session',
+        sessionId: 'started-live',
+        session: expect.objectContaining({ id: 'started-live', relay_parent_session_id: hubA }),
+      }),
+    );
+  });
+
+  it('refuses Push and Auto Merge: they need the person to tap Start', async () => {
+    for (const mode of ['push', 'merge']) {
       const res = await request(mount(userA))
         .post('/api/me/relay/sessions')
         .set('X-Agent-Hub-Session-Id', hubA)
@@ -494,6 +543,8 @@ describe('forward cards in a hub channel', () => {
       channel_id: channelA,
       mode: 'manual',
     });
+    // It stays an ordinary project session.
+    expect(mocks.dispatch.mock.calls[0]![2]).not.toHaveProperty('spawnedFromSessionId');
   });
 
   it('ignores cards tapped outside hub channels', async () => {
@@ -503,6 +554,7 @@ describe('forward cards in a hub channel', () => {
       .send({ prompt: 'Fix login', idempotencyKey: 'session-forward:plain:msg-1:fw-1:0' })
       .expect(201);
     expect(relay.getHubRelaySession('started-1')).toBeNull();
+    expect(mocks.dispatch.mock.calls[0]![2]).not.toHaveProperty('spawnedFromSessionId');
   });
 
   it('adds the compact Start action only in a hub channel', () => {
@@ -579,7 +631,7 @@ describe('report-back wakes', () => {
     await vi.advanceTimersByTimeAsync(300);
     const sent = wakes();
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.content).toContain('2 project sessions');
+    expect(sent[0]!.content).toContain('2 sessions you started');
     expect(sent[0]!.content).toContain('> Answer A');
     expect(sent[0]!.content).toContain('> Answer B');
   });
@@ -757,6 +809,310 @@ describe('report-back wakes', () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(wakes()).toHaveLength(0);
     expect(relay.listHubRelayReports(channelA)).toEqual([]);
+  });
+
+  it("reports the owner's own Server Agent worker back to the channel", async () => {
+    vi.useFakeTimers();
+    const worker = createHubWorkerSession({
+      stmts: getStmts(),
+      userId: userA,
+      config: HUB_CFG,
+      name: 'Send the invoice',
+      parentSessionId: hubA,
+    });
+    relay.recordHubRelaySession({
+      sessionId: worker.id,
+      channelId: channelA,
+      ownerUserId: userA,
+      mode: 'manual',
+    });
+    assistantSays(worker.id, 'Drafted the cover note.');
+    relay.observeBroadcastForHubRelay({ type: 'done', sessionId: worker.id });
+    await vi.advanceTimersByTimeAsync(300);
+    const sent = wakes();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.sessionId).toBe(hubA);
+    expect(sent[0]!.content).toContain('> Drafted the cover note.');
+  });
+
+  describe('background runs', () => {
+    const backgroundRun = () => {
+      const worker = createHubWorkerSession({
+        stmts: getStmts(),
+        userId: userA,
+        config: HUB_CFG,
+        name: 'Send the invoice',
+        parentSessionId: hubA,
+      });
+      relay.recordHubRelaySession({
+        sessionId: worker.id,
+        channelId: channelA,
+        ownerUserId: userA,
+        mode: 'background',
+      });
+      return worker.id;
+    };
+    const closed = (id: string) =>
+      Boolean((getStmts().getSession.get(id) as { deleted_at: string | null }).deleted_at);
+
+    it('closes itself once its result is queued, and the result still reaches the channel', async () => {
+      vi.useFakeTimers();
+      const broadcast = vi.fn();
+      relay.resetHubRelay();
+      relay.initHubRelay({ ...relayDeps(), broadcast });
+      const run = backgroundRun();
+      assistantSays(run, 'Marked both todos done.');
+      relay.observeBroadcastForHubRelay({ type: 'done', sessionId: run });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(closed(run)).toBe(true);
+      expect(broadcast).toHaveBeenCalledWith({ type: 'session_deleted', sessionId: run });
+
+      await vi.advanceTimersByTimeAsync(300);
+      const sent = wakes();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.sessionId).toBe(hubA);
+      expect(sent[0]!.content).toContain('> Marked both todos done.');
+      // Nothing to open any more: the assistant gets no link to hand out.
+      expect(sent[0]!.content).not.toContain('Link:');
+      expect(sent[0]!.content).not.toContain(run);
+    });
+
+    it('releases what it holds when it closes, and closes even when that fails', async () => {
+      vi.useFakeTimers();
+      const release = vi.fn(async (_id: string) => undefined);
+      relay.resetHubRelay();
+      relay.initHubRelay({ ...relayDeps(), releaseSessionResources: release });
+      const done = backgroundRun();
+      assistantSays(done, 'Read the page.');
+      relay.observeBroadcastForHubRelay({ type: 'done', sessionId: done });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(closed(done)).toBe(true);
+      expect(release).toHaveBeenCalledWith(done);
+
+      // A run still waiting on the person keeps its browser.
+      const waiting = backgroundRun();
+      assistantSays(waiting, 'Sign in so I can read it.');
+      needsInput[waiting] = 'approval';
+      relay.observeBroadcastForHubRelay({ type: 'done', sessionId: waiting });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(closed(waiting)).toBe(false);
+      expect(release).not.toHaveBeenCalledWith(waiting);
+
+      // One whose turn was rejected is cleaned up too, and a failing cleanup
+      // does not leave it open.
+      release.mockRejectedValueOnce(new Error('chromium gone'));
+      const failed = backgroundRun();
+      relay.failBackgroundRun(failed, 'engine offline', { report: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(release).toHaveBeenCalledWith(failed);
+      expect(closed(failed)).toBe(true);
+    });
+
+    it('stays open while it waits on the person, then closes after the turn they unblock', async () => {
+      vi.useFakeTimers();
+      const run = backgroundRun();
+      assistantSays(run, 'I need your approval to send it.');
+      needsInput[run] = 'approval';
+      relay.observeBroadcastForHubRelay({ type: 'done', sessionId: run });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(closed(run)).toBe(false);
+      expect(wakes()[0]!.content).toContain('Link:');
+
+      delete needsInput[run];
+      assistantSays(run, 'Sent.');
+      relay.observeBroadcastForHubRelay({ type: 'done', sessionId: run });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(closed(run)).toBe(true);
+    });
+
+    it('launches a real build session for its channel', async () => {
+      const run = backgroundRun();
+      const res = await request(mount(userA))
+        .post('/api/me/relay/sessions')
+        .set('X-Agent-Hub-Session-Id', run)
+        .send({ projectId: 'web', agentId: 'web-dev', prompt: 'Add a flag', mode: 'manual' })
+        .expect(201);
+      expect(res.body).toMatchObject({ sessionId: 'started-1', mode: 'manual' });
+      expect(relay.getHubRelaySession('started-1')).toMatchObject({
+        channel_id: channelA,
+        mode: 'manual',
+      });
+    });
+
+    it('is started by the channel offloading a task, and only by the channel', async () => {
+      const res = await request(mount(userA))
+        .post('/api/me/relay/background')
+        .set('X-Agent-Hub-Session-Id', hubA)
+        .send({ name: 'Add dark mode', task: 'Add a dark mode toggle to the Web project.' })
+        .expect(201);
+      expect(res.body.channelId).toBe(channelA);
+      const runId = res.body.sessionId as string;
+      expect(relay.getHubRelaySession(runId)).toMatchObject({
+        channel_id: channelA,
+        mode: 'background',
+      });
+      expect(getStmts().getSpawnedSessions.all(hubA)).toEqual([
+        expect.objectContaining({ id: runId, name: 'Add dark mode' }),
+      ]);
+      const started = handleChat.mock.calls.map(
+        (c) => c[1] as { sessionId: string; content: string },
+      );
+      expect(started).toHaveLength(1);
+      expect(started[0]!.sessionId).toBe(runId);
+      expect(started[0]!.content).toContain('Add a dark mode toggle to the Web project.');
+      expect(started[0]!.content).toContain('--mode manual');
+
+      // A run cannot offload again, and another user cannot use this channel.
+      await request(mount(userA))
+        .post('/api/me/relay/background')
+        .set('X-Agent-Hub-Session-Id', runId)
+        .send({ name: 'x', task: 'y' })
+        .expect(403);
+      await request(mount(userB))
+        .post('/api/me/relay/background')
+        .set('X-Agent-Hub-Session-Id', hubA)
+        .send({ name: 'x', task: 'y' })
+        .expect(403);
+      expect(handleChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a start that fails at once to the caller and closes the run', async () => {
+      handleChat.mockRejectedValueOnce(new Error('engine offline'));
+      const res = await request(mount(userA))
+        .post('/api/me/relay/background')
+        .set('X-Agent-Hub-Session-Id', hubA)
+        .send({ name: 'Add dark mode', task: 'Add a dark mode toggle.' })
+        .expect(502);
+      expect(res.body).toMatchObject({ code: 'background_start_failed' });
+      expect(res.body.error).toContain('engine offline');
+      const runs = getDb()
+        .prepare("SELECT session_id FROM hub_relay_sessions WHERE mode = 'background'")
+        .all() as Array<{ session_id: string }>;
+      expect(runs).toHaveLength(1);
+      expect(closed(runs[0]!.session_id)).toBe(true);
+      // The caller is the channel's own assistant, so the channel gets no second report.
+      expect(relay.listHubRelayReports(channelA)).toEqual([]);
+    });
+
+    it('tells the channel when the turn fails after the route answered, and closes the run', async () => {
+      let fail: (err: Error) => void = () => undefined;
+      handleChat.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            fail = reject;
+          }),
+      );
+      const res = await request(mount(userA, 5))
+        .post('/api/me/relay/background')
+        .set('X-Agent-Hub-Session-Id', hubA)
+        .send({ name: 'Add dark mode', task: 'Add a dark mode toggle.' })
+        .expect(201);
+      const runId = res.body.sessionId as string;
+      expect(closed(runId)).toBe(false);
+
+      fail(new Error('worktree setup failed'));
+      await vi.waitFor(() => expect(closed(runId)).toBe(true));
+      expect(relay.listHubRelayReports(channelA)).toEqual([
+        expect.objectContaining({
+          session_id: runId,
+          kind: 'error',
+          detail: expect.stringContaining('worktree setup failed'),
+        }),
+      ]);
+      await vi.waitFor(() => expect(wakes()).toHaveLength(1));
+      expect(wakes()[0]!.sessionId).toBe(hubA);
+      expect(wakes()[0]!.content).toContain('worktree setup failed');
+    });
+
+    it('gets its own instructions: it starts builds itself and is not told to offload', () => {
+      const run = backgroundRun();
+      const assemble = (sessionId: string) =>
+        augmentChatTurnForHubMode({
+          session: { session_mode: 'hub' },
+          paths: { skillsDir: tmpdir() },
+          sessionId,
+          stmts: getStmts(),
+          broadcast: () => undefined,
+          loadSkills: false,
+        }).preamble;
+      const worker = assemble(run);
+      expect(worker).toContain('running one task in the background');
+      expect(worker).toContain('--mode manual');
+      expect(worker).toContain('`relay.sh background` is for the channel only');
+      expect(worker).not.toContain('offload it');
+      expect(worker).not.toContain('Do not start the build yourself');
+      expect(worker).not.toContain('```agenthub:forward');
+      // The channel itself keeps offloading.
+      const channel = assemble(hubA);
+      expect(channel).toContain('Do not start the build yourself');
+      expect(channel).not.toContain('running one task in the background');
+    });
+
+    it('starts a consult for its channel, which then reports to that channel', async () => {
+      const run = backgroundRun();
+      const res = await request(mount(userA))
+        .post('/api/me/relay/sessions')
+        .set('X-Agent-Hub-Session-Id', run)
+        .send({ projectId: 'web', agentId: 'web-dev', prompt: 'Why did lint fail?' })
+        .expect(201);
+      expect(res.body).toMatchObject({ sessionId: 'started-1', channelId: channelA });
+      expect(mocks.dispatch.mock.calls[0]![2]).not.toHaveProperty('spawnedFromSessionId');
+      expect(relay.getHubRelaySession('started-1')).toMatchObject({
+        channel_id: channelA,
+        mode: 'consult',
+      });
+    });
+
+    it("an ordinary Server Agent worker cannot use the relay, nor another user's run", async () => {
+      const worker = createHubWorkerSession({
+        stmts: getStmts(),
+        userId: userA,
+        config: HUB_CFG,
+        name: 'Plain worker',
+        parentSessionId: hubA,
+      });
+      await request(mount(userA))
+        .post('/api/me/relay/sessions')
+        .set('X-Agent-Hub-Session-Id', worker.id)
+        .send({ projectId: 'web', agentId: 'web-dev', prompt: 'x' })
+        .expect(403);
+      const run = backgroundRun();
+      await request(mount(userB))
+        .post('/api/me/relay/sessions')
+        .set('X-Agent-Hub-Session-Id', run)
+        .send({ projectId: 'web', agentId: 'web-dev', prompt: 'x' })
+        .expect(403);
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+    });
+  });
+
+  it("a channel's Server Agent worker is never adopted as Everything", () => {
+    const worker = createHubWorkerSession({
+      stmts: getStmts(),
+      userId: userA,
+      config: HUB_CFG,
+      name: 'Send the invoice',
+      parentSessionId: hubA,
+    });
+    relay.recordHubRelaySession({
+      sessionId: worker.id,
+      channelId: channelA,
+      ownerUserId: userA,
+      mode: 'manual',
+    });
+    const attached = () =>
+      (getStmts().getSession.get(worker.id) as { spawned_from_session_id: string | null })
+        .spawned_from_session_id;
+    // A write to the channel session's mode keeps its workers attached.
+    getStmts().updateSessionMode.run('hub', hubA);
+    expect(attached()).toBe(hubA);
+    // Archiving Everything detaches the worker, which leaves it an unclaimed
+    // Server Agent session. The next Everything is a fresh session, not that one.
+    getStmts().softDeleteSession.run(hubA);
+    expect(attached()).toBeNull();
+    const next = ensureMainHubChannel({ stmts: getStmts(), userId: userA, config: HUB_CFG });
+    expect(next.session.id).not.toBe(worker.id);
+    expect(next.session.id).not.toBe(hubA);
   });
 
   it('never queues answers or notices from a project the owner cannot see', async () => {

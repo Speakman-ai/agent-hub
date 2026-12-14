@@ -211,10 +211,12 @@ registerPath({
   tags: ['Hub'],
   summary: 'Accept, snooze, suppress or close an opened offer',
   description:
-    '`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work ' +
-    '(if that dispatch fails the offer reopens and the route returns 502). Called from that ' +
-    'session itself, nothing is posted and the brief comes back in `instructions`; ' +
-    'irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s ' +
+    '`accept` (Start) runs the offer as a background run of the caller’s Everything channel: a ' +
+    'Server Agent session that does small tasks itself and hands project work on through the ' +
+    'relay (a consult session, or a message to a session the channel started). Nothing is posted ' +
+    'in the channel; `sessionId` is the run, which closes itself once its result is queued for ' +
+    'the channel as a relay update, unless it is waiting on the person (if the start fails the offer reopens and the ' +
+    'route returns 502). Irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s ' +
     "subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a " +
     "preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and " +
     'retires open offers about it; an offer with no subject scope falls back to the whole kind. ' +
@@ -241,8 +243,8 @@ registerPath({
             .optional()
             .describe(
               'Set when the Server Agent accepts from inside its own Everything session ' +
-                '(`X-Agent-Hub-Session-Id` is that session): the offer brief to act on in the ' +
-                'current turn. No accept prompt is posted in that case.',
+                '(`X-Agent-Hub-Session-Id` is that session): a note that the work started in ' +
+                'the background session, so it does not repeat it in the current turn.',
             ),
         }),
       ),

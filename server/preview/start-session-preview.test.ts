@@ -240,4 +240,62 @@ describe('startSessionPreview', () => {
     expect(result).toMatchObject({ ok: false, statusCode: 409 });
     expect(handlePreviewBlock).not.toHaveBeenCalled();
   });
+  it('boots a linked project with the Hub project dev server when it has none locally', async () => {
+    // A project linked to a Hub keeps its settings there; the local copy is read-only.
+    const linked = {
+      ...project,
+      prEnv: undefined,
+      remoteLink: { projectId: 'hub-p1', hubUrl: 'https://hub.test', gateway: true },
+    } as unknown as Project;
+    const readHubProject = vi.fn().mockResolvedValue({ prEnv: project.prEnv });
+    const result = await startSessionPreview({
+      sessionId: 'sess-1',
+      broadcast: vi.fn(),
+      findAgent: () => ({ project: linked, agent: { id: 'a1' } }),
+      getDevServerRuntime: () => ({ start: vi.fn(), getById: vi.fn(), getLogTail: vi.fn() }),
+      getSession: () => session,
+      readHubProject,
+    });
+    expect(result).toEqual({ ok: true, started: true });
+    expect(readHubProject).toHaveBeenCalledWith(linked, '/api/projects/hub-p1');
+    const deps = vi.mocked(handlePreviewBlock).mock.calls[0]?.[2];
+    expect(deps?.runtime).not.toBeNull();
+    expect(deps?.project.prEnv?.devServer).toEqual(project.prEnv?.devServer);
+  });
+
+  it('keeps the local dev server of a linked project without asking the Hub', async () => {
+    const linked = {
+      ...project,
+      remoteLink: { projectId: 'hub-p1', hubUrl: 'https://hub.test', gateway: true },
+    } as unknown as Project;
+    const readHubProject = vi.fn();
+    await startSessionPreview({
+      sessionId: 'sess-1',
+      broadcast: vi.fn(),
+      findAgent: () => ({ project: linked, agent: { id: 'a1' } }),
+      getSession: () => session,
+      readHubProject,
+    });
+    expect(readHubProject).not.toHaveBeenCalled();
+    expect(vi.mocked(handlePreviewBlock).mock.calls[0]?.[2].project).toBe(linked);
+  });
+
+  it('still declines when the Hub cannot be read', async () => {
+    const linked = {
+      ...project,
+      prEnv: undefined,
+      remoteLink: { projectId: 'hub-p1', hubUrl: 'https://hub.test', gateway: true },
+    } as unknown as Project;
+    await startSessionPreview({
+      sessionId: 'sess-1',
+      broadcast: vi.fn(),
+      findAgent: () => ({ project: linked, agent: { id: 'a1' } }),
+      getDevServerRuntime: () => ({ start: vi.fn(), getById: vi.fn(), getLogTail: vi.fn() }),
+      getSession: () => session,
+      readHubProject: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+    const deps = vi.mocked(handlePreviewBlock).mock.calls[0]?.[2];
+    expect(deps?.runtime).toBeNull();
+    expect(deps?.project).toBe(linked);
+  });
 });

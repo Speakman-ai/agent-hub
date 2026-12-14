@@ -457,6 +457,30 @@ describe('hub gateway websocket relay', () => {
     expect(relayed('session-progress').map((e) => e.sessionId)).toEqual(['hub-agent-s']);
   });
 
+  it("relays a Server Agent channel's background run the Hub created after the channel loaded", async () => {
+    // The channel was learned over REST; the run is created on the Hub by the
+    // channel's own assistant, so no response here ever names it.
+    await rememberGatewayIds(target(), [{ kind: 'session', id: 'hub-agent-s' }]);
+    makeGateway().sync();
+    await waitFor(() => hub.sockets.length === 1);
+    const created = (id: string, parent: string) => ({
+      type: 'session_created',
+      agentId: '__hub_assistant__',
+      session: { id, agent_id: '__hub_assistant__', spawned_from_session_id: parent },
+    });
+    hub.send(created('someone-elses-run', 'someone-elses'));
+    hub.send(created('bg-run', 'hub-agent-s'));
+    const e = await waitFor(() => relayed('session_created')[0]);
+    expect((e.session as { id: string }).id).toBe('bg-run');
+
+    // Recorded on the way through: its later events carry only its own id.
+    hub.send({ type: 'session-progress', sessionId: 'bg-run', projectId: '__hub__' });
+    hub.send({ type: 'session_deleted', sessionId: 'bg-run' });
+    await waitFor(() => relayed('session_deleted').length === 1);
+    expect(relayed('session-progress').map((p) => p.sessionId)).toEqual(['bg-run']);
+    expect(relayed('session_created')).toHaveLength(1);
+  });
+
   it('drops Hub-level events once no project on that Hub is linked', async () => {
     makeGateway().sync();
     await waitFor(() => hub.sockets.length === 1);

@@ -10742,23 +10742,52 @@ components:
         agentId:
           type: string
           minLength: 1
-          description: Project agent to consult. Defaults to the project's first agent that can host a session.
+          description: Project agent to start the session on. Defaults to the project's first agent that can host a session.
         prompt:
           type: string
           minLength: 1
           maxLength: 50000
-          description: First message sent to the consult session.
+          description: First message sent to the session.
         name:
           type: string
           minLength: 1
           maxLength: 120
         mode:
           type: string
-          description: "Only `consult` is accepted. A build level (`manual`/`review`/`push`/`merge`) is refused with 409 `confirm_required`: it needs the person to tap Start on a forward card."
+          description: "`consult` (default, read-only), `manual` (Build) or `review` (Build and Review). `push` and `merge` are refused with 409 `confirm_required`: they need the person to tap Start on a forward card."
       required:
         - projectId
         - prompt
-      description: Start a read-only consult session for a hub channel.
+      description: Start a consult or build session for a hub channel.
+    HubRelayBackgroundRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Short title of the task.
+        task:
+          type: string
+          minLength: 1
+          maxLength: 20000
+          description: What the person asked for, with the context the run needs.
+      required:
+        - name
+        - task
+    HubRelayBackgroundResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        channelId:
+          type: string
+        name:
+          type: string
+      required:
+        - sessionId
+        - channelId
+        - name
     HubRelayStartResponse:
       type: object
       properties:
@@ -22165,6 +22194,9 @@ components:
           type: string
         agent_id:
           type: string
+        relay_parent_session_id:
+          type: string
+          description: Set on a project session that reports to this hub channel without being its worker.
         state:
           type: string
         updated_at:
@@ -51397,8 +51429,8 @@ paths:
     post:
       tags:
         - Hub
-      summary: Start a consult session from a hub channel
-      description: Starts a read-only consult session on a project agent as the caller, without a confirm tap. The calling hub channel's session goes in `X-Agent-Hub-Session-Id`; each turn the new session ends is reported back to that channel as a wake turn.
+      summary: Start a consult or build session from a hub channel
+      description: "Starts a session on a project agent as the caller, without a confirm tap: a read-only consult, or a build at `manual` or `review`. It is an ordinary project session, listed in that project. The calling session goes in `X-Agent-Hub-Session-Id` (a hub channel's session, or a background run of one); each turn the new session ends is reported back to that channel as a wake turn."
       requestBody:
         content:
           application/json:
@@ -51436,7 +51468,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/HubRelayError"
         "409":
-          description: "A build level was asked for (`confirm_required`): emit a forward card for the person to tap instead."
+          description: "Push or Auto Merge was asked for (`confirm_required`): emit a forward card for the person to tap instead."
           content:
             application/json:
               schema:
@@ -51503,6 +51535,48 @@ paths:
                 $ref: "#/components/schemas/HubRelayError"
         "500":
           description: The turn could not start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+  /api/me/relay/background:
+    post:
+      tags:
+        - Hub
+      summary: Offload a task to a background run of a hub channel
+      description: "Starts a background run for the calling hub channel (`X-Agent-Hub-Session-Id`): a hidden Server Agent session that does the task out of sight, launching or messaging project sessions through the relay where needed. Its closing summary comes back to the channel as a wake turn, and the run closes itself once that is queued unless it is waiting on the person."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HubRelayBackgroundRequest"
+      responses:
+        "201":
+          description: Run started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayBackgroundResponse"
+        "400":
+          description: Invalid body or missing calling session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "401":
+          description: No user identity.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "403":
+          description: The calling session is not a hub channel the caller owns.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HubRelayError"
+        "502":
+          description: The run could not start.
           content:
             application/json:
               schema:
@@ -58592,7 +58666,7 @@ paths:
       tags:
         - Hub
       summary: Accept, snooze, suppress or close an opened offer
-      description: "`accept` (Do it) posts the offer to the caller’s Server Agent session, which starts the work (if that dispatch fails the offer reopens and the route returns 502). Called from that session itself, nothing is posted and the brief comes back in `instructions`; irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and retires open offers about it; an offer with no subject scope falls back to the whole kind. `never_kind` saves a kind-wide preference and retires every open offer of the kind. `open` closes the offer as `opened`: the caller followed its session link to handle it there."
+      description: "`accept` (Start) runs the offer as a background run of the caller’s Everything channel: a Server Agent session that does small tasks itself and hands project work on through the relay (a consult session, or a message to a session the channel started). Nothing is posted in the channel; `sessionId` is the run, which closes itself once its result is queued for the channel as a relay update, unless it is waiting on the person (if the start fails the offer reopens and the route returns 502). Irreversible steps still ask through the approval gate. `snooze` (Not now) hides the offer’s subject for `snoozeHours` (default 24). `never` (Don't message me about this again) saves a preference for this offer's subject (kind + scope, e.g. one deploy environment or sender) and retires open offers about it; an offer with no subject scope falls back to the whole kind. `never_kind` saves a kind-wide preference and retires every open offer of the kind. `open` closes the offer as `opened`: the caller followed its session link to handle it there."
       parameters:
         - schema:
             type: string
@@ -58644,7 +58718,7 @@ paths:
                     description: "`never` / `never_kind`: every open offer the new preference retired."
                   instructions:
                     type: string
-                    description: "Set when the Server Agent accepts from inside its own Everything session (`X-Agent-Hub-Session-Id` is that session): the offer brief to act on in the current turn. No accept prompt is posted in that case."
+                    description: "Set when the Server Agent accepts from inside its own Everything session (`X-Agent-Hub-Session-Id` is that session): a note that the work started in the background session, so it does not repeat it in the current turn."
                 required:
                   - offer
                   - sessionId
@@ -75863,7 +75937,7 @@ paths:
       tags:
         - Sessions
       summary: List sessions spawned from an Orchestrate chat
-      description: Owner-only. Returns worker sessions whose `spawned_from_session_id` is this session, newest first, plus soft-deleted workers still inside the 24-hour recovery window. Live rows are omitted from the agent session list.
+      description: Owner-only. Returns worker sessions whose `spawned_from_session_id` is this session, newest first, plus soft-deleted workers still inside the 24-hour recovery window. Live rows are omitted from the agent session list. For a hub channel session it also returns the live project sessions that report to that channel and whose project the caller can still see, marked with `relay_parent_session_id`; those stay in their own agent session list.
       parameters:
         - schema:
             type: string

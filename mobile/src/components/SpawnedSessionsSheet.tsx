@@ -66,7 +66,10 @@ function emptyScope(parentId: string): ScopedSpawnedList {
 }
 
 function asSpawnedRow(session: any, parentId: string): SpawnedSessionRow | null {
-  if (!session?.id || session.spawned_from_session_id !== parentId) return null;
+  // A worker of this chat, or a project session that reports to this channel.
+  const mine =
+    session?.spawned_from_session_id === parentId || session?.relay_parent_session_id === parentId;
+  if (!session?.id || !mine) return null;
   return {
     id: session.id,
     name: session.name || 'New session',
@@ -93,17 +96,26 @@ export default function SpawnedSessionsSheet({
   parentSessionId,
   activeSessionId,
   onClose,
+  onOpenSession,
   epicMode = false,
+  channelMode = false,
 }: {
   visible: boolean;
   parentSessionId: string;
   activeSessionId: string | null;
   onClose: () => void;
   /**
+   * Opens a row for a host that cannot show it in place (Channels, which
+   * keeps its chat on the channel). Defaults to switching this chat to it.
+   */
+  onOpenSession?: (row: SpawnedSessionRow) => void;
+  /**
    * The parent chat is in Epic mode. Its workers follow the epic's own
    * dispatch settings, so Default build and Auto start are not shown.
    */
   epicMode?: boolean;
+  /** The parent is a Server Agent channel, which has no launch settings. */
+  channelMode?: boolean;
 }) {
   const {
     agents,
@@ -119,7 +131,7 @@ export default function SpawnedSessionsSheet({
   const [launchSaving, setLaunchSaving] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const loadLaunch = () => {
-    if (!parentSessionId) return;
+    if (!parentSessionId || channelMode) return;
     setLaunchError(null);
     orchestrateLaunch.load(parentSessionId).catch(() => {
       setLaunchError("Couldn't load this chat's launch settings.");
@@ -127,7 +139,7 @@ export default function SpawnedSessionsSheet({
   };
   // Load here as well as in the chat view: opening a worker directly never
   // opens its parent.
-  useEffect(loadLaunch, [parentSessionId]);
+  useEffect(loadLaunch, [parentSessionId, channelMode]);
   const saveLaunch = (patch: { mode?: SessionForwardMode; autoStart?: boolean }) => {
     if (!parentSessionId) return;
     setLaunchSaving(true);
@@ -203,7 +215,8 @@ export default function SpawnedSessionsSheet({
   }, [visible, parentSessionId, subscribeSpawnedSessionEvents]);
 
   const openSession = (row: SpawnedSessionRow) => {
-    if (typeof openSpawnedSession === 'function') openSpawnedSession(row);
+    if (onOpenSession) onOpenSession(row);
+    else if (typeof openSpawnedSession === 'function') openSpawnedSession(row);
     onClose();
   };
 
@@ -292,7 +305,7 @@ export default function SpawnedSessionsSheet({
           </Pressable>
         </View>
         <ScrollView contentContainerStyle={styles.body}>
-          {epicMode ? null : (
+          {epicMode || channelMode ? null : (
             <>
               <Text style={styles.kicker}>Default build</Text>
               <Pressable
@@ -443,7 +456,7 @@ export default function SpawnedSessionsSheet({
               );
             })
           )}
-          {archived.length > 0 ? (
+          {archived.length > 0 && !channelMode ? (
             <View testID="spawned-archived-section" style={styles.archived}>
               <Pressable
                 testID="spawned-archived-toggle"

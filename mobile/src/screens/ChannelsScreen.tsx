@@ -58,6 +58,7 @@ export default function ChannelsScreen() {
     hubSessionId,
     clearHubChat,
     handleOpenHandoffSession,
+    openSpawnedSession,
     setActiveSessionId,
     setHubFocused,
     setHubSessionId,
@@ -247,6 +248,20 @@ export default function ChannelsScreen() {
     [handleOpenHandoffSession, navigation],
   );
 
+  // A row of the sessions sheet: a background run or a project session.
+  // Leave Channels first. While it is focused it keeps the chat on the
+  // channel, and a background run shares the channel's agent, so opening it
+  // in place would be undone at once. The row then loads and opens in Full Hub.
+  const openSpawnedInFullHub = useCallback(
+    (row: { id: string; agent_id: string }) => {
+      if (!row?.id || !row?.agent_id) return;
+      void writeShellMode('hub');
+      navigation.navigate('Chat');
+      void openSpawnedSession(row);
+    },
+    [navigation, openSpawnedSession],
+  );
+
   const openFullHub = useCallback(async () => {
     setDrawerOpen(false);
     await writeShellMode('hub');
@@ -375,6 +390,7 @@ export default function ChannelsScreen() {
           focusRequest={intent.request}
           emptyHint={`Ask ${assistantName} anything.`}
           onOpenSession={openSessionInFullHub}
+          onOpenSpawnedSession={openSpawnedInFullHub}
           onClearChat={
             active.isMain
               ? () => {

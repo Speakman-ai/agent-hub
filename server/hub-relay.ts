@@ -33,8 +33,10 @@ import type {
 import { getDb } from './db.js';
 import {
   getHubRelaySession,
-  ownedChannelOfSession,
+  hubRelaySessionEvent,
+  HUB_RELAY_BACKGROUND_MODE,
   recordHubRelaySession,
+  relayChannelOfSession,
   type HubRelaySessionRow,
 } from './hub-relay-store.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
@@ -47,9 +49,14 @@ import { findAgent } from './project-model.js';
 import type { dispatchProjectSession } from './routes/session-dispatch.js';
 import { canViewProject } from './project-visibility.js';
 import { serverAgentCaller } from './server-agent-skills.js';
-import { HUB_SESSION_MODE, isInternalSystemProject } from '../shared/utils/hub.js';
+import {
+  HUB_ASSISTANT_AGENT_ID,
+  HUB_SESSION_MODE,
+  isInternalSystemProject,
+} from '../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../shared/utils/hubChatRefTokens.js';
 import {
+  HUB_RELAY_AUTO_BUILD_MODES,
   HUB_RELAY_BUILD_MODES,
   HUB_RELAY_WAKE_HEADING,
   truncateRelayReply,
@@ -78,6 +85,11 @@ export interface HubRelayDeps {
    */
   dispatchProject?: typeof dispatchProjectSession;
   broadcast?: (data: Record<string, unknown>) => void;
+  /**
+   * Releases what a closing background run still holds (browser, shells,
+   * session environment, SideBar), as archiving a session does.
+   */
+  releaseSessionResources?: (sessionId: string) => Promise<void> | void;
   /** Overridable for tests. */
   settleMs?: number;
   batchMs?: number;
@@ -172,8 +184,14 @@ function ownerMayReadRelayed(sessionId: string): boolean {
   if (!deps) return false;
   const relay = getHubRelaySession(sessionId);
   const session = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
-  if (!relay || !session || session.deleted_at) return false;
+  if (!relay || !session) return false;
   if (session.owner_user_id !== relay.owner_user_id) return false;
+  // The owner's own Server Agent working in the background for the channel.
+  // A background run closes itself before its result is delivered.
+  if (session.agent_id === HUB_ASSISTANT_AGENT_ID && session.session_mode === HUB_SESSION_MODE) {
+    return !session.deleted_at || relay.mode === HUB_RELAY_BACKGROUND_MODE;
+  }
+  if (session.deleted_at) return false;
   const project = projectOfAgent(session.agent_id);
   if (!project || isInternalSystemProject(project)) return false;
   try {
@@ -245,7 +263,7 @@ function callingChannel(callingSessionId: string | null | undefined, ownerUserId
   if (session.owner_user_id !== ownerUserId) {
     return { error: fail(403, 'not_session_owner', 'You do not own the calling session.') };
   }
-  const channel = ownedChannelOfSession(callingSessionId, ownerUserId);
+  const channel = relayChannelOfSession(callingSessionId, ownerUserId);
   if (!channel) {
     return {
       error: fail(403, 'not_hub_channel', 'Only a hub channel session can relay work.'),
@@ -265,14 +283,19 @@ export function startHubRelayConsult(args: {
 }): HubRelayOutcome {
   if (!deps?.dispatchStmts || !deps.dispatchProject)
     return fail(503, 'relay_not_ready', 'Hub relay is not ready.');
-  if (args.mode && args.mode !== 'consult') {
-    const build = (HUB_RELAY_BUILD_MODES as readonly string[]).includes(args.mode);
+  const asked = args.mode || 'consult';
+  const mode =
+    asked === 'consult'
+      ? 'consult'
+      : (HUB_RELAY_AUTO_BUILD_MODES.find((level) => level === asked) ?? null);
+  if (!mode) {
+    const build = (HUB_RELAY_BUILD_MODES as readonly string[]).includes(asked);
     return fail(
       409,
       'confirm_required',
       build
-        ? 'Build sessions need the person to tap Start. Emit an agenthub:forward card instead.'
-        : 'The relay only starts consult sessions. Emit an agenthub:forward card for anything else.',
+        ? 'Push and Auto Merge sessions need the person to tap Start. Emit an agenthub:forward card instead.'
+        : 'The relay starts consult, manual and review sessions. Emit an agenthub:forward card for anything else.',
     );
   }
   const resolved = callingChannel(args.callingSessionId, args.ownerUserId);
@@ -283,7 +306,7 @@ export function startHubRelayConsult(args: {
       project: args.project,
       body: {
         prompt: args.prompt,
-        mode: 'consult',
+        mode,
         ...(args.agentId ? { agentId: args.agentId } : {}),
         ...(args.name ? { name: args.name } : {}),
       },
@@ -298,8 +321,10 @@ export function startHubRelayConsult(args: {
       sessionId,
       channelId: resolved.channel.id,
       ownerUserId: args.ownerUserId,
-      mode: 'consult',
+      mode,
     });
+    const row = deps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+    if (row) deps.broadcast?.(hubRelaySessionEvent({ ...row }, resolved.channel.session_id));
     return { status: 201, body: { ...outcome.body, channelId: resolved.channel.id } };
   }
   return outcome;
@@ -561,8 +586,74 @@ export function settleRelayedSession(sessionId: string): void {
     enqueueReport(relay.channel_id, sessionId, 'error', error.slice(0, 500));
     queued = true;
   }
-  if (noteNeedsInput(relay, needsInputOf(sessionId))) queued = true;
+  const needsInput = needsInputOf(sessionId);
+  if (noteNeedsInput(relay, needsInput)) queued = true;
   if (queued) scheduleFlush(relay.channel_id, deps.batchMs ?? HUB_RELAY_BATCH_MS);
+  // A background run is done once its turn settles with nothing asked of the
+  // person. One waiting on them stays open until the turn they unblock ends.
+  if (relay.mode === HUB_RELAY_BACKGROUND_MODE && !needsInput) closeBackgroundRun(sessionId);
+}
+
+/**
+ * A background run whose turn was rejected (it never started, or broke
+ * outside the stream):
+ * close it, and with `report` tell its channel why. One that already closed
+ * (its turn settled and was reported) is left alone.
+ */
+export function failBackgroundRun(
+  sessionId: string,
+  message: string,
+  opts: { report: boolean },
+): void {
+  const relay = getHubRelaySession(sessionId);
+  if (!relay || relay.mode !== HUB_RELAY_BACKGROUND_MODE) return;
+  const session = getDb().prepare('SELECT deleted_at FROM sessions WHERE id = ?').get(sessionId) as
+    | { deleted_at: string | null }
+    | undefined;
+  if (!session || session.deleted_at) return;
+  const pending = settleTimers.get(sessionId);
+  if (pending) clearTimeout(pending);
+  settleTimers.delete(sessionId);
+  if (opts.report) {
+    enqueueReport(
+      relay.channel_id,
+      sessionId,
+      'error',
+      `the background run failed: ${message}`.slice(0, 500),
+    );
+    scheduleFlush(relay.channel_id, deps?.batchMs ?? HUB_RELAY_BATCH_MS);
+  }
+  closeBackgroundRun(sessionId);
+}
+
+function closeBackgroundRun(sessionId: string): void {
+  // The run takes no further turn. A cleanup that fails is logged and the run
+  // still closes: nobody is there to retry it, and a chip left behind for good
+  // would be worse than a browser the idle eviction reclaims.
+  const release = deps?.releaseSessionResources;
+  if (release) {
+    void Promise.resolve()
+      .then(() => release(sessionId))
+      .catch((err: unknown) => {
+        console.error(
+          `[hub-relay] could not release resources of background run ${sessionId}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+  }
+  try {
+    const closed = getDb()
+      .prepare(
+        "UPDATE sessions SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND deleted_at IS NULL",
+      )
+      .run(sessionId);
+    if (closed.changes > 0) deps?.broadcast?.({ type: 'session_deleted', sessionId });
+  } catch (err) {
+    console.error(
+      `[hub-relay] could not close background run ${sessionId}:`,
+      (err as Error).message,
+    );
+  }
 }
 
 /** Queue a needs-input report when the kind changed. True when one was queued. */
@@ -622,6 +713,8 @@ export interface RelayWakeItem {
   replies: string[];
   needsInput: NeedsInputKind | null;
   error: string | null;
+  /** A background run of the channel's own assistant, closed when it finished. */
+  background?: boolean;
 }
 
 /** The wake turn the channel's assistant reads. */
@@ -630,16 +723,25 @@ export function composeHubRelayWake(items: RelayWakeItem[]): string {
     HUB_RELAY_WAKE_HEADING,
     '',
     items.length === 1
-      ? 'A project session you relayed from this channel has news.'
-      : `${items.length} project sessions you relayed from this channel have news.`,
-    'Tell the user in your own voice: a short answer for each, with its session link. Do not paste the whole reply, and do not tell them to open the session to get the answer. If a session needs them, say what it needs and give the link.',
+      ? 'A session you started from this channel has news.'
+      : `${items.length} sessions you started from this channel have news.`,
+    'Tell the user in your own voice: a short answer for each, with its session link when one is given. Do not paste the whole reply, and do not tell them to open the session to get the answer. If a session needs them, say what it needs and give the link.',
     '',
   ];
   for (const item of items) {
     const link =
       formatHubChatRefToken(item.sessionName, 'session', item.sessionId) ?? item.sessionId;
-    lines.push(`### ${item.sessionName} (${item.agentLabel})`, '', `Link: ${link}`);
-    lines.push(`Session id: ${item.sessionId}`);
+    if (item.background && !item.needsInput) {
+      // Closed already: there is nothing to open, so no link is offered.
+      lines.push(
+        `### ${item.sessionName} (your background run)`,
+        '',
+        'This ran in the background for you and has closed. Report its result as your own work, with no session link.',
+      );
+    } else {
+      lines.push(`### ${item.sessionName} (${item.agentLabel})`, '', `Link: ${link}`);
+      lines.push(`Session id: ${item.sessionId}`);
+    }
     if (item.error) lines.push(`Status: the turn failed: ${item.error}`);
     if (item.needsInput) lines.push(`Status: ${NEEDS_INPUT_TEXT[item.needsInput]}.`);
     for (const reply of item.replies) {
@@ -680,6 +782,7 @@ function itemsFrom(rows: ReportRow[]): RelayWakeItem[] {
         replies: [],
         needsInput: null,
         error: null,
+        background: getHubRelaySession(row.session_id)?.mode === HUB_RELAY_BACKGROUND_MODE,
       };
       bySession.set(row.session_id, item);
     }

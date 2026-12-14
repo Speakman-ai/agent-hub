@@ -363,6 +363,7 @@ import createProjectChatTriggerRoutes from './routes/project-chat-triggers.js';
 import createMeDashboardRoutes from './routes/me-dashboard.js';
 import createMeHubRoutes from './routes/me-hub.js';
 import createHubRelayRoutes from './routes/hub-relay.js';
+import { releaseArchivedSessionResources } from './session-archive-resources.js';
 import createMeServerAgentOfferRoutes from './routes/me-server-agent-offers.js';
 import { runProactiveTick, type ProactiveDeps } from './proactive/check.js';
 import { noteBroadcastForProactive } from './proactive/events.js';
@@ -4248,6 +4249,17 @@ initHubRelay({
   dispatchStmts: stmts!,
   dispatchProject: dispatchProjectSession,
   broadcast,
+  releaseSessionResources: (sessionId) =>
+    releaseArchivedSessionResources(
+      {
+        stmts: stmts!,
+        activeProcesses,
+        backgroundShellRuntime,
+        backgroundShellWatcher,
+        disposeSessionEnv: (id) => sessionEnvManager.dispose(id),
+      },
+      sessionId,
+    ),
   handleChat: (ws, msg) => handleChat!(ws, msg),
   activeProcesses,
 });

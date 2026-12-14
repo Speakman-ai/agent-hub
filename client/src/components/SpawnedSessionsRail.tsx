@@ -17,6 +17,7 @@ import {
   reconcileSpawnedSnapshot,
   type SpawnedListState,
 } from '@shared/utils/spawnedSessionEvents';
+import { backgroundActivityLabel } from '@shared/utils/backgroundActivity';
 import SessionStateIcon from './SessionStateIcon';
 
 export const SPAWNED_SESSION_WS_EVENT = 'agenthub:spawned-session-ws';
@@ -146,7 +147,10 @@ function emptyScope(parentId: string): ScopedSpawnedList {
 }
 
 function asSpawnedRow(session: any, parentId: string): SpawnedSessionRow | null {
-  if (!session?.id || session.spawned_from_session_id !== parentId) return null;
+  // A worker of this chat, or a project session that reports to this channel.
+  const mine =
+    session?.spawned_from_session_id === parentId || session?.relay_parent_session_id === parentId;
+  if (!session?.id || !mine) return null;
   return {
     id: session.id,
     name: session.name || 'New session',
@@ -179,6 +183,7 @@ export default function SpawnedSessionsRail({
   projectId = null,
   epicId = null,
   epicMode = false,
+  channelMode = false,
 }: {
   parentSessionId: string;
   activeSessionId: string | null;
@@ -196,6 +201,12 @@ export default function SpawnedSessionsRail({
    * dispatch settings, so Default build and Auto start are not shown.
    */
   epicMode?: boolean;
+  /**
+   * The parent is a Server Agent channel. On the channel itself the rail is a
+   * row of compact chips, one per session still working or waiting on the
+   * person, each worded by what it is doing; finished work is not listed.
+   */
+  channelMode?: boolean;
   /** Archive the worker. Return false to keep the row when the request fails. */
   onDeleteSession?: (session: SpawnedSessionRow) => Promise<boolean | void> | boolean | void;
   /** Put an archived worker back on the rail. Return false when the request fails. */
@@ -215,6 +226,8 @@ export default function SpawnedSessionsRail({
     setScoped((prev) => (prev.parentId === parentId ? update(prev) : prev));
   // Events seen while the GET is in flight, replayed on its snapshot.
   const bufferedEventsRef = useRef<unknown[] | null>(null);
+  // What each session is doing right now, from its turn's stream events.
+  const [activityBySession, setActivityBySession] = useState<Record<string, string>>({});
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [open, setOpen] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -288,7 +301,7 @@ export default function SpawnedSessionsRail({
     };
   }, [projectId, epicId, open]);
   const loadLaunch = () => {
-    if (!parentSessionId) return;
+    if (!parentSessionId || channelMode) return;
     setLaunchError(null);
     orchestrateLaunch.load(parentSessionId).catch(() => {
       setLaunchError("Couldn't load this chat's launch settings.");
@@ -296,7 +309,7 @@ export default function SpawnedSessionsRail({
   };
   // Load here as well as in the chat view: opening a worker directly never
   // opens its parent.
-  useEffect(loadLaunch, [parentSessionId]);
+  useEffect(loadLaunch, [parentSessionId, channelMode]);
   const saveLaunch = (patch: { mode?: SessionForwardMode; autoStart?: boolean }) => {
     if (!parentSessionId) return;
     setLaunchSaving(true);
@@ -332,7 +345,10 @@ export default function SpawnedSessionsRail({
       .getSpawnedSessions(parentSessionId)
       .then((body) => {
         if (cancelled) return;
-        land(body.parent, { sessions: body.sessions, archived: body.archived ?? [] });
+        land(body?.parent ?? null, {
+          sessions: body?.sessions ?? [],
+          archived: body?.archived ?? [],
+        });
       })
       .catch(() => {
         if (cancelled) return;
@@ -346,6 +362,14 @@ export default function SpawnedSessionsRail({
 
   useEffect(() => {
     return subscribeSpawnedSessionEvents((data) => {
+      if (data?.type === 'session-event') {
+        const label = backgroundActivityLabel(data.event);
+        const sid = data.sessionId;
+        if (label && typeof sid === 'string') {
+          setActivityBySession((prev) => (prev[sid] === label ? prev : { ...prev, [sid]: label }));
+        }
+        return;
+      }
       bufferedEventsRef.current?.push(data);
       updateScope(parentSessionId, (prev) => ({
         ...prev,
@@ -530,6 +554,57 @@ export default function SpawnedSessionsRail({
     );
   };
 
+  if (channelMode && !viewingWorker) {
+    const active = rows.filter((row) => row.attention !== 'idle');
+    if (active.length === 0) return null;
+    return (
+      <section
+        id="spawned-sessions-rail"
+        data-testid="spawned-sessions-rail"
+        aria-label="Background work"
+        className="flex w-full shrink-0 flex-wrap gap-2 border-b border-gray-800 bg-gray-950 px-3 py-2"
+      >
+        {active.map(({ session, attention, statusLabel }) => {
+          const label =
+            attention === 'live' ? activityBySession[session.id] || statusLabel : statusLabel;
+          const name = session.name || 'Background task';
+          return (
+            <button
+              key={session.id}
+              type="button"
+              data-testid={`spawned-session-${session.id}`}
+              data-attention={attention}
+              title={name}
+              aria-label={`${name}: ${label}`}
+              onClick={() => openSession({ ...session, spawned_from_session_id: parentSessionId })}
+              className={`flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-xs ${
+                attention === 'needs'
+                  ? 'border-rose-500/70 bg-rose-950/40 text-rose-100'
+                  : 'border-gray-700 bg-gray-900 text-gray-100 hover:border-gray-500'
+              }`}
+            >
+              <span
+                className={`inline-flex h-2 w-2 shrink-0 rounded-full ${
+                  attention === 'needs' ? 'bg-rose-400' : 'animate-pulse bg-orange-400'
+                }`}
+              />
+              <span
+                role="status"
+                aria-live="polite"
+                className="shrink-0 font-medium"
+                data-testid={`spawned-session-status-${session.id}`}
+              >
+                {label}
+              </span>
+              <span className="min-w-0 truncate text-gray-400">{name}</span>
+            </button>
+          );
+        })}
+      </section>
+    );
+  }
+  if (channelMode && sessions.length === 0) return null;
+
   return (
     <section
       id="spawned-sessions-rail"
@@ -543,7 +618,15 @@ export default function SpawnedSessionsRail({
             type="button"
             data-testid="spawned-sessions-toggle"
             aria-expanded={open}
-            aria-label={open ? 'Collapse orchestration' : 'Expand orchestration'}
+            aria-label={
+              channelMode
+                ? open
+                  ? 'Collapse background sessions'
+                  : 'Expand background sessions'
+                : open
+                  ? 'Collapse orchestration'
+                  : 'Expand orchestration'
+            }
             onClick={() => setOpen((value) => !value)}
             className="mt-0.5 shrink-0 rounded p-0.5 text-gray-400 hover:bg-gray-800 hover:text-gray-200"
           >
@@ -586,7 +669,7 @@ export default function SpawnedSessionsRail({
             ) : null}
           </div>
         </div>
-        {open && !epicMode ? (
+        {open && !epicMode && !channelMode ? (
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-[10px] uppercase tracking-wide text-gray-500">
               Default build
@@ -633,7 +716,7 @@ export default function SpawnedSessionsRail({
           </div>
         ) : null}
       </div>
-      {!open || epicMode ? null : launchError ? (
+      {!open || epicMode || channelMode ? null : launchError ? (
         <p data-testid="orchestrate-launch-error" className="px-3 pb-2 text-[11px] text-red-300">
           {launchError}{' '}
           {!launch ? (
@@ -740,7 +823,7 @@ export default function SpawnedSessionsRail({
           </ul>
         </div>
       )}
-      {open && archived.length > 0 && (
+      {open && !channelMode && archived.length > 0 && (
         <div className="border-t border-gray-800 px-2 py-1" data-testid="spawned-archived-section">
           <button
             type="button"
