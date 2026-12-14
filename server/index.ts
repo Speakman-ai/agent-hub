@@ -498,7 +498,18 @@ import {
   isRunnerSessionRow,
   runnerSessionProjectId,
 } from './project-link-transfer.js';
-import { createHubGatewayMiddleware, hubGatewayFetch } from './hub-gateway.js';
+import {
+  createHubGatewayMiddleware,
+  gatewayLinkFor,
+  gatewayLinkKey,
+  hubGatewayFetch,
+  setHubGatewayAgentsListener,
+} from './hub-gateway.js';
+import {
+  agentHasSessionReferences,
+  repointLocalSessions,
+  syncLinkedRoster,
+} from './linked-agent-roster.js';
 import { createHubGatewayWs, type RelayDeliveryOptions } from './hub-gateway-ws.js';
 import { createHubUploadFallback } from './hub-gateway-uploads.js';
 import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-hubs.js';
@@ -2986,6 +2997,33 @@ app.use(
       null,
   }),
 );
+if (LOCAL_MODE) {
+  // A linked project's agents are its Hub's: mirror them into the local roster
+  // so Local sessions and on-demand review use the same agents as the Hub.
+  setHubGatewayAgentsListener((target, agents, fetchedAt) => {
+    // The live row: an unlink or relink while the list was in flight replaced
+    // or cleared its link, and then this snapshot is not applied.
+    const project = findProject(target.project.id);
+    if (!project) return;
+    const key = gatewayLinkKey(target.link);
+    syncLinkedRoster(project, key, agents, fetchedAt, {
+      takenElsewhere: (agentId, projectId) => {
+        const owner = findAgent(agentId)?.project.id;
+        return !!owner && owner !== projectId;
+      },
+      hasSessions: (agentId) => agentHasSessionReferences(getDb(), agentId),
+      linkIsCurrent: () => {
+        const link = gatewayLinkFor(project);
+        return !!link && gatewayLinkKey(link) === key;
+      },
+      saveProjects,
+      repoint: (from, to) => {
+        repointLocalSessions(getDb(), from, to);
+      },
+      log: (message) => console.log(message),
+    });
+  });
+}
 if (LOCAL_MODE) {
   // Enumerates archives linked before sessions were archived by id, ahead of any request.
   ensureLinkTransferSchema();

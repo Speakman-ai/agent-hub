@@ -1599,6 +1599,24 @@ export function linkedTargetForHubAgent(
   );
 }
 
+/**
+ * Called with each linked project's Hub agents as they load, before the list
+ * that asked for them is answered (the desktop app mirrors them into the
+ * project's local roster). Not called when the Hub no longer lists the project.
+ */
+export type HubAgentsListener = (
+  target: GatewayTarget,
+  agents: Record<string, unknown>[],
+  /** When the request for this list went out: what it can reflect. */
+  fetchedAt: number,
+) => void | Promise<void>;
+
+let hubAgentsListener: HubAgentsListener | null = null;
+
+export function setHubGatewayAgentsListener(fn: HubAgentsListener | null): void {
+  hubAgentsListener = fn;
+}
+
 /** Test seam: set the cached agents of a linked Hub project. */
 export function setHubGatewayAgentsForTest(
   link: Pick<ProjectRemoteLink, 'hubUrl' | 'projectId'>,
@@ -1623,6 +1641,7 @@ async function loadHubAgents(
   }
   const results = await Promise.allSettled(
     [...byHub.values()].map(async (group) => {
+      const fetchedAt = Date.now();
       const { res, done } = await hubGatewayFetch(
         group[0],
         '/api/projects',
@@ -1647,6 +1666,15 @@ async function loadHubAgents(
           (a): a is Record<string, unknown> => !!a && typeof a === 'object',
         );
         hubAgents.set(gatewayLinkKey(t.link), { agents, project: remote, at: Date.now() });
+        if (remote && hubAgentsListener) {
+          try {
+            await hubAgentsListener(t, agents, fetchedAt);
+          } catch (err) {
+            console.warn(
+              `[hub-gateway] agents listener failed for ${t.project.id}: ${String(err)}`,
+            );
+          }
+        }
       }
     }),
   );

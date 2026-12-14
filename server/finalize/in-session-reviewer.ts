@@ -1416,7 +1416,10 @@ export const REVIEWER_GENERAL_FEEDBACK_ANCHOR = 'General review feedback';
 export function pickReviewerAgentId(project: Project): string | null {
   const list = Array.isArray(project.agents) ? project.agents : [];
   for (const a of list) {
-    if (a && a.role === 'reviewer' && typeof a.id === 'string' && a.id) {
+    // A linked project's agent taken out of use (removed on its Hub, folded or
+    // dropped) is kept only for its sessions.
+    const outOfUse = !!(a && (a.hubRemoved || a.foldedInto || a.droppedOnLink));
+    if (a && a.role === 'reviewer' && !outOfUse && typeof a.id === 'string' && a.id) {
       return a.id;
     }
   }

@@ -3651,6 +3651,22 @@ export interface Agent {
   isDev?: boolean;
   model?: string;
   active?: boolean;
+  /**
+   * Desktop app, linked project: a copy of the Hub project's agent of the same
+   * id, rewritten whenever the gateway loads the Hub's agents. Edit it on the
+   * Hub.
+   */
+  hubMirror?: boolean;
+  /**
+   * Desktop app, linked project: why an agent is out of use (kept inactive for
+   * its sessions). Removed on the Hub, folded into the Hub agent of its role,
+   * or dropped because a linked project uses the Hub's agents only.
+   */
+  hubRemoved?: boolean;
+  foldedInto?: string;
+  droppedOnLink?: boolean;
+  /** Whether the agent was active before it was taken out of use, for unlink. */
+  activeBeforeLink?: boolean;
   [key: string]: unknown;
 }
 
