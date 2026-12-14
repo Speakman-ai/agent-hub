@@ -406,7 +406,7 @@ function AccountGoogleChatPane() {
                   onPress={() => void loadOlder(space, messagesToken)}
                   testID="google-chat-older"
                 />
-              ) : null
+              ) : undefined
             }
             renderItem={({ item }) => {
               const mine = !!selfName && item.sender?.name === selfName;
@@ -531,7 +531,7 @@ function AccountGoogleChatPane() {
                 onPress={() => void loadSpaces(spacesToken)}
                 testID="google-chat-more-spaces"
               />
-            ) : null
+            ) : undefined
           }
           renderItem={({ item }) => (
             <TouchableOpacity

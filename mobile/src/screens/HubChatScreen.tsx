@@ -918,7 +918,7 @@ function ChannelView({
               <TouchableOpacity onPress={loadOlder} style={styles.loadOlder}>
                 <Text style={styles.muted}>Load earlier messages</Text>
               </TouchableOpacity>
-            ) : null
+            ) : undefined
           }
           ListEmptyComponent={<Text style={[styles.muted, styles.pad]}>No messages yet.</Text>}
           renderItem={({ item }) => (

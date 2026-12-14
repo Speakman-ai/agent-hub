@@ -59,7 +59,8 @@ export default function ReplayWebViewPlayer({
   target: ReplayPlayerTarget;
   onFatalError?: (message: string) => void;
 }) {
-  const webRef = useRef<WebView>(null);
+  // `WebView` alone means `WebView<undefined>`, whose props intersect to `never`.
+  const webRef = useRef<React.ComponentRef<typeof WebView>>(null);
   const startedRef = useRef(false);
   const [status, setStatus] = useState<PlayerStatus>('connecting');
   const [progress, setProgress] = useState<ReplayStreamProgress>({ loaded: 0, total: 0 });

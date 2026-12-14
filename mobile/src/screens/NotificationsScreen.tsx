@@ -170,14 +170,14 @@ export default function NotificationsScreen() {
             <Text style={styles.errorText}>{inbox.error}</Text>
           ) : inbox.loaded ? (
             <Text style={styles.empty}>You&apos;re all caught up.</Text>
-          ) : null
+          ) : undefined
         }
         ListFooterComponent={
           inbox.loading && !refreshing ? (
             <ActivityIndicator style={styles.spinner} color={colors.gray500} />
           ) : inbox.items.length > 0 && inbox.error ? (
             <Text style={styles.errorText}>{inbox.error}</Text>
-          ) : null
+          ) : undefined
         }
       />
 

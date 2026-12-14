@@ -41,7 +41,7 @@ import {
   loadOrgs,
 } from '../utils/orgs';
 import { authOriginOf, isAdminPlus as isAdminPlusUser, isAuthenticated } from '../utils/auth';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import PushNotificationsSection from '../components/settings/PushNotificationsSection';
@@ -682,7 +682,7 @@ function ConfigBackupSection() {
       const now = new Date();
       const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       const filename = `agent-hub-export-${localDate}.json`;
-      const filePath = `${(FileSystem as any).cacheDirectory}${filename}`;
+      const filePath = `${FileSystem.cacheDirectory}${filename}`;
       await FileSystem.writeAsStringAsync(filePath, json);
       await Sharing.shareAsync(filePath, {
         mimeType: 'application/json',

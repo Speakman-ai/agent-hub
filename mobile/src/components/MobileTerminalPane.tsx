@@ -54,7 +54,8 @@ export default function MobileTerminalPane({
   sessionId: string;
   onClose?: () => void;
 }) {
-  const webRef = useRef<WebView>(null);
+  // `WebView` alone means `WebView<undefined>`, whose props intersect to `never`.
+  const webRef = useRef<React.ComponentRef<typeof WebView>>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const connectRef = useRef<() => void>(() => {});
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -1,5 +1,12 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  View,
+  type StyleProp,
+  type ViewInstance,
+  type ViewStyle,
+} from 'react-native';
 
 /**
  * KeyboardAvoidingView that works when it is not at the top of the screen.
@@ -19,7 +26,7 @@ export default function WindowKeyboardAvoidingView({
   testID?: string;
   children: React.ReactNode;
 }) {
-  const wrapperRef = useRef<View>(null);
+  const wrapperRef = useRef<ViewInstance>(null);
   const [offset, setOffset] = useState(0);
 
   const measure = useCallback(() => {

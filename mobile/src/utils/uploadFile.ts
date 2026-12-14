@@ -3,7 +3,7 @@ import { getApiBaseUrl, getAuthHeaders } from './config';
 //
 // Mirrors the web client's `api.uploadFile(file)` helper. The web version
 // sends a browser File object directly as the request body; React Native
-// can't stream a Blob/File the same way, so we use expo-file-system's
+// can't stream a Blob/File the same way, so we use expo-file-system/legacy's
 // `uploadAsync` in BINARY_CONTENT mode to post the file's raw bytes.
 //
 // `fileRef` shape: { uri, name, type?, size? }
@@ -20,7 +20,7 @@ export async function uploadFile(fileRef: any, deps: any = {}) {
   }
   const base = getApiBaseUrl();
   if (!base) throw new Error('No server configured');
-  const FileSystem = deps.fileSystem || (await import('expo-file-system'));
+  const FileSystem = deps.fileSystem || (await import('expo-file-system/legacy'));
   const uploadType =
     deps.uploadType !== undefined
       ? deps.uploadType

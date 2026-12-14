@@ -272,7 +272,7 @@ describe('GoogleChatPane', () => {
     await flush();
     expect(listGoogleChatSpaces).toHaveBeenLastCalledWith({ pageSize: 50, pageToken: 'spaces-2' });
     expect(spaceList(renderer).props.data.map((s: any) => s.id)).toEqual(['A', 'B']);
-    expect(spaceList(renderer).props.ListFooterComponent).toBeNull();
+    expect(spaceList(renderer).props.ListFooterComponent).toBeUndefined();
 
     await openSpaceAt(renderer, 0);
     await flush();
@@ -286,7 +286,7 @@ describe('GoogleChatPane', () => {
       pageToken: 'msgs-2',
     });
     expect(messageList(renderer).props.data.map((m: any) => m.text)).toEqual(['older', 'newer']);
-    expect(messageList(renderer).props.ListHeaderComponent).toBeNull();
+    expect(messageList(renderer).props.ListHeaderComponent).toBeUndefined();
   });
 
   it('opens a conversation at its newest message and stops following once scrolled up', async () => {
@@ -442,7 +442,7 @@ describe('GoogleChatPane', () => {
       ]);
       // The refresh's page token is for history already loaded; it must not
       // bring back "Load older messages".
-      expect(messageList(renderer).props.ListHeaderComponent).toBeNull();
+      expect(messageList(renderer).props.ListHeaderComponent).toBeUndefined();
     });
 
     it('polls the open conversation for replies', async () => {
@@ -554,7 +554,7 @@ describe('GoogleChatPane', () => {
       await flush();
       const list = messageList(renderer);
       expect(list.props.data.map((m: any) => m.text)).toEqual(['newest']);
-      expect(list.props.ListHeaderComponent).not.toBeNull();
+      expect(list.props.ListHeaderComponent).toBeDefined();
     });
   });
 
@@ -605,7 +605,7 @@ describe('GoogleChatPane', () => {
     const renderer = await mount();
     await openSpaceAt(renderer, 0);
     await flush();
-    expect(messageList(renderer).props.ListHeaderComponent).toBeNull();
+    expect(messageList(renderer).props.ListHeaderComponent).toBeUndefined();
 
     // 120 messages arrive while the app is in the background.
     listGoogleChatMessages

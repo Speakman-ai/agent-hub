@@ -138,7 +138,9 @@ export default function NewQaPlanModal({ projectId, onClose, onCreated }: NewQaP
     <Modal
       visible
       animationType="slide"
-      onRequestClose={() => !submitting && onClose()}
+      onRequestClose={() => {
+        if (!submitting) onClose();
+      }}
       presentationStyle="pageSheet"
     >
       <SafeAreaView style={styles.container} testID="qa-new-plan-modal">
