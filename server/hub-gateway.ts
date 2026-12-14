@@ -944,6 +944,50 @@ function agentCallerSessionId(req: Request): string | null {
   return (req as AuthenticatedRequest).authSpawnSessionId?.trim() || null;
 }
 
+const SESSION_DISPATCH_RE = /^\/api\/projects\/[^/]+\/sessions\/dispatch$/;
+
+/**
+ * A Session forward the window sends: a dispatch with no agent key. The card
+ * names the chat it was pressed in with the session header, which alone does
+ * not make the request an agent's. Null for any other request; `parentId` is
+ * null when the card names no chat.
+ */
+export function windowForwardDispatch(
+  req: Request,
+  pathname: string,
+): { parentId: string | null } | null {
+  if (req.method !== 'POST' || !SESSION_DISPATCH_RE.test(pathname)) return null;
+  const r = req as AuthenticatedRequest;
+  if (r.authViaApiKey || r.authSpawnSessionId?.trim() || req.get('x-api-key')) return null;
+  const raw = req.get('x-agent-hub-session-id');
+  const id = typeof raw === 'string' ? collapseSessionIdList(raw) : null;
+  return { parentId: isSingleSessionId(id) ? id : null };
+}
+
+/**
+ * Which server a window forward goes to: the one that owns the chat it was
+ * pressed in, and only that server starts the card. A Local session's card
+ * stays here and starts here; a Hub session's card, or a runner row's, goes
+ * to the Hub, which can run it on this computer through its runner. One
+ * server per card keeps one dispatch key and one Auto start countdown. A
+ * forward naming no chat goes to the Hub, like the window's other calls for
+ * the project.
+ */
+export function windowForwardPlace(
+  parentId: string | null,
+  deps: Pick<HubGatewayDeps, 'hasLocalSession' | 'isRunnerSession'>,
+): 'hub' | 'local' {
+  return parentId && isLocalChat(parentId, deps) ? 'local' : 'hub';
+}
+
+/** A session that lives only on this computer: a local row that is not a runner row. */
+function isLocalChat(
+  sessionId: string,
+  deps: Pick<HubGatewayDeps, 'hasLocalSession' | 'isRunnerSession'>,
+): boolean {
+  return deps.hasLocalSession(sessionId) && !deps.isRunnerSession?.(sessionId);
+}
+
 /**
  * Whether an agent's request names its own session (or a message of it) and
  * that session is a runner row. Such a request follows the runner routing
@@ -1717,7 +1761,8 @@ function withOwnAgents(route: GatewayRoute, ok: boolean, body: unknown): unknown
 // Request headers the Hub may see: content negotiation, conditional and range
 // reads, and the non-credential metadata Hub routes read (artifact and upload
 // names and presentation, idempotency, transcription language). Cookies, auth
-// and the session header are local credentials and never leave this machine.
+// and the session header are local credentials and never leave this machine,
+// except a window forward's header, which names a Hub session.
 const FORWARD_REQUEST_HEADERS = [
   'accept',
   'accept-language',
@@ -2019,7 +2064,16 @@ export function createHubGatewayMiddleware(
     const q = url.indexOf('?');
     const pathname = q >= 0 ? url.slice(0, q) : url;
     const query = new URLSearchParams(q >= 0 ? url.slice(q + 1) : '');
-    const agentCaller = gatewayAgentCaller(req, pathname);
+    const windowForward = windowForwardDispatch(req, pathname);
+    if (windowForward && windowForwardPlace(windowForward.parentId, deps) === 'local')
+      return next();
+    // The Hub links a forward to the chat it was pressed in only when that
+    // chat is a Hub session; a Local session's id means nothing there.
+    const forwardParent =
+      windowForward?.parentId && !isLocalChat(windowForward.parentId, deps)
+        ? windowForward.parentId
+        : null;
+    const agentCaller = !windowForward && gatewayAgentCaller(req, pathname);
     const agentFinalize = agentCaller
       ? agentFinalizeReadRoute(deps, req.method, pathname, agentCallerSessionId(req))
       : null;
@@ -2093,6 +2147,9 @@ export function createHubGatewayMiddleware(
       const v = req.get(name);
       if (v) headers.set(name, v);
     }
+    // The Hub session the forward was pressed in: the Hub's dispatch reads it
+    // for the Orchestrate parent and an epic manager's card.
+    if (forwardParent) headers.set('x-agent-hub-session-id', forwardParent);
     const method = req.method.toUpperCase();
     const opaque = isFileRoute(method, route.path);
     const init: RequestInit & { duplex?: 'half' } = { method, headers };

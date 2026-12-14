@@ -14,6 +14,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -32,10 +33,12 @@ import {
 import { createSessionForwardStore } from '@shared/utils/sessionForwardStore';
 import { hubRelayStartAction, type HubRelayStartAction } from '@shared/utils/hubRelay';
 import {
-  SESSION_FORWARD_TARGET_LABELS,
   sessionForwardTargetText,
   sessionForwardRunner,
+  sessionForwardTargetLabel,
   sessionForwardTargets,
+  linkedForwardAgents,
+  linkedForwardStart,
   type SessionForwardTarget,
 } from '@shared/utils/sessionForwardTarget';
 import {
@@ -50,6 +53,7 @@ import { getServerBase } from '../utils/connection';
 import { isWorkflowProject } from '../utils/projectMode';
 import { orchestrateLaunch, useOrchestrateSessionActive } from '../utils/orchestrateLaunchSettings';
 import { clientMachineId } from '../utils/clientMachine';
+import { isLinkedDesktopProject } from '../utils/linkedAgents';
 import type { PressedLocalForward } from '../utils/codeMode';
 
 interface ForwardRecord {
@@ -86,6 +90,32 @@ export const SessionForwardInlineContext = createContext(false);
 
 /** The machine the chat showing the cards runs on; null for cloud sessions. */
 export const SessionForwardSourceMachineContext = createContext<string | null>(null);
+
+/**
+ * In the desktop app's window on a linked project, whether the chat showing
+ * the cards is a Hub session or a Local one: its cards start beside it unless
+ * the person picks the other place. Null everywhere else.
+ */
+export const SessionForwardSourcePlaceContext = createContext<'hub' | 'local' | null>(null);
+
+/** The chat's project and, in a linked desktop project, its place, for the cards in it. */
+export function SessionForwardChatProvider({
+  projectId,
+  sourcePlace,
+  children,
+}: {
+  projectId: string | null;
+  sourcePlace: 'hub' | 'local' | null;
+  children: ReactNode;
+}) {
+  return (
+    <SessionForwardChatProjectContext.Provider value={projectId}>
+      <SessionForwardSourcePlaceContext.Provider value={sourcePlace}>
+        {children}
+      </SessionForwardSourcePlaceContext.Provider>
+    </SessionForwardChatProjectContext.Provider>
+  );
+}
 
 type PressedHereHandler = (started: PressedLocalForward) => void;
 let pressedHereHandler: PressedHereHandler | null = null;
@@ -212,6 +242,23 @@ function useSessionForwardDispatch({
   );
   const machineId = clientMachineId();
   const sourceMachineId = useContext(SessionForwardSourceMachineContext);
+  const sourcePlace = useContext(SessionForwardSourcePlaceContext);
+  const targetProject = (projects || []).find((project: any) => project?.id === projectId);
+  // The desktop window on a linked project starts a forward on the Hub or on
+  // this computer, by the agent it sends (the gateway routes on it).
+  // An epic card's worker runs where the epic's run target says, never in a
+  // place picked here, so it keeps its own agent and the epic checks.
+  const linked =
+    !forward.cardId && isLinkedDesktopProject(targetProject)
+      ? {
+          ...linkedForwardAgents(
+            targetAgentId,
+            targetProject.agents ??
+              (agents || []).filter((agent: any) => agent?.projectId === projectId),
+          ),
+          sourcePlace,
+        }
+      : null;
   // Forwarding to this computer needs a Hub page that knows a linked folder
   // here. The desktop app's own server starts forwards on itself, so its card
   // offers one target, labelled This computer.
@@ -220,6 +267,7 @@ function useSessionForwardDispatch({
     projectLinked: null,
     sourceMachineId,
     cardId: forward.cardId,
+    linked,
   });
   // `loaded` is the saved record for one identity. Until it matches the
   // current card, that card may already be forwarded, so starting stays
@@ -265,16 +313,27 @@ function useSessionForwardDispatch({
     const savedKey = storageKey;
     // The claim is in the module store, so a remounted card sees a dispatch
     // that is still in flight and cannot start a second one.
-    if (!hydrated || record || dismissed || !forwardStore.claim(key)) return false;
+    if (!hydrated || record || dismissed || targets.unavailable || !forwardStore.claim(key)) {
+      return false;
+    }
     const ship = opts.mode;
     try {
       // The server starts at most one session per card for this user, so a
       // second tab or device pressing or auto-starting it gets the same one.
       const idempotencyKey = dispatchKey;
-      const runner = sessionForwardRunner(opts.target ?? targets.defaultTarget, machineId);
+      const target = opts.target ?? targets.defaultTarget;
+      // In a linked desktop project the chat's own server starts the card
+      // wherever it was picked, so the card keeps one dispatch key (see
+      // `linkedForwardStart`); elsewhere This computer is a runner.
+      const placed = linked ? linkedForwardStart(linked, target, machineId) : null;
+      // A linked card starts only with its place's agent: the card's own agent
+      // may be one the chat's server cannot start.
+      if (linked && !placed) throw new Error('This card cannot start there.');
+      const runner = linked ? placed?.runner : sessionForwardRunner(target, machineId);
+      const agentId = placed ? placed.agentId : targetAgentId;
       const request = {
         prompt: forward.prompt,
-        agentId: targetAgentId,
+        agentId,
         name: forward.name,
         mode: ship,
         ...(opts.modeChosen ? { modeChosen: true } : {}),
@@ -286,7 +345,7 @@ function useSessionForwardDispatch({
         : await api.dispatchSession(projectId, request);
       const next: ForwardRecord = {
         sessionId: started.sessionId,
-        agentId: started.agentId || targetAgentId,
+        agentId: started.agentId || agentId,
         name: started.name || forward.name,
         mode: startedForwardMode(started.mode, ship),
       };
@@ -326,6 +385,7 @@ function useSessionForwardDispatch({
     storageKey,
     identity,
     targets,
+    linked: !!linked,
     hydrated,
     loaded,
     pending,
@@ -366,6 +426,7 @@ function SessionForwardCard({
     storageKey,
     identity,
     targets,
+    linked,
     hydrated,
     pending,
     error,
@@ -612,20 +673,28 @@ function SessionForwardCard({
                 >
                   {targets.options.map((option) => (
                     <option key={option} value={option}>
-                      {SESSION_FORWARD_TARGET_LABELS[option]}
+                      {sessionForwardTargetLabel(option, localServer, linked)}
                     </option>
                   ))}
                 </select>
               ) : (
                 <span data-testid="session-forward-target" className="py-1.5 text-sm text-gray-300">
-                  {sessionForwardTargetText(target, forward.cardId, epicRunTarget, localServer)}
+                  {targets.unavailable
+                    ? 'Unavailable'
+                    : sessionForwardTargetText(
+                        target,
+                        forward.cardId,
+                        epicRunTarget,
+                        localServer,
+                        linked,
+                      )}
                 </span>
               )}
             </label>
             <button
               type="button"
               data-testid="session-forward"
-              disabled={pending || !hydrated}
+              disabled={pending || !hydrated || !!targets.unavailable}
               onClick={() => void start()}
               className="inline-flex items-center gap-1.5 self-start rounded-md border border-amber-700/50 bg-amber-900/40 px-2.5 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-800/60 disabled:opacity-60"
             >
@@ -642,6 +711,11 @@ function SessionForwardCard({
               <X size={12} />
               Dismiss
             </button>
+            {targets.unavailable && (
+              <p data-testid="session-forward-unavailable" className="w-full text-xs text-gray-400">
+                {targets.unavailable}
+              </p>
+            )}
             {error && (
               <p data-testid="session-forward-error" className="w-full text-xs text-red-300">
                 {error}
@@ -868,19 +942,20 @@ export function SessionForwardInlineStart(props: CardProps & { streaming?: boole
           <button
             type="button"
             data-testid="session-forward-inline-start"
-            disabled={pending || !hydrated}
+            disabled={pending || !hydrated || !!dispatch.targets.unavailable}
+            title={dispatch.targets.unavailable}
             onClick={() => void dispatch.start({ mode })}
             className="inline-flex items-center gap-1.5 rounded-md bg-sky-700 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-sky-600 disabled:opacity-60"
           >
             <ArrowRight size={12} />
             {pending ? 'Starting…' : action.label}
           </button>
-          {action.summary && (
+          {(dispatch.targets.unavailable || action.summary) && (
             <span
               className="min-w-0 flex-1 truncate text-[12px] text-gray-400"
-              title={action.summary}
+              title={dispatch.targets.unavailable || action.summary}
             >
-              {action.summary}
+              {dispatch.targets.unavailable || action.summary}
             </span>
           )}
         </>

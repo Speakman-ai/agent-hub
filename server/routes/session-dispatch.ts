@@ -29,6 +29,7 @@ import {
 import { checkDesktopRunForward } from '../desktop-runner/forward-target.js';
 import { epicRunTarget, runTargetMachineLabel } from '../desktop-runner/epic-run-target.js';
 import { isWorkflowProject } from '../project-mode-guards.js';
+import { getLinkTransfer } from '../project-link-transfer.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../../shared/utils/hubChatRefTokens.js';
 import { parseSessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
@@ -149,7 +150,7 @@ registerPath({
     404: { description: 'Project not found or not visible.', content: errorContent },
     409: {
       description:
-        '`idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
+        '`idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), the project moved to its Hub and the forward would start the worker of an epic card (`project_transfer_locked`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
       content: errorContent,
     },
     503: { description: 'Session dispatch is not ready.', content: errorContent },
@@ -369,6 +370,16 @@ export function dispatchProjectSession(
   if (epicTarget.kind === 'invalid') {
     if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
     return reply(409, { error: epicTarget.error, code: 'epic_forward_invalid' });
+  }
+  // Starting an epic card's worker claims and links the card, and the board of
+  // a project that moved to its Hub is a read-only archive here.
+  if (epicTarget.kind === 'card' && getLinkTransfer(project.id)?.phase === 'archived') {
+    if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
+    return reply(409, {
+      error:
+        "This project moved to its Hub, so its board is read-only on this computer. Start this epic card's worker from the Hub.",
+      code: 'project_transfer_locked',
+    });
   }
   // An epic card's worker runs where the epic's run target says. A `runner`
   // on its forward may only repeat that machine; it never picks another place.
