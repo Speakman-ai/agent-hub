@@ -3229,6 +3229,7 @@ export const api = {
     sessionId: string,
     body: {
       machineId: string | null;
+      automation?: string;
       commitAll?: boolean;
       commitMessage?: string;
       branchName?: string;

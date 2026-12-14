@@ -52,8 +52,10 @@ import {
 import { removeWorkspaceAsync } from '../worktree.js';
 import { resolveSessionPrBaseBranch } from '../kanban-pr-base.js';
 import {
+  FINALIZE_AUTOMATION_LEVELS,
   finalizeAutomationLabel,
-  resolveSessionFinalizeAutomation,
+  parseFinalizeAutomation,
+  type FinalizeAutomationLevel,
 } from '../finalize/automation.js';
 import { handoffReadiness, type HandoffReadiness } from './local-worktree.js';
 import { clearHandoffAlias, setHandoffAlias } from './handoff-aliases.js';
@@ -76,6 +78,8 @@ export type LocalHandoffErrorCode =
   | 'uncommitted'
   | 'needs_branch'
   | 'bad_branch'
+  | 'bad_automation'
+  | 'level_locked'
   | 'git_failed'
   | 'hub_offline'
   | 'hub_refused'
@@ -103,6 +107,8 @@ export type LocalHandoffResult =
       commitMessage?: string;
       /** `needs_branch`: a branch name to offer. */
       suggestedBranch?: string;
+      /** `level_locked`: the level the unconfirmed earlier move sent. */
+      automation?: string;
     };
 
 export interface LocalHandoffDeps extends Pick<RouteDeps, 'stmts' | 'broadcast' | 'findAgent'> {
@@ -132,6 +138,10 @@ export interface LocalHandoffRequest {
   commitAll?: unknown;
   commitMessage?: unknown;
   branchName?: unknown;
+  /** The Finalize automation level the Hub runs at; absent: the session's own. */
+  automation?: unknown;
+  /** Who chose `automation`, recorded like a level set from the session menu. */
+  setBy?: string | null;
 }
 
 async function defaultGit(dir: string, args: string[]): Promise<string> {
@@ -259,13 +269,24 @@ function localLinkedTarget(
  * answers with alreadyMoved ignores its own bundle, so that count is what the
  * Hub has.
  */
+const pendingTableReady = new WeakSet<Database.Database>();
+
 function pendingTable(db: Database.Database): Database.Database {
+  if (pendingTableReady.has(db)) return db;
   db.exec(`CREATE TABLE IF NOT EXISTS local_session_moves (
     session_id TEXT PRIMARY KEY,
     hub_session_id TEXT NOT NULL,
     sent_messages INTEGER NOT NULL DEFAULT 0,
+    sent_automation TEXT,
     started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
   )`);
+  const columns = db.prepare('PRAGMA table_info(local_session_moves)').all() as Array<{
+    name: string;
+  }>;
+  if (!columns.some((c) => c.name === 'sent_automation')) {
+    db.exec('ALTER TABLE local_session_moves ADD COLUMN sent_automation TEXT');
+  }
+  pendingTableReady.add(db);
   return db;
 }
 
@@ -275,17 +296,39 @@ function markPending(
   sessionId: string,
   hubSessionId: string,
   sentMessages: number,
+  sentAutomation: string,
 ): number {
   pendingTable(db)
     .prepare(
-      'INSERT OR IGNORE INTO local_session_moves (session_id, hub_session_id, sent_messages) VALUES (?, ?, ?)',
+      'INSERT OR IGNORE INTO local_session_moves (session_id, hub_session_id, sent_messages, sent_automation) VALUES (?, ?, ?, ?)',
     )
-    .run(sessionId, hubSessionId, sentMessages);
+    .run(sessionId, hubSessionId, sentMessages, sentAutomation);
   return (
     db
       .prepare('SELECT sent_messages FROM local_session_moves WHERE session_id = ?')
       .get(sessionId) as { sent_messages: number }
   ).sent_messages;
+}
+
+/**
+ * The level an unsettled move sent, or null when no move is pending. A move
+ * recorded before the level was stored reads as the session's saved level.
+ */
+function pendingMoveLevel(
+  db: Database.Database,
+  sessionId: string,
+): FinalizeAutomationLevel | null {
+  const row = pendingTable(db)
+    .prepare(
+      `SELECT m.sent_automation, s.finalize_automation
+       FROM local_session_moves m LEFT JOIN sessions s ON s.id = m.session_id
+       WHERE m.session_id = ?`,
+    )
+    .get(sessionId) as
+    | { sent_automation: string | null; finalize_automation: string | null }
+    | undefined;
+  if (!row) return null;
+  return parseFinalizeAutomation(row.sent_automation ?? row.finalize_automation);
 }
 
 function clearPending(db: Database.Database, sessionId: string): void {
@@ -340,6 +383,16 @@ export async function moveLocalSessionToHub(
       'Finalize moves this session from the desktop app it runs in. Open it there and try again.',
     );
   }
+  if (
+    req.automation !== undefined &&
+    !(FINALIZE_AUTOMATION_LEVELS as readonly unknown[]).includes(req.automation)
+  ) {
+    return fail(
+      400,
+      'bad_automation',
+      `automation must be one of ${FINALIZE_AUTOMATION_LEVELS.join(', ')}.`,
+    );
+  }
   const folder = session.worktree_path;
   if (!folder || !existsSync(folder)) {
     return fail(
@@ -385,6 +438,18 @@ async function moveClaimed(
   const readinessOf = deps.readiness ?? handoffReadiness;
   const hubFetch = deps.hubFetch ?? hubGatewayFetch;
   const db = (deps.db ?? getDb)();
+  // An unconfirmed earlier move may already be on the Hub, which keeps the
+  // level that bundle carried and ignores a retry's. Refuse a different one
+  // rather than report a level the Hub never got.
+  const sentLevel = pendingMoveLevel(db, session.id);
+  if (sentLevel && typeof req.automation === 'string' && req.automation !== sentLevel) {
+    return fail(
+      409,
+      'level_locked',
+      `An earlier move of this session may already have reached the Hub at ${finalizeAutomationLabel(sentLevel)}, so the level cannot change now. Finish the move at ${finalizeAutomationLabel(sentLevel)}, then change the level on the Hub.`,
+      { automation: sentLevel },
+    );
+  }
   const commitMessage =
     typeof req.commitMessage === 'string' && req.commitMessage.trim()
       ? req.commitMessage.trim().slice(0, 4000)
@@ -478,23 +543,41 @@ async function moveClaimed(
     return stayLocal(deps, session.id, 502, 'hub_offline', message);
   }
 
-  const level = finalizeAutomationLabel(resolveSessionFinalizeAutomation(session));
+  // The Hub starts Finalize at the level in the exported session row, and
+  // other clients may change the saved level while this move awaits git and
+  // the Hub. From writing the person's choice to the end of the export nothing
+  // is awaited, so the note, the bundle and the pending record all carry the
+  // same level and transcript.
+  if (typeof req.automation === 'string') {
+    deps.stmts.updateSessionFinalizeAutomation.run(req.automation, session.id);
+    deps.stmts.setSessionFinalizeAutomationSetBy.run(req.setBy ?? null, session.id);
+  }
+  const savedLevel = parseFinalizeAutomation(
+    (deps.stmts.getSession.get(session.id) as SessionRow | undefined)?.finalize_automation,
+  );
+  // A retry of an unconfirmed move: the Hub keeps what the first send carried.
+  const hubLevel = pendingMoveLevel(db, session.id) ?? savedLevel;
   postNote(
     deps,
     session.id,
-    `Moving this session to the Hub: importing it, pushing \`${readiness.branch}\` from this computer, then starting Finalize at ${level} there.`,
+    `Moving this session to the Hub: importing it, pushing \`${readiness.branch}\` from this computer, then starting Finalize at ${finalizeAutomationLabel(hubLevel)} there.`,
   );
 
   const hubSessionId = movedLocalSessionId(remoteProjectId, session.id);
   const lines: string[] = [];
+  let exportedLevel: FinalizeAutomationLevel = savedLevel;
   for (const line of exportProjectBundle({
     db,
     project: target.project,
     bundleId: localSessionBundleId(session.id),
     onlySessionIds: [session.id],
   })) {
+    if (line.type === 'session' && line.row.id === session.id) {
+      exportedLevel = parseFinalizeAutomation(line.row.finalize_automation as string | null);
+    }
     lines.push(JSON.stringify(line));
   }
+  const exportedMessages = messageCount(db, session.id);
   const cards = deps.cards ?? { list: localSessionHubCards, forget: forgetLocalSessionHubCards };
   let cardIds: string[];
   try {
@@ -529,7 +612,7 @@ async function moveClaimed(
 
   // An unsettled earlier send stays the snapshot the Hub may hold.
   const wasPending = localSessionMovePending(session.id, db);
-  const sentMessages = markPending(db, session.id, hubSessionId, messageCount(db, session.id));
+  const sentMessages = markPending(db, session.id, hubSessionId, exportedMessages, exportedLevel);
   setHandoffAlias(hubSessionId, { localSessionId: session.id, folder });
   let answer: Record<string, unknown> | null = null;
   let status = 0;

@@ -161,7 +161,10 @@ import LinkDesignModal from './components/LinkDesignModal';
 import SessionPreviewStartButton from './components/SessionPreviewStartButton';
 import CodeViewOpenBrowserButton from './components/CodeViewOpenBrowserButton';
 import SessionBranchPicker from './components/SessionBranchPicker';
-import { sessionAllowsUngatedPush } from './utils/finalizeAutomation';
+import {
+  finalizeAutomationFromSession,
+  sessionAllowsUngatedPush,
+} from './utils/finalizeAutomation';
 import AwsSsoLoginMenu from './components/AwsSsoLoginMenu';
 import SessionActionsMenu from './components/SessionActionsMenu';
 import useMediaQuery, { NARROW_VIEWPORT_QUERY } from './hooks/useMediaQuery';
@@ -8664,7 +8667,10 @@ function HubApp({
             allowPush={showSessionLocalPush(activeSession, activeChatProject, isDesktopLocalUi())}
             moveToHub={
               isLocalLinkedSession(activeSession, activeChatProject, isDesktopLocalUi())
-                ? { machineId: clientMachineId() }
+                ? {
+                    machineId: clientMachineId(),
+                    automation: finalizeAutomationFromSession(activeSession),
+                  }
                 : null
             }
             desktopRun={

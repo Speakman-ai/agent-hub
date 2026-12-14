@@ -70,22 +70,33 @@ export const MOVING_TO_HUB_TOOLTIP =
   'Moving this session to the Hub: committing, importing it, pushing the branch from this computer, then starting Finalize there.';
 
 /**
- * Move a Local session of a linked project to the Hub, asking before it
- * commits uncommitted work or creates a branch. Resolves with the Hub session,
- * or null when the person cancelled. Throws the server's refusal otherwise.
+ * Move a Local session of a linked project to the Hub. Asks first for the
+ * automation level the Hub finalizes at (preselected to `currentLevel`), then
+ * before it commits uncommitted work or creates a branch. Resolves with the
+ * Hub session, or null when the person cancelled. Throws the server's refusal
+ * otherwise.
  */
 export async function moveSessionToHubWithPrompts(
   sessionId: string,
   machineId: string | null,
   ask: MoveToHubAsk,
+  currentLevel: string | null = null,
 ): Promise<{
   sessionId: string;
   agentId: string | null;
   keptWorktree?: string;
   keptReason?: 'newer_work' | 'remove_failed';
 } | null> {
-  const extra: { commitAll?: boolean; commitMessage?: string; branchName?: string } = {};
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  const automation = await ask.chooseLevel(currentLevel ?? 'manual');
+  if (!automation) return null;
+  const extra: {
+    automation: string;
+    commitAll?: boolean;
+    commitMessage?: string;
+    branchName?: string;
+  } = { automation };
+  let levelLocked = false;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       return await api.moveSessionToHub(sessionId, { machineId, ...extra });
     } catch (err: any) {
@@ -95,6 +106,13 @@ export async function moveSessionToHubWithPrompts(
         if (!(await ask.confirm(`${body.message}\n\nCommit message: ${subject}`))) return null;
         extra.commitAll = true;
         if (typeof body.commitMessage === 'string') extra.commitMessage = body.commitMessage;
+        continue;
+      }
+      // An unconfirmed earlier move may be on the Hub at the level it sent.
+      if (body.error === 'level_locked' && typeof body.automation === 'string' && !levelLocked) {
+        if (!(await ask.confirm(String(body.message)))) return null;
+        levelLocked = true;
+        extra.automation = body.automation;
         continue;
       }
       if (body.error === 'needs_branch' && !extra.branchName) {
@@ -150,7 +168,9 @@ export default function FinalizeButton({
   allowPush = true,
   /**
    * Set for a Local session of a linked project: Finalize moves it to the Hub
-   * and the Hub finalizes it. `machineId` is this desktop machine.
+   * and the Hub finalizes it. `machineId` is this desktop machine;
+   * `automation` is the session's current level, preselected in the level
+   * question.
    */
   moveToHub = null,
 }: any) {
@@ -265,6 +285,7 @@ export default function FinalizeButton({
           sessionId,
           moveToHub.machineId ?? null,
           moveAsk,
+          moveToHub.automation ?? null,
         );
         if (moved?.keptWorktree) {
           onError?.(
