@@ -80,7 +80,7 @@ export const SESSION_MESSAGES = {
   loading: "Loading the session's history...",
   disconnected: 'This editor is not connected to an Agent Hub session.',
   inPlace:
-    'This session works directly in the folder, so there is no target branch to compare with. Source Control shows its changes.',
+    'This session works directly in the folder, with no branch of its own to compare with a target. Source Control shows the uncommitted changes, and Agent changes shows what each turn edited.',
   notGit: 'This folder is not a git repository, so there is no history to show.',
   noWorktree: 'This session has no worktree to read.',
 } as const;

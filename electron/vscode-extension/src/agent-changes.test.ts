@@ -151,6 +151,58 @@ describe('Agent changes view', () => {
     expect(view.badge).toBeUndefined();
   });
 
+  it('says a turn switched branches instead of listing the two branches as edits', async () => {
+    const { changes, statusItem, view } = harness();
+    await flush();
+    changes.onTurnChanges({
+      ...turn('t3', []),
+      headMove: {
+        from: { sha: 'a'.repeat(40), branch: 'ryan/desktop-local-code-mode-fixes' },
+        to: { sha: 'b'.repeat(40), branch: 'main' },
+      },
+    });
+    expect(state()).toBe('switched');
+    expect(changes.roots()).toEqual([]);
+    expect(view.message).toContain('switched from ryan/desktop-local-code-mode-fixes to main');
+    expect(view.description).toBe('Switched ryan/desktop-local-code-mode-fixes to main');
+    expect(statusItem.visible).toBe(false);
+    expect(view.badge).toBeUndefined();
+
+    changes.onTurnChanges(
+      turn('t4', [{ path: 'a.ts', status: 'modified', additions: 1, deletions: 0 }], '10:02'),
+    );
+    expect(state()).toBe('files');
+    expect(view.message).toBeUndefined();
+  });
+
+  it('names a switch at the same commit and still lists its files', async () => {
+    const { changes, view } = harness();
+    await flush();
+    const sha = 'a'.repeat(40);
+    changes.onTurnChanges({
+      ...turn('t3', [{ path: 'a.ts', status: 'modified', additions: 1, deletions: 0 }]),
+      headMove: { from: { sha, branch: 'main' }, to: { sha, branch: 'feature' } },
+    });
+    expect(state()).toBe('files');
+    expect(changes.roots()).toHaveLength(1);
+    expect(view.message).toContain('switched from main to feature at the same commit');
+    expect(view.description).toBe('Switched main to feature, 1 file changed');
+  });
+
+  it('names a reset or rebase on the same branch by its commits', async () => {
+    const { changes, view } = harness();
+    await flush();
+    changes.onTurnChanges({
+      ...turn('t3', []),
+      headMove: {
+        from: { sha: 'a'.repeat(40), branch: 'main' },
+        to: { sha: 'b'.repeat(40), branch: 'main' },
+      },
+    });
+    expect(view.message).toContain('main moved from aaaaaaa to bbbbbbb (a reset or rebase)');
+    expect(view.description).toBe('Moved main');
+  });
+
   it('switches to an earlier turn from the picker, and back to the newest on the next turn', async () => {
     const { changes, view } = harness({ turns: [LAST, EARLIER] });
     await flush();

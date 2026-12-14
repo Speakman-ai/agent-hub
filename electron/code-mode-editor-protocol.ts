@@ -315,6 +315,29 @@ export interface TurnChangesSummary {
   files: TurnFileChange[];
   /** More files changed than the list carries. */
   truncated: boolean;
+  /**
+   * Set when HEAD moved to another branch or to a commit that does not
+   * descend from the start one. When the commit changed too, `files` is
+   * empty: the snapshots differ by everything between the two commits, which
+   * the turn did not write. At the same commit the files are the turn's edits.
+   */
+  headMove?: TurnHeadMove;
+}
+
+/** HEAD at a snapshot: its commit (null on an unborn branch) and branch (null when detached). */
+export interface TurnHead {
+  sha: string | null;
+  branch: string | null;
+}
+
+export interface TurnHeadMove {
+  from: TurnHead;
+  to: TurnHead;
+}
+
+/** Whether a turn with this move lists no files (the checked-out commit changed). */
+export function headMoveHidesFiles(move: TurnHeadMove): boolean {
+  return move.from.sha !== move.to.sha;
 }
 
 /** Which snapshot of a turn a `turnFile` request reads. */
@@ -897,13 +920,46 @@ export function parseTurnChangesSummary(raw: unknown): TurnChangesSummary | null
   if (typeof r.startedAt !== 'string' || typeof r.finishedAt !== 'string') return null;
   if (!Array.isArray(r.files)) return null;
   const files = r.files.map(parseTurnFileChange).filter((f): f is TurnFileChange => !!f);
-  return {
+  const summary: TurnChangesSummary = {
     turnId: r.turnId,
     startedAt: r.startedAt,
     finishedAt: r.finishedAt,
     files,
     truncated: r.truncated === true || files.length !== r.files.length,
   };
+  const headMove = parseTurnHeadMove(r.headMove);
+  if (headMove) summary.headMove = headMove;
+  return summary;
+}
+
+const HEAD_SHA_RE = /^[0-9a-f]{40,64}$/;
+const MAX_BRANCH_LENGTH = 256;
+
+function parseTurnHead(raw: unknown): TurnHead | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const sha =
+    r.sha === null
+      ? null
+      : typeof r.sha === 'string' && HEAD_SHA_RE.test(r.sha)
+        ? r.sha
+        : undefined;
+  const branch =
+    r.branch === null
+      ? null
+      : typeof r.branch === 'string' && r.branch && r.branch.length <= MAX_BRANCH_LENGTH
+        ? r.branch
+        : undefined;
+  if (sha === undefined || branch === undefined) return null;
+  return { sha, branch };
+}
+
+function parseTurnHeadMove(raw: unknown): TurnHeadMove | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const from = parseTurnHead(r.from);
+  const to = parseTurnHead(r.to);
+  return from && to ? { from, to } : null;
 }
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;

@@ -11,9 +11,13 @@
  *
  * Nothing here touches the user's index, HEAD, branch, stash or working
  * tree, except `restoreTurnFile`, which writes the one file it was asked to.
- * The snapshot does not depend on the branch, so switching branches during a
- * session changes nothing. refs/worktree/ refs belong to this worktree only
- * and go away when the worktree is removed.
+ * The snapshot tree does not depend on the branch, but each commit's subject
+ * also records HEAD (commit and branch). A turn whose HEAD moved to another
+ * branch, or to a commit that does not descend from the start one, is
+ * reported as that move with no files: the two trees then differ by every
+ * file between the two commits, and restoring turn-start content would write
+ * the other branch's version. refs/worktree/ refs belong to this worktree
+ * only and go away when the worktree is removed.
  */
 import { execFile } from 'child_process';
 import { promises as fsp } from 'fs';
@@ -25,7 +29,10 @@ import {
   type TurnChangesSummary,
   type TurnFileChange,
   type TurnFileContent,
+  headMoveHidesFiles,
   type TurnFileMoment,
+  type TurnHead,
+  type TurnHeadMove,
 } from './code-mode-editor-protocol.js';
 import { removeWorktreeFile, writeWorktreeFile } from './code-mode-worktree-path.js';
 
@@ -316,15 +323,74 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 
 /**
  * Commit dates have one-second resolution, too coarse to order turns sent in
- * quick succession, so the subject carries the time in milliseconds.
+ * quick succession, so the subject carries the time in milliseconds. It also
+ * carries HEAD, `-` for an unborn branch or a detached HEAD. Ref names hold
+ * no whitespace, so the fields split on spaces.
  */
-function snapshotMessage(turnId: string, which: 'start' | 'end'): string {
-  return `Agent Hub turn ${turnId} ${which} at=${Date.now()}\n`;
+function snapshotMessage(turnId: string, which: 'start' | 'end', head: TurnHead): string {
+  return `Agent Hub turn ${turnId} ${which} head=${head.sha ?? '-'} ref=${head.branch ? `refs/heads/${head.branch}` : '-'} at=${Date.now()}\n`;
 }
 
 function snapshotTime(subject: string | undefined, fallbackSeconds: string | undefined): number {
   const match = /\bat=(\d{1,16})$/.exec(subject ?? '');
   return match ? Number(match[1]) : Number(fallbackSeconds ?? 0) * 1000;
+}
+
+/** HEAD recorded in a snapshot subject; null for a snapshot written before HEAD was recorded. */
+export function snapshotHead(subject: string | undefined): TurnHead | null {
+  const match = / head=(-|[0-9a-f]{40,64}) ref=(\S+) at=\d{1,16}$/.exec(subject ?? '');
+  if (!match) return null;
+  const ref = match[2];
+  return {
+    sha: match[1] === '-' ? null : match[1],
+    branch:
+      ref.startsWith('refs/heads/') && ref.length > 'refs/heads/'.length ? ref.slice(11) : null,
+  };
+}
+
+/** The folder's HEAD right now. */
+async function currentHead(folder: string, signal?: AbortSignal): Promise<TurnHead> {
+  const [sha, ref] = await Promise.all([
+    gitText(folder, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { signal }).catch(
+      () => '',
+    ),
+    gitText(folder, ['symbolic-ref', '--quiet', 'HEAD'], { signal }).catch(() => ''),
+  ]);
+  return {
+    sha: sha || null,
+    branch: ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null,
+  };
+}
+
+async function isAncestor(folder: string, older: string, newer: string): Promise<boolean> {
+  try {
+    await git(folder, ['merge-base', '--is-ancestor', older, newer]);
+    return true;
+  } catch {
+    // Exit 1 (not an ancestor), or a commit gc already dropped.
+    return false;
+  }
+}
+
+/**
+ * How HEAD moved during a turn, when the snapshot diff would not be the
+ * turn's own work: a different branch at a different commit, or a commit
+ * that does not descend from the start one (a reset or rebase). Commits the
+ * agent added on top, a fast-forward, or a new branch created where HEAD
+ * already was leave the diff meaningful, so they return null.
+ */
+export async function turnHeadMove(
+  folder: string,
+  from: TurnHead | null,
+  to: TurnHead | null,
+): Promise<TurnHeadMove | null> {
+  if (!from || !to) return null;
+  if (from.branch !== to.branch) return { from, to };
+  if (from.sha === to.sha) return null;
+  // The first commit on an unborn branch: everything in it was new during the turn.
+  if (!from.sha) return null;
+  if (to.sha && (await isAncestor(folder, from.sha, to.sha))) return null;
+  return { from, to };
 }
 
 /**
@@ -353,11 +419,12 @@ export async function recordTurnStart(
   opts: SnapshotOptions = {},
 ): Promise<void> {
   const ref = turnRef(sessionId, turnId, 'start');
+  const head = await currentHead(folder, opts.signal);
   const snapshot = await snapshotTree(folder, opts.signal, { raw: true });
   const commit = await commitSnapshot(
     folder,
     snapshot,
-    snapshotMessage(turnId, 'start'),
+    snapshotMessage(turnId, 'start', head),
     opts.signal,
   );
   throwIfAborted(opts.signal);
@@ -375,8 +442,9 @@ export async function recordTurnEnd(
   const start = await resolveRef(folder, turnRef(sessionId, turnId, 'start'));
   if (!start) return false;
   // Only turn-start content is ever read back, so the end needs no raw bytes.
+  const head = await currentHead(folder, opts.signal);
   const { tree } = await snapshotTree(folder, opts.signal);
-  const commit = await commitTree(folder, tree, snapshotMessage(turnId, 'end'), opts.signal);
+  const commit = await commitTree(folder, tree, snapshotMessage(turnId, 'end', head), opts.signal);
   throwIfAborted(opts.signal);
   await git(folder, ['update-ref', turnRef(sessionId, turnId, 'end'), commit]);
   return true;
@@ -406,10 +474,16 @@ async function resolveRef(folder: string, ref: string): Promise<string | null> {
   }
 }
 
+interface SnapshotRef {
+  sha: string;
+  at: number;
+  head: TurnHead | null;
+}
+
 interface TurnRefs {
   turnId: string;
-  start: { sha: string; at: number } | null;
-  end: { sha: string; at: number } | null;
+  start: SnapshotRef | null;
+  end: SnapshotRef | null;
 }
 
 /** The session's turns, newest start first. */
@@ -429,7 +503,7 @@ async function listTurnRefs(folder: string, sessionId: string): Promise<TurnRefs
     const [turnId, which] = ref.slice(prefix.length).split('/');
     if (!isTurnId(turnId) || (which !== 'start' && which !== 'end')) continue;
     const entry = byTurn.get(turnId) ?? { turnId, start: null, end: null };
-    entry[which] = { sha, at: snapshotTime(subject, seconds) };
+    entry[which] = { sha, at: snapshotTime(subject, seconds), head: snapshotHead(subject) };
     byTurn.set(turnId, entry);
   }
   return [...byTurn.values()]
@@ -531,6 +605,27 @@ export async function diffSnapshots(
   return { files: all.slice(0, MAX_TURN_FILES), truncated: all.length > MAX_TURN_FILES };
 }
 
+async function summarizeTurn(
+  folder: string,
+  turnId: string,
+  start: SnapshotRef,
+  end: SnapshotRef,
+): Promise<TurnChangesSummary> {
+  const times = {
+    turnId,
+    startedAt: new Date(start.at).toISOString(),
+    finishedAt: new Date(end.at).toISOString(),
+  };
+  const headMove = await turnHeadMove(folder, start.head, end.head);
+  if (headMove && headMoveHidesFiles(headMove)) {
+    return { ...times, files: [], truncated: false, headMove };
+  }
+  // A switch at the same commit (`git switch -c`): the trees differ only by
+  // working-tree edits, so the diff and turn-start discards stay right.
+  const diff = await diffSnapshots(folder, start.sha, end.sha);
+  return { ...times, ...diff, ...(headMove ? { headMove } : {}) };
+}
+
 /** The session's finished turns with their changes, newest first. */
 export async function listTurns(
   folder: string,
@@ -538,18 +633,7 @@ export async function listTurns(
   limit = KEEP_TURNS,
 ): Promise<TurnChangesSummary[]> {
   const turns = (await listTurnRefs(folder, sessionId)).filter((t) => t.end).slice(0, limit);
-  return Promise.all(
-    turns.map(async (t) => {
-      const { files, truncated } = await diffSnapshots(folder, t.start!.sha, t.end!.sha);
-      return {
-        turnId: t.turnId,
-        startedAt: new Date(t.start!.at).toISOString(),
-        finishedAt: new Date(t.end!.at).toISOString(),
-        files,
-        truncated,
-      };
-    }),
-  );
+  return Promise.all(turns.map((t) => summarizeTurn(folder, t.turnId, t.start!, t.end!)));
 }
 
 /** One finished turn, or null when it has no start and end snapshot. */
@@ -560,14 +644,7 @@ export async function readTurn(
 ): Promise<TurnChangesSummary | null> {
   const turn = (await listTurnRefs(folder, sessionId)).find((t) => t.turnId === turnId);
   if (!turn?.start || !turn.end) return null;
-  const { files, truncated } = await diffSnapshots(folder, turn.start.sha, turn.end.sha);
-  return {
-    turnId,
-    startedAt: new Date(turn.start.at).toISOString(),
-    finishedAt: new Date(turn.end.at).toISOString(),
-    files,
-    truncated,
-  };
+  return summarizeTurn(folder, turnId, turn.start, turn.end);
 }
 
 interface TreeEntry {

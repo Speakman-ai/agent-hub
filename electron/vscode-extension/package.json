@@ -741,6 +741,11 @@
       },
       {
         "view": "agentHub.changes",
+        "contents": "The last turn changed which commit is checked out, so it lists no files.\n[Show an earlier turn](command:agentHub.pickTurn)",
+        "when": "agentHub.changesState == switched"
+      },
+      {
+        "view": "agentHub.changes",
         "contents": "This folder is not a git repository, so agent changes are not tracked.\n[Initialize Repository](command:agentHub.initRepository)",
         "when": "agentHub.changesState == notGit"
       },

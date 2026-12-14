@@ -25,6 +25,7 @@ import {
   recordTurnEnd,
   recordTurnStart,
   restoreTurnFile,
+  snapshotHead,
   TURN_REF_ROOT,
 } from './code-mode-turn-snapshot.js';
 import { resolveWorktreeTarget } from './code-mode-worktree-path.js';
@@ -124,22 +125,132 @@ describe('turn snapshots', () => {
     );
   });
 
-  it('survives a branch switch between the start and end of a turn', async () => {
+  it('reports a branch switch during the turn as a move, with no files', async () => {
     sh('checkout', '-q', '-b', 'other');
     write('src/edit.ts', 'on other\n');
     write('src/only-other.ts', 'other\n');
     sh('add', '.');
     sh('commit', '-qm', 'other');
     sh('checkout', '-q', 'main');
+    const mainSha = sh('rev-parse', 'HEAD');
+    const otherSha = sh('rev-parse', 'other');
 
     await recordTurnStart(repo, 's1', 't1');
     sh('checkout', '-q', 'other');
+    // The agent's own edit after the switch is not listed either: its turn-start
+    // content is main's, so neither a diff nor a discard against it would be right.
+    write('src/keep.ts', 'agent edit\n');
     expect(await recordTurnEnd(repo, 's1', 't1')).toBe(true);
+
     const turn = await readTurn(repo, 's1', 't1');
-    expect(turn?.files.map((f) => [f.path, f.status])).toEqual([
-      ['src/edit.ts', 'modified'],
-      ['src/only-other.ts', 'added'],
-    ]);
+    expect(turn?.files).toEqual([]);
+    expect(turn?.truncated).toBe(false);
+    expect(turn?.headMove).toEqual({
+      from: { sha: mainSha, branch: 'main' },
+      to: { sha: otherSha, branch: 'other' },
+    });
+    expect((await listTurns(repo, 's1'))[0]?.headMove).toEqual(turn?.headMove);
+  });
+
+  it('reports a reset to a commit that does not descend from the start as a move', async () => {
+    const start = sh('rev-parse', 'HEAD');
+    write('src/edit.ts', 'next\n');
+    sh('commit', '-qam', 'next');
+    const next = sh('rev-parse', 'HEAD');
+    sh('reset', '-q', '--hard', start);
+    sh('checkout', '-q', '-b', 'side');
+    write('src/keep.ts', 'side\n');
+    sh('commit', '-qam', 'side');
+    sh('checkout', '-q', 'main');
+    sh('reset', '-q', '--hard', next);
+
+    await recordTurnStart(repo, 's1', 't1');
+    sh('reset', '-q', '--hard', 'side');
+    await recordTurnEnd(repo, 's1', 't1');
+
+    const turn = await readTurn(repo, 's1', 't1');
+    expect(turn?.files).toEqual([]);
+    expect(turn?.headMove?.from).toEqual({ sha: next, branch: 'main' });
+    expect(turn?.headMove?.to).toEqual({ sha: sh('rev-parse', 'side'), branch: 'main' });
+  });
+
+  it('still lists files when the agent commits on top of its branch', async () => {
+    await recordTurnStart(repo, 's1', 't1');
+    write('src/edit.ts', 'committed\n');
+    sh('commit', '-qam', 'agent commit');
+    write('src/new.ts', 'uncommitted\n');
+    await recordTurnEnd(repo, 's1', 't1');
+
+    const turn = await readTurn(repo, 's1', 't1');
+    expect(turn?.headMove).toBeUndefined();
+    expect(turn?.files.map((f) => f.path)).toEqual(['src/edit.ts', 'src/new.ts']);
+  });
+
+  it('names a switch to another branch at the same commit and keeps its edits listed', async () => {
+    const sha = sh('rev-parse', 'HEAD');
+    await recordTurnStart(repo, 's1', 't1');
+    sh('checkout', '-q', '-b', 'feature');
+    write('src/new.ts', 'x\n');
+    await recordTurnEnd(repo, 's1', 't1');
+    const turn = await readTurn(repo, 's1', 't1');
+    expect(turn?.headMove).toEqual({
+      from: { sha, branch: 'main' },
+      to: { sha, branch: 'feature' },
+    });
+    expect(turn?.files.map((f) => f.path)).toEqual(['src/new.ts']);
+  });
+
+  it('reports a switch from an unborn branch to a populated one as a move', async () => {
+    sh('checkout', '-q', '--orphan', 'empty');
+    sh('rm', '-rq', '--cached', '.');
+    for (const f of ['.gitignore', 'src'])
+      rmSync(path.join(repo, f), { recursive: true, force: true });
+    await recordTurnStart(repo, 's1', 't1');
+    sh('checkout', '-q', 'main');
+    await recordTurnEnd(repo, 's1', 't1');
+    const turn = await readTurn(repo, 's1', 't1');
+    expect(turn?.files).toEqual([]);
+    expect(turn?.headMove).toEqual({
+      from: { sha: null, branch: 'empty' },
+      to: { sha: sh('rev-parse', 'main'), branch: 'main' },
+    });
+  });
+
+  it("lists the first commit on an unborn branch as the turn's work", async () => {
+    sh('checkout', '-q', '--orphan', 'fresh');
+    sh('rm', '-rq', '--cached', '.');
+    for (const f of ['.gitignore', 'src'])
+      rmSync(path.join(repo, f), { recursive: true, force: true });
+    await recordTurnStart(repo, 's1', 't1');
+    write('first.ts', 'first\n');
+    sh('add', '.');
+    sh('commit', '-qm', 'first');
+    await recordTurnEnd(repo, 's1', 't1');
+    const turn = await readTurn(repo, 's1', 't1');
+    expect(turn?.headMove).toBeUndefined();
+    expect(turn?.files.map((f) => f.path)).toEqual(['first.ts']);
+  });
+
+  it('records a detached HEAD without a branch', async () => {
+    const first = sh('rev-parse', 'HEAD');
+    write('src/edit.ts', 'next\n');
+    sh('commit', '-qam', 'next');
+    await recordTurnStart(repo, 's1', 't1');
+    sh('checkout', '-q', '--detach', first);
+    await recordTurnEnd(repo, 's1', 't1');
+    const turn = await readTurn(repo, 's1', 't1');
+    expect(turn?.headMove?.to).toEqual({ sha: first, branch: null });
+  });
+
+  it('lists files for turns recorded before HEAD was kept in the snapshot', () => {
+    expect(snapshotHead('Agent Hub turn t1 start at=1700000000000')).toBeNull();
+    expect(
+      snapshotHead(`Agent Hub turn t1 end head=${'a'.repeat(40)} ref=refs/heads/x=y at=1`),
+    ).toEqual({ sha: 'a'.repeat(40), branch: 'x=y' });
+    expect(snapshotHead('Agent Hub turn t1 end head=- ref=- at=1')).toEqual({
+      sha: null,
+      branch: null,
+    });
   });
 
   it('reports paths relative to a folder that is a subfolder of the repository', async () => {

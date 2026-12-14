@@ -2,10 +2,13 @@
  * Pure helpers for the Agent changes view: grouping a turn's files by
  * folder, the labels each row shows, and the URIs the diff editor reads.
  */
-import type {
-  TurnChangeStatus,
-  TurnChangesSummary,
-  TurnFileChange,
+import {
+  headMoveHidesFiles,
+  type TurnChangeStatus,
+  type TurnChangesSummary,
+  type TurnFileChange,
+  type TurnHead,
+  type TurnHeadMove,
 } from '../../code-mode-editor-protocol.js';
 
 /** Turn-start content, served by the extension's content provider. */
@@ -145,11 +148,41 @@ export function turnLabel(turn: TurnChangesSummary, index: number): string {
   return index === 0 ? `Last turn, finished ${time}` : `Turn finished ${time}`;
 }
 
+/** `main`, or `abc1234` for a detached HEAD, or `an unborn branch`. */
+export function headLabel(head: TurnHead): string {
+  if (head.branch) return head.branch;
+  return head.sha ? head.sha.slice(0, 7) : 'no commit';
+}
+
+/** What the move was, and for one that hides files, why. */
+export function headMoveText(move: TurnHeadMove): string {
+  const from = headLabel(move.from);
+  const to = headLabel(move.to);
+  if (!headMoveHidesFiles(move)) {
+    return `This turn switched from ${from} to ${to} at the same commit. The files below are its edits.`;
+  }
+  const what =
+    move.from.branch && move.from.branch === move.to.branch
+      ? `${from} moved from ${move.from.sha?.slice(0, 7) ?? 'no commit'} to ${
+          move.to.sha?.slice(0, 7) ?? 'no commit'
+        } (a reset or rebase)`
+      : `switched from ${from} to ${to}`;
+  return `This turn ${what}, so its file changes cannot be told apart from the difference between the two commits. Source Control shows the uncommitted changes.`;
+}
+
 export function turnDetail(turn: TurnChangesSummary): string {
+  const move = turn.headMove;
+  if (move && headMoveHidesFiles(move)) {
+    return move.from.branch && move.from.branch === move.to.branch
+      ? `Moved ${headLabel(move.from)}`
+      : `Switched ${headLabel(move.from)} to ${headLabel(move.to)}`;
+  }
   const n = turn.files.length;
-  if (!n) return 'No files changed';
   const more = turn.truncated ? '+' : '';
-  return `${n}${more} ${n === 1 ? 'file' : 'files'} changed`;
+  const files = n ? `${n}${more} ${n === 1 ? 'file' : 'files'} changed` : 'No files changed';
+  return move
+    ? `Switched ${headLabel(move.from)} to ${headLabel(move.to)}, ${files.toLowerCase()}`
+    : files;
 }
 
 /** Query string for a turn-content URI: which turn, and the path to read. */
