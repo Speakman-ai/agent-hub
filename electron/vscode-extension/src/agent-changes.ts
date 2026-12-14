@@ -12,6 +12,7 @@
 import path from 'path';
 import * as vscode from 'vscode';
 import {
+  headMoveHidesFiles,
   MAX_DIFF_BYTES,
   type TurnChangesSummary,
   type TurnFileChange,
@@ -21,6 +22,7 @@ import type { BridgeSend } from './bridge-client.js';
 import {
   basename,
   buildChangeTree,
+  headMoveText,
   CHANGE_SCHEME,
   changedFilesText,
   DISK_SCHEME,
@@ -53,7 +55,7 @@ export const CHANGES_COMMANDS = {
 export const CHANGES_STATE_KEY = 'agentHub.changesState';
 /** Context key: the view shows the newest turn, whose rows can be reviewed. */
 export const CHANGES_LATEST_KEY = 'agentHub.changesShowLatest';
-export type ChangesState = 'disconnected' | 'notGit' | 'noTurns' | 'empty' | 'files';
+export type ChangesState = 'disconnected' | 'notGit' | 'noTurns' | 'switched' | 'empty' | 'files';
 
 /** A changed file as it is on disk now. */
 type CurrentFile = { path: string; abs: string; size: number };
@@ -202,10 +204,14 @@ export function registerAgentChanges(
         ? 'notGit'
         : !turn
           ? 'noTurns'
-          : turn.files.length
-            ? 'files'
-            : 'empty';
+          : turn.headMove && headMoveHidesFiles(turn.headMove)
+            ? 'switched'
+            : turn.files.length
+              ? 'files'
+              : 'empty';
     void vscode.commands.executeCommand('setContext', CHANGES_STATE_KEY, state);
+    // Welcome content is static, so the branch names go in the view's message.
+    view.message = turn?.headMove ? headMoveText(turn.headMove) : undefined;
     const latest = turns[0];
     // Review actions on rows apply to the newest turn only.
     void vscode.commands.executeCommand(

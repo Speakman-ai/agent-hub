@@ -114,7 +114,7 @@ describe('Session view', () => {
     const { children, view } = harness(() => ({ ok: true, history: { kind: 'in-place' } }));
     await flush();
     const [row] = await children();
-    expect(view.provider.getTreeItem(row).label).toContain('no target branch');
+    expect(view.provider.getTreeItem(row).label).toContain('no branch of its own');
   });
 
   it('reloads on turn end, on HEAD moves and on the refresh command', async () => {

@@ -447,3 +447,25 @@ describe('AI provider readiness', () => {
     expect(parseEditorBridgeEvent({ type: 'aiProviders', id: 'e1' })).toBeNull();
   });
 });
+
+describe('turn changes event', () => {
+  const base = {
+    type: 'turnChanges',
+    id: 'e1',
+    turn: { turnId: 't1', startedAt: 'a', finishedAt: 'b', files: [], truncated: false },
+  };
+  const move = {
+    from: { sha: 'a'.repeat(40), branch: 'feature' },
+    to: { sha: 'b'.repeat(40), branch: null },
+  };
+
+  it('keeps a valid head move and drops a malformed one', () => {
+    const parsed = parseEditorBridgeEvent({ ...base, turn: { ...base.turn, headMove: move } });
+    expect(parsed?.type === 'turnChanges' && parsed.turn.headMove).toEqual(move);
+    const bad = parseEditorBridgeEvent({
+      ...base,
+      turn: { ...base.turn, headMove: { from: move.from, to: { sha: 'nope', branch: 'x' } } },
+    });
+    expect(bad?.type === 'turnChanges' && 'headMove' in bad.turn).toBe(false);
+  });
+});
