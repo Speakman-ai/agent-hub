@@ -10,6 +10,8 @@ const TestRenderer = (await import('react-test-renderer')).default;
 const {
   INITIAL_AUTO_SCROLL,
   autoScrollAction,
+  isNearEnd,
+  lastUserMessageId,
   markFocusReached,
   reconcileAutoScroll,
   useChatAutoScroll,
@@ -84,15 +86,16 @@ const list = {
   measuredThrough: Infinity,
   log: [] as string[],
   handler: (_info: any) => {},
+  scroll: null as null | ReturnType<typeof useChatAutoScroll>,
 };
 
-type Props = { v: AutoScrollView; messages: unknown };
+type Props = { v: AutoScrollView; messages: unknown; streaming?: unknown };
 
-function Chat({ v, messages }: Props) {
-  const { onScrollToIndexFailed } = useChatAutoScroll(
+function Chat({ v, messages, streaming = null }: Props) {
+  const scroll = useChatAutoScroll(
     v,
     {
-      scrollToEnd: () => list.log.push('end'),
+      scrollToEnd: (animated) => list.log.push(animated ? 'end' : 'end:jump'),
       scrollToIndex: (index) => {
         if (index > list.measuredThrough) {
           list.handler({
@@ -109,9 +112,10 @@ function Chat({ v, messages }: Props) {
         list.measuredThrough = Math.floor(offset / 80) + 2;
       },
     },
-    { messages, thinking: null, streaming: null },
+    { messages, thinking: null, streaming },
   );
-  list.handler = onScrollToIndexFailed;
+  list.handler = scroll.onScrollToIndexFailed;
+  list.scroll = scroll;
   return null;
 }
 
@@ -192,5 +196,181 @@ describe('useChatAutoScroll', () => {
     await render({ v: view({ focusKey: null, focusIndex: -1 }), messages: ['a'] });
     list.handler({ index: 5, highestMeasuredFrameIndex: 1, averageItemLength: 80 });
     expect(list.log.filter((e) => e.startsWith('offset'))).toEqual([]);
+  });
+
+  const at = (y: number) => ({
+    nativeEvent: {
+      contentOffset: { y },
+      contentSize: { height: 2000 },
+      layoutMeasurement: { height: 800 },
+    },
+  });
+  const chat = (over: Partial<AutoScrollView> = {}) =>
+    view({ focusKey: null, focusIndex: -1, followKey: 'u1', ...over });
+
+  it('stops following while the user reads up, and resumes at the bottom', async () => {
+    await render({ v: chat(), messages: ['a'], streaming: 'x' });
+    await advance(1000);
+    list.log.length = 0;
+    // Finger down: no scroll while it is on the list, even as text streams.
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await render({ v: chat(), messages: ['a'], streaming: 'xy' });
+    await advance(1000);
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual([]);
+    // Released far from the bottom: still not following.
+    await act(async () => list.scroll!.onScrollEndDrag(at(200)));
+    await advance(1000);
+    await render({ v: chat(), messages: ['a'], streaming: 'xyz' });
+    await advance(1000);
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual([]);
+    // Back near the bottom: follows again.
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await act(async () => list.scroll!.onScrollEndDrag(at(1150)));
+    await advance(1000);
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual(['end:jump']);
+  });
+
+  it('follows again when the user sends a message or the chat changes', async () => {
+    await render({ v: chat(), messages: ['a'] });
+    await advance(1000);
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await act(async () => list.scroll!.onScrollEndDrag(at(0)));
+    await advance(1000);
+    list.log.length = 0;
+    await render({ v: chat({ count: 3, followKey: 'u2' }), messages: ['a', 'u2', 'r'] });
+    await advance(1000);
+    expect(list.log).toEqual(['end', 'end']);
+
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await act(async () => list.scroll!.onScrollEndDrag(at(0)));
+    await advance(1000);
+    list.log.length = 0;
+    await render({
+      v: chat({ count: 3, followKey: 'u2', sessionId: 'hub-2' }),
+      messages: ['a', 'u2', 'r'],
+    });
+    await advance(1000);
+    expect(list.log).toEqual(['end', 'end']);
+  });
+
+  it('stops following on web, where scrolling sends onScroll without gesture events', async () => {
+    await render({ v: chat(), messages: ['a'], streaming: 'x' });
+    await advance(1000);
+    await act(async () => list.scroll!.onScroll(at(1200)));
+    list.log.length = 0;
+    // Wheel up: only onScroll arrives.
+    await act(async () => list.scroll!.onScroll(at(900)));
+    await act(async () => list.scroll!.onScroll(at(400)));
+    await render({ v: chat(), messages: ['a'], streaming: 'xy' });
+    await advance(1000);
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual([]);
+    // Wheel back to the bottom: follows again.
+    await act(async () => list.scroll!.onScroll(at(1150)));
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual(['end:jump']);
+  });
+
+  it('stops following on web scroll after a push jump, so a new message does not pull down', async () => {
+    await render({ v: view(), messages: ['a', 'p'] });
+    await advance(50);
+    expect(list.log).toEqual(['index:1']);
+    // The jump's own scroll events move up and do not count as the user's.
+    await act(async () => list.scroll!.onScroll(at(1200)));
+    await act(async () => list.scroll!.onScroll(at(600)));
+    await advance(1000);
+    // The user wheels further up to read older messages.
+    await act(async () => list.scroll!.onScroll(at(400)));
+    await act(async () => list.scroll!.onScroll(at(100)));
+    list.log.length = 0;
+    await render({ v: view({ count: 3 }), messages: ['a', 'p', 'r'] });
+    await advance(1000);
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual([]);
+  });
+
+  it('still follows a new message after a push jump the user did not scroll away from', async () => {
+    await render({ v: view(), messages: ['a', 'p'] });
+    await advance(50);
+    await act(async () => list.scroll!.onScroll(at(1200)));
+    await act(async () => list.scroll!.onScroll(at(600)));
+    await advance(1000);
+    list.log.length = 0;
+    await render({ v: view({ count: 3 }), messages: ['a', 'p', 'r'] });
+    await advance(1000);
+    expect(list.log).toEqual(['end', 'end']);
+  });
+
+  it('keeps following after a native animated push jump and its momentum events', async () => {
+    await render({ v: view(), messages: ['a', 'p'] });
+    await advance(50);
+    expect(list.log).toEqual(['index:1']);
+    // Native reports the animated jump with momentum events and no drag.
+    await act(async () => list.scroll!.onMomentumScrollBegin());
+    await act(async () => list.scroll!.onScroll(at(1000)));
+    await act(async () => list.scroll!.onScroll(at(600)));
+    await act(async () => list.scroll!.onMomentumScrollEnd(at(600)));
+    await advance(1000);
+    list.log.length = 0;
+    await render({ v: view({ count: 3 }), messages: ['a', 'p', 'r'] });
+    await advance(1000);
+    expect(list.log).toEqual(['end', 'end']);
+  });
+
+  it('decides following from where a fling ends', async () => {
+    await render({ v: chat(), messages: ['a'], streaming: 'x' });
+    await advance(1000);
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await act(async () => list.scroll!.onScrollEndDrag(at(1150)));
+    await act(async () => list.scroll!.onMomentumScrollBegin());
+    await act(async () => list.scroll!.onMomentumScrollEnd(at(200)));
+    list.log.length = 0;
+    await render({ v: chat(), messages: ['a'], streaming: 'xy' });
+    await advance(1000);
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual([]);
+  });
+
+  it('keeps following through its own scrolls toward the end', async () => {
+    await render({ v: chat(), messages: ['a'], streaming: 'x' });
+    await advance(1000);
+    await act(async () => list.scroll!.onScroll(at(300)));
+    await act(async () => list.scroll!.onScroll(at(700)));
+    list.log.length = 0;
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual(['end:jump']);
+  });
+
+  it('jumps instead of animating while text streams in', async () => {
+    await render({ v: chat(), messages: ['a'], streaming: 'x' });
+    await advance(1000);
+    expect(list.log).toEqual(['end:jump', 'end:jump']);
+  });
+});
+
+describe('follow helpers', () => {
+  it('treats the last screenful bottom as near the end', () => {
+    const m = (y: number) => ({
+      contentOffset: { y },
+      contentSize: { height: 2000 },
+      layoutMeasurement: { height: 800 },
+    });
+    expect(isNearEnd(m(1200))).toBe(true);
+    expect(isNearEnd(m(1130))).toBe(true);
+    expect(isNearEnd(m(1000))).toBe(false);
+  });
+
+  it('finds the last message the user sent', () => {
+    expect(
+      lastUserMessageId([
+        { id: 1, role: 'user' },
+        { id: 2, role: 'assistant' },
+      ]),
+    ).toBe('1');
+    expect(lastUserMessageId([{ id: 2, role: 'assistant' }])).toBeNull();
+    expect(lastUserMessageId(null)).toBeNull();
   });
 });

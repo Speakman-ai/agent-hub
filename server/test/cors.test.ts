@@ -22,11 +22,18 @@ describe('getAllowedOrigins()', () => {
     delete process.env.ALLOWED_ORIGINS;
   });
 
-  it('parses a comma-separated list and unions local Vite dev origins', async () => {
+  it('parses a comma-separated list and unions local dev client origins', async () => {
     const { getAllowedOrigins } = await import('../cors-config.js');
     process.env.ALLOWED_ORIGINS = 'https://a.com,https://b.com';
     expect(getAllowedOrigins().sort()).toEqual(
-      ['https://a.com', 'https://b.com', 'http://127.0.0.1:3050', 'http://localhost:3050'].sort(),
+      [
+        'https://a.com',
+        'https://b.com',
+        'http://127.0.0.1:3050',
+        'http://localhost:3050',
+        'http://127.0.0.1:8081',
+        'http://localhost:8081',
+      ].sort(),
     );
   });
 
@@ -34,7 +41,14 @@ describe('getAllowedOrigins()', () => {
     const { getAllowedOrigins } = await import('../cors-config.js');
     process.env.ALLOWED_ORIGINS = '  https://a.com , https://b.com , , ';
     expect(getAllowedOrigins().sort()).toEqual(
-      ['https://a.com', 'https://b.com', 'http://127.0.0.1:3050', 'http://localhost:3050'].sort(),
+      [
+        'https://a.com',
+        'https://b.com',
+        'http://127.0.0.1:3050',
+        'http://localhost:3050',
+        'http://127.0.0.1:8081',
+        'http://localhost:8081',
+      ].sort(),
     );
   });
 
@@ -44,11 +58,16 @@ describe('getAllowedOrigins()', () => {
     expect(getAllowedOrigins()).toEqual([]);
   });
 
-  it('falls back to Vite dev origins when env is unset', async () => {
+  it('falls back to dev client origins when env is unset', async () => {
     const { getAllowedOrigins } = await import('../cors-config.js');
     delete process.env.ALLOWED_ORIGINS;
     expect(getAllowedOrigins().sort()).toEqual(
-      ['http://127.0.0.1:3050', 'http://localhost:3050'].sort(),
+      [
+        'http://127.0.0.1:3050',
+        'http://localhost:3050',
+        'http://127.0.0.1:8081',
+        'http://localhost:8081',
+      ].sort(),
     );
   });
 });
@@ -77,6 +96,12 @@ describe('CORS allowlist middleware', () => {
     process.env.ALLOWED_ORIGINS = 'https://hub.example.com';
     const res = await request.get('/api/health').set('Origin', 'http://localhost:3050').expect(200);
     expect(res.headers['access-control-allow-origin']).toBe('http://localhost:3050');
+  });
+
+  it('allows CORS for the mobile Expo web build on 8081 against a deployed server', async () => {
+    process.env.ALLOWED_ORIGINS = 'https://hub.example.com';
+    const res = await request.get('/api/health').set('Origin', 'http://localhost:8081').expect(200);
+    expect(res.headers['access-control-allow-origin']).toBe('http://localhost:8081');
   });
 
   it('never emits the wildcard Access-Control-Allow-Origin: *', async () => {

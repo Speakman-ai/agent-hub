@@ -9,7 +9,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { createServer } from 'http';
 import createWebSocket from './websocket.js';
 import cors from 'cors';
-import { corsOptions, getAllowedOrigins } from './cors-config.js';
+import { EXPO_WEB_DEV_PORT, corsOptions, getAllowedOrigins } from './cors-config.js';
 import { createJsonCompression } from './http-compression.js';
 import { exec } from 'child_process';
 import type { ChildProcess } from 'child_process';
@@ -772,7 +772,7 @@ const localNetworkGate = createLocalNetworkGate({
   ],
   serverPort: () => getActualPort(),
   devClientPorts: () => {
-    const ports = [3050];
+    const ports = [3050, EXPO_WEB_DEV_PORT];
     const clientPort = Number(process.env.PORT);
     if (Number.isInteger(clientPort) && clientPort > 0) ports.push(clientPort);
     return ports;

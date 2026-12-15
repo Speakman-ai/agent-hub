@@ -17,6 +17,7 @@ import { useAppActive } from '../hooks/useAppActive';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import BrandLogo from '../components/BrandLogo';
+import ChannelsServerPicker from '../components/ChannelsServerPicker';
 import ChatScreen from './ChatScreen';
 import { useServerAgentAccountKey, useServerAgentSettings } from '../utils/serverAgentInstance';
 import { takePreSimpleTarget, writeShellMode } from '../utils/simpleShell';
@@ -59,6 +60,7 @@ export default function ChannelsScreen() {
     hubSessionId,
     clearHubChat,
     handleOpenHandoffSession,
+    handleSwitchOrg,
     openSpawnedSession,
     setActiveSessionId,
     setHubFocused,
@@ -368,6 +370,7 @@ export default function ChannelsScreen() {
             </Text>
           ) : null}
         </View>
+        <ChannelsServerPicker onSwitchOrg={handleSwitchOrg} />
         {active && !active.isMain ? (
           <Pressable
             testID="channels-channel-menu"
