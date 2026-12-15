@@ -60,6 +60,8 @@ import { createHash, randomUUID } from 'crypto';
 import { promisify } from 'util';
 import type {
   BroadcastFn,
+  FinalizeReviewFindingRow,
+  FinalizeReviewRoundRow,
   FinalizeRunPhase,
   FinalizeRunRow,
   FinalizeRunStatus,
@@ -83,6 +85,7 @@ import {
   type ReviewFindingCategory,
 } from './review-verdict-block.js';
 import { recordReviewRound, type ReviewHistoryWriteStmts } from './review-history.js';
+import { collectInterRoundChangedLines, scopeRoundFindings } from './review-round-scope.js';
 import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-infra-stall.js';
 import { isReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { isReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
@@ -377,7 +380,7 @@ export interface ReviewerDispatchDeps {
     // Review history writers. Optional so narrow test fakes still type-check;
     // production passes the full Stmts and history is always recorded.
     Partial<ReviewHistoryWriteStmts> &
-    Partial<Pick<Stmts, 'updateFinalizeRunReviewerDiffOnly'>>;
+    Partial<Pick<Stmts, 'updateFinalizeRunReviewerDiffOnly' | 'listFinalizeReviewFindingsForRun'>>;
   broadcast: BroadcastFn;
   /** The reviewer driver. See {@link RunReviewerOnLocalDiff}. */
   runReviewer: RunReviewerOnLocalDiff;
@@ -654,11 +657,18 @@ export async function runReviewerDispatch(
   // misbehaving reviewer does not break the dispatch path. Coerce after
   // sanitise so dropped empty rows cannot keep an access-failure-only
   // pass stuck on `changes_requested`.
-  const sanitised = sanitiseThreads(result.threads);
+  let sanitised = sanitiseThreads(result.threads);
   result = {
     ...result,
     verdict: coerceEnvironmentOnlyReviewVerdict(result.verdict, sanitised),
   };
+  if (result.verdict === 'changes_requested') {
+    const scoped = await scopeToInterRoundDiff(deps, opts, runGit, inputs.headSha, sanitised);
+    if (scoped) {
+      sanitised = scoped.threads;
+      result = { ...result, verdict: scoped.verdict };
+    }
+  }
   const billed = Math.max(1, Math.floor(result.activeSecondsBilled ?? REVIEW_PHASE_ACTIVE_SECONDS));
 
   // Persist threads + verdict atomically. Wipe any prior threads tied
@@ -748,6 +758,55 @@ export async function runReviewerDispatch(
     activeSecondsBilled: billed,
     ...(result.selection ? { selection: result.selection } : {}),
   };
+}
+
+/**
+ * From the second review pass of a run on, a new finding on code the fix
+ * commits did not touch is a note rather than a blocker (see
+ * `review-round-scope.ts`). Returns null when there is no earlier pass with a
+ * recorded commit, or git cannot diff the two, so the pass stands as reviewed.
+ */
+async function scopeToInterRoundDiff(
+  deps: ReviewerDispatchDeps,
+  opts: ReviewerDispatchOptions,
+  runGit: NonNullable<ReviewerDispatchDeps['runGit']>,
+  headSha: string,
+  threads: ReviewerThreadInput[],
+): Promise<ReturnType<typeof scopeRoundFindings<ReviewerThreadInput>> | null> {
+  const { getLatestFinalizeReviewRoundForRun, listFinalizeReviewFindingsForRun } = deps.stmts;
+  if (!getLatestFinalizeReviewRoundForRun || !listFinalizeReviewFindingsForRun) return null;
+  let prior: FinalizeReviewRoundRow | undefined;
+  let priorFindings: FinalizeReviewFindingRow[];
+  try {
+    prior = getLatestFinalizeReviewRoundForRun.get(opts.runId) as
+      | FinalizeReviewRoundRow
+      | undefined;
+    if (!prior?.head_sha || !headSha) return null;
+    priorFindings = listFinalizeReviewFindingsForRun.all(opts.runId) as FinalizeReviewFindingRow[];
+  } catch {
+    return null;
+  }
+  const changed = await collectInterRoundChangedLines({
+    cwd: opts.worktreePath,
+    env: opts.env,
+    fromSha: prior.head_sha,
+    toSha: headSha,
+    runGit,
+  });
+  if (!changed) return null;
+  const scoped = scopeRoundFindings({
+    verdict: 'changes_requested',
+    threads,
+    changed,
+    priorFindings,
+    priorRound: prior.round,
+  });
+  if (scoped.lateCount > 0) {
+    console.log(
+      `[reviewer-dispatch] run=${opts.runId}: ${scoped.lateCount} finding(s) on code unchanged since round ${prior.round} marked non-blocking; verdict ${scoped.verdict}`,
+    );
+  }
+  return scoped;
 }
 
 /**
