@@ -18,6 +18,18 @@ const CATEGORIES = [
 
 const CATEGORY_KEYS = new Set(CATEGORIES.map((c) => c.key));
 
+/**
+ * Where unprefixed commits render. Merged PR titles mostly carry no
+ * conventional prefix, so they are the bulk of what users get and belong next
+ * to features and fixes, not after the chores.
+ */
+const OTHER_AFTER = 'perf';
+
+/** The version-bump commit the release workflow makes before it writes the notes. */
+export function isReleaseCommit(subject: string): boolean {
+  return /^chore\(release\)!?:/i.test(subject.trim());
+}
+
 /** Parse `git log --pretty='- %s (%h)'` lines into structured commits. */
 export function parseLogLine(line: string): ParsedLogLine | null {
   const trimmed = line.trim();
@@ -49,7 +61,8 @@ export function renderReleaseNotes(opts: {
   commits: ParsedLogLine[];
   repo?: string | null;
 }): string {
-  const { version, previous, commits, repo } = opts;
+  const { version, previous, repo } = opts;
+  const commits = opts.commits.filter((c) => !isReleaseCommit(c.subject));
   const lines: string[] = [];
   lines.push(`## ${version}`);
   lines.push('');
@@ -58,24 +71,18 @@ export function renderReleaseNotes(opts: {
     lines.push('');
   } else {
     const grouped = groupCommits(commits);
-    for (const { key, title } of CATEGORIES) {
-      const items = grouped.get(key);
-      if (!items || items.length === 0) continue;
+    const section = (title: string, items: ParsedLogLine[] | undefined) => {
+      if (!items || items.length === 0) return;
       lines.push(`### ${title}`);
       lines.push('');
       for (const c of items) {
         lines.push(`- ${c.subject} (\`${c.hash}\`)`);
       }
       lines.push('');
-    }
-    const other = grouped.get('other');
-    if (other && other.length > 0) {
-      lines.push('### Other');
-      lines.push('');
-      for (const c of other) {
-        lines.push(`- ${c.subject} (\`${c.hash}\`)`);
-      }
-      lines.push('');
+    };
+    for (const { key, title } of CATEGORIES) {
+      section(title, grouped.get(key));
+      if (key === OTHER_AFTER) section('Other', grouped.get('other'));
     }
   }
   if (previous && repo) {
