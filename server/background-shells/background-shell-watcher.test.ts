@@ -21,6 +21,10 @@ import {
   WAKE_BUDGET_IDLE_RESET_MS,
 } from './background-shell-watch.js';
 import type { BackgroundShellRow } from './background-shell-runtime.js';
+import {
+  BACKGROUND_SHELL_CHECKIN_INTERVAL_MS,
+  BACKGROUND_SHELL_MAX_QUIET_CHECKIN_INTERVAL_MS,
+} from './background-shell-timeout.js';
 
 function row(over: Partial<BackgroundShellRow> = {}): BackgroundShellRow {
   return {
@@ -129,7 +133,13 @@ describe('BackgroundShellWatcher', () => {
     runtime = fakeRuntime();
   });
 
-  it('checks a running shell every 10 minutes without consuming its completion watch', async () => {
+  it('checks a producing shell every 10 minutes without consuming its completion watch', async () => {
+    let outputBytes = 12;
+    runtime.getProgress = () => ({
+      outputBytes,
+      lastOutputAt: '1970-01-01T00:26:00.000Z',
+      processGroupAlive: true,
+    });
     runtime.put(
       row({ status: 'running', exit_code: null, created_at: new Date(1_000_000).toISOString() }),
     );
@@ -145,6 +155,7 @@ describe('BackgroundShellWatcher', () => {
     expect(dispatchChat.mock.calls[0][0].content).toContain('Process group alive: yes');
     expect(runtime.rows.get('shell-1')?.watch).toBe(1);
     for (let i = 0; i < 25; i += 1) {
+      outputBytes += 100;
       advance(600_000);
       watcher.tickAll();
       await settle();
@@ -155,6 +166,72 @@ describe('BackgroundShellWatcher', () => {
     await settle();
     expect(dispatchChat).toHaveBeenCalledTimes(27);
     expect(dispatchChat.mock.calls[26][0].content).toContain('finished successfully');
+  });
+
+  it('skips a check-in when a live shell printed nothing new, and wakes on new output', async () => {
+    let outputBytes = 500;
+    runtime.getProgress = () => ({
+      outputBytes,
+      lastOutputAt: '1970-01-01T00:05:00.000Z',
+      processGroupAlive: true,
+    });
+    runtime.put(
+      row({ status: 'running', exit_code: null, created_at: new Date(1_000_000).toISOString() }),
+    );
+    const { watcher, advance, dispatchChat } = build(runtime);
+    advance(BACKGROUND_SHELL_CHECKIN_INTERVAL_MS);
+    watcher.tickAll();
+    await settle();
+    expect(dispatchChat).toHaveBeenCalledTimes(1);
+
+    advance(BACKGROUND_SHELL_CHECKIN_INTERVAL_MS);
+    watcher.tickAll();
+    await settle();
+    expect(dispatchChat).toHaveBeenCalledTimes(1);
+
+    outputBytes = 900;
+    advance(60_000);
+    watcher.tickAll();
+    await settle();
+    expect(dispatchChat).toHaveBeenCalledTimes(2);
+    expect(dispatchChat.mock.calls[1][0].content).toContain('400 bytes');
+  });
+
+  it('backs off doubling the quiet interval for a shell whose output never changes', async () => {
+    runtime.put(
+      row({ status: 'running', exit_code: null, created_at: new Date(1_000_000).toISOString() }),
+    );
+    const { watcher, advance, dispatchChat } = build(runtime);
+    const wakeMinutes: number[] = [];
+    for (let minute = 1; minute <= 24 * 60; minute += 1) {
+      advance(60_000);
+      const before = dispatchChat.mock.calls.length;
+      watcher.tickAll();
+      await settle();
+      if (dispatchChat.mock.calls.length > before) wakeMinutes.push(minute);
+    }
+    // First report at 10 minutes, then quiet gaps of 20, 40, 80, 160 and the 4-hour ceiling.
+    expect(wakeMinutes.slice(0, 6)).toEqual([10, 30, 70, 150, 310, 550]);
+    const gaps = wakeMinutes.slice(1).map((m, i) => m - wakeMinutes[i]);
+    expect(Math.max(...gaps)).toBe(BACKGROUND_SHELL_MAX_QUIET_CHECKIN_INTERVAL_MS / 60_000);
+  });
+
+  it('checks in on schedule when the process group looks dead even without new output', async () => {
+    let alive: boolean | null = true;
+    runtime.getProgress = () => ({ outputBytes: 12, lastOutputAt: null, processGroupAlive: alive });
+    runtime.put(
+      row({ status: 'running', exit_code: null, created_at: new Date(1_000_000).toISOString() }),
+    );
+    const { watcher, advance, dispatchChat } = build(runtime);
+    advance(BACKGROUND_SHELL_CHECKIN_INTERVAL_MS);
+    watcher.tickAll();
+    await settle();
+    alive = false;
+    advance(BACKGROUND_SHELL_CHECKIN_INTERVAL_MS);
+    watcher.tickAll();
+    await settle();
+    expect(dispatchChat).toHaveBeenCalledTimes(2);
+    expect(dispatchChat.mock.calls[1][0].content).toContain('Process group alive: no');
   });
 
   it('holds check-ins and completion wakes while the session waits on the user', async () => {
@@ -213,6 +290,11 @@ describe('BackgroundShellWatcher', () => {
     expect(dispatchChat.mock.calls[0][0].content).toContain('shell id: a');
     expect(dispatchChat.mock.calls[0][0].content).toContain('shell id: b');
     expect(dispatchChat.mock.calls[0][0].content).toContain('12 bytes');
+    watcher.tickAll();
+    await settle();
+    expect(dispatchChat).toHaveBeenCalledTimes(1);
+    // Unchanged output waits out the doubled quiet interval before reporting again.
+    advance(600_000);
     watcher.tickAll();
     await settle();
     expect(dispatchChat).toHaveBeenCalledTimes(1);

@@ -4,6 +4,13 @@ export const BACKGROUND_SHELL_DEFAULT_TIMEOUT_MS = 0;
 /** Watched commands are assessed by the agent at this interval. */
 export const BACKGROUND_SHELL_CHECKIN_INTERVAL_MS = 10 * 60 * 1000;
 
+/**
+ * Ceiling for the quiet-shell backoff. A live command with no new output
+ * (a dev server, a watcher) has nothing new to assess, so each unchanged
+ * check-in doubles the wait before the next one, up to this.
+ */
+export const BACKGROUND_SHELL_MAX_QUIET_CHECKIN_INTERVAL_MS = 4 * 60 * 60 * 1000;
+
 export function normalizeBackgroundShellTimeoutMs(requested: unknown): number {
   return typeof requested === 'number' && Number.isSafeInteger(requested) && requested > 0
     ? requested

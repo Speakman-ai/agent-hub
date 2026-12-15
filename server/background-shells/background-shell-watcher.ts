@@ -32,7 +32,10 @@ import {
   type WatchedShellSummary,
 } from './background-shell-watch.js';
 import type { BackgroundShellRow, BackgroundShellProgress } from './background-shell-runtime.js';
-import { BACKGROUND_SHELL_CHECKIN_INTERVAL_MS } from './background-shell-timeout.js';
+import {
+  BACKGROUND_SHELL_CHECKIN_INTERVAL_MS,
+  BACKGROUND_SHELL_MAX_QUIET_CHECKIN_INTERVAL_MS,
+} from './background-shell-timeout.js';
 
 /**
  * The runtime surface the watcher needs. Narrowed to keep tests free of a real
@@ -100,6 +103,21 @@ export interface BackgroundShellWatcherDeps {
   listUnreportedCompletions?: () => BackgroundShellRow[];
 }
 
+/** Per-shell progress check-in bookkeeping. */
+interface CheckinState {
+  /** Last check-in dispatched (or launch time before the first one). */
+  atMs: number;
+  /** Output byte count reported at that check-in. */
+  outputBytes: number;
+  /**
+   * How long since {@link atMs} a check-in waits when the output has not
+   * changed. Starts at the base interval so the first report always fires,
+   * then doubles after every check-in up to the quiet ceiling; a check-in
+   * that saw new output drops it back to twice the base interval.
+   */
+  quietMs: number;
+}
+
 /** Per-session wake bookkeeping. Purely in-memory; the DB holds the durable half. */
 interface SessionWatchState {
   /** Finished-but-unreported shells, keyed by id so repeats collapse. */
@@ -131,7 +149,7 @@ export class BackgroundShellWatcher {
   private readonly now: () => number;
   private readonly logger: NonNullable<BackgroundShellWatcherDeps['logger']>;
   private readonly states = new Map<string, SessionWatchState>();
-  private readonly checkins = new Map<string, { atMs: number; outputBytes: number }>();
+  private readonly checkins = new Map<string, CheckinState>();
   private closed = false;
   private unsubscribe: (() => void) | null = null;
 
@@ -196,11 +214,19 @@ export class BackgroundShellWatcher {
     }
     const due = new Map<string, BackgroundShellRow[]>();
     for (const row of running) {
-      const last = this.checkins.get(row.id);
-      const startedAt = Date.parse(row.created_at);
-      const atMs = last?.atMs ?? (Number.isFinite(startedAt) ? startedAt : this.now());
-      if (!last) this.checkins.set(row.id, { atMs, outputBytes: 0 });
-      if (this.now() - atMs < BACKGROUND_SHELL_CHECKIN_INTERVAL_MS) continue;
+      let last = this.checkins.get(row.id);
+      if (!last) {
+        const startedAt = Date.parse(row.created_at);
+        last = {
+          atMs: Number.isFinite(startedAt) ? startedAt : this.now(),
+          outputBytes: 0,
+          quietMs: BACKGROUND_SHELL_CHECKIN_INTERVAL_MS,
+        };
+        this.checkins.set(row.id, last);
+      }
+      const elapsed = this.now() - last.atMs;
+      if (elapsed < BACKGROUND_SHELL_CHECKIN_INTERVAL_MS) continue;
+      if (elapsed < last.quietMs && !this.hasNewCheckinEvidence(row.id, last)) continue;
       const rows = due.get(row.session_id) ?? [];
       rows.push(row);
       due.set(row.session_id, rows);
@@ -235,9 +261,28 @@ export class BackgroundShellWatcher {
         };
       });
       const content = buildBackgroundShellCheckinPrompt(snapshots);
+      const previous = new Map(snapshots.map((shell) => [shell.id, this.checkins.get(shell.id)!]));
       for (const shell of snapshots) {
-        this.checkins.set(shell.id, { atMs: this.now(), outputBytes: shell.outputBytes });
+        const prior = previous.get(shell.id)!;
+        const changed = shell.outputBytes !== prior.outputBytes;
+        this.checkins.set(shell.id, {
+          atMs: this.now(),
+          outputBytes: shell.outputBytes,
+          quietMs: Math.min(
+            changed ? BACKGROUND_SHELL_CHECKIN_INTERVAL_MS * 2 : prior.quietMs * 2,
+            BACKGROUND_SHELL_MAX_QUIET_CHECKIN_INTERVAL_MS,
+          ),
+        });
       }
+      // An undelivered check-in reported nothing, so the next one compares
+      // against the last delivered output again. Its time stays advanced so a
+      // failing dispatch is retried on the normal cadence, not every tick.
+      const restore = (): void => {
+        for (const [id, prior] of previous) {
+          const current = this.checkins.get(id);
+          if (current) this.checkins.set(id, { ...prior, atMs: current.atMs });
+        }
+      };
       // Share the dispatch lock with completions, but not their runaway-loop budget.
       if (
         state.lastWakeAtMs !== null &&
@@ -263,13 +308,29 @@ export class BackgroundShellWatcher {
           }),
         )
           .catch((err: unknown) => {
+            restore();
             this.logger.warn(`[bg-watch] check-in failed session=${sessionId}: ${String(err)}`);
           })
           .finally(settle);
       } catch (err) {
+        restore();
         this.logger.warn(`[bg-watch] check-in threw session=${sessionId}: ${String(err)}`);
         settle();
       }
+    }
+  }
+
+  /**
+   * Whether a shell inside its quiet backoff still has something worth a turn:
+   * new output since the last check-in, or a process group that no longer
+   * looks alive. An unknown liveness probe is not evidence either way.
+   */
+  private hasNewCheckinEvidence(shellId: string, last: CheckinState): boolean {
+    try {
+      const progress = this.deps.runtime.getProgress(shellId);
+      return progress.outputBytes !== last.outputBytes || progress.processGroupAlive === false;
+    } catch {
+      return true;
     }
   }
 

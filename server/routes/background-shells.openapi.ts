@@ -25,7 +25,7 @@ const BackgroundShell = registerComponent(
       log_path: z.string().nullable(),
       watch: z.number().int().openapi({
         description:
-          '1 while the watch loop checks progress every 10 minutes and reports completion.',
+          '1 while the watch loop checks progress (every 10 minutes while output changes, backing off to 4 hours while silent) and reports completion.',
       }),
       watch_resolved_at: z.string().nullable(),
       timeout_ms: z.number().int().openapi({
@@ -79,7 +79,7 @@ registerPath({
               .openapi({ description: 'Optional human label surfaced in the UI.' }),
             watch: z.boolean().optional().openapi({
               description:
-                'Wake the session for progress assessment every 10 minutes (deferred while busy) and on completion. Defaults to true; false disables both.',
+                'Wake the session for progress assessment (every 10 minutes while output changes, backing off to 4 hours while silent; deferred while busy) and on completion. Defaults to true; false disables both.',
             }),
             timeoutMs: z.number().int().optional().openapi({
               description:

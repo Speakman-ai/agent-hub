@@ -1038,7 +1038,7 @@ components:
           nullable: true
         watch:
           type: integer
-          description: 1 while the watch loop checks progress every 10 minutes and reports completion.
+          description: 1 while the watch loop checks progress (every 10 minutes while output changes, backing off to 4 hours while silent) and reports completion.
         watch_resolved_at:
           type: string
           nullable: true
@@ -29436,7 +29436,7 @@ paths:
                   description: Optional human label surfaced in the UI.
                 watch:
                   type: boolean
-                  description: Wake the session for progress assessment every 10 minutes (deferred while busy) and on completion. Defaults to true; false disables both.
+                  description: Wake the session for progress assessment (every 10 minutes while output changes, backing off to 4 hours while silent; deferred while busy) and on completion. Defaults to true; false disables both.
                 timeoutMs:
                   type: integer
                   description: Optional deadline in milliseconds, honored for positive safe integers, including values above 30 minutes. Omitted, zero, or invalid values disable the deadline.
