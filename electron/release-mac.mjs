@@ -58,6 +58,7 @@ import {
   resolveAwsProfile,
   rewriteFeedInfo,
   run,
+  runCapturingTail,
   s3Key,
   s3Uri,
 } from './release-shared.mjs';
@@ -587,6 +588,54 @@ export function releaseUploadPlan({ version, signingMode, productName = PRODUCT_
   return plan;
 }
 
+/**
+ * codesign and notarytool failures that come from Apple's timestamp service
+ * being unreachable, not from our build. A retry usually succeeds.
+ */
+const TRANSIENT_CODESIGN_PATTERNS = [
+  /A timestamp was expected but was not found/i,
+  /The timestamp service is not available/i,
+];
+
+/** @param {string | null | undefined} output */
+export function isTransientCodesignFailure(output) {
+  return TRANSIENT_CODESIGN_PATTERNS.some((re) => re.test(String(output ?? '')));
+}
+
+export const SIGNING_MAX_ATTEMPTS = 3;
+export const SIGNING_RETRY_DELAY_MS = 60_000;
+
+/**
+ * Run `attempt` until it exits 0. Retries only when the failure output matches
+ * a transient Apple timestamp error; any other failure throws at once.
+ *
+ * @param {() => Promise<{ status: number | null, tail: string }>} attempt
+ */
+export async function runWithTransientRetry(
+  attempt,
+  {
+    label = 'command',
+    maxAttempts = SIGNING_MAX_ATTEMPTS,
+    delayMs = SIGNING_RETRY_DELAY_MS,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+    log = console.log,
+  } = {},
+) {
+  for (let n = 1; ; n++) {
+    const { status, tail } = await attempt();
+    if (status === 0) return;
+    if (n < maxAttempts && isTransientCodesignFailure(tail)) {
+      log(
+        `\n${label} failed on an Apple timestamp service error ` +
+          `(attempt ${n}/${maxAttempts}); retrying in ${Math.round(delayMs / 1000)}s.`,
+      );
+      await sleep(delayMs);
+      continue;
+    }
+    throw new Error(`${label} exited with ${status ?? 'signal'}`);
+  }
+}
+
 export async function main() {
   requireMac();
   const signingMode = resolveMacSigningMode();
@@ -645,7 +694,13 @@ export async function main() {
       ? prepareSigningKeychain()
       : null;
   try {
-    run('npx', electronBuilderArgs(signingMode, updateFeedUrl()), { env: keychain?.env });
+    const builderArgs = electronBuilderArgs(signingMode, updateFeedUrl());
+    await runWithTransientRetry(
+      () => runCapturingTail('npx', builderArgs, { env: keychain?.env }),
+      {
+        label: 'electron-builder',
+      },
+    );
   } finally {
     keychain?.cleanup();
   }

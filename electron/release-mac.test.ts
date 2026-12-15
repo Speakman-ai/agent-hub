@@ -36,6 +36,8 @@ import {
   preflightUpdateFeed,
   publicObjectUrl,
   FEED_PREFLIGHT_KEY,
+  isTransientCodesignFailure,
+  runWithTransientRetry,
 } from './release-mac.mjs';
 import { parse as parseYaml } from 'yaml';
 import { updateFeedUrl } from './update-feed.mjs';
@@ -813,5 +815,49 @@ describe('onnxruntime for the macOS x64 installer', () => {
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }
+  });
+});
+
+describe('runWithTransientRetry', () => {
+  const TIMESTAMP_TAIL =
+    'big5-added.json: replacing existing signature\n' +
+    'big5-added.json: A timestamp was expected but was not found.';
+
+  it('recognises the Apple timestamp failure and nothing else', () => {
+    expect(isTransientCodesignFailure(TIMESTAMP_TAIL)).toBe(true);
+    expect(isTransientCodesignFailure('The timestamp service is not available.')).toBe(true);
+    expect(isTransientCodesignFailure('errSecInternalComponent')).toBe(false);
+    expect(isTransientCodesignFailure(undefined)).toBe(false);
+  });
+
+  it('retries a timestamp failure and succeeds on the next attempt', async () => {
+    const attempt = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 1, tail: TIMESTAMP_TAIL })
+      .mockResolvedValueOnce({ status: 0, tail: '' });
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    await runWithTransientRetry(attempt, { sleep, log: () => {} });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry an unrelated failure', async () => {
+    const attempt = vi.fn().mockResolvedValue({ status: 1, tail: 'notarization failed' });
+    const sleep = vi.fn();
+    await expect(
+      runWithTransientRetry(attempt, { label: 'electron-builder', sleep, log: () => {} }),
+    ).rejects.toThrow('electron-builder exited with 1');
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('gives up after maxAttempts timestamp failures', async () => {
+    const attempt = vi.fn().mockResolvedValue({ status: 1, tail: TIMESTAMP_TAIL });
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    await expect(
+      runWithTransientRetry(attempt, { maxAttempts: 3, sleep, log: () => {} }),
+    ).rejects.toThrow('exited with 1');
+    expect(attempt).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
   });
 });

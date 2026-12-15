@@ -7,7 +7,7 @@
  * build and sign; this module decides how a built release reaches the bucket.
  */
 import { readFileSync, existsSync } from 'fs';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { resolve, dirname, join, win32 } from 'path';
 import { fileURLToPath } from 'url';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -118,6 +118,37 @@ export function run(cmd, args, opts = {}) {
     // Throw rather than exit so callers' finally blocks (keychain cleanup) run.
     throw new Error(`${cmd} exited with ${result.status ?? 'signal'}`);
   }
+}
+
+/** Bytes of combined output `runCapturingTail` keeps for the caller to inspect. */
+export const CAPTURED_TAIL_BYTES = 64 * 1024;
+
+/**
+ * Like `run`, but also returns the last `CAPTURED_TAIL_BYTES` of stdout and
+ * stderr so a caller can tell why it failed. Output still streams live, since
+ * a release build runs for many minutes. Never throws on a non-zero exit.
+ *
+ * @returns {Promise<{ status: number | null, tail: string }>}
+ */
+export function runCapturingTail(cmd, args, opts = {}, spawnFn = spawn) {
+  console.log(`\n$ ${cmd} ${args.join(' ')}`);
+  const resolved = resolveCommand(cmd, args);
+  return new Promise((resolvePromise, reject) => {
+    const child = spawnFn(resolved.file, resolved.args, {
+      stdio: ['inherit', 'pipe', 'pipe'],
+      cwd: opts.cwd || ROOT,
+      env: opts.env || process.env,
+    });
+    let tail = '';
+    const keep = (sink) => (chunk) => {
+      sink.write(chunk);
+      tail = (tail + chunk.toString()).slice(-CAPTURED_TAIL_BYTES);
+    };
+    child.stdout.on('data', keep(process.stdout));
+    child.stderr.on('data', keep(process.stderr));
+    child.on('error', reject);
+    child.on('close', (status) => resolvePromise({ status, tail }));
+  });
 }
 
 // ── Update feed publishing ─────────────────────────────────────────────────
