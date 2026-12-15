@@ -4,11 +4,13 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 const getServerAgentSettings = vi.fn();
 const putServerAgentSettings = vi.fn();
 const getServerAgentSkillOptions = vi.fn();
+const listServerAgentOffers = vi.fn();
 vi.mock('../utils/api', () => ({
   api: {
     getServerAgentSettings: (...args: unknown[]) => getServerAgentSettings(...args),
     getServerAgentSkillOptions: (...args: unknown[]) => getServerAgentSkillOptions(...args),
     putServerAgentSettings: (...args: unknown[]) => putServerAgentSettings(...args),
+    listServerAgentOffers: (...args: unknown[]) => listServerAgentOffers(...args),
   },
 }));
 
@@ -70,6 +72,21 @@ describe('ServerAgentPage', () => {
     expect(screen.getByTestId('server-agent-name')).toHaveTextContent('Server Agent');
     fireEvent.click(screen.getByTestId('server-agent-open-settings'));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves offers to the transcript, like the Everything channel', async () => {
+    getServerAgentSettings.mockResolvedValue(settings());
+    listServerAgentOffers.mockResolvedValue({ offers: [] });
+    render(
+      <ServerAgentPage onOpenSettings={() => undefined}>
+        <div data-testid="transcript" />
+      </ServerAgentPage>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('server-agent-name')).toHaveTextContent('Server Agent'),
+    );
+    expect(listServerAgentOffers).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('server-agent-offer')).toBeNull();
   });
 
   it('uses the custom name once loaded', async () => {

@@ -8022,8 +8022,9 @@ function HubApp({
     </>
   );
 
+  // Channels and the Full Hub Server Agent pane share these tools.
   const simpleChatTools = (sessionId: string | null | undefined) => {
-    if (shellMode !== 'simple' || !sessionId) return null;
+    if (!sessionId) return null;
     const closeOtherPanes = (keep: 'artifacts' | 'browser') => {
       setDiffPaneOpenBySession((prev: any) => ({ ...prev, [sessionId]: false }));
       setTerminalPaneOpenBySession((prev: any) => ({ ...prev, [sessionId]: false }));
@@ -8231,8 +8232,8 @@ function HubApp({
           style={{ overflowAnchor: 'none' }}
         >
           <div className="min-w-0 max-w-full" ref={messagesColumnRef}>
-            <SessionForwardDockContext.Provider value={!inChannels}>
-              <SessionForwardInlineContext.Provider value={inChannels}>
+            <SessionForwardDockContext.Provider value={false}>
+              <SessionForwardInlineContext.Provider value={true}>
                 {hubAssistantTranscriptLive &&
                   messages.length === 0 &&
                   !thinking &&
@@ -8258,7 +8259,7 @@ function HubApp({
                         return null;
                       }
                       const proactive =
-                        inChannels && msg.role === 'assistant'
+                        msg.role === 'assistant'
                           ? parseProactiveMessageMetadata(msg.metadata)
                           : null;
                       if (proactive) {
@@ -8315,14 +8316,6 @@ function HubApp({
                       />
                     )}
                     {liveStreamingAssistantTurn}
-                    {!inChannels && (
-                      <SessionForwardDock
-                        chatSessionId={activeSessionId}
-                        agents={agents}
-                        projects={projects}
-                        onOpenSession={handleOpenHandoffSession}
-                      />
-                    )}
                   </>
                 )}
               </SessionForwardInlineContext.Provider>
@@ -8352,7 +8345,7 @@ function HubApp({
             queueLength={(messageQueues[activeSessionId] || []).length}
             agentColor={chatAccentColor}
             skills={skills}
-            consultMode={shellMode !== 'simple'}
+            consultMode={false}
             readOnly={false}
             draftKey={activeSessionId || 'hub'}
             onFileError={(msg: any) => showToast(msg, 'error', 6000)}
@@ -8372,6 +8365,93 @@ function HubApp({
         </div>
       </div>
     </HubChatRefOpenContext.Provider>
+  );
+
+  // SideBar, Agent browser and Artifacts panes for the Server Agent session,
+  // opened from its Actions menu in Channels and in Full Hub alike.
+  const hubAssistantSidePanes = (
+    <>
+      {(hubSessionId || activeSessionId) &&
+        sideBarPaneOpenBySession[hubSessionId || activeSessionId] && (
+          <Suspense fallback={null}>
+            <SessionSideBarPane
+              key={hubSessionId || activeSessionId}
+              parentSessionId={hubSessionId || activeSessionId}
+              agentId={sessionOwnerAgentId || HUB_ASSISTANT_AGENT_ID}
+              agentName={serverAgentName}
+              connected={connected}
+              send={send}
+              onSidebarSessionChange={handleSideBarSessionChange}
+              onClose={() =>
+                setSideBarPaneOpenBySession((prev) => ({
+                  ...prev,
+                  [hubSessionId || activeSessionId]: false,
+                }))
+              }
+            />
+          </Suspense>
+        )}
+      {(hubSessionId || activeSessionId) &&
+        browserPaneOpenBySession[hubSessionId || activeSessionId] === true && (
+          <Suspense
+            fallback={
+              <aside className="hidden lg:flex items-center justify-center shrink-0 border-l border-gray-800 bg-gray-950 w-[640px]">
+                <Loader2 size={18} className="animate-spin text-sky-300" />
+              </aside>
+            }
+          >
+            <SessionBrowserPane
+              key={hubSessionId || activeSessionId}
+              sessionId={hubSessionId || activeSessionId}
+              onClose={() =>
+                setBrowserPaneOpenBySession((prev) => ({
+                  ...prev,
+                  [hubSessionId || activeSessionId]: false,
+                }))
+              }
+            />
+          </Suspense>
+        )}
+      {(hubSessionId || activeSessionId) &&
+        artifactsPaneOpenBySession[hubSessionId || activeSessionId] && (
+          <Suspense
+            fallback={
+              <aside className="hidden lg:flex items-center justify-center shrink-0 border-l border-gray-800 bg-gray-950 w-[420px]">
+                <Loader2 size={18} className="animate-spin text-violet-300" />
+              </aside>
+            }
+          >
+            <SessionArtifactsPane
+              sessionId={hubSessionId || activeSessionId}
+              reloadToken={artifactTickBySession[hubSessionId || activeSessionId] || 0}
+              presentedArtifact={
+                presentedArtifactBySession[hubSessionId || activeSessionId] || null
+              }
+              onPresentedArtifact={(sessionId: any, artifactId: any) =>
+                setPresentedArtifactBySession((prev: any) => {
+                  if (prev[sessionId]?.id !== artifactId) return prev;
+                  const next = { ...prev };
+                  delete next[sessionId];
+                  return next;
+                })
+              }
+              onClose={() =>
+                setArtifactsPaneOpenBySession((prev: any) => ({
+                  ...prev,
+                  [hubSessionId || activeSessionId]: false,
+                }))
+              }
+              onCount={(n: any) =>
+                setArtifactCountBySession((prev: any) =>
+                  prev[hubSessionId || activeSessionId] === n
+                    ? prev
+                    : { ...prev, [hubSessionId || activeSessionId]: n },
+                )
+              }
+            />
+          </Suspense>
+        )}
+    </>
   );
 
   // Every page link (sidebar, top bar More) opens through here.
@@ -9583,86 +9663,7 @@ function HubApp({
                   data-testid="channels-pane"
                 >
                   {hubAssistantChat}
-                  {(hubSessionId || activeSessionId) &&
-                    sideBarPaneOpenBySession[hubSessionId || activeSessionId] && (
-                      <Suspense fallback={null}>
-                        <SessionSideBarPane
-                          key={hubSessionId || activeSessionId}
-                          parentSessionId={hubSessionId || activeSessionId}
-                          agentId={sessionOwnerAgentId || HUB_ASSISTANT_AGENT_ID}
-                          agentName={serverAgentName}
-                          connected={connected}
-                          send={send}
-                          onSidebarSessionChange={handleSideBarSessionChange}
-                          onClose={() =>
-                            setSideBarPaneOpenBySession((prev) => ({
-                              ...prev,
-                              [hubSessionId || activeSessionId]: false,
-                            }))
-                          }
-                        />
-                      </Suspense>
-                    )}
-                  {(hubSessionId || activeSessionId) &&
-                    browserPaneOpenBySession[hubSessionId || activeSessionId] === true && (
-                      <Suspense
-                        fallback={
-                          <aside className="hidden lg:flex items-center justify-center shrink-0 border-l border-gray-800 bg-gray-950 w-[640px]">
-                            <Loader2 size={18} className="animate-spin text-sky-300" />
-                          </aside>
-                        }
-                      >
-                        <SessionBrowserPane
-                          key={hubSessionId || activeSessionId}
-                          sessionId={hubSessionId || activeSessionId}
-                          onClose={() =>
-                            setBrowserPaneOpenBySession((prev) => ({
-                              ...prev,
-                              [hubSessionId || activeSessionId]: false,
-                            }))
-                          }
-                        />
-                      </Suspense>
-                    )}
-                  {(hubSessionId || activeSessionId) &&
-                    artifactsPaneOpenBySession[hubSessionId || activeSessionId] && (
-                      <Suspense
-                        fallback={
-                          <aside className="hidden lg:flex items-center justify-center shrink-0 border-l border-gray-800 bg-gray-950 w-[420px]">
-                            <Loader2 size={18} className="animate-spin text-violet-300" />
-                          </aside>
-                        }
-                      >
-                        <SessionArtifactsPane
-                          sessionId={hubSessionId || activeSessionId}
-                          reloadToken={artifactTickBySession[hubSessionId || activeSessionId] || 0}
-                          presentedArtifact={
-                            presentedArtifactBySession[hubSessionId || activeSessionId] || null
-                          }
-                          onPresentedArtifact={(sessionId: any, artifactId: any) =>
-                            setPresentedArtifactBySession((prev: any) => {
-                              if (prev[sessionId]?.id !== artifactId) return prev;
-                              const next = { ...prev };
-                              delete next[sessionId];
-                              return next;
-                            })
-                          }
-                          onClose={() =>
-                            setArtifactsPaneOpenBySession((prev: any) => ({
-                              ...prev,
-                              [hubSessionId || activeSessionId]: false,
-                            }))
-                          }
-                          onCount={(n: any) =>
-                            setArtifactCountBySession((prev: any) =>
-                              prev[hubSessionId || activeSessionId] === n
-                                ? prev
-                                : { ...prev, [hubSessionId || activeSessionId]: n },
-                            )
-                          }
-                        />
-                      </Suspense>
-                    )}
+                  {hubAssistantSidePanes}
                 </div>
               ) : currentView === 'hub' ||
                 currentView === 'home' ||
@@ -9691,7 +9692,13 @@ function HubApp({
                         setHubMobileTab('agent-settings');
                       }}
                     >
-                      {hubAssistantChat}
+                      <div
+                        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden lg:flex-row"
+                        data-testid="server-agent-pane"
+                      >
+                        {hubAssistantChat}
+                        {hubAssistantSidePanes}
+                      </div>
                     </ServerAgentPage>
                   }
                   agentSettings={

@@ -12,7 +12,13 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (s: any) => s },
 }));
 vi.mock('../components/HubIcon', () => ({ default: () => null }));
-vi.mock('./ChatScreen', () => ({ default: () => 'chat-transcript' }));
+const chatProps = vi.hoisted(() => [] as any[]);
+vi.mock('./ChatScreen', () => ({
+  default: (props: any) => {
+    chatProps.push(props);
+    return 'chat-transcript';
+  },
+}));
 vi.mock('../context/AppContext', () => ({ useApp: () => ({ clearHubChat: vi.fn() }) }));
 
 const api = vi.hoisted(() => ({
@@ -89,6 +95,24 @@ describe('ServerAgentScreen', () => {
     expect(JSON.stringify(r.toJSON())).toContain('chat-transcript');
     act(() => byId(r, 'server-agent-open-settings').props.onPress());
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the transcript in the same ChatScreen mode as Channels', async () => {
+    api.getServerAgentSettings.mockResolvedValue(settings({ name: 'Jarvis' }));
+    chatProps.length = 0;
+    await act(async () => {
+      TestRenderer.create(React.createElement(ServerAgentScreen, { onOpenSettings: vi.fn() }));
+    });
+    await flush();
+    const last = chatProps[chatProps.length - 1];
+    expect(last).toMatchObject({
+      embedded: true,
+      simple: true,
+      simpleServer: true,
+      channels: true,
+      assistantName: 'Jarvis',
+    });
+    expect(typeof last.onClearChat).toBe('function');
   });
 });
 

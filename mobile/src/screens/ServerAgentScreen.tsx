@@ -10,7 +10,6 @@ import { useApp } from '../context/AppContext';
 import { colors } from '../theme/colors';
 import HubIcon from '../components/HubIcon';
 import { ServerAgentSkillsSection } from '../components/ServerAgentSkillsSection';
-import { ServerAgentOffers } from '../components/ServerAgentOffers';
 import { ServerAgentProactiveSection } from '../components/ServerAgentProactiveSection';
 import ChatScreen from './ChatScreen';
 import {
@@ -21,6 +20,7 @@ import {
   useServerAgentLoadError,
   useServerAgentSettings,
 } from '../utils/serverAgentInstance';
+import { SERVER_AGENT_CHAT_MODE } from '../utils/channelsShell';
 
 /**
  * The Server Agent: the user's assistant for everything Agent Hub, acting
@@ -51,9 +51,9 @@ export function ServerAgentScreen({ onOpenSettings }: { onOpenSettings: () => vo
           <HubIcon name="Settings" size={18} color={colors.gray300} />
         </TouchableOpacity>
       </View>
-      <ServerAgentOffers />
       <ChatScreen
-        embedded
+        {...SERVER_AGENT_CHAT_MODE}
+        assistantName={serverAgentDisplayName(settings)}
         onClearChat={() => {
           void clearHubChat();
         }}

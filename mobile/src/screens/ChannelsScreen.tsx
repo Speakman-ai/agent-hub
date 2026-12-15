@@ -24,6 +24,7 @@ import {
   EMPTY_OWNED,
   channelSubtitle,
   channelsAssistantName,
+  SERVER_AGENT_CHAT_MODE,
   channelsForAccount,
   channelsIntentFor,
   initialChannelsIntent,
@@ -381,10 +382,7 @@ export default function ChannelsScreen() {
       </View>
       {active ? (
         <ChatScreen
-          embedded
-          simple
-          simpleServer
-          channels
+          {...SERVER_AGENT_CHAT_MODE}
           assistantName={assistantName}
           focusMessageId={intent.messageId}
           focusRequest={intent.request}
