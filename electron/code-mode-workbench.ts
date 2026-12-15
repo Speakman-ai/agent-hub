@@ -82,6 +82,7 @@ import {
 import { captureSiteOf } from '../shared/utils/devtoolsCapture.js';
 import type { FlowSiteSealer } from './flow-site-seal.js';
 import { routeCodeViewKey, type SessionView } from './code-view-shortcuts.js';
+import { browserTabForLink, editorBaseOf, editorLinkTarget } from './code-mode-editor-links.js';
 import { palette, colors } from '../shared/designTokens.js';
 
 /** Shell keys the surface handles itself; the rest go to `onAppShortcut`. */
@@ -177,15 +178,6 @@ export interface WorkbenchPanel {
   isFocused(): boolean;
 }
 
-function sameOrigin(url: string, origin: string | null): boolean {
-  if (!origin) return false;
-  try {
-    return new URL(url).origin === origin;
-  } catch {
-    return false;
-  }
-}
-
 export function openExternalHttp(url: string): void {
   if (/^https?:\/\//i.test(url)) void electronShell.openExternal(url);
 }
@@ -209,7 +201,7 @@ export function createWorkbench(
   const shellWc = surface.shell;
   const dead = () => surface.isDestroyed();
 
-  let editorOrigin: string | null = null;
+  let editorBase: string | null = null;
   let editorAttached = false;
   let lastStatus: CodeModeStatus = { state: 'resolving' };
   const retryListeners: Array<() => void> = [];
@@ -868,15 +860,41 @@ export function createWorkbench(
     }
   }
 
-  // Links out of the editor go to the browser; the view stays on code-server.
+  // Links out of the editor open in the Browser tab; the view stays on
+  // code-server. A forwarded port (its Open in Browser button, or the
+  // auto-forward open) loads the dev server on loopback without taking the
+  // keyboard from the terminal. Another address the tab refuses goes to the
+  // system browser; a refused port (the app's own server) is left alone.
+  function openEditorLink(url: string): boolean {
+    const target = editorLinkTarget(url, editorBase);
+    if (target.kind === 'stay') return false;
+    if (target.kind === 'ignore' || dead()) return true;
+    const focus = target.port === null;
+    const choice = browserTabForLink(browser.listTabs(), browser.state().activeId, target.url);
+    let opened: { ok: true } | { ok: false; message: string };
+    if ('reuse' in choice) {
+      browser.activate(choice.reuse);
+      opened = browser.navigateTab(choice.reuse, target.url);
+    } else {
+      opened = browser.open(target.url, { newTab: choice.newTab });
+    }
+    if (!opened.ok) {
+      log(`[code-mode] editor link not opened in the browser: ${opened.message}`);
+      if (target.port === null) openExternalHttp(target.url);
+      return true;
+    }
+    if (!browserShown) toggleBrowser(true, focus);
+    if (focus) focusBrowserPage();
+    return true;
+  }
   editor.webContents.setWindowOpenHandler(({ url }) => {
-    if (!sameOrigin(url, editorOrigin)) openExternalHttp(url);
+    openEditorLink(url);
     return { action: 'deny' };
   });
   editor.webContents.on('will-navigate', (e, url) => {
-    if (sameOrigin(url, editorOrigin)) return;
+    if (editorLinkTarget(url, editorBase).kind === 'stay') return;
     e.preventDefault();
-    openExternalHttp(url);
+    openEditorLink(url);
   });
   editor.webContents.on('render-process-gone', (_e, details) => {
     if (dead()) return;
@@ -944,7 +962,7 @@ export function createWorkbench(
       });
     },
     async loadEditor(url: string) {
-      editorOrigin = new URL(url).origin;
+      editorBase = editorBaseOf(url);
       await editor.webContents.loadURL(url);
       if (dead()) return;
       if (!editorAttached) {
