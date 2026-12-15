@@ -27,14 +27,23 @@ describe('hub-mode-prompt', () => {
     expect(text).toContain('agenthub:forward');
     expect(text).toContain('needs one tap from the user');
     expect(text).not.toContain('sessions.sh dispatch');
-    expect(text).toContain('`"mode": "consult"`');
-    expect(text).toContain('Auto Merge (`merge`)');
+    expect(text).toContain('`merge` for Auto Merge');
     expect(text).toContain('Do not build or finalize here');
     expect(text).toContain('google-mail.sh');
     expect(text).toContain('is:unread');
     expect(text).toContain('chat.sh post');
     expect(text).toContain('chat.sh dm');
     expect(text).toContain('@[<label>](card:<cardId>)');
+  });
+
+  it('sets forward card mode from the project defaultSessionMode, never a guessed manual', () => {
+    const text = buildHubModePreamble({});
+    expect(text).toContain("project's `defaultSessionMode` from `server.sh projects`");
+    expect(text).toContain('it is `consult` for a **workflow** project');
+    expect(text).toContain('Never guess `manual`');
+    expect(text).toContain('leave `mode` out and the card starts at the project default');
+    expect(text).toContain('"mode": "<the level they named, else the project defaultSessionMode>"');
+    expect(buildHubModePreamble({ backgroundRun: true })).not.toContain('defaultSessionMode');
   });
 
   it('teaches relay: consult without a tap, build with one, answers come back here', () => {

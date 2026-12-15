@@ -123,6 +123,14 @@ describe('SessionForwardInlineStart', () => {
     expect(inlineStartActionFor(event).label).toBe('Start build and review');
   });
 
+  it("starts a card that named no mode at the project's default, not the carried guess", () => {
+    const defaulted = { ...event, modeDefaulted: true as const };
+    const action = inlineStartActionFor(defaulted, { defaultSessionMode: 'merge' });
+    expect(action).toMatchObject({ mode: 'merge', label: 'Start auto merge' });
+    // Project not loaded yet: keep what the event carried.
+    expect(inlineStartActionFor(defaulted).label).toBe('Start build and review');
+  });
+
   it("keeps Start off, with the reason, for a Local chat's card no local agent can start", () => {
     desktopLocalUi.on = true;
     try {

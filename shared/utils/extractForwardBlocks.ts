@@ -77,6 +77,12 @@ export interface ExtractedForward {
   summary: string;
   prompt: string;
   mode: SessionForwardMode;
+  /**
+   * Set when the block named no known mode. `mode` then holds `manual` only as
+   * a placeholder; consumers that know the target project resolve the card to
+   * its default with {@link forwardSuggestedMode}.
+   */
+  modeDefaulted?: true;
   /** Kanban card the session works, set by an epic manager's forward cards. */
   cardId?: string;
 }
@@ -92,10 +98,40 @@ export function sessionForwardModeLabel(mode: string | null | undefined): string
   return SESSION_FORWARD_MODE_OPTIONS.find((option) => option.value === mode)?.label ?? 'Build';
 }
 
+export function isSessionForwardMode(value: unknown): value is SessionForwardMode {
+  return typeof value === 'string' && (SESSION_FORWARD_MODES as readonly string[]).includes(value);
+}
+
 export function parseSessionForwardMode(value: unknown): SessionForwardMode {
-  return typeof value === 'string' && (SESSION_FORWARD_MODES as readonly string[]).includes(value)
-    ? (value as SessionForwardMode)
+  return isSessionForwardMode(value) ? value : 'manual';
+}
+
+/**
+ * The mode a new session in this project starts at when nobody picks one:
+ * consult for a workflow project, else the project's `defaultSessionMode`
+ * (the caller's default automation level, served on the project), else Build.
+ */
+export function projectDefaultSessionMode(
+  project: { mode?: string | null; defaultSessionMode?: unknown } | null | undefined,
+): SessionForwardMode {
+  if (project?.mode === 'workflow') return 'consult';
+  const stored = project?.defaultSessionMode;
+  return typeof stored === 'string' &&
+    (SESSION_FORWARD_BUILD_MODES as readonly string[]).includes(stored)
+    ? (stored as SessionForwardMode)
     : 'manual';
+}
+
+/**
+ * The mode a forward card suggests: the one its block named, or the target
+ * project's default when the block named none or an unknown one.
+ */
+export function forwardSuggestedMode(
+  forward: Pick<ExtractedForward, 'mode' | 'modeDefaulted'>,
+  project: { mode?: string | null; defaultSessionMode?: unknown } | null | undefined,
+): SessionForwardMode {
+  if (!forward.modeDefaulted || !project) return forward.mode;
+  return projectDefaultSessionMode(project);
 }
 
 /**
@@ -230,6 +266,7 @@ function normalizeForward(value: unknown): ExtractedForward | null {
     summary,
     prompt: clip(prompt, MAX_PROMPT),
     mode: parseSessionForwardMode(row.mode),
+    ...(isSessionForwardMode(row.mode) ? {} : { modeDefaulted: true as const }),
     ...(CARD_ID_RE.test(cardId) ? { cardId } : {}),
   };
 }

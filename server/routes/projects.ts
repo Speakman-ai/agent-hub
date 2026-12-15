@@ -83,6 +83,7 @@ import {
   type FinalizeAutomationLevel,
 } from '../finalize/automation.js';
 import {
+  getProjectDefaultSessionMode,
   getUserProjectDefaultFinalizeAutomation,
   setUserProjectDefaultFinalizeAutomation,
 } from '../user-project-settings.js';
@@ -1164,8 +1165,10 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     const projects = filterVisibleProjects(getProjects(), caller).filter(
       (p) => !isInternalSystemProject(p),
     );
+    const userId = (req as AuthenticatedRequest).authUserId ?? null;
     const enriched = projects.map((p) => ({
       ...p,
+      defaultSessionMode: getProjectDefaultSessionMode(stmts, userId, p),
       agents: p.agents.map((a) => {
         const sessions = stmts.getSessions.all(a.id) as Array<{ id: string; updated_at: string }>;
         let lastActivity: string | null = null;
@@ -1619,7 +1622,11 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
   const getProjectSettings = (req: Request, res: Response) => {
     const project = findProject(req.params.projectId as string);
     if (!project) return res.status(404).json({ error: 'Project not found' });
-    res.json(project);
+    const userId = (req as AuthenticatedRequest).authUserId ?? null;
+    res.json({
+      ...project,
+      defaultSessionMode: getProjectDefaultSessionMode(stmts, userId, project),
+    });
   };
   router.get('/api/projects/:projectId', getProjectSettings);
   router.get('/api/projects/:projectId/settings', getProjectSettings);

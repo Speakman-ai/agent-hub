@@ -73,3 +73,21 @@ export function setUserProjectDefaultFinalizeAutomation(
     level,
   );
 }
+
+/** A session mode a new session in a project starts at when nobody picks one. */
+export type ProjectDefaultSessionMode = FinalizeAutomationLevel | 'consult';
+
+/**
+ * The caller's default session mode for a project, served on the project as
+ * `defaultSessionMode` so the Server Agent and forward cards read one value:
+ * consult for a workflow project (it has no build levels), else the caller's
+ * stored default automation level, else `manual` (Build).
+ */
+export function getProjectDefaultSessionMode(
+  stmts: Stmts,
+  userId: string | null | undefined,
+  project: { id: string; mode?: string | null },
+): ProjectDefaultSessionMode {
+  if (project.mode === 'workflow') return 'consult';
+  return getUserProjectDefaultFinalizeAutomation(stmts, userId, project.id) ?? 'manual';
+}

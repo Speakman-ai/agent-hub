@@ -146,3 +146,36 @@ describe('new sessions inherit the per-user project default', () => {
     expect(res.body.finalize_automation).toBe('manual');
   });
 });
+
+describe('defaultSessionMode on the project', () => {
+  it('is manual until the caller picks a default, then follows it on both reads', async () => {
+    const project = await createProject();
+    const before = await request.get(`/api/projects/${project.id}`).expect(200);
+    expect(before.body.defaultSessionMode).toBe('manual');
+
+    await request
+      .put(`/api/projects/${project.id}/user-settings`)
+      .send({ defaultFinalizeAutomation: 'review' })
+      .expect(200);
+
+    const one = await request.get(`/api/projects/${project.id}`).expect(200);
+    expect(one.body.defaultSessionMode).toBe('review');
+    const settings = await request.get(`/api/projects/${project.id}/settings`).expect(200);
+    expect(settings.body.defaultSessionMode).toBe('review');
+    const list = await request.get('/api/projects').expect(200);
+    const listed = (list.body as Array<{ id: string; defaultSessionMode?: string }>).find(
+      (p) => p.id === project.id,
+    );
+    expect(listed?.defaultSessionMode).toBe('review');
+  });
+
+  it('is consult for a workflow project, whatever the stored level', async () => {
+    const project = await createProject({ mode: 'workflow' });
+    await request
+      .put(`/api/projects/${project.id}/user-settings`)
+      .send({ defaultFinalizeAutomation: 'merge' })
+      .expect(200);
+    const res = await request.get(`/api/projects/${project.id}`).expect(200);
+    expect(res.body.defaultSessionMode).toBe('consult');
+  });
+});
