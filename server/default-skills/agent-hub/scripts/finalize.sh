@@ -16,6 +16,12 @@
 #   output <stepIndex> [runId]   Full log lines for one step. runId defaults
 #                                to the latest run for this session.
 #   raw                          Raw JSON of the latest-run endpoint.
+#   readiness <sessionId>        Whether Finalize may start for that session now,
+#                                with every blocker. Exit 3 when not ready.
+#   start <sessionId> [--mode full|checks|review]
+#                                Read readiness, refuse (exit 3) unless ready,
+#                                then start Finalize on that session. Works on any
+#                                session the caller owns, not only this one.
 #
 # Env (resolved by _common.sh / ah-api.sh):
 #   AGENT_HUB_SESSION_ID   required — the session whose run you are reading.
@@ -29,6 +35,8 @@
 # Endpoints wrapped:
 #   GET /api/sessions/:sessionId/finalize-runs/latest
 #   GET /api/projects/:projectId/finalize/:runId/steps/:stepIndex/output
+#   GET /api/sessions/:sessionId/finalize-readiness
+#   POST /api/projects/:projectId/sessions/:sessionId/finalize
 
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -156,6 +164,32 @@ for s in (d.get("steps") or []):
 PY
 }
 
+# Session ids go into the URL path; refuse anything that could change it.
+_check_sid() {
+  [[ "$1" =~ ^[A-Za-z0-9._:-]+$ ]] || usage_die "invalid session id: $1"
+}
+
+# Print a readiness JSON file as text. Exit status 0 when ready, 3 when not.
+# With a second argument, also print `projectId=<id>` last for the caller.
+_print_readiness() {
+  python3 - "$@" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+print(f'session {d.get("sessionId")}  project={d.get("projectId")}  branch={d.get("branch")}  base={d.get("baseBranch")}')
+print(f'level={d.get("finalizeAutomation")}  turnRunning={d.get("turnRunning")}  latestRun={(d.get("latestRun") or {}).get("status")}')
+if d.get("ready"):
+    print("READY: Finalize may start.")
+else:
+    print("NOT READY:")
+    for b in d.get("blockers") or []:
+        print(f'  - {b.get("code")}: {b.get("message")}')
+if len(sys.argv) > 2:
+    print(f'projectId={d.get("projectId") or ""}')
+sys.exit(0 if d.get("ready") else 3)
+PY
+}
+
 cmd="${1:-help}"
 shift || true
 
@@ -209,6 +243,52 @@ case "$cmd" in
     _latest_json
     ;;
 
+  readiness)
+    _need_python
+    sid="${1:-}"
+    [[ -n "$sid" ]] || usage_die "usage: finalize.sh readiness <sessionId>"
+    _check_sid "$sid"
+    tmp="$(_json_tmp)"
+    trap 'rm -f "$tmp"' EXIT
+    hub_api GET "/api/sessions/$sid/finalize-readiness" > "$tmp"
+    _print_readiness "$tmp"
+    ;;
+
+  start)
+    _need_python
+    sid="${1:-}"
+    [[ -n "$sid" ]] || usage_die "usage: finalize.sh start <sessionId> [--mode full|checks|review]"
+    _check_sid "$sid"
+    shift
+    mode="full"
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --mode) mode="${2:-}"; shift 2 || usage_die "--mode needs a value" ;;
+        *) usage_die "unknown option: $1" ;;
+      esac
+    done
+    case "$mode" in
+      full|checks|review) ;;
+      *) usage_die "--mode must be one of: full, checks, review" ;;
+    esac
+    tmp="$(_json_tmp)"
+    trap 'rm -f "$tmp"' EXIT
+    hub_api GET "/api/sessions/$sid/finalize-readiness" > "$tmp"
+    set +e
+    report="$(_print_readiness "$tmp" with-project)"
+    ready=$?
+    set -e
+    printf '%s\n' "$report" | grep -v '^projectId='
+    if [[ $ready -ne 0 ]]; then
+      echo "Not starting Finalize." >&2
+      exit 3
+    fi
+    project="$(printf '%s\n' "$report" | sed -n 's/^projectId=//p')"
+    [[ -n "$project" ]] || usage_die "could not resolve the session's project"
+    hub_api POST "/api/projects/$project/sessions/$sid/finalize" -d "{\"mode\":\"$mode\"}"
+    echo
+    ;;
+
   help|-h|--help|'')
     cat <<EOF
 usage: finalize.sh <subcommand> [args]
@@ -217,10 +297,13 @@ usage: finalize.sh <subcommand> [args]
   failed [runId]              full logs for EVERY failed step of the latest run
   output <stepIndex> [runId]  full logs for one step (runId defaults to latest)
   raw                         raw JSON of the latest-run endpoint
+  readiness <sessionId>       may Finalize start for that session? (exit 3 if not)
+  start <sessionId> [--mode full|checks|review]
+                              start Finalize on that session once it is ready
 
 A spawned agent has no web session strip — this is how you read why a
-Finalize step failed. Requires AGENT_HUB_SESSION_ID; output/failed also
-require PROJECT_ID.
+Finalize step failed. latest/failed/output/raw read AGENT_HUB_SESSION_ID;
+output/failed also require PROJECT_ID. readiness/start take the session id.
 EOF
     ;;
 

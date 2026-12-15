@@ -42,7 +42,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Router, Request, Response } from 'express';
-import type { AuthenticatedRequest } from '../auth.js';
+import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
 import { userCanReadSession, userOwnsSession } from '../session-ownership.js';
 import type {
   FinalizeRunMode,
@@ -433,14 +433,15 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     session: SessionRow,
   ): { status: number; body: Record<string, unknown> } | null => {
     if (!desktopRunnerTarget(session)) return null;
-    const areq = req as AuthenticatedRequest;
     const rawMachine = (req.body as { machineId?: unknown } | undefined)?.machineId;
     const rawEngine = (req.body as { reviewerEngine?: unknown } | undefined)?.reviewerEngine;
     const started = startDesktopFinalizeHandoff(deps, {
       project,
       card,
       session,
-      userId: areq.authViaApiKey ? null : (areq.authUserId ?? null),
+      // Person-only, like the button on that machine: an agent's key carries
+      // the owner's id but is not them, and the machine id is client-supplied.
+      userId: desktopCallerUserId(req),
       clientMachineId: typeof rawMachine === 'string' ? rawMachine : null,
       mode: parseFinalizeModeFromBody(req.body),
       reviewerEngine: isMachineReviewEngine(rawEngine) ? rawEngine : null,

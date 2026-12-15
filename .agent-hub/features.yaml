@@ -2135,3 +2135,25 @@ features:
       - client/src/components/SuggestedReplies.tsx
       - mobile/src/components/SuggestedReplies.tsx
       - server/hub-mode-prompt.ts
+  - id: server-agent-session-control
+    name: Server Agent session control
+    aliases: [stop a session from chat, finalize from the server agent, change session level, sessions.sh cancel, finalize.sh start]
+    description: "When the user asks, the Server Agent changes a project session's level (Build, Build and Review, Build and Push, Auto Merge, Consult), stops its running turn, and starts Finalize, on sessions the user owns. It acts on the session the user named and links it. Before Finalize it reads readiness and refuses on uncommitted changes, a branch behind its base, a running turn or an open or parked run, nothing to ship, or a session on a desktop machine (whose Finalize starts only from the desktop app there). Setting Push or Auto Merge, and Finalize on a session at either level, waits for an approval card. A background run does none of this unless its brief asks. REST: POST /api/sessions/<id>/cancel (the Stop button's handler) and GET /api/sessions/<id>/finalize-readiness, both owner only."
+    route: /#/hub
+    steps:
+      - In the Server Agent, ask it to stop a named session that is running
+      - Ask it to switch that session to Build and Review
+      - Ask it to finalize a session with committed work that is current with main
+      - Ask it to set a session to Auto Merge and answer the approval card
+      - POST /api/sessions/<id>/cancel and GET /api/sessions/<id>/finalize-readiness as the owner, then as another user
+    proof:
+      - The named session stops streaming and its queue clears; the assistant replies with the session link
+      - The session's level picker shows the new level without a reload
+      - A session with uncommitted changes or behind main is refused with the reason, and no Finalize run starts
+      - Auto Merge is set only after Allow on the approval card
+      - Another user's request answers 404 Session not found
+    paths:
+      - server/finalize/session-readiness.ts
+      - server/hub-mode-prompt.ts
+      - server/default-skills/agent-hub/scripts/sessions.sh
+      - server/default-skills/agent-hub/scripts/finalize.sh

@@ -52,7 +52,11 @@ const failedRun = (usableEngines: string[]) => ({
   }),
 });
 
-function makeApp(session: Record<string, unknown>, latestRun: unknown) {
+function makeApp(
+  session: Record<string, unknown>,
+  latestRun: unknown,
+  caller: Record<string, unknown> = {},
+) {
   const stmts = {
     getKanbanCard: {
       get: vi.fn(() => ({ id: 'card-1', board_id: 'board-1', session_id: 'sess-1' })),
@@ -73,6 +77,10 @@ function makeApp(session: Record<string, unknown>, latestRun: unknown) {
   } as unknown as RouteDeps;
   const app = express();
   app.use(express.json());
+  app.use((req, _res, next) => {
+    Object.assign(req, caller);
+    next();
+  });
   app.use(createFinalizeRoutes(deps));
   return app;
 }
@@ -152,5 +160,28 @@ describe('Finalize start with reviewerEngine', () => {
     expect(res.status).toBe(202);
     expect(res.body.status).toBe('handing_off');
     expect(startDesktopFinalizeHandoff.mock.calls[0]![1].reviewerEngine).toBeNull();
+  });
+});
+
+describe('desktop-run Finalize hand-off caller', () => {
+  it("hands the signed-in owner's id to the hand-off", async () => {
+    const app = makeApp(desktopSession, undefined, {
+      authUserId: 'u-1',
+      authViaPersonLogin: true,
+    });
+    await post(app, { machineId: 'mac-1' }).expect(202);
+    expect(startDesktopFinalizeHandoff.mock.calls[0]![1].userId).toBe('u-1');
+  });
+
+  it("passes no user for an agent's spawn key, though it carries the owner's id", async () => {
+    // The hand-off refuses a null user, so an agent such as the Server Agent
+    // cannot move a session off its owner's machine by naming its machine id.
+    const app = makeApp(desktopSession, undefined, {
+      authUserId: 'u-1',
+      authViaUserApiKey: true,
+      authSpawnSessionId: 'hub-assistant-session',
+    });
+    await post(app, { machineId: 'mac-1' });
+    expect(startDesktopFinalizeHandoff.mock.calls[0]![1].userId).toBeNull();
   });
 });

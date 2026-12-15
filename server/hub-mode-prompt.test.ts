@@ -28,7 +28,7 @@ describe('hub-mode-prompt', () => {
     expect(text).toContain('needs one tap from the user');
     expect(text).not.toContain('sessions.sh dispatch');
     expect(text).toContain('`merge` for Auto Merge');
-    expect(text).toContain('Do not build or finalize here');
+    expect(text).toContain('Do not build here');
     expect(text).toContain('google-mail.sh');
     expect(text).toContain('is:unread');
     expect(text).toContain('chat.sh post');
@@ -56,6 +56,34 @@ describe('hub-mode-prompt', () => {
     expect(text).toContain('launches a real build session');
     expect(text).toContain('## Relay update');
     expect(text).toContain('never has to open a project session');
+  });
+
+  it('lets the channel manage a session the user names, behind readiness and approval', () => {
+    const text = buildHubModePreamble({});
+    expect(text).toContain('### Managing project sessions');
+    expect(text).toContain('sessions.sh set-mode <sessionId> <level>');
+    expect(text).toContain('sessions.sh cancel <sessionId>');
+    expect(text).toContain('finalize.sh readiness <sessionId>');
+    expect(text).toContain('finalize.sh start <sessionId>');
+    // Act on the exact session, and link it.
+    expect(text).toContain('Act only on the session the user named');
+    expect(text).toContain('@[<session name>](session:<sessionId>)');
+    // Pushing or merging waits for the person.
+    expect(text).toContain('"tool":"approval","op":"request"');
+    expect(text).toContain('Never push, merge or delete a session yourself');
+    // The old blanket refusal is gone, so the two cannot contradict.
+    expect(text).not.toContain('never invoke Finalize');
+    expect(text).not.toMatch(/open PRs, push, or Finalize/);
+  });
+
+  it('gives a background run the session powers only when its brief asks', () => {
+    const text = buildHubModePreamble({ backgroundRun: true });
+    expect(text).toContain('### Managing project sessions');
+    expect(text).toContain(
+      'unless the task text explicitly asks for that action on a named session',
+    );
+    expect(text).toContain('finalize.sh readiness <sessionId>');
+    expect(text).not.toContain('never invoke Finalize');
   });
 
   it('keeps the channel focus line', () => {

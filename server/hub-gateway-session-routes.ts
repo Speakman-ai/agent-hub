@@ -22,6 +22,8 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'PATCH /api/sessions/:sessionId': 'hub',
   'DELETE /api/sessions/:sessionId': 'hub',
   'PUT /api/sessions/:sessionId/ask-mode': 'hub',
+  // Same as the chat socket's cancel frame, which a runner row forwards to the Hub.
+  'POST /api/sessions/:sessionId/cancel': 'hub',
   'PUT /api/sessions/:sessionId/computer-tool': 'hub',
   'PATCH /api/sessions/:sessionId/correction-check': 'hub',
   'PUT /api/sessions/:sessionId/engine': 'hub',
@@ -81,6 +83,7 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'POST /api/sessions/:sessionId/ship': 'hub',
   'POST /api/sessions/:sessionId/discard-changes': 'hub',
   'GET /api/sessions/:sessionId/finalize-runs/latest': 'hub',
+  'GET /api/sessions/:sessionId/finalize-readiness': 'hub',
   'GET /api/sessions/:sessionId/finalize-ship-gate': 'hub',
   'GET /api/sessions/:sessionId/finalize-ship-state': 'hub',
   'POST /api/sessions/:sessionId/finalize/dispute-ruling': 'hub',
