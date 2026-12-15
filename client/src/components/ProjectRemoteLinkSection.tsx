@@ -360,7 +360,11 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
               </div>
             )}
             <div className="text-gray-500">
-              Git remote <code>{link.gitRemoteName}</code>
+              {link.gitRemoteName && (
+                <>
+                  Git remote <code>{link.gitRemoteName}</code>
+                </>
+              )}
               {(!linkedHub || linkedHub.status === 'signed_out') && (
                 <span className="ml-2 text-amber-300">
                   {linkedHub ? 'Signed out of this Hub' : 'This Hub was removed'}
@@ -368,15 +372,18 @@ function ProjectRemoteLinkControls({ project, onProjectsChange, showToast }: any
               )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => doUnlink()}
-            disabled={mutating !== null}
-            className="rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50"
-            data-testid="project-remote-unlink"
-          >
-            Unlink
-          </button>
+          {/* A Hub project with no folder here has nothing local to keep. */}
+          {(!link.gateway || !!project.cwd) && (
+            <button
+              type="button"
+              onClick={() => doUnlink()}
+              disabled={mutating !== null}
+              className="rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50"
+              data-testid="project-remote-unlink"
+            >
+              Unlink
+            </button>
+          )}
         </div>
       ) : hubs.length === 0 ? (
         <p className="text-xs text-gray-400" data-testid="project-remote-link-no-hubs">

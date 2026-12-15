@@ -8,6 +8,9 @@ import {
   type RemoteHub,
   type RemoteHubBridge,
 } from '../remote-hubs.js';
+import type { HubProjectSyncDeps } from '../hub-project-sync.js';
+import type { RemoteProjectEntry } from '../remote-project-link.js';
+import type { Project } from '../types.js';
 
 const SECRET = 'ahub_thisshouldneverleave000';
 
@@ -379,5 +382,68 @@ describe('local remote hubs routes', () => {
     requestMock.mockRejectedValueOnce(new RemoteHubBridgeError('unknown_hub', 'No remote Hub'));
     const res = await request(makeApp()).delete('/api/local/remote-hubs/nope');
     expect(res.status).toBe(404);
+  });
+});
+
+describe('sign-in brings in the Hub projects', () => {
+  function projectSyncDeps(projects: Project[], entries: RemoteProjectEntry[]): HubProjectSyncDeps {
+    return {
+      getProjects: () => projects,
+      saveProjects: vi.fn(),
+      broadcast: vi.fn(),
+      idTaken: (id) => projects.some((p) => p.id === id),
+      buildProject: (row) => ({ id: row.id, name: row.name, cwd: row.cwd, ahw: '', agents: [] }),
+      removeProjectData: vi.fn(),
+      busySessionIds: () => [],
+      listHubs: async () => [hub],
+      listEntries: async () => entries,
+      infoOf: async (_hub, entry) => ({
+        id: entry.id,
+        name: String(entry.name ?? entry.id),
+        source: 'hub',
+        hosted: true,
+        cloneUrl: null,
+        githubRepo: null,
+        devAgentId: null,
+      }),
+    };
+  }
+
+  it('answers the sign-in with what it imported, and a later sync finds nothing new', async () => {
+    const projects: Project[] = [];
+    const hubProjects = projectSyncDeps(projects, [
+      { id: 'alpha', name: 'Alpha' },
+      { id: 'beta', name: 'Beta' },
+    ]);
+    const app = express();
+    app.use(express.json());
+    app.use(createLocalRemoteHubsRoutes({ broadcast, onKeyChanged, hubProjects }));
+
+    const signIn = await request(app)
+      .post('/api/local/remote-hubs')
+      .send({ source: 'login', url: 'https://hub.example.com' });
+    expect(signIn.status).toBe(201);
+    expect(signIn.body.sync).toMatchObject({ hubId: 'h1', added: ['alpha', 'beta'] });
+    expect(projects.map((p) => p.id)).toEqual(['alpha', 'beta']);
+
+    const again = await request(app).post('/api/local/remote-hubs/h1/sync');
+    expect(again.status).toBe(200);
+    expect(again.body.added).toEqual([]);
+    expect(projects).toHaveLength(2);
+  });
+
+  it('keeps the sign-in when the sync fails', async () => {
+    const hubProjects = projectSyncDeps([], []);
+    hubProjects.listEntries = async () => {
+      throw new Error('down');
+    };
+    const app = express();
+    app.use(express.json());
+    app.use(createLocalRemoteHubsRoutes({ broadcast, onKeyChanged, hubProjects }));
+    const res = await request(app)
+      .post('/api/local/remote-hubs')
+      .send({ source: 'login', url: 'https://hub.example.com' });
+    expect(res.status).toBe(201);
+    expect(res.body.sync).toBeNull();
   });
 });

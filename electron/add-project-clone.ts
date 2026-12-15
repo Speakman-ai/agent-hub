@@ -1,8 +1,8 @@
 /**
- * Clone for the Add project dialog (From a Hub, "Clone into a folder"): the
+ * Clone for a Hub project's "Clone into a folder" in project settings: the
  * page names a saved Hub and one of its projects; main asks where to clone,
  * reads where the repo lives from the local server, and clones it there. The
- * page gets the folder back and adds the project with it. Keys stay in main.
+ * page gets the folder back and links it to the project. Keys stay in main.
  */
 import { noRepoMessage, type RepoSource } from './hub-repo-clone.js';
 import type { HubRecordLike, RemoteRepoSourceInfo } from './local-session-bridge.js';

@@ -91,7 +91,7 @@ export default function ProjectSwitcher({
   /** `afterSignIn`: the project's Hub was just signed in, so its project data may be stale. */
   onSelect: (projectId: string, opts?: { afterSignIn?: boolean }) => void;
   onAddProject?: () => void;
-  /** Desktop: opens Add project on the From a Hub step for this Hub URL. */
+  /** Desktop: opens Add project on the Add a Hub step for this Hub URL. */
   onAddFromHub?: (hubUrl: string) => void;
   /** Saves a new project order (every project id); adds Move up / down to each row menu. */
   onReorder?: (projectIds: string[]) => void;
@@ -556,7 +556,7 @@ export default function ProjectSwitcher({
             className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-400 hover:bg-gray-700/30 hover:text-white"
           >
             <Plus size={12} />
-            Add from this Hub
+            Load projects from this Hub
           </button>
         )}
       </div>

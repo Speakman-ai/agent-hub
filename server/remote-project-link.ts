@@ -288,7 +288,7 @@ export function githubRepoOfProject(entry: {
   return typeof entry.repoUrl === 'string' ? parseGithubRepoUrl(entry.repoUrl) : null;
 }
 
-async function findHub(hubId: string): Promise<RemoteHub> {
+export async function findHub(hubId: string): Promise<RemoteHub> {
   const bridge = getRemoteHubBridge();
   if (!bridge.available()) {
     throw new ProjectLinkError('unavailable', 503, 'Remote Hubs need the Agent Hub desktop app.');
@@ -354,6 +354,35 @@ export async function fetchRemoteProjectInfo(
       `No project "${remoteProjectId}" on ${hub.url} that you can see.`,
     );
   }
+  return remoteProjectInfoFromEntry(hub, entry);
+}
+
+/** A remote Hub project list entry, as `GET /api/projects` returns it. */
+export interface RemoteProjectEntry {
+  id: string;
+  name?: unknown;
+  githubRepo?: unknown;
+  repoUrl?: unknown;
+  agents?: unknown;
+}
+
+/** Project list of a remote Hub. Throws rather than answer an empty list for a bad reply. */
+export async function listRemoteProjectEntries(hub: RemoteHub): Promise<RemoteProjectEntry[]> {
+  const list = await remoteJson(hub, '/api/projects');
+  if (!Array.isArray(list)) {
+    throw new ProjectLinkError('unreachable', 502, 'The Hub did not answer with a project list.');
+  }
+  return list.filter(
+    (p): p is RemoteProjectEntry => !!p && typeof (p as { id?: unknown }).id === 'string',
+  );
+}
+
+/** Name and repo source of one entry of a remote Hub's project list. */
+export async function remoteProjectInfoFromEntry(
+  hub: RemoteHub,
+  entry: RemoteProjectEntry,
+): Promise<RemoteProjectInfo> {
+  const remoteProjectId = entry.id;
   const status = (await remoteJson(
     hub,
     `/api/projects/${encodeURIComponent(remoteProjectId)}/git-host`,
@@ -1122,7 +1151,7 @@ export async function unlinkWithDownload(
   }
 }
 
-// ── create a linked project (Add project, From a Hub) ─────────────────────
+// ── create a linked project, or attach a folder to one ───────────────────
 
 export interface CreateLinkedInput {
   hubId: string;
@@ -1159,7 +1188,7 @@ export interface CreateLinkedDeps extends LinkDeps {
   buildProject: (row: NewLinkedProjectRow) => Project;
 }
 
-function sameHub(link: ProjectRemoteLink, hub: RemoteHub): boolean {
+export function sameHub(link: ProjectRemoteLink, hub: Pick<RemoteHub, 'id' | 'url'>): boolean {
   if (link.hubId && link.hubId === hub.id) return true;
   return gitRemoteKey(link.hubUrl) !== null && gitRemoteKey(link.hubUrl) === gitRemoteKey(hub.url);
 }
@@ -1220,9 +1249,18 @@ export function createLinkedProject(
   deps: CreateLinkedDeps,
   input: CreateLinkedInput,
 ): Promise<{ project: Project; created: boolean }> {
-  // One at a time: the duplicate and folder checks hold across the awaited
-  // Hub and git calls only if no other add mutates the list meanwhile.
-  const run = createQueue.then(() => createLinkedProjectNow(deps, input));
+  return serializeLinkedProjectWrite(() => createLinkedProjectNow(deps, input));
+}
+
+let createQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Run `fn` after every earlier linked-project add, sync or folder change. The
+ * duplicate and folder checks hold across the awaited Hub and git calls only
+ * if no other write mutates the project list meanwhile.
+ */
+export function serializeLinkedProjectWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = createQueue.then(fn);
   createQueue = run.then(
     () => undefined,
     () => undefined,
@@ -1230,7 +1268,16 @@ export function createLinkedProject(
   return run;
 }
 
-let createQueue: Promise<void> = Promise.resolve();
+/** Id for a new local row holding a Hub project, and its dev agent id when the Hub's is free. */
+export function newLinkedRowIds(
+  info: Pick<RemoteProjectInfo, 'id' | 'devAgentId'>,
+  idTaken: (id: string) => boolean,
+): { id: string; agentId: string | null } {
+  const id = projectIdFor(info.id, idTaken);
+  const agentId =
+    info.devAgentId && info.devAgentId !== id && !idTaken(info.devAgentId) ? info.devAgentId : null;
+  return { id, agentId };
+}
 
 async function createLinkedProjectNow(
   deps: CreateLinkedDeps,
@@ -1305,11 +1352,7 @@ async function createLinkedProjectNow(
     project = existing;
     created = false;
   } else {
-    const id = projectIdFor(info.id, deps.idTaken);
-    const agentId =
-      info.devAgentId && info.devAgentId !== id && !deps.idTaken(info.devAgentId)
-        ? info.devAgentId
-        : null;
+    const { id, agentId } = newLinkedRowIds(info, deps.idTaken);
     project = deps.buildProject({
       id,
       name: info.name,

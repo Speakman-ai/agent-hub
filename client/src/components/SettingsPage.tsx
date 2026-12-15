@@ -12,6 +12,7 @@ import AppUpdatesCard from './AppUpdatesCard';
 import { useState, useEffect, useRef, useMemo, Component, type ReactNode } from 'react';
 import ProjectWorkInPlaceToggle from './ProjectWorkInPlaceToggle';
 import ProjectRemoteLinkSection from './ProjectRemoteLinkSection';
+import ProjectLocalFolderSection from './ProjectLocalFolderSection';
 import ProjectAskBeforeCommandsToggle from './ProjectAskBeforeCommandsToggle';
 import ProjectSyncDefaultBranchToggle from './ProjectSyncDefaultBranchToggle';
 import ProjectSetupFollowups from './ProjectSetupFollowups';
@@ -1276,6 +1277,12 @@ export function ProjectsSection({
             />
 
             <ProjectRemoteLinkSection
+              project={p}
+              onProjectsChange={onProjectsChange}
+              showToast={showToast}
+            />
+
+            <ProjectLocalFolderSection
               project={p}
               onProjectsChange={onProjectsChange}
               showToast={showToast}

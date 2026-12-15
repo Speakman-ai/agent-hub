@@ -46,7 +46,7 @@ features:
       - Open a row's options menu and choose Move up or Move down, or the arrow buttons on the row on mobile
       - Expand an agent in the sidebar and press + on its Cloud or Local section
       - Click Add project at the bottom of the list
-      - In the desktop app, press Sign in on a signed-out Hub's header, or Add from this Hub under a signed-in Hub with no projects
+      - In the desktop app, press Sign in on a signed-out Hub's header, or Load projects from this Hub under a signed-in Hub with no projects
       - In the desktop app, click a project marked Needs login
       - In the desktop app, relaunch while the last project's Hub is signed out or offline
     proof:
@@ -55,7 +55,7 @@ features:
       - Move up and Move down change the project's place within its group
       - Groups appear in your order with Ungrouped last; a new label shows as its own group
       - In the desktop app, Local comes first, then each Hub header (saved label or host) with Signed in, Offline or a Sign in button; a signed-out Hub's projects stay listed with Needs login, an offline Hub's with Offline, and the markers clear once Sign in finishes
-      - Add from this Hub opens Add project on the From a Hub step with that Hub filled in
+      - Load projects from this Hub opens Add project on the Add a Hub step with that Hub filled in, and brings in every project of that Hub
       - Clicking a Needs login project shows one Sign in to <Hub> dialog and opens the Hub's login window; after signing in the project opens, and Cancel keeps the current project
       - When a Hub rejects the key while a project of it is in use, one Sign in to <Hub> dialog appears however many requests fail, and stays closed after Cancel until you sign in yourself
       - A relaunch with the last project's Hub signed out or offline opens the most recent local project (or the start screen when there is none); that Hub project opens on its own once its Hub is signed in again
@@ -681,6 +681,27 @@ features:
       - server/routes/local-remote-hubs.ts
       - server/routes/local-remote-hubs.openapi.ts
       - client/src/components/RemoteHubsSection.tsx
+  - id: hub-project-sync
+    name: Add a Hub (desktop app brings in every Hub project)
+    aliases: [add a hub, hub project sync, all hub projects, link local folder, project folder]
+    description: Desktop app in local mode only. Add project, Add a Hub signs in to a Hub (or reuses the saved sign-in) and brings every project the person can see there into the app as a Hub project with no folder; there is no per-project add. The same sync runs after any sign-in or successful Re-verify, and every 10 minutes. Renames on the Hub carry over unless the local name was changed. A Hub project the person can no longer see is removed when it has no folder and no work in flight; one with a folder stays. Removing the Hub in Remote Hubs drops its folderless projects. Project settings, Folder on this computer links an existing checkout or a fresh clone to a Hub project (same git remote check as linking), and Remove folder lets go of it without touching the files.
+    route: /#/settings
+    steps:
+      - Run the desktop app (Electron, local mode), click Add project at the bottom of the project switcher, choose Add a Hub, enter the Hub URL and sign in
+      - Open a Hub project's settings and use Folder on this computer, Use an existing checkout or Clone into a folder
+      - Click Remove folder on a Hub project with a folder
+    proof:
+      - After sign-in the dialog closes, a toast says how many projects were added, and the Hub's section in the switcher lists all its projects
+      - A project created on the Hub appears within 10 minutes without any action; one deleted on the Hub disappears if it had no folder
+      - After linking a checkout, Folder on this computer shows its path and Local sessions run in it
+      - Remove folder keeps the project and its Hub board, wiki and sessions; the folder's files are unchanged
+      - POST /api/local/remote-hubs/<id>/sync answers the added, renamed, removed and skipped ids
+    paths:
+      - server/hub-project-sync.ts
+      - server/routes/local-remote-hubs.ts
+      - server/routes/local-project-link.ts
+      - client/src/components/AddProjectDialog.tsx
+      - client/src/components/ProjectLocalFolderSection.tsx
   - id: desktop-network-access
     name: Desktop network access and pairing
     aliases:

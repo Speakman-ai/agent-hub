@@ -223,6 +223,30 @@ registerPath({
 
 registerPath({
   method: 'delete',
+  path: '/api/local/projects/{projectId}/folder',
+  tags: ['Local'],
+  summary: "Let go of a Hub project's folder on this computer",
+  description:
+    'For a project whose data lives on a Hub. The project stays in the app and keeps its Hub data; only the link to the local folder is cleared, and nothing in the folder is deleted. A project with no folder answers unchanged.',
+  request: { params: Params },
+  responses: {
+    200: {
+      description: 'The project without a folder.',
+      content: json(
+        z.object({ project: z.object({ id: z.string(), cwd: z.string() }).passthrough() }),
+      ),
+    },
+    400: err('Not a local desktop server.'),
+    403: err('Called with agent credentials.'),
+    404: err('Unknown local project.'),
+    409: err(
+      'Not a Hub project (not_hub_project), or a Local session is still working (sessions_busy).',
+    ),
+  },
+});
+
+registerPath({
+  method: 'delete',
   path: '/api/local/projects/{projectId}/remote-link',
   tags: ['Local'],
   summary: 'Unlink a local project from its remote Hub project',

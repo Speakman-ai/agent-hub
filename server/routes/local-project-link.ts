@@ -9,12 +9,14 @@ import { isAgentCaller } from './approvals.js';
 import { RemoteHubBridgeError } from '../remote-hubs.js';
 import { getLinkTransfer } from '../project-link-transfer.js';
 import { buildLinkedProjectRow } from '../linked-project-row.js';
+import { detachHubProjectFolder } from '../hub-project-sync.js';
 import {
   checkLocalProjectLink,
   createLinkedProject,
   type NewLinkedProjectRow,
   type LinkDeps,
   linkLocalProject,
+  localLinkBusySessions,
   ProjectLinkError,
   remoteProjectRepoSource,
   unlinkLocalProject,
@@ -192,6 +194,25 @@ export default function createLocalProjectLinkRoutes(deps: LocalProjectLinkDeps)
       }
     },
   );
+
+  // A Hub project keeps its Hub data and stays in the app; only the folder on
+  // this computer is let go (nothing in it is deleted).
+  router.delete('/api/local/projects/:projectId/folder', async (req: Request, res: Response) => {
+    if (!localOnly(res) || !person(req, res)) return;
+    try {
+      const updated = await detachHubProjectFolder(
+        {
+          saveProjects: deps.saveProjects,
+          broadcast: deps.broadcast,
+          busySessionIds: deps.busySessionIds ?? ((p) => localLinkBusySessions(p)),
+        },
+        project(req),
+      );
+      res.json({ project: updated });
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
 
   router.delete('/api/local/projects/:projectId/remote-link', (req: Request, res: Response) => {
     if (!localOnly(res) || !person(req, res)) return;

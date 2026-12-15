@@ -232,7 +232,13 @@ import {
 import { filterVisibleProjects } from './project-visibility.js';
 import { isInternalSystemProject } from '../shared/utils/hub.js';
 import { isAwaitingUserReply } from '../shared/utils/userInputRequest.js';
-import { cascadeDeleteUserPrivateProjects } from './project-owner-cascade.js';
+import {
+  cascadeDeleteUserPrivateProjects,
+  deleteProjectScopedRows,
+} from './project-owner-cascade.js';
+import { syncAllHubProjects, type HubProjectSyncDeps } from './hub-project-sync.js';
+import { buildLinkedProjectRow } from './linked-project-row.js';
+import { localLinkBusySessions } from './remote-project-link.js';
 import createPreviewSecretsRoutes from './routes/preview-secrets.js';
 import createProjectAwsRoutes from './routes/project-aws.js';
 import createInfraRoutes from './routes/infra.js';
@@ -3292,13 +3298,30 @@ app.use(createProjectGroupRoutes(routeDeps));
 app.use(createMeBrowserProfilesRoutes(routeDeps));
 app.use(createUserRulesRoutes(routeDeps));
 app.use(createApprovalsRoutes(routeDeps));
+const hubProjectSync: HubProjectSyncDeps = {
+  getProjects,
+  saveProjects,
+  broadcast,
+  idTaken: (id) => !!findProject(id) || !!findAgent(`${id}-dev`) || !!findAgent(id),
+  buildProject: buildLinkedProjectRow,
+  removeProjectData: (project) => deleteProjectScopedRows(stmts!, project),
+  busySessionIds: (project) => localLinkBusySessions(project),
+};
 app.use(
   createLocalRemoteHubsRoutes({
     broadcast,
     // Read at request time: the gateway is created further down.
     onKeyChanged: () => hubGatewayWs?.sync(),
+    hubProjects: hubProjectSync,
   }),
 );
+if (LOCAL_MODE) {
+  // Projects added or removed on a Hub show up without the person asking.
+  // The first round waits for Electron main to connect the sign-in bridge.
+  const syncHubs = () => void syncAllHubProjects(hubProjectSync);
+  setTimeout(syncHubs, 15_000).unref?.();
+  setInterval(syncHubs, 10 * 60_000).unref?.();
+}
 app.use(createDesktopRunnersRoutes());
 app.use(
   createChromeExtensionRoutes({

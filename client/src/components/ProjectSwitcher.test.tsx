@@ -477,7 +477,7 @@ describe('ProjectSwitcher in the desktop app', () => {
     );
   });
 
-  it('offers Add from this Hub on a signed-in Hub with no projects', async () => {
+  it('offers Load projects from this Hub on a signed-in Hub with no projects', async () => {
     const onAddFromHub = vi.fn();
     openDesktop({ onAddFromHub });
     fireEvent.click(await screen.findByTestId('project-switcher-hub-add-https://empty.io'));

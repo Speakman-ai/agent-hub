@@ -2174,7 +2174,7 @@ async function cloneRemoteProjectRepo(
 
 let addProjectCloneInFlight = false;
 
-// Add project, From a Hub, "Clone into a folder": only the app's own local UI.
+// "Clone into a folder" for a Hub project (project settings): only the app's own local UI.
 ipcMain.handle(
   CLONE_HUB_PROJECT_CHANNEL,
   async (event, payload): Promise<CloneHubProjectResult> => {

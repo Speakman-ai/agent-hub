@@ -152,6 +152,14 @@ const RemoteRevokeSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('failed'), message: z.string() }),
 ]);
 
+const HubProjectSyncResultSchema = z.object({
+  hubId: z.string(),
+  added: z.array(z.string()),
+  renamed: z.array(z.string()),
+  removed: z.array(z.string()),
+  skipped: z.array(z.string()),
+});
+
 const localOnly = {
   description:
     'Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request.',
@@ -229,7 +237,14 @@ registerPath({
         'Stored. `replacedKeyRevoke` reports the revoke of a different key this app had minted for the same Hub (`skipped` when there was none); on `failed` the user should revoke it on the Hub.',
       content: {
         'application/json': {
-          schema: z.object({ hub: RemoteHubSchema, replacedKeyRevoke: RemoteRevokeSchema }),
+          schema: z.object({
+            hub: RemoteHubSchema,
+            replacedKeyRevoke: RemoteRevokeSchema,
+            sync: HubProjectSyncResultSchema.nullable().openapi({
+              description:
+                "What signing in brought into this app from the Hub's projects (see POST .../sync). Null when the sync failed or did not run; the sign-in still stands.",
+            }),
+          }),
         },
       },
     },
@@ -249,6 +264,30 @@ registerPath({
     200: {
       description: 'The Hub with its new status (`ok`, `signed_out` or `unreachable`).',
       content: { 'application/json': { schema: z.object({ hub: RemoteHubSchema }) } },
+    },
+    400: localOnly,
+    403: agentCaller,
+    ...bridgeErrors,
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/local/remote-hubs/{hubId}/sync',
+  tags: ['Local'],
+  summary: "Bring a remote Hub's projects into this desktop app",
+  description:
+    'Every project the signed-in person can see on the Hub becomes a project of this app whose data is served from the Hub, with no folder until one is linked in project settings. Renames on the Hub carry over unless the local name was changed. A project no longer visible on the Hub is removed when it has no folder and no work in flight here; projects with a folder stay. Also runs after a sign-in, after a successful re-verify, and every 10 minutes.',
+  request: { params: HubIdParams },
+  responses: {
+    200: {
+      description:
+        'Local project ids added, renamed and removed, and Hub project ids that could not be read this round.',
+      content: {
+        'application/json': {
+          schema: HubProjectSyncResultSchema,
+        },
+      },
     },
     400: localOnly,
     403: agentCaller,
