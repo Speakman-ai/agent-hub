@@ -47,6 +47,8 @@ export default function ProjectLocalFolderSection(props: {
   onProjectsChange?: () => void;
   showToast?: (message: string, type?: string) => void;
   electronAPI?: Window['electronAPI'];
+  /** Leave out the heading and explanation (the caller says why a folder is needed). */
+  hideIntro?: boolean;
 }) {
   // Remount per project so a request for the previous one cannot land here.
   return <LocalFolderControls key={props.project?.id} {...props} />;
@@ -57,11 +59,13 @@ function LocalFolderControls({
   onProjectsChange,
   showToast,
   electronAPI,
+  hideIntro = false,
 }: {
   project: FolderProject | null;
   onProjectsChange?: () => void;
   showToast?: (message: string, type?: string) => void;
   electronAPI?: Window['electronAPI'];
+  hideIntro?: boolean;
 }) {
   const electron = electronAPI ?? (typeof window === 'undefined' ? undefined : window.electronAPI);
   const [busy, setBusy] = useState<'pick' | 'clone' | 'link' | 'detach' | null>(null);
@@ -155,13 +159,15 @@ function LocalFolderControls({
 
   return (
     <div className="space-y-2" data-testid={`project-local-folder-${project.id}`}>
-      <div>
-        <span className="text-sm text-gray-200">Folder on this computer</span>
-        <p className="text-xs text-gray-500">
-          The board, wiki and sessions of this project live on the Hub. Link a checkout to run Local
-          sessions here; without one, a Local session clones its own copy on first use.
-        </p>
-      </div>
+      {!hideIntro && (
+        <div>
+          <span className="text-sm text-gray-200">Folder on this computer</span>
+          <p className="text-xs text-gray-500">
+            The board, wiki and sessions of this project live on the Hub. Link an existing checkout
+            or clone the project to run Local sessions here.
+          </p>
+        </div>
+      )}
 
       {folder ? (
         <div className="flex items-center justify-between gap-3 rounded-md border border-gray-800 bg-gray-900/40 px-3 py-2">

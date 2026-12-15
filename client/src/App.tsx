@@ -19,7 +19,12 @@ import {
   hubGatewayState,
   noteRemoteHubsUpdated,
 } from './utils/hubGatewayStatus';
-import { resolveNewSessionTarget } from './utils/linkedSessionPlace';
+import {
+  localFolderRetry,
+  localSessionNeedsFolder,
+  resolveNewSessionTarget,
+} from './utils/linkedSessionPlace';
+import LocalFolderRequiredDialog from './components/LocalFolderRequiredDialog';
 import { isLinkedDesktopProject, linkedChatPlace } from './utils/linkedAgents';
 import type { SessionPlace } from '@shared/utils/sessionRunSections';
 import HubSignInPrompt from './components/HubSignInPrompt';
@@ -6138,6 +6143,12 @@ function HubApp({
     [sessionsByAgentId, archivedSessionsByAgentId],
   );
 
+  const [localFolderPrompt, setLocalFolderPrompt] = useState<{
+    project: any;
+    agentId: string;
+    opts: Record<string, unknown>;
+  } | null>(null);
+
   // Puts a just-created session in the chat view (the default for + New Session).
   const showCreatedSessionInChat = (agentId: string, session: any) => {
     const agent = agents.find((a: any) => a.id === agentId);
@@ -6172,6 +6183,8 @@ function HubApp({
       runner?: { kind: 'desktop'; machineId: string };
       place?: SessionPlace;
       openInChat?: boolean;
+      /** Set on the retry after the folder prompt linked one; `projects` may not show it yet. */
+      folderLinked?: boolean;
     } = {},
   ): Promise<any> => {
     const requestedAgentId = agentIdOverride || activeAgentId;
@@ -6195,6 +6208,17 @@ function HubApp({
       // The sidebar's sections show this themselves; other entry points get a toast.
       if (opts.place) throw new Error(target.blocked);
       showToast(target.blocked, 'info', 5000);
+      return;
+    }
+    // A Local session of a Hub project needs a folder on this computer first:
+    // ask the person to link a checkout or clone it, and start once they have.
+    if (
+      target.place === 'local' &&
+      !opts.folderLinked &&
+      linkedProject &&
+      localSessionNeedsFolder(linkedProject)
+    ) {
+      setLocalFolderPrompt({ project: linkedProject, ...localFolderRetry(target, opts) });
       return;
     }
     const agentId = target.agentId;
@@ -11229,6 +11253,22 @@ function HubApp({
             `new-project-wizard` is retained as a legacy alias for any
             older links, deep-state, or tests that still reference it. */}
         {isDesktopLocalUi() && <HubSignInPrompt projects={projects} />}
+
+        {localFolderPrompt && (
+          <LocalFolderRequiredDialog
+            project={localFolderPrompt.project}
+            showToast={showToast}
+            onClose={() => setLocalFolderPrompt(null)}
+            onFolderLinked={() => void refreshProjects()}
+            onLinked={() => {
+              const { agentId, opts } = localFolderPrompt;
+              setLocalFolderPrompt(null);
+              void handleNewSession(agentId, opts).catch((err: any) =>
+                showToast(err?.message || 'Could not create session.', 'error'),
+              );
+            }}
+          />
+        )}
 
         {addProjectOpen && (
           <AddProjectDialog

@@ -1,3 +1,4 @@
+import { localSessionFolderRefusal } from '../local-session-folder.js';
 import {
   postBranchSwitchNote,
   readSessionBranchStatus,
@@ -816,6 +817,10 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         error:
           'Reviewer agent sessions are spawned by the GitHub webhook; they cannot be started manually.',
       });
+    }
+    if (!parsed.runner) {
+      const folderRefusal = localSessionFolderRefusal(found?.project);
+      if (folderRefusal) return res.status(409).json(folderRefusal);
     }
     const ownerUid = resolveOwnerUserId(req as AuthenticatedRequest);
     const agentIdParam = String(req.params.agentId);
