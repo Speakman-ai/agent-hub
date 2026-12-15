@@ -2,6 +2,7 @@
  * Zod schemas + OpenAPI registration for `server/routes/local-session-move.ts`.
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 
 const MoveError = registerComponent(
   'LocalSessionMoveError',
@@ -81,6 +82,9 @@ registerPath({
     },
     400: error(
       'Not a Local session of a linked project, no machine id, a bad branch name, or an unknown `automation` level (`bad_automation`).',
+    ),
+    403: levelApprovalRequiredResponse(
+      "moved the session at Push or Auto Merge: the level the move sends, which for a retry of an unconfirmed move is that move's level, not `automation` or the session's current one",
     ),
     404: error('Session not found, or not the desktop app.'),
     409: error(

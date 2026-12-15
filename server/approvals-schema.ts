@@ -17,6 +17,8 @@
  * approvals, scoped to (user, project, tool, rule key). A request carries
  * `command_tool` / `command_key` (see `migrateApprovalsSchema`) when it came
  * from that hook; a null key means the call cannot be remembered.
+ * `consumed_at` is set when a server-side gate spends an Allow once answer
+ * (see `session-level-approval.ts`).
  */
 export const APPROVALS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS approval_requests (
@@ -84,5 +86,9 @@ export function migrateApprovalsSchema(db: {
   );
   for (const col of ['command_tool', 'command_key']) {
     if (!have.has(col)) db.exec(`ALTER TABLE approval_requests ADD COLUMN ${col} TEXT`);
+  }
+  // Set when a server gate spends an Allow once answer, so it covers one action.
+  if (!have.has('consumed_at')) {
+    db.exec('ALTER TABLE approval_requests ADD COLUMN consumed_at INTEGER');
   }
 }

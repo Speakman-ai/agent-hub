@@ -589,6 +589,84 @@ describe('moveLocalSessionToHub', () => {
     expect(done.ok).toBe(true);
   });
 
+  it('authorizes the level an unconfirmed move sent, not a local downgrade, on a retry', async () => {
+    const project = linkedProject();
+    const session = seedSession(project);
+    const lost = harness(project, {
+      onImport: () => {
+        throw new HubGatewayError('hub_offline', 502, project.id, '127.0.0.1', 'Hub unreachable.');
+      },
+    });
+    const first = await moveLocalSessionToHub(lost.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      automation: 'merge',
+    });
+    expect(first).toMatchObject({ ok: false, error: 'move_unconfirmed' });
+    // An agent lowers the local level (not gated), then retries naming none.
+    stmts.updateSessionFinalizeAutomation.run('manual', session.id);
+
+    const asked: Array<[string, boolean]> = [];
+    const refuseShipping = (level: string, spend: boolean) => {
+      asked.push([level, spend]);
+      return level === 'push' || level === 'merge'
+        ? { message: 'needs approval', action: `finalize_${level}`, target: session.id }
+        : null;
+    };
+    const retry = harness(project);
+    const refused = await moveLocalSessionToHub(retry.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      authorizeLevel: refuseShipping,
+    });
+    expect(refused).toMatchObject({
+      ok: false,
+      status: 403,
+      error: 'approval_required',
+      action: 'finalize_merge',
+    });
+    expect(asked).toEqual([['merge', false]]);
+    // Refused before git, the Hub or any write.
+    expect(retry.hubFetch).not.toHaveBeenCalled();
+    expect(retry.git).not.toHaveBeenCalled();
+    expect((stmts.getSession.get(session.id) as SessionRow).finalize_automation).toBe('manual');
+
+    // Approved: asked again with the same level where it is fixed, then sent.
+    asked.length = 0;
+    const done = await moveLocalSessionToHub(retry.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      authorizeLevel: (level, spend) => {
+        asked.push([level, spend]);
+        return null;
+      },
+    });
+    expect(done.ok).toBe(true);
+    expect(asked).toEqual([
+      ['merge', false],
+      ['merge', true],
+    ]);
+  });
+
+  it('authorizes the requested level, else the saved one, for a first move', async () => {
+    const project = linkedProject();
+    const session = seedSession(project);
+    stmts.updateSessionFinalizeAutomation.run('push', session.id);
+    const asked: string[] = [];
+    const h = harness(project);
+    const out = await moveLocalSessionToHub(h.deps, {
+      sessionId: session.id,
+      machineId: 'mac-1',
+      authorizeLevel: (level) => {
+        asked.push(level);
+        return { message: 'needs approval', action: `finalize_${level}`, target: session.id };
+      },
+    });
+    expect(out).toMatchObject({ status: 403, action: 'finalize_push' });
+    expect(asked).toEqual(['push']);
+    expect(h.importCalls()).toHaveLength(0);
+  });
+
   it('keeps a worktree that is past the commit the Hub has', async () => {
     const project = linkedProject();
     const session = seedSession(project);

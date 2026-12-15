@@ -8,6 +8,7 @@ import { Router, type Request, type Response } from 'express';
 import { isLocalBundledServer } from '../local-mode.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { userOwnsSession } from '../session-ownership.js';
+import { checkLevelApproval, takeLevelApproval } from '../session-level-approval.js';
 import {
   moveLocalSessionToHub,
   type LocalHandoffDeps,
@@ -36,6 +37,15 @@ export default function createLocalSessionMoveRoutes(
       branchName: body.branchName,
       automation: body.automation,
       setBy: (req as AuthenticatedRequest).authUserId ?? null,
+      // Moving starts Finalize on the Hub. The hand-off asks with the level it
+      // will really send, which for a retry of an unconfirmed move is that
+      // move's level, not the request's or the session's current one.
+      authorizeLevel: (level, spend) => {
+        const args = { kind: 'finalize' as const, level, sessionId };
+        if (spend) return takeLevelApproval(req, args)?.body ?? null;
+        const check = checkLevelApproval(req, args);
+        return check.ok ? null : check.refusal.body;
+      },
     });
     if (result.ok) return res.status(200).json(result);
     const { status, ...rest } = result;

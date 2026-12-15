@@ -80,6 +80,7 @@ export type LocalHandoffErrorCode =
   | 'bad_branch'
   | 'bad_automation'
   | 'level_locked'
+  | 'approval_required'
   | 'git_failed'
   | 'hub_offline'
   | 'hub_refused'
@@ -109,6 +110,9 @@ export type LocalHandoffResult =
       suggestedBranch?: string;
       /** `level_locked`: the level the unconfirmed earlier move sent. */
       automation?: string;
+      /** `approval_required`: the approval action and target that would allow it. */
+      action?: string;
+      target?: string;
     };
 
 export interface LocalHandoffDeps extends Pick<RouteDeps, 'stmts' | 'broadcast' | 'findAgent'> {
@@ -142,6 +146,20 @@ export interface LocalHandoffRequest {
   automation?: unknown;
   /** Who chose `automation`, recorded like a level set from the session menu. */
   setBy?: string | null;
+  /**
+   * May this caller start Finalize on the Hub at `level`, the level the move
+   * will actually send (an unconfirmed earlier move's, else the requested or
+   * saved one)? Asked once before any side effect (`spend: false`) and again
+   * where the level is fixed (`spend: true`), with nothing awaited between
+   * that answer and the export. Null: allowed.
+   */
+  authorizeLevel?: (level: FinalizeAutomationLevel, spend: boolean) => MoveLevelRefusal | null;
+}
+
+export interface MoveLevelRefusal {
+  message: string;
+  action: string;
+  target: string;
 }
 
 async function defaultGit(dir: string, args: string[]): Promise<string> {
@@ -311,6 +329,43 @@ function markPending(
 }
 
 /**
+ * The level the Hub will run Finalize at if this move goes now: an unsettled
+ * earlier move's (the Hub keeps what that bundle carried), else the requested
+ * level, else the session's saved one.
+ */
+function effectiveMoveLevel(
+  db: Database.Database,
+  deps: LocalHandoffDeps,
+  session: SessionRow,
+  req: LocalHandoffRequest,
+): FinalizeAutomationLevel {
+  return (
+    pendingMoveLevel(db, session.id) ??
+    parseFinalizeAutomation(
+      typeof req.automation === 'string'
+        ? req.automation
+        : (deps.stmts.getSession.get(session.id) as SessionRow | undefined)?.finalize_automation,
+    )
+  );
+}
+
+function levelRefused(
+  deps: LocalHandoffDeps,
+  db: Database.Database,
+  session: SessionRow,
+  req: LocalHandoffRequest,
+  spend: boolean,
+): LocalHandoffResult | null {
+  if (!req.authorizeLevel) return null;
+  const refusal = req.authorizeLevel(effectiveMoveLevel(db, deps, session, req), spend);
+  if (!refusal) return null;
+  return fail(403, 'approval_required', refusal.message, {
+    action: refusal.action,
+    target: refusal.target,
+  });
+}
+
+/**
  * The level an unsettled move sent, or null when no move is pending. A move
  * recorded before the level was stored reads as the session's saved level.
  */
@@ -450,6 +505,9 @@ async function moveClaimed(
       { automation: sentLevel },
     );
   }
+  // Before committing, switching branches or calling the Hub.
+  const refusedEarly = levelRefused(deps, db, session, req, false);
+  if (refusedEarly) return refusedEarly;
   const commitMessage =
     typeof req.commitMessage === 'string' && req.commitMessage.trim()
       ? req.commitMessage.trim().slice(0, 4000)
@@ -547,7 +605,10 @@ async function moveClaimed(
   // other clients may change the saved level while this move awaits git and
   // the Hub. From writing the person's choice to the end of the export nothing
   // is awaited, so the note, the bundle and the pending record all carry the
-  // same level and transcript.
+  // same level and transcript. The level is authorized here too, so the one
+  // approved is the one sent.
+  const refused = levelRefused(deps, db, session, req, true);
+  if (refused) return refused;
   if (typeof req.automation === 'string') {
     deps.stmts.updateSessionFinalizeAutomation.run(req.automation, session.id);
     deps.stmts.setSessionFinalizeAutomationSetBy.run(req.setBy ?? null, session.id);
