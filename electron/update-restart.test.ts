@@ -742,6 +742,7 @@ describe('update dialogs and menu', () => {
   it('uses no em or en dashes', () => {
     const dialogs = [
       readyDialog('2.0.0', 'Faster'),
+      readyDialog('2.0.0', 'Faster\nSmaller'),
       readyDialog('2.0.0', null),
       unsavedDialog([{ sessionId: 's', files: ['a.ts'] }]),
       saveFailedDialog([{ sessionId: 's', files: ['a.ts'] }]),
@@ -766,6 +767,11 @@ describe('update dialogs and menu', () => {
     expect(d.buttons).toEqual(['Restart now', 'Later']);
     expect(d.cancelId).toBe(1);
     expect(d.detail).toContain('What is new: Faster startup');
+  });
+
+  it('lists several changes one per line', () => {
+    const d = readyDialog('2.0.0', 'Faster startup\nNew editor');
+    expect(d.detail).toContain('What is new:\n\u2022 Faster startup\n\u2022 New editor');
   });
 
   it('offers to wait for running turns by default', () => {

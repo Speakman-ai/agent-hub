@@ -26,7 +26,7 @@ export const FEED_PREFLIGHT_KEY: string;
 export function resolveBucket(env?: Record<string, string | undefined>): string;
 export function resolveRegion(env?: Record<string, string | undefined>): string;
 export function zipFilenames(productName: string, version: string): { arm64: string; x64: string };
-export function releaseNoteLine(markdown: string | null | undefined): string | null;
+export function releaseNoteSummary(markdown: string | null | undefined): string | null;
 export function rewriteUpdateInfo(
   text: string,
   opts: { version: string; zips: string[]; note?: string | null },

@@ -298,20 +298,26 @@ export function isNewerVersion(candidate: string, current: string): boolean {
 }
 
 const NOTE_MAX = 200;
+const NOTE_ITEMS = 3;
 
-/** One plain line from the feed's `releaseNotes` (a string or a list of notes), or null. */
-export function updateNoteLine(notes: unknown): string | null {
+/**
+ * The feed's `releaseNotes` (a string or a list of notes) as up to three
+ * plain lines joined by newlines, or null.
+ */
+export function updateNoteLines(notes: unknown): string | null {
   const raw = Array.isArray(notes)
     ? notes.map((n) => (n && typeof n === 'object' ? (n as { note?: unknown }).note : n))[0]
     : notes;
   if (typeof raw !== 'string') return null;
-  const line = raw
+  const lines = raw
+    .replace(/<\/(p|li|div)>|<br\s*\/?>/gi, '\n')
     .replace(/<[^>]*>/g, ' ')
     .split('\n')
-    .map((l) => l.trim())
-    .find(Boolean);
-  if (!line) return null;
-  return line.length > NOTE_MAX ? `${line.slice(0, NOTE_MAX - 3).trimEnd()}...` : line;
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, NOTE_ITEMS)
+    .map((l) => (l.length > NOTE_MAX ? `${l.slice(0, NOTE_MAX - 3).trimEnd()}...` : l));
+  return lines.length ? lines.join('\n') : null;
 }
 
 // ── Prompt ──────────────────────────────────────────────────────────────────
@@ -641,7 +647,7 @@ export function createAppUpdater(deps: AppUpdaterDeps) {
       // update-downloaded finishes it.
       if (nativeStaged) finished();
       const wasReady = state.status === 'ready' && state.version === info.version;
-      const note = updateNoteLine(info.releaseNotes);
+      const note = updateNoteLines(info.releaseNotes);
       if (!wasReady) {
         deps.log(`[updater] ${info.version} downloaded, ready to install`);
         setState({ status: 'ready', version: info.version, note });

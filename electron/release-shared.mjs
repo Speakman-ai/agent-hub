@@ -153,35 +153,56 @@ export function runCapturingTail(cmd, args, opts = {}, spawnFn = spawn) {
 
 // ── Update feed publishing ─────────────────────────────────────────────────
 
-/** Most characters of the "what is new" line shown in the app's update prompt. */
+/** Most characters of one "what is new" line shown in the app's update prompt. */
 export const RELEASE_NOTE_MAX = 200;
 
+/** Most changes listed in the app's update prompt. */
+export const RELEASE_NOTE_ITEMS = 3;
+
+/** Release-notes sections that are housekeeping, not news for the person updating. */
+const QUIET_SECTIONS = /^(chores|documentation|tests|build|ci|refactors)$/i;
+
 /**
- * One short "what is new" line from release notes markdown: the first bullet
- * or sentence, without markdown, links or a trailing commit hash. Null when
- * there is nothing to say.
+ * The "what is new" lines for the app's update prompt: the first few changes
+ * in the release notes, one per line, without markdown, links, a conventional
+ * commit prefix or a trailing commit hash. The release's own version-bump
+ * commit and housekeeping sections are skipped. Null when there is nothing to
+ * say.
  *
  * @param {string | null | undefined} markdown
  * @returns {string | null}
  */
-export function releaseNoteLine(markdown) {
+export function releaseNoteSummary(markdown) {
+  const items = [];
+  let quiet = false;
   for (const raw of String(markdown ?? '').split('\n')) {
     const line = raw.trim();
-    if (!line || line.startsWith('#') || line.startsWith('<!--') || /^[-*_]{3,}$/.test(line)) {
+    const heading = line.match(/^#{1,6}\s*(.*)$/);
+    if (heading) {
+      quiet = QUIET_SECTIONS.test(heading[1].trim());
       continue;
     }
+    if (quiet || !line || line.startsWith('<!--') || /^[-*_]{3,}$/.test(line)) continue;
+    // The compare link and the "nothing changed" placeholder are not changes.
+    if (/^\*\*[^*]+\*\*:/.test(line) || /^_.*_$/.test(line)) continue;
     const text = line
       .replace(/^[-*+]\s+/, '')
       .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/[`*_]/g, '')
       .replace(/\s*\((?:[0-9a-f]{7,40}|#\d+)\)\s*$/i, '')
+      .replace(/\s*\(#\d+\)\s*$/, '')
       .trim();
-    if (!text) continue;
-    return text.length > RELEASE_NOTE_MAX
-      ? `${text.slice(0, RELEASE_NOTE_MAX - 3).trimEnd()}...`
-      : text;
+    if (!text || /^chore\(release\)!?:/i.test(text)) continue;
+    const plain = text.replace(/^[a-z]+(?:\([^)]*\))?!?:\s*/i, '');
+    if (!plain) continue;
+    items.push(
+      plain.length > RELEASE_NOTE_MAX
+        ? `${plain.slice(0, RELEASE_NOTE_MAX - 3).trimEnd()}...`
+        : plain,
+    );
+    if (items.length >= RELEASE_NOTE_ITEMS) break;
   }
-  return null;
+  return items.length ? items.join('\n') : null;
 }
 /**
  * Turn the feed file electron-builder wrote (`latest-mac.yml`, `latest.yml`,
@@ -377,12 +398,12 @@ export async function headPublic(url) {
   }
 }
 
-/** The release note line from `AGENT_HUB_RELEASE_NOTES_FILE`, or null. */
+/** The update prompt's note from `AGENT_HUB_RELEASE_NOTES_FILE`, or null. */
 export function readNotesFile(env = process.env) {
   const path =
     typeof env.AGENT_HUB_RELEASE_NOTES_FILE === 'string'
       ? env.AGENT_HUB_RELEASE_NOTES_FILE.trim()
       : '';
   if (!path || !existsSync(path)) return null;
-  return releaseNoteLine(readFileSync(path, 'utf8'));
+  return releaseNoteSummary(readFileSync(path, 'utf8'));
 }

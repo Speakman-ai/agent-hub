@@ -25,7 +25,7 @@ export function run(
   args: string[],
   opts?: { cwd?: string; env?: NodeJS.ProcessEnv },
 ): void;
-export function releaseNoteLine(markdown: string | null | undefined): string | null;
+export function releaseNoteSummary(markdown: string | null | undefined): string | null;
 export function rewriteFeedInfo(
   text: string,
   opts: {

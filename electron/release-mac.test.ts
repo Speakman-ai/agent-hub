@@ -29,7 +29,7 @@ import {
   AWS_PROFILE,
   PRODUCT_NAME,
   zipFilenames,
-  releaseNoteLine,
+  releaseNoteSummary,
   rewriteUpdateInfo,
   releaseUploadPlan,
   publishRelease,
@@ -605,14 +605,42 @@ describe('update feed publishing', () => {
     ).toThrow(/sha512/);
   });
 
-  it('takes the first bullet of the release notes as the prompt line', () => {
+  it('takes the first bullets of the release notes as the prompt lines', () => {
     expect(
-      releaseNoteLine(
+      releaseNoteSummary(
         '## v2.31.297\n\n- Add **auto-update** to the [desktop app](https://x) (abc1234)\n- Other',
       ),
-    ).toBe('Add auto-update to the desktop app');
-    expect(releaseNoteLine('## Only a heading\n')).toBeNull();
-    expect(releaseNoteLine(`- ${'a'.repeat(400)}`)!.length).toBeLessThanOrEqual(200);
+    ).toBe('Add auto-update to the desktop app\nOther');
+    expect(releaseNoteSummary('## Only a heading\n')).toBeNull();
+    expect(releaseNoteSummary(`- ${'a'.repeat(400)}`)!.length).toBeLessThanOrEqual(200);
+    expect(releaseNoteSummary('- a\n- b\n- c\n- d')).toBe('a\nb\nc');
+  });
+
+  it('lists the merged changes, not the release commit', () => {
+    const notes = [
+      '## v2.31.326',
+      '',
+      '### Chores',
+      '',
+      '- chore(release): v2.31.326 (`462408238`)',
+      '',
+      '### Other',
+      '',
+      '- Bring Full Hub Server Agent to parity with Channels assistant (#2037) (`833391e14`)',
+      '- Retry macOS release build on Apple timestamp service errors (#2036) (`7449205ff`)',
+      '',
+      '**Full Changelog**: https://github.com/o/r/compare/v2.31.325...v2.31.326',
+    ].join('\n');
+    expect(releaseNoteSummary(notes)).toBe(
+      'Bring Full Hub Server Agent to parity with Channels assistant\n' +
+        'Retry macOS release build on Apple timestamp service errors',
+    );
+    expect(releaseNoteSummary('### Features\n\n- feat(chat): Faster replies (abc1234)')).toBe(
+      'Faster replies',
+    );
+    expect(
+      releaseNoteSummary('## v1\n\n_No user-visible changes since the previous release._'),
+    ).toBeNull();
   });
 
   it('plans the feed file last, and only for Developer ID builds', () => {

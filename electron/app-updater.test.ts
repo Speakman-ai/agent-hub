@@ -24,7 +24,7 @@ import {
   resolveUpdateSkip,
   updateSkipMessage,
   shouldPrompt,
-  updateNoteLine,
+  updateNoteLines,
   type LastPrompt,
   type UpdateSettings,
   type UpdateSkipInputs,
@@ -666,7 +666,7 @@ describe('prompt decision', () => {
     await t.app.start();
     await t.fire();
     await vi.waitFor(() => expect(t.prompts).toHaveLength(1));
-    expect(t.prompts[0]).toEqual({ version: '1.1.0', note: 'Faster startup' });
+    expect(t.prompts[0]).toEqual({ version: '1.1.0', note: 'Faster startup\nand more' });
     expect(t.states.map((s) => s.status)).toEqual(
       expect.arrayContaining(['checking', 'downloading', 'ready']),
     );
@@ -725,11 +725,13 @@ describe('prompt decision', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).automatic).toBe(false);
   });
 
-  it('takes one plain line from the release notes', () => {
-    expect(updateNoteLine('<p>New editor</p>\nmore')).toBe('New editor');
-    expect(updateNoteLine([{ version: '1', note: 'From a list' }])).toBe('From a list');
-    expect(updateNoteLine(null)).toBeNull();
-    expect(updateNoteLine('x'.repeat(500))!.length).toBe(200);
+  it('takes up to three plain lines from the release notes', () => {
+    expect(updateNoteLines('<p>New editor</p>\nmore')).toBe('New editor\nmore');
+    expect(updateNoteLines('<p>One</p><p>Two</p>')).toBe('One\nTwo');
+    expect(updateNoteLines('a\nb\nc\nd')).toBe('a\nb\nc');
+    expect(updateNoteLines([{ version: '1', note: 'From a list' }])).toBe('From a list');
+    expect(updateNoteLines(null)).toBeNull();
+    expect(updateNoteLines('x'.repeat(500))!.length).toBe(200);
   });
 });
 

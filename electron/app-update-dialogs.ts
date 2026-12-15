@@ -21,8 +21,10 @@ function info(message: string, detail: string): UpdateDialog {
 
 /** Restart now (0) or Later (1). */
 export function readyDialog(version: string, note: string | null): UpdateDialog {
+  const items = note ? note.split('\n').filter(Boolean) : [];
   const lines = [
-    ...(note ? [`What is new: ${note}`, ''] : []),
+    ...(items.length === 1 ? [`What is new: ${items[0]}`, ''] : []),
+    ...(items.length > 1 ? ['What is new:', ...items.map((i) => `\u2022 ${i}`), ''] : []),
     'Restart now to finish updating, or choose Later and it installs the next time you quit Agent Hub.',
   ];
   return {

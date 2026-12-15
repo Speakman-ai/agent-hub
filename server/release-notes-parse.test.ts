@@ -107,6 +107,29 @@ describe('renderReleaseNotes', () => {
     expect(md).toContain('- Just a fix (`deadbee`)');
   });
 
+  it('leaves out the release commit and lists merged PRs before chores', () => {
+    const commits = [
+      'chore(release): v2.31.326 (4624082)',
+      'Bring Full Hub Server Agent to parity with Channels assistant (#2037) (833391e)',
+      'chore: bump deps (aaaaaaa)',
+    ]
+      .map((l) => parseLogLine(`- ${l}`))
+      .filter((c): c is NonNullable<typeof c> => c !== null);
+    const md = renderReleaseNotes({ version: 'v2.31.326', previous: null, commits });
+    expect(md).not.toContain('chore(release)');
+    expect(md.indexOf('### Other')).toBeLessThan(md.indexOf('### Chores'));
+    expect(md.split('\n').find((l) => l.startsWith('- '))).toContain('Bring Full Hub Server Agent');
+  });
+
+  it('says nothing changed when the release commit is the only one', () => {
+    const md = renderReleaseNotes({
+      version: 'v1.0.1',
+      previous: null,
+      commits: [{ subject: 'chore(release): v1.0.1', hash: 'abcdef0', category: 'chore' }],
+    });
+    expect(md).toContain('_No user-visible changes since the previous release._');
+  });
+
   it('handles empty commit list gracefully', () => {
     const md = renderReleaseNotes({
       version: 'v1.0.0',
