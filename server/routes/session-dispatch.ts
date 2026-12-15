@@ -8,6 +8,7 @@ import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
  * of the calling session. The response carries a ready-made chat ref token so
  * the caller can link the new session in its reply.
  */
+import { localSessionFolderRefusal } from '../local-session-folder.js';
 import { createHash, randomUUID } from 'crypto';
 import { Router, type Request, type Response } from 'express';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
@@ -150,7 +151,7 @@ registerPath({
     404: { description: 'Project not found or not visible.', content: errorContent },
     409: {
       description:
-        '`idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), the project moved to its Hub and the forward would start the worker of an epic card (`project_transfer_locked`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
+        '`idempotencyKey` reused with a different payload (`idempotency_key_reused`), the calling Orchestrate session is archived (`parent_session_archived`), the calling Epic mode session has no epic yet (`epic_required`), an epic manager asked for anything but a forward card naming a card on its epic (`epic_forward_invalid`), the `runner` machine is not connected or has no folder for the project, or names a place other than the epic run target for the worker of an epic card (`desktop_runner_unavailable`), the project moved to its Hub and the forward would start the worker of an epic card (`project_transfer_locked`), the desktop project is linked to a Hub and has no folder on this computer yet (`project_folder_required`), or the worker for that card could not start (`epic_card_machine_wait` while the epic machine cannot take it, `epic_card_paused`, `epic_card_ineligible`, `epic_card_cap`, `epic_card_held`, `epic_card_retry_cap`, `epic_card_no_agent`, `epic_card_agent_busy`).',
       content: errorContent,
     },
     503: { description: 'Session dispatch is not ready.', content: errorContent },
@@ -360,6 +361,14 @@ export function dispatchProjectSession(
         ref: formatHubChatRefToken(priorName, 'session', prior.session_id) ?? '',
       });
     }
+  }
+  // Checked after the key lookup so a replay still returns the session it
+  // made; every caller (HTTP, Orchestrate Auto start, correction checks) goes
+  // through here.
+  const folderRefusal = body.runner ? null : localSessionFolderRefusal(project);
+  if (folderRefusal) {
+    if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
+    return reply(409, folderRefusal);
   }
   // A forward card from an epic manager that names a card starts that card's
   // worker: claimed, linked to the card, and parented to the manager.

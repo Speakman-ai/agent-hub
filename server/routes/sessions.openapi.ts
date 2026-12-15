@@ -740,7 +740,9 @@ registerPath({
     },
     400: errorResponse('Validation failed, or a malformed Idempotency-Key.'),
     403: errorResponse('Reviewer sessions cannot be started manually.'),
-    409: errorResponse('The session created under this Idempotency-Key has since been deleted.'),
+    409: errorResponse(
+      'The session created under this Idempotency-Key has since been deleted, or (`project_folder_required`) the desktop project is linked to a Hub and has no folder on this computer yet.',
+    ),
     422: errorResponse('The Idempotency-Key was already used with a different request.'),
   },
 });

@@ -63,3 +63,27 @@ export function resolveNewSessionTarget({
   }
   return { agentId, place: 'hub', blocked: hubUnavailableReason(hubStatus, hub) };
 }
+
+/**
+ * Whether a Local session in this desktop project must wait for a folder: the
+ * project lives on a Hub and nothing on this computer is linked to it yet. The
+ * person links an existing checkout or clones it first.
+ */
+export function localSessionNeedsFolder(
+  project: { cwd?: string | null; mode?: string | null } | null | undefined,
+): boolean {
+  if (!project || project.mode === 'workflow') return false;
+  return !project.cwd?.trim();
+}
+
+/**
+ * The retry the folder prompt makes once a folder is linked: the Local agent
+ * the first attempt resolved, with the place pinned, so a Hub that comes back
+ * online meanwhile cannot turn it into a Hub session.
+ */
+export function localFolderRetry<O extends object>(
+  target: Pick<NewSessionTarget, 'agentId'>,
+  opts: O,
+): { agentId: string; opts: O & { place: 'local'; folderLinked: true } } {
+  return { agentId: target.agentId, opts: { ...opts, place: 'local', folderLinked: true } };
+}

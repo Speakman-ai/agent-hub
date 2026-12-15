@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { resolveNewSessionTarget } from './linkedSessionPlace';
+import {
+  localFolderRetry,
+  localSessionNeedsFolder,
+  resolveNewSessionTarget,
+} from './linkedSessionPlace';
 
 const agents = [
   { id: 'hub~0123456789ab~dev' },
@@ -108,5 +112,47 @@ describe('resolveNewSessionTarget', () => {
         hubStatus: 'ok',
       }),
     ).toEqual({ agentId: hubId, place: 'hub', blocked: null });
+  });
+});
+
+describe('localSessionNeedsFolder', () => {
+  it('is true for a project with no folder', () => {
+    expect(localSessionNeedsFolder({ cwd: '' })).toBe(true);
+    expect(localSessionNeedsFolder({ cwd: '  ' })).toBe(true);
+    expect(localSessionNeedsFolder({})).toBe(true);
+  });
+  it('is false once a folder is linked', () => {
+    expect(localSessionNeedsFolder({ cwd: '/code/acme' })).toBe(false);
+  });
+  it('is false for workflow projects, which have no code folder', () => {
+    expect(localSessionNeedsFolder({ cwd: '', mode: 'workflow' })).toBe(false);
+  });
+});
+
+describe('localFolderRetry', () => {
+  it('keeps a Local session Local when the Hub comes back while the folder prompt is open', () => {
+    // New session with no place named while the Hub is offline goes Local.
+    const first = resolveNewSessionTarget({
+      agentId: hubDev,
+      agents,
+      linkedDesktop: true,
+      hubStatus: 'offline',
+    });
+    expect(first).toMatchObject({ agentId: 'dev', place: 'local' });
+    const retry = localFolderRetry(first, { openInChat: true });
+    expect(retry).toEqual({
+      agentId: 'dev',
+      opts: { openInChat: true, place: 'local', folderLinked: true },
+    });
+    // The Hub is back by the time the folder is linked: the retry stays Local.
+    expect(
+      resolveNewSessionTarget({
+        agentId: retry.agentId,
+        agents,
+        linkedDesktop: true,
+        hubStatus: 'ok',
+        place: retry.opts.place,
+      }),
+    ).toEqual({ agentId: 'dev', place: 'local', blocked: null });
   });
 });

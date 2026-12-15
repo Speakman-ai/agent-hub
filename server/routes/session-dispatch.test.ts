@@ -552,3 +552,79 @@ describe('Session forward to the caller’s machine (runner)', () => {
     expect(mocks.dispatch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('dispatchProjectSession: Hub project with no folder on this computer', () => {
+  const folderless = {
+    ...project,
+    cwd: '',
+    remoteLink: {
+      hubId: 'h1',
+      hubUrl: 'https://hub.test',
+      projectId: 'web',
+      projectName: 'Web',
+      gitRemoteName: 'hub',
+      linkedAt: '2026-01-01T00:00:00Z',
+      gateway: true,
+    },
+  } as unknown as Project;
+
+  async function deps(): Promise<RouteDeps> {
+    const { getStmts } = await import('../db.js');
+    const real = getStmts();
+    return {
+      stmts: {
+        getSession: { get: (id: string) => sessions[id] },
+        claimSessionDispatchKey: real.claimSessionDispatchKey,
+        getSessionDispatchKey: real.getSessionDispatchKey,
+        completeSessionDispatchKey: real.completeSessionDispatchKey,
+        releaseSessionDispatchKey: real.releaseSessionDispatchKey,
+        pruneSessionDispatchKeys: real.pruneSessionDispatchKeys,
+      },
+    } as unknown as RouteDeps;
+  }
+
+  it('refuses a direct caller (Auto start, correction checks) and releases its key', async () => {
+    const { dispatchProjectSession } = await import('./session-dispatch.js');
+    const d = await deps();
+    const body = { prompt: 'Start here', idempotencyKey: 'folder-refusal-key' };
+    const refused = dispatchProjectSession(d as never, {
+      project: folderless,
+      body: body as never,
+      ownerUserId: 'owner-1',
+      callingSession: undefined,
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: 'project_folder_required' });
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+
+    // The key was released, so the same request works once a folder is linked.
+    const started = dispatchProjectSession(d as never, {
+      project,
+      body: body as never,
+      ownerUserId: 'owner-1',
+      callingSession: undefined,
+    });
+    expect(started.status).toBe(201);
+  });
+
+  it('still replays a session an earlier request already started', async () => {
+    const { dispatchProjectSession } = await import('./session-dispatch.js');
+    const d = await deps();
+    const body = { prompt: 'Replay me', idempotencyKey: 'folder-replay-key' };
+    const first = dispatchProjectSession(d as never, {
+      project,
+      body: body as never,
+      ownerUserId: 'owner-1',
+      callingSession: undefined,
+    });
+    expect(first.status).toBe(201);
+    const replay = dispatchProjectSession(d as never, {
+      project: folderless,
+      body: body as never,
+      ownerUserId: 'owner-1',
+      callingSession: undefined,
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.body).toMatchObject({ sessionId: 'new-sess' });
+  });
+});
