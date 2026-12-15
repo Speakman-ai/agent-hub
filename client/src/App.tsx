@@ -491,6 +491,7 @@ import {
 import CodeViewFrame from './components/codeview/CodeViewFrame';
 import CodePickSession from './components/codeview/CodePickSession';
 import { useCodeView } from './components/codeview/useCodeView';
+import { useLinksOpenInBrowserTab } from './components/codeview/codeViewLinks';
 import {
   LegacyCodeModePage,
   readLegacyCodeModeTarget,
@@ -5890,6 +5891,8 @@ function HubApp({
     openView: openMainView,
     openLog: setPanelLog,
   });
+  // A local session's links open in its editor's Browser tab while the Code view is up.
+  useLinksOpenInBrowserTab(codeView.openUrl);
   const codeViewSessionRef = useRef<{ projectId: string } | null>(codeView.session);
   // The editor's session, or the browser Code view's: either one's base follows the board.
   codeViewSessionRef.current =

@@ -73,6 +73,7 @@ describe('code-server defaults', () => {
       'terminal.integrated.fontFamily': fonts.mono,
       'debug.console.fontFamily': fonts.mono,
       'markdown.preview.fontFamily': fonts.sans,
+      'remote.otherPortsAttributes': { onAutoForward: 'openBrowser' },
       'chat.disableAIFeatures': true,
     });
     expect(managedMachineSettings(null).overridden).toEqual([]);

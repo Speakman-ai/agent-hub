@@ -207,6 +207,12 @@ export const DEFAULT_SETTINGS: readonly SettingDefault[] = [
     hides: "the Markdown preview's own sans stack",
     why: 'Rendered Markdown reads like Agent Hub chat and wiki pages.',
   },
+  {
+    key: 'remote.otherPortsAttributes',
+    value: { onAutoForward: 'openBrowser' },
+    hides: "the 'Your application is running on port' toast and its Open in Browser button",
+    why: "A dev server started in the editor's terminal opens in the session's Browser tab by itself. The editor opens it as <origin>/proxy/<port>/, which the workbench loads on loopback (code-mode-editor-links.ts). Ports listed in remote.portsAttributes keep their own action.",
+  },
 ];
 
 /**
