@@ -43,6 +43,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Router, Request, Response } from 'express';
 import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
+import { takeLevelApproval } from '../session-level-approval.js';
 import { userCanReadSession, userOwnsSession } from '../session-ownership.js';
 import type {
   FinalizeRunMode,
@@ -524,6 +525,12 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
 
       const engineRefusal = reviewerEngineRefusal(req.body, session);
       if (engineRefusal) return res.status(engineRefusal.status).json(engineRefusal.body);
+      const approvalRefusal = takeLevelApproval(req, {
+        kind: 'finalize',
+        level: resolveSessionFinalizeAutomation(session),
+        sessionId: session.id,
+      });
+      if (approvalRefusal) return res.status(approvalRefusal.status).json(approvalRefusal.body);
 
       const handoff = desktopHandoff(req, project, card, session);
       if (handoff) return res.status(handoff.status).json(handoff.body);
@@ -582,6 +589,12 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       }
       const engineRefusal = reviewerEngineRefusal(req.body, session);
       if (engineRefusal) return res.status(engineRefusal.status).json(engineRefusal.body);
+      const approvalRefusal = takeLevelApproval(req, {
+        kind: 'finalize',
+        level: resolveSessionFinalizeAutomation(session),
+        sessionId: session.id,
+      });
+      if (approvalRefusal) return res.status(approvalRefusal.status).json(approvalRefusal.body);
 
       const { card, created: cardCreated } = ensureKanbanCardForSession(
         { stmts, broadcast: deps.broadcast, findAgent: deps.findAgent },

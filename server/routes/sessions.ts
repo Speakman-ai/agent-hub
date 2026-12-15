@@ -226,6 +226,7 @@ import { agentActivity } from '../devtools/agent-activity.js';
 import { isTurnTailPending } from '../session-turn-tail.js';
 import type { SessionRetargetOutcomeSchema } from './sessions.openapi.js';
 import { getUserProjectDefaultFinalizeAutomation } from '../user-project-settings.js';
+import { takeLevelApproval } from '../session-level-approval.js';
 import {
   enrichSessionForClient,
   engineSupportsCheckpointRewind,
@@ -2331,6 +2332,15 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     const shouldClearFinalizeAutomation =
       enteringNonShippingMode && parsed.finalize_automation === undefined;
     const shouldClearAskMode = enteringNonShippingMode;
+
+    // Last check before any write: an agent key taking the level to Push or
+    // Auto Merge spends the owner's approval here.
+    const approvalRefusal = takeLevelApproval(req, {
+      kind: 'set_level',
+      level: parsed.finalize_automation,
+      sessionId,
+    });
+    if (approvalRefusal) return res.status(approvalRefusal.status).json(approvalRefusal.body);
 
     const persistPatch = getDb().transaction(() => {
       if (parsed.name) {

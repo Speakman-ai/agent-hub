@@ -430,3 +430,59 @@ export function deleteCommandApprovalRuleForUser(userId: string, ruleId: string)
       .run(ruleId, userId).changes === 1
   );
 }
+
+/**
+ * The newest unspent Allow once or Always allow answer the owner gave to
+ * exactly this (action, target), still inside its expiry. `requesterSessionId`
+ * narrows it to approvals raised from one session. Auto-allowed rows, denials,
+ * timeouts and cancelled requests never match.
+ */
+export function findGrantedApproval(
+  key: {
+    action: string;
+    target: string;
+    ownerUserId: string;
+    requesterSessionId?: string | null;
+  },
+  now: number = Date.now(),
+): ApprovalRequest | null {
+  const where = [
+    'action = ?',
+    'target = ?',
+    "status = 'allowed'",
+    "resolution IN ('allow_once', 'always_allow')",
+    'user_id = ?',
+    'resolved_by = ?',
+    'expires_at > ?',
+    "(consumed_at IS NULL OR resolution = 'always_allow')",
+  ];
+  const args: unknown[] = [key.action, key.target, key.ownerUserId, key.ownerUserId, now];
+  if (key.requesterSessionId) {
+    where.push('session_id = ?');
+    args.push(key.requesterSessionId);
+  }
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT * FROM approval_requests WHERE ${where.join(' AND ')}
+       ORDER BY resolved_at DESC LIMIT 1`,
+    )
+    .get(...args) as RequestRow | undefined;
+  return row ? toRequest(row) : null;
+}
+
+/**
+ * Spend an approval on the action it allowed. An Allow once answer is spent
+ * exactly once (false when another request already spent it); an Always allow
+ * answer stays usable until it expires.
+ */
+export function consumeApproval(id: string, now: number = Date.now()): boolean {
+  return (
+    getOrgsDb()
+      .prepare(
+        `UPDATE approval_requests SET consumed_at = ?
+          WHERE id = ? AND status = 'allowed'
+            AND (consumed_at IS NULL OR resolution = 'always_allow')`,
+      )
+      .run(now, id).changes === 1
+  );
+}

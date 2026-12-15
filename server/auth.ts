@@ -169,6 +169,12 @@ export interface AuthenticatedRequest extends Request {
    */
   authLocalOrgBypass?: boolean;
   /**
+   * Admitted without checking credentials: no auth is configured, or the
+   * local bypass. Any key such a request presents is then an agent's (people
+   * there send none); see `isAgentCredentialRequest`.
+   */
+  authOpenAccess?: boolean;
+  /**
    * Resolved role for the authenticated caller. Populated from the
    * caller's membership in the active org (Phase 3), or forced to
    * 'Owner' when the apiKey path is taken — the apiKey is the
@@ -251,6 +257,48 @@ export function isAgentRequest(req: Request): boolean {
 }
 
 /**
+ * True when the request carries any credential an agent holds: a minted agent
+ * key (spawn, spawn-recovery, autopilot), the global API key (`buildSpawnEnv`
+ * gives it to project agents when one is configured), or, where requests are
+ * admitted without checking credentials (no auth configured, the local
+ * bypass: `authOpenAccess`), any presented key at all. People there send no
+ * key, so a key is an agent's even when this server cannot verify it. The session header alone is not counted:
+ * the window sends it too (a Session forward names its parent).
+ *
+ * This is the one test for "an agent, not a person" on actions a person must
+ * approve or take themselves; keep callers on it rather than re-deriving it.
+ */
+export function isAgentCredentialRequest(req: Request): boolean {
+  const r = req as AuthenticatedRequest;
+  if (r.authViaApiKey === true || isAgentRequest(req)) return true;
+  if (r.authOpenAccess !== true) return false;
+  return Boolean(extractApiKey(req) || extractBearerToken(req)?.startsWith('ahub_'));
+}
+
+/**
+ * On a branch that admits without checking credentials, still record a
+ * verified agent `ahub_` key the way the checked path does, so its session
+ * ties an approval to the agent that asked for it. Every open branch calls
+ * this; a key it cannot verify still marks an agent (`authOpenAccess`).
+ */
+function admitOpen(req: Request): void {
+  const r = req as AuthenticatedRequest;
+  r.authOpenAccess = true;
+  const presented = extractBearerToken(req) ?? extractApiKey(req);
+  if (!presented?.startsWith('ahub_')) return;
+  try {
+    const verified = verifyUserApiKey(presented);
+    if (verified && isAgentKeyName(verified.name)) {
+      r.authViaAgentKey = true;
+      const spawnSessionId = sessionIdFromSpawnKeyName(verified.name);
+      if (spawnSessionId) r.authSpawnSessionId = spawnSessionId;
+    }
+  } catch {
+    /* orgs.db not ready */
+  }
+}
+
+/**
  * The user a request may act for on their own desktop machine: a signed-in
  * person, or the user's personal `ahub_` key (the desktop app holds one per
  * Hub). Null for agent credentials: the global key, and per-session spawn
@@ -326,6 +374,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
   if (!apiKey && !authRecord) {
     const openReq = req as AuthenticatedRequest;
     openReq.authRole = 'Owner';
+    admitOpen(req);
     try {
       openReq.authOrgId = getActiveOrgId();
     } catch {
@@ -450,6 +499,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
         r.authUserId = session.user.id;
         r.authRole = session.user.role;
         r.authOrgId = getActiveOrgId();
+        admitOpen(req);
         return next();
       }
     } catch (err) {
@@ -489,6 +539,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     } catch {
       /* orgs.db / users table not ready — keep synthetic local identity */
     }
+    admitOpen(req);
     // The bypass admits everyone, so only a verified login token marks a person.
     const localToken = extractBearerToken(req);
     if (authRecord && localToken) {

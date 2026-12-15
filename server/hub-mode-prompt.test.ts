@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { buildHubModePreamble, requiredHubSkillIds } from './hub-mode-prompt.js';
+import {
+  LEVEL_APPROVAL_REQUIRED_ERROR,
+  SESSION_LEVEL_APPROVAL_ACTIONS,
+} from './session-level-approval.js';
 
 describe('hub-mode-prompt', () => {
   it('force-loads Hub skills only in hub mode', () => {
@@ -74,6 +78,17 @@ describe('hub-mode-prompt', () => {
     // The old blanket refusal is gone, so the two cannot contradict.
     expect(text).not.toContain('never invoke Finalize');
     expect(text).not.toMatch(/open PRs, push, or Finalize/);
+  });
+
+  it('names the exact approval actions and target the server gate checks', () => {
+    for (const text of [buildHubModePreamble({}), buildHubModePreamble({ backgroundRun: true })]) {
+      for (const byLevel of Object.values(SESSION_LEVEL_APPROVAL_ACTIONS)) {
+        for (const action of Object.values(byLevel)) expect(text).toContain(`\`${action}\``);
+      }
+      expect(text).toContain('"target":"<sessionId>"');
+      expect(text).toContain(`403 \`${LEVEL_APPROVAL_REQUIRED_ERROR}\``);
+      expect(text).toContain('Act only on Allow');
+    }
   });
 
   it('gives a background run the session powers only when its brief asks', () => {

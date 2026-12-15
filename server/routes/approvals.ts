@@ -10,7 +10,7 @@
  * wrappers send) are refused.
  */
 import { Router, type Request, type Response } from 'express';
-import type { AuthenticatedRequest } from '../auth.js';
+import { isAgentCredentialRequest, type AuthenticatedRequest } from '../auth.js';
 import { hasAtLeastRole } from '../roles.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 import {
@@ -37,10 +37,14 @@ import type { RouteDeps } from '../types.js';
 
 const STATUSES: readonly ApprovalStatus[] = ['pending', 'allowed', 'denied', 'cancelled'];
 
-/** Agent credentials: the global API key, a spawn key, or the wrapper's session header. */
+/**
+ * Agent credentials (`isAgentCredentialRequest`: every minted agent key,
+ * recovery keys included, the global API key, a key on the local bypass) or
+ * the wrapper's session header. An agent must never answer its own approval:
+ * the answer is stored as the owner's and server gates trust it.
+ */
 export function isAgentCaller(req: Request): boolean {
-  const r = req as AuthenticatedRequest;
-  return !!(r.authViaApiKey || r.authSpawnSessionId || req.get(AGENT_HUB_SESSION_ID_HEADER));
+  return isAgentCredentialRequest(req) || Boolean(req.get(AGENT_HUB_SESSION_ID_HEADER));
 }
 
 export default function createApprovalsRoutes(

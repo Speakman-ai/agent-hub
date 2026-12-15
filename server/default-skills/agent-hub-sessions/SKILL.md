@@ -39,7 +39,11 @@ scripts/finalize.sh start <sessionId> [--mode full|checks|review]  # refuses unl
 only on sessions the caller owns (others answer 404). They are for acting on a
 person's explicit request. Levels `push` and `merge`, and Finalize on a session
 at either level, push or merge without anyone pressing a button: get the
-person's approval (`approval` ReAct action) first. A desktop-run session's
+person's approval (`approval` ReAct action) first, with `action` exactly
+`set_level_push`, `set_level_merge`, `finalize_push` or `finalize_merge` and
+`target` exactly the session id. The server enforces it: without a matching
+Allow from the session owner it answers 403 `approval_required`, and an Allow
+once covers one call. A desktop-run session's
 Finalize starts only from the desktop app on its machine.
 
 To start another session, emit one fenced `agenthub:forward` card and stop.

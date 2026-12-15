@@ -1067,6 +1067,33 @@ components:
         - created_at
         - updated_at
       description: A Hub-owned background shell — a long-running command that survives across chat turns.
+    LevelApprovalRequiredError:
+      type: object
+      properties:
+        error:
+          type: string
+          enum:
+            - approval_required
+        message:
+          type: string
+          description: Why it was refused and the approval request to make, for the agent to relay.
+        action:
+          type: string
+          enum:
+            - set_level_push
+            - set_level_merge
+            - finalize_push
+            - finalize_merge
+          description: The approval `action` that would allow this request.
+        target:
+          type: string
+          description: "The approval `target`: the session id."
+      required:
+        - error
+        - message
+        - action
+        - target
+      description: "An agent credential (any agent key: a session's spawn key, the Server Agent's, a spawn-recovery or autopilot key; the global API key project agents are spawned with; or any key presented to the desktop app's local server) asked for something that ships without a person pressing a button. It needs an approval request with this `action` and `target`, raised from the calling agent's own session and answered Allow once or Always allow by the session owner, unexpired and, for Allow once, not yet used. A person's login and the desktop window are never refused this way. Agents cannot answer approvals, so the answer is the owner's own."
     ReviewerThread:
       type: object
       properties:
@@ -25879,7 +25906,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalErrorResponse"
         "403":
-          description: Called with agent credentials (global API key, spawn key, or X-Agent-Hub-Session-Id). Only people answer approvals.
+          description: "Called with agent credentials (global API key, any agent key: spawn, spawn-recovery or autopilot, any key on the desktop app's local server, or X-Agent-Hub-Session-Id). Only people answer approvals."
           content:
             application/json:
               schema:
@@ -25909,7 +25936,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalErrorResponse"
         "403":
-          description: Called with agent credentials (global API key, spawn key, or X-Agent-Hub-Session-Id). Only people answer approvals.
+          description: "Called with agent credentials (global API key, any agent key: spawn, spawn-recovery or autopilot, any key on the desktop app's local server, or X-Agent-Hub-Session-Id). Only people answer approvals."
           content:
             application/json:
               schema:
@@ -25975,7 +26002,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalErrorResponse"
         "403":
-          description: Called with agent credentials (global API key, spawn key, or X-Agent-Hub-Session-Id). Only people answer approvals.
+          description: "Called with agent credentials (global API key, any agent key: spawn, spawn-recovery or autopilot, any key on the desktop app's local server, or X-Agent-Hub-Session-Id). Only people answer approvals."
           content:
             application/json:
               schema:
@@ -26030,7 +26057,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalErrorResponse"
         "403":
-          description: Called with agent credentials (global API key, spawn key, or X-Agent-Hub-Session-Id). Only people answer approvals.
+          description: "Called with agent credentials (global API key, any agent key: spawn, spawn-recovery or autopilot, any key on the desktop app's local server, or X-Agent-Hub-Session-Id). Only people answer approvals."
           content:
             application/json:
               schema:
@@ -26089,7 +26116,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalErrorResponse"
         "403":
-          description: Called with agent credentials (global API key, spawn key, or X-Agent-Hub-Session-Id). Only people answer approvals.
+          description: "Called with agent credentials (global API key, any agent key: spawn, spawn-recovery or autopilot, any key on the desktop app's local server, or X-Agent-Hub-Session-Id). Only people answer approvals."
           content:
             application/json:
               schema:
@@ -26132,7 +26159,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalErrorResponse"
         "403":
-          description: Called with agent credentials (global API key, spawn key, or X-Agent-Hub-Session-Id). Only people answer approvals.
+          description: "Called with agent credentials (global API key, any agent key: spawn, spawn-recovery or autopilot, any key on the desktop app's local server, or X-Agent-Hub-Session-Id). Only people answer approvals."
           content:
             application/json:
               schema:
@@ -29711,6 +29738,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FinalizeErrorResponse"
+        "403":
+          description: An agent key started Finalize on a session at Push or Auto Merge (approval action `finalize_push` / `finalize_merge`) without the session owner's matching approval (`approval_required`). See LevelApprovalRequiredError.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LevelApprovalRequiredError"
         "404":
           description: Project or card not found, or caller does not own the session.
           content:
@@ -29796,6 +29829,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FinalizeErrorResponse"
+        "403":
+          description: An agent key started Finalize on a session at Push or Auto Merge (approval action `finalize_push` / `finalize_merge`) without the session owner's matching approval (`approval_required`). See LevelApprovalRequiredError.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LevelApprovalRequiredError"
         "404":
           description: Project or session not found, or caller does not own the session.
           content:
@@ -33009,7 +33048,7 @@ paths:
       tags:
         - Sessions
       summary: Update session fields
-      description: Updates `name` and/or `max_turns` (multi-agent advisor cap). Other keys are ignored.
+      description: Updates the session's name, pin, `max_turns`, mode, ask mode and `finalize_automation`. Setting `push` or `merge` from an agent credential (a session's spawn key, the Server Agent's, or the global API key) needs the session owner's approval for `set_level_push` / `set_level_merge` on this session, recorded through the approval ReAct action; without it the whole patch is refused with 403 `approval_required`. A person's login is not gated.
       parameters:
         - schema:
             type: string
@@ -33066,6 +33105,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+        "403":
+          description: An agent key set the level to Push or Auto Merge without the session owner's matching approval (`approval_required`). See LevelApprovalRequiredError.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LevelApprovalRequiredError"
         "404":
           description: Session not found.
           content:
@@ -35652,7 +35697,7 @@ paths:
       tags:
         - Sessions
       summary: Whether Finalize may start for this session now
-      description: "Owner only. Lists every reason not to start a Finalize run: a non-shipping mode, a pushed session, a desktop-run session (Finalize starts on its machine), uncommitted changes, nothing to ship, a branch behind its base (last fetched ref; no fetch), a running turn, or an open or parked run. Read by `finalize.sh readiness|start`."
+      description: "Owner only. Lists every reason not to start a Finalize run: a non-shipping mode, a pushed session, a desktop-run session (Finalize starts on its machine), uncommitted changes, nothing to ship, a branch behind its base (last fetched ref; no fetch), a running turn (its CLI, or the ReAct actions, approval waits, continuations and turn-end tail after it), or an open or parked run. Read by `finalize.sh readiness|start`."
       parameters:
         - schema:
             type: string
@@ -56134,6 +56179,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LocalSessionMoveError"
+        "403":
+          description: "An agent key moved the session at Push or Auto Merge: the level the move sends, which for a retry of an unconfirmed move is that move's level, not `automation` or the session's current one without the session owner's matching approval (`approval_required`). See LevelApprovalRequiredError."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LevelApprovalRequiredError"
         "404":
           description: Session not found, or not the desktop app.
           content:

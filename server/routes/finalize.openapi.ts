@@ -13,6 +13,7 @@ import {
   MACHINE_REVIEW_ENGINES,
 } from '../../shared/utils/engineStartFailure.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
 import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
 
@@ -477,6 +478,9 @@ registerPath({
     400: errorResponse(
       'Missing session linkage, missing worktree, missing branch, or HEAD SHA could not be resolved.',
     ),
+    403: levelApprovalRequiredResponse(
+      'started Finalize on a session at Push or Auto Merge (approval action `finalize_push` / `finalize_merge`)',
+    ),
     404: errorResponse('Project or card not found, or caller does not own the session.'),
     409: {
       description:
@@ -527,6 +531,9 @@ registerPath({
       ),
     },
     400: errorResponse('Missing worktree, branch, or HEAD SHA.'),
+    403: levelApprovalRequiredResponse(
+      'started Finalize on a session at Push or Auto Merge (approval action `finalize_push` / `finalize_merge`)',
+    ),
     404: errorResponse('Project or session not found, or caller does not own the session.'),
     409: {
       description:
@@ -1121,6 +1128,9 @@ registerPath({
       ),
     },
     400: errorResponse('Missing worktree, branch, or HEAD SHA.'),
+    403: levelApprovalRequiredResponse(
+      'started Finalize on a session at Push or Auto Merge (approval action `finalize_push` / `finalize_merge`)',
+    ),
     404: errorResponse('Project or session not found, or caller does not own the session.'),
     409: {
       description:

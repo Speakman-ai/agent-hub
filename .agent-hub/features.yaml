@@ -2151,6 +2151,7 @@ features:
       - The session's level picker shows the new level without a reload
       - A session with uncommitted changes or behind main is refused with the reason, and no Finalize run starts
       - Auto Merge is set only after Allow on the approval card
+      - Without that Allow the server refuses the agent's level change or Finalize start with 403 approval_required; the level picker as a person is unaffected
       - Another user's request answers 404 Session not found
     paths:
       - server/finalize/session-readiness.ts

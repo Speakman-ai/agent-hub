@@ -35,6 +35,7 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 import { SESSION_MODES } from '../session-mode.js';
 import { MAX_FOLLOW_UP_PROMPT_LENGTH } from '../session-follow-up.js';
 import { FINALIZE_READINESS_BLOCKER_CODES } from '../finalize/session-readiness.js';
@@ -1177,7 +1178,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Update session fields',
   description:
-    'Updates `name` and/or `max_turns` (multi-agent advisor cap). Other keys are ignored.',
+    "Updates the session's name, pin, `max_turns`, mode, ask mode and `finalize_automation`. Setting `push` or `merge` from an agent credential (a session's spawn key, the Server Agent's, or the global API key) needs the session owner's approval for `set_level_push` / `set_level_merge` on this session, recorded through the approval ReAct action; without it the whole patch is refused with 403 `approval_required`. A person's login is not gated.",
   request: {
     params: sessionIdParams,
     body: { content: jsonContent(PatchSessionRequestSchema) },
@@ -1185,6 +1186,7 @@ registerPath({
   responses: {
     200: { description: 'Updated session.', content: jsonContent(SessionComponent) },
     400: errorResponse('Validation failed.'),
+    403: levelApprovalRequiredResponse('set the level to Push or Auto Merge'),
     404: errorResponse('Session not found.'),
     503: errorResponse('Session environment transition support is unavailable.'),
   },
@@ -2336,7 +2338,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Whether Finalize may start for this session now',
   description:
-    'Owner only. Lists every reason not to start a Finalize run: a non-shipping mode, a pushed session, a desktop-run session (Finalize starts on its machine), uncommitted changes, nothing to ship, a branch behind its base (last fetched ref; no fetch), a running turn, or an open or parked run. Read by `finalize.sh readiness|start`.',
+    'Owner only. Lists every reason not to start a Finalize run: a non-shipping mode, a pushed session, a desktop-run session (Finalize starts on its machine), uncommitted changes, nothing to ship, a branch behind its base (last fetched ref; no fetch), a running turn (its CLI, or the ReAct actions, approval waits, continuations and turn-end tail after it), or an open or parked run. Read by `finalize.sh readiness|start`.',
   request: { params: sessionIdParams },
   responses: {
     200: {

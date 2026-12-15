@@ -110,7 +110,7 @@ const unauthenticated = {
 };
 const agentCaller = {
   description:
-    'Called with agent credentials (global API key, spawn key, or X-Agent-Hub-Session-Id). Only people answer approvals.',
+    "Called with agent credentials (global API key, any agent key: spawn, spawn-recovery or autopilot, any key on the desktop app's local server, or X-Agent-Hub-Session-Id). Only people answer approvals.",
   content: { 'application/json': { schema: ErrorResponse } },
 };
 const notFound = {
