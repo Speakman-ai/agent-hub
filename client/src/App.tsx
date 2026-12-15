@@ -1,5 +1,6 @@
 import type { PanelLogTarget } from '@shared/utils/editorNavigation';
 import { manualRulesField } from '@shared/utils/ruleMentions';
+import { createSessionModelPicker } from '@shared/utils/sessionModelChange';
 import { ACCOUNT_CONNECTIONS_VIEW } from '@shared/utils/settingsScopes';
 import { locateChatMarkdownCode as locateRuleTokens } from './utils/hubChatMarkdown';
 import {
@@ -231,6 +232,8 @@ import {
 } from './utils/desktopSetup';
 import LocalUsernameSetup from './components/LocalUsernameSetup';
 import { createUseAiSignInGuide } from '@shared/hooks/useAiSignInGuide';
+import { createUseEngineFallbackMigration } from '@shared/hooks/useEngineFallbackMigration';
+import { createUseSessionPickerSync } from '@shared/hooks/useSessionPickerSync';
 import { promoteQueuedMessage } from '@shared/utils/promoteQueuedMessage';
 import {
   computerToolErrorMessage,
@@ -568,6 +571,8 @@ import { shouldAutoPresentArtifact } from '@shared/utils/artifactView';
 
 const NO_ANNOUNCEMENTS: Record<string, number> = {};
 const useAiSignInGuide = createUseAiSignInGuide({ useCallback, useEffect, useRef, useState });
+const useEngineFallbackMigration = createUseEngineFallbackMigration({ useEffect, useRef });
+const useSessionPickerSync = createUseSessionPickerSync({ useEffect, useRef });
 const aiSignInGuideStorage = {
   getItem: (key: string) => localStorage.getItem(key),
   setItem: (key: string, value: string) => localStorage.setItem(key, value),
@@ -1272,6 +1277,41 @@ function HubApp({
   const messageInputRef = useRef<any>(null);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const sessionModelRef = useRef(sessionModel);
+  sessionModelRef.current = sessionModel;
+  const sessionEngineRef = useRef(sessionEngine);
+  sessionEngineRef.current = sessionEngine;
+  // Created once: it keeps the per-session request state across renders.
+  const [sessionSelection] = useState(() =>
+    createSessionModelPicker({
+      activeSessionIdRef,
+      sessionModelRef,
+      sessionEngineRef,
+      setSessionModel,
+      setSessionEngine,
+      saveModel: (sid, model) => api.setSessionModel(sid, model),
+      saveEngine: (sid, engine) => api.setSessionEngine(sid, engine),
+      applySaved: (saved) =>
+        setSessions((prev: any) =>
+          prev.map((s: any) =>
+            s.id === saved.id
+              ? {
+                  ...s,
+                  ...(saved.model !== undefined ? { model: saved.model } : {}),
+                  ...(saved.engine !== undefined ? { engine: saved.engine } : {}),
+                }
+              : s,
+          ),
+        ),
+      notify: (message) => showToast(message, 'error', 8000),
+    }),
+  );
+  const handleModelChange = sessionSelection.changeModel;
+  // Session rows carry the server's state, including other clients' changes;
+  // a drained selection queue returns the picker to it.
+  useEffect(() => {
+    sessionSelection.observeSessions(sessions);
+  }, [sessions, sessionSelection]);
   const hubSessionIdRef = useRef<string | null>(hubSessionId);
   hubSessionIdRef.current = hubSessionId;
   // Linked-design id of the active session — kept in a ref so the stable WS
@@ -5125,59 +5165,44 @@ function HubApp({
   useEffect(() => {
     if (!activeSessionId) return;
     const session = sessions.find((s: any) => s.id === activeSessionId);
-    if (session?.engine) {
-      setSessionEngine(session.engine);
-    }
-    if (session?.model) {
-      setSessionModel(session.model);
-    }
     // NULL/legacy/non-Codex rows default to 'high' (matches the server resolver).
     setSessionReasoningEffort(session?.reasoning_effort === 'pro' ? 'pro' : 'high');
     setSessionConsultMode(isSessionConsultModeEnabled(session));
   }, [activeSessionId, sessions]);
+  // The picker follows the open session's row, except while a selection for
+  // it is pending; the selection queue owns the picker until it drains.
+  useSessionPickerSync({
+    activeSessionId,
+    sessions,
+    pendingChoice: sessionSelection.pendingChoice,
+    setSessionEngine,
+    setSessionModel,
+  });
 
-  // If the server reports no models for the session's engine (e.g. Cursor auth
-  // was revoked), migrate the session to the first authenticated engine so UI
-  // state matches what we send on the wire (avoids TopBar showing Claude while
-  // the session row is still cursor-agent).
-  useEffect(() => {
-    if (!modelConfig || !activeSessionId) return;
-    const allowed = modelConfig.engineValidModels?.[sessionEngine];
-    if (Array.isArray(allowed) && allowed.length > 0) return;
-
-    const nextEngine = firstEngineWithAuthenticatedModels(modelConfig);
-    if (!nextEngine || nextEngine === sessionEngine) return;
-    const defaultModel = defaultModelForAuthenticatedEngine(modelConfig, nextEngine);
-    if (!defaultModel) return;
-
-    let cancelled = false;
-    const sid = activeSessionIdRef.current;
-    void (async () => {
-      try {
-        setSessionEngine(nextEngine);
-        setSessionModel(defaultModel);
-        const updatedEngine = await api.setSessionEngine(sid, nextEngine);
-        if (cancelled || activeSessionIdRef.current !== sid) return;
-        setSessions((prev: any) =>
-          prev.map((s: any) =>
-            s.id === updatedEngine.id ? { ...s, engine: updatedEngine.engine } : s,
+  // A session on an engine with no signed-in models moves to the first engine
+  // that has some, so the picker matches what a turn would use.
+  useEngineFallbackMigration({
+    modelConfig,
+    activeSessionId,
+    sessionEngine,
+    pick: (config: any, engine: string) => {
+      const allowed = config.engineValidModels?.[engine];
+      if (Array.isArray(allowed) && allowed.length > 0) return null;
+      const nextEngine = firstEngineWithAuthenticatedModels(config);
+      if (!nextEngine) return null;
+      const model = defaultModelForAuthenticatedEngine(config, nextEngine);
+      return model ? { engine: nextEngine, model } : null;
+    },
+    migrate: (sessionId, target) =>
+      sessionSelection.changeEngine(target.engine, target.model, {
+        sessionId,
+        onError: (message) =>
+          console.warn(
+            '[modelConfig] Failed to migrate session off unauthenticated engine:',
+            message,
           ),
-        );
-        const modelUpdated = await api.setSessionModel(sid, defaultModel);
-        if (cancelled || activeSessionIdRef.current !== sid) return;
-        setSessions((prev: any) =>
-          prev.map((s: any) =>
-            s.id === modelUpdated.id ? { ...s, model: modelUpdated.model } : s,
-          ),
-        );
-      } catch (err: any) {
-        console.warn('[modelConfig] Failed to migrate session off unauthenticated engine:', err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [modelConfig, activeSessionId, sessionEngine, sessions]);
+      }),
+  });
 
   // Load messages when session changes — clear immediately so the chat column
   // never briefly shows the previous session's transcript on the new id. Only
@@ -6457,31 +6482,8 @@ function HubApp({
     [modelConfig],
   );
 
-  const handleEngineChange = async (engine: any) => {
-    setSessionEngine(engine);
-    const defaultModel = defaultModelForEngine(engine);
-    setSessionModel(defaultModel);
-    if (activeSessionId) {
-      const updated = await api.setSessionEngine(activeSessionId, engine);
-      setSessions((prev: any) =>
-        prev.map((s: any) => (s.id === updated.id ? { ...s, engine: updated.engine } : s)),
-      );
-      const modelUpdated = await api.setSessionModel(activeSessionId, defaultModel);
-      setSessions((prev: any) =>
-        prev.map((s: any) => (s.id === modelUpdated.id ? { ...s, model: modelUpdated.model } : s)),
-      );
-    }
-  };
-
-  const handleModelChange = async (model: any) => {
-    setSessionModel(model);
-    if (activeSessionId) {
-      const updated = await api.setSessionModel(activeSessionId, model);
-      setSessions((prev: any) =>
-        prev.map((s: any) => (s.id === updated.id ? { ...s, model: updated.model } : s)),
-      );
-    }
-  };
+  const handleEngineChange = (engine: any) =>
+    sessionSelection.changeEngine(engine, defaultModelForEngine(engine));
 
   const persistHubModel = async (engine: string, model: string) => {
     // Snapshot the current pick so a failed PUT can be rolled back instead of

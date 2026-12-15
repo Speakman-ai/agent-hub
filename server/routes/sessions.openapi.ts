@@ -1458,7 +1458,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Switch the model for a session',
   description:
-    "Validates the model against the current engine's allowed models, including installed Codex capabilities. A changed model on a running session interrupts the current turn and sends Continue with the saved model. Idle sessions and unchanged selections do not start a turn.",
+    'Validates the model against the current engine\'s allowed models, including installed Codex capabilities. Returns 409 with `code: "cli_version_unsupported"` when the installed engine CLI is older than the model needs; the error names both versions and the update step. A changed model on a running session interrupts the current turn and sends Continue with the saved model. Idle sessions and unchanged selections do not start a turn.',
   request: {
     params: sessionIdParams,
     body: { content: jsonContent(PutSessionModelRequestSchema) },
@@ -1467,6 +1467,9 @@ registerPath({
     200: { description: 'Updated session.', content: jsonContent(SessionComponent) },
     400: errorResponse('Validation failed or model not valid for the current engine.'),
     404: errorResponse('Session not found.'),
+    409: errorResponse(
+      'The installed engine CLI is too old for this model, a newer selection superseded this one, or the session engine changed during the check.',
+    ),
   },
 });
 

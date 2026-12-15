@@ -876,7 +876,23 @@ export default function createWebSocket(
         typeof msg.content === 'string'
       ) {
         if (!mayActOnSession(msg.sessionId)) return;
-        handleEditQueueItem(msg.sessionId, msg.messageId, msg.content);
+        const refused = handleEditQueueItem(msg.sessionId, msg.messageId, msg.content);
+        if (refused) {
+          ws.send(
+            JSON.stringify({ type: 'error', sessionId: msg.sessionId, error: refused.error }),
+          );
+          // The sender already showed its edit; put the stored text back.
+          if (refused.currentContent !== null) {
+            ws.send(
+              JSON.stringify({
+                type: 'queue_item_edited',
+                sessionId: msg.sessionId,
+                messageId: msg.messageId,
+                content: refused.currentContent,
+              }),
+            );
+          }
+        }
       } else if (type === 'logs_subscribe') {
         const projectId = typeof msg.projectId === 'string' ? msg.projectId : '';
         const cursor = typeof msg.cursor === 'number' ? msg.cursor : 0;

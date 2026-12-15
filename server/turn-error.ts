@@ -18,6 +18,8 @@
  * auto-start/auto-push Finalize while `last_turn_error` is set).
  */
 
+import { isCliVersionError } from './cli-version-error.js';
+
 export interface TurnEndErrorInput {
   /** CLI process exit code (`null` when killed by signal). */
   exitCode: number | null;
@@ -98,9 +100,27 @@ const TRANSIENT_PATTERNS: RegExp[] = [
   /server (is )?(busy|unavailable)/i,
 ];
 
+/**
+ * What kind of error ended a turn. `cli-version` is checked first: the Claude
+ * CLI prefixes it with "Prompt is too long · automatic compaction failed", and
+ * it must not read as a context overflow.
+ */
+export type TurnErrorKind = 'cli-version' | 'context-length' | 'transient' | 'other';
+
+export function classifyTurnError(errorText: string): TurnErrorKind {
+  const text = errorText.trim();
+  if (!text) return 'other';
+  if (isCliVersionError(text)) return 'cli-version';
+  if (/prompt is too long|context (length|window)|input is too long/i.test(text)) {
+    return 'context-length';
+  }
+  return isTransientTurnError(text) ? 'transient' : 'other';
+}
+
 export function isTransientTurnError(errorText: string): boolean {
   const text = errorText.trim();
   if (!text) return false;
+  if (isCliVersionError(text)) return false;
   if (NON_TRANSIENT_PATTERNS.some((p) => p.test(text))) return false;
   return TRANSIENT_PATTERNS.some((p) => p.test(text));
 }

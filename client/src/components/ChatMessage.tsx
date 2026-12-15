@@ -289,11 +289,19 @@ function SystemShipRequestedMessage({ message }: any) {
 function SystemPrCreatedMessage({ message }: any) {
   const meta = parsePrCreatedMetadata(message.metadata);
   if (!meta) {
-    // Malformed metadata — render a minimal generic system callout so we
-    // never crash the timeline on unexpected payloads.
+    // Any other system notice. Notices such as "Turn ended in an error" are
+    // markdown; shown as one raw line they read (and copy) as a run-on string.
     return (
-      <div className="flex justify-center mb-4">
-        <div className="text-xs text-gray-500 italic">{message.content || 'System event'}</div>
+      <div className="flex justify-center mb-4" data-testid="system-notice">
+        <div className="text-xs text-gray-500 max-w-[90%] [&_p]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-gray-600 [&_blockquote]:pl-2">
+          {message.content ? (
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+              {String(message.content)}
+            </ReactMarkdown>
+          ) : (
+            <span className="italic">System event</span>
+          )}
+        </div>
       </div>
     );
   }

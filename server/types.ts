@@ -2665,6 +2665,7 @@ export interface Stmts {
   addMessageWithCreatedAt: Stmt;
   getMessages: Stmt;
   getMessagesPageLatest: Stmt;
+  getSessionSystemNoticesMinLength: Stmt;
   getMessagesPageBeforeId: Stmt;
   getMessageById: Stmt;
   getLastMessage: Stmt;
@@ -5309,7 +5310,12 @@ export interface WebSocketDeps {
   handleChat: (ws: unknown, msg: ChatMessage) => Promise<void>;
   handleCancel: (sessionId: string) => void;
   handleDequeue: (sessionId: string, messageId: string) => void;
-  handleEditQueueItem: (sessionId: string, messageId: string, content: string) => void;
+  /** Returns the refusal (and the text still stored) when the edit was not applied. */
+  handleEditQueueItem: (
+    sessionId: string,
+    messageId: string,
+    content: string,
+  ) => { error: string; currentContent: string | null } | null | void;
   handleDesignChat: (ws: unknown, msg: DesignChatMessage) => Promise<void>;
   handleDesignCancel: (designId: string) => void;
   /**

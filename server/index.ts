@@ -1,5 +1,6 @@
 import { installLogCapture, setLogBroadcast } from './server-log.js';
 installLogCapture(); // Must be first — captures all subsequent console output
+import { editQueuedMessage, type QueueEditRefusal } from './queue-item-edit.js';
 import { initLogShipperFromEnv } from './log-shipper.js';
 
 import express from 'express';
@@ -4369,20 +4370,17 @@ function handleDequeue(sessionId: string, messageId: string): void {
   cancelQueuedMessage({ stmts: stmts!, broadcast }, sessionId, messageId);
 }
 
-function handleEditQueueItem(sessionId: string, messageId: string, content: string): void {
-  stmts!.updateQueueMessage.run(content, messageId);
-  stmts!.updateMessageContent.run(content, messageId);
-  broadcast({
-    type: 'queue_updated',
-    sessionId,
-    queue: stmts!.getQueuedMessages.all(sessionId),
-  });
-  broadcast({
-    type: 'queue_item_edited',
+function handleEditQueueItem(
+  sessionId: string,
+  messageId: string,
+  content: string,
+): QueueEditRefusal | null {
+  return editQueuedMessage(
+    { stmts: stmts!, broadcast: broadcast as (msg: Record<string, unknown>) => void },
     sessionId,
     messageId,
     content,
-  });
+  );
 }
 
 function drainQueue(sessionId: string): void {
