@@ -1232,7 +1232,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  composerBar: { flexGrow: 0, marginBottom: 6 },
+  // ScrollView defaults to flexShrink: 1, so with the keyboard open and a long
+  // transcript Yoga squeezed this row to a sliver under the composer border.
+  composerBar: { flexGrow: 0, flexShrink: 0, marginBottom: 6 },
   composerBarContent: { paddingHorizontal: 12, gap: 6 },
   panelChipOpen: { backgroundColor: colors.gray800, borderColor: colors.sky300 },
   panelChipDisabled: { opacity: 0.5 },
