@@ -40,7 +40,7 @@ import {
   useDockedForwards,
 } from '../components/SessionForwardCard';
 import ProactiveMessageItems from '../components/ProactiveMessageItems';
-import { useChatAutoScroll } from '../hooks/useChatAutoScroll';
+import { lastUserMessageId, useChatAutoScroll } from '../hooks/useChatAutoScroll';
 import {
   indexOfMessage,
   proactiveMetadataOf,
@@ -478,6 +478,7 @@ export default function ChatScreen({
       count: messages.length,
       nonce: chatScrollNonce,
       hasContent: messages.length > 0 || !!thinking || !!streamingContent || chatScrollNonce > 0,
+      followKey: lastUserMessageId(messages),
     },
     {
       scrollToEnd: (animated) => flatListRef.current?.scrollToEnd({ animated }),
@@ -963,6 +964,12 @@ export default function ChatScreen({
                     }
                     showsVerticalScrollIndicator={false}
                     onScrollToIndexFailed={autoScroll.onScrollToIndexFailed}
+                    onScroll={autoScroll.onScroll}
+                    scrollEventThrottle={32}
+                    onScrollBeginDrag={autoScroll.onScrollBeginDrag}
+                    onScrollEndDrag={autoScroll.onScrollEndDrag}
+                    onMomentumScrollBegin={autoScroll.onMomentumScrollBegin}
+                    onMomentumScrollEnd={autoScroll.onMomentumScrollEnd}
                     onContentSizeChange={() => {
                       if (listData.length > 0) {
                         autoScroll.onContentSizeChange();

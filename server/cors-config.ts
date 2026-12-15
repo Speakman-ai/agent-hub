@@ -17,30 +17,42 @@
  * The env var is read at request time (not at module load) so tests can
  * manipulate `process.env.ALLOWED_ORIGINS` between assertions.
  *
- * If the variable is unset, a dev-only fallback of the Vite dev server
- * origins is used. In production, `ecosystem.config.cjs` sets an explicit
+ * If the variable is unset, a dev-only fallback of the local dev client
+ * origins (Vite on 3050, Expo web on 8081) is used. In production, `ecosystem.config.cjs` sets an explicit
  * value.
  *
  * When the variable **is** set (e.g. `https://app.example.com` on EC2), the
- * local Vite origins below are **always unioned in** so developers can run
- * `npm run dev:client` and point the UI at a remote API IP without adding
- * `http://localhost:3050` to `ALLOWED_ORIGINS` on the server. Other browser
+ * local dev client origins below are **always unioned in** so developers can
+ * run `npm run dev:client` or the mobile app's Expo web build and point it at
+ * a remote API without adding `http://localhost:3050` (or `:8081`) to
+ * `ALLOWED_ORIGINS` on the server. Other browser
  * origins are still blocked unless listed.
  */
 
 import type { CorsOptions } from 'cors';
 
-/** Standard Vite dev server origins; always allowed alongside `ALLOWED_ORIGINS` when that env is non-empty. */
-const VITE_DEV_ORIGINS = ['http://localhost:3050', 'http://127.0.0.1:3050'] as const;
+/** Port `expo start --web` serves the mobile app's web build on. */
+export const EXPO_WEB_DEV_PORT = 8081;
 
-function mergeViteDevtoolOrigins(fromEnv: string[]): string[] {
-  return [...new Set([...fromEnv, ...VITE_DEV_ORIGINS])];
+/**
+ * Local dev client origins (the Vite web client, and the mobile app's Expo web
+ * build); always allowed alongside `ALLOWED_ORIGINS` when that env is non-empty.
+ */
+const DEV_CLIENT_ORIGINS = [
+  'http://localhost:3050',
+  'http://127.0.0.1:3050',
+  `http://localhost:${EXPO_WEB_DEV_PORT}`,
+  `http://127.0.0.1:${EXPO_WEB_DEV_PORT}`,
+] as const;
+
+function mergeDevClientOrigins(fromEnv: string[]): string[] {
+  return [...new Set([...fromEnv, ...DEV_CLIENT_ORIGINS])];
 }
 
 export function getAllowedOrigins(): string[] {
   const raw = process.env.ALLOWED_ORIGINS;
   if (raw === undefined) {
-    return [...VITE_DEV_ORIGINS];
+    return [...DEV_CLIENT_ORIGINS];
   }
   if (raw === '') {
     return [];
@@ -49,7 +61,7 @@ export function getAllowedOrigins(): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  return mergeViteDevtoolOrigins(fromEnv);
+  return mergeDevClientOrigins(fromEnv);
 }
 
 export const corsOptions: CorsOptions = {

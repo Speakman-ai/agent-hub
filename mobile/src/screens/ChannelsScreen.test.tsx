@@ -26,6 +26,7 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 vi.mock('../components/BrandLogo', () => ({ default: 'BrandLogo' }));
+vi.mock('../components/ChannelsServerPicker', () => ({ default: 'ChannelsServerPicker' }));
 
 const nav = vi.hoisted(() => ({
   params: {} as Record<string, unknown>,
