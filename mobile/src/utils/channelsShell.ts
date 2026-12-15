@@ -21,6 +21,18 @@ export type HubChannel = {
   needsInput?: boolean;
 };
 
+/**
+ * ChatScreen mode for the Server Agent's transcript. Channels and the Full Hub
+ * Server Agent screen both use it, so the assistant has the same Actions menu,
+ * inline forward cards and composer in either place.
+ */
+export const SERVER_AGENT_CHAT_MODE = {
+  embedded: true,
+  simple: true,
+  simpleServer: true,
+  channels: true,
+} as const;
+
 /** Subtitle under Everything in the channel drawer. */
 export const MAIN_CHANNEL_SUBTITLE = 'Your main channel';
 
