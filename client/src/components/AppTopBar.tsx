@@ -49,7 +49,7 @@ export default function AppTopBar({
   activeProjectId: string | null;
   onSelectProject: (projectId: string, opts?: { afterSignIn?: boolean }) => void;
   onAddProject?: () => void;
-  /** Desktop: Add project on the From a Hub step for this Hub URL. */
+  /** Desktop: Add project on the Add a Hub step for this Hub URL. */
   onAddFromHub?: (hubUrl: string) => void;
   onReorderProjects?: (projectIds: string[]) => void;
   sessions: PickerSession[];

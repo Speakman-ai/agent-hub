@@ -55099,6 +55099,64 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectLinkErrorResponse"
+  /api/local/projects/{projectId}/folder:
+    delete:
+      tags:
+        - Local
+      summary: Let go of a Hub project's folder on this computer
+      description: For a project whose data lives on a Hub. The project stays in the app and keeps its Hub data; only the link to the local folder is cleared, and nothing in the folder is deleted. A project with no folder answers unchanged.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The project without a folder.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      cwd:
+                        type: string
+                    required:
+                      - id
+                      - cwd
+                    additionalProperties:
+                      nullable: true
+                required:
+                  - project
+        "400":
+          description: Not a local desktop server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "404":
+          description: Unknown local project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
+        "409":
+          description: Not a Hub project (not_hub_project), or a Local session is still working (sessions_busy).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectLinkErrorResponse"
   /api/local/projects/{projectId}/remote-link/unlink:
     post:
       tags:
@@ -55547,9 +55605,39 @@ paths:
                         required:
                           - status
                           - message
+                  sync:
+                    type: object
+                    nullable: true
+                    properties:
+                      hubId:
+                        type: string
+                      added:
+                        type: array
+                        items:
+                          type: string
+                      renamed:
+                        type: array
+                        items:
+                          type: string
+                      removed:
+                        type: array
+                        items:
+                          type: string
+                      skipped:
+                        type: array
+                        items:
+                          type: string
+                    required:
+                      - hubId
+                      - added
+                      - renamed
+                      - removed
+                      - skipped
+                    description: What signing in brought into this app from the Hub's projects (see POST .../sync). Null when the sync failed or did not run; the sign-in still stands.
                 required:
                   - hub
                   - replacedKeyRevoke
+                  - sync
         "400":
           description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
           content:
@@ -55621,6 +55709,98 @@ paths:
                     $ref: "#/components/schemas/RemoteHub"
                 required:
                   - hub
+        "400":
+          description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "403":
+          description: Called with agent credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "404":
+          description: No remote Hub with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "409":
+          description: "Another change to the same Hub is still running (`code: busy`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "422":
+          description: "The Hub rejected the key (`code: signed_out`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "502":
+          description: The Hub could not be reached or did not create a key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "503":
+          description: Not running inside the desktop app, or no secure storage on this computer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+        "504":
+          description: The desktop app did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteHubErrorResponse"
+  /api/local/remote-hubs/{hubId}/sync:
+    post:
+      tags:
+        - Local
+      summary: Bring a remote Hub's projects into this desktop app
+      description: Every project the signed-in person can see on the Hub becomes a project of this app whose data is served from the Hub, with no folder until one is linked in project settings. Renames on the Hub carry over unless the local name was changed. A project no longer visible on the Hub is removed when it has no folder and no work in flight here; projects with a folder stay. Also runs after a sign-in, after a successful re-verify, and every 10 minutes.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: hubId
+          in: path
+      responses:
+        "200":
+          description: Local project ids added, renamed and removed, and Hub project ids that could not be read this round.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hubId:
+                    type: string
+                  added:
+                    type: array
+                    items:
+                      type: string
+                  renamed:
+                    type: array
+                    items:
+                      type: string
+                  removed:
+                    type: array
+                    items:
+                      type: string
+                  skipped:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - hubId
+                  - added
+                  - renamed
+                  - removed
+                  - skipped
         "400":
           description: "Not a local desktop server (`code: remote_hubs_require_local_mode`), or a bad request."
           content:

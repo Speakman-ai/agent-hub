@@ -6313,7 +6313,7 @@ function HubApp({
     void openFolder();
   };
   const openFolderAvailable = isOpenFolderAvailable();
-  // Add project (desktop): Open a folder, or From a Hub. One opener, so every
+  // Add project (desktop): Open a folder, or Add a Hub. One opener, so every
   // place that adds a project shows the same dialog.
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [addProjectHubUrl, setAddProjectHubUrl] = useState<string | null>(null);
@@ -11220,7 +11220,6 @@ function HubApp({
 
         {addProjectOpen && (
           <AddProjectDialog
-            projects={projects}
             initialHubUrl={addProjectHubUrl ?? undefined}
             {...addProjectDialogChoices({
               desktop: openFolderAvailable,
@@ -11229,10 +11228,14 @@ function HubApp({
               importProject: openImportProjectWizard,
             })}
             onClose={() => setAddProjectOpen(false)}
-            onAdded={(projectId) => {
+            onHubAdded={({ hubUrl, added }) => {
               refreshAgents();
-              setCurrentView(`kanban:${projectId}`);
-              setSidebarOpen(false);
+              showToast(
+                added.length === 0
+                  ? `No new projects on ${hubUrl}.`
+                  : `Added ${added.length} project${added.length === 1 ? '' : 's'} from ${hubUrl}.`,
+                'success',
+              );
             }}
           />
         )}

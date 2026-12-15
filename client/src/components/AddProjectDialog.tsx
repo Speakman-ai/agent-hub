@@ -1,54 +1,47 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, Check, Cloud, FolderOpen, GitBranch, Loader2, Plus, X } from 'lucide-react';
-import { api, type RemoteHubReuseCandidateWire, type RemoteHubWire } from '../utils/api';
+import { ArrowLeft, Cloud, FolderOpen, GitBranch, Loader2, Plus, X } from 'lucide-react';
+import {
+  api,
+  type HubProjectSyncWire,
+  type RemoteHubReuseCandidateWire,
+  type RemoteHubWire,
+} from '../utils/api';
 import {
   findSavedSignIn,
   isUsableSignIn,
-  markAddedProjects,
   normalizeHubUrl,
   sameHubUrl,
   signedInAs,
-  type HubProjectChoice,
 } from '../utils/addProjectFromHub';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 
-type Step = 'choose' | 'hub' | 'project' | 'folder';
-type FolderChoice = 'none' | 'existing' | 'clone';
+type Step = 'choose' | 'hub';
 
-interface LocalProjectLike {
-  id: string;
-  name?: string;
-  remoteLink?: { hubId?: string; hubUrl?: string; projectId?: string } | null;
-}
-
-interface PendingRemote {
-  name: string;
-  url: string;
-  message: string;
+/** What adding a Hub brought into the app. */
+export interface HubSyncOutcome {
+  hubId: string;
+  hubUrl: string;
+  added: string[];
 }
 
 export interface AddProjectDialogProps {
   onClose: () => void;
-  /** Called with the local project id once a project from a Hub is added. */
-  onAdded: (projectId: string) => void;
+  /** Called once a Hub is signed in and its projects are in the app. */
+  onHubAdded: (outcome: HubSyncOutcome) => void;
   /** The local Open Folder flow. Absent hides that choice. */
   onOpenFolder?: () => void;
   /** Start the guided new project flow. Absent hides that choice. */
   onNewProject?: () => void;
   /** Import an existing repository on this Hub (the web app). Absent hides that choice. */
   onImportProject?: () => void;
-  /** Projects already in this app, to mark Hub projects that were added before. */
-  projects: LocalProjectLike[];
-  /** From a Hub needs the desktop app (saved sign-ins, folder picker, clone). */
+  /** Adding a Hub needs the desktop app (saved sign-ins kept in its keychain). */
   fromHubAvailable: boolean;
   /**
-   * Open on the From a Hub step with this Hub URL filled in (the picker's
-   * "Add from this Hub"). With a working saved sign-in the project list loads
-   * straight away.
+   * Open on the Add a Hub step with this Hub URL filled in (the picker's
+   * "Load projects from this Hub"). With a working saved sign-in the projects
+   * load straight away.
    */
   initialHubUrl?: string;
-  /** Overrides for tests. */
-  electronAPI?: Window['electronAPI'];
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -63,21 +56,19 @@ const INPUT =
   'mt-1 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1.5 text-sm text-gray-200';
 
 /**
- * Add project: open a folder on this computer, or add a project from a Hub
- * (sign in once per server, pick the project, optionally give it a folder).
+ * Add project: open a folder on this computer, or add a Hub. Signing in to a
+ * Hub brings in every project you can see there; a project gets a folder on
+ * this computer later, from its settings.
  */
 export default function AddProjectDialog({
   onClose,
-  onAdded,
+  onHubAdded,
   onOpenFolder,
   onNewProject,
   onImportProject,
-  projects,
   fromHubAvailable,
   initialHubUrl,
-  electronAPI,
 }: AddProjectDialogProps) {
-  const electron = electronAPI ?? (typeof window === 'undefined' ? undefined : window.electronAPI);
   const startOnHub = fromHubAvailable && !!initialHubUrl;
   const [step, setStep] = useState<Step>(startOnHub ? 'hub' : 'choose');
   const [busy, setBusy] = useState<string | null>(null);
@@ -89,14 +80,6 @@ export default function AddProjectDialog({
   const [apiKey, setApiKey] = useState('');
   const [useApiKey, setUseApiKey] = useState(false);
   const [needsSignIn, setNeedsSignIn] = useState(false);
-  const [hub, setHub] = useState<RemoteHubWire | null>(null);
-
-  const [hubProjects, setHubProjects] = useState<HubProjectChoice[] | null>(null);
-  const [picked, setPicked] = useState<HubProjectChoice | null>(null);
-
-  const [folderChoice, setFolderChoice] = useState<FolderChoice>('none');
-  const [folder, setFolder] = useState<string | null>(null);
-  const [pendingRemote, setPendingRemote] = useState<PendingRemote | null>(null);
 
   useEffect(() => {
     if (!fromHubAvailable) return;
@@ -115,10 +98,9 @@ export default function AddProjectDialog({
     };
   }, [fromHubAvailable, startOnHub]);
 
-  // Every async step (sign-in, project list, folder picker, clone, add) runs
-  // as one operation. Starting another, going Back, changing the Hub URL, the
-  // project or the folder choice, and closing all end the current one; a
-  // continuation of an ended operation changes nothing.
+  // Every async step (sign-in, project sync) runs as one operation. Starting
+  // another, going Back, changing the Hub URL and closing all end the current
+  // one; a continuation of an ended operation changes nothing.
   const opRef = useRef(0);
   useEffect(
     () => () => {
@@ -157,14 +139,21 @@ export default function AddProjectDialog({
   }, [autoContinue]);
   const reuseCandidate = candidates.find((c) => sameHubUrl(c.url, hubUrl)) ?? null;
 
-  /** The Hub and its project list are set together, from the same answer. */
-  async function showProjects(target: RemoteHubWire, stale: () => boolean) {
-    const res = await api.listRemoteHubProjects(target.id);
+  /**
+   * Bring the Hub's projects into the app, then close. A sign-in already
+   * synced on the server; its result is used as is, since a second sync would
+   * find nothing new.
+   */
+  async function syncProjects(
+    target: RemoteHubWire,
+    stale: () => boolean,
+    done?: HubProjectSyncWire | null,
+  ) {
+    const res = done ?? (await api.syncRemoteHubProjects(target.id));
+    // The projects exist now, so the app learns of them even if the dialog moved on.
+    onHubAdded({ hubId: target.id, hubUrl: target.url, added: res.added });
     if (stale()) return;
-    setHub(target);
-    setHubProjects(markAddedProjects(res.projects, projects, target));
-    setPicked(null);
-    setStep('project');
+    close();
   }
 
   /**
@@ -177,10 +166,6 @@ export default function AddProjectDialog({
     setSavedHubs((prev) =>
       prev.map((h) => (h.id === target.id ? { ...h, status: 'signed_out' as const } : h)),
     );
-    setHub(null);
-    setHubProjects(null);
-    setPicked(null);
-    setPendingRemote(null);
     setHubUrl(target.url);
     setNeedsSignIn(true);
     setStep('hub');
@@ -191,10 +176,10 @@ export default function AddProjectDialog({
   async function loadProjects(target: RemoteHubWire) {
     const stale = begin('projects');
     try {
-      await showProjects(target, stale);
+      await syncProjects(target, stale);
     } catch (err) {
       if (stale() || handleSignedOut(err, target)) return;
-      setError(errorMessage(err, 'Could not list the Hub projects'));
+      setError(errorMessage(err, 'Could not load the Hub projects'));
     } finally {
       end(stale);
     }
@@ -227,7 +212,8 @@ export default function AddProjectDialog({
       if (stale()) return;
       setApiKey('');
       setNeedsSignIn(false);
-      await showProjects(res.hub, stale);
+      setBusy('projects');
+      await syncProjects(res.hub, stale, res.sync);
     } catch (err) {
       if (stale()) return;
       const code = (err as { code?: string })?.code;
@@ -247,104 +233,14 @@ export default function AddProjectDialog({
     }
   }
 
-  async function pickExistingFolder() {
-    const stale = begin('pick');
-    try {
-      const dir = await electron?.selectDirectory?.();
-      if (stale()) return;
-      if (typeof dir === 'string' && dir.trim()) {
-        setFolder(dir);
-        setPendingRemote(null);
-      }
-    } finally {
-      end(stale);
-    }
-  }
-
-  async function add(gitRemoteName?: string) {
-    if (!hub || !picked) return;
-    const target = { hub, picked };
-    const stale = begin('add');
-    try {
-      let folderPath: string | null = null;
-      if (folderChoice === 'existing') {
-        if (!folder) {
-          setError('Choose the folder that has the checkout.');
-          return;
-        }
-        folderPath = folder;
-      } else if (folderChoice === 'clone') {
-        if (folder) {
-          folderPath = folder;
-        } else {
-          if (!electron?.cloneHubProject) {
-            setError('Cloning needs the Agent Hub desktop app.');
-            return;
-          }
-          const cloned = await electron.cloneHubProject({
-            hubId: target.hub.id,
-            remoteProjectId: target.picked.id,
-            projectName: target.picked.name,
-          });
-          if (stale()) return;
-          if (!cloned.ok) {
-            if (!cloned.cancelled) setError(cloned.error);
-            return;
-          }
-          // Kept so a failed add can be retried without cloning again.
-          setFolder(cloned.path);
-          folderPath = cloned.path;
-        }
-      }
-      const res = await api.createLinkedProject({
-        hubId: target.hub.id,
-        remoteProjectId: target.picked.id,
-        folder: folderPath,
-        ...(gitRemoteName ? { gitRemote: { action: 'add' as const, name: gitRemoteName } } : {}),
-      });
-      // The project exists now, so the app learns of it even if the dialog moved on.
-      onAdded(res.project.id);
-      if (stale()) return;
-      close();
-    } catch (err) {
-      if (stale()) return;
-      const e = err as Error & { code?: string; body?: any };
-      const check = e.body?.check;
-      if (e.code === 'git_remote_missing' && check?.suggestedRemoteName) {
-        setPendingRemote({
-          name: check.suggestedRemoteName,
-          url: check.expectedUrl,
-          message: check.message || e.message,
-        });
-        return;
-      }
-      if (handleSignedOut(err, target.hub)) return;
-      setError(errorMessage(err, 'Could not add the project'));
-    } finally {
-      end(stale);
-    }
-  }
-
   function back() {
     invalidate();
     setError(null);
-    setPendingRemote(null);
-    if (step === 'folder') setStep('project');
-    else if (step === 'project') setStep('hub');
-    else if (step === 'hub') {
-      setNeedsSignIn(false);
-      setStep('choose');
-    }
+    setNeedsSignIn(false);
+    setStep('choose');
   }
 
-  const title =
-    step === 'choose'
-      ? 'Add project'
-      : step === 'hub'
-        ? 'Add a project from a Hub'
-        : step === 'project'
-          ? 'Pick a project'
-          : `Add ${picked?.name ?? 'project'}`;
+  const title = step === 'choose' ? 'Add project' : 'Add a Hub';
 
   return (
     <div
@@ -449,10 +345,10 @@ export default function AddProjectDialog({
               >
                 <Cloud size={18} className="mt-0.5 shrink-0 text-gray-400" />
                 <span>
-                  <span className="block text-sm font-medium">From a Hub</span>
+                  <span className="block text-sm font-medium">Add a Hub</span>
                   <span className="block text-xs text-gray-500">
-                    A project on an Agent Hub server. Its data stays on the Hub, and Local sessions
-                    run on this computer.
+                    Sign in to an Agent Hub server and every project you can see there shows up
+                    here. Link a folder from a project&apos;s settings to work on it locally.
                   </span>
                 </span>
               </button>
@@ -528,7 +424,9 @@ export default function AddProjectDialog({
                 <p className="text-xs text-gray-500">
                   {busy === 'sign-in'
                     ? "Finish signing in in the Hub's window."
-                    : "Opens the Hub's sign-in page. This computer keeps a key for the Hub in its keychain, shared by every project from it."}
+                    : busy === 'projects'
+                      ? 'Loading the Hub projects.'
+                      : "Opens the Hub's sign-in page. This computer keeps a key for the Hub in its keychain, shared by every project from it."}
                 </p>
                 {!useApiKey ? (
                   <button
@@ -583,141 +481,10 @@ export default function AddProjectDialog({
                 data-testid="add-project-hub-continue"
               >
                 {busy === 'projects' && <Loader2 size={14} className="animate-spin" />}
-                Continue
+                {isUsableSignIn(savedForUrl) ? 'Load projects' : 'Continue'}
               </button>
             )}
           </form>
-        )}
-
-        {step === 'project' && hub && (
-          <div className="space-y-3">
-            <p className="text-xs text-gray-500">
-              Projects you can see on {hub.url}, signed in as {signedInAs(hub)}.
-            </p>
-            {hubProjects && hubProjects.length === 0 && (
-              <p className="text-sm text-gray-400">No projects on this Hub that you can see.</p>
-            )}
-            <ul className="max-h-72 divide-y divide-gray-800 overflow-auto rounded-lg border border-gray-800">
-              {(hubProjects ?? []).map((p) => (
-                <li key={p.id}>
-                  <button
-                    type="button"
-                    disabled={!!p.localProjectId || busy !== null}
-                    onClick={() => {
-                      invalidate();
-                      setPicked(p);
-                      setFolderChoice('none');
-                      setFolder(null);
-                      setPendingRemote(null);
-                      setStep('folder');
-                    }}
-                    className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-gray-800/60 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
-                    data-testid={`add-project-hub-project-${p.id}`}
-                  >
-                    <span className="truncate">{p.name}</span>
-                    {p.localProjectId && (
-                      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-gray-400">
-                        <Check size={12} /> Added
-                      </span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {step === 'folder' && hub && picked && (
-          <div className="space-y-3">
-            <fieldset className="space-y-2 text-sm">
-              <legend className="mb-1 text-xs text-gray-400">Folder on this computer</legend>
-              {(
-                [
-                  ['none', 'No folder', 'Local sessions clone their own checkout on first use.'],
-                  [
-                    'existing',
-                    'Use an existing checkout',
-                    'A folder whose git remote is this project.',
-                  ],
-                  [
-                    'clone',
-                    'Clone into a folder',
-                    'You choose where; the project folder goes inside.',
-                  ],
-                ] as Array<[FolderChoice, string, string]>
-              ).map(([value, label, hint]) => (
-                <label key={value} className="flex items-start gap-2">
-                  <input
-                    type="radio"
-                    name="add-project-folder"
-                    value={value}
-                    checked={folderChoice === value}
-                    disabled={busy !== null}
-                    onChange={() => {
-                      invalidate();
-                      setFolderChoice(value);
-                      setFolder(null);
-                      setPendingRemote(null);
-                      setError(null);
-                    }}
-                    className="mt-1"
-                  />
-                  <span>
-                    <span className="block">{label}</span>
-                    <span className="block text-xs text-gray-500">{hint}</span>
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-            {folderChoice === 'existing' && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void pickExistingFolder()}
-                  disabled={busy !== null}
-                  className={SECONDARY}
-                >
-                  <FolderOpen size={14} /> Choose folder
-                </button>
-                <span className="truncate text-xs text-gray-400">{folder ?? 'None chosen'}</span>
-              </div>
-            )}
-            {folderChoice === 'clone' && folder && (
-              <p className="truncate text-xs text-gray-400">Cloned into {folder}</p>
-            )}
-            {pendingRemote && (
-              <div
-                className="space-y-2 rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-sm text-amber-200"
-                data-testid="add-project-remote-missing"
-              >
-                <p>{pendingRemote.message}</p>
-                <p className="text-xs">
-                  Add a git remote named &quot;{pendingRemote.name}&quot; for {pendingRemote.url}?
-                  No other git settings change, and your key is never written to the git config.
-                </p>
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void add(pendingRemote.name)}
-                  className={PRIMARY}
-                >
-                  Add remote and project
-                </button>
-              </div>
-            )}
-            {!pendingRemote && (
-              <button
-                type="button"
-                disabled={busy !== null || (folderChoice === 'existing' && !folder)}
-                onClick={() => void add()}
-                className={PRIMARY}
-                data-testid="add-project-submit"
-              >
-                {busy === 'add' && <Loader2 size={14} className="animate-spin" />}
-                {folderChoice === 'clone' && !folder ? 'Clone and add project' : 'Add project'}
-              </button>
-            )}
-          </div>
         )}
 
         {error && (
@@ -732,8 +499,8 @@ export default function AddProjectDialog({
 
 /**
  * Which choices the Add project dialog offers. Both apps create a new project
- * through the guided flow. The desktop app also opens a folder or adds a
- * project from a Hub; the web app also imports a repository on its own Hub.
+ * through the guided flow. The desktop app also opens a folder or adds a Hub;
+ * the web app also imports a repository on its own Hub.
  */
 export function addProjectDialogChoices(opts: {
   desktop: boolean;

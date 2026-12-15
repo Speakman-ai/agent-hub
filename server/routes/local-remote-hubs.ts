@@ -15,6 +15,13 @@ import {
   type ReuseCandidate,
 } from '../remote-hubs.js';
 import { AddRemoteHubBody, SetRemoteHubRunnerBody } from './local-remote-hubs.openapi.js';
+import {
+  dropHubProjects,
+  syncHubProjects,
+  type HubProjectSyncDeps,
+  type HubProjectSyncResult,
+} from '../hub-project-sync.js';
+import { ProjectLinkError } from '../remote-project-link.js';
 
 const STATUS_BY_CODE: Record<string, number> = {
   invalid_url: 400,
@@ -48,6 +55,8 @@ export interface LocalRemoteHubsDeps {
   broadcast?: (data: Record<string, unknown>) => void;
   /** A Hub's key changed: let the gateway retry a signed-out Hub right away. */
   onKeyChanged?: () => void;
+  /** Keeps the local project list in step with each signed-in Hub. */
+  hubProjects?: HubProjectSyncDeps;
 }
 
 /** What main returns for an add: the stored Hub and the fate of a key it replaced. */
@@ -87,6 +96,16 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
   }
 
   const changed = () => deps.broadcast?.({ type: 'remote_hubs_updated' });
+
+  /** Bring a Hub's projects in after a sign-in, without holding up the answer. */
+  function syncInBackground(hubId: string) {
+    if (!deps.hubProjects) return;
+    syncHubProjects(deps.hubProjects, hubId).catch((err) => {
+      console.warn(
+        `[hub-project-sync] ${hubId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
 
   router.get('/api/local/remote-hubs', async (req: Request, res: Response) => {
     if (!guard(req, res)) return;
@@ -134,7 +153,18 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
       try {
         deps.onKeyChanged?.();
       } catch {}
-      res.status(201).json({ hub: result.hub, replacedKeyRevoke: result.replacedKeyRevoke });
+      // Waited for, so the caller gets what the sign-in brought in. A failed
+      // sync does not undo the sign-in; the caller can retry the sync.
+      let sync: HubProjectSyncResult | null = null;
+      if (deps.hubProjects && result.hub.status !== 'signed_out') {
+        sync = await syncHubProjects(deps.hubProjects, result.hub.id).catch((err) => {
+          console.warn(
+            `[hub-project-sync] ${result.hub.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return null;
+        });
+      }
+      res.status(201).json({ hub: result.hub, replacedKeyRevoke: result.replacedKeyRevoke, sync });
     } catch (err) {
       sendBridgeError(res, err);
     }
@@ -147,8 +177,28 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
         id: req.params.hubId,
       });
       changed();
+      if (hub.status !== 'signed_out') syncInBackground(hub.id);
       res.json({ hub });
     } catch (err) {
+      sendBridgeError(res, err);
+    }
+  });
+
+  // Every project the person can see on the Hub becomes a project of this
+  // app, with no folder until one is linked in project settings.
+  router.post('/api/local/remote-hubs/:hubId/sync', async (req: Request, res: Response) => {
+    if (!guard(req, res) || !requireBridge(res)) return;
+    if (!deps.hubProjects) {
+      res.status(503).json({ error: 'Hub project sync is not available.', code: 'unavailable' });
+      return;
+    }
+    try {
+      res.json(await syncHubProjects(deps.hubProjects, String(req.params.hubId)));
+    } catch (err) {
+      if (err instanceof ProjectLinkError) {
+        res.status(err.status).json({ error: err.message, code: err.code });
+        return;
+      }
       sendBridgeError(res, err);
     }
   });
@@ -256,6 +306,13 @@ export default function createLocalRemoteHubsRoutes(deps: LocalRemoteHubsDeps = 
         remoteRevoke: RemoteRevokeOutcome;
       }>('remove', { id: req.params.hubId });
       changed();
+      if (deps.hubProjects) {
+        await dropHubProjects(deps.hubProjects, result.hub).catch((err) => {
+          console.warn(
+            `[hub-project-sync] drop ${result.hub.url}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+      }
       res.json({ ok: true, remoteRevoke: result.remoteRevoke });
     } catch (err) {
       sendBridgeError(res, err);

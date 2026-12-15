@@ -748,6 +748,15 @@ export interface ProjectLinkTransferWire {
   error: string | null;
 }
 
+/** What a Hub project sync changed: local project ids, and Hub ids it could not read. */
+export interface HubProjectSyncWire {
+  hubId: string;
+  added: string[];
+  renamed: string[];
+  removed: string[];
+  skipped: string[];
+}
+
 export interface ProjectRemoteLinkWire {
   hubId: string;
   hubUrl: string;
@@ -1606,7 +1615,12 @@ export const api = {
       | { source: 'reuse'; url: string; label?: string }
       | { source: 'login'; url: string; label?: string },
   ) =>
-    fetchJSON<{ hub: RemoteHubWire; replacedKeyRevoke: RemoteRevokeWire }>('/local/remote-hubs', {
+    fetchJSON<{
+      hub: RemoteHubWire;
+      replacedKeyRevoke: RemoteRevokeWire;
+      /** What the sign-in brought in from the Hub's projects; null when the sync failed. */
+      sync?: HubProjectSyncWire | null;
+    }>('/local/remote-hubs', {
       method: 'POST',
       body: JSON.stringify(body),
       // A login waits for the person on the Hub's login page (the server
@@ -1648,8 +1662,21 @@ export const api = {
       `/local/remote-hubs/${encodeURIComponent(hubId)}/projects`,
       { timeout: 30_000 },
     ),
+  /** Bring every project the person can see on a signed-in Hub into the desktop app. */
+  syncRemoteHubProjects: (hubId: string) =>
+    fetchJSON<HubProjectSyncWire>(`/local/remote-hubs/${encodeURIComponent(hubId)}/sync`, {
+      method: 'POST',
+      timeout: 60_000,
+    }),
+  /** Let go of a Hub project's folder on this computer; the project and its Hub data stay. */
+  detachProjectFolder: (projectId: string) =>
+    fetchJSON<{ project: { id: string; cwd: string } }>(
+      `/local/projects/${encodeURIComponent(projectId)}/folder`,
+      { method: 'DELETE' },
+    ),
   /**
-   * Add a Hub project to the desktop app. Errors carry `code` (`already_added`,
+   * Add a Hub project to the desktop app, or attach a folder to one already
+   * in it. Errors carry `code` (`already_added`,
    * `folder_in_use`, `git_remote_missing` with `body.check`, ...).
    */
   createLinkedProject: (body: {
