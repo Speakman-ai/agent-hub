@@ -2116,3 +2116,22 @@ features:
       - server/default-skills/agent-hub/scripts/relay.sh
       - server/proactive/subject-scope.ts
       - server/proactive/messaging-prefs-prompt.ts
+  - id: server-agent-suggested-replies
+    name: Server Agent suggested replies
+    aliases: [quick replies, reply chips, suggest replies, agenthub:suggest-replies]
+    description: When the Server Agent ends a reply with a question that has a few likely answers, it adds a fenced agenthub:suggest-replies block (a JSON array of 1 to 4 short strings). The block never shows in the message. The strings render as pill chips above the composer, for the latest assistant message only, in the Server Agent chat and Channels on web, desktop and mobile. Tapping a chip sends its text as a normal user message. Chips hide while the user has typed text or an attachment, while a turn runs, and once any later message is sent. Background runs are not told about the block.
+    route: /#/hub
+    steps:
+      - Open the Server Agent (Hub) chat
+      - Ask something it will answer with a yes/no question, for example "Archive my oldest todo? Ask me first"
+      - Type a letter in the composer, then clear it
+      - Tap one of the chips
+    proof:
+      - The reply ends in the question with chips such as Yes / No under it and no raw agenthub:suggest-replies text
+      - The chips disappear while the composer has text and come back when it is empty
+      - Tapping a chip posts it as your message and the chips are gone
+    paths:
+      - shared/utils/suggestedReplies.ts
+      - client/src/components/SuggestedReplies.tsx
+      - mobile/src/components/SuggestedReplies.tsx
+      - server/hub-mode-prompt.ts

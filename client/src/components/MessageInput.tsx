@@ -26,6 +26,8 @@ import {
 } from '@shared/utils/ruleMentions';
 import { useComposerRules } from '@shared/hooks/useComposerRules';
 import { api } from '../utils/api';
+import SuggestedReplies from './SuggestedReplies';
+import { chipsVisible, restoreChipsOnFailedSend } from '@shared/utils/suggestedReplies';
 
 const loadComposerRules = createRuleMentionLoader({
   committed: (projectId, sessionId) => api.getProjectRules(projectId, sessionId),
@@ -73,6 +75,8 @@ function MessageInput(
     codeRefSearchApi = null,
     rulesProjectId = null,
     rulesSessionId = null,
+    suggestedReplies = null,
+    suggestedRepliesKey = null,
   }: any,
   ref: any,
 ) {
@@ -83,6 +87,21 @@ function MessageInput(
   // "set state during render" pattern to keep the swap in sync with the prop.
   // A reason (e.g. the session's machine is offline) disables the composer and is shown above it.
   const disabled = disabledProp || !!disabledReason;
+  // The reply set this composer already sent from. The transcript only drops
+  // the chips when the server echoes the message, so without this a second tap
+  // in that gap would send twice.
+  const [consumedRepliesKey, setConsumedRepliesKey] = useState<string | null>(null);
+  const sendConsumingChips = (content: string, imgs: any[], opts: any) => {
+    const key = suggestedRepliesKey;
+    if (key !== null) setConsumedRepliesKey(key);
+    const result = onSend(content, imgs, opts);
+    if (key !== null) {
+      restoreChipsOnFailedSend(result, () =>
+        setConsumedRepliesKey((cur) => (cur === key ? null : cur)),
+      );
+    }
+    return result;
+  };
   // Typing to queue mid-turn is allowed, except when the reason says nothing can be sent.
   const processingAllowsInput = isProcessing && !disabledReason;
   const draftsRef = useRef<Map<any, any>>(new Map());
@@ -663,7 +682,7 @@ function MessageInput(
       : hasVideo
         ? '(media attached)'
         : '(image attached)';
-    onSend(trimmed || fallbackText, images, { interrupt: shouldInterrupt });
+    sendConsumingChips(trimmed || fallbackText, images, { interrupt: shouldInterrupt });
     setValue('');
     // Revoke blob URLs for videos before clearing to prevent memory leaks
     images.forEach((img: any) => {
@@ -846,6 +865,20 @@ function MessageInput(
           {disabledReason}
         </div>
       )}
+      {/* Chips go away as soon as the user types, attaches, or a turn runs. */}
+      {suggestedReplies?.length > 0 &&
+        chipsVisible(suggestedRepliesKey, consumedRepliesKey) &&
+        !value.trim() &&
+        images.length === 0 &&
+        !isProcessing &&
+        !disabled &&
+        !editingQueuedMessage && (
+          <SuggestedReplies
+            replies={suggestedReplies}
+            agentColor={agentColor}
+            onPick={(reply) => sendConsumingChips(reply, [], {})}
+          />
+        )}
       {editingQueuedMessage && (
         <div
           className="flex items-center justify-between gap-2 mb-2 px-2 py-1.5 bg-amber-900/20 border border-amber-800/40 rounded-lg text-xs text-amber-200/90"

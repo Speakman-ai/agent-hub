@@ -28,6 +28,8 @@ import {
 import { ruleMentionSuggestions, createRuleMentionLoader } from '@shared/utils/ruleMentions';
 import { useComposerRules } from '@shared/hooks/useComposerRules';
 import { api } from '../utils/api';
+import SuggestedReplies from './SuggestedReplies';
+import { chipsVisible, restoreChipsOnFailedSend } from '@shared/utils/suggestedReplies';
 
 const loadComposerRules = createRuleMentionLoader({
   committed: (projectId, sessionId) => api.getProjectRules(projectId, sessionId),
@@ -72,12 +74,29 @@ export default function MessageInput({
   toolbarStart,
   rulesProjectId = null,
   rulesSessionId = null,
+  suggestedReplies = null,
+  suggestedRepliesKey = null,
 }: any) {
   // A reason (e.g. the session's machine is offline) disables the composer and is shown above it.
   const disabled = disabledProp || !!disabledReason;
   // Typing to queue mid-turn is allowed, except when the reason says nothing can be sent.
   const processingAllowsInput = isProcessing && !disabledReason;
   const [value, setValue] = useState('');
+  // The reply set this composer already sent from. The transcript only drops
+  // the chips when the server echoes the message, so without this a second tap
+  // in that gap would send twice.
+  const [consumedRepliesKey, setConsumedRepliesKey] = useState<string | null>(null);
+  const sendConsumingChips = (content: string, imgs: any[]) => {
+    const key = suggestedRepliesKey;
+    if (key !== null) setConsumedRepliesKey(key);
+    const result = onSend(content, imgs);
+    if (key !== null) {
+      restoreChipsOnFailedSend(result, () =>
+        setConsumedRepliesKey((cur) => (cur === key ? null : cur)),
+      );
+    }
+    return result;
+  };
   // `#` tags (cards, sessions, tickets, PRs) picked in the composer, tracked by
   // offset and swapped for `@[label](kind:id)` tokens on send.
   // `mentionsTextRef` is the text those offsets belong to; other writes to
@@ -260,7 +279,7 @@ export default function MessageInput({
     if ((!value.trim() && images.length === 0) || disabled) return;
     // Encode before trimming: mention offsets index the untrimmed text.
     const trimmed = encodeComposerMentions(value, mentions, locateChatMarkdownCode).trim();
-    onSend(trimmed || '(attachment)', images);
+    sendConsumingChips(trimmed || '(attachment)', images);
     setValue('');
     setImages([]);
     closeSlash();
@@ -298,6 +317,19 @@ export default function MessageInput({
           />
           <Text style={styles.askModeBannerText}>{disabledReason}</Text>
         </View>
+      ) : null}
+      {/* Chips go away as soon as the user types, attaches, or a turn runs. */}
+      {suggestedReplies?.length > 0 &&
+      chipsVisible(suggestedRepliesKey, consumedRepliesKey) &&
+      !value.trim() &&
+      images.length === 0 &&
+      !isProcessing &&
+      !disabled ? (
+        <SuggestedReplies
+          replies={suggestedReplies}
+          agentColor={agentColor}
+          onPick={(reply) => sendConsumingChips(reply, [])}
+        />
       ) : null}
       {/* Slash-command autocomplete popup */}
       {slashQuery !== null && filteredSkills.length > 0 && (

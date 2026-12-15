@@ -6,6 +6,7 @@
  * checkpoint/rate_limit suppressed, etc.).
  */
 import { stripAssistantControlBlocks } from '@shared/utils/stripAssistantControlBlocks';
+import { stripSuggestedReplies } from '@shared/utils/suggestedReplies';
 import { shouldSuppressStreamEvent } from '@shared/utils/benignStreamEvents';
 import { isSidechainStreamEvent } from '@shared/utils/sidechainStreamEvents';
 import {
@@ -93,7 +94,8 @@ export function eventsToBlocks(events: any) {
         prose = extracted.strippedText;
       }
     }
-    const text = stripAssistantControlBlocks(prose);
+    // Suggested replies render as chips above the composer, not in the bubble.
+    const text = stripSuggestedReplies(stripAssistantControlBlocks(prose));
     if (text && text.trim()) blocks.push({ kind: 'text', text });
     for (const forward of forwards) {
       if (forwardTracker.takenByEvent(forward.forwardId, cursor)) continue;

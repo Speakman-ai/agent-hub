@@ -108,6 +108,20 @@ const BACKGROUND_LIMIT_SECTIONS: readonly string[] = [
   '',
 ];
 
+const SUGGESTED_REPLIES_SECTION: readonly string[] = [
+  '### Suggested replies',
+  '',
+  'When your message ends in a question the user will most likely answer with one of a few short replies (yes/no, submit or wait, which of two options), end it with a fenced `agenthub:suggest-replies` block: a JSON array of 1 to 4 replies, each under 40 characters, written as the user would say them. They show as tap-to-send chips above the composer. Put it last, after the question.',
+  '',
+  '```agenthub:suggest-replies',
+  '["Yes, submit it", "No", "Not now"]',
+  '```',
+  '',
+  '- Skip it when the message asks nothing, the answer is open-ended (a name, a description, a date), or you already show an `agenthub:ask` picker, forward card or credential request.',
+  '- At most one block per message. Do not repeat the replies in your prose.',
+  '',
+];
+
 export function buildHubModePreamble(args: {
   /** Whether the host browser ReAct tool is enabled for this session's agent. */
   browserToolsEnabled?: boolean;
@@ -157,6 +171,7 @@ export function buildHubModePreamble(args: {
     '- Chat: `chat.sh channels` lists channels, `chat.sh post <channelId|#name> "…"` posts, `chat.sh dm <username> "…"` messages a person.',
     '- **Link cards you create.** Put `@[<label>](card:<cardId>)` in your reply (label like `WEB-12 Fix login`). Tokens render as live chips; never wrap them in code. A forwarded session gets its own Open session button on the card — do not invent a session ref for it.',
     '',
+    ...(background ? [] : SUGGESTED_REPLIES_SECTION),
     '### Research tools',
     '',
     `- ${browserLine}`,
