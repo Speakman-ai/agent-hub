@@ -1621,7 +1621,12 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
 
   const getProjectSettings = (req: Request, res: Response) => {
     const project = findProject(req.params.projectId as string);
-    if (!project) return res.status(404).json({ error: 'Project not found' });
+    // The app-level visibility gate already masks these, but this handler
+    // returns the full project (agents, prompts, AWS settings), so it checks
+    // again rather than rely on mount order.
+    if (!project || !canViewProject(project, resolveVisibilityCaller(req))) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
     const userId = (req as AuthenticatedRequest).authUserId ?? null;
     res.json({
       ...project,

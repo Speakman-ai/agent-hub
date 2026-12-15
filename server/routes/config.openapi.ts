@@ -944,11 +944,12 @@ registerPath({
   method: 'get',
   path: '/api/config/export',
   tags: ['Config'],
-  summary: 'Export server-wide config (config + projects + crons + rooms + slack)',
+  summary: 'Export server-wide config (config + projects + slack)',
   description:
-    'Returns a V2 export envelope as a downloadable JSON attachment. Slack bot/app tokens are redacted.',
+    'Owner only. Returns a V2 export envelope as a downloadable JSON attachment. `projects` holds only the projects the caller can view; private projects of other users are left out. Slack bot/app tokens are redacted.',
   responses: {
     200: { description: 'Config export.', content: jsonContent(ConfigExportEnvelopeComponent) },
+    403: errorResponse('Caller is not an org Owner.'),
     500: errorResponse('Export failed.'),
   },
 });
@@ -959,7 +960,7 @@ registerPath({
   tags: ['Config'],
   summary: 'Import a V1 or V2 server-wide config export',
   description:
-    'Writes `config.json`, replaces `projects.json` (or upgrades a V1 `agents` array), merges crons + rooms by name, and writes `slack-config.json` only if real (non-redacted) tokens are present.',
+    'Owner only. Writes `config.json`, replaces the projects the caller can view with the imported list (or upgrades a V1 `agents` array), and writes `slack-config.json` only if real (non-redacted) tokens are present. Projects the caller cannot view are kept as they are, and imported rows with their ids are ignored.',
   request: { body: { content: jsonContent(ConfigExportEnvelopeComponent) } },
   responses: {
     200: {
@@ -967,6 +968,7 @@ registerPath({
       content: jsonContent(ImportResultComponent),
     },
     400: errorResponse('Invalid export format (expected version 1 or 2).'),
+    403: errorResponse('Caller is not an org Owner.'),
     500: errorResponse('Import failed.'),
   },
 });

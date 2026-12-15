@@ -375,7 +375,7 @@ registerPath({
   description:
     'Returns the full project record from `projects.json`. ' +
     'The response is a superset of the `Project` row shape — extra fields flow through via `passthrough()` while the schema-first migration is in progress. ' +
-    'Visibility-filtered: private projects only resolve for their owner (and the local-bypass / Owner-via-admin paths); other callers see a 404.',
+    'Visibility-filtered: a project resolves for its owner, its assigned members, and (for shared projects) org Owners, plus the local-bundle and global API key bypass. Agent keys act as the user they were minted for. Any other caller gets the same 404 as for a missing project. Org Owners do not read private projects they do not own.',
   request: {
     params: z.object({
       projectId: z.string().openapi({ description: 'Project slug (e.g. `agent-hub`).' }),
@@ -1014,11 +1014,14 @@ registerPath({
   tags: ['Projects'],
   summary: 'Read project settings from its owning Hub',
   description:
-    'For linked desktop projects, reads from the Hub while preserving the desktop identity, folder and connection.',
+    'Same payload and visibility rules as `GET /api/projects/{projectId}`. For linked desktop projects, reads from the Hub while preserving the desktop identity, folder and connection.',
   request: { params: z.object({ projectId: z.string() }) },
   responses: {
     200: { description: 'Project settings', content: jsonContent(ProjectDetailComponent) },
-    404: { description: 'Project not found', content: jsonContent(ProjectDetailErrorComponent) },
+    404: {
+      description: 'No project with this slug, or the caller cannot see it.',
+      content: jsonContent(ProjectDetailErrorComponent),
+    },
   },
 });
 registerPath({
