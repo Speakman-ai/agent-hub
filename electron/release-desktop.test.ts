@@ -18,7 +18,7 @@ import {
   windowsPublishesFeed,
   windowsUploadPlan,
 } from './release-desktop.mjs';
-import { publishRelease, resolveCommand } from './release-shared.mjs';
+import { publishRelease, resolveCommand, runCapturingTail } from './release-shared.mjs';
 import { updateFeedUrl } from './update-feed.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -311,5 +311,28 @@ describe('release-desktop main order', () => {
       at('await publishRelease('),
     ];
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+});
+
+describe('runCapturingTail', () => {
+  it('streams output and returns the exit status with the output tail', async () => {
+    const { EventEmitter } = await import('events');
+    const { PassThrough } = await import('stream');
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+    });
+    const spawnFn = vi.fn().mockReturnValue(child);
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const pending = runCapturingTail('npx', ['electron-builder'], {}, spawnFn);
+    child.stderr.emit('data', Buffer.from('A timestamp was expected but was not found.'));
+    child.emit('close', 1);
+    await expect(pending).resolves.toEqual({
+      status: 1,
+      tail: 'A timestamp was expected but was not found.',
+    });
+    expect(write).toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 });
