@@ -38484,8 +38484,8 @@ paths:
     get:
       tags:
         - Config
-      summary: Export server-wide config (config + projects + crons + rooms + slack)
-      description: Returns a V2 export envelope as a downloadable JSON attachment. Slack bot/app tokens are redacted.
+      summary: Export server-wide config (config + projects + slack)
+      description: Owner only. Returns a V2 export envelope as a downloadable JSON attachment. `projects` holds only the projects the caller can view; private projects of other users are left out. Slack bot/app tokens are redacted.
       responses:
         "200":
           description: Config export.
@@ -38493,6 +38493,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ConfigExportEnvelope"
+        "403":
+          description: Caller is not an org Owner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigErrorResponse"
         "500":
           description: Export failed.
           content:
@@ -38504,7 +38510,7 @@ paths:
       tags:
         - Config
       summary: Import a V1 or V2 server-wide config export
-      description: Writes `config.json`, replaces `projects.json` (or upgrades a V1 `agents` array), merges crons + rooms by name, and writes `slack-config.json` only if real (non-redacted) tokens are present.
+      description: Owner only. Writes `config.json`, replaces the projects the caller can view with the imported list (or upgrades a V1 `agents` array), and writes `slack-config.json` only if real (non-redacted) tokens are present. Projects the caller cannot view are kept as they are, and imported rows with their ids are ignored.
       requestBody:
         content:
           application/json:
@@ -38519,6 +38525,12 @@ paths:
                 $ref: "#/components/schemas/ImportResult"
         "400":
           description: Invalid export format (expected version 1 or 2).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigErrorResponse"
+        "403":
+          description: Caller is not an org Owner.
           content:
             application/json:
               schema:
@@ -68777,7 +68789,7 @@ paths:
       tags:
         - Projects
       summary: Get a single project by slug
-      description: "Returns the full project record from `projects.json`. The response is a superset of the `Project` row shape — extra fields flow through via `passthrough()` while the schema-first migration is in progress. Visibility-filtered: private projects only resolve for their owner (and the local-bypass / Owner-via-admin paths); other callers see a 404."
+      description: "Returns the full project record from `projects.json`. The response is a superset of the `Project` row shape — extra fields flow through via `passthrough()` while the schema-first migration is in progress. Visibility-filtered: a project resolves for its owner, its assigned members, and (for shared projects) org Owners, plus the local-bundle and global API key bypass. Agent keys act as the user they were minted for. Any other caller gets the same 404 as for a missing project. Org Owners do not read private projects they do not own."
       parameters:
         - schema:
             type: string
@@ -69683,7 +69695,7 @@ paths:
       tags:
         - Projects
       summary: Read project settings from its owning Hub
-      description: For linked desktop projects, reads from the Hub while preserving the desktop identity, folder and connection.
+      description: Same payload and visibility rules as `GET /api/projects/{projectId}`. For linked desktop projects, reads from the Hub while preserving the desktop identity, folder and connection.
       parameters:
         - schema:
             type: string
@@ -69698,7 +69710,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProjectDetail"
         "404":
-          description: Project not found
+          description: No project with this slug, or the caller cannot see it.
           content:
             application/json:
               schema:

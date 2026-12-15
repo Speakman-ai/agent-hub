@@ -20,6 +20,8 @@ import { isValidGithubAppPrivateKey } from '../github-app.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { refreshShellPath, getCachedShellPath, coerceConfigBooleanLoose } from '../config.js';
 import { requireRole } from '../roles.js';
+import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
+import { canViewProject, filterVisibleProjects } from '../project-visibility.js';
 import { validateKanbanAssignModel } from '../kanban-assign-model.js';
 import { deriveCardPrefix } from '../kanban-short-id.js';
 import { parsePrBaseBranchInput } from '../kanban-pr-base.js';
@@ -1716,7 +1718,11 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
     }
   });
 
-  router.get('/api/config/export', (_req: Request, res: Response) => {
+  // Export and import carry the whole server config and every project, so
+  // they are Owner-only. Even an Owner only exports and replaces projects
+  // they can view: private projects of other users stay out of the file and
+  // survive an import untouched.
+  router.get('/api/config/export', requireRole('Owner'), (req: Request, res: Response) => {
     try {
       let fileConfig: FileConfig = {};
       try {
@@ -1739,7 +1745,7 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
         /* no slack config */
       }
 
-      const projects = getProjects();
+      const projects = filterVisibleProjects(getProjects(), resolveVisibilityCaller(req));
       const exported = {
         version: 2,
         exportedAt: new Date().toISOString(),
@@ -1756,7 +1762,7 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
     }
   });
 
-  router.post('/api/config/import', (req: Request, res: Response) => {
+  router.post('/api/config/import', requireRole('Owner'), (req: Request, res: Response) => {
     try {
       const data = req.body as LegacyExportData;
       if (!data || ![1, 2].includes(data.version)) {
@@ -1777,29 +1783,39 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
         results.config = true;
       }
 
+      const caller = resolveVisibilityCaller(req);
+      const hiddenProjects = getProjects().filter((p) => !canViewProject(p, caller));
+      const hiddenIds = new Set(hiddenProjects.map((p) => p.id));
+      const keepHidden = (imported: Project[]): Project[] => [
+        ...imported.filter((p) => !hiddenIds.has(p.id)),
+        ...hiddenProjects,
+      ];
+
       if (data.version === 2 && Array.isArray(data.projects) && data.projects.length > 0) {
-        setProjects(data.projects);
+        setProjects(keepHidden(data.projects));
         saveProjects();
         results.projects = true;
       } else if (data.version === 1 && Array.isArray(data.agents) && data.agents.length > 0) {
         setProjects(
-          data.agents.map((a) => ({
-            id: a.id,
-            name: a.name || a.id,
-            cwd: a.cwd || config.defaultCwd,
-            ahw: a.workspace || '',
-            color: a.color || '#6b7280',
-            agents: [
-              {
-                id: a.id,
-                name: a.name || a.id,
-                engine: a.engine || 'claude-code',
-                systemPrompt: a.systemPrompt || '',
-                color: a.color || '#6b7280',
-                heartbeat: a.heartbeat || { enabled: false, interval: '', prompt: '' },
-              },
-            ],
-          })),
+          keepHidden(
+            data.agents.map((a) => ({
+              id: a.id,
+              name: a.name || a.id,
+              cwd: a.cwd || config.defaultCwd,
+              ahw: a.workspace || '',
+              color: a.color || '#6b7280',
+              agents: [
+                {
+                  id: a.id,
+                  name: a.name || a.id,
+                  engine: a.engine || 'claude-code',
+                  systemPrompt: a.systemPrompt || '',
+                  color: a.color || '#6b7280',
+                  heartbeat: a.heartbeat || { enabled: false, interval: '', prompt: '' },
+                },
+              ],
+            })),
+          ),
         );
         saveProjects();
         results.projects = 'imported from v1 agents format';
