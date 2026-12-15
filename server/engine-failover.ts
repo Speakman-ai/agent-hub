@@ -37,6 +37,7 @@ import {
   type EngineAvailability,
   type SupportedEngine,
 } from './engine-availability.js';
+import { isCliVersionError } from './cli-version-error.js';
 import { isTransientTurnError, TRANSIENT_TURN_ERROR_MAX_RETRIES } from './turn-error.js';
 
 /**
@@ -167,6 +168,8 @@ const EXTRA_TRANSIENT_PATTERNS: RegExp[] = [/timed ?out/i];
 export function classifyEngineFailure(errorText: string | null | undefined): EngineFailureKind {
   const text = typeof errorText === 'string' ? errorText.trim() : '';
   if (!text) return 'unknown';
+  // An outdated CLI is fixed by updating it; another engine would not run this model either.
+  if (isCliVersionError(text)) return 'permanent';
   if (PERMANENT_PATTERNS.some((p) => p.test(text))) return 'permanent';
   if (USAGE_EXHAUSTED_PATTERNS.some((p) => p.test(text))) return 'usage-exhausted';
   if (ENGINE_AUTH_PATTERNS.some((p) => p.test(text))) return 'engine-auth';

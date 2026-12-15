@@ -5,6 +5,7 @@ import {
   resolveSessionEffectiveBase,
   sessionHoldingBranch,
 } from '../session-branch-follow.js';
+import { checkModelCliSupport } from '../engine-cli-version.js';
 import { sessionWorkInProgress } from '../session-chat-busy.js';
 import { v4 as uuidv4 } from 'uuid';
 import { spawn } from 'child_process';
@@ -553,6 +554,19 @@ export function summarizeTranscript(
 type SessionRetargetResult = z.infer<typeof SessionRetargetOutcomeSchema>;
 
 const CREATE_SESSION_ROUTE = 'POST /api/agents/:agentId/sessions';
+
+/**
+ * Per-session count of engine/model selections. `PUT .../model` awaits a CLI
+ * version probe between validating and writing; any selection that arrives
+ * meanwhile bumps this, and the earlier request then refuses to write instead
+ * of overwriting the newer choice with something validated for a stale row.
+ */
+const sessionSelectionGeneration = new Map<string, number>();
+function bumpSessionSelection(sessionId: string): number {
+  const next = (sessionSelectionGeneration.get(sessionId) ?? 0) + 1;
+  sessionSelectionGeneration.set(sessionId, next);
+  return next;
+}
 
 export default function createSessionRoutes(deps: RouteDeps): Router {
   const {
@@ -3043,6 +3057,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     if (!parsed) return;
     const { engine } = parsed;
     const sessionId = req.params.sessionId as string;
+    bumpSessionSelection(sessionId);
     // Load the session BEFORE updating the engine so we can check whether
     // the current model is still valid for the new engine. If not, reset
     // the model to the engine's default. Without this step, the session
@@ -3077,6 +3092,8 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     const parsed = parseBody(PutSessionModelRequestSchema, req, res);
     if (!parsed) return;
     const { model } = parsed;
+    // Every selection counts, including one that re-picks the saved model.
+    const generation = bumpSessionSelection(req.params.sessionId as string);
     const session = stmts.getSession.get(req.params.sessionId) as SessionRow | undefined;
     if (!session) return res.status(404).json({ error: 'Session not found' });
     const engine = session.engine || 'claude-code';
@@ -3101,6 +3118,39 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       });
     }
     const modelChanged = session.model !== model;
+    if (modelChanged) {
+      // A desktop-run session's turns run on the owner's machine, whose CLI
+      // version the Hub cannot read here; that machine checks its own CLI
+      // before it spawns. Never judge it by the Hub's binary.
+      const refusal = isDesktopRunSession(session)
+        ? null
+        : await checkModelCliSupport({ engine, model });
+      if (refusal) {
+        return res.status(409).json({
+          error: refusal.message,
+          code: 'cli_version_unsupported',
+          installedVersion: refusal.installedVersion,
+          requiredVersion: refusal.requiredVersion,
+        });
+      }
+      // The probe can take seconds. Everything validated above is stale if a
+      // newer selection arrived, or the engine changed by another path
+      // (failover, the Hub assistant).
+      if (sessionSelectionGeneration.get(req.params.sessionId as string) !== generation) {
+        return res.status(409).json({
+          error: 'A newer model or engine selection for this session replaced this one.',
+          code: 'superseded',
+        });
+      }
+      const current = stmts.getSession.get(req.params.sessionId) as SessionRow | undefined;
+      if (!current) return res.status(404).json({ error: 'Session not found' });
+      if ((current.engine || 'claude-code') !== engine) {
+        return res.status(409).json({
+          error: `The session's engine changed to "${current.engine}" while this model change was checked. Pick a model for the new engine.`,
+          code: 'engine_changed',
+        });
+      }
+    }
     stmts.updateSessionModel.run(model, req.params.sessionId);
     const updated = stmts.getSession.get(req.params.sessionId) as SessionRow;
     const enriched = enrichSessionForClient(updated, stmts);

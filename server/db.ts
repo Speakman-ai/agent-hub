@@ -6929,6 +6929,11 @@ function initDb(dataDir: string): void {
     // Keyset pagination by rowid (monotonic insert order, stable under
     // same-second created_at collisions). Newest page first; older pages key
     // off the oldest loaded message's id (resolved to its rowid via subquery).
+    // Every system notice of a session at least `?` characters long (the echo
+    // guard's normalization only removes characters, so shorter ones cannot match).
+    getSessionSystemNoticesMinLength: db.prepare(
+      "SELECT role, content FROM messages WHERE session_id = ? AND role = 'system' AND length(content) >= ?",
+    ),
     getMessagesPageLatest: db.prepare(
       'SELECT * FROM messages WHERE session_id = ? ORDER BY rowid DESC LIMIT ?',
     ),

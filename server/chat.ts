@@ -135,6 +135,8 @@ import { clampPayload } from './session-events-store.js';
 import { buildSessionEventBroadcast } from './session-event-broadcast.js';
 import { offloadToolResultImages } from './tool-result-images.js';
 import config, { resolveAgentHubApiBaseForSpawn, resolveGrokSpawnModel } from './config.js';
+import { checkModelCliSupport, explainCliVersionError } from './engine-cli-version.js';
+import { systemNoticeEchoRefusal } from './system-notice-echo.js';
 import { cursorSandboxArgs } from './cursor-sandbox-args.js';
 import { resolveSessionCliSpawnEnv, EngineAuthRequiredError } from './per-user-cli-spawn.js';
 import { resolveEffectiveEngineAndModel, resolveEffectiveModel } from './effective-model.js';
@@ -3418,6 +3420,25 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         clearReactChainCancel(sessionId);
       }
 
+      // A Hub system notice (e.g. "Turn ended in an error") sent back as a
+      // user message would be stored as role `user` and run as a turn.
+      if (
+        !isAutoContinuation &&
+        !msg._fromQueue &&
+        !msg._skipUserMessagePersist &&
+        !(images && images.length > 0)
+      ) {
+        // Every notice in the session, however far back: a notice copied from
+        // early in a long session is still the Hub's text, not the person's.
+        const echo = systemNoticeEchoRefusal(stmts, sessionId, content);
+        if (echo) {
+          console.info(`[chat] refused system-notice echo as a user turn for ${sessionId}`);
+          refuseTurn(echo);
+          reportUserMessagePersisted(false);
+          return;
+        }
+      }
+
       const attachments: string | null =
         images && images.length > 0 ? JSON.stringify(images) : null;
 
@@ -6432,6 +6453,41 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         return;
       }
 
+      // The installed CLI is older than this model needs: it would fail every
+      // turn with a version error, so say so once and do not spawn.
+      const cliVersionRefusal = await checkModelCliSupport({ engine, model, bin });
+      if (cliVersionRefusal) {
+        console.warn(`[chat] session ${sessionId}: ${cliVersionRefusal.message}`);
+        systemPromptFileCleanup?.();
+        saveErrorMessage(sessionId, assistantMsgId, engine, model, cliVersionRefusal.message);
+        // A failed turn like any other: Finalize automation stays blocked, and
+        // a Finalize wait on this session settles now instead of timing out.
+        try {
+          stmts.updateSessionLastTurnError.run(cliVersionRefusal.message, sessionId);
+        } catch {}
+        try {
+          notifyFinalizeSessionSpawnFailed(sessionId);
+        } catch (err) {
+          console.warn(
+            `[chat] finalize spawn-failed notify (cli version) threw for ${sessionId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+        broadcast({
+          type: 'error',
+          messageId: assistantMsgId,
+          sessionId,
+          error: cliVersionRefusal.message,
+        });
+        try {
+          stmts.deleteActiveTask.run(sessionId);
+        } catch {}
+        recomputeSessionState(stmts, sessionId, { agentId, broadcast });
+        drainQueue(sessionId);
+        return;
+      }
+
       // Guarded Ask Mode: the kernel (Landlock) keeps the worktree read-only
       // because Codex's own sandbox is off.
       let childEnv = spawnEnv;
@@ -7094,7 +7150,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           detail: isAutoContinuation ? 'auto_continuation' : 'user_turn',
         });
 
-        const assembled = (finalText || partialFallback).trim();
+        // The CLI's "this model needs a newer CLI" error: replace it with one
+        // clear message and take the error branch below, so it is not stored
+        // as the turn's reply (the CLI prefixes it with "Prompt is too long").
+        // Only the CLI's error channels count: a reply that quotes the error
+        // (someone asked what it means) is a successful turn.
+        const cliVersionMessage = explainCliVersionError({
+          engine,
+          model,
+          bin,
+          errorText: streamErrorMessage || (code !== 0 && code !== null ? errorOutput : ''),
+        });
+        const assembled = cliVersionMessage ? '' : (finalText || partialFallback).trim();
 
         let termination = resolveChatTerminationOnClose(sessionId, code, signal, {
           turnCompleted: turnResultSeen,
@@ -7178,7 +7245,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           return;
         }
 
-        if (code !== 0 && !assembled) {
+        if ((code !== 0 && !assembled) || cliVersionMessage) {
           // Node reports `-errno` on the close event when spawn fails without
           // an 'error' listener firing first (rare, but guards against edge
           // cases). -2 = ENOENT, -13 = EACCES. Produce a message that points
@@ -7195,7 +7262,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             engine,
             exitCode: code,
           });
-          if (code === -2 || code === -13) {
+          if (cliVersionMessage) {
+            errorMsg = cliVersionMessage;
+          } else if (code === -2 || code === -13) {
             const configKey =
               engine === 'cursor-agent'
                 ? 'cursorBin'
@@ -7286,7 +7355,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // mismatch between turns (worktree vs project checkout) or a resume
           // attempt before Claude finished writing the JSONL. Clear the engine
           // link so the next turn uses `--session-id` + transcript bootstrap.
-          if (engine === 'claude-code' && !isNewEngineSession) {
+          if (engine === 'claude-code' && !isNewEngineSession && !cliVersionMessage) {
             const missing =
               detectNoConversationFoundError(errorOutput) ||
               detectNoConversationFoundError(streamErrorMessage) ||
@@ -7341,7 +7410,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // `--resume <engine_session_id>` so no context is lost.
           {
             const transientRetries = msg._transientErrorRetry ?? 0;
-            const retryPlan = planTransientErrorRetry(transientRetries, errorMsg);
+            // A CLI too old for the model fails the same way on a retry, and
+            // another engine would not run this model either. The rewritten
+            // message no longer reads as a version error to the classifiers,
+            // so decide here rather than from its text.
+            const retryPlan = cliVersionMessage
+              ? { retry: false, delayMs: 0 }
+              : planTransientErrorRetry(transientRetries, errorMsg);
             if (retryPlan.retry) {
               const attempt = transientRetries + 1;
               console.warn(
@@ -7380,17 +7455,19 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             // rejected, or the retry budget is spent). Move the session to the
             // next authenticated engine in its chain and re-drive the turn —
             // no user intervention, with a transcript notice naming the swap.
-            const failover = await attemptSessionEngineFailover({
-              sessionId,
-              agentId: agent?.id ?? null,
-              agentModel: (agent as AgentWithModel | undefined)?.model ?? null,
-              currentEngine: engine,
-              currentModel: model,
-              errorText: errorMsg,
-              projectMode: getProjectMode(project as Project),
-              transientRetries,
-              triedEngines: msg._engineFailoverTried ?? [],
-            });
+            const failover = cliVersionMessage
+              ? null
+              : await attemptSessionEngineFailover({
+                  sessionId,
+                  agentId: agent?.id ?? null,
+                  agentModel: (agent as AgentWithModel | undefined)?.model ?? null,
+                  currentEngine: engine,
+                  currentModel: model,
+                  errorText: errorMsg,
+                  projectMode: getProjectMode(project as Project),
+                  transientRetries,
+                  triedEngines: msg._engineFailoverTried ?? [],
+                });
             if (failover) {
               scheduleContinuation(0, (resume) => {
                 void resume({
@@ -7418,7 +7495,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               return;
             }
 
-            if (transientRetries > 0) {
+            if (transientRetries > 0 && !cliVersionMessage) {
               // Retries exhausted — make the give-up explicit in the
               // transcript (the ⚠️ Error message below carries the error
               // itself; this explains why no further retry happens and that

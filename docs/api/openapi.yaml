@@ -34169,7 +34169,7 @@ paths:
       tags:
         - Sessions
       summary: Switch the model for a session
-      description: Validates the model against the current engine's allowed models, including installed Codex capabilities. A changed model on a running session interrupts the current turn and sends Continue with the saved model. Idle sessions and unchanged selections do not start a turn.
+      description: "Validates the model against the current engine's allowed models, including installed Codex capabilities. Returns 409 with `code: \"cli_version_unsupported\"` when the installed engine CLI is older than the model needs; the error names both versions and the update step. A changed model on a running session interrupts the current turn and sends Continue with the saved model. Idle sessions and unchanged selections do not start a turn."
       parameters:
         - schema:
             type: string
@@ -34204,6 +34204,12 @@ paths:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "404":
           description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "409":
+          description: The installed engine CLI is too old for this model, a newer selection superseded this one, or the session engine changed during the check.
           content:
             application/json:
               schema:
