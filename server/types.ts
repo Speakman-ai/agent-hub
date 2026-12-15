@@ -5078,6 +5078,8 @@ export interface SessionForwardEvent extends BaseStreamEvent {
   summary: string;
   prompt: string;
   mode: 'manual' | 'review' | 'push' | 'merge' | 'consult';
+  /** The block named no known mode; the card resolves it to the project default. */
+  modeDefaulted?: true;
   /** Kanban card the session works, set by an epic manager's forward cards. */
   cardId?: string;
   /** Compact Start action for Channels; set when the card came from a hub channel. */

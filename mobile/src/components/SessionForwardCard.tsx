@@ -1,4 +1,4 @@
-import type { HubRelayStartAction } from '@shared/utils/hubRelay';
+import { hubRelayStartAction, type HubRelayStartAction } from '@shared/utils/hubRelay';
 import {
   autoStartForwardMode,
   autoStartModeLabel,
@@ -20,6 +20,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   SESSION_FORWARD_MODE_OPTIONS,
+  forwardSuggestedMode,
   initialSessionForwardMode,
   parseSessionForwardMode,
   resolveForwardTarget,
@@ -301,9 +302,10 @@ export default function SessionForwardCard({
     agents,
   });
   const targetProject = (projects || []).find((project: any) => project?.id === projectId);
+  const suggestedMode = forwardSuggestedMode(forward, targetProject);
   const allowedModes = sessionForwardModesFor(
     targetProject ? isWorkflowProject(targetProject) : null,
-    forward.mode,
+    suggestedMode,
   );
   const modeOptions = SESSION_FORWARD_MODE_OPTIONS.filter((option) =>
     allowedModes.includes(option.value),
@@ -332,7 +334,7 @@ export default function SessionForwardCard({
   const mode = forwardCardMode({
     allowed: allowedModes,
     chosen: chosenMode,
-    suggested: forward.mode,
+    suggested: suggestedMode,
     orchestrating,
     railMode,
     epicMode,
@@ -703,10 +705,17 @@ export function SessionForwardInlineStart({
     agents,
   });
   const targetProject = (projects || []).find((project: any) => project?.id === projectId);
+  const suggestedMode = forwardSuggestedMode(forward, targetProject);
   const mode = initialSessionForwardMode(
-    sessionForwardModesFor(targetProject ? isWorkflowProject(targetProject) : null, forward.mode),
-    forward.mode,
+    sessionForwardModesFor(targetProject ? isWorkflowProject(targetProject) : null, suggestedMode),
+    suggestedMode,
   );
+  // A block that named no mode starts at the project default, so its button
+  // says so instead of the level the server guessed before the project was known.
+  const label =
+    forward.modeDefaulted && targetProject
+      ? hubRelayStartAction({ ...forward, projectId: forward.projectId || projectId, mode }).label
+      : action.label;
   const { storageKey, identity } = useMemo(
     () => cardKeys(sessionId, messageId, forward.forwardId, occurrence),
     [sessionId, messageId, forward.forwardId, occurrence],
@@ -764,7 +773,7 @@ export function SessionForwardInlineStart({
       <Pressable
         testID="session-forward-inline-start"
         accessibilityRole="button"
-        accessibilityLabel={action.label}
+        accessibilityLabel={label}
         disabled={!hydrated || pending}
         onPress={() =>
           dispatchForward({
@@ -782,7 +791,7 @@ export function SessionForwardInlineStart({
         }
         style={[styles.inlineButton, (!hydrated || pending) && styles.inlineButtonBusy]}
       >
-        <Text style={styles.inlineButtonText}>{pending ? 'Starting…' : action.label}</Text>
+        <Text style={styles.inlineButtonText}>{pending ? 'Starting…' : label}</Text>
       </Pressable>
       {error ? <Text style={styles.error}>{error}</Text> : null}
     </View>

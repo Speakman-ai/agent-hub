@@ -488,6 +488,26 @@ describe('SessionForwardCard', () => {
     });
   });
 
+  it("opens a card that named no mode at the project's default session mode", () => {
+    render(
+      <SessionForwardCard
+        forward={{ ...forward, modeDefaulted: true }}
+        projects={[{ id: 'app', mode: 'dev', defaultSessionMode: 'review' }]}
+      />,
+    );
+    expect(screen.getByTestId('session-forward-mode')).toHaveValue('review');
+  });
+
+  it("keeps the mode a card named over the project's default", () => {
+    render(
+      <SessionForwardCard
+        forward={{ ...forward, mode: 'push' }}
+        projects={[{ id: 'app', mode: 'dev', defaultSessionMode: 'review' }]}
+      />,
+    );
+    expect(screen.getByTestId('session-forward-mode')).toHaveValue('push');
+  });
+
   it('keeps the ship levels for a dev project', () => {
     render(<SessionForwardCard forward={forward} projects={[{ id: 'app', mode: 'dev' }]} />);
     const select = screen.getByTestId('session-forward-mode') as HTMLSelectElement;

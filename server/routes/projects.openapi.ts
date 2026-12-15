@@ -151,6 +151,13 @@ export const ProjectDetailComponent = registerComponent(
       ciOnPush: CiOnPushSettingsSchema.optional(),
       testSelection: TestSelectionSettingsSchema.optional(),
       baseDrift: BaseDriftSettingsSchema.optional(),
+      defaultSessionMode: z
+        .enum(['manual', 'review', 'push', 'merge', 'consult'])
+        .optional()
+        .openapi({
+          description:
+            "Returned by `GET /api/projects` and `GET /api/projects/{projectId}`. The mode a new session in this project starts at for the caller when nobody picks one: `consult` for a workflow project, else the caller's default automation level for the project (`PUT /api/projects/{projectId}/user-settings`), else `manual` (Build). `review` is Build and Review, `push` Build and Push, `merge` Auto Merge. Session forward cards that name no mode start here.",
+        }),
     })
     .passthrough()
     .openapi({

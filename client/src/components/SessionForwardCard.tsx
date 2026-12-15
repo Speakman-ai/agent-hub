@@ -21,6 +21,7 @@ import remarkGfm from 'remark-gfm';
 import { ArrowRight, ExternalLink, X } from 'lucide-react';
 import {
   SESSION_FORWARD_MODE_OPTIONS,
+  forwardSuggestedMode,
   initialSessionForwardMode,
   parseSessionForwardMode,
   resolveForwardTarget,
@@ -435,9 +436,10 @@ function SessionForwardCard({
     dispatchKey,
   } = dispatch;
   const targetProject = (projects || []).find((project: any) => project?.id === projectId);
+  const suggestedMode = forwardSuggestedMode(forward, targetProject);
   const allowedModes = sessionForwardModesFor(
     targetProject ? isWorkflowProject(targetProject) : null,
-    forward.mode,
+    suggestedMode,
   );
   const modeOptions = SESSION_FORWARD_MODE_OPTIONS.filter((option) =>
     allowedModes.includes(option.value),
@@ -467,7 +469,7 @@ function SessionForwardCard({
   const mode = forwardCardMode({
     allowed: allowedModes,
     chosen: chosenMode,
-    suggested: forward.mode,
+    suggested: suggestedMode,
     orchestrating,
     railMode,
     epicMode,
@@ -854,7 +856,22 @@ export function SessionForwardDock({
  * server put on a hub channel's `session_forward` event, or the same action
  * built from the forward when it came from the message text.
  */
-export function inlineStartActionFor(forward: ExtractedForward): HubRelayStartAction {
+export function inlineStartActionFor(
+  forward: ExtractedForward,
+  project?: { mode?: string | null; defaultSessionMode?: unknown } | null,
+): HubRelayStartAction {
+  // A block that named no mode starts at the project default, whatever the
+  // server put on the carried action before the project was known.
+  if (forward.modeDefaulted && project) {
+    return hubRelayStartAction({
+      forwardId: forward.forwardId,
+      projectId: forward.projectId,
+      agentId: forward.agentId,
+      name: forward.name,
+      summary: forward.summary,
+      mode: forwardSuggestedMode(forward, project),
+    });
+  }
   const carried = (forward as ExtractedForward & { inlineAction?: unknown }).inlineAction as
     | Partial<HubRelayStartAction>
     | undefined;
@@ -892,7 +909,6 @@ export function inlineStartActionFor(forward: ExtractedForward): HubRelayStartAc
  */
 export function SessionForwardInlineStart(props: CardProps & { streaming?: boolean }) {
   const { forward, occurrence = 0, sessionId, messageId, agents, projects, onOpenSession } = props;
-  const action = inlineStartActionFor(forward);
   const dispatch = useSessionForwardDispatch({
     forward,
     occurrence,
@@ -905,9 +921,10 @@ export function SessionForwardInlineStart(props: CardProps & { streaming?: boole
     orchestrateLaunch.ensureLoaded(sessionId);
   }, [sessionId]);
   const targetProject = (projects || []).find((project: any) => project?.id === dispatch.projectId);
+  const action = inlineStartActionFor(forward, targetProject);
   const allowed = sessionForwardModesFor(
     targetProject ? isWorkflowProject(targetProject) : null,
-    forward.mode,
+    forwardSuggestedMode(forward, targetProject),
   );
   const mode = initialSessionForwardMode(allowed, parseSessionForwardMode(action.mode));
   const { record, dismissed, pending, hydrated, error } = dispatch;

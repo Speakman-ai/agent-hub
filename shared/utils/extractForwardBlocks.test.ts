@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   createSessionForwardTracker,
   extractForwardBlocks,
+  forwardSuggestedMode,
   initialSessionForwardMode,
+  projectDefaultSessionMode,
   resolveForwardProjectId,
   resolveForwardTarget,
   sessionForwardModesFor,
@@ -198,6 +200,39 @@ describe('session forward modes', () => {
   it('falls back to the first allowed mode when the suggestion does not fit', () => {
     expect(initialSessionForwardMode(['consult'], 'merge')).toBe('consult');
     expect(initialSessionForwardMode(['manual', 'review', 'push', 'merge'], 'push')).toBe('push');
+  });
+
+  it('flags a block that named no known mode', () => {
+    const { mode: _omit, ...noMode } = PAYLOAD;
+    expect(extractForwardBlocks(fence(noMode)).forwards[0]).toMatchObject({
+      mode: 'manual',
+      modeDefaulted: true,
+    });
+    expect(
+      extractForwardBlocks(fence({ ...PAYLOAD, mode: 'scoping' })).forwards[0].modeDefaulted,
+    ).toBe(true);
+    expect(extractForwardBlocks(fence(PAYLOAD)).forwards[0].modeDefaulted).toBeUndefined();
+  });
+
+  it('resolves the project default: consult for workflow, the stored level, else Build', () => {
+    expect(projectDefaultSessionMode({ mode: 'workflow', defaultSessionMode: 'merge' })).toBe(
+      'consult',
+    );
+    expect(projectDefaultSessionMode({ defaultSessionMode: 'review' })).toBe('review');
+    expect(projectDefaultSessionMode({ defaultSessionMode: 'bogus' })).toBe('manual');
+    expect(projectDefaultSessionMode({})).toBe('manual');
+    expect(projectDefaultSessionMode(null)).toBe('manual');
+  });
+
+  it('suggests the project default only when the block named no mode', () => {
+    const project = { defaultSessionMode: 'push' };
+    expect(forwardSuggestedMode({ mode: 'manual', modeDefaulted: true }, project)).toBe('push');
+    expect(forwardSuggestedMode({ mode: 'review' }, project)).toBe('review');
+    // Project not loaded yet: keep the placeholder until it is.
+    expect(forwardSuggestedMode({ mode: 'manual', modeDefaulted: true }, undefined)).toBe('manual');
+    expect(
+      forwardSuggestedMode({ mode: 'manual', modeDefaulted: true }, { mode: 'workflow' }),
+    ).toBe('consult');
   });
 });
 

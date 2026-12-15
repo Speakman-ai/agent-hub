@@ -15,7 +15,7 @@ import { FINALIZE_AUTOMATION_OPTIONS } from '../../utils/finalizeAutomation';
 
 const NO_PREFERENCE = '__none__';
 
-export default function ProjectDefaultAutomationSection({ projectId }: any) {
+export default function ProjectDefaultAutomationSection({ projectId, onSaved }: any) {
   const [value, setValue] = useState(NO_PREFERENCE);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -59,6 +59,8 @@ export default function ProjectDefaultAutomationSection({ projectId }: any) {
         };
         const res = await api.updateProjectUserSettings(projectId, payload);
         setValue(res?.defaultFinalizeAutomation || NO_PREFERENCE);
+        // Projects carry this as `defaultSessionMode`; forward cards read it there.
+        onSaved?.();
       } catch (err: any) {
         setValue(prev);
         setError(err?.message || 'Failed to save your default.');
@@ -66,7 +68,7 @@ export default function ProjectDefaultAutomationSection({ projectId }: any) {
         setSaving(false);
       }
     },
-    [projectId, value],
+    [projectId, value, onSaved],
   );
 
   return (

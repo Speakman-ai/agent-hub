@@ -18,9 +18,9 @@ const ROWS = [
  * project; new ad-hoc sessions they start inherit it. Scoped to the user — it
  * never changes anyone else's default.
  *
- * @param {{ projectId?: string | null }} props
+ * @param {{ projectId?: string | null; onSaved?: () => void }} props
  */
-export default function ProjectDefaultAutomationSection({ projectId }: any) {
+export default function ProjectDefaultAutomationSection({ projectId, onSaved }: any) {
   const [value, setValue] = useState(NO_PREFERENCE);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -60,6 +60,8 @@ export default function ProjectDefaultAutomationSection({ projectId }: any) {
           defaultFinalizeAutomation: next === NO_PREFERENCE ? null : next,
         });
         setValue(res?.defaultFinalizeAutomation || NO_PREFERENCE);
+        // Projects carry this as `defaultSessionMode`; forward cards read it there.
+        onSaved?.();
       } catch (err: any) {
         setValue(prev);
         setError(err?.message || 'Failed to save your default.');
@@ -67,7 +69,7 @@ export default function ProjectDefaultAutomationSection({ projectId }: any) {
         setSaving(false);
       }
     },
-    [projectId, value, saving],
+    [projectId, value, saving, onSaved],
   );
   return (
     <View style={styles.section}>

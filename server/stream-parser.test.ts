@@ -678,6 +678,26 @@ describe('createStreamParser — ask_user_question integration', () => {
     expect(card.forwardId).toMatch(/^fwd-/);
   });
 
+  it('marks a session_forward whose block named no mode so the card uses the project default', () => {
+    const payload = [
+      '```agenthub:forward',
+      JSON.stringify({ projectId: 'app', agentId: 'ada', prompt: 'Fix the login redirect.' }),
+      '```',
+    ].join('\n');
+    const events = parse([
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: payload }] },
+      }),
+    ]);
+    const card = events.find((event) => event.type === 'session_forward') as {
+      mode: string;
+      modeDefaulted?: boolean;
+    };
+    expect(card.mode).toBe('manual');
+    expect(card.modeDefaulted).toBe(true);
+  });
+
   it('emits ask_user_question alongside stripped assistant_text', () => {
     const payload = `Here is a question:\n\n\`\`\`agenthub:ask\n[{"question":"Q?","header":"H","multiSelect":false,"options":[{"label":"a","description":"A"},{"label":"b","description":"B"}]}]\n\`\`\`\n\nPick one.`;
     const events = parse([

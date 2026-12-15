@@ -217,6 +217,32 @@ describe('SessionForwardCard (mobile)', () => {
     renderer.unmount();
   });
 
+  it("starts a card that named no mode at the project's default session mode", async () => {
+    dispatchSession.mockResolvedValue({
+      sessionId: 'sess-def',
+      agentId: 'ada',
+      projectId: 'app',
+      name: 'Fix login',
+      skippedSkills: [],
+      ref: '',
+    });
+    const renderer = await mount({
+      forward: { ...forward, modeDefaulted: true },
+      projects: [{ id: 'app', mode: 'dev', defaultSessionMode: 'review' }],
+      sessionId: 'hub-1',
+      messageId: 'm-def',
+    });
+    await act(async () => {
+      await byId(renderer, 'session-forward').props.onPress();
+    });
+    expect(dispatchSession).toHaveBeenCalledWith(
+      'app',
+      expect.objectContaining({ mode: 'review' }),
+      expect.anything(),
+    );
+    renderer.unmount();
+  });
+
   it('does not dispatch while the saved record for a forwarded card is still loading', async () => {
     let release!: (value: string | null) => void;
     let pending: Promise<string | null> | null = null;

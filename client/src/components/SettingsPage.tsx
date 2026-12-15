@@ -1138,7 +1138,7 @@ export function ProjectsSection({
 
             {/* Per-user default Finalize automation level for new sessions in this
               project. Scoped to the signed-in user. */}
-            <ProjectDefaultAutomationSection projectId={p.id} />
+            <ProjectDefaultAutomationSection projectId={p.id} onSaved={onProjectsChange} />
 
             {/* No Guardrails toggle: offers the No Guardrails session mode, where the
               agent may push and open PRs directly. Off by default; Admin only. */}

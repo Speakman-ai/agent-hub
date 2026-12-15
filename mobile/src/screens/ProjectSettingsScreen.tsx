@@ -241,7 +241,7 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
         </View>
 
         <View style={{ marginTop: 12 }}>
-          <ProjectDefaultAutomationSection projectId={projectId} />
+          <ProjectDefaultAutomationSection projectId={projectId} onSaved={refreshProjects} />
         </View>
 
         <View style={{ marginTop: 12 }}>
