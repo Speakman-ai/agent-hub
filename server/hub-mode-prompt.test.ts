@@ -55,3 +55,16 @@ describe('hub-mode-prompt', () => {
     expect(text).toContain('Staging deploys');
   });
 });
+
+describe('hub-mode-prompt suggested replies', () => {
+  it('teaches the agenthub:suggest-replies block in the channel', () => {
+    const text = buildHubModePreamble({});
+    expect(text).toContain('### Suggested replies');
+    expect(text).toContain('```agenthub:suggest-replies');
+    expect(text).toContain('1 to 4 replies');
+  });
+
+  it('leaves it out of background runs, where nobody sees chips', () => {
+    expect(buildHubModePreamble({ backgroundRun: true })).not.toContain('agenthub:suggest-replies');
+  });
+});

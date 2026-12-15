@@ -467,3 +467,11 @@ describe('describeTool', () => {
     );
   });
 });
+
+describe('eventsToBlocks — suggested replies', () => {
+  it('keeps the agenthub:suggest-replies block out of the text bubble', () => {
+    const text = 'Submit it?\n\n```agenthub:suggest-replies\n["Yes","No"]\n```';
+    const blocks = eventsToBlocks([{ event: { type: 'assistant_text', text } }]);
+    expect(blocks).toEqual([{ kind: 'text', text: 'Submit it?' }]);
+  });
+});

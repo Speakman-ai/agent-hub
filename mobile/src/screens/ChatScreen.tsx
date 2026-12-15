@@ -91,6 +91,8 @@ import {
 } from '@shared/utils/sessionTitlePr';
 import { resolveLiveStreamIdentity } from '@shared/utils/activeTaskSnapshot';
 import { HUB_ASSISTANT_AGENT_ID } from '@shared/utils/hub';
+import { isHubRelayWakeContent } from '@shared/utils/hubRelay';
+import { latestSuggestedReplies } from '@shared/utils/suggestedReplies';
 import WindowKeyboardAvoidingView from '../components/WindowKeyboardAvoidingView';
 import { orchestrateComposerCopy } from '@shared/utils/orchestrateComposer';
 import { orchestrateRailParentId } from '@shared/utils/orchestrateRail';
@@ -304,9 +306,20 @@ export default function ChatScreen({
   // the active one. Before HubScreen's GET resolves (or if it failed) the
   // active session may still be a restored project row — never post there.
   const hubComposerLocked = hubBound && (!hubSessionId || activeSessionId !== hubSessionId);
+  // Quick replies from the Server Agent's latest question; none while a turn runs.
+  const suggestedReplies = useMemo(
+    () =>
+      hubSession && !streamingMsgId && !thinking
+        ? latestSuggestedReplies(
+            messages,
+            (m) => m.role === 'user' && isHubRelayWakeContent(m.content),
+          )
+        : null,
+    [hubSession, streamingMsgId, thinking, messages],
+  );
   const sendChat = useCallback(
     (content: any, images: any = [], opts: any = {}) => {
-      if (hubComposerLocked) return;
+      if (hubComposerLocked) return false;
       // In the embedded Hub tab, bind the turn to the canonical Hub identity —
       // `__hub_assistant__` + the live Hub session — never the shared
       // activeAgentId/activeSessionId, which init/restore can leave on a
@@ -1027,6 +1040,8 @@ export default function ChatScreen({
             <MessageInput
               onSend={sendChat}
               onCancel={handleCancel}
+              suggestedReplies={suggestedReplies?.replies ?? null}
+              suggestedRepliesKey={suggestedReplies?.key ?? null}
               disabled={!activeAgentId || !connected || isProcessing || hubComposerLocked}
               disabledReason={desktopComposer.block}
               isProcessing={isProcessing}

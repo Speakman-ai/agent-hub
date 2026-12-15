@@ -145,3 +145,10 @@ describe('stripAssistantControlBlocks', () => {
     expect(result!).toContain('Line two.');
   });
 });
+
+describe('stripAssistantControlBlocks — suggested replies', () => {
+  it('drops the agenthub:suggest-replies fence from displayed text', () => {
+    const text = 'Submit it?\n\n```agenthub:suggest-replies\n["Yes","No"]\n```';
+    expect(stripAssistantControlBlocks(text)).toBe('Submit it?');
+  });
+});

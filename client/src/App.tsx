@@ -560,6 +560,7 @@ import {
   parseProactiveMessageMetadata,
 } from '@shared/utils/proactiveChannelMessage';
 import { HUB_RELAY_SESSION_EVENT, isHubRelayWakeContent } from '@shared/utils/hubRelay';
+import { latestSuggestedReplies } from '@shared/utils/suggestedReplies';
 import { useHubChannels } from './hooks/useHubChannels';
 import { channelsAssistantName, mainChannel } from './utils/hubChannels';
 import { deriveSessionTimelineMarkers } from '@shared/utils/sessionTimeline';
@@ -6970,7 +6971,7 @@ function HubApp({
     // spawn the turn as that project agent (wrong cwd/skills). Refuse to send
     // until the Hub session is resolved.
     const hubId = hubSessionIdRef.current;
-    if (!hubId) return;
+    if (!hubId) return false;
     return handleSend(content, images, {
       ...opts,
       agentId: HUB_ASSISTANT_AGENT_ID,
@@ -8148,6 +8149,14 @@ function HubApp({
   // Another session can be active for a moment (before the Hub GET resolves,
   // or until the restore effect re-selects the Hub session); never show it here.
   const hubAssistantTranscriptLive = isHubAssistantSessionActive(activeSessionId, hubSessionId);
+  // Quick replies from the Server Agent's latest question; none while a turn runs.
+  const hubSuggestedReplies =
+    hubAssistantTranscriptLive && !streamingMsgId && !thinking
+      ? latestSuggestedReplies(
+          inChannels ? channelsMessages : messages,
+          (m) => m.role === 'user' && isHubRelayWakeContent(m.content),
+        )
+      : null;
   const hubAssistantChat = (
     <HubChatRefOpenContext.Provider value={handleOpenChatRef}>
       <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-hidden">
@@ -8323,6 +8332,8 @@ function HubApp({
             ref={messageInputRef}
             onSend={sendHubChat}
             onCancel={handleCancel}
+            suggestedReplies={hubSuggestedReplies?.replies ?? null}
+            suggestedRepliesKey={hubSuggestedReplies?.key ?? null}
             disabled={
               shouldDisableSessionComposer({
                 hasAgent: !!activeAgent,

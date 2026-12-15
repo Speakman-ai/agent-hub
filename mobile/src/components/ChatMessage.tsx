@@ -32,6 +32,7 @@ import { parsePrCreatedMetadata, shortSha } from '../utils/prMessage';
 import { parseShipRequestedMetadata, shipRequestedCopy } from '../utils/shipRequestedMessage';
 import { stripAskAnswerBlocks } from '../utils/askAnswers';
 import { extractReviewDisputeBlocks } from '@shared/utils/extractReviewDisputeBlocks';
+import { stripSuggestedReplies } from '@shared/utils/suggestedReplies';
 import ReviewDisputeCard from './ReviewDisputeCard';
 import { getUserMessageFlags } from '../utils/chatMessageUserFlags';
 import { resolveAgentDisplayName } from '../utils/agentDisplayName';
@@ -526,10 +527,11 @@ function ChatMessage({
   // doesn't render as raw text. The block is shown as a HandoffCard instead.
   const assistantBlocks = useMemo<any>(() => {
     if (isUser) return { stripped: message.content, handoff: null, disputes: [] };
-    const { strippedText, blocks } = extractReviewDisputeBlocks(message.content);
+    const content = stripSuggestedReplies(message.content);
+    const { strippedText, blocks } = extractReviewDisputeBlocks(content);
     const hasDispute = blocks.length > 0;
     return {
-      ...extractCoordinationBlocks(hasDispute ? strippedText : message.content),
+      ...extractCoordinationBlocks(hasDispute ? strippedText : content),
       disputes: blocks,
     };
   }, [isUser, message.content]);

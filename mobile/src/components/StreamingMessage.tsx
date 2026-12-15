@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import Markdown from 'react-native-markdown-display';
 import { colors } from '../theme/colors';
 import { resolveAgentDisplayName } from '../utils/agentDisplayName';
+import { stripSuggestedReplies } from '@shared/utils/suggestedReplies';
 const ENGINE_BADGES: Record<string, any> = {
   'claude-code': { color: '#8B5CF6', label: 'Claude Code' },
   'cursor-agent': { color: '#10B981', label: 'Cursor Agent' },
@@ -115,7 +116,7 @@ function StreamingMessage({
             </TouchableOpacity>
           )}
         </View>
-        <Markdown style={markdownStyles as any}>{content}</Markdown>
+        <Markdown style={markdownStyles as any}>{stripSuggestedReplies(content)}</Markdown>
       </View>
     </View>
   );
