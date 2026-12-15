@@ -4,20 +4,21 @@
 // never phones home. Set `VITE_BUG_REPORT_ENDPOINT` (e.g. to your own hub's
 // `/api/bug-reports`) to route reports to your infra. Unset on web → bug
 // reporting is disabled: `submitBugReport` throws rather than posting anywhere.
-// Unset in the desktop app → reports go to `DESKTOP_BUG_REPORT_ENDPOINT`.
+// Unset in the desktop app → reports go to `VITE_DESKTOP_BUG_REPORT_ENDPOINT`,
+// which the desktop installer workflow fills from a repo variable so the
+// vendor address never ships in the public tree.
 import { getAuthRecord } from './auth';
 import { importMetaEnv } from './importMetaEnv';
 import { isElectron } from './isElectron';
 import { trimTrailingSlashes } from '@shared/utils/trimTrailingSlashes';
 
-/** Where the desktop app sends bug reports. Changing it is a code change on purpose. */
-export const DESKTOP_BUG_REPORT_ENDPOINT = 'https://agenthub.surveytracker.io/api/bug-reports';
-
 /**
  * Resolve the bug-report intake endpoint. An explicit build-time
  * `VITE_BUG_REPORT_ENDPOINT` wins (trailing slashes stripped). Otherwise the
- * desktop app uses `DESKTOP_BUG_REPORT_ENDPOINT`, and a web build returns '' so
- * a self-hosted deployment never phones home.
+ * desktop app uses `VITE_DESKTOP_BUG_REPORT_ENDPOINT`, and a web build returns
+ * '' so a self-hosted deployment never phones home. The desktop fallback is a
+ * separate variable so it does not also turn on replay upload, which derives
+ * its default from `VITE_BUG_REPORT_ENDPOINT` alone.
  *
  * Vite exposes the full `import.meta.env` object at runtime (all `VITE_`-prefixed
  * vars), so reading it via an alias is safe here — unlike Expo/Metro, which only
@@ -27,7 +28,7 @@ export const DESKTOP_BUG_REPORT_ENDPOINT = 'https://agenthub.surveytracker.io/ap
 export function resolveBugReportEndpoint(env: any = importMetaEnv(), desktop = isElectron()) {
   const configured = trimTrailingSlashes(env?.VITE_BUG_REPORT_ENDPOINT);
   if (configured) return configured;
-  return desktop ? DESKTOP_BUG_REPORT_ENDPOINT : '';
+  return desktop ? trimTrailingSlashes(env?.VITE_DESKTOP_BUG_REPORT_ENDPOINT) : '';
 }
 
 export const BUG_REPORT_ENDPOINT = resolveBugReportEndpoint();

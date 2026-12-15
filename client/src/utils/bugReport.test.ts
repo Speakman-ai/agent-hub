@@ -4,7 +4,6 @@ import {
   captureScreenshot,
   BUG_REPORT_PROJECT_ID,
   defaultReporterEmail,
-  DESKTOP_BUG_REPORT_ENDPOINT,
   resolveBugReportEndpoint,
   MAX_BUG_REPORT_ATTACHMENTS,
 } from './bugReport';
@@ -30,16 +29,37 @@ describe('resolveBugReportEndpoint', () => {
     expect(resolveBugReportEndpoint(null, false)).toBe('');
   });
 
-  it('uses the fixed Hub address in the desktop app when the env var is unset', () => {
-    expect(DESKTOP_BUG_REPORT_ENDPOINT).toBe('https://agenthub.surveytracker.io/api/bug-reports');
-    expect(resolveBugReportEndpoint({}, true)).toBe(DESKTOP_BUG_REPORT_ENDPOINT);
-    expect(resolveBugReportEndpoint({ VITE_BUG_REPORT_ENDPOINT: '  ' }, true)).toBe(
-      DESKTOP_BUG_REPORT_ENDPOINT,
-    );
+  it('uses VITE_DESKTOP_BUG_REPORT_ENDPOINT in the desktop app when the main var is unset', () => {
+    const DESKTOP = 'https://desktop.example.test/api/bug-reports';
+    expect(
+      resolveBugReportEndpoint({ VITE_DESKTOP_BUG_REPORT_ENDPOINT: `${DESKTOP}/` }, true),
+    ).toBe(DESKTOP);
+    expect(
+      resolveBugReportEndpoint(
+        { VITE_BUG_REPORT_ENDPOINT: '  ', VITE_DESKTOP_BUG_REPORT_ENDPOINT: DESKTOP },
+        true,
+      ),
+    ).toBe(DESKTOP);
+  });
+
+  it('ignores the desktop variable on web and is empty on desktop with neither set', () => {
+    const env = {
+      VITE_DESKTOP_BUG_REPORT_ENDPOINT: 'https://desktop.example.test/api/bug-reports',
+    };
+    expect(resolveBugReportEndpoint(env, false)).toBe('');
+    expect(resolveBugReportEndpoint({}, true)).toBe('');
   });
 
   it('lets an explicit env var win over the desktop address', () => {
-    expect(resolveBugReportEndpoint({ VITE_BUG_REPORT_ENDPOINT: ENDPOINT }, true)).toBe(ENDPOINT);
+    expect(
+      resolveBugReportEndpoint(
+        {
+          VITE_BUG_REPORT_ENDPOINT: ENDPOINT,
+          VITE_DESKTOP_BUG_REPORT_ENDPOINT: 'https://desktop.example.test/api/bug-reports',
+        },
+        true,
+      ),
+    ).toBe(ENDPOINT);
   });
 
   it('reads VITE_BUG_REPORT_ENDPOINT and strips trailing slashes', () => {

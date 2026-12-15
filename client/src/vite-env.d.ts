@@ -7,6 +7,7 @@ interface ImportMetaEnv {
   readonly VITE_DESKTOP_UPDATE_CHECK_URL: string;
   // Vendor control-plane endpoints — unset for self-hosted builds (no phone-home).
   readonly VITE_BUG_REPORT_ENDPOINT: string;
+  readonly VITE_DESKTOP_BUG_REPORT_ENDPOINT: string;
   readonly VITE_REPLAY_INGEST_ENDPOINT: string;
   readonly VITE_RELEASE_BUCKET_BASE: string;
 }

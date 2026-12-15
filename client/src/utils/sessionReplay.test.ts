@@ -487,6 +487,11 @@ describe('resolveReplayIngestEndpoint', () => {
     window.electronAPI = { isElectron: true } as any;
     try {
       expect(resolveReplayIngestEndpoint({})).toBe('');
+      expect(
+        resolveReplayIngestEndpoint({
+          VITE_DESKTOP_BUG_REPORT_ENDPOINT: 'https://desktop.example.test/api/bug-reports',
+        }),
+      ).toBe('');
     } finally {
       delete (window as any).electronAPI;
     }
