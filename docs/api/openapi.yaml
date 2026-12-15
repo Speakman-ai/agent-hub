@@ -35647,6 +35647,163 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/finalize-readiness:
+    get:
+      tags:
+        - Sessions
+      summary: Whether Finalize may start for this session now
+      description: "Owner only. Lists every reason not to start a Finalize run: a non-shipping mode, a pushed session, a desktop-run session (Finalize starts on its machine), uncommitted changes, nothing to ship, a branch behind its base (last fetched ref; no fetch), a running turn, or an open or parked run. Read by `finalize.sh readiness|start`."
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Readiness and the facts behind it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                  projectId:
+                    type: string
+                    nullable: true
+                  ready:
+                    type: boolean
+                  blockers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code:
+                          type: string
+                          enum:
+                            - session_mode
+                            - pushed_locked
+                            - desktop_run
+                            - no_worktree
+                            - worktree_unreadable
+                            - base_unresolved
+                            - uncommitted_changes
+                            - nothing_to_ship
+                            - behind_base
+                            - turn_running
+                            - run_in_progress
+                            - run_ready_to_push
+                        message:
+                          type: string
+                      required:
+                        - code
+                        - message
+                  branch:
+                    type: string
+                    nullable: true
+                  baseBranch:
+                    type: string
+                    nullable: true
+                  behindBase:
+                    type: integer
+                    nullable: true
+                    minimum: 0
+                  hasUncommitted:
+                    type: boolean
+                    nullable: true
+                  committable:
+                    type: boolean
+                    nullable: true
+                  turnRunning:
+                    type: boolean
+                  finalizeAutomation:
+                    type: string
+                  latestRun:
+                    type: object
+                    nullable: true
+                    properties:
+                      id:
+                        type: string
+                      status:
+                        type: string
+                    required:
+                      - id
+                      - status
+                required:
+                  - sessionId
+                  - projectId
+                  - ready
+                  - blockers
+                  - branch
+                  - baseBranch
+                  - behindBase
+                  - hasUncommitted
+                  - committable
+                  - turnRunning
+                  - finalizeAutomation
+                  - latestRun
+        "404":
+          description: Session not found or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "500":
+          description: Worktree status failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+  /api/sessions/{sessionId}/cancel:
+    post:
+      tags:
+        - Sessions
+      summary: Stop the session's running turn
+      description: "The REST form of the chat socket's `cancel` frame (the Stop button), with the same owner gate and effects: stops the CLI, the ReAct chain and parked approvals, and clears queued messages. Idempotent."
+      parameters:
+        - schema:
+            type: string
+            description: Session UUID.
+          required: true
+          description: Session UUID.
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: Stop requested.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  sessionId:
+                    type: string
+                  wasRunning:
+                    type: boolean
+                    description: A CLI turn was running when the stop landed.
+                required:
+                  - ok
+                  - sessionId
+                  - wasRunning
+        "404":
+          description: Session not found or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
+        "503":
+          description: Stop is not wired on this server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
   /api/sessions/{sessionId}/worktree-changes:
     get:
       tags:

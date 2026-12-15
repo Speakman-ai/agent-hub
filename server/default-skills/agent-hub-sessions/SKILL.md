@@ -29,7 +29,18 @@ scripts/sessions.sh list <agentId>           # sessions for an agent
 scripts/sessions.sh messages <sessionId>     # full message history
 scripts/sessions.sh ask-mode <sessionId> true|false
 scripts/sessions.sh send <workerSessionId> "Continue: …"  # epic manager → its worker
+scripts/sessions.sh set-mode <sessionId> manual|review|push|merge|consult  # level picker
+scripts/sessions.sh cancel <sessionId>       # Stop button: stop the running turn
+scripts/finalize.sh readiness <sessionId>    # may Finalize start? (exit 3 if not)
+scripts/finalize.sh start <sessionId> [--mode full|checks|review]  # refuses unless ready
 ```
+
+`set-mode`, `cancel`, `readiness` and `start` act on the session you name, and
+only on sessions the caller owns (others answer 404). They are for acting on a
+person's explicit request. Levels `push` and `merge`, and Finalize on a session
+at either level, push or merge without anyone pressing a button: get the
+person's approval (`approval` ReAct action) first. A desktop-run session's
+Finalize starts only from the desktop app on its machine.
 
 To start another session, emit one fenced `agenthub:forward` card and stop.
 That includes "forward this session", "spin up a new session for X", and

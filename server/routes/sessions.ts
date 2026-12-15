@@ -61,6 +61,7 @@ import {
 } from '../session-follow-up.js';
 import {
   isWorkflowProject,
+  sessionBlocksFinalize,
   sessionCanUseDesignMode,
   validateFinalizeAutomationForProject,
   validateSessionModeForProject,
@@ -118,6 +119,7 @@ import type {
 import {
   resolveFinalizeBaseBranchForCard,
   resolveFinalizeGateBase,
+  type FinalizeGateBase,
 } from '../finalize/resolve-base-branch.js';
 import { mergeSkillCredentialSpawnEnv } from '../skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
@@ -151,7 +153,11 @@ import { HostWorktreeIo, type SessionWorktreeIo } from '../session-env/worktree-
 import { closeBrowserSession } from '../browser.js';
 import { closeSessionBrowsers } from '../session-archive-resources.js';
 import { checkDesktopRunnerCreate } from '../desktop-runner/session-create.js';
-import { desktopRunnerTarget, isDesktopRunSession } from '../desktop-runner/session-runner.js';
+import {
+  desktopRunnerTarget,
+  isDesktopRunSession,
+  machineLabel,
+} from '../desktop-runner/session-runner.js';
 import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
 import { desktopRunModeChangeRefusal } from '../desktop-runner/turn-access.js';
 import {
@@ -206,7 +212,18 @@ import {
 } from '../session-retarget.js';
 import { sessionIsLockedAfterFinalizePush } from '../finalize/post-push-session-lock.js';
 import { maybeAutoPushReadyFinalizeRun } from '../finalize/automation-runner.js';
-import { parseFinalizeAutomation, shouldAutoPushAfterReady } from '../finalize/automation.js';
+import {
+  parseFinalizeAutomation,
+  resolveSessionFinalizeAutomation,
+  shouldAutoPushAfterReady,
+} from '../finalize/automation.js';
+import {
+  assessFinalizeReadiness,
+  type FinalizeReadinessFacts,
+} from '../finalize/session-readiness.js';
+import { resolveDefaultBranchIn } from '../git-default-branch.js';
+import { agentActivity } from '../devtools/agent-activity.js';
+import { isTurnTailPending } from '../session-turn-tail.js';
 import type { SessionRetargetOutcomeSchema } from './sessions.openapi.js';
 import { getUserProjectDefaultFinalizeAutomation } from '../user-project-settings.js';
 import {
@@ -1496,38 +1513,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       const io = await sessionWorktreeIo(session);
       if (!io) return res.status(404).json({ error: 'Session has no worktree' });
       const changes = await checkWorktreeChanges(io);
-      // `committable` gates the Finalize/Push buttons. Refine bare unpushed
-      // reachability with a net-diff probe so a branch that adds nothing to base
-      // (already integrated / net-zero commits) doesn't offer Finalize for an
-      // empty diff — keeping the button in lockstep with the Changes-pane count.
-      // Probe against the session's real PR base (card/epic pr_base_branch), not
-      // just the repo default, so an empty-vs-feature-branch session doesn't
-      // offer Finalize (the stacked-PR zero-diff merge case). An authoritative
-      // base that cannot be resolved/proven fails closed here, in lockstep with
-      // the Finalize action gate (getSessionCommittableChanges).
-      const gateCard = stmts.getKanbanCardBySession.get(session.id) as KanbanCardRow | undefined;
-      const gateBase = resolveFinalizeGateBase({
-        card: gateCard,
-        session: await settleSessionRetarget({
-          session,
-          io,
-          clear: () => stmts.clearSessionPendingRetarget.run(session.id),
-        }),
-        worktreePath: session.worktree_path,
-        getEpic: (epicId) => stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined,
-      });
-      let committable: boolean;
-      if (gateBase.kind === 'unresolved') {
-        committable = false;
-      } else {
-        const explicitBase = gateBase.kind === 'explicit';
-        committable = await hasPublishableChanges(
-          io,
-          changes,
-          makeNetDiffProbe(explicitBase ? gateBase.baseBranch : null),
-          { explicitBase },
-        );
-      }
+      const { committable } = await assessCommittable(session, io, changes);
       res.json({
         branch: changes.branch,
         commitsAhead: changes.commitsAhead ?? null,
@@ -1540,6 +1526,133 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: 'worktree_status_failed', message: msg });
     }
+  });
+
+  /**
+   * `committable` gates the Finalize/Push buttons. Refine bare unpushed
+   * reachability with a net-diff probe so a branch that adds nothing to base
+   * (already integrated / net-zero commits) doesn't offer Finalize for an
+   * empty diff, keeping the button in lockstep with the Changes-pane count.
+   * Probe against the session's real PR base (card/epic pr_base_branch), not
+   * just the repo default, so an empty-vs-feature-branch session doesn't
+   * offer Finalize (the stacked-PR zero-diff merge case). An authoritative
+   * base that cannot be resolved/proven fails closed here, in lockstep with
+   * the Finalize action gate (getSessionCommittableChanges).
+   */
+  async function assessCommittable(
+    session: SessionRow,
+    io: SessionWorktreeIo,
+    changes: Awaited<ReturnType<typeof checkWorktreeChanges>>,
+  ): Promise<{ committable: boolean; gateBase: FinalizeGateBase }> {
+    const gateCard = stmts.getKanbanCardBySession.get(session.id) as KanbanCardRow | undefined;
+    const gateBase = resolveFinalizeGateBase({
+      card: gateCard,
+      session: await settleSessionRetarget({
+        session,
+        io,
+        clear: () => stmts.clearSessionPendingRetarget.run(session.id),
+      }),
+      worktreePath: session.worktree_path,
+      getEpic: (epicId) => stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined,
+    });
+    if (gateBase.kind === 'unresolved') return { committable: false, gateBase };
+    const explicitBase = gateBase.kind === 'explicit';
+    const committable = await hasPublishableChanges(
+      io,
+      changes,
+      makeNetDiffProbe(explicitBase ? gateBase.baseBranch : null),
+      { explicitBase },
+    );
+    return { committable, gateBase };
+  }
+
+  /** Commits on `origin/<base>` (or local `<base>`) the session branch lacks; null when unknown. */
+  async function commitsBehindBase(io: SessionWorktreeIo, base: string): Promise<number | null> {
+    for (const ref of [`origin/${base}`, base]) {
+      const out = await io.git(['rev-list', '--count', `HEAD..${ref}`]);
+      if (out.exitCode !== 0) continue;
+      const n = Number.parseInt(out.stdout.trim(), 10);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  }
+
+  /**
+   * Whether Finalize may start for this session now, with every reason it may
+   * not. For callers that see no Finalize button: the Server Agent and the
+   * `finalize.sh readiness|start` wrappers. Reads only; never fetches.
+   */
+  router.get('/api/sessions/:sessionId/finalize-readiness', async (req: Request, res: Response) => {
+    const id = req.params.sessionId as string;
+    if (!userOwnsSession(req as AuthenticatedRequest, id)) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    const session = stmts.getSession.get(id) as SessionRow | undefined;
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+    const lookup = findAgent(session.agent_id);
+    const project = lookup?.project ?? null;
+    const target = desktopRunnerTarget(session);
+    const latest = stmts.getLatestFinalizeRunForSession.get(id) as FinalizeRunRow | undefined;
+    const facts: FinalizeReadinessFacts = {
+      modeBlocksFinalize: sessionBlocksFinalize(project, session),
+      pushedLocked: sessionIsLockedAfterFinalizePush(stmts, session),
+      desktopRunMachine: target ? machineLabel(target) : null,
+      hasWorktree: Boolean(session.worktree_path),
+      hasUncommitted: null,
+      committable: null,
+      baseBranch: null,
+      behindBase: null,
+      // The CLI is only part of a turn: its exit handler runs the ReAct actions
+      // (approval waits included) and may schedule a continuation, and the
+      // turn-end tail commits and rebases after that.
+      turnRunning: activeProcesses.has(id) || agentActivity.isActive(id) || isTurnTailPending(id),
+      latestRun: latest ? { id: latest.id, status: latest.status } : null,
+    };
+    // A desktop-run worktree lives on its machine; the Hub cannot read it.
+    if (session.worktree_path && !target) {
+      try {
+        const io = await sessionWorktreeIo(session);
+        if (io) {
+          const changes = await checkWorktreeChanges(io);
+          const { committable, gateBase } = await assessCommittable(session, io, changes);
+          facts.hasUncommitted = changes.hasUncommitted;
+          facts.committable = committable;
+          if (gateBase.kind === 'unresolved') {
+            facts.baseUnresolvedReason = gateBase.reason ?? '';
+          } else {
+            facts.baseBranch =
+              gateBase.kind === 'explicit' ? gateBase.baseBranch : await resolveDefaultBranchIn(io);
+            if (!facts.baseBranch) {
+              facts.baseUnresolvedReason = "The repository's default branch could not be found.";
+            } else {
+              facts.behindBase = await commitsBehindBase(io, facts.baseBranch);
+              if (facts.behindBase === null) {
+                facts.baseUnresolvedReason = `The branch could not be compared with ${facts.baseBranch}.`;
+              }
+            }
+          }
+        }
+      } catch (err: unknown) {
+        return res.status(500).json({
+          error: 'worktree_status_failed',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    const readiness = assessFinalizeReadiness(facts);
+    return res.json({
+      sessionId: id,
+      projectId: project?.id ?? null,
+      ...readiness,
+      branch: session.worktree_branch ?? null,
+      baseBranch: facts.baseBranch,
+      behindBase: facts.behindBase,
+      hasUncommitted: facts.hasUncommitted,
+      committable: facts.committable,
+      turnRunning: facts.turnRunning,
+      finalizeAutomation: resolveSessionFinalizeAutomation(session),
+      latestRun: facts.latestRun,
+    });
   });
 
   // Session code-diff pane
@@ -3006,6 +3119,26 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
   // Hub locked to worktree-only sessions. The `use_worktree` column is
   // kept on the row for legacy data + internal callers but is no longer
   // user-toggleable.
+
+  /**
+   * Stop the session's running turn: the REST form of the chat socket's
+   * `cancel` frame (the Stop button), for callers with no socket such as the
+   * Server Agent's `sessions.sh cancel`. Same handler, same owner gate (the
+   * `/api/sessions/:sessionId` prefix gate), same effects: SIGTERM the CLI,
+   * cancel the ReAct chain, release parked approvals, clear the queue.
+   * Idempotent: an idle session answers `wasRunning: false`.
+   */
+  router.post('/api/sessions/:sessionId/cancel', (req: Request, res: Response) => {
+    const sessionId = String(req.params.sessionId);
+    const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+    if (!session || session.deleted_at) return res.status(404).json({ error: 'Session not found' });
+    if (!deps.handleCancel) {
+      return res.status(503).json({ error: 'cancel_unavailable', message: 'Stop is not wired.' });
+    }
+    const wasRunning = activeProcesses.has(sessionId);
+    deps.handleCancel(sessionId);
+    return res.json({ ok: true, sessionId, wasRunning });
+  });
 
   router.put('/api/sessions/:sessionId/ask-mode', (req: Request, res: Response) => {
     const parsed = parseBody(ToggleEnabledRequestSchema, req, res);

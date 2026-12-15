@@ -37,6 +37,7 @@
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { SESSION_MODES } from '../session-mode.js';
 import { MAX_FOLLOW_UP_PROMPT_LENGTH } from '../session-follow-up.js';
+import { FINALIZE_READINESS_BLOCKER_CODES } from '../finalize/session-readiness.js';
 
 /** Shared enum for session_mode across request/response schemas. */
 const SessionModeSchema = z.enum(SESSION_MODES);
@@ -2326,6 +2327,68 @@ registerPath({
       ),
     },
     500: errorResponse('Task storage unavailable.'),
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/finalize-readiness',
+  tags: ['Sessions'],
+  summary: 'Whether Finalize may start for this session now',
+  description:
+    'Owner only. Lists every reason not to start a Finalize run: a non-shipping mode, a pushed session, a desktop-run session (Finalize starts on its machine), uncommitted changes, nothing to ship, a branch behind its base (last fetched ref; no fetch), a running turn, or an open or parked run. Read by `finalize.sh readiness|start`.',
+  request: { params: sessionIdParams },
+  responses: {
+    200: {
+      description: 'Readiness and the facts behind it.',
+      content: jsonContent(
+        z.object({
+          sessionId: z.string(),
+          projectId: z.string().nullable(),
+          ready: z.boolean(),
+          blockers: z.array(
+            z.object({
+              code: z.enum(FINALIZE_READINESS_BLOCKER_CODES),
+              message: z.string(),
+            }),
+          ),
+          branch: z.string().nullable(),
+          baseBranch: z.string().nullable(),
+          behindBase: z.number().int().nonnegative().nullable(),
+          hasUncommitted: z.boolean().nullable(),
+          committable: z.boolean().nullable(),
+          turnRunning: z.boolean(),
+          finalizeAutomation: z.string(),
+          latestRun: z.object({ id: z.string(), status: z.string() }).nullable(),
+        }),
+      ),
+    },
+    404: errorResponse('Session not found or not owned by the caller.'),
+    500: errorResponse('Worktree status failed.'),
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/sessions/{sessionId}/cancel',
+  tags: ['Sessions'],
+  summary: "Stop the session's running turn",
+  description:
+    "The REST form of the chat socket's `cancel` frame (the Stop button), with the same owner gate and effects: stops the CLI, the ReAct chain and parked approvals, and clears queued messages. Idempotent.",
+  request: { params: sessionIdParams },
+  responses: {
+    200: {
+      description: 'Stop requested.',
+      content: jsonContent(
+        z.object({
+          ok: z.literal(true),
+          sessionId: z.string(),
+          wasRunning: z.boolean().describe('A CLI turn was running when the stop landed.'),
+        }),
+      ),
+    },
+    404: errorResponse('Session not found or not owned by the caller.'),
+    503: errorResponse('Stop is not wired on this server.'),
   },
 });
 

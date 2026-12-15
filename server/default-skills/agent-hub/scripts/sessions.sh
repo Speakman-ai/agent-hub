@@ -6,6 +6,14 @@
 #   messages <sessionId>               message history for a session
 #   ask-mode <sessionId> true|false    toggle plan-mode on the session
 #   send <workerSessionId> <body|->    epic manager only: message one of its worker sessions
+#   set-mode <sessionId> <level>       set Build level or Consult: manual (Build),
+#                                      review (Build and Review), push (Build and Push),
+#                                      merge (Auto Merge), consult
+#   cancel <sessionId>                 stop the session's running turn (the Stop button)
+#
+# set-mode and cancel act on the session you name, not your own, and only on
+# sessions the caller owns (others answer 404). Levels push and merge let
+# Finalize push or merge on its own: get the person's approval first.
 #
 # There is deliberately no subcommand that starts a session. Agents start one
 # only through an `agenthub:forward` card, which the person reviews and starts.
@@ -14,6 +22,11 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./_common.sh
 source "$DIR/_common.sh"
+
+# Session ids go into the URL path; refuse anything that could change it.
+_check_sid() {
+  [[ "$1" =~ ^[A-Za-z0-9._:-]+$ ]] || usage_die "invalid session id: $1"
+}
 
 cmd="${1:-help}"
 shift || true
@@ -45,6 +58,27 @@ case "$cmd" in
     payload="$(AH_BODY="$body" python3 -c 'import json, os; print(json.dumps({"content": os.environ["AH_BODY"]}))')"
     hub_api POST "/api/sessions/$sid/epic-manager-message" -d "$payload"
     ;;
+  set-mode)
+    sid="${1:-}"; level="${2:-}"
+    [[ -n "$sid" && -n "$level" ]] || usage_die "usage: sessions.sh set-mode <sessionId> manual|review|push|merge|consult"
+    _check_sid "$sid"
+    # One PATCH, like the session's level picker: a Build level also leaves
+    # Consult, Design or another non-shipping mode for chat.
+    case "$level" in
+      manual|review|push|merge)
+        payload="{\"session_mode\":\"chat\",\"finalize_automation\":\"$level\"}" ;;
+      consult)
+        payload='{"session_mode":"consult"}' ;;
+      *) usage_die "level must be one of: manual, review, push, merge, consult" ;;
+    esac
+    hub_api PATCH "/api/sessions/$sid" -d "$payload"
+    ;;
+  cancel)
+    sid="${1:-}"
+    [[ -n "$sid" ]] || usage_die "usage: sessions.sh cancel <sessionId>"
+    _check_sid "$sid"
+    hub_api POST "/api/sessions/$sid/cancel"
+    ;;
   help|-h|--help|'')
     cat <<EOF
 usage: sessions.sh <subcommand> [args]
@@ -52,6 +86,8 @@ usage: sessions.sh <subcommand> [args]
   messages <sessionId>
   ask-mode <sessionId> true|false
   send <workerSessionId> <body|->
+  set-mode <sessionId> manual|review|push|merge|consult
+  cancel <sessionId>
 EOF
     ;;
   *)
