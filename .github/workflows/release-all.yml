@@ -191,6 +191,9 @@ jobs:
       # default: the scripts stop when it is unset.
       AGENT_HUB_RELEASE_BUCKET: ${{ vars.AGENT_HUB_RELEASE_BUCKET }}
       AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
+      # Where the desktop app's Report a bug button posts. A repo variable so
+      # the address stays out of the public tree; unset hides the button.
+      VITE_DESKTOP_BUG_REPORT_ENDPOINT: ${{ vars.VITE_DESKTOP_BUG_REPORT_ENDPOINT || vars.VITE_BUG_REPORT_ENDPOINT }}
       TAG: ${{ needs.release.outputs.tag }}
     steps:
       - name: Checkout release tag
