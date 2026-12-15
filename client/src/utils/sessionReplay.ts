@@ -9,7 +9,7 @@
 // to, so the returned `/uploads/replay-*.json` ref resolves on the hub whose
 // intake agent investigates the report.
 
-import { BUG_REPORT_ENDPOINT } from './bugReport';
+import { resolveBugReportEndpoint } from './bugReport';
 import { importMetaEnv } from './importMetaEnv';
 import { trimTrailingSlashes } from '@shared/utils/trimTrailingSlashes';
 import { FrustrationDetector } from '../rum/frustration';
@@ -237,10 +237,12 @@ export function hasFullSnapshot(events: any) {
  *   1. explicit `VITE_REPLAY_INGEST_ENDPOINT` (trailing slashes stripped), else
  *   2. derived from the configured bug-report endpoint's origin, else
  *   3. '' — no configured hub means replay upload is disabled.
+ * The desktop app's built-in bug-report address does not count as configured:
+ * it turns on the Report a bug button, not replay upload.
  */
 export function resolveReplayIngestEndpoint(
   env: any = importMetaEnv(),
-  bugReportEndpoint: any = BUG_REPORT_ENDPOINT,
+  bugReportEndpoint: any = resolveBugReportEndpoint(env, false),
 ) {
   const explicit = trimTrailingSlashes(env?.VITE_REPLAY_INGEST_ENDPOINT);
   if (explicit) {

@@ -2,25 +2,32 @@
 //
 // The intake endpoint is build-time configurable so a self-hosted deployment
 // never phones home. Set `VITE_BUG_REPORT_ENDPOINT` (e.g. to your own hub's
-// `/api/bug-reports`) to route reports to your infra. Unset → bug reporting is
-// disabled: `submitBugReport` throws rather than posting anywhere.
+// `/api/bug-reports`) to route reports to your infra. Unset on web → bug
+// reporting is disabled: `submitBugReport` throws rather than posting anywhere.
+// Unset in the desktop app → reports go to `DESKTOP_BUG_REPORT_ENDPOINT`.
 import { getAuthRecord } from './auth';
 import { importMetaEnv } from './importMetaEnv';
+import { isElectron } from './isElectron';
 import { trimTrailingSlashes } from '@shared/utils/trimTrailingSlashes';
 
+/** Where the desktop app sends bug reports. Changing it is a code change on purpose. */
+export const DESKTOP_BUG_REPORT_ENDPOINT = 'https://agenthub.surveytracker.io/api/bug-reports';
+
 /**
- * Resolve the bug-report intake endpoint from the build-time
- * `VITE_BUG_REPORT_ENDPOINT` env. Trailing slashes are stripped. Returns '' when
- * unset — the sovereign default: no configured hub means no telemetry leaves the
- * deployment.
+ * Resolve the bug-report intake endpoint. An explicit build-time
+ * `VITE_BUG_REPORT_ENDPOINT` wins (trailing slashes stripped). Otherwise the
+ * desktop app uses `DESKTOP_BUG_REPORT_ENDPOINT`, and a web build returns '' so
+ * a self-hosted deployment never phones home.
  *
  * Vite exposes the full `import.meta.env` object at runtime (all `VITE_`-prefixed
  * vars), so reading it via an alias is safe here — unlike Expo/Metro, which only
  * inlines a literal `process.env.EXPO_PUBLIC_*` member access (see the mobile
  * resolver).
  */
-export function resolveBugReportEndpoint(env: any = importMetaEnv()) {
-  return trimTrailingSlashes(env?.VITE_BUG_REPORT_ENDPOINT);
+export function resolveBugReportEndpoint(env: any = importMetaEnv(), desktop = isElectron()) {
+  const configured = trimTrailingSlashes(env?.VITE_BUG_REPORT_ENDPOINT);
+  if (configured) return configured;
+  return desktop ? DESKTOP_BUG_REPORT_ENDPOINT : '';
 }
 
 export const BUG_REPORT_ENDPOINT = resolveBugReportEndpoint();

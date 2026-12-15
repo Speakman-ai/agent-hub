@@ -483,6 +483,15 @@ describe('REPLAY_INGEST_ENDPOINT', () => {
 });
 
 describe('resolveReplayIngestEndpoint', () => {
+  it('stays disabled in the desktop app when nothing is configured', () => {
+    window.electronAPI = { isElectron: true } as any;
+    try {
+      expect(resolveReplayIngestEndpoint({})).toBe('');
+    } finally {
+      delete (window as any).electronAPI;
+    }
+  });
+
   it('is empty (disabled) when nothing is configured — no phone-home default', () => {
     expect(resolveReplayIngestEndpoint({}, '')).toBe('');
     expect(resolveReplayIngestEndpoint(null, null)).toBe('');
