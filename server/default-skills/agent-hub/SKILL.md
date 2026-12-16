@@ -92,14 +92,13 @@ scripts/server.sh agents     # list all agents
 
 Full reference: **[references/auth.md](references/auth.md)**.
 
-Agent Hub is multi-user / multi-org. JWTs carry a `uid` claim and a
-current org context. Role hierarchy: **Owner > Admin > User** (see
-`server/roles.ts`). Sole-Owner deletion/demotion is refused. The
-`x-api-key` header is a break-glass that the server treats as Owner for
-every org — sub-agents (including you) use it to call the local API.
-The reference also covers per-user `ahub_*` API keys, config-file
-locations, mid-flight `/api/auth/setup` recovery, and the `trust proxy`
-coupling that per-IP rate limiters depend on.
+Agent Hub is multi-user / multi-org. JWTs carry a `uid` claim and a current
+org context. Role hierarchy: **Owner > Admin > User** (see `server/roles.ts`).
+Sole-Owner deletion/demotion is refused. The `x-api-key` header is a break-glass
+that the server treats as Owner for every org — sub-agents (including you) use
+it to call the local API. The reference also covers per-user `ahub_*` API keys,
+config-file locations, mid-flight `/api/auth/setup` recovery, and the
+`trust proxy` coupling that per-IP rate limiters depend on.
 
 ## Agents — config, sessions, dispatch
 
@@ -109,9 +108,8 @@ The `agents` table is the per-project agent registry: identity, engine,
 default model, workspace `cwd`, and context-file paths. Endpoints under
 `#tag/Agents` cover CRUD plus the session-creation surface that
 `agent-hub-sessions` builds on; kanban cards reference sessions via
-`session_id`, not via the agent-session API. Spawn
-identity (`owner_user_id`), workspace resolution, and the reviewer-lock
-contract live in the reference.
+`session_id`, not via the agent-session API. Spawn identity (`owner_user_id`),
+workspace resolution, and the reviewer-lock contract live in the reference.
 Sessions with the computer tool on drive a persistent 1280x800 Linux desktop via
 `{"tool":"computer","op":"screenshot"}`: **[references/computer.md](references/computer.md)**.
 
