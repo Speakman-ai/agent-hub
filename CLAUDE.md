@@ -9,6 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `npm run dev` - Start both client and server in development mode concurrently
 - `npm run dev:client` - Start only the React client on port 3050
 - `npm run dev:server` - Start only the Node.js server on port 3051
+- Per-checkout overrides: the dev server scripts load a gitignored `server/.env.development.local` (real env vars win), and Vite loads `client/.env.development.local`. To run beside the installed desktop app (which owns 3051), put `AGENT_HUB_PORT=3052` in the first and `VITE_API_PORT=3052` in the second.
 - `npm run dev:local` - Same as `dev` but runs the server with `AGENT_HUB_MODE=local`, the single-tenant bypass the Electron bundle uses (no login screen, synthetic Owner). Use it to reproduce desktop-install behavior; use plain `dev` when working on login, JWT, orgs, or multi-user paths, since the bypass hides them.
 
 ### Build Commands
