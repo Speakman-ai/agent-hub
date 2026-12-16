@@ -861,6 +861,55 @@ describe('panel and editor routing', () => {
     expect(windows[0].panelCalls).not.toContain('editor');
   });
 
+  it('writes an image outside the worktree, opens it in the image viewer and removes it on close', async () => {
+    const push = vi.fn(async () => ({ ok: true as const }));
+    const media = {
+      write: vi.fn(async () => '/data/media/abc/shot.png'),
+      remove: vi.fn(async () => {}),
+    };
+    const { manager, windows } = setup({
+      editorBridge: { register: () => ({ settings: Promise.resolve({}), revoke: vi.fn() }), push },
+      media,
+    });
+    await manager.open({ ...TARGET, waitForEditor: true });
+    const image = { name: 'shot.png', contentType: 'image/png', bytes: new Uint8Array([1]) };
+    expect(await manager.openImage('s-1', image)).toEqual({ ok: true });
+    expect(media.write).toHaveBeenCalledWith('s-1', image);
+    expect(push).toHaveBeenCalledWith('s-1', {
+      type: 'openFile',
+      path: '/data/media/abc/shot.png',
+      preview: false,
+      line: 1,
+      column: 1,
+    });
+    expect(windows[0].panelCalls).toContain('editor');
+    windows[0].close();
+    expect(media.remove).toHaveBeenCalledWith('s-1');
+    expect(await manager.openImage('s-1', image)).toMatchObject({ ok: false });
+  });
+
+  it('does not open an image whose window closed during the write', async () => {
+    const push = vi.fn(async () => ({ ok: true as const }));
+    let finishWrite: (file: string) => void = () => {};
+    const media = {
+      write: vi.fn(() => new Promise<string>((resolve) => (finishWrite = resolve))),
+      remove: vi.fn(async () => {}),
+    };
+    const { manager, windows } = setup({
+      editorBridge: { register: () => ({ settings: Promise.resolve({}), revoke: vi.fn() }), push },
+      media,
+    });
+    await manager.open({ ...TARGET, waitForEditor: true });
+    const image = { name: 'shot.png', contentType: 'image/png', bytes: new Uint8Array([1]) };
+    const opening = manager.openImage('s-1', image);
+    await new Promise((r) => setTimeout(r, 0));
+    windows[0].close();
+    finishWrite('/data/media/abc/shot.png');
+    expect(await opening).toMatchObject({ ok: false });
+    expect(push).not.toHaveBeenCalled();
+    expect(media.remove).toHaveBeenCalledWith('s-1');
+  });
+
   it('answers for a session with no window', async () => {
     const { manager } = routed();
     expect(await manager.openFile('nope', { path: 'a.ts' })).toMatchObject({ ok: false });

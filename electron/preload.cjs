@@ -292,6 +292,13 @@ function codeViewApi() {
      */
     openFile: (payload) => ipcRenderer.invoke('code-view:open-file', payload),
     /**
+     * Open an image from chat or an artifact in a loaded session's editor.
+     * Main writes the bytes outside the worktree; only image types are taken.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string, name: string, contentType: string, bytes: ArrayBuffer }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    openImage: (payload) => ipcRenderer.invoke('code-view:open-image', payload),
+    /**
      * Open a web address in a loaded session's Browser tab, such as its dev
      * preview. `focus: false` shows the tab without moving keyboard focus.
      * @param {{ hubUrl: string, projectId: string, sessionId: string, url: string, focus?: boolean }} payload

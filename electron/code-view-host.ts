@@ -52,6 +52,8 @@ export const CODE_VIEW_OVERLAY_CHANNEL = 'code-view:overlay';
 export const CODE_VIEW_PAGE_FOCUS_CHANNEL = 'code-view:confirm-page-focus';
 /** Page to main: open a worktree file in a loaded session's editor, at a line. */
 export const CODE_VIEW_OPEN_FILE_CHANNEL = 'code-view:open-file';
+/** Page to main: open an image from chat or an artifact in a loaded session's editor. */
+export const CODE_VIEW_OPEN_IMAGE_CHANNEL = 'code-view:open-image';
 /** Page to main: open a web address in a loaded session's Browser tab, such as its dev preview. */
 export const CODE_VIEW_OPEN_URL_CHANNEL = 'code-view:open-url';
 /** Page to main: show a loaded session's Browser tab, with an empty tab when it has none. */

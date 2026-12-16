@@ -1,4 +1,5 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
+import { useOpenImageInEditor } from './codeview/codeViewImage';
 import React, { memo, useState, useMemo } from 'react';
 import OnDemandReviewBlock from './OnDemandReviewBlock';
 import FinalizeReviewEngineBlock from './finalize/FinalizeReviewEngineBlock';
@@ -127,6 +128,7 @@ function VideoLightbox({ src, onClose }: any) {
 }
 
 function MessageAttachments({ attachments }: any) {
+  const openImageInEditor = useOpenImageInEditor();
   const [lightboxSrc, setLightboxSrc] = useState<any>(null);
   const [lightboxType, setLightboxType] = useState('image'); // 'image' | 'video'
 
@@ -232,7 +234,20 @@ function MessageAttachments({ attachments }: any) {
               src={src}
               alt={att.originalName || att.name || 'attachment'}
               className="max-h-48 max-w-xs rounded-lg border border-gray-600/50 cursor-zoom-in hover:brightness-110 transition-all"
-              onClick={() => openLightbox(src, 'image')}
+              onClick={() => {
+                if (!openImageInEditor) {
+                  openLightbox(src, 'image');
+                  return;
+                }
+                // In the Code view the photo opens in the editor; the lightbox is the fallback.
+                void openImageInEditor({
+                  url: src,
+                  name: fileLabel,
+                  contentType: att.contentType || att.mimeType,
+                }).then((opened) => {
+                  if (!opened) openLightbox(src, 'image');
+                });
+              }}
             />
           );
         })}

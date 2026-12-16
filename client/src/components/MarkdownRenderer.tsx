@@ -7,6 +7,7 @@ import { resolveServerMediaUrl } from '../utils/resolveServerMediaUrl';
 import { useRunInTerminal } from './RunInTerminalContext';
 import MermaidDiagram from './MermaidDiagram';
 import { parseFileRef } from '../utils/fileRef';
+import { useOpenImageInEditor } from './codeview/codeViewImage';
 
 /** Extract `mermaid` from `language-mermaid` etc. Returns '' for no/empty class. */
 export function fencedCodeLanguage(className: any) {
@@ -119,6 +120,28 @@ export function inlineFileRefProps(children: any): { 'data-file-ref'?: '' } {
   return typeof text === 'string' && parseFileRef(text) ? { 'data-file-ref': '' } : {};
 }
 
+/** A chat image; in the Code view a click opens it in the editor beside the chat. */
+function MarkdownImage({ src, alt, node: _node, ...props }: any) {
+  const openImage = useOpenImageInEditor();
+  const resolved = src ? resolveServerMediaUrl(src) : src;
+  if (!openImage || !resolved) return <img src={resolved} alt={alt} {...props} />;
+  return (
+    <img
+      src={resolved}
+      alt={alt}
+      {...props}
+      className={`${props.className ?? ''} cursor-zoom-in`.trim()}
+      title={props.title ?? 'Open in editor'}
+      onClick={() =>
+        void openImage({ url: resolved, name: alt || undefined }).then((opened) => {
+          // Chat links open this way too; the click is never lost.
+          if (!opened) window.open(resolved, '_blank', 'noopener,noreferrer');
+        })
+      }
+    />
+  );
+}
+
 export const markdownComponents = {
   code({ node: _node, inline, className, children, ...props }: any) {
     if (markdownCodeIsBlock({ inline, className, children })) {
@@ -153,9 +176,7 @@ export const markdownComponents = {
       </a>
     );
   },
-  img({ src, alt, ...props }: any) {
-    return <img src={src ? resolveServerMediaUrl(src) : src} alt={alt} {...props} />;
-  },
+  img: MarkdownImage,
 };
 
 // Lightweight markdown components without the copy-button CodeBlock.
@@ -195,9 +216,7 @@ export const markdownComponentsCompact = {
       </a>
     );
   },
-  img({ src, alt, ...props }: any) {
-    return <img src={src ? resolveServerMediaUrl(src) : src} alt={alt} {...props} />;
-  },
+  img: MarkdownImage,
 };
 
 /**

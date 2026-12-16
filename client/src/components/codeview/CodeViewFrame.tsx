@@ -27,6 +27,7 @@ import CodeViewCardTab from './CodeViewCardTab';
 import type { CodeViewController } from './useCodeView';
 import { useCodeViewSession } from './useCodeViewSession';
 import { useCodeViewHeld, useWorkbenchRect } from './useWorkbenchRect';
+import { CodeViewImageProvider } from './codeViewImage';
 import { useTourAutoStart } from '../../tour';
 import {
   CHAT_MIN_WIDTH,
@@ -430,7 +431,9 @@ export default function CodeViewFrame({
               <p>Reconnecting. The editor keeps working.</p>
             </div>
           )}
-          {children}
+          <CodeViewImageProvider value={active ? controller.openImage : null}>
+            {children}
+          </CodeViewImageProvider>
         </div>
         {active && column.tab === 'card' && session ? (
           <CodeViewCardTab

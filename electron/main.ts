@@ -223,6 +223,7 @@ import {
   CODE_VIEW_CLOSE_CHANNEL,
   CODE_VIEW_ACTIVE_REF_CHANNEL,
   CODE_VIEW_OPEN_FILE_CHANNEL,
+  CODE_VIEW_OPEN_IMAGE_CHANNEL,
   CODE_VIEW_OPEN_URL_CHANNEL,
   CODE_VIEW_SHOW_BROWSER_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
@@ -253,6 +254,7 @@ import { createEditorFinalize } from './code-mode-finalize.js';
 import { createEditorOnDemandReview } from './code-mode-on-demand-review.js';
 import { createHubFindingReplies, createReviewActions } from './code-mode-review-actions.js';
 import { createCodeModeWorkspaces } from './code-mode-workspace.js';
+import { createCodeModeMedia, parseMediaOpenRequest } from './code-mode-media.js';
 import { createTurnChanges } from './code-mode-turn-changes.js';
 import {
   DEBUG_BROWSER_PARTITION,
@@ -627,6 +629,8 @@ function ensureDebugBrowserSession(): (url: string) => Promise<boolean> {
 const codeModeWorkspaces = createCodeModeWorkspaces(path.join(USER_DATA, 'code-server', 'windows'));
 // No window is open yet; files here are leftovers of a run that did not close them.
 void codeModeWorkspaces.clear().catch(() => {});
+const codeModeMedia = createCodeModeMedia(path.join(USER_DATA, 'code-server', 'media'));
+void codeModeMedia.clear().catch(() => {});
 // Seals recorded flows' secret fields to the site they were typed on.
 const flowSiteSealer = lazyFlowSiteSealer(path.join(app.getPath('userData'), 'flow-seal.key'));
 /** What a session's workbench needs from main, in its own window or in the main window. */
@@ -760,6 +764,7 @@ const codeModeSessions = createCodeModeSessions({
   createHostedView: (opts) => codeViewHost.createHandle(opts),
   // Each window's workspace file carries its bridge settings; windows on one folder share a server.
   workspaces: codeModeWorkspaces,
+  media: codeModeMedia,
   confirmClose: (sessionIds, quitting) => confirmCodeModeClose(sessionIds, quitting),
   // The macOS menu bar enables the editor items once the editor is up.
   onEditorReadyChange: () => {
@@ -1929,6 +1934,22 @@ ipcMain.handle(CODE_VIEW_OPEN_FILE_CHANNEL, async (event, payload): Promise<Code
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 });
+
+// A photo from the page's chat or artifacts, sent as bytes: it is not a worktree file.
+ipcMain.handle(
+  CODE_VIEW_OPEN_IMAGE_CHANNEL,
+  async (event, payload): Promise<CodeModeOpenResult> => {
+    try {
+      const loaded = loadedCodeViewSessionId(event, payload);
+      if (!loaded.ok) return loaded;
+      const image = parseMediaOpenRequest(payload);
+      if (!image.ok) return image;
+      return await codeModeSessions.openImage(loaded.sessionId, image.value);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+);
 
 // The page's dev preview, once ready, opens in the session's Browser tab the
 // way the preview pane opens beside the chat; the browser's address policy
