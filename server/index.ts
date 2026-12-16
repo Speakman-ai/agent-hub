@@ -124,6 +124,7 @@ import { runDockerCommand } from './preview/docker-run.js';
 import {
   makeSessionLivenessCheck,
   sweepOrphanedComposeStacks,
+  sweepSessionLabelledResources,
 } from './preview/compose-stack-reaper.js';
 import { SessionEnvManager, type SessionEnvEnsureOpts } from './session-env/session-env-manager.js';
 import { allocateEphemeralHostPort } from './session-env/ephemeral-host-port.js';
@@ -2584,13 +2585,29 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
     // Only Hub-shaped `session-<id8>` projects are ever touched, and a live
     // session's stack is skipped even when its preview is stopped.
     // See server/preview/compose-stack-reaper.ts.
-    const sweepComposeStacks = () =>
-      sweepOrphanedComposeStacks({
-        run: runDockerCommand,
-        isSessionLive: makeSessionLivenessCheck(getDb()),
-      }).catch((err) => {
+    // The same sweep removes plain `docker run` resources an agent labelled
+    // `agent-hub.session=<id>` (a per-session test database) once that
+    // session ends; sessions rarely reach their own cleanup.
+    // A first sweep over a large backlog can outlast the one-minute tick.
+    let composeSweepRunning = false;
+    const sweepComposeStacks = async () => {
+      if (composeSweepRunning) return;
+      composeSweepRunning = true;
+      try {
+        await sweepDockerLeftovers();
+      } finally {
+        composeSweepRunning = false;
+      }
+    };
+    const sweepDockerLeftovers = async () => {
+      const isSessionLive = makeSessionLivenessCheck(getDb());
+      await sweepOrphanedComposeStacks({ run: runDockerCommand, isSessionLive }).catch((err) => {
         console.warn('[compose-reaper] sweep failed:', (err as Error).message);
       });
+      await sweepSessionLabelledResources({ run: runDockerCommand, isSessionLive }).catch((err) => {
+        console.warn('[session-label-reaper] sweep failed:', (err as Error).message);
+      });
+    };
     void sweepComposeStacks();
     cron.schedule(FINALIZE_REAPER_CRON, () => void sweepComposeStacks(), {
       name: 'compose-stack-reaper',

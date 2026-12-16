@@ -78,6 +78,8 @@ All scripts read these env vars:
 | `AGENT_HUB_BOARD_URL`           | (linked local projects only)       | Set in sessions of a desktop-app project linked to a Hub, with `AGENT_HUB_BOARD_PROJECT_ID`. Both name the desktop app's own server and project; its Hub gateway forwards board, kanban, epic, wiki, skill and `notes.sh` calls to the Hub project (notes and memory read-only). Every other wrapper stays local. Never read the desktop data dir or call the Hub yourself. A Hub offline or signed-out error comes from that gateway.                |
 | `AGENT_HUB_CODEX_DANGER_BYPASS` | `true` (server default)            | Server-only: when true (`1`/`true`/`on`, or unset), interactive Codex spawns use `--dangerously-bypass-approvals-and-sandbox` outside Ask Mode instead of `--full-auto` (needed when Linux bubblewrap cannot create user namespaces). Set `false`/`0`/`off` to opt into Codex's sandbox. Same as `codexDangerBypass` in host `config.json` or `PATCH /api/config`. Applies to chat, multi-agent sessions, and Design Studio when the engine is Codex. |
 
+Docker resources you start outside compose (a `docker run` test database, a scratch network or volume): add `--label agent-hub.session=$AGENT_HUB_SESSION_ID`. The Hub removes everything carrying that label once the session is archived or deleted, so a run that never reaches its cleanup step does not leak the container.
+
 Project notes and memory: `notes.sh list [query]`, `notes.sh read <id>`, `notes.sh memory` (MEMORY.md plus recent daily notes).
 
 Identify yourself / the project:
