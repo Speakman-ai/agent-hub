@@ -9,6 +9,7 @@ import {
   CODE_VIEW_CLOSE_CHANNEL,
   CODE_VIEW_EVENT,
   CODE_VIEW_OPEN_FILE_CHANNEL,
+  CODE_VIEW_OPEN_IMAGE_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
   CODE_VIEW_SEARCH_REFS_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
@@ -79,6 +80,7 @@ describe('preload codeView API', () => {
       'onState',
       'onToggleChat',
       'openFile',
+      'openImage',
       'openUrl',
       'searchRefs',
       'setOverlayHidden',
@@ -110,6 +112,14 @@ describe('preload codeView API', () => {
       ...ref,
       path: 'src/a.ts',
       line: 3,
+    });
+    const bytes = new ArrayBuffer(4);
+    void codeView.openImage({ ...ref, name: 'shot.png', contentType: 'image/png', bytes });
+    expect(invoke).toHaveBeenCalledWith(CODE_VIEW_OPEN_IMAGE_CHANNEL, {
+      ...ref,
+      name: 'shot.png',
+      contentType: 'image/png',
+      bytes,
     });
     expect(invoke).toHaveBeenCalledWith(CODE_VIEW_SHOW_CHANNEL, ref);
     expect(invoke).toHaveBeenCalledWith(CODE_VIEW_CLOSE_CHANNEL, ref);

@@ -144,6 +144,11 @@ interface CodeViewApi {
   openFile?(
     payload: CodeViewSessionRef & import('./utils/fileRef').FileRef & { preview?: boolean },
   ): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Open an image from chat or an artifact in a loaded session's editor. Absent in older desktop apps. */
+  openImage?(
+    payload: CodeViewSessionRef &
+      import('./components/codeview/codeViewImage').CodeViewImagePayload,
+  ): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Open a web address in a loaded session's Browser tab, such as its dev preview. `focus: false` leaves the keyboard where it is; `localUrl` is the preview's loopback address, opened instead when `url` names this machine. Absent in older desktop apps. */
   openUrl?(
     payload: CodeViewSessionRef & { url: string; focus?: boolean; localUrl?: string },

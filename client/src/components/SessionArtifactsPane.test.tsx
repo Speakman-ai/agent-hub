@@ -24,6 +24,7 @@ vi.mock('./MarkdownRenderer', () => ({
 }));
 
 import SessionArtifactsPane from './SessionArtifactsPane';
+import { CodeViewImageProvider } from './codeview/codeViewImage';
 
 const presentedArtifact = {
   id: 'artifact-1',
@@ -64,5 +65,103 @@ describe('SessionArtifactsPane inline presentation', () => {
     fireEvent.click(screen.getByTestId('session-artifact-viewer-back'));
     await waitFor(() => expect(screen.getByText('Artifacts')).toBeInTheDocument());
     expect(screen.queryByText('Artifact preview')).not.toBeInTheDocument();
+  });
+});
+
+describe('SessionArtifactsPane in the Code view', () => {
+  const image = { id: 'img-1', filename: 'shot.png', contentType: 'image/png', size: 4 };
+
+  it('opens an image artifact in the editor instead of the pane viewer', async () => {
+    const blob = new Blob([new Uint8Array([1, 2])], { type: 'image/png' });
+    mocks.fetchArtifactBlob.mockResolvedValueOnce(blob);
+    const openImage = vi.fn().mockResolvedValue(true);
+    render(
+      <CodeViewImageProvider value={openImage}>
+        <SessionArtifactsPane sessionId="session-1" presentedArtifact={image} onClose={vi.fn()} />
+      </CodeViewImageProvider>,
+    );
+    await waitFor(() =>
+      expect(openImage).toHaveBeenCalledWith({
+        blob,
+        name: 'shot.png',
+        contentType: 'image/png',
+      }),
+    );
+    expect(screen.queryByText('Artifact preview')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the pane viewer when the editor cannot take the image', async () => {
+    mocks.fetchArtifactBlob.mockResolvedValue(
+      new Blob([new Uint8Array([1])], { type: 'image/png' }),
+    );
+    const openImage = vi.fn().mockResolvedValue(false);
+    render(
+      <CodeViewImageProvider value={openImage}>
+        <SessionArtifactsPane sessionId="session-1" presentedArtifact={image} onClose={vi.fn()} />
+      </CodeViewImageProvider>,
+    );
+    await waitFor(() => expect(screen.getByText('Artifact preview')).toBeInTheDocument());
+  });
+
+  it('drops an image fetch that finishes after the session changed', async () => {
+    let resolveFetch: (blob: Blob) => void = () => {};
+    mocks.fetchArtifactBlob.mockImplementationOnce(
+      () => new Promise<Blob>((resolve) => (resolveFetch = resolve)),
+    );
+    const openImage = vi.fn().mockResolvedValue(false);
+    const { rerender } = render(
+      <CodeViewImageProvider value={openImage}>
+        <SessionArtifactsPane sessionId="session-1" presentedArtifact={image} onClose={vi.fn()} />
+      </CodeViewImageProvider>,
+    );
+    await waitFor(() => expect(mocks.fetchArtifactBlob).toHaveBeenCalledWith('session-1', 'img-1'));
+    const otherOpener = vi.fn().mockResolvedValue(true);
+    rerender(
+      <CodeViewImageProvider value={otherOpener}>
+        <SessionArtifactsPane sessionId="session-2" presentedArtifact={null} onClose={vi.fn()} />
+      </CodeViewImageProvider>,
+    );
+    resolveFetch(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(openImage).not.toHaveBeenCalled();
+    expect(otherOpener).not.toHaveBeenCalled();
+    expect(screen.queryByText('Artifact preview')).not.toBeInTheDocument();
+  });
+
+  it('clears a superseded image spinner when a document is viewed', async () => {
+    let resolveFetch: (blob: Blob) => void = () => {};
+    mocks.fetchArtifactBlob.mockImplementationOnce(
+      () => new Promise<Blob>((resolve) => (resolveFetch = resolve)),
+    );
+    mocks.getSessionArtifacts.mockResolvedValueOnce({ artifacts: [image, presentedArtifact] });
+    const openImage = vi.fn().mockResolvedValue(true);
+    render(
+      <CodeViewImageProvider value={openImage}>
+        <SessionArtifactsPane sessionId="session-1" onClose={vi.fn()} />
+      </CodeViewImageProvider>,
+    );
+    fireEvent.click(await screen.findByLabelText('View shot.png'));
+    await waitFor(() => expect(screen.getByLabelText('View shot.png')).toBeDisabled());
+    fireEvent.click(screen.getByLabelText('View generated-report.md'));
+    resolveFetch(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    await screen.findByText('Artifact preview');
+    fireEvent.click(screen.getByLabelText('Back to artifacts'));
+    expect(await screen.findByLabelText('View shot.png')).not.toBeDisabled();
+    expect(openImage).not.toHaveBeenCalled();
+  });
+
+  it('keeps non-image artifacts in the pane', async () => {
+    const openImage = vi.fn();
+    render(
+      <CodeViewImageProvider value={openImage}>
+        <SessionArtifactsPane
+          sessionId="session-1"
+          presentedArtifact={presentedArtifact}
+          onClose={vi.fn()}
+        />
+      </CodeViewImageProvider>,
+    );
+    expect(screen.getByText('Artifact preview')).toBeInTheDocument();
+    expect(openImage).not.toHaveBeenCalled();
   });
 });

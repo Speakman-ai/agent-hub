@@ -11,8 +11,14 @@ import {
   Package,
 } from 'lucide-react';
 import { api } from '../utils/api';
-import { downloadArtifact } from '../utils/artifactContent';
-import { formatBytes, isInlineViewable, artifactGlyph } from '@shared/utils/artifactView';
+import { downloadArtifact, fetchArtifactBlob } from '../utils/artifactContent';
+import {
+  formatBytes,
+  isInlineViewable,
+  artifactGlyph,
+  artifactRenderKind,
+} from '@shared/utils/artifactView';
+import { useOpenImageInEditor } from './codeview/codeViewImage';
 import { formatDateTime } from '../utils/time';
 import SessionArtifactViewer from './SessionArtifactViewer';
 
@@ -82,15 +88,70 @@ export default function SessionArtifactsPane({
 
   useEffect(() => {
     setSelectedArtifact(null);
+    setBusyId('');
   }, [sessionId]);
+
+  const openImageInEditor = useOpenImageInEditor();
+  const latestOpenImage = useRef(openImageInEditor);
+  latestOpenImage.current = openImageInEditor;
+
+  // In the Code view an image opens in the editor beside the chat; anything else,
+  // or an image the editor could not take, shows in this pane.
+  // Bumped on every show and session change, so a slow fetch for an earlier
+  // request or another session neither opens its editor nor changes this pane.
+  const showGeneration = useRef(0);
+  const imageBusy = useRef('');
+  useEffect(
+    () => () => {
+      showGeneration.current += 1;
+      imageBusy.current = '';
+    },
+    [sessionId],
+  );
+  const showArtifact = useCallback(
+    async (artifact: any) => {
+      const mine = ++showGeneration.current;
+      const current = () => showGeneration.current === mine;
+      // A newer show supersedes an image still loading: its spinner goes with it,
+      // but a download or delete keeps its own.
+      const superseded = imageBusy.current;
+      imageBusy.current = '';
+      if (superseded) setBusyId((prev: string) => (prev === superseded ? '' : prev));
+      const openImage = latestOpenImage.current;
+      if (!openImage || artifactRenderKind(artifact?.contentType, artifact?.filename) !== 'image') {
+        setSelectedArtifact(artifact);
+        return;
+      }
+      imageBusy.current = artifact.id;
+      setBusyId(artifact.id);
+      try {
+        const blob = await fetchArtifactBlob(sessionId, artifact.id);
+        if (!current() || latestOpenImage.current !== openImage) return;
+        const opened = await openImage({
+          blob,
+          name: artifact.filename,
+          contentType: artifact.contentType,
+        });
+        if (!opened && current()) setSelectedArtifact(artifact);
+      } catch {
+        if (current()) setSelectedArtifact(artifact);
+      } finally {
+        if (current()) {
+          imageBusy.current = '';
+          setBusyId('');
+        }
+      }
+    },
+    [sessionId],
+  );
 
   useEffect(() => {
     if (!presentedArtifact?.id) return;
-    setSelectedArtifact(presentedArtifact);
+    void showArtifact(presentedArtifact);
     onPresentedArtifact?.(sessionId, presentedArtifact.id);
-  }, [onPresentedArtifact, presentedArtifact, sessionId]);
+  }, [onPresentedArtifact, presentedArtifact, sessionId, showArtifact]);
 
-  const handleView = useCallback((artifact: any) => setSelectedArtifact(artifact), []);
+  const handleView = useCallback((artifact: any) => void showArtifact(artifact), [showArtifact]);
 
   const handleDownload = useCallback(
     async (artifact: any) => {

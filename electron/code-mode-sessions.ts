@@ -28,6 +28,7 @@ import type {
 } from './code-mode-editor-protocol.js';
 import { codeModeWorkspaceUrl, type CodeModeWorkspaces } from './code-mode-workspace.js';
 import { editorSidebarWorkspaceSettings } from './code-mode-editor-sidebar.js';
+import type { CodeModeMedia, MediaOpenRequest } from './code-mode-media.js';
 import {
   resolveWorktreePath,
   resolveWorktreeTarget,
@@ -169,6 +170,8 @@ export interface CodeModeSessionsDeps {
    * editor opens the bare folder and the extension stays disconnected.
    */
   workspaces?: Pick<CodeModeWorkspaces, 'write' | 'remove'>;
+  /** Where images opened from chat and artifacts are written; without it they do not open. */
+  media?: Pick<CodeModeMedia, 'write' | 'remove'>;
   /** Defaults to the realpath check in code-mode-worktree-path.ts. */
   resolvePath?: (worktree: string, requested: string) => Promise<WorktreePathResult>;
   /** Whether anything (a file, folder or link, even a dangling one) is at an absolute path. */
@@ -366,6 +369,11 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     if (windows.get(entry.key) === entry) windows.delete(entry.key);
     if (lastFocused === entry) lastFocused = null;
     void removeWorkspace(entry);
+    if (deps.media && !liveEntry(entry.sessionId)) {
+      deps.media.remove(entry.sessionId).catch((err: unknown) => {
+        log(`[code-mode] removing images failed: ${codeModeErrorMessage(err)}`);
+      });
+    }
     if (folderInUse(entry.folder)) {
       log(`[code-mode] ${entry.sessionId}: closed; another window still uses ${entry.folder}`);
       return;
@@ -685,6 +693,32 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     return { ok: true };
   }
 
+  /** Page to editor: an image from chat or an artifact, written outside the worktree. */
+  async function openImage(sessionId: string, request: MediaOpenRequest): Promise<OpenResult> {
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
+    const push = deps.editorBridge?.push;
+    if (!push || !deps.media)
+      return { ok: false, error: 'The editor is not connected to Agent Hub.' };
+    const file = await deps.media.write(sessionId, request);
+    // The window closed (or was replaced) during the write; its removal, queued
+    // after this write, deletes the file, so there is nothing left to open.
+    if (liveEntry(sessionId) !== entry) {
+      return { ok: false, error: 'The Code view for this session is closed.' };
+    }
+    // A `preview` flag makes the extension use vscode.open, which shows the image viewer.
+    const result = await push(sessionId, {
+      type: 'openFile',
+      path: file,
+      preview: false,
+      line: 1,
+      column: 1,
+    });
+    if (!result.ok) return result;
+    if (!entry.win.isDestroyed()) entry.win.focusEditor();
+    return { ok: true };
+  }
+
   /** Page to editor: show a file's diff between commits, or a commit and the disk. */
   async function openDiff(sessionId: string, request: FileDiffRequest): Promise<OpenResult> {
     const entry = liveEntry(sessionId);
@@ -835,6 +869,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     focusPanelTab,
     isFocused,
     openFile,
+    openImage,
     openDiff,
     sendSelection,
     askAgent: (sessionId: string, prompt: AgentPrompt) => sendSelection(sessionId, prompt),

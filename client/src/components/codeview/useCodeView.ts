@@ -5,6 +5,8 @@ import type { CodeModePanelApi, FileRef } from '../../utils/fileRef';
 import type { PanelLinkTarget } from '../../utils/navigation';
 import type { PanelLogTarget } from '@shared/utils/editorNavigation';
 import { codeViewRefSearchApi } from '../../utils/codeRefs';
+import { getAuthHeaders, getServerBase } from '../../utils/connection';
+import { createOpenImageInEditor, type OpenImageInEditor } from './codeViewImage';
 import {
   clampChatWidth,
   codeViewApi,
@@ -321,6 +323,23 @@ export function useCodeView(params: UseCodeViewParams) {
     notify: (message) => latest.current.notify(message),
   });
 
+  // Photos from chat and artifacts open in the editor's image viewer while it is on screen.
+  const openImageApi = api?.openImage;
+  const openImage = useMemo<OpenImageInEditor | null>(
+    () =>
+      onScreen && ref && editorReady && typeof openImageApi === 'function'
+        ? createOpenImageInEditor({
+            send: (image) => openImageApi({ ...ref, ...image }),
+            notify: (message) => latest.current.notify(message),
+            openUrl:
+              typeof api?.openUrl === 'function' ? (url) => api.openUrl!({ ...ref, url }) : null,
+            hubBase: getServerBase(),
+            hubHeaders: getAuthHeaders,
+          })
+        : null,
+    [onScreen, ref, editorReady, openImageApi, api],
+  );
+
   // The session's dev preview and other web addresses open in its Browser tab,
   // once the editor is up: before that the tab could not be shown.
   const openUrlApi = api?.openUrl;
@@ -369,6 +388,8 @@ export function useCodeView(params: UseCodeViewParams) {
     refSearchApi,
     /** Opens a file reference in the editor; only while the Code view is on screen. */
     openFile: onScreen ? openFile : null,
+    /** Opens a chat or artifact image in the editor; null off screen or when the app lacks it. */
+    openImage,
     /** Opens a web address in this session's Browser tab; null off screen or when the app lacks it. */
     openUrl,
     /** Shows this session's Browser tab, empty when nothing has opened in it; null off screen or when the app lacks it. */
