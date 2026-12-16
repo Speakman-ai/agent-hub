@@ -91,11 +91,6 @@ const wsSend = vi.fn();
             ctl.resolveHub = resolve;
           }),
       ),
-      clearHubSession: vi.fn(() =>
-        Promise.resolve({
-          session: { id: 'hub-sess-2', engine: 'claude-code', model: 'claude-opus-4-8' },
-        }),
-      ),
     },
   };
 });
@@ -224,55 +219,22 @@ describe('App — Hub assistant composer binds only to the live Hub session', ()
     expect(chat.sessionId).toBe('hub-sess-1');
   });
 
-  it('keeps the composer usable after Clear (advances the canonical Hub session id)', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    try {
-      openHubAssistantChat();
-      render(<App />);
+  it('renders no Clear chat button in the full-Hub Server Agent chat', async () => {
+    openHubAssistantChat();
+    render(<App />);
 
-      await waitFor(() => expect(typeof ctl.resolveProjects).toBe('function'), { timeout: 3000 });
-      await act(async () => {
-        ctl.resolveProjects(PROJECT_FIXTURE);
+    await waitFor(() => expect(typeof ctl.resolveHub).toBe('function'), { timeout: 3000 });
+    await act(async () => {
+      ctl.resolveHub({
+        agent: { id: '__hub_assistant__', name: 'Hub', engine: 'claude-code' },
+        session: { id: 'hub-sess-1', engine: 'claude-code', model: 'claude-opus-4-8' },
       });
-      await waitFor(() => expect(typeof ctl.resolveSessionsByAgent['agent-1']).toBe('function'), {
-        timeout: 3000,
-      });
-      await act(async () => {
-        ctl.resolveSessionsByAgent['agent-1'](PROJECT_SESSION);
-      });
-      await act(async () => {
-        ctl.resolveHub({
-          agent: { id: '__hub_assistant__', name: 'Hub', engine: 'claude-code' },
-          session: { id: 'hub-sess-1', engine: 'claude-code', model: 'claude-opus-4-8' },
-        });
-      });
+    });
 
-      const textarea = await screen.findByRole('textbox');
-      await waitFor(() => expect((textarea as HTMLTextAreaElement).disabled).toBe(false));
-
-      // Clear the Hub chat — it mints hub-sess-2. The composer must NOT lock up.
-      // (The clear button renders in both the toolbar and the assistant header.)
-      const clearBtn = screen.getAllByTestId('hub-clear-chat')[0];
-      await act(async () => {
-        fireEvent.click(clearBtn);
-      });
-
-      await waitFor(() =>
-        expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false),
-      );
-
-      // A send after Clear targets the FRESH Hub session.
-      await act(async () => {
-        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello again' } });
-        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', code: 'Enter' });
-      });
-      await waitFor(() => expect(wsSend).toHaveBeenCalled());
-      const chat = wsSend.mock.calls.map((c) => c[0]).find((m: any) => m?.type === 'chat');
-      expect(chat.agentId).toBe('__hub_assistant__');
-      expect(chat.sessionId).toBe('hub-sess-2');
-    } finally {
-      confirmSpy.mockRestore();
-    }
+    const textarea = await screen.findByRole('textbox');
+    await waitFor(() => expect((textarea as HTMLTextAreaElement).disabled).toBe(false));
+    expect(screen.queryByTestId('hub-clear-chat')).toBeNull();
+    expect(screen.queryByText(/^Clear$/)).toBeNull();
   });
 
   it('keeps the composer usable on a LEGACY Hub entry point (currentView=dashboard)', async () => {

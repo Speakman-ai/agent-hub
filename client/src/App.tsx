@@ -265,7 +265,6 @@ import RemindersPage from './components/RemindersPage';
 import PersonalDashboard from './components/PersonalDashboard';
 import HubPage from './components/HubPage';
 import HubModelPicker, { defaultHubModelForEngine } from './components/HubModelPicker';
-import HubClearChatButton from './components/HubClearChatButton';
 import {
   parseHubPane,
   hubPaneFromLegacyView,
@@ -712,7 +711,6 @@ function HubApp({
   // The live per-user Hub assistant session id, resolved from GET /api/me/hub.
   // The Hub composer binds and sends ONLY to this session — never a project row.
   const [hubSessionEntry, setHubSessionEntry] = useState<HubScoped<string> | null>(null);
-  const [hubClearing, setHubClearing] = useState(false);
   const [showSwitcher, setShowSwitcher] = useState(false);
   const [showForward, setShowForward] = useState(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
@@ -6566,41 +6564,6 @@ function HubApp({
     void persistHubModel(sessionEngine, model);
   };
 
-  const clearActiveHubChat = async () => {
-    if (hubClearing) return;
-    if (!window.confirm('Clear this Hub chat? History is archived for a day.')) return;
-    setHubClearing(true);
-    const scope = hubScopeRef.current;
-    try {
-      handleCancel();
-      // A channel-list answer requested before Clear would bring back the old session.
-      hubChannels.invalidate();
-      await applyIfHubScopeCurrent(scope, currentHubScope, api.clearHubSession(), (body) => {
-        const session = body?.session as
-          | { id?: string; engine?: string; model?: string }
-          | undefined;
-        if (!session?.id) return;
-        // Clear mints a FRESH Hub session — advance the canonical Hub id too,
-        // or the composer stays locked (activeSessionId !== hubSessionId) until
-        // the user leaves Hub and the GET re-runs. Everything keeps its channel
-        // id, so the Channels list follows the new session.
-        const clearedSessionId =
-          typeof body?.clearedSessionId === 'string' ? body.clearedSessionId : null;
-        if (clearedSessionId) hubChannels.rebindSession(scope, clearedSessionId, session.id);
-        setHubSessionEntry({ scope, value: session.id });
-        pendingSessionIdRef.current = session.id;
-        setActiveSessionId(session.id);
-        setMessages([]);
-        if (session.engine) setSessionEngine(session.engine);
-        if (session.model) setSessionModel(session.model);
-      });
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to clear Hub chat', 'error', 5000);
-    } finally {
-      setHubClearing(false);
-    }
-  };
-
   // Throws on failure so each surface can report it its own way; `null` drops the override.
   const persistComputerTool = async (enabled: boolean | null) => {
     if (!activeSessionId) return;
@@ -8153,11 +8116,6 @@ function HubApp({
   const inChannels = shellMode === 'simple';
   const openChannel = inChannels ? hubChannels.active : null;
   const assistantName = inChannels ? channelsAssistantName(serverAgentName) : serverAgentName;
-  // Clear resets Everything only; other channels are archived from their menu.
-  const hubClearButton =
-    inChannels && !openChannel?.isMain ? null : (
-      <HubClearChatButton onClear={clearActiveHubChat} clearing={hubClearing} />
-    );
   const handleOpenChatRef: HubChatRefOpenHandler = (ref) => {
     if (!ref.visible) return;
     if (ref.kind === 'card' && ref.projectId) {
@@ -8385,7 +8343,6 @@ function HubApp({
               <div className="flex items-center gap-2 min-w-0 w-full flex-wrap">
                 {hubModelPicker}
                 {simpleChatTools(hubSessionId || activeSessionId)}
-                <div className="ml-auto shrink-0">{hubClearButton}</div>
               </div>
             }
           />

@@ -66,8 +66,8 @@ export function useHubChannels(
   );
 
   // List answers are ordered: one older than an answer already applied, or
-  // one requested before a local change (create, rename, archive, Clear)
-  // landed, is dropped so it cannot undo that change. A dropped answer
+  // one requested before a local change (create, rename, archive) landed,
+  // is dropped so it cannot undo that change. A dropped answer
   // schedules a fresh request, so the list still converges.
   const requestSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
@@ -202,23 +202,10 @@ export function useHubChannels(
     [invalidate, setChannels],
   );
 
-  /** Clearing Everything binds a fresh session to the same channel id. */
-  const rebindSession = useCallback(
-    (forScope: string, oldSessionId: string, newSessionId: string) => {
-      invalidate();
-      setChannels(forScope, (prev) =>
-        prev.map((c) => (c.sessionId === oldSessionId ? { ...c, sessionId: newSessionId } : c)),
-      );
-    },
-    [invalidate, setChannels],
-  );
-
   return {
     /** The Hub this list belongs to; empty lists for any other Hub. */
     scope,
     channels,
-    rebindSession,
-    invalidate,
     loaded,
     active,
     select,
