@@ -8,6 +8,7 @@
  */
 import { START_EPIC_PICKER_BLOCK } from './epic-start-picker.js';
 import { EPIC_SCOPING_NO_VERIFICATION_TICKETS } from './epic-manual-testing.js';
+import { buildEpicScopingSpikeRules } from './epic-spec.js';
 import {
   EPIC_SCOPING_SPEC_COVERAGE_RULE,
   EPIC_SCOPING_SPEC_COVERAGE_STEP,
@@ -93,7 +94,7 @@ export function buildScopingModePreamble(args: {
     'Organize work as **Epic → Spec decisions → Phases → Tickets**:',
     '',
     '- **Epic** — the large initiative.',
-    '- **Spec decision** — an architecture choice locked on the epic (write it yourself or use **Decide for me**) before implementation proceeds.',
+    '- **Spec decision** — an architecture choice locked on the epic (write it yourself, use **Decide for me**, or file a spike when it needs code tried first) before implementation proceeds.',
     '- **Phase** — a focused run of a feature or module (subgroup within the epic). Every epic has **at least one phase** — even a small epic gets a single phase that its tickets hang off of.',
     '- **Ticket** — a kanban card in To Do, linked to the epic and its phase.',
     '',
@@ -166,6 +167,10 @@ export function buildScopingModePreamble(args: {
     '- Prefer the bundled kanban scripts (`board.sh`, `epics.sh`) over raw curl.',
     '',
   );
+
+  if (!spikeCodeAllowed && !linkedSpecItem) {
+    lines.push(...buildEpicScopingSpikeRules(projectId), '');
+  }
 
   if (!spikeCodeAllowed && !linkedSpecItem) {
     lines.push(

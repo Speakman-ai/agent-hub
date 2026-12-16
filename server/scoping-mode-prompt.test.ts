@@ -41,6 +41,20 @@ describe('buildScopingModePreamble', () => {
     expect(out).toContain('manual testing steps when the epic completes');
   });
 
+  it('lets the planner file spikes that close by locking their spec item', () => {
+    const out = buildScopingModePreamble(base);
+    expect(out).toContain('Every ticket must ship code, except a spike');
+    expect(out).toContain('### Spikes');
+    expect(out).toContain('POST /api/projects/agent-hub/board/spec-items/<specItemId>/spike');
+    expect(out).toContain('A spike closes itself');
+    expect(out).toContain('The epic manager can also close it');
+  });
+
+  it('leaves spike filing guidance out of a spike session', () => {
+    const out = buildScopingModePreamble({ ...base, spikeCodeAllowed: true });
+    expect(out).not.toContain('### Spikes');
+  });
+
   it('asks to start the epic in this session once scoping is done', () => {
     const out = buildScopingModePreamble({
       ...base,

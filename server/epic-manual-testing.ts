@@ -5,13 +5,14 @@
  * files tickets for manual testing, QA passes, or "verify in a real build";
  * every ticket ships code. What only a person can check is collected along
  * the way and handed over once, as manual testing steps, when the epic
- * completes.
+ * completes. Spikes are the one ticket kind that ships no code: they answer a
+ * question and lock a spec decision.
  */
 import type { KanbanCardRow } from './types.js';
 
 /** Scoping: tickets are build work only. */
 export const EPIC_SCOPING_NO_VERIFICATION_TICKETS =
-  '- Do not create tickets, phases, or blockers for manual testing, QA passes, sign-off, or "verify in a real build". Every ticket must ship code. Put what a person should check by hand in the acceptance criteria of the ticket that builds it; the epic manager turns those into manual testing steps when the epic completes.';
+  '- Do not create tickets, phases, or blockers for manual testing, QA passes, sign-off, or "verify in a real build". Every ticket must ship code, except a spike (see Spikes). Put what a person should check by hand in the acceptance criteria of the ticket that builds it; the epic manager turns those into manual testing steps when the epic completes.';
 
 /** Epic manager preamble section. */
 export function buildEpicManagerManualTestingSection(): string[] {
