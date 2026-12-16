@@ -272,7 +272,9 @@ export async function buildSessionRules(
   sessionId?: string,
 ): Promise<SessionRules> {
   const root = input.checkoutRoot;
-  const loaded = root ? await loadProjectRulesCached(root) : { rules: [], errors: [] };
+  const loaded = root
+    ? await loadProjectRulesCached(root)
+    : { rules: [], errors: [], fileCount: 0 };
   // The Hub's own per-session Cursor rule is the prompt itself; never feed it back in.
   const projectRules = loaded.rules.filter((r) => !r.body.includes(CURSOR_HUB_RULE_MARKER));
 

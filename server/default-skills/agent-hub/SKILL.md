@@ -80,6 +80,8 @@ All scripts read these env vars:
 
 Docker resources you start outside compose (a `docker run` test database, a scratch network or volume): add `--label agent-hub.session=$AGENT_HUB_SESSION_ID`. The Hub removes everything carrying that label once the session is archived or deleted, so a run that never reaches its cleanup step does not leak the container. Project notes and memory: `notes.sh list [query]`, `notes.sh read <id>`, `notes.sh memory` (MEMORY.md plus recent daily notes).
 
+Rules: to add a rule for this project, write it to the repo with `ah-api.sh POST "/api/projects/$PROJECT_ID/rules?sessionId=$AGENT_HUB_SESSION_ID" -d '{"name":"…","description":"…","globs":["…"],"alwaysApply":false,"body":"…"}'` (creates `.agent-hub/rules/<name>.md` in this session's worktree; commit it like any change; `PUT`/`DELETE …/rules/<name>?sessionId=…` edit or remove one). For a rule that applies only to the session owner and is never committed, `POST /api/me/rules` with `{"projectId":"$PROJECT_ID","name":"…","body":"…"}`. `GET /api/projects/$PROJECT_ID/rules` lists the committed ones.
+
 Identify yourself / the project:
 
 ```bash

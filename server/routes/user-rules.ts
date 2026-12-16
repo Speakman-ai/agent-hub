@@ -1,12 +1,13 @@
 /**
  * /api/me/rules: the caller's personal rules (store in `server/user-rules.ts`,
  * schemas in `user-rules.openapi.ts`). Every lookup is keyed on
- * `req.authUserId`; another user's rule answers 404, and there is no admin
- * route. In the desktop app, calls naming a project linked to a Hub are
+ * the caller: the signed-in user, or for an agent using the global key with
+ * `X-Agent-Hub-Session-Id`, that session's owner. Another user's rule answers
+ * 404, and there is no admin route. In the desktop app, calls naming a project linked to a Hub are
  * forwarded by the Hub gateway before they reach this router.
  */
 import { Router, type Request, type Response } from 'express';
-import type { AuthenticatedRequest } from '../auth.js';
+import { resolveActingUserId } from '../acting-user.js';
 import type { RouteDeps } from '../types.js';
 import {
   UserRuleConflictError,
@@ -23,7 +24,8 @@ export default function createUserRulesRoutes(deps: Pick<RouteDeps, 'findProject
   const router = Router();
 
   function caller(req: Request, res: Response): string | null {
-    const userId = (req as AuthenticatedRequest).authUserId;
+    // An agent calling with the global key acts as its session's owner.
+    const userId = resolveActingUserId(req, undefined);
     if (!userId) {
       res.status(401).json({ error: 'Authentication required' });
       return null;

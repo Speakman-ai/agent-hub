@@ -67914,6 +67914,88 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectRulesErrorResponse"
+    post:
+      tags:
+        - Projects
+      summary: Add a committed rule to a session worktree
+      description: Writes `.agent-hub/rules/<name>.md` with frontmatter built from the body fields. Nothing is committed; the session commits and ships the file like any other change. For a rule kept in the Hub instead of the repo, use `POST /api/me/rules`.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "Session whose worktree gets the file. Required: the rule ships with that session's branch through Finalize. The caller must own the session."
+          required: true
+          description: "Session whose worktree gets the file. Required: the rule ships with that session's branch through Finalize. The caller must own the session."
+          name: sessionId
+          in: query
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description:
+                  type: string
+                  nullable: true
+                  description: Shown in the rules index; with no globs and no alwaysApply it makes the rule `agent` mode.
+                globs:
+                  anyOf:
+                    - type: string
+                    - type: array
+                      items:
+                        type: string
+                  description: "Path globs: a list, or one string of comma-separated globs as Cursor writes them (commas inside `{}` do not split)."
+                alwaysApply:
+                  type: boolean
+                body:
+                  type: string
+                  description: Rule text without frontmatter. The written file, frontmatter included, must be at most 256 KB.
+                name:
+                  type: string
+                  description: Becomes `.agent-hub/rules/<name>.md`. Letters, digits, `.`, `_`, `-`, with `/` between parts; at most 100 characters.
+              required:
+                - body
+                - name
+      responses:
+        "201":
+          description: The rule as the loader reads it back.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  session_id:
+                    type: string
+                  rule:
+                    $ref: "#/components/schemas/ProjectRule"
+                required:
+                  - project_id
+                  - session_id
+                  - rule
+        "400":
+          description: Missing sessionId, invalid field, or a folder on the rules path that is a symlink.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "404":
+          description: Project not found, or the session is not owned by the caller or not in this project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "409":
+          description: A committed rule with this name exists, the project already has the 500 rule files the loader reads, or the session has no worktree.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
   /api/projects/{projectId}/rules/{name}:
     get:
       tags:
@@ -67971,6 +68053,133 @@ paths:
                 $ref: "#/components/schemas/ProjectRulesErrorResponse"
         "409":
           description: No checkout or worktree to read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+    put:
+      tags:
+        - Projects
+      summary: Replace a committed rule in a session worktree
+      description: Rewrites the whole file of an `.agent-hub/rules` rule. Rules from `.cursor/rules`, `.claude/rules`, `CLAUDE.md` and `AGENTS.md` answer 400.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: name
+          in: path
+        - schema:
+            type: string
+            description: "Session whose worktree gets the file. Required: the rule ships with that session's branch through Finalize. The caller must own the session."
+          required: true
+          description: "Session whose worktree gets the file. Required: the rule ships with that session's branch through Finalize. The caller must own the session."
+          name: sessionId
+          in: query
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description:
+                  type: string
+                  nullable: true
+                  description: Shown in the rules index; with no globs and no alwaysApply it makes the rule `agent` mode.
+                globs:
+                  anyOf:
+                    - type: string
+                    - type: array
+                      items:
+                        type: string
+                  description: "Path globs: a list, or one string of comma-separated globs as Cursor writes them (commas inside `{}` do not split)."
+                alwaysApply:
+                  type: boolean
+                body:
+                  type: string
+                  description: Rule text without frontmatter. The written file, frontmatter included, must be at most 256 KB.
+              required:
+                - body
+      responses:
+        "200":
+          description: The rule as the loader reads it back.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  session_id:
+                    type: string
+                  rule:
+                    $ref: "#/components/schemas/ProjectRule"
+                required:
+                  - project_id
+                  - session_id
+                  - rule
+        "400":
+          description: Missing sessionId, invalid field, a rule that is not in `.agent-hub/rules`, or a rule reached through a symlink.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "404":
+          description: Project, session or rule not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "409":
+          description: The session has no worktree.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+    delete:
+      tags:
+        - Projects
+      summary: Delete a committed rule from a session worktree
+      description: Removes the file of an `.agent-hub/rules` rule; other sources answer 400.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: name
+          in: path
+        - schema:
+            type: string
+            description: "Session whose worktree gets the file. Required: the rule ships with that session's branch through Finalize. The caller must own the session."
+          required: true
+          description: "Session whose worktree gets the file. Required: the rule ships with that session's branch through Finalize. The caller must own the session."
+          name: sessionId
+          in: query
+      responses:
+        "204":
+          description: Deleted.
+        "400":
+          description: Missing sessionId, a rule that is not in `.agent-hub/rules`, or a rule reached through a symlink.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "404":
+          description: Project, session or rule not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRulesErrorResponse"
+        "409":
+          description: The session has no worktree.
           content:
             application/json:
               schema:

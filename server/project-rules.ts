@@ -39,6 +39,8 @@ export const PROJECT_RULE_MAX_FILES = 500;
 export interface ProjectRulesLoadResult {
   rules: ProjectRule[];
   errors: ProjectRuleLoadError[];
+  /** Rule files counted toward `PROJECT_RULE_MAX_FILES` in the rule directories. */
+  fileCount: number;
 }
 
 interface DirSource {
@@ -367,7 +369,7 @@ export async function loadProjectRules(checkoutRoot: string): Promise<ProjectRul
     realRoot = await fs.realpath(checkoutRoot);
   } catch (err) {
     errors.push({ path: '.', message: `Checkout not readable: ${(err as Error).message}` });
-    return { rules: [], errors };
+    return { rules: [], errors, fileCount: 0 };
   }
   const ctx: Ctx = { realRoot, errors, fileCount: 0 };
   const found: ProjectRule[] = [];
@@ -394,7 +396,7 @@ export async function loadProjectRules(checkoutRoot: string): Promise<ProjectRul
     }
     byName.set(rule.name, rule);
   }
-  return { rules: [...byName.values()], errors };
+  return { rules: [...byName.values()], errors, fileCount: ctx.fileCount };
 }
 
 export function summarizeRule(rule: ProjectRule): ProjectRuleSummary {
