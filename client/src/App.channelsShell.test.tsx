@@ -213,6 +213,23 @@ describe('App — Channels shell', () => {
     expect(container.querySelector('[data-testid="hub-clear-chat"]')).toBeNull();
   });
 
+  it('renders no Actions menu in the Channels assistant', async () => {
+    const { container } = await mount('#/hub?shell=simple');
+    await waitFor(() => expect(ctl.list?.activeChannelId).toBe('ch-main'));
+    await waitFor(() => expect(container.querySelector('textarea')).not.toBeNull());
+    expect(container.querySelector('[data-testid="session-actions-menu"]')).toBeNull();
+    expect(container.querySelector('[data-testid="session-actions-trigger"]')).toBeNull();
+    expect(container.querySelector('[data-testid="toggle-artifacts-pane"]')).toBeNull();
+  });
+
+  it('keeps the Actions menu on the Full Hub Server Agent chat', async () => {
+    const { container } = await mount('#/hub');
+    expect(shellMode(container)).toBe('hub');
+    await waitFor(() =>
+      expect(container.querySelector('[data-testid="session-actions-menu"]')).not.toBeNull(),
+    );
+  });
+
   it('hides relay wake turns and renders proactive findings as bullets with actions', async () => {
     (api.getMessages as any).mockImplementation((sessionId: string) =>
       Promise.resolve(

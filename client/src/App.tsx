@@ -8012,7 +8012,7 @@ function HubApp({
     </>
   );
 
-  // Channels and the Full Hub Server Agent pane share these tools.
+  // Actions menu of the Full Hub Server Agent pane.
   const simpleChatTools = (sessionId: string | null | undefined) => {
     if (!sessionId) return null;
     const closeOtherPanes = (keep: 'artifacts' | 'browser') => {
@@ -8342,7 +8342,8 @@ function HubApp({
             toolbarStart={
               <div className="flex items-center gap-2 min-w-0 w-full flex-wrap">
                 {hubModelPicker}
-                {simpleChatTools(hubSessionId || activeSessionId)}
+                {/* Channels is a plain messaging shell: no Actions menu. */}
+                {inChannels ? null : simpleChatTools(hubSessionId || activeSessionId)}
               </div>
             }
           />
@@ -8351,8 +8352,9 @@ function HubApp({
     </HubChatRefOpenContext.Provider>
   );
 
-  // SideBar, Agent browser and Artifacts panes for the Server Agent session,
-  // opened from its Actions menu in Channels and in Full Hub alike.
+  // SideBar, Agent browser and Artifacts panes for the Server Agent session.
+  // Full Hub opens them from its Actions menu; Channels has no menu, so there
+  // they open only on their own (a presented artifact, a browser request).
   const hubAssistantSidePanes = (
     <>
       {(hubSessionId || activeSessionId) &&

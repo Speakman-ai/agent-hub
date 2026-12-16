@@ -385,6 +385,7 @@ export default function ChannelsScreen() {
       {active ? (
         <ChatScreen
           {...SERVER_AGENT_CHAT_MODE}
+          actionsMenu={false}
           assistantName={assistantName}
           focusMessageId={intent.messageId}
           focusRequest={intent.request}

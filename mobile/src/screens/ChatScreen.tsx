@@ -107,6 +107,7 @@ export default function ChatScreen({
   simple = false,
   simpleServer = false,
   channels = false,
+  actionsMenu = true,
   focusMessageId = null,
   focusRequest = 0,
   assistantName,
@@ -125,6 +126,8 @@ export default function ChatScreen({
    * hub relay action render as a compact Start, and nothing is docked.
    */
   channels?: boolean;
+  /** Shows the Actions button and sheet. Channels turns it off. */
+  actionsMenu?: boolean;
   /** Scroll to this message once it is loaded (a push tap). */
   focusMessageId?: string | null;
   /** Bumped for every push tap, so a second tap on the same message scrolls again. */
@@ -209,6 +212,14 @@ export default function ChatScreen({
     }
   }, [browserPaneRequest, activeSessionId]);
   const [showArtifacts, setShowArtifacts] = useState(false);
+  // The simple chat mounts its artifacts panel only on demand, and Channels has
+  // no Actions button to ask for it, so a presented artifact opens the panel.
+  const presentedHere = activeSessionId
+    ? (presentedArtifactBySession?.[activeSessionId]?.id ?? null)
+    : null;
+  useEffect(() => {
+    if (simple && presentedHere) setShowArtifacts(true);
+  }, [simple, presentedHere]);
   const [showContextUsage, setShowContextUsage] = useState(false);
   const [showSideBar, setShowSideBar] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
@@ -753,19 +764,21 @@ export default function ChatScreen({
       ) : null}
       {activeSessionId && (simple || !hubSession) ? (
         <>
-          <View style={styles.terminalToggleRow}>
-            <TouchableOpacity
-              testID="toggle-mobile-actions"
-              accessibilityRole="button"
-              accessibilityState={{ expanded: showActions }}
-              onPress={() => setShowActions((open) => !open)}
-              style={[styles.terminalToggle, showActions && styles.timelineToggleActive]}
-            >
-              <ChevronDown size={14} color={showActions ? colors.gray200 : colors.gray300} />
-              <Text style={styles.terminalToggleText}>Actions</Text>
-            </TouchableOpacity>
-          </View>
-          {showActions ? (
+          {actionsMenu ? (
+            <View style={styles.terminalToggleRow}>
+              <TouchableOpacity
+                testID="toggle-mobile-actions"
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showActions }}
+                onPress={() => setShowActions((open) => !open)}
+                style={[styles.terminalToggle, showActions && styles.timelineToggleActive]}
+              >
+                <ChevronDown size={14} color={showActions ? colors.gray200 : colors.gray300} />
+                <Text style={styles.terminalToggleText}>Actions</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+          {actionsMenu && showActions ? (
             <SessionActionsMenuSheet>
               {!simple && !hubSession ? <FinalizeBar part="actions" {...finalizeBarProps} /> : null}
               {!simple && !hubSession && activeProject?.id ? (

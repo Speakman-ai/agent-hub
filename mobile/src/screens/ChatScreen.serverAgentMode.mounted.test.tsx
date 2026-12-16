@@ -62,7 +62,12 @@ vi.mock('../components/FinalizeBar', () => ({ default: () => null }));
 vi.mock('../components/SessionBranchControl', () => ({ default: () => null }));
 vi.mock('../components/SpawnedSessionsSheet', () => ({ default: () => null }));
 vi.mock('../components/SessionDesignFilesPanel', () => ({ default: () => null }));
-vi.mock('../components/SessionArtifactsPanel', () => ({ default: () => null }));
+vi.mock('../components/SessionArtifactsPanel', async () => {
+  const React = await import('react');
+  return {
+    default: () => React.createElement('View', { testID: 'artifacts-panel-mock' }),
+  };
+});
 vi.mock('../components/SessionChatDraftsPanel', () => ({ default: () => null }));
 vi.mock('../components/SessionTimelinePanel', () => ({ default: () => null }));
 vi.mock('../components/MobileTerminalPane', () => ({ default: () => null }));
@@ -183,6 +188,45 @@ describe('ChatScreen in Server Agent mode', () => {
     expect(seen.dock.at(-1)).toBe(false);
     expect(seen.input.at(-1)?.consultMode).toBe(false);
     renderer.unmount();
+  });
+  it('renders no Actions button or sheet in Channels', async () => {
+    const app = appState as any;
+    app.sessions = [{ ...session, session_mode: 'hub' }];
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        React.createElement(ChatScreen as any, { ...SERVER_AGENT_CHAT_MODE, actionsMenu: false }),
+        { createNodeMock: () => ({ scrollToEnd() {}, scrollToIndex() {}, scrollToOffset() {} }) },
+      );
+    });
+    expect(
+      renderer.root.findAll((n: any) => n.props.testID === 'toggle-mobile-actions'),
+    ).toHaveLength(0);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('Actions');
+    expect(seen.input.at(-1)?.consultMode).toBe(false);
+    renderer.unmount();
+  });
+  it('opens a presented artifact in Channels without an Actions button', async () => {
+    const app = appState as any;
+    app.sessions = [{ ...session, session_mode: 'hub' }];
+    app.presentedArtifactBySession = { s1: { id: 'art-1', filename: 'report.pdf' } };
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(
+          React.createElement(ChatScreen as any, { ...SERVER_AGENT_CHAT_MODE, actionsMenu: false }),
+          {
+            createNodeMock: () => ({ scrollToEnd() {}, scrollToIndex() {}, scrollToOffset() {} }),
+          },
+        );
+      });
+      expect(
+        renderer.root.findAll((n: any) => n.props.testID === 'artifacts-panel-mock').length,
+      ).toBeGreaterThan(0);
+    } finally {
+      delete app.presentedArtifactBySession;
+      renderer?.unmount();
+    }
   });
   it('renders no Clear chat button on the Server Agent chat', async () => {
     const app = appState as any;
