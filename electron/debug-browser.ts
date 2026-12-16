@@ -231,6 +231,31 @@ export function refusalFor(
   return null;
 }
 
+export const FILE_MESSAGE = 'The browser does not open files from this computer.';
+
+/**
+ * Why a navigation the page itself starts (a link, a redirect, a frame, a
+ * popup) may not happen, or null when it may. Pages may use any scheme
+ * Chromium allows them (the built-in PDF viewer's extension frame, blob:,
+ * data:, about:srcdoc); only this machine's files and the app's own
+ * listeners are kept out.
+ */
+export function pageNavigationRefusal(
+  url: string,
+  internalPorts: readonly number[],
+  localAddresses: readonly string[] = [],
+): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === 'file:') return FILE_MESSAGE;
+  if (isInternalAddress(url, internalPorts, localAddresses)) return INTERNAL_PORT_MESSAGE;
+  return null;
+}
+
 /**
  * What the address bar makes of typed text. A bare host gets a scheme: http
  * for loopback, IP addresses and anything with a port (dev servers), https
@@ -620,6 +645,8 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
 
   const refusal = (url: string) =>
     refusalFor(url, deps.internalPorts(), (deps.localAddresses ?? machineAddresses)());
+  const pageRefusal = (url: string) =>
+    pageNavigationRefusal(url, deps.internalPorts(), (deps.localAddresses ?? machineAddresses)());
   const find = (id: number | null) => tabs.find((t) => t.id === id) ?? null;
   const live = (tab: Tab) => !tab.view.webContents.isDestroyed();
 
@@ -707,7 +734,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
 
   function guardNavigation(tab: Tab) {
     return (e: { preventDefault(): void }, url: string) => {
-      const refused = refusal(url);
+      const refused = pageRefusal(url);
       if (!refused) return;
       e.preventDefault();
       if (tab.id === activeId) {
@@ -721,7 +748,7 @@ export function createDebugBrowser(deps: DebugBrowserDeps) {
     const wc = tab.view.webContents;
     const changed = () => emitState();
     wc.setWindowOpenHandler(({ url, referrer, postBody }) => {
-      const popupRefusal = refusal(url);
+      const popupRefusal = pageRefusal(url);
       if (popupRefusal) {
         setMessage(popupRefusal);
         emitState();
