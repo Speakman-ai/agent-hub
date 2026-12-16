@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
+  allowSessionLabel,
   alwaysAllowLabel,
   answerErrorMessage,
   type ApprovalDecision,
@@ -10,13 +11,16 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 
 interface Props {
-  approval: Pick<ApprovalWire, 'id' | 'canRemember' | 'rememberScope'>;
+  approval: Pick<ApprovalWire, 'id' | 'canRemember' | 'rememberScope' | 'sessionGrant'>;
   /** Called after the server accepted the answer, or said it is no longer waiting. */
   onSettled: (approvalId: string, decision: ApprovalDecision | null) => void;
   testIDPrefix?: string;
 }
 
-/** Allow once / Always allow (or Allow for this session) / Deny for one pending approval (web parity). */
+/**
+ * Allow once / Allow every <action> this session / Always allow (or Allow for
+ * this session) / Deny for one pending approval (web parity).
+ */
 export default function ApprovalActions({ approval, onSettled, testIDPrefix = 'approval' }: Props) {
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +42,7 @@ export default function ApprovalActions({ approval, onSettled, testIDPrefix = 'a
     }
   }
 
+  const sessionLabel = allowSessionLabel(approval);
   const button = (decision: ApprovalDecision, label: string, style: object, textStyle: object) => (
     <TouchableOpacity
       onPress={() => void answer(decision)}
@@ -59,6 +64,9 @@ export default function ApprovalActions({ approval, onSettled, testIDPrefix = 'a
     <View style={styles.container}>
       <View style={styles.row}>
         {button('allow_once', 'Allow once', styles.allow, styles.lightText)}
+        {sessionLabel
+          ? button('allow_session', sessionLabel, styles.session, styles.lightText)
+          : null}
         {approval.canRemember
           ? button('always_allow', alwaysAllowLabel(approval), styles.always, styles.alwaysText)
           : null}
@@ -85,6 +93,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   allow: { backgroundColor: colors.emerald600 },
+  session: {
+    backgroundColor: colors.emerald900_50,
+    borderWidth: 1,
+    borderColor: colors.emerald700,
+  },
   always: { backgroundColor: colors.gray700, borderWidth: 1, borderColor: colors.gray600 },
   deny: { backgroundColor: colors.red600 },
   buttonText: { fontSize: 13, fontWeight: '600' },

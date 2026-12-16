@@ -1040,7 +1040,11 @@ export default function ChatScreen({
               </SessionForwardInlineContext.Provider>
             </SessionForwardChatProjectContext.Provider>
 
-            <SessionApprovalCard sessionId={activeSessionId ?? null} />
+            <SessionApprovalCard
+              sessionId={activeSessionId ?? null}
+              includeOtherSessions={hubSession}
+              onOpenSession={onOpenSession ?? handleOpenHandoffSession}
+            />
             <ChromeConnectCard sessionId={activeSessionId ?? null} wsConnected={connected} />
             {hasComposerChips && !showComposerModelChip ? (
               <ScrollView

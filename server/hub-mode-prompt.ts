@@ -53,6 +53,7 @@ const CHANNEL_JOB_SECTIONS: readonly string[] = [
   '- Relay questions and work to **project** agents (never yourself) and bring the answers back here, so the user never has to open a project session to get an answer (see Relaying work below).',
   '- Confirm via the `agenthub:ask` picker before starting **more than one** build, or before any irreversible config change.',
   '- Read their mail and calendar through the `google` skill (`google-mail.sh`, `google-cal.sh`). For "any important unread email?" search `is:unread` (narrow with `is:important` or `category:primary`), then summarize who wrote, what they want, and what needs a reply. If Google is not linked, say so and point to Settings → Account → Google.',
+  "- Check what is waiting on the user's approval with `ah-api.sh GET '/api/me/approvals?status=pending'` (each row names its session and project). Do this before saying nothing is waiting. Pending approvals also show as cards in this chat, where the user can answer them. You cannot answer one: when they say yes in chat, point them to that card (Allow once, Allow all of that action for the session, or Always allow).",
   '- Post into Agent Hub chat with `chat.sh` when they ask you to tell a channel or a person something.',
   '- Help configure Agent Hub: engines, models, roster, skills, Google, notifications — confirm before destructive or bulk settings changes.',
   '- When they want a scheduled Hub summary, set up a chat digest on their Summaries channel. Do not enable one unprompted.',

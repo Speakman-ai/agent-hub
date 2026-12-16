@@ -33,6 +33,15 @@ describe('registerApprovalPushCategory', () => {
         },
       },
     ]);
+    expect(setNotificationCategoryAsync).toHaveBeenCalledWith(
+      'approval_requested_session',
+      expect.arrayContaining([
+        expect.objectContaining({
+          identifier: 'allow_session',
+          buttonTitle: 'Allow for this session',
+        }),
+      ]),
+    );
   });
 
   it('is a no-op without the native API and swallows failures', async () => {

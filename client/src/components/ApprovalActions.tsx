@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import {
+  allowSessionLabel,
   alwaysAllowLabel,
   answerErrorMessage,
   type ApprovalDecision,
@@ -12,14 +13,17 @@ import { api } from '../utils/api';
 export const APPROVAL_WS_EVENT = 'agenthub:approval';
 
 interface ApprovalActionsProps {
-  approval: Pick<ApprovalWire, 'id' | 'canRemember' | 'rememberScope'>;
+  approval: Pick<ApprovalWire, 'id' | 'canRemember' | 'rememberScope' | 'sessionGrant'>;
   /** Called after the server accepted the answer, or said it is no longer waiting. */
   onSettled: (approvalId: string, decision: ApprovalDecision | null) => void;
   size?: 'sm' | 'md';
   testIdPrefix?: string;
 }
 
-/** Allow once / Always allow (or Allow for this session) / Deny buttons for one pending approval. */
+/**
+ * Allow once / Allow every <action> this session / Always allow (or Allow for
+ * this session) / Deny buttons for one pending approval.
+ */
 export default function ApprovalActions({
   approval,
   onSettled,
@@ -46,6 +50,7 @@ export default function ApprovalActions({
     }
   }
 
+  const sessionLabel = allowSessionLabel(approval);
   const pad = size === 'sm' ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-xs';
   const button = (decision: ApprovalDecision, label: string, tone: string) => (
     <button
@@ -64,6 +69,12 @@ export default function ApprovalActions({
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-2">
         {button('allow_once', 'Allow once', 'bg-emerald-600 hover:bg-emerald-500 text-white')}
+        {sessionLabel &&
+          button(
+            'allow_session',
+            sessionLabel,
+            'bg-emerald-900/60 hover:bg-emerald-800 text-emerald-50 border border-emerald-700',
+          )}
         {approval.canRemember &&
           button(
             'always_allow',

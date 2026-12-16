@@ -11,6 +11,8 @@ export type ApprovalResolution =
   | 'allow_once'
   | 'always_allow'
   | 'auto_allowed'
+  | 'allow_session'
+  | 'session_allowed'
   | 'deny'
   | 'timeout'
   | 'aborted';
@@ -137,11 +139,14 @@ export interface InsertApprovalRequestInput {
   commandKey?: string | null;
   /** Insert already settled (a matching allow rule). */
   autoAllowedByRuleId?: string;
+  /** Insert already settled by an Allow for this session answer. */
+  autoResolution?: 'session_allowed';
 }
 
 export function insertApprovalRequest(input: InsertApprovalRequestInput): ApprovalRequest {
   const id = uuidv4();
   const auto = input.autoAllowedByRuleId ?? null;
+  const settled = auto ? 'auto_allowed' : (input.autoResolution ?? null);
   getOrgsDb()
     .prepare(
       `INSERT INTO approval_requests
@@ -161,12 +166,12 @@ export function insertApprovalRequest(input: InsertApprovalRequestInput): Approv
       input.target,
       input.domain,
       input.details,
-      auto ? 'allowed' : 'pending',
-      auto ? 'auto_allowed' : null,
+      settled ? 'allowed' : 'pending',
+      settled,
       auto,
       input.requestedAt,
       input.expiresAt,
-      auto ? input.requestedAt : null,
+      settled ? input.requestedAt : null,
       input.commandTool ?? null,
       input.commandKey ?? null,
     );

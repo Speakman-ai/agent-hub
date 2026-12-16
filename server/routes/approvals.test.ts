@@ -35,6 +35,8 @@ interface Caller {
   spawnSessionId?: string;
 }
 
+const SESSIONS: Record<string, { ownerUserId: string | null; name: string | null }> = {};
+
 function makeApp(caller: Caller, findProject?: (id: string) => { name: string } | null) {
   const app = express();
   app.use(express.json());
@@ -46,7 +48,12 @@ function makeApp(caller: Caller, findProject?: (id: string) => { name: string } 
     if (caller.spawnSessionId) r.authSpawnSessionId = caller.spawnSessionId;
     next();
   });
-  app.use(createApprovalsRoutes({ findProject: findProject as never }));
+  app.use(
+    createApprovalsRoutes({
+      findProject: findProject as never,
+      sessionInfo: (id) => SESSIONS[id] ?? null,
+    }),
+  );
   return app;
 }
 
@@ -75,21 +82,104 @@ beforeEach(() => {
 
 afterEach(() => {
   ap.__resetApprovalWaitersForTests();
+  for (const k of Object.keys(SESSIONS)) delete SESSIONS[k];
 });
 
 describe('/api/me/approvals', () => {
-  it('requires a human caller', async () => {
+  it('requires a human caller, or an agent of a session that has an owner', async () => {
     await request(makeApp({})).get('/api/me/approvals').expect(401);
     await request(makeApp({ viaApiKey: true, role: 'Owner' }))
       .get('/api/me/approvals')
       .expect(403);
-    await request(makeApp({ userId: alice, spawnSessionId: 'sess-1' }))
+    await request(makeApp({ userId: alice, spawnSessionId: 'sess-unknown' }))
       .get('/api/me/approvals')
       .expect(403);
     await request(makeApp({ userId: alice }))
       .get('/api/me/approvals')
+      .set('X-Agent-Hub-Session-Id', 'sess-unknown')
+      .expect(403);
+    await request(makeApp({ userId: alice }))
+      .get(`/api/me/approvals/anything`)
       .set('X-Agent-Hub-Session-Id', 'sess-1')
       .expect(403);
+  });
+
+  it("an agent lists its session owner's approvals, across sessions, but cannot answer", async () => {
+    SESSIONS['sess-1'] = { ownerUserId: alice, name: 'Apply to leads' };
+    SESSIONS['assistant'] = { ownerUserId: alice, name: 'Everything' };
+    SESSIONS['bob-chat'] = { ownerUserId: bob, name: 'Bob' };
+    const { id, done } = pending();
+    const viaHeader = await request(makeApp({ viaApiKey: true }))
+      .get('/api/me/approvals?status=pending')
+      .set('X-Agent-Hub-Session-Id', 'assistant')
+      .expect(200);
+    expect(viaHeader.body.approvals).toEqual([
+      expect.objectContaining({
+        id,
+        sessionId: 'sess-1',
+        sessionName: 'Apply to leads',
+        projectName: 'proj-1',
+      }),
+    ]);
+    const viaSpawnKey = await request(makeApp({ userId: alice, spawnSessionId: 'assistant' }))
+      .get('/api/me/approvals?status=pending')
+      .expect(200);
+    expect(viaSpawnKey.body.approvals).toHaveLength(1);
+    const bobsAgent = await request(makeApp({ viaApiKey: true }))
+      .get('/api/me/approvals?status=pending')
+      .set('X-Agent-Hub-Session-Id', 'bob-chat')
+      .expect(200);
+    expect(bobsAgent.body.approvals).toHaveLength(0);
+    await request(makeApp({ viaApiKey: true }))
+      .post(`/api/me/approvals/${id}/answer`)
+      .set('X-Agent-Hub-Session-Id', 'assistant')
+      .send({ decision: 'allow_session' })
+      .expect(403);
+    expect(store.getApprovalRequest(id)!.status).toBe('pending');
+    ap.abortApprovalsForSession('sess-1', 'test');
+    await done;
+  });
+
+  it("a signed-in user cannot read another user's approvals by naming their session", async () => {
+    SESSIONS['sess-1'] = { ownerUserId: alice, name: 'Alice work' };
+    SESSIONS['bob-chat'] = { ownerUserId: bob, name: 'Bob' };
+    const { done } = pending();
+    await request(makeApp({ userId: bob }))
+      .get('/api/me/approvals?status=pending')
+      .set('X-Agent-Hub-Session-Id', 'sess-1')
+      .expect(403);
+    await request(makeApp({ userId: bob, spawnSessionId: 'sess-1' }))
+      .get('/api/me/approvals?status=pending')
+      .expect(403);
+    await request(makeApp({}))
+      .get('/api/me/approvals?status=pending')
+      .set('X-Agent-Hub-Session-Id', 'sess-1')
+      .expect(403);
+    const own = await request(makeApp({ userId: bob }))
+      .get('/api/me/approvals?status=pending')
+      .set('X-Agent-Hub-Session-Id', 'bob-chat')
+      .expect(200);
+    expect(own.body.approvals).toHaveLength(0);
+    ap.abortApprovalsForSession('sess-1', 'test');
+    await done;
+  });
+
+  it('allow_session answers, and is refused where it is not offered', async () => {
+    const { id, done } = pending();
+    const res = await request(makeApp({ userId: alice }))
+      .post(`/api/me/approvals/${id}/answer`)
+      .send({ decision: 'allow_session' })
+      .expect(200);
+    expect(res.body.approval).toMatchObject({ status: 'allowed', resolution: 'allow_session' });
+    expect((await done).hostDetail).toBe('allow_session');
+
+    const ownerless = pending(null);
+    await request(makeApp({ userId: bob, role: 'Admin' }))
+      .post(`/api/me/approvals/${ownerless.id}/answer`)
+      .send({ decision: 'allow_session' })
+      .expect(400);
+    ap.abortApprovalsForSession('sess-1', 'test');
+    await ownerless.done;
   });
 
   it('an agent cannot answer its own approval', async () => {

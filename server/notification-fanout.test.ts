@@ -437,6 +437,29 @@ describe('mapBroadcastToNotification: approval requests', () => {
     });
   });
 
+  it('uses the session category when the approval can be allowed for the session', async () => {
+    const h = harness({ tokens: [token('u1-phone', 'u1')], sessionOwner: 'u1' });
+    await handleBroadcastForNotifications(
+      {
+        type: 'approval_requested',
+        sessionId: 's1',
+        projectId: 'p1',
+        ownerUserId: 'u1',
+        approval: {
+          id: 'ap1',
+          action: 'submit',
+          target: 'form',
+          sessionGrant: { action: 'submit', domain: null },
+        },
+      },
+      h.deps,
+    );
+    expect(h.sentMessages[0]).toMatchObject({
+      categoryId: 'approval_requested_session',
+      data: { approvalId: 'ap1', canAllowSession: true },
+    });
+  });
+
   it('leaves categoryId off pushes that have no actions', async () => {
     const h = harness({ tokens: [token('u1-phone', 'u1')], projectUsers: ['u1'] });
     await handleBroadcastForNotifications(

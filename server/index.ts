@@ -384,6 +384,7 @@ import createProjectGroupRoutes from './routes/project-groups.js';
 import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
 import createUserRulesRoutes from './routes/user-rules.js';
 import createApprovalsRoutes from './routes/approvals.js';
+import { clearSessionApprovalGrants } from './approval-requests.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
 import createDesktopSetupRoutes from './routes/desktop-setup.js';
 import { runOneShotPrompt } from './one-shot-spawn.js';
@@ -1190,6 +1191,10 @@ function broadcast(data: Record<string, unknown>): void {
   _broadcast(data);
   // Desktop-run turns relay their session's events to the cloud Hub.
   emitBroadcastTap(data);
+  // An archived or deleted session's Allow for this session answers end with it.
+  if (data.type === 'session_deleted' && typeof data.sessionId === 'string') {
+    clearSessionApprovalGrants(data.sessionId);
+  }
   // An archived or deleted session's Chrome tab group closes.
   try {
     observeBroadcastForChrome(data, {
@@ -3306,7 +3311,17 @@ app.use(createSessionFolderRoutes(routeDeps));
 app.use(createProjectGroupRoutes(routeDeps));
 app.use(createMeBrowserProfilesRoutes(routeDeps));
 app.use(createUserRulesRoutes(routeDeps));
-app.use(createApprovalsRoutes(routeDeps));
+app.use(
+  createApprovalsRoutes({
+    ...routeDeps,
+    sessionInfo: (sessionId) => {
+      const row = getDb()
+        .prepare('SELECT owner_user_id, name FROM sessions WHERE id = ?')
+        .get(sessionId) as { owner_user_id: string | null; name: string | null } | undefined;
+      return row ? { ownerUserId: row.owner_user_id, name: row.name } : null;
+    },
+  }),
+);
 const hubProjectSync: HubProjectSyncDeps = {
   getProjects,
   saveProjects,

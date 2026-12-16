@@ -15,11 +15,18 @@ export const ApprovalResolutionSchema = z.enum([
   'allow_once',
   'always_allow',
   'auto_allowed',
+  'allow_session',
+  'session_allowed',
   'deny',
   'timeout',
   'aborted',
 ]);
-export const ApprovalDecisionSchema = z.enum(['allow_once', 'always_allow', 'deny']);
+export const ApprovalDecisionSchema = z.enum([
+  'allow_once',
+  'always_allow',
+  'allow_session',
+  'deny',
+]);
 
 export const ApprovalSchema = registerComponent(
   'Approval',
@@ -56,6 +63,13 @@ export const ApprovalSchema = registerComponent(
         description:
           '`rule`: `always_allow` saves a rule. `session`: `always_allow` is "Allow for this session" (the `use_chrome` request raised by the first chrome op of a session) and saves no rule. Null when it cannot be remembered.',
       }),
+      sessionGrant: z
+        .object({ action: z.string(), domain: z.string().nullable() })
+        .nullable()
+        .openapi({
+          description:
+            'What an `allow_session` answer would allow for the rest of the session: every request for `action`, or only on `domain` when set. Null when the request is not pending or cannot be allowed for the session (commands, Chrome access, a host gate with no site).',
+        }),
       requestedAt: z.number().int().openapi({ description: 'Epoch ms.' }),
       expiresAt: z
         .number()
@@ -123,6 +137,8 @@ registerPath({
   path: '/api/me/approvals',
   tags: ['Approvals'],
   summary: 'List approvals raised by the caller sessions',
+  description:
+    "Readable by a session's agent (spawn key or `X-Agent-Hub-Session-Id`): it lists that session owner's approvals. Answering stays human-only.",
   request: {
     query: z.object({
       status: ApprovalStatusSchema.optional(),
@@ -132,14 +148,29 @@ registerPath({
   responses: {
     200: {
       description: 'Newest first, up to 100.',
-      content: { 'application/json': { schema: z.object({ approvals: z.array(ApprovalSchema) }) } },
+      content: {
+        'application/json': {
+          schema: z.object({
+            approvals: z.array(
+              ApprovalSchema.extend({
+                sessionName: z.string().nullable(),
+                projectName: z.string().nullable(),
+              }),
+            ),
+          }),
+        },
+      },
     },
     400: {
       description: 'Unknown status filter.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
     401: unauthenticated,
-    403: agentCaller,
+    403: {
+      description:
+        'Agent credentials without a session the caller owns (only the global API key may name any session).',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
   },
 });
 
@@ -166,7 +197,7 @@ registerPath({
   tags: ['Approvals'],
   summary: 'Answer a pending approval',
   description:
-    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered. On a `use_chrome` request (`rememberScope: session`) it means Allow for this session: later chrome ops of that session run without asking, and no rule is saved.',
+    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered. On a `use_chrome` request (`rememberScope: session`) it means Allow for this session: later chrome ops of that session run without asking, and no rule is saved. `allow_session` (offered when `sessionGrant` is set) allows this request and later ones in the same session that `sessionGrant` covers, until the session is archived or deleted or the Hub restarts; a require rule still asks.',
   request: {
     params: ApprovalIdParams,
     body: {
@@ -183,7 +214,7 @@ registerPath({
       },
     },
     400: {
-      description: 'Invalid decision.',
+      description: 'Invalid decision, or `allow_session` on a request that cannot offer it.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
     401: unauthenticated,

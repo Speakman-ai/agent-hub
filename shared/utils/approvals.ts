@@ -4,7 +4,7 @@
  * by the server's push builder for the notification category id.
  */
 
-export type ApprovalDecision = 'allow_once' | 'always_allow' | 'deny';
+export type ApprovalDecision = 'allow_once' | 'always_allow' | 'allow_session' | 'deny';
 
 /**
  * Action of the approval the first `chrome` op of a session raises. Its
@@ -35,6 +35,15 @@ export interface ApprovalWire {
   canRemember: boolean;
   /** Absent from older servers, which only remember rules. */
   rememberScope?: ApprovalRememberScope | null;
+  /**
+   * What "Allow for this session" (`allow_session`) would cover: every
+   * request for `action` in the session, or only on `domain` when set. Null
+   * or absent when it is not offered.
+   */
+  sessionGrant?: { action: string; domain: string | null } | null;
+  /** Set on list rows, so a view of every session can say where it came from. */
+  sessionName?: string | null;
+  projectName?: string | null;
   requestedAt: number;
   expiresAt: number;
   resolvedAt: number | null;
@@ -81,13 +90,18 @@ export const APPROVAL_WS_EVENTS: ReadonlySet<string> = new Set([
  */
 export const APPROVAL_PUSH_CATEGORY = 'approval_requested';
 
+/** Category for approvals that also offer Allow for this session. */
+export const APPROVAL_PUSH_SESSION_CATEGORY = 'approval_requested_session';
+
+type PushDecision = Extract<ApprovalDecision, 'allow_once' | 'allow_session' | 'deny'>;
+
 /**
  * Push action buttons. Always allow needs a domain and a visible target to be
  * a sensible one-tap choice, so the lock screen only offers the two answers
  * that are safe for every request.
  */
 export const APPROVAL_PUSH_ACTIONS: ReadonlyArray<{
-  identifier: Extract<ApprovalDecision, 'allow_once' | 'deny'>;
+  identifier: PushDecision;
   buttonTitle: string;
   destructive: boolean;
 }> = [
@@ -95,14 +109,43 @@ export const APPROVAL_PUSH_ACTIONS: ReadonlyArray<{
   { identifier: 'deny', buttonTitle: 'Deny', destructive: true },
 ];
 
+/**
+ * Buttons for an approval that can be allowed for the rest of its session.
+ * That answer ends with the session, so it is offered on the lock screen too.
+ */
+export const APPROVAL_PUSH_SESSION_ACTIONS: ReadonlyArray<{
+  identifier: PushDecision;
+  buttonTitle: string;
+  destructive: boolean;
+}> = [
+  { identifier: 'allow_once', buttonTitle: 'Allow once', destructive: false },
+  { identifier: 'allow_session', buttonTitle: 'Allow for this session', destructive: false },
+  { identifier: 'deny', buttonTitle: 'Deny', destructive: true },
+];
+
+/** Whether a push payload or raw broadcast offers Allow for this session. */
+function offersSessionGrant(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as { canAllowSession?: unknown; approval?: { sessionGrant?: unknown } };
+  return d.canAllowSession === true || !!d.approval?.sessionGrant;
+}
+
 /** Expo `categoryId` for a catalog notification category, if it has actions. */
-export function pushCategoryIdFor(category: string | null | undefined): string | undefined {
-  return category === 'approval_requested' ? APPROVAL_PUSH_CATEGORY : undefined;
+export function pushCategoryIdFor(
+  category: string | null | undefined,
+  data?: unknown,
+): string | undefined {
+  if (category !== 'approval_requested') return undefined;
+  return offersSessionGrant(data) ? APPROVAL_PUSH_SESSION_CATEGORY : APPROVAL_PUSH_CATEGORY;
 }
 
 /** The decision a push action button maps to, or null for a plain tap. */
-export function pushActionDecision(actionIdentifier: unknown): 'allow_once' | 'deny' | null {
-  return actionIdentifier === 'allow_once' || actionIdentifier === 'deny' ? actionIdentifier : null;
+export function pushActionDecision(actionIdentifier: unknown): PushDecision | null {
+  return actionIdentifier === 'allow_once' ||
+    actionIdentifier === 'allow_session' ||
+    actionIdentifier === 'deny'
+    ? actionIdentifier
+    : null;
 }
 
 /** Approval id carried by a bell row or push payload, if it is an approval. */
@@ -185,6 +228,20 @@ export function alwaysAllowLabel(a: { rememberScope?: ApprovalRememberScope | nu
   return a.rememberScope === 'session' ? 'Allow for this session' : 'Always allow';
 }
 
+/** Label of the Allow for this session button, naming what it covers. */
+export function allowSessionLabel(a: Pick<ApprovalWire, 'sessionGrant'>): string | null {
+  const g = a.sessionGrant;
+  if (!g) return null;
+  return g.domain
+    ? `Allow every ${g.action} on ${g.domain} this session`
+    : `Allow every ${g.action} this session`;
+}
+
+/** "Session name · Project" for an approval shown outside its session. */
+export function approvalSourceLabel(a: Pick<ApprovalWire, 'sessionName' | 'projectName'>): string {
+  return [a.sessionName || 'Untitled session', a.projectName].filter(Boolean).join(' · ');
+}
+
 /** Confirmation copy after a decision lands. */
 export function decisionResultLabel(
   decision: ApprovalDecision,
@@ -195,6 +252,8 @@ export function decisionResultLabel(
       return 'Allowed once';
     case 'always_allow':
       return a.rememberScope === 'session' ? 'Allowed for this session' : 'Always allowed';
+    case 'allow_session':
+      return 'Allowed for this session';
     case 'deny':
       return 'Denied';
   }
