@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import os from 'os';
 import path from 'path';
 import express from 'express';
@@ -7,8 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RouteDeps } from '../types.js';
 
 const canRead = vi.fn((_req: unknown, _id: string) => true);
+const owns = vi.fn((_req: unknown, _id: string) => true);
 vi.mock('../session-ownership.js', () => ({
   userCanReadSession: (req: unknown, id: string) => canRead(req, id),
+  userOwnsSession: (req: unknown, id: string) => owns(req, id),
 }));
 vi.mock('../desktop-runner/turn-context.js', () => ({ desktopRunnerWorktreeFor: () => null }));
 const personalRules = vi.fn((_userId: string, _projectId: string): unknown[] => []);
@@ -31,6 +42,7 @@ function write(root: string, rel: string, text: string): void {
 function buildApp(authUserId?: string) {
   const sessions: Record<string, { id: string; agent_id: string; worktree_path: string }> = {
     s1: { id: 's1', agent_id: 'a1', worktree_path: worktreeDir },
+    bare: { id: 'bare', agent_id: 'a1', worktree_path: '' },
     other: { id: 'other', agent_id: 'a2', worktree_path: worktreeDir },
   };
   const deps = {
@@ -40,6 +52,7 @@ function buildApp(authUserId?: string) {
     stmts: { getSession: { get: (id: string) => sessions[id] } },
   } as unknown as RouteDeps;
   const app = express();
+  app.use(express.json({ limit: '1mb' }));
   if (authUserId) {
     app.use((req, _res, next) => {
       (req as unknown as { authUserId: string }).authUserId = authUserId;
@@ -52,6 +65,7 @@ function buildApp(authUserId?: string) {
 
 beforeEach(() => {
   canRead.mockReturnValue(true);
+  owns.mockReturnValue(true);
   personalRules.mockReset().mockReturnValue([]);
   projectDir = mkdtempSync(path.join(os.tmpdir(), 'rules-proj-'));
   worktreeDir = mkdtempSync(path.join(os.tmpdir(), 'rules-wt-'));
@@ -201,5 +215,225 @@ describe('rule match route', () => {
     const res = await supertest(app).get('/api/projects/p1/rule-match?path=x.ts&sessionId=s1');
     expect(res.body.session_id).toBe('s1');
     expect(res.body.rules.map((r: { name: string }) => r.name)).toEqual(['wt']);
+  });
+});
+
+describe('rule write routes', () => {
+  const ruleFile = (name: string) => path.join(worktreeDir, '.agent-hub/rules', `${name}.md`);
+
+  it('adds a rule to the session worktree, not the project checkout', async () => {
+    const res = await supertest(buildApp()).post('/api/projects/p1/rules?sessionId=s1').send({
+      name: 'issues/brief',
+      description: 'Keep issues brief',
+      globs: 'docs/**, *.md',
+      body: 'Describe the problem only.',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.session_id).toBe('s1');
+    expect(res.body.rule).toMatchObject({
+      name: 'issues/brief',
+      source: 'agent-hub',
+      path: '.agent-hub/rules/issues/brief.md',
+      description: 'Keep issues brief',
+      globs: ['docs/**', '*.md'],
+      mode: 'auto',
+      parseError: null,
+      body: 'Describe the problem only.',
+    });
+    expect(existsSync(ruleFile('issues/brief'))).toBe(true);
+    expect(existsSync(path.join(projectDir, '.agent-hub/rules/issues/brief.md'))).toBe(false);
+    const listed = await supertest(buildApp()).get('/api/projects/p1/rules?sessionId=s1');
+    expect(listed.body.rules.map((r: { name: string }) => r.name)).toContain('issues/brief');
+  });
+
+  it('writes alwaysApply rules that load as always-on', async () => {
+    const res = await supertest(buildApp())
+      .post('/api/projects/p1/rules?sessionId=s1')
+      .send({ name: 'always', alwaysApply: true, body: 'A' });
+    expect(res.body.rule).toMatchObject({ mode: 'always', alwaysApply: true });
+  });
+
+  it('requires a session it owns and that has a worktree', async () => {
+    const app = buildApp();
+    const body = { name: 'x', body: 'X' };
+    const noSession = await supertest(app).post('/api/projects/p1/rules').send(body);
+    expect(noSession.status).toBe(400);
+    expect(noSession.body.error).toMatch(/\/api\/me\/rules/);
+    expect(
+      (await supertest(app).post('/api/projects/p1/rules?sessionId=other').send(body)).status,
+    ).toBe(404);
+    expect(
+      (await supertest(app).post('/api/projects/p1/rules?sessionId=bare').send(body)).status,
+    ).toBe(409);
+    owns.mockReturnValue(false);
+    expect(
+      (await supertest(app).post('/api/projects/p1/rules?sessionId=s1').send(body)).status,
+    ).toBe(404);
+    expect(existsSync(ruleFile('x'))).toBe(false);
+  });
+
+  it('rejects bad names, bodies and names already taken', async () => {
+    const app = buildApp();
+    const post = (b: object) => supertest(app).post('/api/projects/p1/rules?sessionId=s1').send(b);
+    expect((await post({ name: '../escape', body: 'x' })).status).toBe(400);
+    expect((await post({ name: 'ok' })).status).toBe(400);
+    expect((await post({ name: 'branch-only', body: 'x' })).status).toBe(409);
+    write(worktreeDir, 'CLAUDE.md', 'Root');
+    expect((await post({ name: 'CLAUDE.md', body: 'x' })).status).toBe(409);
+    expect(readFileSync(ruleFile('branch-only'), 'utf8')).toBe('On the branch');
+  });
+
+  it('refuses a rules directory that symlinks outside the worktree', async () => {
+    const outside = mkdtempSync(path.join(os.tmpdir(), 'rules-out-'));
+    try {
+      symlinkSync(outside, path.join(worktreeDir, '.agent-hub/rules/linked'));
+      const res = await supertest(buildApp())
+        .post('/api/projects/p1/rules?sessionId=s1')
+        .send({ name: 'linked/evil', body: 'x' });
+      expect(res.status).toBe(400);
+      expect(existsSync(path.join(outside, 'evil.md'))).toBe(false);
+      const nested = await supertest(buildApp())
+        .post('/api/projects/p1/rules?sessionId=s1')
+        .send({ name: 'linked/new/rule', body: 'x' });
+      expect(nested.status).toBe(400);
+      expect(existsSync(path.join(outside, 'new'))).toBe(false);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('creates rules concurrently when their parent directories are missing', async () => {
+    rmSync(path.join(worktreeDir, '.agent-hub'), { recursive: true, force: true });
+    const app = buildApp();
+    const names = Array.from({ length: 12 }, (_, i) => `team/area/rule-${i}`);
+    const results = await Promise.all(
+      names.map((name) =>
+        supertest(app).post('/api/projects/p1/rules?sessionId=s1').send({ name, body: name }),
+      ),
+    );
+    expect(results.map((r) => r.status)).toEqual(names.map(() => 201));
+    for (const name of names) expect(readFileSync(ruleFile(name), 'utf8')).toContain(name);
+  });
+
+  it('serializes overlapping replacements of different lengths', async () => {
+    const app = buildApp();
+    const bodies = Array.from({ length: 10 }, (_, i) =>
+      i % 2 ? `short ${i}` : `long ${i} ${'x'.repeat(20000)}`,
+    );
+    const results = await Promise.all(
+      bodies.map((body) =>
+        supertest(app).put('/api/projects/p1/rules/branch-only?sessionId=s1').send({ body }),
+      ),
+    );
+    results.forEach((r, i) => {
+      expect(r.status).toBe(200);
+      expect(r.body.rule.body).toBe(bodies[i]);
+    });
+    const text = readFileSync(ruleFile('branch-only'), 'utf8');
+    expect(bodies.map((b) => `---\nalwaysApply: false\n---\n${b}\n`)).toContain(text);
+    expect(
+      readdirSync(path.dirname(ruleFile('branch-only'))).filter((f) => f.endsWith('.tmp')),
+    ).toEqual([]);
+  });
+
+  it('refuses to replace or delete a rule file that is a symlink', async () => {
+    const target = path.join(worktreeDir, 'notes.md');
+    writeFileSync(target, 'Not a rule');
+    rmSync(ruleFile('branch-only'));
+    symlinkSync(target, ruleFile('branch-only'));
+    const app = buildApp();
+    const put = await supertest(app)
+      .put('/api/projects/p1/rules/branch-only?sessionId=s1')
+      .send({ body: 'x' });
+    expect(put.status).toBe(400);
+    const del = await supertest(app).delete('/api/projects/p1/rules/branch-only?sessionId=s1');
+    expect(del.status).toBe(400);
+    expect(readFileSync(target, 'utf8')).toBe('Not a rule');
+  });
+
+  it('refuses to write through a rules folder linked to a read-only rule source', async () => {
+    write(worktreeDir, '.claude/rules/example.md', 'Claude rule');
+    symlinkSync(
+      path.join(worktreeDir, '.claude/rules'),
+      path.join(worktreeDir, '.agent-hub/rules/native'),
+    );
+    const app = buildApp();
+    const listed = await supertest(app).get('/api/projects/p1/rules?sessionId=s1');
+    expect(listed.body.rules.map((r: { name: string }) => r.name)).toContain('native/example');
+    const put = await supertest(app)
+      .put('/api/projects/p1/rules/native/example?sessionId=s1')
+      .send({ body: 'overwritten' });
+    expect(put.status).toBe(400);
+    const del = await supertest(app).delete('/api/projects/p1/rules/native/example?sessionId=s1');
+    expect(del.status).toBe(400);
+    const created = await supertest(app)
+      .post('/api/projects/p1/rules?sessionId=s1')
+      .send({ name: 'native/added', body: 'x' });
+    expect(created.status).toBe(400);
+    expect(readFileSync(path.join(worktreeDir, '.claude/rules/example.md'), 'utf8')).toBe(
+      'Claude rule',
+    );
+    expect(existsSync(path.join(worktreeDir, '.claude/rules/added.md'))).toBe(false);
+  });
+
+  it('refuses a create once the loader file limit is reached, writing nothing', async () => {
+    for (let i = 1; i < 500; i++) {
+      write(worktreeDir, `.agent-hub/rules/bulk/r${String(i).padStart(3, '0')}.md`, 'b');
+    }
+    const app = buildApp();
+    for (const name of ['aaa', 'zzz']) {
+      const res = await supertest(app)
+        .post('/api/projects/p1/rules?sessionId=s1')
+        .send({ name, body: 'x' });
+      expect(res.status).toBe(409);
+      expect(existsSync(ruleFile(name))).toBe(false);
+    }
+  });
+
+  it('rejects a rule whose whole file would be over the loader limit, before writing', async () => {
+    const app = buildApp();
+    const body = 'x'.repeat(248 * 1024);
+    const globs = ['g'.repeat(9 * 1024)];
+    const created = await supertest(app)
+      .post('/api/projects/p1/rules?sessionId=s1')
+      .send({ name: 'huge', body, globs });
+    expect(created.status).toBe(400);
+    expect(existsSync(ruleFile('huge'))).toBe(false);
+    const replaced = await supertest(app)
+      .put('/api/projects/p1/rules/branch-only?sessionId=s1')
+      .send({ body, globs });
+    expect(replaced.status).toBe(400);
+    expect(readFileSync(ruleFile('branch-only'), 'utf8')).toBe('On the branch');
+  });
+
+  it('replaces and deletes .agent-hub rules only', async () => {
+    const app = buildApp();
+    const put = await supertest(app)
+      .put('/api/projects/p1/rules/branch-only?sessionId=s1')
+      .send({ description: 'Now agent-requested', body: 'New text' });
+    expect(put.status).toBe(200);
+    expect(put.body.rule).toMatchObject({ mode: 'agent', body: 'New text' });
+    write(worktreeDir, 'CLAUDE.md', 'Root');
+    expect(
+      (
+        await supertest(app)
+          .put('/api/projects/p1/rules/CLAUDE.md?sessionId=s1')
+          .send({ body: 'x' })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await supertest(app).put('/api/projects/p1/rules/nope?sessionId=s1').send({ body: 'x' }))
+        .status,
+    ).toBe(404);
+    expect(
+      (await supertest(app).delete('/api/projects/p1/rules/CLAUDE.md?sessionId=s1')).status,
+    ).toBe(400);
+    expect(
+      (await supertest(app).delete('/api/projects/p1/rules/branch-only?sessionId=s1')).status,
+    ).toBe(204);
+    expect(existsSync(ruleFile('branch-only'))).toBe(false);
+    expect(
+      (await supertest(app).delete('/api/projects/p1/rules/branch-only?sessionId=s1')).status,
+    ).toBe(404);
   });
 });

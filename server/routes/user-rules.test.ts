@@ -21,6 +21,12 @@ vi.mock('../config.js', async (orig) => {
   };
 });
 
+const sessionOwners = new Map<string, string>();
+vi.mock('../session-ownership.js', async (orig) => ({
+  ...((await orig()) as object),
+  getSessionOwner: (id: string) => sessionOwners.get(id) ?? null,
+}));
+
 const { initOrgsDb, setOrgsDbPathForTests } = await import('../orgs.js');
 const { createUser } = await import('../users-store.js');
 const { default: createUserRulesRoutes } = await import('./user-rules.js');
@@ -97,6 +103,31 @@ describe('/api/me/rules', () => {
 
   it('requires a signed-in user', async () => {
     expect((await request(makeApp(null)).get('/api/me/rules')).status).toBe(401);
+  });
+
+  it('lets an agent with the global key act as its session owner', async () => {
+    sessionOwners.set('sess-a', alice);
+    const created = await request(makeApp(null))
+      .post('/api/me/rules')
+      .set('X-Agent-Hub-Session-Id', 'sess-a')
+      .send({ projectId: 'proj-1', name: 'brief-issues', body: 'Keep issues brief.' });
+    expect(created.status).toBe(201);
+    expect(listUserRules(alice).map((r) => r.name)).toEqual(['brief-issues']);
+    expect(listUserRules(bob)).toEqual([]);
+    const unknown = await request(makeApp(null))
+      .get('/api/me/rules')
+      .set('X-Agent-Hub-Session-Id', 'sess-nobody');
+    expect(unknown.status).toBe(401);
+  });
+
+  it('ignores the session header when the caller is signed in', async () => {
+    sessionOwners.set('sess-a', alice);
+    await request(makeApp(bob))
+      .post('/api/me/rules')
+      .set('X-Agent-Hub-Session-Id', 'sess-a')
+      .send({ name: 'mine', body: 'x' });
+    expect(listUserRules(bob).map((r) => r.name)).toEqual(['mine']);
+    expect(listUserRules(alice)).toEqual([]);
   });
 
   it("hides and protects one user's rules from another", async () => {

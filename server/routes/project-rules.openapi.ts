@@ -174,3 +174,105 @@ registerPath({
     409: errorResponse('No checkout or worktree to read.'),
   },
 });
+
+const Globs = z.union([z.string(), z.array(z.string())]).openapi({
+  description:
+    'Path globs: a list, or one string of comma-separated globs as Cursor writes them (commas inside `{}` do not split).',
+});
+
+export const ProjectRuleReplaceSchema = z.object({
+  description: z.string().nullable().optional().openapi({
+    description:
+      'Shown in the rules index; with no globs and no alwaysApply it makes the rule `agent` mode.',
+  }),
+  globs: Globs.optional(),
+  alwaysApply: z.boolean().optional(),
+  body: z.string().openapi({
+    description:
+      'Rule text without frontmatter. The written file, frontmatter included, must be at most 256 KB.',
+  }),
+});
+
+export const ProjectRuleCreateSchema = ProjectRuleReplaceSchema.extend({
+  name: z.string().openapi({
+    description:
+      'Becomes `.agent-hub/rules/<name>.md`. Letters, digits, `.`, `_`, `-`, with `/` between parts; at most 100 characters.',
+  }),
+});
+
+const writeQuery = z.object({
+  sessionId: z.string().openapi({
+    description:
+      "Session whose worktree gets the file. Required: the rule ships with that session's branch through Finalize. The caller must own the session.",
+  }),
+});
+
+const ruleWritten = (description: string) => ({
+  description,
+  content: jsonContent(z.object({ project_id: z.string(), session_id: z.string(), rule: Rule })),
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/rules',
+  tags: ['Projects'],
+  summary: 'Add a committed rule to a session worktree',
+  description:
+    'Writes `.agent-hub/rules/<name>.md` with frontmatter built from the body fields. Nothing is committed; the session commits and ships the file like any other change. For a rule kept in the Hub instead of the repo, use `POST /api/me/rules`.',
+  request: {
+    params,
+    query: writeQuery,
+    body: { content: jsonContent(ProjectRuleCreateSchema) },
+  },
+  responses: {
+    201: ruleWritten('The rule as the loader reads it back.'),
+    400: errorResponse(
+      'Missing sessionId, invalid field, or a folder on the rules path that is a symlink.',
+    ),
+    404: errorResponse(
+      'Project not found, or the session is not owned by the caller or not in this project.',
+    ),
+    409: errorResponse(
+      'A committed rule with this name exists, the project already has the 500 rule files the loader reads, or the session has no worktree.',
+    ),
+  },
+});
+
+registerPath({
+  method: 'put',
+  path: '/api/projects/{projectId}/rules/{name}',
+  tags: ['Projects'],
+  summary: 'Replace a committed rule in a session worktree',
+  description:
+    'Rewrites the whole file of an `.agent-hub/rules` rule. Rules from `.cursor/rules`, `.claude/rules`, `CLAUDE.md` and `AGENTS.md` answer 400.',
+  request: {
+    params: params.extend({ name: z.string() }),
+    query: writeQuery,
+    body: { content: jsonContent(ProjectRuleReplaceSchema) },
+  },
+  responses: {
+    200: ruleWritten('The rule as the loader reads it back.'),
+    400: errorResponse(
+      'Missing sessionId, invalid field, a rule that is not in `.agent-hub/rules`, or a rule reached through a symlink.',
+    ),
+    404: errorResponse('Project, session or rule not found.'),
+    409: errorResponse('The session has no worktree.'),
+  },
+});
+
+registerPath({
+  method: 'delete',
+  path: '/api/projects/{projectId}/rules/{name}',
+  tags: ['Projects'],
+  summary: 'Delete a committed rule from a session worktree',
+  description: 'Removes the file of an `.agent-hub/rules` rule; other sources answer 400.',
+  request: { params: params.extend({ name: z.string() }), query: writeQuery },
+  responses: {
+    204: { description: 'Deleted.' },
+    400: errorResponse(
+      'Missing sessionId, a rule that is not in `.agent-hub/rules`, or a rule reached through a symlink.',
+    ),
+    404: errorResponse('Project, session or rule not found.'),
+    409: errorResponse('The session has no worktree.'),
+  },
+});

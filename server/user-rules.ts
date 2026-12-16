@@ -11,7 +11,14 @@
  */
 import { v4 as uuidv4 } from 'uuid';
 import { getActiveOrgId, getOrgsDb } from './orgs.js';
-import { ruleMode, splitGlobList } from './project-rules.js';
+import { ruleMode } from './project-rules.js';
+import {
+  RuleValidationError,
+  normalizeRuleBody,
+  normalizeRuleDescription as normalizeDescription,
+  normalizeRuleGlobs as normalizeGlobs,
+  normalizeRuleName as normalizeName,
+} from './rule-fields.js';
 import {
   describeProfileProjectId,
   serverScopedProfileProjectId,
@@ -22,11 +29,6 @@ import {
   type PersonalRule,
   type ProjectRule,
 } from '../shared/utils/projectRules.js';
-
-export const PERSONAL_RULE_NAME_MAX = 100;
-export const PERSONAL_RULE_DESCRIPTION_MAX = 1000;
-export const PERSONAL_RULE_MAX_GLOBS = 50;
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 
 interface UserRuleRow {
   id: string;
@@ -42,7 +44,7 @@ interface UserRuleRow {
   updated_at: string;
 }
 
-export class UserRuleValidationError extends Error {}
+export { RuleValidationError as UserRuleValidationError };
 export class UserRuleConflictError extends Error {}
 
 export interface UserRuleCreateInput {
@@ -90,53 +92,8 @@ function inServer(row: UserRuleRow, serverId: string): boolean {
   return row.project_id === null || describeProfileProjectId(row.project_id, serverId).inServer;
 }
 
-function normalizeName(name: unknown): string {
-  if (typeof name !== 'string') throw new UserRuleValidationError('name is required');
-  const n = name.trim();
-  if (!n || n.length > PERSONAL_RULE_NAME_MAX || !NAME_RE.test(n)) {
-    throw new UserRuleValidationError(
-      `name must be 1-${PERSONAL_RULE_NAME_MAX} characters of letters, digits, ".", "_", "-", with "/" between parts`,
-    );
-  }
-  return n;
-}
-
-function normalizeDescription(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string') throw new UserRuleValidationError('description must be a string');
-  const d = value.trim();
-  if (d.length > PERSONAL_RULE_DESCRIPTION_MAX) {
-    throw new UserRuleValidationError(
-      `description must be at most ${PERSONAL_RULE_DESCRIPTION_MAX} characters`,
-    );
-  }
-  return d || null;
-}
-
-/** A glob list, or one string of comma-separated globs as Cursor writes them. */
-export function normalizeGlobs(value: unknown): string[] {
-  if (value === undefined || value === null) return [];
-  let globs: string[];
-  if (typeof value === 'string') globs = splitGlobList(value);
-  else if (Array.isArray(value) && value.every((g) => typeof g === 'string')) {
-    globs = value.map((g) => g.trim()).filter(Boolean);
-  } else {
-    throw new UserRuleValidationError('globs must be a string or a list of strings');
-  }
-  if (globs.length > PERSONAL_RULE_MAX_GLOBS) {
-    throw new UserRuleValidationError(`at most ${PERSONAL_RULE_MAX_GLOBS} globs`);
-  }
-  return [...new Set(globs)];
-}
-
 function normalizeBody(value: unknown): string {
-  if (typeof value !== 'string') throw new UserRuleValidationError('body must be a string');
-  if (Buffer.byteLength(value, 'utf8') > PERSONAL_RULE_MAX_BODY_BYTES) {
-    throw new UserRuleValidationError(
-      `body must be at most ${PERSONAL_RULE_MAX_BODY_BYTES} bytes (${PERSONAL_RULE_MAX_BODY_BYTES / 1024} KB)`,
-    );
-  }
-  return value;
+  return normalizeRuleBody(value, PERSONAL_RULE_MAX_BODY_BYTES);
 }
 
 function isUniqueViolation(err: unknown): boolean {

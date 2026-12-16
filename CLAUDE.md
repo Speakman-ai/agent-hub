@@ -196,6 +196,7 @@ Prose rules for agents go in `.agent-hub/rules/<name>.md`, one rule per file, wi
 
 - **Modes**: `alwaysApply: true` is inlined every turn. With `globs`, inlined when the session diff, the user message or the linked card names a matching path, otherwise listed in the Rules index. Description only: listed in the index, loaded with `{"tool":"rule","name":"..."}`. Neither: loaded only by `@rule-name` in the composer. Bad frontmatter loads as manual with a parse error.
 - **Personal rules**: per user in the Hub DB (`/api/me/rules`, Project settings > Rules), for one project or all of the user's projects, applied only to sessions that user owns, never committed.
+- **API**: `POST /api/projects/:projectId/rules?sessionId=` writes `.agent-hub/rules/<name>.md` in that session's worktree (`PUT`/`DELETE .../rules/:name` change it); it never touches the shared checkout. An agent with the global key reaches `/api/me/rules` as its session's owner.
 - **Engine dedup**: the Hub skips what the engine loads itself (claude-code: `CLAUDE.md`, `.claude/rules`; cursor-agent: `.cursor/rules`, `AGENTS.md`; codex-cli: `AGENTS.md`). Always-on rules over 12 KB raise a warning.
 
 ## Git Workflow — One Session, One Worktree
