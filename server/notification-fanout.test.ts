@@ -1081,6 +1081,25 @@ describe('mapBroadcastToNotification: session pollers', () => {
       mapBroadcastToNotification({ type: 'session_poller_notify', sessionId: 's1' }),
     ).toBeNull();
   });
+
+  it('keys a pause by the run that paused it', () => {
+    const n = mapBroadcastToNotification({
+      type: 'session_poller_notify',
+      kind: 'paused',
+      sessionId: 's1',
+      pollerId: 'poll-1',
+      runCount: 12,
+      ownerUserId: 'u1',
+      title: 'Poller paused: Check Gmail',
+      body: 'Google link revoked.',
+    });
+    expect(n).toMatchObject({
+      category: 'session_poller',
+      sourceKey: 'session_poller:poll-1:paused:12',
+      body: 'Google link revoked.',
+      recipients: { kind: 'users', userIds: ['u1'] },
+    });
+  });
 });
 
 describe('mapBroadcastToNotification: Server Agent offers', () => {

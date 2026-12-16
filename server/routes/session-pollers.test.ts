@@ -169,5 +169,54 @@ describe('session poller routes', () => {
       authUserId = undefined;
       expect((await app().post('/api/sessions/sess-1/pollers').send(body)).status).toBe(403);
     });
+
+    it('lets only the owner resume a paused poller', async () => {
+      authUserId = 'owner-1';
+      const created = await app().post('/api/sessions/sess-1/pollers').send(body);
+      store.pause(created.body.poller.id, 'Google link revoked');
+      authUserId = 'member-2';
+      const refused = await app().post(
+        `/api/sessions/sess-1/pollers/${created.body.poller.id}/resume`,
+      );
+      expect(refused.status).toBe(403);
+      expect(store.get(created.body.poller.id)?.status).toBe('paused');
+    });
+  });
+
+  describe('resume', () => {
+    it('restarts a paused poller, broadcasts it and kicks the scheduler', async () => {
+      const created = await app().post('/api/sessions/sess-1/pollers').send(body);
+      const id = created.body.poller.id as string;
+      store.recordBlocked(id, 'Google link revoked');
+      store.pause(id, 'Google link revoked');
+      broadcast.mockClear();
+      kick.mockClear();
+
+      const res = await app().post(`/api/sessions/sess-1/pollers/${id}/resume`);
+      expect(res.status).toBe(200);
+      expect(res.body.poller).toMatchObject({ status: 'active', blockedRuns: 0, pausedAt: null });
+      expect(broadcast).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'session_poller_updated', sessionId: 'sess-1' }),
+      );
+      expect(kick).toHaveBeenCalledTimes(1);
+    });
+
+    it('409s for a poller that is not paused and 404s for one in another session', async () => {
+      const created = await app().post('/api/sessions/sess-1/pollers').send(body);
+      const id = created.body.poller.id as string;
+      const res = await app().post(`/api/sessions/sess-1/pollers/${id}/resume`);
+      expect(res.status).toBe(409);
+      expect(res.body.poller.status).toBe('active');
+      session = { id: 'sess-2', agent_id: 'agent-1', deleted_at: null };
+      expect((await app().post(`/api/sessions/sess-2/pollers/${id}/resume`)).status).toBe(404);
+    });
+
+    it('stops a paused poller', async () => {
+      const created = await app().post('/api/sessions/sess-1/pollers').send(body);
+      const id = created.body.poller.id as string;
+      store.pause(id, 'Google link revoked');
+      const res = await app().post(`/api/sessions/sess-1/pollers/${id}/stop`);
+      expect(res.body.poller.status).toBe('cancelled');
+    });
   });
 });

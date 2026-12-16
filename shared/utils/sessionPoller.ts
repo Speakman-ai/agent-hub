@@ -6,6 +6,8 @@
  * Shared by web, mobile and the server so all three accept the same shapes.
  */
 
+import { closeTagPatternSource, openTagPatternSource } from './controlTagPattern.js';
+
 const POLLER_FENCE_RE = /```agenthub:poller\s*\n?([\s\S]*?)\n?```/g;
 const POLLER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
@@ -211,7 +213,7 @@ export const SESSION_POLLER_REFRESH_MS = 30_000;
  * another device, and push updates can be missed while a socket is down.
  */
 export function shouldReconcilePoller(poller: SessionPoller | null): boolean {
-  return poller === null || poller.status === 'active';
+  return poller === null || poller.status === 'active' || poller.status === 'paused';
 }
 
 /**
@@ -250,7 +252,12 @@ export function extractPollerBlocks(text: string): PollerExtraction {
   return { strippedText: strippedText.replace(/\n{3,}/g, '\n\n').trim(), pollers };
 }
 
-export type SessionPollerStatus = 'active' | 'completed' | 'cancelled';
+/**
+ * `paused`: the poller stopped itself after runs in a row reported the task
+ * can't be done (see {@link POLLER_BLOCKED_RUNS_BEFORE_PAUSE}). It waits for
+ * the user to fix the cause and press Resume.
+ */
+export type SessionPollerStatus = 'active' | 'paused' | 'completed' | 'cancelled';
 
 /** The poller as the REST API returns it. */
 export interface SessionPoller {
@@ -278,6 +285,67 @@ export interface SessionPoller {
   lastSkipReason?: string | null;
   /** The machine a desktop-run session's runs go to; null or absent for sessions the Hub runs. */
   machine?: SessionPollerMachine | null;
+  /** Runs in a row that reported the task can't be done. A normal run resets it. */
+  blockedRuns?: number;
+  /** What the most recent blocked run said stops it. */
+  lastBlockedReason?: string | null;
+  /** When the poller paused itself; null unless `status` is `paused`. */
+  pausedAt?: string | null;
+}
+
+/** Control tag a poller run emits when its task can't be done until the user acts. */
+export const POLLER_BLOCKED_TAG = 'agenthub:poller-blocked';
+
+/** Blocked runs in a row after which a poller pauses itself instead of spending more turns. */
+export const POLLER_BLOCKED_RUNS_BEFORE_PAUSE = 2;
+
+const POLLER_BLOCKED_REASON_MAX = 300;
+
+/**
+ * The reason from the last `<agenthub:poller-blocked>` block in an assistant
+ * reply, or null when there is none. The body is JSON (`{"reason":"..."}`);
+ * plain text is accepted too, and an empty body still counts as blocked.
+ */
+export function detectPollerBlocked(text: string | null | undefined): { reason: string } | null {
+  if (!text || !text.includes(`<${POLLER_BLOCKED_TAG}>`)) return null;
+  const re = new RegExp(
+    `${openTagPatternSource(POLLER_BLOCKED_TAG)}([\\s\\S]*?)${closeTagPatternSource(POLLER_BLOCKED_TAG)}`,
+    'g',
+  );
+  let body: string | null = null;
+  for (const m of text.matchAll(re)) body = m[1];
+  if (body === null) return null;
+  let reason = body.trim();
+  try {
+    const parsed = JSON.parse(reason) as unknown;
+    reason =
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof (parsed as { reason?: unknown }).reason === 'string'
+        ? (parsed as { reason: string }).reason
+        : typeof parsed === 'string'
+          ? parsed
+          : '';
+  } catch {
+    // Not JSON: the body itself is the reason.
+  }
+  reason = reason.replace(/\s+/g, ' ').trim();
+  if (!reason) reason = 'The check reported it cannot run.';
+  if (reason.length > POLLER_BLOCKED_REASON_MAX) {
+    reason = `${reason.slice(0, POLLER_BLOCKED_REASON_MAX - 3)}...`;
+  }
+  return { reason };
+}
+
+/** "Paused after 2 blocked runs: <reason>" for a paused poller, else null. */
+export function pollerPausedLine(
+  poller: Pick<SessionPoller, 'status' | 'blockedRuns' | 'lastBlockedReason'> | null | undefined,
+): string | null {
+  if (poller?.status !== 'paused') return null;
+  const n = poller.blockedRuns ?? 0;
+  const head = n > 0 ? `Paused after ${n} blocked run${n === 1 ? '' : 's'}` : 'Paused';
+  const reason = poller.lastBlockedReason?.trim();
+  return reason ? `${head}: ${reason}` : `${head}.`;
 }
 
 /** "2 runs skipped. Last: Ryan MacBook is offline." or null when none were skipped. */
@@ -377,14 +445,18 @@ export function formatPollerClock(date: Date, now: Date = new Date()): string {
 }
 
 /**
- * The running pollers for one session, soonest next check first. A pushed
- * update replaces the matching row, so the banner never shows a poller after
+ * The running and paused pollers for one session, soonest next check first
+ * and paused ones last. A pushed update replaces the matching row, so the banner never shows a poller after
  * it finishes or is cancelled elsewhere.
  */
 export function activeSessionPollers(pollers: SessionPoller[]): SessionPoller[] {
   return pollers
-    .filter((p) => p.status === 'active')
-    .sort((a, b) => (a.nextRunAt ?? a.endsAt ?? '').localeCompare(b.nextRunAt ?? b.endsAt ?? ''));
+    .filter((p) => p.status === 'active' || p.status === 'paused')
+    .sort(
+      (a, b) =>
+        Number(a.status === 'paused') - Number(b.status === 'paused') ||
+        (a.nextRunAt ?? a.endsAt ?? '').localeCompare(b.nextRunAt ?? b.endsAt ?? ''),
+    );
 }
 
 /** Merge one pushed poller update into the list the banner holds. */

@@ -10,7 +10,10 @@ vi.mock('react-native', () => ({
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 const listSessionPollers = vi.fn();
 const stopSessionPoller = vi.fn();
-vi.mock('../utils/api', () => ({ api: { listSessionPollers, stopSessionPoller } }));
+const resumeSessionPoller = vi.fn();
+vi.mock('../utils/api', () => ({
+  api: { listSessionPollers, stopSessionPoller, resumeSessionPoller },
+}));
 
 const originalNodeEnv = process.env.NODE_ENV;
 process.env.NODE_ENV = 'development';
@@ -44,6 +47,36 @@ describe('SessionPollerBanner (mobile)', () => {
   beforeEach(() => {
     listSessionPollers.mockReset();
     stopSessionPoller.mockReset();
+    resumeSessionPoller.mockReset();
+  });
+
+  it('shows a paused poller with its reason and resumes it', async () => {
+    const paused = {
+      ...active,
+      status: 'paused',
+      nextRunAt: null,
+      blockedRuns: 2,
+      lastBlockedReason: 'The Google connection has been revoked.',
+    };
+    listSessionPollers.mockResolvedValue({ pollers: [paused] });
+    resumeSessionPoller.mockResolvedValue({ poller: { ...active, blockedRuns: 0 } });
+    let r: any;
+    await act(async () => {
+      r = TestRenderer.create(React.createElement(SessionPollerBanner, { sessionId: 's-1' }));
+    });
+    await flush();
+    const texts = () =>
+      r.root.findAllByType('Text').map((n: any) => [n.props.children].flat().join(''));
+    expect(texts()).toContain(
+      'Paused after 2 blocked runs: The Google connection has been revoked.',
+    );
+    await act(async () => {
+      r.root.findByProps({ accessibilityLabel: 'Resume poller' }).props.onPress();
+    });
+    await flush();
+    expect(resumeSessionPoller).toHaveBeenCalledWith('s-1', 'p-1');
+    expect(r.root.findAllByProps({ accessibilityLabel: 'Resume poller' })).toHaveLength(0);
+    expect(texts().some((t: string) => t.startsWith('Poller running'))).toBe(true);
   });
 
   it('renders nothing without a running poller', async () => {

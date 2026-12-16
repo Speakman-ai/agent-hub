@@ -9,6 +9,7 @@ const TAGS = [
   'agenthub:close-card',
   'agenthub:skill-improvement',
   'agenthub:plan',
+  'agenthub:poller-blocked',
 ];
 
 const STEP_MARKER_RE = /\[\[STEP:\s*(?:started|completed|failed)\s*:\s*[^\]\n]+?\s*\]\]/gi;

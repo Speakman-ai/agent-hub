@@ -33,6 +33,7 @@ function statusLine(poller: SessionPoller): string {
   const runs = `${poller.runCount} run${poller.runCount === 1 ? '' : 's'}`;
   if (poller.status === 'completed') return `Finished after ${runs}`;
   if (poller.status === 'cancelled') return `Stopped after ${runs}`;
+  if (poller.status === 'paused') return `Paused after ${runs}`;
   return `Running · ${runs} so far`;
 }
 

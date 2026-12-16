@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-libra
   api: {
     listSessionPollers: vi.fn(),
     stopSessionPoller: vi.fn(),
+    resumeSessionPoller: vi.fn(),
   },
 }));
 
@@ -61,6 +62,29 @@ describe('SessionPollerBanner', () => {
     fireEvent.click(screen.getByRole('button', { name: /Cancel/ }));
     await waitFor(() => expect(mocked.stopSessionPoller).toHaveBeenCalledWith('s1', 'a'));
     await waitFor(() => expect(screen.queryByTestId('session-poller-banner')).toBeNull());
+  });
+
+  it('shows a paused poller with its reason and resumes it', async () => {
+    const paused = poller('a', {
+      status: 'paused',
+      nextRunAt: null,
+      blockedRuns: 2,
+      lastBlockedReason: 'The Google connection has been revoked.',
+    });
+    mocked.listSessionPollers.mockResolvedValue({ pollers: [paused] });
+    mocked.resumeSessionPoller.mockResolvedValue({
+      poller: poller('a', { status: 'active', blockedRuns: 0 }),
+    });
+    render(<SessionPollerBanner sessionId="s1" />);
+    expect(await screen.findByText('Poller paused:')).toBeTruthy();
+    expect(
+      screen.getByText('Paused after 2 blocked runs: The Google connection has been revoked.'),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Resume/ }));
+    await waitFor(() => expect(mocked.resumeSessionPoller).toHaveBeenCalledWith('s1', 'a'));
+    expect(await screen.findByText('Poller running:')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Resume/ })).toBeNull();
   });
 
   it('says an unbounded poller runs until stopped', async () => {

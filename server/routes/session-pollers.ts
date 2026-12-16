@@ -48,7 +48,10 @@ const SessionPollerSchema = registerComponent(
         .openapi({ description: '0 when the poller runs until it is stopped.' }),
       notifyEachRun: z.boolean(),
       notifyOnComplete: z.boolean(),
-      status: z.enum(['active', 'completed', 'cancelled']),
+      status: z.enum(['active', 'paused', 'completed', 'cancelled']).openapi({
+        description:
+          '`paused` when runs in a row reported the task cannot be done; it waits for Resume.',
+      }),
       runCount: z.number().int(),
       startedAt: z.string(),
       endsAt: z
@@ -68,6 +71,15 @@ const SessionPollerSchema = registerComponent(
         .nullable()
         .optional()
         .openapi({ description: 'Why the most recent run was skipped.' }),
+      blockedRuns: z.number().int().optional().openapi({
+        description: 'Runs in a row that reported the task cannot be done. A normal run resets it.',
+      }),
+      lastBlockedReason: z
+        .string()
+        .nullable()
+        .optional()
+        .openapi({ description: 'What the most recent blocked run said stops it.' }),
+      pausedAt: z.string().nullable().optional(),
       machine: z.object({ name: z.string(), online: z.boolean() }).nullable().optional().openapi({
         description:
           'The machine a desktop-run session runs on. Runs that fall due while it is offline are skipped.',
@@ -163,6 +175,35 @@ registerPath({
   },
 });
 
+registerPath({
+  method: 'post',
+  path: '/api/sessions/{sessionId}/pollers/{id}/resume',
+  summary: 'Resume a paused session poller',
+  description:
+    'Restarts a poller that paused itself after blocked runs. The blocked count resets and the next check runs right away.',
+  tags: ['Sessions'],
+  request: { params: PollerIdParam },
+  responses: {
+    200: {
+      description: 'The poller, active again.',
+      content: { 'application/json': { schema: z.object({ poller: SessionPollerSchema }) } },
+    },
+    403: {
+      description:
+        'The session runs on a machine and the caller is not its owner. Only the owner can resume a poller there.',
+    },
+    404: { description: 'Session or poller not found' },
+    409: {
+      description: 'The poller is not paused.',
+      content: {
+        'application/json': {
+          schema: z.object({ error: z.string(), poller: SessionPollerSchema }),
+        },
+      },
+    },
+  },
+});
+
 export default function createSessionPollerRoutes(deps: SessionPollerRouteDeps): Router {
   const { stmts, broadcast, getSessionPollerStore, kickSessionPollers } = deps;
   const router = Router();
@@ -199,16 +240,7 @@ export default function createSessionPollerRoutes(deps: SessionPollerRouteDeps):
     const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
     // Each run is a turn on the owner's machine, allowed because the owner
     // started the poller, so only the owner may start one there.
-    const desktopTarget = desktopRunnerTarget(ctx.session);
-    if (desktopTarget) {
-      const owner = getSessionOwner(ctx.session.id);
-      if (!owner || createdBy !== owner) {
-        res.status(403).json({
-          error: `This session runs on ${machineLabel(desktopTarget)}. Only its owner can start a poller on it.`,
-        });
-        return;
-      }
-    }
+    if (!ownerMayRunOnMachine(req, res, ctx.session, 'start')) return;
     const parsed = CreateSessionPollerBody.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid poller', issues: parsed.error.issues });
@@ -241,5 +273,41 @@ export default function createSessionPollerRoutes(deps: SessionPollerRouteDeps):
     res.json({ poller: stopped ?? existing });
   });
 
+  router.post('/api/sessions/:sessionId/pollers/:id/resume', (req: Request, res: Response) => {
+    const ctx = requireContext(req, res);
+    if (!ctx) return;
+    const existing = ctx.store.get(req.params.id as string);
+    if (!existing || existing.sessionId !== ctx.session.id) {
+      res.status(404).json({ error: 'Poller not found' });
+      return;
+    }
+    if (!ownerMayRunOnMachine(req, res, ctx.session, 'resume')) return;
+    const resumed = ctx.store.resume(existing.id);
+    if (!resumed) {
+      res.status(409).json({ error: 'Poller is not paused', poller: existing });
+      return;
+    }
+    broadcast({ type: SESSION_POLLER_UPDATED_EVENT, sessionId: ctx.session.id, poller: resumed });
+    kickSessionPollers?.();
+    res.json({ poller: resumed });
+  });
+
   return router;
+}
+
+/** On a desktop-run session only its owner may start or resume a poller. Sends 403 otherwise. */
+function ownerMayRunOnMachine(
+  req: Request,
+  res: Response,
+  session: SessionRow,
+  verb: 'start' | 'resume',
+): boolean {
+  const desktopTarget = desktopRunnerTarget(session);
+  if (!desktopTarget) return true;
+  const owner = getSessionOwner(session.id);
+  if (owner && (req as AuthenticatedRequest).authUserId === owner) return true;
+  res.status(403).json({
+    error: `This session runs on ${machineLabel(desktopTarget)}. Only its owner can ${verb} a poller on it.`,
+  });
+  return false;
 }

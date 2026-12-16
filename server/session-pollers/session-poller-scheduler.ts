@@ -18,6 +18,8 @@ import {
   expectedPollerRuns,
   formatPollerMinutes,
   isPollerReminderRun,
+  POLLER_BLOCKED_RUNS_BEFORE_PAUSE,
+  POLLER_BLOCKED_TAG,
   type SessionPoller,
 } from '../../shared/utils/sessionPoller.js';
 import {
@@ -30,6 +32,12 @@ import type { SessionPollerStore } from './session-poller-store.js';
 export const SESSION_POLLER_TICK_MS = 30_000;
 export const SESSION_POLLER_UPDATED_EVENT = 'session_poller_updated';
 export const SESSION_POLLER_NOTIFY_EVENT = 'session_poller_notify';
+/**
+ * How long a run's outcome is waited for after dispatch. A turn chain still
+ * going after this is left unread: the run counts as neither blocked nor
+ * successful, and the poller may run again.
+ */
+export const POLLER_OUTCOME_WAIT_MAX_MS = 60 * 60_000;
 
 const PREVIEW_MAX = 200;
 
@@ -40,11 +48,36 @@ const PREVIEW_MAX = 200;
  */
 export const POLLER_NON_BLOCKING_INPUT_KINDS: readonly UserInputKind[] = ['forward'];
 
-/** Whether a session's pending user-input request should defer a poller run. */
+/**
+ * Whether a session's pending user-input request should defer a poller run.
+ *
+ * A reply that reported the poller blocked never defers: any card it showed
+ * asks about that blocker, which the blocked count, the pause and Resume
+ * already handle. Deferring on it would leave a resumed poller waiting for an
+ * answer nobody owes, so its checks would never restart.
+ */
 export function isPollerBlockedByUserInput(
   messages: ReadonlyArray<MessageWithMetadataLike> | null | undefined,
 ): boolean {
+  if (Array.isArray(messages) && latestReplyReportedBlocked(messages)) return false;
   return isAwaitingUserReply(messages, { ignoreKinds: POLLER_NON_BLOCKING_INPUT_KINDS });
+}
+
+/** Whether the newest assistant reply since the last user message carries `pollerBlocked`. */
+function latestReplyReportedBlocked(messages: ReadonlyArray<MessageWithMetadataLike>): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role === 'user') return false;
+    if (m?.role !== 'assistant') continue;
+    if (!m.metadata) return false;
+    try {
+      const meta = JSON.parse(m.metadata) as { pollerBlocked?: unknown };
+      return Boolean(meta?.pollerBlocked);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export interface PollerSessionLike {
@@ -122,6 +155,13 @@ export interface SessionPollerSchedulerDeps {
   isSessionBusy: (sessionId: string) => boolean;
   isSessionFinalizing?: (sessionId: string) => boolean;
   isSessionAwaitingUserInput?: (sessionId: string) => boolean;
+  /**
+   * Whether the session's interaction is still going: a CLI running, its exit
+   * handler, or a ReAct continuation or retry not yet spawned. `dispatchChat`
+   * resolves once the turn is under way, so a run's reply is read only after
+   * this and `isSessionBusy` are both false.
+   */
+  isTurnChainActive?: (sessionId: string) => boolean;
   dispatchChat: (msg: PollerChatMessage) => Promise<unknown> | unknown;
   /**
    * Ask the desktop turn policy whether this run may go to the session's
@@ -131,8 +171,23 @@ export interface SessionPollerSchedulerDeps {
     session: PollerSessionLike,
     source: DesktopTurnSource,
   ) => PollerDesktopCheck | null;
-  /** Text of the newest assistant message, for the per-run notification. */
-  getLatestAssistantText?: (sessionId: string) => string | null;
+  /**
+   * Text of the run's reply (see {@link pollerRunReply}), for the per-run
+   * notification. `afterMessageId` is the newest message before dispatch.
+   */
+  getLatestAssistantText?: (sessionId: string, afterMessageId: string | null) => string | null;
+  /**
+   * Why the run that just finished could not do its task, read from the
+   * `agenthub:poller-blocked` block its reply carried (recorded on the
+   * message metadata), or null for a normal run.
+   */
+  getRunBlockedReason?: (sessionId: string, afterMessageId: string | null) => string | null;
+  /**
+   * Id of the session's newest message, read just before a run is
+   * dispatched. The run's own prompt is the first user message after it, so
+   * its outcome is read from that turn even if the conversation moved on.
+   */
+  getLatestMessageId?: (sessionId: string) => string | null;
   broadcast: (data: Record<string, unknown>) => void;
   persistSystemMessage?: (
     sessionId: string,
@@ -161,7 +216,9 @@ export function buildPollerRunPrompt(poller: SessionPoller, now: Date): string {
     '',
     `Task: ${poller.task}`,
     '',
-    'Do the check now and reply with a short report: what you found, and what changed since the previous run. This repeats automatically, so do not start another poller or set up your own schedule. If the task can no longer be done, say why in one line.',
+    'Do the check now and reply with a short report: what you found, and what changed since the previous run. This repeats automatically, so do not start another poller or set up your own schedule.',
+    '',
+    `If the check cannot be done until the user fixes something (a revoked connection, missing access, a resource that is gone), say why in one line and end your reply with <${POLLER_BLOCKED_TAG}>{"reason":"<that line>"}</${POLLER_BLOCKED_TAG}> as a naked tag, not in a code fence. After ${POLLER_BLOCKED_RUNS_BEFORE_PAUSE} such runs in a row the poller pauses and asks the user to resume it. Do not emit it for a check that ran and found nothing.`,
   ].join('\n');
 }
 
@@ -178,11 +235,74 @@ export function pollerReplyPreview(text: string | null | undefined): string | nu
   return plain.length > PREVIEW_MAX ? `${plain.slice(0, PREVIEW_MAX - 3)}...` : plain;
 }
 
+/** Message fields {@link pollerBlockedReasonFromMessages} reads. */
+export interface PollerRunMessageLike {
+  id?: string;
+  role: string;
+  content?: string | null;
+  metadata?: string | null;
+}
+
+/**
+ * A poller run's reply, or null when it has none.
+ *
+ * The run's prompt is the first user message after `afterMessageId` (the
+ * newest message when the run was dispatched; null means from the start).
+ * Its reply is the last assistant message before the next user message, so
+ * a hop that said blocked and a later hop that got the check done reads as
+ * the later hop, a run with no reply is never read through an older one, and
+ * a turn the user started afterwards is not taken for the run's reply.
+ */
+export function pollerRunReply<T extends PollerRunMessageLike>(
+  messages: ReadonlyArray<T>,
+  afterMessageId: string | null = null,
+): T | null {
+  let i = 0;
+  if (afterMessageId !== null) {
+    const at = messages.findIndex((m) => m.id === afterMessageId);
+    if (at === -1) return null;
+    i = at + 1;
+  }
+  while (i < messages.length && messages[i].role !== 'user') i++;
+  if (i >= messages.length) return null;
+  let reply: T | null = null;
+  for (i += 1; i < messages.length && messages[i].role !== 'user'; i++) {
+    if (messages[i].role === 'assistant') reply = messages[i];
+  }
+  return reply;
+}
+
+/** The blocked reason chat recorded on a poller run's reply, or null. */
+export function pollerBlockedReasonFromMessages(
+  messages: ReadonlyArray<PollerRunMessageLike>,
+  afterMessageId: string | null = null,
+): string | null {
+  const reply = pollerRunReply(messages, afterMessageId);
+  if (!reply?.metadata) return null;
+  try {
+    const meta = JSON.parse(reply.metadata) as { pollerBlocked?: { reason?: unknown } };
+    const reason = meta?.pollerBlocked?.reason;
+    return typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export class SessionPollerScheduler {
   private readonly deps: SessionPollerSchedulerDeps;
   private readonly now: () => Date;
   private readonly logger: NonNullable<SessionPollerSchedulerDeps['logger']>;
   private readonly inFlight = new Set<string>();
+  /** Dispatched runs whose reply has not been read yet, by poller id. */
+  private readonly awaitingOutcome = new Map<
+    string,
+    {
+      poller: SessionPoller;
+      session: PollerSessionLike;
+      since: number;
+      afterMessageId: string | null;
+    }
+  >();
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(deps: SessionPollerSchedulerDeps) {
@@ -211,6 +331,7 @@ export class SessionPollerScheduler {
   }
 
   tick(): void {
+    this.settleOutcomes();
     let pollers: SessionPoller[];
     try {
       pollers = this.deps.store.listActive();
@@ -359,6 +480,12 @@ export class SessionPollerScheduler {
     const content = buildPollerRunPrompt(poller, now);
     const updated = this.deps.store.recordRun(poller.id, now);
     if (!updated) return;
+    let afterMessageId: string | null = null;
+    try {
+      afterMessageId = this.deps.getLatestMessageId?.(session.id) ?? null;
+    } catch {
+      afterMessageId = null;
+    }
     this.inFlight.add(poller.id);
     this.emitUpdate(updated);
     this.logger.log(
@@ -369,7 +496,7 @@ export class SessionPollerScheduler {
     if (isPollerReminderRun(updated)) this.notifyReminder(updated, session);
     let skipped: PollerSkip | null = null;
     const settle = (ok: boolean): void => {
-      this.inFlight.delete(poller.id);
+      if (skipped || !ok) this.inFlight.delete(poller.id);
       if (skipped) {
         const marked = this.deps.store.markRunSkipped(
           poller.id,
@@ -380,17 +507,19 @@ export class SessionPollerScheduler {
         if (marked) this.announceSkip(marked.poller, marked.newReason, session, skipped);
       } else if (ok) {
         this.deps.store.clearSkipNotice(poller.id);
-        if (updated.notifyEachRun) this.notifyRun(updated, session);
+        // The poller stays in flight until its reply is read, so it can't
+        // start another run over a chain that is still going.
+        this.awaitingOutcome.set(poller.id, {
+          poller: updated,
+          session,
+          since: this.now().getTime(),
+          afterMessageId,
+        });
+        this.settleOutcomes();
       }
-      // Close promptly when that was the last run instead of waiting a tick.
-      const current = this.deps.store.get(poller.id);
-      if (
-        current?.status === 'active' &&
-        current.endsAt &&
-        this.now().getTime() >= Date.parse(current.endsAt)
-      ) {
-        this.complete(current, session, this.now());
-      }
+      // A run whose reply is still pending completes once it is read, so a
+      // last blocked run can still pause the poller.
+      if (!this.awaitingOutcome.has(poller.id)) this.completeIfEnded(poller.id, session);
     };
     try {
       Promise.resolve(
@@ -418,6 +547,101 @@ export class SessionPollerScheduler {
     }
   }
 
+  /**
+   * Read the reply of each dispatched run whose turn chain has ended, then
+   * send its per-run notification and count it as blocked or not.
+   */
+  private settleOutcomes(): void {
+    for (const [pollerId, entry] of [...this.awaitingOutcome]) {
+      const { poller, session } = entry;
+      const waited = this.now().getTime() - entry.since;
+      const going =
+        this.probe(this.deps.isSessionBusy, session.id, true) ||
+        this.probe(this.deps.isTurnChainActive, session.id, true);
+      if (going && waited < POLLER_OUTCOME_WAIT_MAX_MS) continue;
+      this.awaitingOutcome.delete(pollerId);
+      this.inFlight.delete(pollerId);
+      if (going) {
+        this.logger.warn(
+          `[pollers] outcome not read poller=${pollerId} session=${session.id}: turn still running after ${Math.round(waited / 60_000)} min`,
+        );
+      } else {
+        try {
+          if (poller.notifyEachRun) this.notifyRun(poller, session, entry.afterMessageId);
+          this.recordOutcome(poller, session, entry.afterMessageId);
+        } catch (err) {
+          this.logger.warn(`[pollers] outcome failed poller=${pollerId}: ${errMessage(err)}`);
+        }
+      }
+      this.completeIfEnded(pollerId, session);
+    }
+  }
+
+  /** Close an active poller whose window has ended, instead of waiting a tick. */
+  private completeIfEnded(pollerId: string, session: PollerSessionLike): void {
+    const current = this.deps.store.get(pollerId);
+    if (
+      current?.status === 'active' &&
+      current.endsAt &&
+      this.now().getTime() >= Date.parse(current.endsAt)
+    ) {
+      this.complete(current, session, this.now());
+    }
+  }
+
+  /**
+   * Count a blocked run, or end a blocked streak on a normal one. Enough
+   * blocked runs in a row pause the poller: each further run would spend a
+   * turn on a check that can't succeed until the user acts.
+   */
+  private recordOutcome(
+    poller: SessionPoller,
+    session: PollerSessionLike,
+    afterMessageId: string | null,
+  ): void {
+    let reason: string | null = null;
+    try {
+      reason = this.deps.getRunBlockedReason?.(session.id, afterMessageId) ?? null;
+    } catch (err) {
+      this.logger.warn(`[pollers] outcome read failed poller=${poller.id}: ${errMessage(err)}`);
+      return;
+    }
+    if (!reason) {
+      this.deps.store.clearBlocked(poller.id);
+      return;
+    }
+    const blocked = this.deps.store.recordBlocked(poller.id, reason);
+    if (!blocked) return;
+    const streak = blocked.blockedRuns ?? 0;
+    this.logger.log(
+      `[pollers] blocked session=${session.id} poller=${poller.id} run=${blocked.runCount} streak=${streak}`,
+    );
+    if (streak < POLLER_BLOCKED_RUNS_BEFORE_PAUSE) {
+      this.emitUpdate(blocked);
+      return;
+    }
+    const paused = this.deps.store.pause(poller.id, reason, this.now());
+    if (!paused) return;
+    this.emitUpdate(paused);
+    const runs = `${streak} run${streak === 1 ? '' : 's'} in a row`;
+    try {
+      this.deps.persistSystemMessage?.(
+        session.id,
+        `Poller paused after ${runs} could not do the check: ${reason} Fix that, then press Resume on the poller banner.`,
+        { kind: 'session_poller_paused', pollerId: paused.id, reason },
+      );
+    } catch (err) {
+      this.logger.warn(`[pollers] system message failed: ${errMessage(err)}`);
+    }
+    this.notify(
+      paused,
+      session,
+      'paused',
+      `Poller paused: ${truncate(paused.task, 80)}`,
+      `${reason} Paused after ${runs} could not run. Fix that, then press Resume on the poller banner.`,
+    );
+  }
+
   private complete(poller: SessionPoller, session: PollerSessionLike, now: Date): void {
     const done = this.deps.store.finish(poller.id, 'completed', now);
     if (!done) return;
@@ -436,10 +660,14 @@ export class SessionPollerScheduler {
     }
   }
 
-  private notifyRun(poller: SessionPoller, session: PollerSessionLike): void {
+  private notifyRun(
+    poller: SessionPoller,
+    session: PollerSessionLike,
+    afterMessageId: string | null,
+  ): void {
     let preview: string | null = null;
     try {
-      preview = pollerReplyPreview(this.deps.getLatestAssistantText?.(session.id));
+      preview = pollerReplyPreview(this.deps.getLatestAssistantText?.(session.id, afterMessageId));
     } catch {
       preview = null;
     }
@@ -467,7 +695,7 @@ export class SessionPollerScheduler {
   private notify(
     poller: SessionPoller,
     session: PollerSessionLike,
-    kind: 'run' | 'skipped' | 'complete' | 'reminder',
+    kind: 'run' | 'skipped' | 'complete' | 'reminder' | 'paused',
     title: string,
     body: string,
   ): void {

@@ -134,6 +134,7 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'GET /api/sessions/:sessionId/pollers': 'local',
   'POST /api/sessions/:sessionId/pollers': 'local',
   'POST /api/sessions/:sessionId/pollers/:id/stop': 'local',
+  'POST /api/sessions/:sessionId/pollers/:id/resume': 'local',
 
   // Machine-owned: what the turn's agent stores on and reads from this server.
   'GET /api/sessions/:sessionId/artifacts': 'local',

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { Repeat, X } from 'lucide-react';
+import { Pause, Play, Repeat, X } from 'lucide-react';
 import { api } from '../utils/api';
 import {
   activeSessionPollers,
@@ -7,6 +7,7 @@ import {
   pollerBannerReducer,
   pollerBannerSummary,
   pollerMachineLine,
+  pollerPausedLine,
   SESSION_POLLER_REFRESH_MS,
   type SessionPoller,
 } from '@shared/utils/sessionPoller';
@@ -20,6 +21,7 @@ import { SESSION_POLLER_WS_EVENT, SESSION_POLLERS_RELOAD_EVENT } from '../utils/
 export default function SessionPollerBanner({ sessionId }: { sessionId: string }) {
   const [state, dispatch] = useReducer(pollerBannerReducer, EMPTY_POLLER_BANNER);
   const [stopping, setStopping] = useState<string | null>(null);
+  const [resuming, setResuming] = useState<string | null>(null);
   const [error, setError] = useState('');
   // One counter orders every write and list request (see pollerBannerReducer).
   const stamp = useRef(0);
@@ -96,6 +98,20 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string }
     }
   }
 
+  async function resume(poller: SessionPoller) {
+    const sid = sessionId;
+    setResuming(poller.id);
+    setError('');
+    try {
+      const body = await api.resumeSessionPoller(sid, poller.id);
+      if (body?.poller) write(sid, body.poller);
+    } catch (err: any) {
+      setError(err?.message || 'Could not resume the poller.');
+    } finally {
+      setResuming(null);
+    }
+  }
+
   if (!hasActive) return null;
 
   return (
@@ -105,12 +121,25 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string }
     >
       {active.map((p) => (
         <div key={p.id} role="status" className="flex items-center gap-2 text-sm min-w-0">
-          <Repeat size={14} className="text-sky-300 shrink-0 animate-pulse" />
+          {p.status === 'paused' ? (
+            <Pause size={14} className="text-amber-300 shrink-0" />
+          ) : (
+            <Repeat size={14} className="text-sky-300 shrink-0 animate-pulse" />
+          )}
           <div className="min-w-0 flex-1">
             <div className="truncate text-sky-100" title={p.task}>
-              <span className="font-medium">Poller running:</span> {p.task}
+              <span className="font-medium">
+                {p.status === 'paused' ? 'Poller paused:' : 'Poller running:'}
+              </span>{' '}
+              {p.task}
             </div>
-            <div className="truncate text-xs text-sky-100/70">{pollerBannerSummary(p)}</div>
+            {p.status === 'paused' ? (
+              <div className="text-xs text-amber-200" title={pollerPausedLine(p) ?? undefined}>
+                {pollerPausedLine(p)}
+              </div>
+            ) : (
+              <div className="truncate text-xs text-sky-100/70">{pollerBannerSummary(p)}</div>
+            )}
             {pollerMachineLine(p) && (
               <div
                 className={`truncate text-xs ${p.machine?.online === false ? 'text-amber-200' : 'text-sky-100/70'}`}
@@ -119,6 +148,17 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string }
               </div>
             )}
           </div>
+          {p.status === 'paused' && (
+            <button
+              type="button"
+              onClick={() => resume(p)}
+              disabled={resuming === p.id}
+              className="shrink-0 inline-flex items-center gap-1 rounded-md border border-amber-600/60 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-900/40 disabled:opacity-50"
+            >
+              <Play size={12} />
+              {resuming === p.id ? 'Resuming...' : 'Resume'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => cancel(p)}

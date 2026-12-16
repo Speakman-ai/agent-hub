@@ -22054,8 +22054,10 @@ components:
           type: string
           enum:
             - active
+            - paused
             - completed
             - cancelled
+          description: "`paused` when runs in a row reported the task cannot be done; it waits for Resume."
         runCount:
           type: integer
         startedAt:
@@ -22083,6 +22085,16 @@ components:
           type: string
           nullable: true
           description: Why the most recent run was skipped.
+        blockedRuns:
+          type: integer
+          description: Runs in a row that reported the task cannot be done. A normal run resets it.
+        lastBlockedReason:
+          type: string
+          nullable: true
+          description: What the most recent blocked run said stops it.
+        pausedAt:
+          type: string
+          nullable: true
         machine:
           type: object
           nullable: true
@@ -76452,6 +76464,57 @@ paths:
                   - poller
         "404":
           description: Session or poller not found
+  /api/sessions/{sessionId}/pollers/{id}/resume:
+    post:
+      summary: Resume a paused session poller
+      description: Restarts a poller that paused itself after blocked runs. The blocked count resets and the next check runs right away.
+      tags:
+        - Sessions
+      parameters:
+        - schema:
+            type: string
+            description: Chat session id.
+          required: true
+          description: Chat session id.
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+            description: Session poller id.
+          required: true
+          description: Session poller id.
+          name: id
+          in: path
+      responses:
+        "200":
+          description: The poller, active again.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  poller:
+                    $ref: "#/components/schemas/SessionPoller"
+                required:
+                  - poller
+        "403":
+          description: The session runs on a machine and the caller is not its owner. Only the owner can resume a poller there.
+        "404":
+          description: Session or poller not found
+        "409":
+          description: The poller is not paused.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  poller:
+                    $ref: "#/components/schemas/SessionPoller"
+                required:
+                  - error
+                  - poller
   /api/sessions/{sessionId}/sidebar:
     get:
       tags:
