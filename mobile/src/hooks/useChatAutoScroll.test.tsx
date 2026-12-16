@@ -11,7 +11,7 @@ const {
   INITIAL_AUTO_SCROLL,
   autoScrollAction,
   isNearEnd,
-  lastUserMessageId,
+  userMessageAppended,
   markFocusReached,
   reconcileAutoScroll,
   useChatAutoScroll,
@@ -89,9 +89,14 @@ const list = {
   scroll: null as null | ReturnType<typeof useChatAutoScroll>,
 };
 
-type Props = { v: AutoScrollView; messages: unknown; streaming?: unknown };
+type Props = {
+  v: AutoScrollView;
+  messages: unknown;
+  streaming?: unknown;
+  onReachTop?: () => void;
+};
 
-function Chat({ v, messages, streaming = null }: Props) {
+function Chat({ v, messages, streaming = null, onReachTop }: Props) {
   const scroll = useChatAutoScroll(
     v,
     {
@@ -113,6 +118,7 @@ function Chat({ v, messages, streaming = null }: Props) {
       },
     },
     { messages, thinking: null, streaming },
+    { onReachTop },
   );
   list.handler = scroll.onScrollToIndexFailed;
   list.scroll = scroll;
@@ -206,7 +212,7 @@ describe('useChatAutoScroll', () => {
     },
   });
   const chat = (over: Partial<AutoScrollView> = {}) =>
-    view({ focusKey: null, focusIndex: -1, followKey: 'u1', ...over });
+    view({ focusKey: null, focusIndex: -1, ...over });
 
   it('stops following while the user reads up, and resumes at the bottom', async () => {
     await render({ v: chat(), messages: ['a'], streaming: 'x' });
@@ -233,14 +239,17 @@ describe('useChatAutoScroll', () => {
     expect(list.log).toEqual(['end:jump']);
   });
 
+  const row = (id: string, role = 'assistant') => ({ id, role });
+
   it('follows again when the user sends a message or the chat changes', async () => {
-    await render({ v: chat(), messages: ['a'] });
+    const before = [row('a')];
+    await render({ v: chat({ count: 1 }), messages: before });
     await advance(1000);
     await act(async () => list.scroll!.onScrollBeginDrag());
     await act(async () => list.scroll!.onScrollEndDrag(at(0)));
     await advance(1000);
     list.log.length = 0;
-    await render({ v: chat({ count: 3, followKey: 'u2' }), messages: ['a', 'u2', 'r'] });
+    await render({ v: chat({ count: 3 }), messages: [row('a'), row('u2', 'user'), row('r')] });
     await advance(1000);
     expect(list.log).toEqual(['end', 'end']);
 
@@ -249,11 +258,94 @@ describe('useChatAutoScroll', () => {
     await advance(1000);
     list.log.length = 0;
     await render({
-      v: chat({ count: 3, followKey: 'u2', sessionId: 'hub-2' }),
-      messages: ['a', 'u2', 'r'],
+      v: chat({ count: 3, sessionId: 'hub-2' }),
+      messages: [row('a'), row('u2', 'user'), row('r')],
     });
     await advance(1000);
+    // A chat opened for the first time jumps to its end instead of animating.
+    expect(list.log).toEqual(['end:jump', 'end:jump']);
+  });
+
+  it('keeps a reader who scrolled up in place when older pages bring user messages', async () => {
+    // The newest page has no user message at all.
+    const newest = [row('s1', 'system'), row('a1'), row('a2')];
+    await render({ v: chat({ count: 3 }), messages: newest });
+    await advance(1000);
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await act(async () => list.scroll!.onScrollEndDrag(at(100)));
+    await advance(1000);
+    list.log.length = 0;
+    const older = [row('u0', 'user'), row('a0')];
+    await render({ v: chat({ count: 5 }), messages: [...older, ...newest] });
+    await advance(1000);
+    // A reply arrives after the drag has settled.
+    await render({ v: chat({ count: 6 }), messages: [...older, ...newest, row('a3')] });
+    await advance(1000);
+    await act(async () => list.scroll!.onContentSizeChange());
+    expect(list.log).toEqual([]);
+  });
+
+  it('opens a thread at its end without animating, then animates new messages', async () => {
+    // Messages are cleared on a switch, then the newest page arrives.
+    await render({ v: chat({ count: 0, hasContent: false }), messages: [] });
+    await advance(1000);
+    await render({ v: chat({ count: 40 }), messages: 40 });
+    await advance(1000);
+    expect(list.log).toEqual(['end:jump', 'end:jump']);
+    list.log.length = 0;
+    await render({ v: chat({ count: 41 }), messages: 41 });
+    await advance(1000);
     expect(list.log).toEqual(['end', 'end']);
+  });
+
+  const layout = (height: number) => ({ nativeEvent: { layout: { height } } });
+
+  it('keeps a reader at the bottom when the keyboard shrinks the list', async () => {
+    await render({ v: chat(), messages: ['a'] });
+    await advance(1000);
+    await act(async () => list.scroll!.onLayout(layout(700)));
+    list.log.length = 0;
+    // Keyboard opens, then closes.
+    await act(async () => list.scroll!.onLayout(layout(400)));
+    await act(async () => list.scroll!.onLayout(layout(700)));
+    expect(list.log).toEqual(['end:jump', 'end:jump']);
+    // A layout pass at the same height is not a resize.
+    list.log.length = 0;
+    await act(async () => list.scroll!.onLayout(layout(700)));
+    expect(list.log).toEqual([]);
+  });
+
+  it('does not move a reader who scrolled up when the keyboard opens', async () => {
+    await render({ v: chat(), messages: ['a'] });
+    await advance(1000);
+    await act(async () => list.scroll!.onLayout(layout(700)));
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await act(async () => list.scroll!.onScrollEndDrag(at(200)));
+    await advance(1000);
+    list.log.length = 0;
+    await act(async () => list.scroll!.onLayout(layout(400)));
+    expect(list.log).toEqual([]);
+  });
+
+  it('asks for older messages only when the reader scrolls near the top', async () => {
+    const onReachTop = vi.fn();
+    await render({ v: chat(), messages: ['a'], onReachTop });
+    await advance(1000);
+    // Programmatic positions near the top (a fresh list at offset 0) do not count.
+    await act(async () => list.scroll!.onScroll(at(0)));
+    expect(onReachTop).not.toHaveBeenCalled();
+    // The reader drags up to the top.
+    await act(async () => list.scroll!.onScrollBeginDrag());
+    await act(async () => list.scroll!.onScroll(at(900)));
+    expect(onReachTop).not.toHaveBeenCalled();
+    await act(async () => list.scroll!.onScroll(at(300)));
+    expect(onReachTop).toHaveBeenCalledTimes(1);
+    await act(async () => list.scroll!.onScrollEndDrag(at(300)));
+    await advance(1000);
+    // Web: a wheel scroll up into the top band.
+    await act(async () => list.scroll!.onScroll(at(800)));
+    await act(async () => list.scroll!.onScroll(at(200)));
+    expect(onReachTop).toHaveBeenCalledTimes(2);
   });
 
   it('stops following on web, where scrolling sends onScroll without gesture events', async () => {
@@ -363,14 +455,20 @@ describe('follow helpers', () => {
     expect(isNearEnd(m(1000))).toBe(false);
   });
 
-  it('finds the last message the user sent', () => {
-    expect(
-      lastUserMessageId([
-        { id: 1, role: 'user' },
-        { id: 2, role: 'assistant' },
-      ]),
-    ).toBe('1');
-    expect(lastUserMessageId([{ id: 2, role: 'assistant' }])).toBeNull();
-    expect(lastUserMessageId(null)).toBeNull();
+  it('counts a user message only when it lands at the end', () => {
+    const a = { id: 'a', role: 'assistant' };
+    const u = { id: 'u', role: 'user' };
+    const q = { id: 'q', role: 'user' };
+    const r = { id: 'r', role: 'assistant' };
+    // Sent.
+    expect(userMessageAppended([a], [a, u])).toBe(true);
+    // A reply, or an older page with a user message prepended.
+    expect(userMessageAppended([a, u], [a, u, r])).toBe(false);
+    expect(userMessageAppended([a], [u, r, a])).toBe(false);
+    // A queued prompt promoted past the reply.
+    expect(userMessageAppended([q, a], [a, q])).toBe(true);
+    // Unchanged, or not message arrays.
+    expect(userMessageAppended([a, u], [a, u])).toBe(false);
+    expect(userMessageAppended(null, [u])).toBe(false);
   });
 });

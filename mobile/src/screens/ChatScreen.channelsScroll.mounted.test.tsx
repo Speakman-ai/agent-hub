@@ -13,6 +13,7 @@ vi.mock('react-native', () => {
     View: passthrough('View'),
     Text: passthrough('Text'),
     FlatList: passthrough('FlatList'),
+    ActivityIndicator: passthrough('ActivityIndicator'),
     ScrollView: passthrough('ScrollView'),
     TouchableOpacity: passthrough('TouchableOpacity'),
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 },
@@ -221,6 +222,185 @@ describe('ChatScreen push scroll in Channels', () => {
     list.scrollToEnd.mockClear();
     renderer.root.find((n: any) => n.type === 'FlatList').props.onContentSizeChange();
     expect(list.scrollToEnd).toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('jumps a switched-to session to its end even if the old transcript showed under it first', async () => {
+    vi.useFakeTimers();
+    const app = appState as any;
+    app.activeSessionId = 'hub-a';
+    app.messages = [msg('a1', 'hub-a'), msg('a2', 'hub-a')];
+    const view = () =>
+      React.createElement(ChatScreen as any, { embedded: true, simple: true, channels: true });
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    await act(async () => {
+      renderer = TestRenderer.create(view(), {
+        createNodeMock: (el: any) => (el.type === 'FlatList' ? list : null),
+      });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    const step = async (sessionId: string, messages: any[]) => {
+      app.activeSessionId = sessionId;
+      app.messages = messages;
+      await act(async () => {
+        renderer.update(view());
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+    };
+    list.scrollToEnd.mockClear();
+    // One render with the previous session's rows under the new id, then the
+    // cleared transcript, then the new session's newest page.
+    await step('hub-b', [msg('a1', 'hub-a'), msg('a2', 'hub-a')]);
+    await step('hub-b', []);
+    list.scrollToEnd.mockClear();
+    await step('hub-b', [msg('b1', 'hub-b'), msg('b2', 'hub-b'), msg('b3', 'hub-b')]);
+    expect(list.scrollToEnd).toHaveBeenCalled();
+    for (const [arg] of list.scrollToEnd.mock.calls) expect(arg).toEqual({ animated: false });
+    // A new message after that animates in.
+    list.scrollToEnd.mockClear();
+    await step('hub-b', [
+      msg('b1', 'hub-b'),
+      msg('b2', 'hub-b'),
+      msg('b3', 'hub-b'),
+      msg('b4', 'hub-b'),
+    ]);
+    expect(list.scrollToEnd).toHaveBeenCalledWith({ animated: true });
+    renderer.unmount();
+  });
+
+  it('loads back to a pushed message outside the loaded page, then jumps to it', async () => {
+    vi.useFakeTimers();
+    const app = appState as any;
+    app.activeSessionId = 'hub-p';
+    app.messages = [msg('n1', 'hub-p'), msg('n2', 'hub-p')];
+    app.olderMessages = { hasMore: true, loading: false };
+    const loadMessagesThrough = vi.fn(async () => {
+      app.messages = [msg('old', 'hub-p'), msg('target', 'hub-p'), ...app.messages];
+      return true;
+    });
+    app.loadMessagesThrough = loadMessagesThrough;
+    list.scrollToIndex.mockClear();
+    const view = () =>
+      React.createElement(ChatScreen as any, {
+        embedded: true,
+        simple: true,
+        channels: true,
+        focusMessageId: 'target',
+        focusRequest: 7,
+      });
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    await act(async () => {
+      renderer = TestRenderer.create(view(), {
+        createNodeMock: (el: any) => (el.type === 'FlatList' ? list : null),
+      });
+    });
+    expect(loadMessagesThrough).toHaveBeenCalledWith('target');
+    await act(async () => {
+      renderer.update(view());
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(list.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+    expect(loadMessagesThrough).toHaveBeenCalledTimes(1);
+    delete app.olderMessages;
+    delete app.loadMessagesThrough;
+    renderer.unmount();
+  });
+
+  it('looks up a pushed message once, without retrying after a failure', async () => {
+    const app = appState as any;
+    app.activeSessionId = 'hub-r';
+    app.messages = [msg('n1', 'hub-r')];
+    app.olderMessages = { hasMore: true, loading: false };
+    const loadMessagesThrough = vi.fn(async () => 'failed');
+    app.loadMessagesThrough = loadMessagesThrough;
+    const view = (focusRequest: number) =>
+      React.createElement(ChatScreen as any, {
+        embedded: true,
+        simple: true,
+        channels: true,
+        focusMessageId: 'gone',
+        focusRequest,
+      });
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    await act(async () => {
+      renderer = TestRenderer.create(view(9), {
+        createNodeMock: (el: any) => (el.type === 'FlatList' ? list : null),
+      });
+    });
+    // Loading state flips and new messages arrive: still one lookup.
+    for (let i = 0; i < 4; i += 1) {
+      app.olderMessages = { hasMore: true, loading: i % 2 === 0 };
+      app.messages = [...app.messages, msg(`x${i}`, 'hub-r')];
+      await act(async () => {
+        renderer.update(view(9));
+      });
+    }
+    expect(loadMessagesThrough).toHaveBeenCalledTimes(1);
+    // The same message pushed again is a new lookup.
+    await act(async () => {
+      renderer.update(view(10));
+    });
+    expect(loadMessagesThrough).toHaveBeenCalledTimes(2);
+    delete app.olderMessages;
+    delete app.loadMessagesThrough;
+    renderer.unmount();
+  });
+
+  it('keeps the reading position for older pages and loads them on a scroll to the top', async () => {
+    vi.useFakeTimers();
+    const app = appState as any;
+    const loadOlderMessages = vi.fn();
+    app.activeSessionId = 'hub-3';
+    app.messages = [msg('a', 'hub-3'), msg('b', 'hub-3')];
+    app.olderMessages = { hasMore: true, loading: false };
+    app.loadOlderMessages = loadOlderMessages;
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        React.createElement(ChatScreen as any, { embedded: true, simple: true, channels: true }),
+        { createNodeMock: (el: any) => (el.type === 'FlatList' ? list : null) },
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    const flatList = renderer.root.find((n: any) => n.type === 'FlatList');
+    expect(flatList.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+    expect(typeof flatList.props.onLayout).toBe('function');
+    // No list header: iOS would anchor a prepend to it instead of the message being read.
+    expect(flatList.props.ListHeaderComponent).toBeUndefined();
+    expect(renderer.root.findAll((n: any) => n.props.testID === 'chat-older-messages')).toEqual([]);
+    const at = (y: number) => ({
+      nativeEvent: {
+        contentOffset: { y },
+        contentSize: { height: 3000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    await act(async () => {
+      flatList.props.onScrollBeginDrag();
+      flatList.props.onScroll(at(100));
+    });
+    expect(loadOlderMessages).toHaveBeenCalled();
+    app.olderMessages = { hasMore: true, loading: true };
+    await act(async () => {
+      renderer.update(
+        React.createElement(ChatScreen as any, { embedded: true, simple: true, channels: true }),
+      );
+    });
+    const spinner = renderer.root.find((n: any) => n.props.testID === 'chat-older-messages');
+    expect(spinner.props.pointerEvents).toBe('none');
+    expect(renderer.root.find((n: any) => n.type === 'FlatList').props.ListHeaderComponent).toBe(
+      undefined,
+    );
+    delete app.olderMessages;
+    delete app.loadOlderMessages;
     renderer.unmount();
   });
 

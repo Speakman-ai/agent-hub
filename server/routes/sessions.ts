@@ -96,6 +96,7 @@ import {
 } from '../session-messages-response.js';
 import {
   isPaginatedMessagesQuery,
+  isStrictCursorQuery,
   parseBeforeMessageId,
   parseMessagesPageSize,
   toAscendingPage,
@@ -1063,6 +1064,16 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     if (isPaginatedMessagesQuery(req.query)) {
       const pageSize = parseMessagesPageSize(req.query.limit);
       const before = parseBeforeMessageId(req.query.before);
+      // An unknown cursor (a message deleted since the client loaded it)
+      // otherwise reads as an empty page, the same as the start of history.
+      // Callers that page backwards can opt into telling the two apart.
+      if (before !== null && isStrictCursorQuery(req.query)) {
+        const cursor = stmts.getMessageById.get(before) as MessageRow | undefined;
+        if (!cursor || cursor.session_id !== sid) {
+          res.status(404).json({ error: 'Cursor message not found', code: 'cursor_not_found' });
+          return;
+        }
+      }
       const rowsDesc = (
         before !== null
           ? stmts.getMessagesPageBeforeId.all(sid, before, sid, pageSize)

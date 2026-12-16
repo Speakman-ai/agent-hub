@@ -21,8 +21,6 @@ export type AutoScrollView = {
   nonce: number;
   /** Something to scroll to (messages, thinking, streaming, an interrupt). */
   hasContent: boolean;
-  /** Latest message the user sent; a new one brings the chat back to the end. */
-  followKey?: string | null;
 };
 
 /**
@@ -82,17 +80,36 @@ export function autoScrollAction(
   return view.hasContent && following ? { kind: 'end' } : { kind: 'none' };
 }
 
-/** Id of the last message the user sent, or null. */
-export function lastUserMessageId(
-  messages: ReadonlyArray<{ id?: unknown; role?: unknown }> | null | undefined,
-): string | null {
-  if (!messages) return null;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (m?.role === 'user' && m.id != null) return String(m.id);
-  }
-  return null;
+type Row = { id?: unknown; role?: unknown } | null | undefined;
+
+/**
+ * Whether `next` ends with a user message that `prev` did not end with: one
+ * the user just sent, or a queued prompt promoted to the end. Rows prepended
+ * from older pages never count, wherever their user messages are.
+ *
+ * The tail is the run of rows after the last row that kept its place: rows
+ * that are new, or that moved past a row they used to come before.
+ */
+export function userMessageAppended(prev: unknown, next: unknown): boolean {
+  if (!Array.isArray(prev) || !Array.isArray(next)) return false;
+  const prevIndex = new Map<unknown, number>();
+  (prev as Row[]).forEach((m, i) => {
+    if (m?.id != null) prevIndex.set(m.id, i);
+  });
+  let tailStart = 0;
+  let highest = -1;
+  (next as Row[]).forEach((m, i) => {
+    const at = m?.id != null ? prevIndex.get(m.id) : undefined;
+    if (at !== undefined && at > highest) {
+      highest = at;
+      tailStart = i + 1;
+    }
+  });
+  return (next as Row[]).slice(tailStart).some((m) => m?.role === 'user');
 }
+
+/** Within this many points of the top, a user scroll asks for older messages. */
+export const LOAD_OLDER_THRESHOLD_PX = 400;
 
 /** Within this many points of the bottom counts as reading the latest. */
 export const FOLLOW_THRESHOLD_PX = 80;
@@ -131,8 +148,13 @@ export function useChatAutoScroll(
   list: AutoScrollList,
   /** Changes that start a scroll pass besides the view's own fields. */
   triggers: { messages: unknown; thinking: unknown; streaming: unknown },
+  options: {
+    /** The reader scrolled near the top: load older messages. Never called for the hook's own scrolls. */
+    onReachTop?: () => void;
+  } = {},
 ): {
   onContentSizeChange: () => void;
+  onLayout: (e: { nativeEvent: { layout: { height: number } } }) => void;
   onScrollToIndexFailed: (info: ScrollToIndexFailure) => void;
   onScroll: (e: { nativeEvent: ScrollMetrics }) => void;
   onScrollBeginDrag: () => void;
@@ -157,6 +179,12 @@ export function useChatAutoScroll(
   const momentumRef = useRef(false);
   const streamingRef = useRef(false);
   streamingRef.current = !!triggers.streaming;
+  const onReachTopRef = useRef(options.onReachTop);
+  onReachTopRef.current = options.onReachTop;
+  // Session whose transcript has been brought to the end once. Until then
+  // end-scrolls jump: animating from the top of a freshly opened thread
+  // through rows that are still measuring is the snap the reader sees.
+  const positionedRef = useRef<string | null | undefined>(undefined);
 
   // Scroll events carry no origin. The hook's own end-scrolls only move down;
   // its push jumps (and their offset fallback) can move up, so events are
@@ -188,7 +216,7 @@ export function useChatAutoScroll(
   }, []);
 
   const run = useCallback(
-    (immediate: boolean) => {
+    (immediate: boolean, animate = true) => {
       const current = viewRef.current;
       stateRef.current = reconcileAutoScroll(stateRef.current, current);
       const userScrolling = touchingRef.current || momentumRef.current;
@@ -199,7 +227,9 @@ export function useChatAutoScroll(
       );
       if (action.kind === 'end') {
         // Animated scrolls restarted on every streamed chunk overlap and bounce.
-        listRef.current.scrollToEnd(!immediate && current.nonce === 0 && !streamingRef.current);
+        listRef.current.scrollToEnd(
+          animate && !immediate && current.nonce === 0 && !streamingRef.current,
+        );
         return 'done' as const;
       }
       if (action.kind !== 'focus' || immediate) return 'done' as const;
@@ -225,14 +255,14 @@ export function useChatAutoScroll(
   );
 
   const schedule = useCallback(
-    (delays: readonly number[]) => {
+    (delays: readonly number[], animate: boolean) => {
       clear();
       for (const delay of delays) {
         const timer = setTimeout(() => {
           timersRef.current.delete(timer);
           // A failed jump retries on its own; later timers of this pass would
           // only repeat it before the rows on the way are measured.
-          if (run(false) === 'retry') schedule([RETRY_MS]);
+          if (run(false, animate) === 'retry') schedule([RETRY_MS], animate);
         }, delay);
         timersRef.current.add(timer);
       }
@@ -240,20 +270,25 @@ export function useChatAutoScroll(
     [clear, run],
   );
 
-  const { sessionId, focusKey, focusIndex, count, nonce, followKey } = view;
+  const { sessionId, focusKey, focusIndex, count, nonce } = view;
   const { messages, thinking, streaming } = triggers;
-  const resumeRef = useRef({ sessionId, nonce, followKey });
+  const resumeRef = useRef({ sessionId, nonce, messages });
   const resume = resumeRef.current;
   if (
     resume.sessionId !== sessionId ||
     resume.nonce !== nonce ||
-    (resume.followKey !== followKey && followKey != null)
+    (resume.messages !== messages && userMessageAppended(resume.messages, messages))
   ) {
     followingRef.current = true;
   }
-  resumeRef.current = { sessionId, nonce, followKey };
+  resumeRef.current = { sessionId, nonce, messages };
   useEffect(() => {
-    schedule(END_DELAYS_MS);
+    // An empty transcript (a switch clears it before the newest page loads)
+    // starts positioning over, so the page that follows jumps to its end.
+    if (count === 0) positionedRef.current = undefined;
+    const positioned = positionedRef.current === sessionId;
+    if (count > 0) positionedRef.current = sessionId;
+    schedule(END_DELAYS_MS, positioned);
     return clear;
   }, [
     schedule,
@@ -273,6 +308,20 @@ export function useChatAutoScroll(
     run(true);
   }, [run]);
 
+  // The list's own height changed: the keyboard or the preview opened or
+  // closed. A reader at the bottom stays there; a reader who scrolled up keeps
+  // the same offset, so the rows they are reading do not move.
+  const layoutHeightRef = useRef<number | null>(null);
+  const onLayout = useCallback(
+    (e: { nativeEvent: { layout: { height: number } } }) => {
+      const height = e.nativeEvent.layout.height;
+      const previous = layoutHeightRef.current;
+      layoutHeightRef.current = height;
+      if (previous != null && Math.abs(previous - height) >= 1) run(true);
+    },
+    [run],
+  );
+
   const onScrollToIndexFailed = useCallback((info: ScrollToIndexFailure) => {
     // Other scrolls (the timeline panel) fail quietly, as they always have.
     if (!attemptingRef.current) return;
@@ -286,8 +335,10 @@ export function useChatAutoScroll(
       const m = e.nativeEvent;
       const previous = lastOffsetRef.current;
       lastOffsetRef.current = m.contentOffset.y;
+      const nearTop = m.contentOffset.y <= LOAD_OLDER_THRESHOLD_PX;
       if (touchingRef.current || momentumRef.current) {
         followingRef.current = isNearEnd(m);
+        if (nearTop) onReachTopRef.current?.();
         return;
       }
       // No gesture callbacks: Expo web (wheel, trackpad, scrollbar, touch)
@@ -297,7 +348,10 @@ export function useChatAutoScroll(
         return;
       }
       if (isNearEnd(m)) followingRef.current = true;
-      else if (previous != null && m.contentOffset.y < previous - 1) followingRef.current = false;
+      else if (previous != null && m.contentOffset.y < previous - 1) {
+        followingRef.current = false;
+        if (nearTop) onReachTopRef.current?.();
+      }
     },
     [armOwnJumpSettle],
   );
@@ -349,6 +403,7 @@ export function useChatAutoScroll(
 
   return {
     onContentSizeChange,
+    onLayout,
     onScrollToIndexFailed,
     onScroll,
     onScrollBeginDrag,

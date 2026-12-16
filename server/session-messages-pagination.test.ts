@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  isStrictCursorQuery,
   DEFAULT_MESSAGES_PAGE_SIZE,
   MAX_MESSAGES_PAGE_SIZE,
   isPaginatedMessagesQuery,
@@ -88,5 +89,14 @@ describe('toAscendingPage', () => {
 
   it('handles an empty page', () => {
     expect(toAscendingPage([])).toEqual([]);
+  });
+});
+
+describe('isStrictCursorQuery', () => {
+  it('opts in only on an explicit flag', () => {
+    expect(isStrictCursorQuery({ strictCursor: '1' })).toBe(true);
+    expect(isStrictCursorQuery({ strictCursor: 'true' })).toBe(true);
+    expect(isStrictCursorQuery({ strictCursor: '0' })).toBe(false);
+    expect(isStrictCursorQuery({})).toBe(false);
   });
 });
