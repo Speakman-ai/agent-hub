@@ -170,6 +170,8 @@ describe('ChannelsScreen', () => {
     expect(app.handleOpenHandoffSession).toHaveBeenCalledWith('__hub_assistant__', 'hub-1');
     expect(chatProps.last).toMatchObject({ channels: true, simpleServer: true });
     expect(chatProps.last).not.toHaveProperty('onClearChat');
+    // Channels has no Actions button.
+    expect(chatProps.last.actionsMenu).toBe(false);
     expect(allText(renderer)).not.toContain('Server Agent');
     // Work has unread, so the hamburger shows it.
     expect(has(renderer, 'channels-menu-unread')).toBe(true);
