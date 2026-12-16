@@ -11,7 +11,9 @@ import {
   hubComposeProjectSessionPrefix,
   makeSessionLivenessCheck,
   reapComposeStack,
+  sessionLabelValue,
   sweepOrphanedComposeStacks,
+  sweepSessionLabelledResources,
 } from './compose-stack-reaper.js';
 
 const ok = (stdout = ''): DockerRunResult => ({ ok: true, stdout, stderr: '' });
@@ -24,6 +26,16 @@ function makeRun(respond: (argv: string[]) => DockerRunResult) {
     return respond(argv);
   };
   return { run, calls };
+}
+
+/** Docker output for `jsonRowFormat`: one JSON row per [id, label] pair. */
+function rows(...pairs: Array<[string, string]>): DockerRunResult {
+  return ok(pairs.map(([id, label]) => JSON.stringify({ id, label }) + '\n').join(''));
+}
+
+/** Rows for the compose sweep, which only reads the label. */
+function labels(...values: string[]): DockerRunResult {
+  return rows(...values.map((label, i): [string, string] => [`r${i}`, label]));
 }
 
 const FILTER = 'label=com.docker.compose.project=session-dfcb608c';
@@ -175,10 +187,11 @@ describe('sweepOrphanedComposeStacks', () => {
     // foreign compose project that must never be touched.
     const { run, calls } = makeRun((argv) => {
       const format = argv.includes('--format');
-      if (format && argv[1] === 'ps') return ok('session-7fb56e7f\nsession-7fb56e7f\nbackend\n');
+      if (format && argv[1] === 'ps')
+        return labels('session-7fb56e7f', 'session-7fb56e7f', 'backend');
       if (format && argv[1] === 'network')
-        return ok('session-0e9fb5c2\nsession-7fb56e7f\nbackend\n');
-      if (format && argv[1] === 'volume') return ok('session-dfcb608c\nbackend\n');
+        return labels('session-0e9fb5c2', 'session-7fb56e7f', 'backend');
+      if (format && argv[1] === 'volume') return labels('session-dfcb608c', 'backend');
       if (argv.includes('label=com.docker.compose.project=session-dfcb608c')) {
         if (argv[1] === 'volume' && argv[2] === 'ls')
           return ok('session-dfcb608c_preview-postgres-data\n');
@@ -223,7 +236,7 @@ describe('sweepOrphanedComposeStacks', () => {
     const warnings: string[] = [];
     const { run } = makeRun((argv) => {
       if (argv.includes('--format') && argv[1] === 'ps') return fail('daemon unreachable');
-      if (argv.includes('--format')) return ok('session-dfcb608c\n');
+      if (argv.includes('--format')) return labels('session-dfcb608c');
       return ok('');
     });
     const result = await sweepOrphanedComposeStacks({
@@ -253,5 +266,141 @@ describe('makeSessionLivenessCheck', () => {
     expect(isLive('7fb56e7f')).toBe(true);
     expect(isLive('dfcb608c')).toBe(false);
     expect(isLive('0e9fb5c2')).toBe(false);
+  });
+});
+
+describe('sweepSessionLabelledResources', () => {
+  const DEAD = '0a1b2c3d-1111-2222-3333-444455556666';
+  const LIVE = 'feedbeef-1111-2222-3333-444455556666';
+
+  it('removes plain docker run resources of ended sessions and keeps live ones', async () => {
+    const { run, calls } = makeRun((argv) => {
+      if (argv[1] === 'ps')
+        return rows(
+          ['c-dead', DEAD],
+          ['c-live', LIVE],
+          ['c-prefix', '0a1b2c3d'],
+          ['c-junk', 'not-a-session'],
+        );
+      if (argv[1] === 'network' && argv[2] === 'ls') return rows(['n-dead', DEAD]);
+      if (argv[1] === 'volume' && argv[2] === 'ls')
+        return rows(['v-dead', DEAD], ['v-live', 'feedbeef']);
+      return ok();
+    });
+    const asked: string[] = [];
+    const result = await sweepSessionLabelledResources({
+      run,
+      isSessionLive: (id) => {
+        asked.push(id);
+        return id.startsWith('feedbeef');
+      },
+      log: () => {},
+      warn: () => {},
+    });
+
+    const removed = calls.filter((c) => c.includes('rm')).map((c) => c[c.length - 1]);
+    expect(removed).toEqual(['c-dead', 'c-prefix', 'n-dead', 'v-dead']);
+    expect(calls.find((c) => c.includes('c-dead'))).toEqual(['docker', 'rm', '-f', '-v', 'c-dead']);
+    expect(calls[0]).toContain('label=agent-hub.session');
+    expect(result).toMatchObject({
+      containersRemoved: 2,
+      networksRemoved: 1,
+      volumesRemoved: 1,
+      skippedLive: 2,
+      errors: [],
+    });
+    expect(asked.filter((id) => id === DEAD)).toHaveLength(3);
+  });
+
+  it('stops removing resources of a session restored mid-sweep', async () => {
+    let restored = false;
+    const { run, calls } = makeRun((argv) => {
+      if (argv[1] === 'ps') return rows(['c1', DEAD], ['c2', DEAD]);
+      if (argv[1] === 'network' && argv[2] === 'ls') return rows(['n1', DEAD]);
+      if (argv[1] === 'volume' && argv[2] === 'ls') return rows(['v1', DEAD]);
+      // The session is restored while the first removal is in flight.
+      if (argv[1] === 'rm' && argv[4] === 'c1') restored = true;
+      return ok();
+    });
+    const result = await sweepSessionLabelledResources({
+      run,
+      isSessionLive: () => restored,
+      log: () => {},
+      warn: () => {},
+    });
+    const removed = calls.filter((c) => c.includes('rm')).map((c) => c[c.length - 1]);
+    expect(removed).toEqual(['c1']);
+    expect(result).toMatchObject({ containersRemoved: 1, skippedLive: 3 });
+  });
+
+  it('records failures and keeps sweeping the other kinds', async () => {
+    const { run } = makeRun((argv) => {
+      if (argv[1] === 'ps') return fail('daemon down');
+      if (argv[1] === 'volume' && argv[2] === 'ls') return rows(['v1', DEAD]);
+      if (argv[1] === 'volume' && argv[2] === 'rm') return fail('volume is in use');
+      return ok();
+    });
+    const result = await sweepSessionLabelledResources({
+      run,
+      isSessionLive: () => false,
+      log: () => {},
+      warn: () => {},
+    });
+    expect(result.errors).toEqual([
+      'list containers failed: daemon down',
+      'rm volumes v1 failed: volume is in use',
+    ]);
+    expect(result.volumesRemoved).toBe(0);
+  });
+
+  it('ignores labels whose value carries a tab or newline', async () => {
+    const { run, calls } = makeRun((argv) => {
+      if (argv[1] === 'ps')
+        return rows(['c1', '0a1b2c3d\tgarbage'], ['c2', `${DEAD}\nc9\t0a1b2c3d`]);
+      if (argv[1] === 'network' && argv[2] === 'ls') return rows(['n1', '0a1b2c3d\n']);
+      // A raw tab-separated line (not a JSON row) is never acted on either.
+      if (argv[1] === 'volume' && argv[2] === 'ls') return ok(`v1\t${DEAD}\n`);
+      return ok();
+    });
+    const result = await sweepSessionLabelledResources({
+      run,
+      isSessionLive: () => false,
+      log: () => {},
+      warn: () => {},
+    });
+    expect(calls.filter((c) => c.includes('rm'))).toEqual([]);
+    expect(calls[0].at(-1)).toBe(
+      '{"id":{{json .ID}},"label":{{json (.Label "agent-hub.session")}}}',
+    );
+    expect(result).toMatchObject({ containersRemoved: 0, networksRemoved: 0, volumesRemoved: 0 });
+  });
+
+  it('accepts only a session id or its 8-hex prefix as the label value', () => {
+    expect(sessionLabelValue(DEAD)).toBe(DEAD);
+    expect(sessionLabelValue('0a1b2c3d')).toBe('0a1b2c3d');
+    for (const bad of [
+      '',
+      ` ${DEAD}`,
+      `${DEAD}\n`,
+      DEAD.toUpperCase(),
+      'session-0a1b2c3d',
+      '0a1b2c3',
+      '0a1b2c3d%',
+      `${DEAD}-x`,
+      'pg-test',
+    ]) {
+      expect(sessionLabelValue(bad)).toBeNull();
+    }
+  });
+
+  it('treats a full session id like its prefix in the sessions table check', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, deleted_at TEXT)');
+    db.prepare('INSERT INTO sessions (id, deleted_at) VALUES (?, NULL)').run(LIVE);
+    db.prepare("INSERT INTO sessions (id, deleted_at) VALUES (?, '2026-01-01')").run(DEAD);
+    const isLive = makeSessionLivenessCheck(db);
+    expect(isLive(LIVE)).toBe(true);
+    expect(isLive(DEAD)).toBe(false);
+    expect(isLive('0a1b2c3d-9999-2222-3333-444455556666')).toBe(false);
   });
 });
