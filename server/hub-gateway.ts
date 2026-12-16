@@ -65,6 +65,7 @@ import { runnerSessionRouteOwner } from './hub-gateway-session-routes.js';
 import { collapseSessionIdList, isSingleSessionId } from './session-id-list.js';
 import { parseNativePrUrl } from './native-pr/url.js';
 import type { AuthenticatedRequest } from './auth.js';
+import type { HeldForwardStart, LocalForwardHold } from './local-forward-hold.js';
 import type { Project, ProjectRemoteLink } from './types.js';
 
 /** Request header naming the local project a session, agent or message id belongs to. */
@@ -99,6 +100,11 @@ export interface HubGatewayDeps {
   isRunnerSession?: (sessionId: string) => boolean;
   /** The session of a local message, so a runner session's messages reach its Hub. */
   messageSessionId?: (messageId: string) => string | null;
+  /**
+   * Hold a Local chat's forward card while the Hub starts it (see
+   * `holdLocalForward`). Without it such a card is sent unheld.
+   */
+  holdLocalForward?: (chatSessionId: string, dispatchKey: string) => LocalForwardHold | null;
 }
 
 // ── link lookup ────────────────────────────────────────────────────────────
@@ -965,19 +971,50 @@ export function windowForwardDispatch(
 }
 
 /**
- * Which server a window forward goes to: the one that owns the chat it was
- * pressed in, and only that server starts the card. A Local session's card
- * stays here and starts here; a Hub session's card, or a runner row's, goes
- * to the Hub, which can run it on this computer through its runner. One
- * server per card keeps one dispatch key and one Auto start countdown. A
- * forward naming no chat goes to the Hub, like the window's other calls for
- * the project.
+ * Which server a window forward goes to. A Hub session's card, or a runner
+ * row's, goes to the Hub, which can run it on this computer through its
+ * runner. A Local session's card starts here, unless it names a Hub agent:
+ * then the person picked Hub on it and it goes to the Hub, which keeps the
+ * card for good: this computer holds its dispatch key (`holdLocalForward`),
+ * so neither the chat's Auto start nor a This computer press starts it here. A forward naming no chat goes to the Hub,
+ * like the window's other calls for the project.
  */
 export function windowForwardPlace(
   parentId: string | null,
   deps: Pick<HubGatewayDeps, 'hasLocalSession' | 'isRunnerSession'>,
+  body?: unknown,
 ): 'hub' | 'local' {
-  return parentId && isLocalChat(parentId, deps) ? 'local' : 'hub';
+  if (!parentId || !isLocalChat(parentId, deps)) return 'hub';
+  return forwardHubAgent(body) ? 'hub' : 'local';
+}
+
+/** The Hub agent a forward's body names, or null. */
+function forwardHubAgent(body: unknown): { hubKey: string; agentId: string } | null {
+  const agentId = (body as { agentId?: unknown } | null | undefined)?.agentId;
+  return typeof agentId === 'string' ? parseLocalAgentId(agentId) : null;
+}
+
+/**
+ * The session a Hub answer to a held forward started, or null. Only a session
+ * in a 2xx answer is news; any other answer leaves the hold as it is, since
+ * none proves the Hub started nothing (see `holdLocalForward`).
+ */
+export function heldForwardStarted(
+  status: number,
+  body: unknown,
+  fallbackProjectId: string,
+): HeldForwardStart | null {
+  if (status < 200 || status >= 300 || !body || typeof body !== 'object') return null;
+  const b = body as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  if (!str(b.sessionId)) return null;
+  return {
+    sessionId: str(b.sessionId),
+    agentId: str(b.agentId),
+    projectId: str(b.projectId) || fallbackProjectId,
+    name: str(b.name),
+    mode: str(b.mode) || 'manual',
+  };
 }
 
 /** A session that lives only on this computer: a local row that is not a runner row. */
@@ -2094,7 +2131,7 @@ export function createHubGatewayMiddleware(
     const pathname = q >= 0 ? url.slice(0, q) : url;
     const query = new URLSearchParams(q >= 0 ? url.slice(q + 1) : '');
     const windowForward = windowForwardDispatch(req, pathname);
-    if (windowForward && windowForwardPlace(windowForward.parentId, deps) === 'local')
+    if (windowForward && windowForwardPlace(windowForward.parentId, deps, req.body) === 'local')
       return next();
     // The Hub links a forward to the chat it was pressed in only when that
     // chat is a Hub session; a Local session's id means nothing there.
@@ -2158,7 +2195,33 @@ export function createHubGatewayMiddleware(
     if (route.preview) return forwardPreview(req, res, next, route, url, deadlineAt, timeoutMs);
     const { target } = route;
     const scope = hubScope(deps.getProjects, target);
-
+    // A Local chat's card picked for the Hub: the agent must be this Hub's,
+    // and this computer holds the card's key until the Hub answers.
+    let hold: Extract<LocalForwardHold, { kind: 'held' }> | null = null;
+    if (windowForward?.parentId && !forwardParent) {
+      const hubAgent = forwardHubAgent(req.body);
+      if (hubAgent && hubAgent.hubKey !== hubKey(target.link.hubUrl)) {
+        return res.status(400).json({
+          error: "The card's agent is on another Hub than this project's.",
+          code: 'invalid_request',
+        });
+      }
+      const key = (req.body as { idempotencyKey?: unknown } | null)?.idempotencyKey;
+      const held =
+        typeof key === 'string' && key.trim()
+          ? (deps.holdLocalForward?.(windowForward.parentId, key.trim()) ?? null)
+          : null;
+      if (held?.kind === 'busy') {
+        return res.status(409).json({
+          error: 'A session for this request is already starting',
+          code: 'dispatch_in_progress',
+        });
+      }
+      if (held?.kind === 'started') {
+        return res.status(200).json({ ...held.started, skippedSkills: [] });
+      }
+      hold = held;
+    }
     if (route.filterAgents) query.delete('projectId');
     for (const [key, value] of [...query.entries()]) {
       const linkedHere = scope.find((t) => t.project.id === value);
@@ -2193,15 +2256,16 @@ export function createHubGatewayMiddleware(
     );
 
     const clientGone = watchClient(res);
+    const hubPath = `${route.path}${search ? `?${search}` : ''}`;
     let upstream: globalThis.Response;
     let done: () => void;
     try {
-      ({ res: upstream, done } = await hubGatewayFetch(
-        target,
-        `${route.path}${search ? `?${search}` : ''}`,
-        init,
-        { signal: clientGone.signal, deadlineAt },
-      ));
+      ({ res: upstream, done } = await hubGatewayFetch(target, hubPath, init, {
+        // A held forward reads the Hub's answer even after the window goes:
+        // only that answer can record the session it started.
+        signal: hold ? undefined : clientGone.signal,
+        deadlineAt,
+      }));
     } catch (err) {
       if (err instanceof HubGatewayError) return sendGatewayError(res, err);
       return next(err);
@@ -2272,6 +2336,17 @@ export function createHubGatewayMiddleware(
         if (method !== 'GET') hubAgents.delete(gatewayLinkKey(target.link));
         body = mergeHubProject(target.project as unknown as Record<string, unknown>, body, scope);
       }
+      // The only thing a held forward learns from the Hub: the session it
+      // started. Nothing here retries it or releases its key; a lost answer
+      // leaves the card held until the person presses Hub on it again.
+      const heldStart = hold
+        ? heldForwardStarted(
+            upstream.status,
+            toLocalIds(body, scope, route.agentRoot),
+            target.project.id,
+          )
+        : null;
+      if (hold && heldStart) hold.record(heldStart);
       res.send(
         Buffer.from(
           JSON.stringify(

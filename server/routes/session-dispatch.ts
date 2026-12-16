@@ -35,6 +35,7 @@ import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../../shared/utils/hubChatRefTokens.js';
 import { parseSessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
 import { SESSION_FORWARD_STARTED_EVENT } from '../../shared/utils/orchestrateLaunchClient.js';
+import { HUB_FORWARD_HASH } from '../local-forward-hold.js';
 import { publishSessionNeedsInput } from '../session-needs-input.js';
 import { hubRelaySessionEvent, recordHubRelayFromCallingSession } from '../hub-relay-store.js';
 import {
@@ -245,6 +246,23 @@ export default function createSessionDispatchRoutes(
  * it (a press on any device, or the server's Auto start countdown), so every
  * open copy of the card stops counting down and shows the session.
  */
+/**
+ * A forward card of a chat here started on another server (the Hub, through
+ * `holdLocalForward`): tell this computer's clients, as a local start would.
+ */
+export function publishForwardStartedElsewhere(
+  deps: SessionDispatchDeps,
+  idempotencyKey: string,
+  ownerUserId: string,
+  started: { sessionId: string; agentId: string; name: string; mode: string },
+): void {
+  const forwardedFrom = parseSessionForwardDispatchKey(idempotencyKey);
+  if (forwardedFrom && deps.broadcast) {
+    publishSessionNeedsInput(forwardedFrom.sessionId, deps.stmts, deps.broadcast);
+  }
+  publishForwardStarted(deps, idempotencyKey, ownerUserId, started);
+}
+
 function publishForwardStarted(
   deps: SessionDispatchDeps,
   idempotencyKey: string,
@@ -332,7 +350,17 @@ export function dispatchProjectSession(
       const prior = deps.stmts.getSessionDispatchKey.get(ownerUserId, idempotencyKey) as
         | DispatchKeyRow
         | undefined;
-      if (!prior || prior.request_hash !== requestHash) {
+      // This computer handed the key to its Hub (`holdLocalForward`): the card
+      // starts only there, and its record shows the Hub session once known.
+      const heldForHub = prior?.request_hash === HUB_FORWARD_HASH;
+      if (heldForHub && !prior.session_id) {
+        return reply(409, {
+          error:
+            'This card was sent to the Hub, so it can only start there. Start it again with Runs on: Hub.',
+          code: 'dispatch_in_progress',
+        });
+      }
+      if (!prior || (!heldForHub && prior.request_hash !== requestHash)) {
         return reply(409, {
           error: 'This idempotency key was already used for a different request',
           code: 'idempotency_key_reused',

@@ -401,14 +401,26 @@ describe('SessionForwardCard', () => {
       return dispatchSession.mock.calls[0][1];
     };
 
-    it("starts a Local chat's card on this computer only, with the local agent", async () => {
+    it("starts a Local chat's card on this computer by default, with the local agent", async () => {
       renderIn('local');
-      // One place, so no picker: the card just names it.
-      expect(screen.getByTestId('session-forward-target').textContent).toBe('This computer');
+      const select = screen.getByTestId('session-forward-target') as HTMLSelectElement;
+      expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+        'This computer',
+        'Hub',
+      ]);
+      expect(select.value).toBe('this-computer');
       const sent = await pressWith();
       expect(sent.agentId).toBe('dev');
       expect(sent.runner).toBeUndefined();
       // The parent chat goes along, so the gateway keeps the card on its chat's server.
+      expect(dispatchSession.mock.calls[0][2]).toEqual({ parentSessionId: 'chat-1' });
+    });
+
+    it("forwards a Local chat's card to the Hub with the Hub agent", async () => {
+      renderIn('local');
+      const sent = await pressWith('cloud');
+      expect(sent.agentId).toBe(HUB_DEV);
+      expect(sent.runner).toBeUndefined();
       expect(dispatchSession.mock.calls[0][2]).toEqual({ parentSessionId: 'chat-1' });
     });
 
@@ -431,7 +443,7 @@ describe('SessionForwardCard', () => {
       expect(sent.runner).toBeUndefined();
     });
 
-    it("cannot start a Local chat's card whose Hub agent has no local agent", () => {
+    it("starts a Local chat's card whose Hub agent has no local agent on the Hub", async () => {
       const withQa = [
         {
           ...projects[0],
@@ -449,14 +461,11 @@ describe('SessionForwardCard', () => {
           />
         </SessionForwardChatProvider>,
       );
-      expect(screen.getByTestId('session-forward-target').textContent).toBe('Unavailable');
-      expect(screen.getByTestId('session-forward-unavailable').textContent).toMatch(
-        /no local agent/,
-      );
-      const button = screen.getByTestId('session-forward') as HTMLButtonElement;
-      expect(button.disabled).toBe(true);
-      fireEvent.click(button);
-      expect(dispatchSession).not.toHaveBeenCalled();
+      // One place, so no picker: the card just names it.
+      expect(screen.getByTestId('session-forward-target').textContent).toBe('Hub');
+      expect(screen.queryByTestId('session-forward-unavailable')).toBeNull();
+      const sent = await pressWith();
+      expect(sent.agentId).toBe('hub~0123456789ab~qa');
     });
 
     it("leaves an epic card's worker out of the place picker", async () => {

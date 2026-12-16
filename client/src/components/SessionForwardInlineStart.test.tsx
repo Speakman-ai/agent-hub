@@ -131,32 +131,51 @@ describe('SessionForwardInlineStart', () => {
     expect(inlineStartActionFor(defaulted).label).toBe('Start build and review');
   });
 
-  it("keeps Start off, with the reason, for a Local chat's card no local agent can start", () => {
+  const linkedProjects = [
+    {
+      id: 'app',
+      mode: 'dev',
+      remoteLink: { hubUrl: 'https://hub.example.com', projectId: 'app', gateway: true },
+      agents: [{ id: 'hub~0123456789ab~qa', local: false, role: 'qa' }],
+    },
+  ];
+  const renderLocalChatCard = (agentId: string) =>
+    render(
+      <SessionForwardInlineContext.Provider value>
+        <SessionForwardChatProvider projectId="app" sourcePlace="local">
+          <SessionForwardSlot
+            forward={{ ...event, agentId }}
+            sessionId="hub-1"
+            messageId="m-1"
+            projects={linkedProjects}
+          />
+        </SessionForwardChatProvider>
+      </SessionForwardInlineContext.Provider>,
+    );
+
+  it("starts a Local chat's card for a Hub-only agent on the Hub", async () => {
+    desktopLocalUi.on = true;
+    dispatchSession.mockResolvedValue({ sessionId: 'hub-s', agentId: 'hub~0123456789ab~qa' });
+    try {
+      renderLocalChatCard('hub~0123456789ab~qa');
+      const button = screen.getByTestId('session-forward-inline-start') as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      fireEvent.click(button);
+      await waitFor(() => expect(dispatchSession).toHaveBeenCalledTimes(1));
+      expect(dispatchSession.mock.calls[0][1].agentId).toBe('hub~0123456789ab~qa');
+      expect(dispatchSession.mock.calls[0][1].runner).toBeUndefined();
+    } finally {
+      desktopLocalUi.on = false;
+    }
+  });
+
+  it("keeps Start off, with the reason, for a Local chat's card no place can start", () => {
     desktopLocalUi.on = true;
     try {
-      const projects = [
-        {
-          id: 'app',
-          mode: 'dev',
-          remoteLink: { hubUrl: 'https://hub.example.com', projectId: 'app', gateway: true },
-          agents: [{ id: 'hub~0123456789ab~qa', local: false, role: 'qa' }],
-        },
-      ];
-      render(
-        <SessionForwardInlineContext.Provider value>
-          <SessionForwardChatProvider projectId="app" sourcePlace="local">
-            <SessionForwardSlot
-              forward={{ ...event, agentId: 'hub~0123456789ab~qa' }}
-              sessionId="hub-1"
-              messageId="m-1"
-              projects={projects}
-            />
-          </SessionForwardChatProvider>
-        </SessionForwardInlineContext.Provider>,
-      );
+      renderLocalChatCard('hub~0123456789ab~gone');
       const button = screen.getByTestId('session-forward-inline-start') as HTMLButtonElement;
       expect(button.disabled).toBe(true);
-      expect(screen.getByText(/no local agent/)).toBeTruthy();
+      expect(screen.getByText(/nothing can start it/)).toBeTruthy();
       fireEvent.click(button);
       expect(dispatchSession).not.toHaveBeenCalled();
     } finally {

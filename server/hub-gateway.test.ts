@@ -37,6 +37,10 @@ import type { IncomingMessage } from 'node:http';
 import createHubGatewayRoutes from './routes/hub-gateway.js';
 import { setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
 import type { Project } from './types.js';
+import type { HubGatewayDeps } from './hub-gateway.js';
+import { getStmts } from './db.js';
+import { holdLocalForward } from './local-forward-hold.js';
+import { dispatchProjectSession, type SessionDispatchDeps } from './routes/session-dispatch.js';
 
 const HUB_A = 'https://a.example.com';
 const HUB_B = 'https://b.example.com';
@@ -117,7 +121,13 @@ function targetOf(id: string) {
   return { project, link: project.remoteLink! };
 }
 
-function makeApp(opts: { agentCaller?: boolean; timeoutMs?: number } = {}) {
+function makeApp(
+  opts: {
+    agentCaller?: boolean;
+    timeoutMs?: number;
+    holdLocalForward?: HubGatewayDeps['holdLocalForward'];
+  } = {},
+) {
   const app = express();
   // Like the server's global parser, which keeps the exact bytes as rawBody.
   app.use(
@@ -143,6 +153,7 @@ function makeApp(opts: { agentCaller?: boolean; timeoutMs?: number } = {}) {
         hasLocalMessage: () => false,
         sessionProjectId: (id) => sessionProjects.get(id) ?? null,
         isRunnerSession: (id) => runnerSessions.has(id),
+        ...(opts.holdLocalForward ? { holdLocalForward: opts.holdLocalForward } : {}),
       },
       { timeoutMs: opts.timeoutMs },
     ),
@@ -781,18 +792,300 @@ describe('session, agent and message routing', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it("keeps a Local chat's card on this computer, whatever agent it names", async () => {
+    it("keeps a Local chat's card for a local agent on this computer", async () => {
       localSessions.add('local-1');
       const res = await request(makeApp())
         .post(dispatch)
         .set('X-Agent-Hub-Session-Id', 'local-1')
-        .send({
-          prompt: 'p',
-          agentId: `${NS_A}dev`,
-          idempotencyKey: 'session-forward:local-1:m:f:0',
-        });
+        .send({ prompt: 'p', agentId: 'dev', idempotencyKey: 'session-forward:local-1:m:f:0' });
       expect(res.body).toEqual({ local: true, path: dispatch });
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    describe("a Local chat's card picked for the Hub", () => {
+      const key = 'session-forward:local-1:m:f:0';
+      const body = { prompt: 'p', agentId: `${NS_A}dev`, idempotencyKey: key };
+      function holder(result: 'held' | 'busy' | 'started' = 'held') {
+        const settled: unknown[] = [];
+        const claimed: Array<[string, string]> = [];
+        const hold: HubGatewayDeps['holdLocalForward'] = (chat, k) => {
+          claimed.push([chat, k]);
+          if (result === 'busy') return { kind: 'busy' };
+          if (result === 'started') {
+            return {
+              kind: 'started',
+              started: {
+                sessionId: 'hub-s-0',
+                agentId: `${NS_A}dev`,
+                projectId: 'local-a',
+                name: 'n',
+                mode: 'manual',
+              },
+            };
+          }
+          return { kind: 'held', record: (started) => settled.push(started) };
+        };
+        return { hold, settled, claimed };
+      }
+
+      beforeEach(() => localSessions.add('local-1'));
+
+      it('starts it on the Hub and records the Hub session against the card here', async () => {
+        fakeHubs({
+          [HUB_A]: {
+            'POST /api/projects/acme/sessions/dispatch': () =>
+              json(
+                {
+                  sessionId: 'hub-s-1',
+                  agentId: 'dev',
+                  projectId: 'acme',
+                  name: 'n',
+                  mode: 'review',
+                },
+                201,
+              ),
+          },
+        });
+        const h = holder();
+        const res = await request(makeApp({ holdLocalForward: h.hold }))
+          .post(dispatch)
+          .set('X-Agent-Hub-Session-Id', 'local-1')
+          .send(body);
+        expect(res.status).toBe(201);
+        expect(res.body.sessionId).toBe('hub-s-1');
+        expect(res.body.agentId).toBe(`${NS_A}dev`);
+        expect(calls()).toHaveLength(1);
+        expect(calls()[0].body).toEqual({ prompt: 'p', agentId: 'dev', idempotencyKey: key });
+        // A Local session's id means nothing on the Hub.
+        expect(calls()[0].headers.get('x-agent-hub-session-id')).toBeNull();
+        expect(h.claimed).toEqual([['local-1', key]]);
+        expect(h.settled).toEqual([
+          {
+            sessionId: 'hub-s-1',
+            agentId: `${NS_A}dev`,
+            projectId: 'local-a',
+            name: 'n',
+            mode: 'review',
+          },
+        ]);
+      });
+
+      it('keeps the card held, and does not retry, when the Hub refuses it', async () => {
+        fakeHubs({
+          [HUB_A]: {
+            'POST /api/projects/acme/sessions/dispatch': () => json({ error: 'no' }, 400),
+          },
+        });
+        const h = holder();
+        const res = await request(makeApp({ holdLocalForward: h.hold }))
+          .post(dispatch)
+          .set('X-Agent-Hub-Session-Id', 'local-1')
+          .send(body);
+        expect(res.status).toBe(400);
+        await new Promise((r) => setTimeout(r, 50));
+        expect(h.settled).toEqual([]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      describe('with the real hold and local dispatch', () => {
+        const owner = 'owner-gw';
+        const realHold: HubGatewayDeps['holdLocalForward'] = (chat, k) =>
+          holdLocalForward(
+            {
+              ...getStmts(),
+              getSession: {
+                get: (id: string) => (id === chat ? { owner_user_id: owner } : undefined),
+              },
+            } as unknown as Parameters<typeof holdLocalForward>[0],
+            chat,
+            k,
+          );
+        const localStart = (k: string) =>
+          dispatchProjectSession({ stmts: getStmts() } as unknown as SessionDispatchDeps, {
+            project: { id: 'local-a', agents: [] } as unknown as Project,
+            ownerUserId: owner,
+            callingSession: undefined,
+            body: { prompt: 'p', agentId: 'dev', idempotencyKey: k },
+          });
+
+        const press = (app: ReturnType<typeof makeApp>, k: string) =>
+          request(app)
+            .post(dispatch)
+            .set('X-Agent-Hub-Session-Id', 'local-1')
+            .send({ ...body, idempotencyKey: k });
+
+        it('never lets this computer start a card whose Hub start may have committed', async () => {
+          // The Hub commits the start but its answer is lost; the next press is
+          // then refused before the Hub reads the key (access revoked).
+          const k = 'session-forward:local-1:lost404:f:0';
+          let attempts = 0;
+          fakeHubs({
+            [HUB_A]: {
+              'POST /api/projects/acme/sessions/dispatch': () => {
+                attempts += 1;
+                if (attempts === 1) throw new TypeError('fetch failed');
+                return json({ error: 'Project not found' }, 404);
+              },
+            },
+          });
+          const app = makeApp({ holdLocalForward: realHold });
+          await press(app, k);
+          expect((await press(app, k)).status).toBe(404);
+          // Auto start or a This computer press is refused, not started here.
+          const out = localStart(k);
+          expect(out.status).toBe(409);
+          expect(out.body.code).toBe('dispatch_in_progress');
+        });
+
+        it('sends nothing of its own after an older attempt fails behind a newer refused press', async () => {
+          const k = 'session-forward:local-1:race:f:0';
+          let attempts = 0;
+          let failOlder!: () => void;
+          const olderFails = new Promise<void>((r) => (failOlder = r));
+          fakeHubs({
+            [HUB_A]: {
+              'POST /api/projects/acme/sessions/dispatch': async () => {
+                attempts += 1;
+                if (attempts === 1) {
+                  // Still in flight when the newer press is decided.
+                  await olderFails;
+                  throw new TypeError('fetch failed');
+                }
+                if (attempts === 2) return json({ error: 'no' }, 400);
+                return json({ sessionId: 'stale', agentId: 'dev', projectId: 'acme' }, 201);
+              },
+            },
+          });
+          const app = makeApp({ holdLocalForward: realHold });
+          const older = press(app, k).then((r) => r);
+          await vi.waitFor(() => expect(attempts).toBe(1));
+          expect((await press(app, k)).status).toBe(400);
+          failOlder();
+          await older;
+          await new Promise((r) => setTimeout(r, 100));
+          // No retry chain exists to send a third start.
+          expect(attempts).toBe(2);
+          expect(localStart(k).status).toBe(409);
+          const row = getStmts().getSessionDispatchKey.get(owner, k) as {
+            session_id: string | null;
+          };
+          expect(row.session_id).toBeNull();
+        });
+      });
+
+      it('keeps the hold when the window goes before the Hub answers, and records the Hub session', async () => {
+        // The Hub commits the start, but answers only after the window closed the request.
+        let answer!: () => void;
+        const answered = new Promise<void>((r) => (answer = r));
+        fakeHubs({
+          [HUB_A]: {
+            'POST /api/projects/acme/sessions/dispatch': async () => {
+              await answered;
+              return json({ sessionId: 'hub-s-2', agentId: 'dev', projectId: 'acme' }, 201);
+            },
+          },
+        });
+        const h = holder();
+        const server = makeApp({ holdLocalForward: h.hold }).listen(0);
+        try {
+          const { port } = server.address() as AddressInfo;
+          const req = http.request({
+            host: '127.0.0.1',
+            port,
+            path: dispatch,
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-agent-hub-session-id': 'local-1' },
+          });
+          req.on('error', () => {});
+          req.end(JSON.stringify(body));
+          await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+          req.destroy();
+          await new Promise((r) => setTimeout(r, 50));
+          // Gone window, no answer yet: the card is still held, never released.
+          expect(h.settled).toEqual([]);
+          answer();
+          await vi.waitFor(() => expect(h.settled).toHaveLength(1));
+          expect(h.settled[0]).toMatchObject({ sessionId: 'hub-s-2', agentId: `${NS_A}dev` });
+        } finally {
+          server.close();
+        }
+      });
+
+      it('keeps the hold when the Hub answer is lost, and records the session the next press gets', async () => {
+        let attempts = 0;
+        fakeHubs({
+          [HUB_A]: {
+            'POST /api/projects/acme/sessions/dispatch': () => {
+              attempts += 1;
+              // The first start commits on the Hub, but its answer never arrives.
+              if (attempts === 1) throw new TypeError('fetch failed');
+              return json({ sessionId: 'hub-s-3', agentId: 'dev', projectId: 'acme' }, 200);
+            },
+          },
+        });
+        const h = holder();
+        const app = makeApp({ holdLocalForward: h.hold });
+        const send = () =>
+          request(app).post(dispatch).set('X-Agent-Hub-Session-Id', 'local-1').send(body);
+        expect((await send()).status).toBeGreaterThanOrEqual(500);
+        await new Promise((r) => setTimeout(r, 50));
+        // Nothing is sent on the person's behalf.
+        expect(attempts).toBe(1);
+        expect(h.settled).toEqual([]);
+        // Pressing Hub again: the Hub's idempotency key answers with its session.
+        expect((await send()).status).toBe(200);
+        expect(h.settled).toHaveLength(1);
+        expect(h.settled[0]).toMatchObject({ sessionId: 'hub-s-3' });
+      });
+
+      it('keeps the hold while the Hub says the start is still deciding', async () => {
+        fakeHubs({
+          [HUB_A]: {
+            'POST /api/projects/acme/sessions/dispatch': () =>
+              json({ error: 'busy', code: 'dispatch_in_progress' }, 409),
+          },
+        });
+        const h = holder();
+        await request(makeApp({ holdLocalForward: h.hold }))
+          .post(dispatch)
+          .set('X-Agent-Hub-Session-Id', 'local-1')
+          .send(body);
+        expect(h.settled).toEqual([]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('answers from the hold without calling the Hub when the card already started', async () => {
+        const h = holder('started');
+        const res = await request(makeApp({ holdLocalForward: h.hold }))
+          .post(dispatch)
+          .set('X-Agent-Hub-Session-Id', 'local-1')
+          .send(body);
+        expect(res.status).toBe(200);
+        expect(res.body.sessionId).toBe('hub-s-0');
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('refuses while another start of the card is in flight', async () => {
+        const h = holder('busy');
+        const res = await request(makeApp({ holdLocalForward: h.hold }))
+          .post(dispatch)
+          .set('X-Agent-Hub-Session-Id', 'local-1')
+          .send(body);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('dispatch_in_progress');
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it("refuses an agent of another Hub than the project's", async () => {
+        const h = holder();
+        const res = await request(makeApp({ holdLocalForward: h.hold }))
+          .post(dispatch)
+          .set('X-Agent-Hub-Session-Id', 'local-1')
+          .send({ ...body, agentId: `${NS_B}dev` });
+        expect(res.status).toBe(400);
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(h.claimed).toEqual([]);
+      });
     });
 
     it("sends a Hub chat's card to the Hub, a This computer pick included", async () => {

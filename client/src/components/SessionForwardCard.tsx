@@ -323,9 +323,9 @@ function useSessionForwardDispatch({
       // second tab or device pressing or auto-starting it gets the same one.
       const idempotencyKey = dispatchKey;
       const target = opts.target ?? targets.defaultTarget;
-      // In a linked desktop project the chat's own server starts the card
-      // wherever it was picked, so the card keeps one dispatch key (see
-      // `linkedForwardStart`); elsewhere This computer is a runner.
+      // In a linked desktop project the agent picks the place: the gateway
+      // sends a Hub agent's card to the Hub (see `linkedForwardStart`);
+      // elsewhere This computer is a runner.
       const placed = linked ? linkedForwardStart(linked, target, machineId) : null;
       // A linked card starts only with its place's agent: the card's own agent
       // may be one the chat's server cannot start.

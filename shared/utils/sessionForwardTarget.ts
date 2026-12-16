@@ -102,23 +102,25 @@ export interface SessionForwardTargetChoice {
 export function sessionForwardTargets(
   input: SessionForwardTargetInput,
 ): SessionForwardTargetChoice {
-  // A linked desktop project offers the places its chat's server can start
-  // the card in (`linkedForwardStart`): a Hub chat Hub and This computer, a
-  // Local chat This computer only.
-  // Never the generic places below: the desktop gateway keeps the card on its
-  // chat's server, which can start it nowhere else.
+  // A linked desktop project offers the places it can start the card in
+  // (`linkedForwardStart`), defaulting to the place the chat runs.
+  // Never the generic places below: the desktop gateway routes the card by
+  // the agent it names, not by a runner.
   const linked = input.cardId ? null : input.linked;
   if (linked) {
-    const options = (['cloud', 'this-computer'] as const).filter(
+    const fromLocal = linked.sourcePlace === 'local';
+    const order = fromLocal
+      ? (['this-computer', 'cloud'] as const)
+      : (['cloud', 'this-computer'] as const);
+    const options = order.filter(
       (target) => linkedForwardStart(linked, target, input.machineId) !== null,
     );
     if (options.length) return { options: [...options], defaultTarget: options[0] };
-    const fromLocal = linked.sourcePlace === 'local';
     return {
       options: [],
       defaultTarget: fromLocal ? 'this-computer' : 'cloud',
       unavailable: fromLocal
-        ? "This chat runs on this computer, and this project has no local agent for the card's Hub agent. Forward it from a Hub chat to start it on the Hub."
+        ? "Neither this computer nor the project's Hub has the card's agent, so nothing can start it."
         : "The card's agent is not on this project's Hub, so nothing can start it.",
     };
   }
@@ -174,15 +176,14 @@ export function linkedForwardAgents(
 }
 
 /**
- * How a linked desktop project's card starts in the picked place. Only the
- * chat's own server starts it (the desktop gateway sends the card there), so
- * the card has one dispatch key and one Auto start countdown:
+ * How a linked desktop project's card starts in the picked place. The desktop
+ * gateway sends a card naming a Hub agent to the Hub and keeps the rest here:
  *
  * - from a Hub chat, Hub is the Hub agent, and This computer is the Hub agent
  *   run by this machine's runner (a Hub session this computer runs);
- * - from a Local chat, This computer is the project's own agent. Hub is not
- *   offered: this computer's server cannot start a card on the Hub with the
- *   Hub keeping the card's only dispatch key.
+ * - from a Local chat, This computer is the project's own agent, and Hub is
+ *   the Hub agent. This computer's server holds the card's dispatch key while
+ *   the Hub starts it, so its Auto start countdown cannot start it again.
  *
  * Null when the place cannot be offered.
  */
@@ -192,9 +193,8 @@ export function linkedForwardStart(
   machineId: string | null,
 ): { agentId: string; runner?: { kind: 'desktop'; machineId: string } } | null {
   if (linked.sourcePlace === 'local') {
-    return target === 'this-computer' && linked.localAgentId
-      ? { agentId: linked.localAgentId }
-      : null;
+    if (target === 'cloud') return linked.hubAgentId ? { agentId: linked.hubAgentId } : null;
+    return linked.localAgentId ? { agentId: linked.localAgentId } : null;
   }
   if (target === 'cloud') return linked.hubAgentId ? { agentId: linked.hubAgentId } : null;
   if (!linked.hubAgentId || !machineId) return null;
