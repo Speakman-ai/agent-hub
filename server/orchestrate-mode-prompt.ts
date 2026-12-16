@@ -10,6 +10,7 @@ import { devMarkedAgents } from './background-agent-session.js';
 import type { Agent, Project } from './types.js';
 import { buildEpicManagerManualTestingSection } from './epic-manual-testing.js';
 import { buildEpicManagerSpecCoverageSection } from './epic-spec-coverage.js';
+import { buildEpicManagerSpikeSection } from './epic-spec.js';
 
 export const ORCHESTRATE_SKILL_IDS = ['agent-hub', 'agent-hub-sessions'] as const;
 
@@ -145,6 +146,7 @@ export function buildEpicManagerPreamble(args: {
     '',
     'You can message a worker directly: `sessions.sh send <worker session id> "<message>"` starts a turn in that worker with your message, or queues it while the worker is busy. Use it when a worker stopped and only needs to continue, is waiting on an answer you can give from the card and spec, or is heading the wrong way. Read its recent messages first (`sessions.sh messages <worker session id>`) and say exactly what to do next. Do not start a second session on the same card for a worker you can message.',
     '',
+    ...buildEpicManagerSpikeSection(project.id),
     ...buildEpicManagerSpecCoverageSection(),
     ...buildEpicManagerManualTestingSection(),
     '### Disputed reviews',

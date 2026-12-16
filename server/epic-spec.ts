@@ -318,3 +318,34 @@ export function completeSpikeCardForSpecItem(stmts: Stmts, specItem: KanbanEpicS
   if (!doneCol || card.column_id === doneCol.id) return;
   stmts.moveKanbanCard.run(doneCol.id, 0, card.id);
 }
+
+/**
+ * Scoping rule for spikes. A spike is a research card linked to one open spec
+ * item: it runs in a throwaway worktree, never ships, and its findings land on
+ * the epic as the locked decision the manager and build workers read.
+ */
+export function buildEpicScopingSpikeRules(projectId?: string): string[] {
+  const api = `/api/projects/${projectId || '{projectId}'}/board`;
+  return [
+    '### Spikes',
+    '',
+    `- When a spec decision needs code read, tried or measured before anyone can choose well, make it a spike instead of guessing: create the spec item, then \`POST ${api}/spec-items/<specItemId>/spike\`. That files a spike card in the spec item's phase.`,
+    '- Spikes run before build cards: while a phase has open spec decisions only its spikes are dispatched. Keep each spike to one question, and put what it must find out (files to read, options to compare, what to measure) in the spec item title and card description.',
+    '- A spike closes itself: it locks its spec item with the decision and findings, which moves the spike card to Done. The epic manager can also close it by locking the spec item. Do not add blockers on spike cards; the open decision already gates the build cards.',
+    '- Skip the spike when you can decide from reading the code now. Write the decision yourself instead.',
+  ];
+}
+
+/** Epic manager guidance for spike cards and their findings. */
+export function buildEpicManagerSpikeSection(projectId: string): string[] {
+  const api = `/api/projects/${projectId}/board`;
+  return [
+    '### Spikes',
+    '',
+    '- A ready card marked **spike** answers one open spec decision. Forward it like any other card; it runs as a scoping session that may try code but never ships.',
+    '- The spike reports back by locking its spec item, which moves its card to Done. The decision and findings then appear under spec decisions in your brief.',
+    `- When a spike locks a decision, rewrite the build cards it affects before they start: put the concrete files, functions and approach from the findings into their descriptions and acceptance criteria (\`PUT ${api}/cards/<cardId>\`), and split or add cards when the findings show more work. Comment on each card you change.`,
+    `- Close a spike yourself when its session finished or stalled without locking the decision, or its findings already answer the question: read its messages (\`sessions.sh messages <spike session id>\`), then lock the spec item with \`PUT ${api}/spec-items/<specItemId>\` and \`{"decision":"## Decision\\n...\\n\\n## Findings\\n...","status":"chosen"}\`. That moves the spike card to Done. If the findings are too thin to decide, message the spike session with what is missing instead.`,
+    '',
+  ];
+}

@@ -18,6 +18,19 @@ describe('epic manual testing guidance', () => {
     expect(text).toContain('Never hold the epic for testing or verification');
   });
 
+  it('tells the epic manager how to use and close spikes', () => {
+    const text = buildEpicManagerPreamble({
+      project: { id: 'p', name: 'P' },
+      epic: { id: 'e1', name: 'Epic' },
+      maxWorkerAttempts: 3,
+      holdLabel: 'hold',
+    });
+    expect(text).toContain('### Spikes');
+    expect(text).toContain('rewrite the build cards it affects');
+    expect(text).toContain('Close a spike yourself');
+    expect(text).toContain('PUT /api/projects/p/board/spec-items/<specItemId>');
+  });
+
   it('lists shipped cards with their PR links in the completion section', () => {
     const text = buildEpicCompleteManualTestingSection([
       { id: 'c1', title: 'Payment form', pr_url: 'https://hub/pulls/7' },
