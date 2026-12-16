@@ -162,6 +162,7 @@ import {
   handlePreviewOpMessage,
 } from './preview-driver.js';
 import { createPreviewScreencaster, type ScreencastWindow } from './preview-screencast.js';
+import { captureBugScreenshot } from './bug-report-capture.js';
 import {
   DESKTOP_RUNNER_IPC_DEVTOOLS_OP,
   DESKTOP_RUNNER_IPC_DEVTOOLS_RESULT,
@@ -1574,16 +1575,23 @@ ipcMain.handle('select-directory', async () => {
   return result.filePaths[0];
 });
 
-// Bug report screenshot — captures the current window via Electron's
-// native webContents.capturePage(), which is higher fidelity than
-// html2canvas (handles cross-origin iframes, CSS filters, etc.).
+// Bug report screenshot: the window via webContents.capturePage() (higher
+// fidelity than html2canvas: cross-origin iframes, CSS filters), with the Code
+// view workbench painted in, since its native views are not part of the page.
 // Returns a PNG data URL, or null on failure / no window.
 ipcMain.handle('bug-report:capture-page', async () => {
   try {
     const win = BrowserWindow.getFocusedWindow() || mainWindow || BrowserWindow.getAllWindows()[0];
     if (!win) return null;
-    const image = await win.webContents.capturePage();
-    return image.toDataURL();
+    const isMain = win === mainWindow;
+    return await captureBugScreenshot({
+      capturePage: () => win.webContents.capturePage(),
+      viewportCssWidth: () => win.getContentBounds().width / (win.webContents.getZoomFactor() || 1),
+      stills: () => (isMain ? codeViewHost.stills() : Promise.resolve([])),
+      fromDataURL: (dataUrl) => nativeImage.createFromDataURL(dataUrl),
+      fromBitmap: (bitmap, size) => nativeImage.createFromBitmap(bitmap, size),
+      log: (message) => console.warn(message),
+    });
   } catch (err) {
     console.error('[bug-report:capture-page] Failed:', err);
     return null;
