@@ -21,7 +21,7 @@ import {
 } from './desktop-runner/turn-context.js';
 import {
   createLocalTurnSnapshots,
-  createRoomTurnSnapshot,
+  createMultiAgentTurnSnapshot,
   type SnapshotTurnFn,
 } from './desktop-runner/turn-snapshot.js';
 import type { Agent, EnrichedAgent, Project } from './types.js';
@@ -275,28 +275,32 @@ describe('local chat turn snapshots', () => {
     expect(begin).toHaveBeenCalledTimes(1);
   });
 
-  it('has a room executor turn hold the room pair instead of taking its own', async () => {
+  it('has a multi-agent executor turn hold the round pair instead of taking its own', async () => {
     const sessionId = seedSession();
     const begin = vi.fn(() => null);
     const h = handler(begin);
     const { calls, local } = recordingSnapshots([], h.activeProcesses);
-    const room = createRoomTurnSnapshot((folder) => local.begin(sessionId, 'room-turn', folder));
+    const round = createMultiAgentTurnSnapshot((folder) =>
+      local.begin(sessionId, 'multi-agent-turn', folder),
+    );
     await h.handleChat(null, {
       type: 'chat',
       agentId,
       sessionId,
       content: 'executor turn',
       _multiAgentInternal: true,
-      _roomTurnSnapshot: room,
+      _multiAgentTurnSnapshot: round,
     });
     await waitFor(() => procs.length > 0);
     expect(begin).not.toHaveBeenCalled();
-    expect(calls).toEqual([{ phase: 'start', sessionId, turnId: 'room-turn', folder: tmpRoot }]);
-    await room.close();
+    expect(calls).toEqual([
+      { phase: 'start', sessionId, turnId: 'multi-agent-turn', folder: tmpRoot },
+    ]);
+    await round.close();
     // The round is over but this CLI still runs: no end yet.
     expect(calls).toHaveLength(1);
     procs[0].finish(0);
     await waitFor(() => calls.length >= 2 && h.activeProcesses.size === 0);
-    expect(calls[1]).toMatchObject({ phase: 'end', turnId: 'room-turn' });
+    expect(calls[1]).toMatchObject({ phase: 'end', turnId: 'multi-agent-turn' });
   });
 });

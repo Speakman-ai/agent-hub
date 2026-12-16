@@ -1088,10 +1088,9 @@ export function SkillCard({
                     </p>
                     <p className="text-[10px] text-gray-500/90 leading-relaxed pl-0 sm:pl-6">
                       Multi-user servers: interactive chat, session summarize/rewind, and delegation
-                      use the session owner&apos;s saved keys when known. Conference rooms and
-                      Design Studio use the authenticated connection when present, otherwise the
-                      server owner. Scheduled work (crons, workflows), Slack, and room summarize use
-                      the server owner&apos;s vault.
+                      use the session owner&apos;s saved keys when known. Design Studio uses the
+                      authenticated connection when present, otherwise the server owner. Scheduled
+                      work (crons, workflows) and Slack use the server owner&apos;s vault.
                     </p>
                   </div>
                   {credLoading ? (

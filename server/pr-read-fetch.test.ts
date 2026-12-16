@@ -16,7 +16,7 @@ function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     defaultTimeoutMs: 60_000,
     docsTimeoutMs: 60_000,
     slackTimeoutMs: 60_000,
-    conferenceTimeoutMs: 60_000,
+    multiAgentTurnTimeoutMs: 60_000,
     publicUrl: null,
     defaultReviewer: null,
     botGithubToken: null,

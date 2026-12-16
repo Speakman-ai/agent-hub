@@ -5,7 +5,7 @@ import {
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import {
   createLocalTurnSnapshots,
-  createRoomTurnSnapshot,
+  createMultiAgentTurnSnapshot,
   createTurnSnapshotter,
   type SnapshotTurnFn,
   type TurnSnapshotMessage,
@@ -148,8 +148,8 @@ describe('createLocalTurnSnapshots', () => {
   });
 });
 
-describe('createRoomTurnSnapshot', () => {
-  function room(snapshot?: SnapshotTurnFn) {
+describe('createMultiAgentTurnSnapshot', () => {
+  function round(snapshot?: SnapshotTurnFn) {
     const calls: string[] = [];
     const local = createLocalTurnSnapshots(
       snapshot ??
@@ -157,28 +157,34 @@ describe('createRoomTurnSnapshot', () => {
           calls.push(`${phase}:${s}:${t}:${f}`);
         }),
     );
-    const begin = vi.fn((folder: string) => local.begin('sess', 'room-turn', folder));
+    const begin = vi.fn((folder: string) => local.begin('sess', 'multi-agent-turn', folder));
     const warn = vi.fn();
-    return { calls, local, begin, warn, r: createRoomTurnSnapshot(begin, { logger: { warn } }) };
+    return {
+      calls,
+      local,
+      begin,
+      warn,
+      r: createMultiAgentTurnSnapshot(begin, { logger: { warn } }),
+    };
   }
 
   it('takes one pair from the first hold to the last release after close', async () => {
-    const { calls, begin, r, local } = room();
+    const { calls, begin, r, local } = round();
     const executor = await r.hold('/w');
     const advisor = await r.hold('/w');
     expect(begin).toHaveBeenCalledTimes(1);
-    expect(calls).toEqual(['start:sess:room-turn:/w']);
+    expect(calls).toEqual(['start:sess:multi-agent-turn:/w']);
     await advisor!.release();
     await r.close();
     // The executor's CLI still runs after the round loop is done.
     expect(calls).toHaveLength(1);
     await executor!.release();
-    expect(calls).toEqual(['start:sess:room-turn:/w', 'end:sess:room-turn:/w']);
+    expect(calls).toEqual(['start:sess:multi-agent-turn:/w', 'end:sess:multi-agent-turn:/w']);
     expect(local.openSessions()).toEqual([]);
   });
 
   it('ends at close when every participant has already stopped', async () => {
-    const { calls, r } = room();
+    const { calls, r } = round();
     await (await r.hold('/w'))!.release();
     expect(calls).toHaveLength(1);
     await r.close();
@@ -186,7 +192,7 @@ describe('createRoomTurnSnapshot', () => {
   });
 
   it('ends once even when a participant releases twice', async () => {
-    const { calls, r } = room();
+    const { calls, r } = round();
     const a = await r.hold('/w');
     const b = await r.hold('/w');
     await a!.release();
@@ -200,7 +206,7 @@ describe('createRoomTurnSnapshot', () => {
   it('does not end while a hold waits for the start snapshot', async () => {
     let answerStart!: () => void;
     const phases: string[] = [];
-    const { r } = room(async (phase) => {
+    const { r } = round(async (phase) => {
       phases.push(phase);
       if (phase === 'start') await new Promise<void>((res) => (answerStart = res));
     });
@@ -216,7 +222,7 @@ describe('createRoomTurnSnapshot', () => {
   });
 
   it('leaves a participant in another folder out of the pair', async () => {
-    const { calls, r, warn } = room();
+    const { calls, r, warn } = round();
     const executor = await r.hold('/worktree');
     expect(await r.hold('/elsewhere')).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
@@ -227,14 +233,14 @@ describe('createRoomTurnSnapshot', () => {
 
   it('sends nothing when the server takes no snapshots', async () => {
     const begin = vi.fn(() => null);
-    const r = createRoomTurnSnapshot(begin);
+    const r = createMultiAgentTurnSnapshot(begin);
     expect(await r.hold('/w')).toBeNull();
     await r.close();
     expect(begin).toHaveBeenCalledTimes(1);
   });
 
   it('sends nothing for a round where no participant spawned', async () => {
-    const { calls, begin, r } = room();
+    const { calls, begin, r } = round();
     await r.close();
     expect(begin).not.toHaveBeenCalled();
     expect(calls).toEqual([]);

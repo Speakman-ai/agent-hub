@@ -1,6 +1,6 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Braces, FileCode, ScrollText, TextSelect } from 'lucide-react';
+import { Braces, FileCode, ScrollText, TextSelect } from 'lucide-react';
 import { isImeComposing } from '../utils/keyboard';
 import { locateChatMarkdownCode } from '../utils/hubChatMarkdown';
 import {
@@ -34,20 +34,13 @@ function queryKey(q: MentionQuery): string {
   return `${q.start}:${q.query}`;
 }
 
-export interface PickerAgent {
-  id: string;
-  name: string;
-}
-
-/** One row: an agent to address, the editor's current selection or file, a file, or a symbol. */
+/** One row: the editor's current selection or file, a file, or a symbol. */
 export type CodeRefOption =
-  | { type: 'agent'; agent: PickerAgent }
   | { type: 'current'; which: 'selection' | 'file'; active: ActiveEditorRef }
   | { type: 'item'; item: CodeRefItem }
   | { type: 'rule'; rule: RuleMentionOption };
 
 const SECTION_LABEL: Record<string, string> = {
-  agent: 'Agents',
   current: 'Editor',
   file: 'Files',
   symbol: 'Symbols',
@@ -59,22 +52,16 @@ function sectionOf(o: CodeRefOption): string {
 }
 
 /**
- * The rows for one query, in section order: agents (multi-agent sessions),
- * then the editor's current selection and file, then files, then symbols,
+ * The rows for one query, in section order: the editor's current selection and file, then files, then symbols,
  * then rules to attach.
  */
 export function buildCodeRefOptions(
   query: string,
   result: RefSearchResult | null,
-  agents: PickerAgent[],
   rules: readonly RuleMentionOption[] = [],
 ): CodeRefOption[] {
   const q = query.toLowerCase();
-  const out: CodeRefOption[] = agents
-    .filter(
-      (a, i, all) => a.name.toLowerCase().includes(q) && all.findIndex((b) => b.id === a.id) === i,
-    )
-    .map((agent) => ({ type: 'agent', agent }));
+  const out: CodeRefOption[] = [];
   const active = result?.active ?? null;
   const currentLabel = (which: 'selection' | 'file') =>
     which === 'selection' ? 'current selection' : 'current file';
@@ -106,7 +93,6 @@ function dirOf(path: string): string {
 }
 
 function optionKey(o: CodeRefOption): string {
-  if (o.type === 'agent') return `agent:${o.agent.id}`;
   if (o.type === 'current') return `current:${o.which}`;
   if (o.type === 'rule') return `rule:${o.rule.name}`;
   const i = o.item;
@@ -122,14 +108,6 @@ function OptionRow({ option }: { option: CodeRefOption }) {
         {option.rule.description && (
           <span className="truncate text-xs text-gray-500">{option.rule.description}</span>
         )}
-      </>
-    );
-  }
-  if (option.type === 'agent') {
-    return (
-      <>
-        <Bot size={14} className="shrink-0 text-gray-400" aria-hidden />
-        <span className="truncate font-medium">{option.agent.name}</span>
       </>
     );
   }
@@ -178,8 +156,6 @@ export interface CodeRefPickerOptions {
   /** A pick reports the new text and the tags carried through it. */
   onChange: (value: string, codeRefs: ComposerMention[]) => void;
   textareaRef: { current: HTMLTextAreaElement | null };
-  /** Agents `@` addresses in a multi-agent session; shown as their own section. */
-  agents?: PickerAgent[];
   /** Rules `@` can attach; a pick is reported through `onMention`, not as a code tag. */
   rules?: readonly RuleMentionOption[];
   /**
@@ -204,9 +180,8 @@ export interface CodeRefPicker {
 /**
  * `@` in the Code mode panel composer: files and symbols from the open
  * worktree, searched by the editor, plus the editor's current selection and
- * file, plus the session's agents when `@` also addresses them. A picked
- * file or symbol becomes a tag that sends as its path and line range
- * (`encodeComposerCodeRefs`); a picked agent is inserted as `@Name` as before.
+ * file, plus rules. A picked file or symbol becomes a tag that sends as its
+ * path and line range (`encodeComposerCodeRefs`).
  */
 export function useCodeRefPicker({
   api,
@@ -214,7 +189,6 @@ export function useCodeRefPicker({
   codeRefs,
   onChange,
   textareaRef,
-  agents = [],
   rules = [],
   onMention,
   notify,
@@ -280,8 +254,7 @@ export function useCodeRefPicker({
 
   const fresh =
     results && results.api === api && results.key === currentKey ? results.result : null;
-  // Agents need no search, so they show while the editor answers.
-  const options = query ? buildCodeRefOptions(query.query, fresh, agents, rules) : [];
+  const options = query ? buildCodeRefOptions(query.query, fresh, rules) : [];
 
   /**
    * Replace the live `@query` with `display`, as a tracked tag when `token` is
@@ -320,10 +293,6 @@ export function useCodeRefPicker({
   const pick = (option: CodeRefOption) => {
     if (!currentKey) return;
     const forKey = currentKey;
-    if (option.type === 'agent') {
-      insert(forKey, `@${option.agent.name}`, null);
-      return;
-    }
     if (option.type === 'rule') {
       const picked = ruleMention(option.rule.name);
       if (picked) insert(forKey, picked.display, picked.token, true);

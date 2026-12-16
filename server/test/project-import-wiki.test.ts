@@ -22,7 +22,7 @@ afterEach(() => {
  *
  * because the wiki loop passed `page.title` / `page.slug` straight to
  * better-sqlite3 with no defensive fallback. A single row missing one of
- * those fields aborted the whole import (wiki + crons + rooms + kanban +
+ * those fields aborted the whole import (wiki + crons + kanban +
  * webhooks). The hardened loop validates per-row, skips malformed entries
  * with a console.warn, and never throws back into runSection.
  *

@@ -150,6 +150,6 @@ supported. If you need a different identity, change `owner_user_id`
 (Admin/Owner only) rather than impersonating from the caller side.
 
 Agent Hub has no app-level sub-agent dispatch. Agents are peers and
-coordinate via plain chat, kanban assignment, the Forward Session flow,
-multi-agent sessions, and conference rooms. The CLI engines handle their
+are brought in through plain chat, kanban assignment, and Session forward.
+The CLI engines handle their
 own internal sub-agent orchestration.

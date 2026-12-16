@@ -476,7 +476,13 @@ const config: AppConfig = {
   defaultTimeoutMs: resolveInt(null, 'defaultTimeoutMs', 15 * 60 * 1000),
   docsTimeoutMs: resolveInt(null, 'docsTimeoutMs', 10 * 60 * 1000),
   slackTimeoutMs: resolveInt(null, 'slackTimeoutMs', 5 * 60 * 1000),
-  conferenceTimeoutMs: resolveInt(null, 'conferenceTimeoutMs', 10 * 60 * 1000),
+  // Per-participant turn timeout for multi-agent sessions (the Finalize
+  // reviewer). `conferenceTimeoutMs` is the key older config files carry.
+  multiAgentTurnTimeoutMs: resolveInt(
+    null,
+    'multiAgentTurnTimeoutMs',
+    resolveInt(null, 'conferenceTimeoutMs', 10 * 60 * 1000),
+  ),
   schedulerTimezone: (() => {
     const raw = resolve('AGENT_HUB_SCHEDULER_TIMEZONE', 'schedulerTimezone', 'UTC');
     const value = typeof raw === 'string' ? raw.trim() : '';
@@ -1100,7 +1106,7 @@ export function buildSpawnEnv(
 
   // Hub API access for shell wrappers under the agent-hub skill (scripts/*.sh).
   // Reads `cfg.apiKey` at every call so a config rotation propagates to every
-  // *new* spawn (heartbeat, cron, room-chat, slack, design-chat,
+  // *new* spawn (heartbeat, cron, multi-agent, slack, design-chat,
   // one-shot, …) without a server restart. Long-running chat sessions whose
   // env was frozen pre-rotation recover via the per-session spawn-creds file
   // (see `server/spawn-creds-file.ts`); this var is the env-first path that

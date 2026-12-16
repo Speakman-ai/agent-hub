@@ -56,7 +56,6 @@ vi.mock('../components/SessionEngineModelSheet', () => ({ default: () => null })
 vi.mock('../components/AgentSwitcher', () => ({ default: () => null }));
 vi.mock('../components/DelegationPanel', () => ({ default: () => null }));
 vi.mock('../components/SessionTail', () => ({ default: () => null }));
-vi.mock('../components/SessionAgentsPanel', () => ({ default: () => null }));
 vi.mock('../components/SessionActionsMenuSheet', () => ({ default: () => null }));
 vi.mock('../components/FinalizeBar', () => ({ default: () => null }));
 vi.mock('../components/SessionBranchControl', () => ({ default: () => null }));

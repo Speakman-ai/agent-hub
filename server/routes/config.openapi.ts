@@ -12,7 +12,7 @@
  *
  * - **Project-import + config-import payloads are open passthrough objects.**
  *   The validation surface is huge (versioned export envelopes carrying
- *   crons, rooms, kanban, wiki, etc.) and the handler already runs its own
+ *   crons, kanban, wiki, etc.) and the handler already runs its own
  *   diagnostic boundary per section. Pinning the schema would require
  *   versioning every nested table — out of scope for this migration.
  */
@@ -95,7 +95,7 @@ export const AppConfigComponent = registerComponent(
       }),
       codexProfile: z.string().nullable().optional().openapi({
         description:
-          'Optional Codex CLI profile name forwarded as `--profile <name>` on every codex spawn (chat, room, design, slack one-shot). Null / empty = no flag. Configurable via `codexProfile` in config.json, `PATCH /api/config`, or env `CODEX_PROFILE`.',
+          'Optional Codex CLI profile name forwarded as `--profile <name>` on every codex spawn (chat, multi-agent, design, slack one-shot). Null / empty = no flag. Configurable via `codexProfile` in config.json, `PATCH /api/config`, or env `CODEX_PROFILE`.',
       }),
       _file: z.object({
         claudeBin: z.string().nullable(),
@@ -280,14 +280,13 @@ export const ProjectExportEnvelopeComponent = registerComponent(
       exportedAt: z.string().optional(),
       project: z.object({ icon: ProjectIconSchema }).passthrough().optional(),
       crons: z.array(z.object({}).passthrough()).optional(),
-      rooms: z.array(z.object({}).passthrough()).optional(),
       wiki: z.array(z.object({}).passthrough()).optional(),
       kanban: z.object({}).passthrough().nullable().optional(),
     })
     .passthrough()
     .openapi({
       description:
-        'V3 project export envelope. Sub-objects (project, crons, rooms, …) are passed through to the import handler verbatim.',
+        'V3 project export envelope. Sub-objects (project, crons, …) are passed through to the import handler verbatim.',
     }),
 );
 
@@ -301,7 +300,6 @@ export const ConfigExportEnvelopeComponent = registerComponent(
       projects: z.array(z.object({}).passthrough()).optional(),
       agents: z.array(z.object({}).passthrough()).optional(),
       crons: z.array(z.object({}).passthrough()).optional(),
-      rooms: z.array(z.object({}).passthrough()).optional(),
       slack: z
         .object({ accounts: z.array(z.object({}).passthrough()).optional() })
         .passthrough()
@@ -309,8 +307,7 @@ export const ConfigExportEnvelopeComponent = registerComponent(
     })
     .passthrough()
     .openapi({
-      description:
-        'V1/V2 server-wide export envelope (config, projects/agents, crons, rooms, slack).',
+      description: 'V1/V2 server-wide export envelope (config, projects/agents, crons, slack).',
     }),
 );
 
@@ -892,7 +889,7 @@ registerPath({
   method: 'get',
   path: '/api/projects/{projectId}/export',
   tags: ['Projects'],
-  summary: 'Export a project (project + crons + rooms + wiki + kanban)',
+  summary: 'Export a project (project + crons + wiki + kanban)',
   description:
     'Returns a V3 export envelope as a downloadable JSON attachment. Session-id linkages on kanban cards are stripped.',
   request: { params: projectIdParams },

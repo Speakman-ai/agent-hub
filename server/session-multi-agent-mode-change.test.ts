@@ -103,13 +103,13 @@ const advisor = { ...primary, id: 'advisor', name: 'Reviewer', color: '#0f0' } a
 let counter = 0;
 
 function setup(sessionMode: string) {
-  const sessionId = `room-mode-${++counter}`;
+  const sessionId = `multi-agent-mode-${++counter}`;
   const session = {
     id: sessionId,
     agent_id: primary.id,
     use_worktree: 0,
     max_turns: 10,
-    worktree_path: '/tmp/room',
+    worktree_path: '/tmp/multi-agent',
     session_mode: sessionMode,
   } as SessionRow;
   const added: string[] = [];
@@ -142,7 +142,7 @@ function setup(sessionMode: string) {
     getGeminiBin: () => FAKE_CLI,
     getCodexBin: () => FAKE_CLI,
     getGrokBin: () => FAKE_CLI,
-    getConfig: () => ({ conferenceTimeoutMs: 60_000 }) as AppConfig,
+    getConfig: () => ({ multiAgentTurnTimeoutMs: 60_000 }) as AppConfig,
     getMaxQueueSize: () => 10,
     runExecutorTurn: vi.fn(async () => {}),
   });

@@ -169,34 +169,34 @@ export function createLocalTurnSnapshots(
 
 export type LocalTurnSnapshots = ReturnType<typeof createLocalTurnSnapshots>;
 
-/** A room participant's share of the room turn's snapshot pair. */
-export interface RoomTurnSnapshotHold {
+/** A multi-agent participant's share of the round's snapshot pair. */
+export interface MultiAgentTurnSnapshotHold {
   /** The participant's CLI stopped. Only the first call does anything. */
   release(): Promise<void>;
 }
 
-export interface RoomTurnSnapshot {
+export interface MultiAgentTurnSnapshot {
   /**
    * Call before a participant's CLI spawns in `folder`. The first hold takes
    * the start snapshot; later ones wait for it. Null when nothing is taken
-   * (no snapshots on this server, a different folder, or the room is closed).
+   * (no snapshots on this server, a different folder, or the round is closed).
    */
-  hold(folder: string): Promise<RoomTurnSnapshotHold | null>;
+  hold(folder: string): Promise<MultiAgentTurnSnapshotHold | null>;
   /** The round is over. The end snapshot waits for every held CLI to stop. */
   close(): Promise<void>;
 }
 
 /**
- * One snapshot pair around a whole multi-agent room turn, from the first
+ * One snapshot pair around a whole multi-agent session turn, from the first
  * participant's spawn to the last participant's exit. Participants share the
  * session folder and the executor's CLI can still run while the next advisor
  * reviews, so per-participant pairs would overlap on one folder and each list
  * would show the others' edits.
  */
-export function createRoomTurnSnapshot(
+export function createMultiAgentTurnSnapshot(
   begin: (folder: string) => Promise<LocalTurnSnapshot> | null,
   opts: { logger?: { warn: (m: string) => void } } = {},
-): RoomTurnSnapshot {
+): MultiAgentTurnSnapshot {
   const logger = opts.logger ?? { warn: (m: string) => console.warn(m) };
   let folder: string | null = null;
   let started: Promise<LocalTurnSnapshot | null> | null = null;
@@ -221,7 +221,7 @@ export function createRoomTurnSnapshot(
         started = begun ? begun : Promise.resolve(null);
       } else if (f !== folder) {
         logger.warn(
-          `[desktop-runner] room participant runs in ${f}, not ${folder}; not snapshotted`,
+          `[desktop-runner] multi-agent participant runs in ${f}, not ${folder}; not snapshotted`,
         );
         return null;
       }

@@ -256,7 +256,8 @@ export function AppProvider({ children }: any) {
   const [activeTasks, setActiveTasks] = useState<any>({});
   // Skills for the active agent (for /slash-command autocomplete)
   const [skills, setSkills] = useState<any[]>([]);
-  // Multi-agent session roster for the active chat session.
+  // Agent roster of the active session. FinalizeBar reads the session's own
+  // agent from it; the Finalize reviewer appears here while it reviews.
   const [sessionAgents, setSessionAgents] = useState<any[]>([]);
   const [sessionRoundProcessing, setSessionRoundProcessing] = useState(false);
   const [streamingAgent, setStreamingAgent] = useState<any>(null);
@@ -2833,13 +2834,6 @@ export function AppProvider({ children }: any) {
       cancelled = true;
     };
   }, [activeSessionId]);
-  const handleSessionAgentsUpdated = useCallback((detail: any) => {
-    if (!detail?.id) return;
-    setSessionAgents(detail.agents || []);
-    setSessions((prev: any) =>
-      prev.map((s: any) => (s.id === detail.id ? { ...s, ...detail } : s)),
-    );
-  }, []);
   const handleDequeue = useCallback(
     (messageId: any) => {
       const sid = activeSessionIdRef.current;
@@ -3163,7 +3157,6 @@ export function AppProvider({ children }: any) {
     skills,
     sessionAgents,
     sessionRoundProcessing,
-    handleSessionAgentsUpdated,
     delegations,
     sessionHandoffs,
     handleOpenHandoffSession,

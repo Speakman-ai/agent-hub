@@ -69,8 +69,6 @@ function MessageInput(
     composerPrefill,
     onComposerPrefillClear,
     onReplaceQueuedMessage,
-    sessionAgents = [],
-    enableMentions = false,
     toolbarStart = null,
     codeRefSearchApi = null,
     rulesProjectId = null,
@@ -140,12 +138,11 @@ function MessageInput(
   const popupRef = useRef<any>(null);
   const mentionPopupRef = useRef<any>(null);
 
-  // @mention autocomplete (multi-agent sessions)
+  // `@` autocomplete for rules
   const [mentionQuery, setMentionQuery] = useState<any>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionStart, setMentionStart] = useState<any>(null);
 
-  const mentionsEnabled = enableMentions && sessionAgents.length > 1;
   // `@` also attaches rules (committed and personal) to the message.
   // True while the caret sits after an `@word`: the rule list is reloaded
   // each time this turns on (in the plain and the Code mode picker alike).
@@ -156,7 +153,7 @@ function MessageInput(
     rulesSessionId,
     atQueryStart === null ? null : String(atQueryStart),
   );
-  const atPickerEnabled = mentionsEnabled || !!rulesProjectId;
+  const atPickerEnabled = !!rulesProjectId;
 
   // Swap draft when draftKey changes (during render, before any effects run)
   if (activeKey !== draftKey) {
@@ -200,12 +197,12 @@ function MessageInput(
       setRefMentions(mentions);
     },
     textareaRef,
-    // `@` stays the multi-agent addressing picker below, or the code picker in Code mode.
+    // `@` stays the rule picker below, or the code picker in Code mode.
     triggers: ['#'],
   });
 
-  // In Code mode `@` opens one picker for files, symbols and (in multi-agent
-  // sessions) agents; the agent-only picker below stays off there.
+  // In Code mode `@` opens one picker for files, symbols and rules; the
+  // rule-only picker below stays off there.
   const codeRefPicker = useCodeRefPicker({
     api: codeRefApi,
     value,
@@ -217,7 +214,6 @@ function MessageInput(
       setCodeRefs(refs);
     },
     textareaRef,
-    agents: enableMentions && sessionAgents.length > 1 ? sessionAgents : [],
     rules: ruleOptions,
     onMention: (prevText, nextText, mention, caret) => {
       setAtQueryStart(null);
@@ -291,44 +287,11 @@ function MessageInput(
     setMentionIndex(0);
   }, []);
 
-  const mentionAgents = mentionsEnabled
-    ? sessionAgents.filter(
-        (a: any, index: number, roster: any[]) =>
-          mentionQuery !== null &&
-          a.name.toLowerCase().includes(mentionQuery.toLowerCase()) &&
-          roster.findIndex((candidate: any) => candidate.id === a.id) === index,
-      )
-    : [];
-  const mentionRules = mentionQuery !== null ? filterRuleMentions(ruleOptions, mentionQuery) : [];
-  // One list for the `@` popup: agents to address, then rules to attach.
-  const mentionItems: Array<
-    { type: 'agent'; agent: any } | { type: 'rule'; rule: RuleMentionOption }
-  > = [
-    ...mentionAgents.map((agent: any) => ({ type: 'agent' as const, agent })),
-    ...mentionRules.map((rule) => ({ type: 'rule' as const, rule })),
-  ];
+  const mentionItems = mentionQuery !== null ? filterRuleMentions(ruleOptions, mentionQuery) : [];
 
   useEffect(() => {
     setMentionIndex(0);
   }, [mentionQuery]);
-
-  const insertMention = useCallback(
-    (agentName: any) => {
-      if (mentionStart === null) return;
-      const before = value.slice(0, mentionStart);
-      const after = value.slice(textareaRef.current?.selectionStart || value.length);
-      const newValue = `${before}@${agentName} ${after}`;
-      setAtQueryStart(null);
-      setValue(newValue);
-      closeMention();
-      requestAnimationFrame(() => {
-        const pos = before.length + agentName.length + 2;
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(pos, pos);
-      });
-    },
-    [value, mentionStart, closeMention],
-  );
 
   /** Inserts a picked rule as `@name`, tracked so it sends as its `rule:` token. */
   const insertRuleMention = (name: string) => {
@@ -353,11 +316,6 @@ function MessageInput(
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(next.caret, next.caret);
     });
-  };
-
-  const pickMentionItem = (item: (typeof mentionItems)[number]) => {
-    if (item.type === 'agent') insertMention(item.agent.name);
-    else insertRuleMention(item.rule.name);
   };
 
   const insertSkill = useCallback(
@@ -714,7 +672,7 @@ function MessageInput(
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
-        pickMentionItem(mentionItems[mentionIndex] ?? mentionItems[0]);
+        insertRuleMention((mentionItems[mentionIndex] ?? mentionItems[0]).name);
         return;
       }
       if (e.key === 'Escape') {
@@ -1029,61 +987,32 @@ function MessageInput(
             className="absolute bottom-full mb-1 left-0 w-72 max-h-72 overflow-y-auto bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-10"
           >
             <div className="px-2 py-1.5 text-xs text-gray-500 border-b border-gray-700">
-              {mentionAgents.length > 0 && mentionRules.length > 0
-                ? 'Agents and rules'
-                : mentionAgents.length > 0
-                  ? 'Agents'
-                  : 'Rules'}
-              : type to filter, ↑↓ navigate, Enter to select
+              Rules: type to filter, ↑↓ navigate, Enter to select
             </div>
-            {mentionItems.map((item, i) =>
-              item.type === 'agent' ? (
-                <button
-                  key={`agent:${item.agent.participantId || item.agent.id}`}
-                  onMouseDown={(e: any) => {
-                    e.preventDefault();
-                    insertMention(item.agent.name);
-                  }}
-                  onMouseEnter={() => setMentionIndex(i)}
-                  className={`w-full text-left px-3 py-2 flex items-center gap-2.5 text-sm transition-colors ${
-                    i === mentionIndex
-                      ? 'bg-blue-600/30 text-white'
-                      : 'text-gray-300 hover:bg-gray-700/50'
-                  }`}
-                >
-                  <span
-                    className="w-3 h-3 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: item.agent.color }}
-                  />
-                  <span className="font-medium">{item.agent.name}</span>
-                </button>
-              ) : (
-                <button
-                  key={`rule:${item.rule.name}`}
-                  data-rule={item.rule.name}
-                  onMouseDown={(e: any) => {
-                    e.preventDefault();
-                    insertRuleMention(item.rule.name);
-                  }}
-                  onMouseEnter={() => setMentionIndex(i)}
-                  className={`w-full text-left px-3 py-2 flex items-start gap-2 text-sm transition-colors ${
-                    i === mentionIndex
-                      ? 'bg-blue-600/30 text-white'
-                      : 'text-gray-300 hover:bg-gray-700/50'
-                  }`}
-                >
-                  <ScrollText size={14} className="mt-0.5 shrink-0 text-gray-400" aria-hidden />
-                  <div className="min-w-0">
-                    <span className="font-medium break-all">{item.rule.name}</span>
-                    {item.rule.description && (
-                      <p className="text-xs text-gray-500 mt-0.5 line-clamp-1">
-                        {item.rule.description}
-                      </p>
-                    )}
-                  </div>
-                </button>
-              ),
-            )}
+            {mentionItems.map((rule, i) => (
+              <button
+                key={`rule:${rule.name}`}
+                data-rule={rule.name}
+                onMouseDown={(e: any) => {
+                  e.preventDefault();
+                  insertRuleMention(rule.name);
+                }}
+                onMouseEnter={() => setMentionIndex(i)}
+                className={`w-full text-left px-3 py-2 flex items-start gap-2 text-sm transition-colors ${
+                  i === mentionIndex
+                    ? 'bg-blue-600/30 text-white'
+                    : 'text-gray-300 hover:bg-gray-700/50'
+                }`}
+              >
+                <ScrollText size={14} className="mt-0.5 shrink-0 text-gray-400" aria-hidden />
+                <div className="min-w-0">
+                  <span className="font-medium break-all">{rule.name}</span>
+                  {rule.description && (
+                    <p className="text-xs text-gray-500 mt-0.5 line-clamp-1">{rule.description}</p>
+                  )}
+                </div>
+              </button>
+            ))}
           </div>
         )}
 

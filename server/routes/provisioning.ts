@@ -444,11 +444,6 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       });
     }
 
-    try {
-    } catch {
-      /* best-effort — projects without a room still work. */
-    }
-
     broadcast({ type: 'projects_updated', reason: 'provisioning-started' });
 
     const jobId = uuidv4();

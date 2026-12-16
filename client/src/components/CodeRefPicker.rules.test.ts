@@ -15,7 +15,6 @@ describe('buildCodeRefOptions rules section', () => {
         active: null,
         symbols: false,
       },
-      [],
       rules,
     );
     expect(options.map((o) => o.type)).toEqual(['item', 'rule']);
@@ -23,6 +22,6 @@ describe('buildCodeRefOptions rules section', () => {
   });
 
   it('shows no rules when none match', () => {
-    expect(buildCodeRefOptions('zzz', null, [], rules)).toEqual([]);
+    expect(buildCodeRefOptions('zzz', null, rules)).toEqual([]);
   });
 });

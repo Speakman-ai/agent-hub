@@ -29,7 +29,7 @@ export const CONFIG_KEY_SCOPES = {
   defaultTimeoutMs: 'hub',
   docsTimeoutMs: 'hub',
   slackTimeoutMs: 'hub',
-  conferenceTimeoutMs: 'hub',
+  multiAgentTurnTimeoutMs: 'hub',
   schedulerTimezone: 'hub',
   scheduledJobsViaQueue: 'hub',
   scheduledJobsConcurrency: 'hub',
@@ -89,4 +89,6 @@ export const CONFIG_KEY_SCOPES = {
 export const FILE_CONFIG_KEY_SCOPES = {
   ...CONFIG_KEY_SCOPES,
   agentHubUrl: 'hub',
+  // Older name of multiAgentTurnTimeoutMs, still read from config.json.
+  conferenceTimeoutMs: 'hub',
 } as const satisfies Record<string, SettingsScope>;

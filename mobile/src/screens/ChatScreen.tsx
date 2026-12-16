@@ -51,7 +51,6 @@ import {
 import { api } from '../utils/api';
 import { mapRowsFromMessageEventsApi } from '../utils/sessionTailEventsLoad';
 // FinalizeBar — single action row (Summary, View changes, Build, Finalize, Push).
-import SessionAgentsPanel from '../components/SessionAgentsPanel';
 import SessionActionsMenuSheet from '../components/SessionActionsMenuSheet';
 import FinalizeBar from '../components/FinalizeBar';
 import SessionBranchControl from '../components/SessionBranchControl';
@@ -193,8 +192,6 @@ export default function ChatScreen({
     loadMessagesThrough,
     olderMessages,
     sessionAgents,
-    sessionRoundProcessing,
-    handleSessionAgentsUpdated,
     sessions,
     artifactReloadBySession,
     presentedArtifactBySession,
@@ -778,16 +775,6 @@ export default function ChatScreen({
       {!simple && activeSessionId && !hubSession ? (
         <SessionChatDraftsPanel sessionId={activeSessionId} />
       ) : null}
-      {!simple && activeSessionId && !hubSession ? (
-        <SessionAgentsPanel
-          sessionId={activeSessionId}
-          sessionAgents={sessionAgents}
-          maxTurns={activeSession?.max_turns}
-          agents={agents}
-          modelConfig={modelConfig}
-          onUpdated={handleSessionAgentsUpdated}
-        />
-      ) : null}
       {activeSessionId && (simple || !hubSession) ? (
         <>
           {actionsMenu ? (
@@ -982,11 +969,6 @@ export default function ChatScreen({
             agentName={activeAgent?.name}
           />
         </>
-      ) : null}
-      {!simple && sessionRoundProcessing ? (
-        <View style={styles.roundBanner}>
-          <Text style={styles.roundBannerText}>Multi-agent round in progress…</Text>
-        </View>
       ) : null}
 
       <WindowKeyboardAvoidingView style={styles.flex}>
@@ -1217,14 +1199,6 @@ const styles = StyleSheet.create({
   flex: {
     flex: 1,
   },
-  roundBanner: {
-    backgroundColor: 'rgba(120, 53, 15, 0.25)',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.gray800,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  roundBannerText: { color: colors.amber400 || '#fbbf24', fontSize: 12 },
   terminalToggleRow: {
     borderBottomWidth: 1,
     borderBottomColor: colors.gray800,

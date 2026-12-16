@@ -43,7 +43,7 @@ Global service keys moved out of Account into Hub admin / Global API Keys. The r
 | `defaultTimeoutMs`                 | Hub admin     |
 | `docsTimeoutMs`                    | Hub admin     |
 | `slackTimeoutMs`                   | Hub admin     |
-| `conferenceTimeoutMs`              | Hub admin     |
+| `multiAgentTurnTimeoutMs`          | Hub admin     |
 | `schedulerTimezone`                | Hub admin     |
 | `scheduledJobsViaQueue`            | Hub admin     |
 | `scheduledJobsConcurrency`         | Hub admin     |

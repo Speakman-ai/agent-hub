@@ -1960,7 +1960,7 @@ After the user submits, retrieve with \`ah-api.sh POST "/api/sessions/$AGENT_HUB
   prompt += `\n\n${SESSION_POLLER_PROMPT_GUIDANCE}`;
 
   // Agents are flat ("full-stack" or otherwise dedicated) and coordinate via
-  // plain chat or conference rooms. The Lead Response Contract still applies
+  // plain chat, kanban assignment and Session forward. The Lead Response Contract still applies
   // for any agent whose `role === 'lead'` because it is a structured-output
   // rule.
   if (agent.role === 'lead' && isFirstMessage) {
@@ -6328,7 +6328,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         applyAgentHubGitSpawnCredentials(base, config);
         // AGENT_HUB_API_KEY + AGENT_HUB_DATA_DIR are now injected by
         // `buildSpawnEnv` (server/config.ts) so every spawn site —
-        // heartbeat, cron, room-chat, etc. — picks them up
+        // heartbeat, cron, multi-agent, etc. — picks them up
         // uniformly. Only AGENT_HUB_SESSION_ID is per-session and stays
         // here.
         base.AGENT_HUB_SESSION_ID = sessionId;
@@ -6546,17 +6546,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // never blocks on a read that will never come.
       const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
       // Desktop-run turns are snapshotted by the runner host around the whole
-      // turn; this covers the session's own local turns. A room's executor
-      // turn shares the room turn's pair instead of taking its own.
-      const roomHold = msg._roomTurnSnapshot
-        ? await msg._roomTurnSnapshot.hold(effectiveCwd)
+      // turn; this covers the session's own local turns. An executor turn in a
+      // multi-agent round shares the round's pair instead of taking its own.
+      const multiAgentHold = msg._multiAgentTurnSnapshot
+        ? await msg._multiAgentTurnSnapshot.hold(effectiveCwd)
         : null;
       const beginningSnapshot =
-        msg._roomTurnSnapshot || desktopRunnerSystemPromptFor(sessionId) !== undefined
+        msg._multiAgentTurnSnapshot || desktopRunnerSystemPromptFor(sessionId) !== undefined
           ? null
           : (beginLocalTurnSnapshot?.(sessionId, assistantMsgId, effectiveCwd) ?? null);
       const ownSnapshot = beginningSnapshot ? await beginningSnapshot : null;
-      const turnSnapshot = roomHold ? { end: () => roomHold.release() } : ownSnapshot;
+      const turnSnapshot = multiAgentHold ? { end: () => multiAgentHold.release() } : ownSnapshot;
       if (stoppedBeforeLaunch()) {
         void turnSnapshot?.end();
         systemPromptFileCleanup?.();

@@ -20,7 +20,7 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 // Guard, not a unit test. Cursor's `create-chat` is spawned from four
-// independent paths (chat, Design Studio, multi-agent conference, Finalize
+// independent paths (chat, Design Studio, multi-agent session, Finalize
 // reviewer) and each one was originally its own copy-pasted unbounded
 // `execFile`. An unbounded one strands whatever is awaiting it — a chat turn
 // stuck "thinking" forever, or a Finalize run idling to its 60-minute cap.

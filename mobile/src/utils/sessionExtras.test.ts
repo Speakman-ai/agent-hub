@@ -7,7 +7,6 @@ import {
   formatInjectedBytes,
   normalizeSessionSummary,
   shouldShowViewChanges,
-  splitSessionRoster,
 } from './sessionExtras';
 describe('pickLinkedPrUrl', () => {
   it('prefers the linked card PR url', () => {
@@ -192,22 +191,5 @@ describe('shouldShowViewChanges', () => {
     expect(shouldShowViewChanges({ use_worktree: 1 })).toBe(true);
     expect(shouldShowViewChanges({ use_worktree: undefined })).toBe(true);
     expect(shouldShowViewChanges({ use_worktree: 0 })).toBe(false);
-  });
-});
-describe('splitSessionRoster', () => {
-  it('splits executor and advisors, tolerating junk', () => {
-    const roster = [
-      { id: 'a1', role: 'executor', name: 'Lead' },
-      { id: 'a2', role: 'advisor', name: 'Helper' },
-      { id: 'a3', role: 'advisor', name: 'Helper 2' },
-      null,
-    ];
-    const out = splitSessionRoster(roster);
-    expect(out.executor.id).toBe('a1');
-    expect(out.advisors.map((a: any) => a.id)).toEqual(['a2', 'a3']);
-  });
-  it('handles empty input', () => {
-    expect(splitSessionRoster(null)).toEqual({ executor: null, advisors: [] });
-    expect(splitSessionRoster([])).toEqual({ executor: null, advisors: [] });
   });
 });

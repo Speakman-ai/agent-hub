@@ -174,7 +174,7 @@ enforced independently of this flag.
 Every Claude Code spawn that runs an Agent-Hub-enriched system prompt is
 launched with `--disallowed-tools Skill` (helper:
 `server/claude-cli-args.ts → disableNativeSkillToolArgs()`). This covers
-the chat session, conference rooms, `runClaude` (workflow steps
+the chat session, multi-agent sessions, `runClaude` (workflow steps
 and background agents), Slack one-shots, the memory reconciliation pass, and
 Design Studio.
 
@@ -194,8 +194,7 @@ until it hits another `--option` or a `--` end-of-options separator. So
 `disallowed-tools = ["Skill", "<prompt>"]` with **zero** positional prompt
 and the CLI exits with `Error: Input must be provided either through
 stdin or as a prompt argument when using --print`. Spawn sites whose
-argv ends with a bare positional prompt (heartbeat / memory / slack /
-room-chat) **must** insert `'--'` between `disableNativeSkillToolArgs()` and the
+argv ends with a bare positional prompt (heartbeat / memory / slack) **must** insert `'--'` between `disableNativeSkillToolArgs()` and the
 prompt push. Sites that already have an intervening `--option` (e.g.
 `--session-id`/`--resume` between the helper call and the prompt — chat
 session, design-multi-engine) are safe without `'--'` because the next
@@ -209,8 +208,8 @@ and pins each one independently.
 Agent Hub has no block for spawning a sub-agent or transferring ownership
 of a session. That dispatch system was removed; emitting the old tags gets
 you a system message saying so and nothing else. Agents are peers and
-coordinate through plain chat, kanban assignment, the Forward Session flow,
-multi-agent sessions, and conference rooms. The CLI engines (Claude Code,
+are brought in through plain chat, kanban assignment, and Session forward.
+The CLI engines (Claude Code,
 Cursor, Codex) run their own internal sub-agent orchestration, which is
 separate and unaffected.
 

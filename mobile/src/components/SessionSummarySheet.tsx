@@ -15,11 +15,7 @@ import { useNavigation } from '@react-navigation/native';
 import AppIcon from './AppIcon';
 import { colors } from '../theme/colors';
 import { api } from '../utils/api';
-import {
-  normalizeSessionSummary,
-  formatInjectedBytes,
-  splitSessionRoster,
-} from '../utils/sessionExtras';
+import { normalizeSessionSummary, formatInjectedBytes } from '../utils/sessionExtras';
 import { modelDisplay } from '../utils/engineOptions';
 const BADGE_TONES: Record<string, any> = {
   purple: { color: colors.purple400, bg: colors.purple900_40 },
@@ -32,15 +28,9 @@ const BADGE_TONES: Record<string, any> = {
  * Session summary sheet — mobile counterpart of the web
  * SessionSummarySidebar. Fetches GET /api/sessions/:id/summary when opened
  * and renders the linked PR (status badge + tappable URL), the skills the
- * session has loaded, and the session's agent roster (executor + advisors,
- * passed in from context since the summary endpoint doesn't include them).
+ * session has loaded.
  */
-export default function SessionSummarySheet({
-  visible,
-  onClose,
-  sessionId,
-  sessionAgents = [],
-}: any) {
+export default function SessionSummarySheet({ visible, onClose, sessionId }: any) {
   const navigation = useNavigation<any>();
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -85,7 +75,6 @@ export default function SessionSummarySheet({
       Alert.alert('Could not open PR', err?.message || url);
     }
   };
-  const { executor, advisors } = splitSessionRoster(sessionAgents);
   const tone = summary?.prBadge ? BADGE_TONES[summary.prBadge.tone] || BADGE_TONES.blue : null;
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -226,40 +215,6 @@ export default function SessionSummarySheet({
                             {formatInjectedBytes(s.injectedBytes)}
                           </Text>
                         ) : null}
-                      </View>
-                    ))}
-                  </View>
-                )}
-
-                {/* Agent roster */}
-                <Text style={styles.sectionLabel}>AGENTS</Text>
-                {!executor && advisors.length === 0 ? (
-                  <Text style={styles.emptyText}>No agents on this session.</Text>
-                ) : (
-                  <View style={styles.agentList}>
-                    {executor && (
-                      <View style={styles.agentRow}>
-                        <View
-                          style={[
-                            styles.agentDot,
-                            { backgroundColor: executor.color || colors.gray500 },
-                          ]}
-                        />
-                        <Text style={styles.agentName} numberOfLines={1}>
-                          {executor.name || executor.id}
-                        </Text>
-                        <Text style={styles.agentRole}>executor</Text>
-                      </View>
-                    )}
-                    {advisors.map((a: any) => (
-                      <View key={a.participantId || a.id} style={styles.agentRow}>
-                        <View
-                          style={[styles.agentDot, { backgroundColor: a.color || colors.gray500 }]}
-                        />
-                        <Text style={styles.agentName} numberOfLines={1}>
-                          {a.name || a.id}
-                        </Text>
-                        <Text style={styles.agentRole}>advisor</Text>
                       </View>
                     ))}
                   </View>
@@ -406,29 +361,5 @@ const styles = StyleSheet.create({
   chipMeta: {
     color: colors.gray500,
     fontSize: 10,
-  },
-  agentList: {
-    gap: 6,
-  },
-  agentRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  agentDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  agentName: {
-    color: colors.gray200,
-    fontSize: 13,
-    flexShrink: 1,
-  },
-  agentRole: {
-    color: colors.gray500,
-    fontSize: 10,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
   },
 });

@@ -182,7 +182,7 @@ export type SandboxProbeResult =
 const PROBE_TIMEOUT_MS = 20_000;
 const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
 const probeCache = new Map<string, { at: number; result: SandboxProbeResult }>();
-// Turns that start together (several advisors in one room) share one probe
+// Turns that start together (several advisors in one multi-agent round) share one probe
 // per key instead of each spawning their own.
 const probeInFlight = new Map<string, Promise<SandboxProbeResult>>();
 

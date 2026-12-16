@@ -506,8 +506,8 @@ are your own integrations — remove them and the app still runs, fully offline.
 Agent Hub workspace (`ahw`) for context files, and a color. **Agents** belong to
 a project and each has its own engine, model, and custom instructions. Every
 project is seeded with a QA agent, and projects with a review surface (GitHub or
-Hub-hosted git) also get a Reviewer agent. The model is flat: agents coordinate through plain chat or multi-agent
-sessions, and the engine CLIs handle their own internal sub-agents.
+Hub-hosted git) also get a Reviewer agent. The model is flat: agents are brought in through plain chat, kanban assignment
+and Session forward, and the engine CLIs handle their own internal sub-agents.
 
 ### Enriched prompts
 

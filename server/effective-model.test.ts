@@ -37,7 +37,7 @@ function makeCfg(): AppConfig {
     defaultTimeoutMs: 1,
     docsTimeoutMs: 1,
     slackTimeoutMs: 1,
-    conferenceTimeoutMs: 1,
+    multiAgentTurnTimeoutMs: 1,
     publicUrl: null,
     defaultReviewer: null,
     personalOAuth: null,

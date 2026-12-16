@@ -104,7 +104,7 @@ function assertExecutable(file: string, label: string): void {
 const REQUIRED_MARKERS: Array<{ surface: string; patterns: RegExp[] }> = [
   {
     surface: 'no app-level sub-agent dispatch',
-    patterns: [/no app-level sub-agent dispatch/i, /peers/i, /conference rooms?/i],
+    patterns: [/no app-level sub-agent dispatch/i, /peers/i, /kanban assignment/i],
   },
   {
     surface: 'Ask Mode (read-only sessions)',

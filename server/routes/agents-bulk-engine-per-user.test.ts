@@ -131,7 +131,6 @@ describe('POST /api/agents/bulk-engine — per-user overrides', () => {
         ),
       getEnrichedAgent: vi.fn(),
       saveProjects: vi.fn(),
-      ensureProjectRoom: vi.fn(),
       getProjects: () => projects,
       config: { ...mockConfig, dataDir: '/tmp/data' },
     } as unknown as RouteDeps;

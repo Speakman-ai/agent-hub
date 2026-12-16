@@ -67,7 +67,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     defaultTimeoutMs: 60000,
     docsTimeoutMs: 60000,
     slackTimeoutMs: 60000,
-    conferenceTimeoutMs: 60000,
+    multiAgentTurnTimeoutMs: 60000,
     publicUrl: null,
     defaultReviewer: null,
     personalOAuth: null,

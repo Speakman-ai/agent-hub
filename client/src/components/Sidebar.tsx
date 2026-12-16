@@ -1059,14 +1059,6 @@ export default function Sidebar({
                                                 </span>
                                               )}
                                               <span className="truncate">{session.name}</span>
-                                              {session.advisor_count > 0 && (
-                                                <span
-                                                  className="flex-shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-900/50 text-indigo-300 border border-indigo-800/50"
-                                                  title={`${session.advisor_count} advisor${session.advisor_count !== 1 ? 's' : ''}`}
-                                                >
-                                                  +{session.advisor_count}
-                                                </span>
-                                              )}
                                             </button>
                                           </>
                                         )}

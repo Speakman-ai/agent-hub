@@ -112,7 +112,6 @@ describe('POST /api/agents/bulk-engine — isolation across two distinct users',
         ),
       getEnrichedAgent: vi.fn(),
       saveProjects: vi.fn(),
-      ensureProjectRoom: vi.fn(),
       getProjects: () => projects,
       config: mockConfig,
     } as unknown as RouteDeps;

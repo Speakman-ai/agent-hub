@@ -133,7 +133,6 @@ import SettingsPage from './components/SettingsPage';
 import ProjectMenuPage from './components/ProjectMenuPage';
 import SkillsPage from './components/SkillsPage';
 import ReviewerPage from './components/ReviewerPage';
-import SessionAgentsPanel from './components/SessionAgentsPanel';
 import DesignsList from './components/DesignsList';
 import DesignView from './components/DesignView';
 import DelegationPanel from './components/DelegationPanel';
@@ -767,8 +766,8 @@ function HubApp({
   const [eventsByMessage, setEventsByMessage] = useState<Record<string, any>>({});
   // Message queue state: sessionId -> [{id, content, position}]
   const [messageQueues, setMessageQueues] = useState<Record<string, any>>({});
-  // Multi-agent session roster for the active session (executor + advisors).
-  const [sessionAgents, setSessionAgents] = useState<any[]>([]);
+  // True while the reviewer's multi-agent round runs in the active session, so
+  // the composer queues instead of starting a parallel turn.
   const [sessionRoundProcessing, setSessionRoundProcessing] = useState(false);
   /** When set, the in-flight stream/thinking bubble is from this agent (advisor turn). */
   const [streamingAgent, setStreamingAgent] = useState<any>(null);
@@ -3159,12 +3158,6 @@ function HubApp({
               ...data.session,
             })),
           );
-          if (
-            data.session?.id === activeSessionIdRef.current &&
-            Array.isArray(data.session.agents)
-          ) {
-            setSessionAgents(data.session.agents);
-          }
           break;
         case 'background-shells-snapshot': {
           // Replace-the-world seed sent on connect. A background shell can run
@@ -5573,35 +5566,10 @@ function HubApp({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showSwitcher, thinking, streamingContent, handleCancel]);
 
-  // Load session agents when active session changes.
+  // A round belongs to the session it started in.
   useEffect(() => {
-    if (!activeSessionId) {
-      setSessionAgents([]);
-      setSessionRoundProcessing(false);
-      return;
-    }
-    let cancelled = false;
-    api
-      .getSessionDetail(activeSessionId)
-      .then((detail: any) => {
-        if (cancelled) return;
-        setSessionAgents(detail.agents || []);
-      })
-      .catch(() => {
-        if (!cancelled) setSessionAgents([]);
-      });
-    return () => {
-      cancelled = true;
-    };
+    setSessionRoundProcessing(false);
   }, [activeSessionId]);
-
-  const handleSessionAgentsUpdated = useCallback((detail: any) => {
-    if (!detail?.id) return;
-    setSessionAgents(detail.agents || []);
-    setSessions((prev: any) =>
-      prev.map((s: any) => (s.id === detail.id ? { ...s, ...detail } : s)),
-    );
-  }, []);
 
   // Designs data loading
   const refreshDesigns = useCallback(() => {
@@ -8337,8 +8305,6 @@ function HubApp({
             composerPrefill={composerPrefill}
             onComposerPrefillClear={() => setComposerPrefill(null)}
             onReplaceQueuedMessage={handleEditQueuedMessage}
-            sessionAgents={sessionAgents}
-            enableMentions={false}
             toolbarStart={
               <div className="flex items-center gap-2 min-w-0 w-full flex-wrap">
                 {hubModelPicker}
@@ -9991,16 +9957,6 @@ function HubApp({
                       onOpen={(target) => focusAgentSession(target.agentId, target.id)}
                     />
                   )}
-                  {shellMode === 'hub' && activeSessionId && (
-                    <SessionAgentsPanel
-                      sessionId={activeSessionId}
-                      sessionAgents={sessionAgents}
-                      maxTurns={activeSession?.max_turns}
-                      agents={agents}
-                      modelConfig={modelConfig}
-                      onUpdated={handleSessionAgentsUpdated}
-                    />
-                  )}
                   <div className="relative flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden lg:flex-row">
                     {shellMode === 'hub' && showSessionTimeline && (
                       <SessionTimelineSidebar
@@ -10336,13 +10292,6 @@ function HubApp({
                                           projectId={activeChatProject.id}
                                         />
                                       ) : null}
-                                      {sessionRoundProcessing && (
-                                        <div className="px-3 md:px-0 mb-3 max-w-[95%] sm:max-w-[90%] mx-auto">
-                                          <div className="text-xs text-amber-400/90 bg-amber-950/20 border border-amber-800/40 rounded-lg px-3 py-2">
-                                            Multi-agent round in progress…
-                                          </div>
-                                        </div>
-                                      )}
                                       {activeSessionId &&
                                         (backgroundShellsBySession[activeSessionId]?.length ?? 0) >
                                           0 && (
@@ -10880,8 +10829,6 @@ function HubApp({
                           composerPrefill={composerPrefill}
                           onComposerPrefillClear={() => setComposerPrefill(null)}
                           onReplaceQueuedMessage={handleEditQueuedMessage}
-                          sessionAgents={sessionAgents}
-                          enableMentions={sessionAgents.length > 1}
                           rulesProjectId={
                             projects.find((p: any) =>
                               (p.agents || []).some((a: any) => a.id === activeAgentId),

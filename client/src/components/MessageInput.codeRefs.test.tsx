@@ -133,29 +133,21 @@ describe('composer @ references in Code mode', () => {
     expect(onSend.mock.calls[0][0]).toBe('`src/a.ts:11-14`');
   });
 
-  it('merges agent mentions into the same picker in multi-agent sessions', async () => {
+  it('never lists session agents in the picker, even with a reviewer in the session', async () => {
     installApi({ items: [FILE] });
-    const onSend = vi.fn();
     render(
       <MessageInput
         {...baseProps}
+        {...({ sessionAgents: AGENTS, enableMentions: true } as object)}
         codeRefSearchApi={installedApi}
-        onSend={onSend}
-        enableMentions
-        sessionAgents={AGENTS}
       />,
     );
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
     type(textarea, '@Re');
     await waitFor(() => expect(screen.getByTestId('code-ref-popup')).toBeTruthy());
-    expect(screen.getByText('Agents')).toBeTruthy();
-    expect(screen.getAllByRole('listbox')).toHaveLength(1);
-    pickOption('agent:a2');
-    await waitFor(() => expect(textarea.value).toBe('@Renderer '));
-
-    fireEvent.keyDown(textarea, { key: 'Enter' });
-    expect(onSend.mock.calls[0][0]).toBe('@Renderer');
+    expect(screen.queryByText('Agents')).toBeNull();
+    expect(document.querySelector('[data-option^="agent:"]')).toBeNull();
   });
 
   it('keeps # tags working next to code references', async () => {
@@ -187,20 +179,19 @@ describe('composer @ references in Code mode', () => {
 });
 
 describe('composer @ outside Code mode', () => {
-  it('does not search the editor and keeps the agent picker', async () => {
-    const onSend = vi.fn();
+  it('does not search the editor and shows no agent picker', async () => {
     render(
       <MessageInput
         {...baseProps}
+        {...({ sessionAgents: AGENTS, enableMentions: true } as object)}
         codeRefSearchApi={installedApi}
-        onSend={onSend}
-        enableMentions
-        sessionAgents={AGENTS}
       />,
     );
     const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
     type(textarea, '@Rev');
-    await waitFor(() => expect(screen.getByText('Reviewer')).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText('Reviewer')).toBeNull();
+    expect(screen.queryByTestId('mention-popup')).toBeNull();
     expect(screen.queryByTestId('code-ref-popup')).toBeNull();
   });
 

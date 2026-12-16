@@ -87,7 +87,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 3. **Enriched System Prompts**: Automatically builds prompts from agent config + workspace context files + skills + memory
 4. **Real-time Streaming**: WebSocket-based chat with live response streaming
 5. **SQLite-Backed Persistence**: All sessions, messages, and agent data stored in local SQLite database
-6. **Flat Agent Model**: Agents are dedicated ("full-stack" or specialist) and coordinate via plain chat or optional multi-agent sessions — there is **no** `<delegate>` / `<handoff>` sub-agent dispatch system. The CLI engines (Claude Code, Cursor) handle their own internal sub-agent orchestration.
+6. **Flat Agent Model**: Agents are dedicated ("full-stack" or specialist) and are brought in through plain chat, kanban assignment and Session forward. Multi-agent sessions are internal: only the Finalize reviewer joins a session that way, with no user-facing UI. There is **no** `<delegate>` / `<handoff>` sub-agent dispatch system. The CLI engines (Claude Code, Cursor) handle their own internal sub-agent orchestration.
 
 ### Database Schema
 
@@ -342,7 +342,7 @@ Server tests must never spawn the real `claude`, `cursor-agent`, `gemini`, or `c
 
 **How to mock instead:**
 
-- Tests that exercise a chat / heartbeat / room-chat path: mock the wrapper module, not `child_process`. Example: `vi.mock('./heartbeat.js', () => ({ runClaude: vi.fn().mockResolvedValue('mocked') }));`
+- Tests that exercise a chat / heartbeat / multi-agent path: mock the wrapper module, not `child_process`. Example: `vi.mock('./heartbeat.js', () => ({ runClaude: vi.fn().mockResolvedValue('mocked') }));`
 - Tests that need to assert on the spawn args themselves: mock `child_process` directly with `vi.mock('child_process', ...)` and inspect calls. See `server/heartbeat-run-claude-model.test.ts` for the pattern.
 - Tests that need a fake CLI process behavior (stream events, exit codes): use a `MockProc` that implements `stdout`/`stderr`/`on('close')` rather than spawning a real binary.
 

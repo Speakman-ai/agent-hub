@@ -12,8 +12,7 @@ import { loadProjectEnvForSpawn } from './preview/preview-secrets-store.js';
  * audit-log attribution on decryption failures (see the `TOOL_ERROR` line
  * in the catch block below). Pass the interactive session id for chat /
  * design / autonomous spawns. Pass `null` when no single owning session
- * exists — heartbeats and crons (scheduled, no session), and room/
- * conference spawns (multiple participating sessions, no single owner).
+ * exists, such as heartbeats and crons (scheduled, no session).
  * The audit entry then records `session: null` as the correct
  * attribution for "system-initiated decrypt", not as a placeholder for
  * a missing interactive value.

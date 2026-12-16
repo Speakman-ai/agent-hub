@@ -4954,7 +4954,7 @@ components:
         codexProfile:
           type: string
           nullable: true
-          description: Optional Codex CLI profile name forwarded as `--profile <name>` on every codex spawn (chat, room, design, slack one-shot). Null / empty = no flag. Configurable via `codexProfile` in config.json, `PATCH /api/config`, or env `CODEX_PROFILE`.
+          description: Optional Codex CLI profile name forwarded as `--profile <name>` on every codex spawn (chat, multi-agent, design, slack one-shot). Null / empty = no flag. Configurable via `codexProfile` in config.json, `PATCH /api/config`, or env `CODEX_PROFILE`.
         _file:
           type: object
           properties:
@@ -5202,13 +5202,6 @@ components:
             properties: {}
             additionalProperties:
               nullable: true
-        rooms:
-          type: array
-          items:
-            type: object
-            properties: {}
-            additionalProperties:
-              nullable: true
         wiki:
           type: array
           items:
@@ -5226,7 +5219,7 @@ components:
         - version
       additionalProperties:
         nullable: true
-      description: V3 project export envelope. Sub-objects (project, crons, rooms, …) are passed through to the import handler verbatim.
+      description: V3 project export envelope. Sub-objects (project, crons, …) are passed through to the import handler verbatim.
     ConfigExportEnvelope:
       type: object
       properties:
@@ -5267,13 +5260,6 @@ components:
             properties: {}
             additionalProperties:
               nullable: true
-        rooms:
-          type: array
-          items:
-            type: object
-            properties: {}
-            additionalProperties:
-              nullable: true
         slack:
           type: object
           properties:
@@ -5290,7 +5276,7 @@ components:
         - version
       additionalProperties:
         nullable: true
-      description: V1/V2 server-wide export envelope (config, projects/agents, crons, rooms, slack).
+      description: V1/V2 server-wide export envelope (config, projects/agents, crons, slack).
     ImportResult:
       type: object
       properties:
@@ -25747,7 +25733,7 @@ paths:
       tags:
         - Agents
       summary: Hard-delete an agent and its dependent rows
-      description: Stops the in-memory heartbeat, transactionally clears every child store keyed by `agent_id` (sessions cascade messages, skill invocations, background tasks, queue entries, and checkpoints via FK ON DELETE CASCADE), drops the agent from `projects.json`, refreshes the project room, and best-effort removes the on-disk agent workspace. Returns 204 on success.
+      description: Stops the in-memory heartbeat, transactionally clears every child store keyed by `agent_id` (sessions cascade messages, skill invocations, background tasks, queue entries, and checkpoints via FK ON DELETE CASCADE), drops the agent from `projects.json`, and best-effort removes the on-disk agent workspace. Returns 204 on success.
       parameters:
         - schema:
             type: string
@@ -38435,7 +38421,7 @@ paths:
     get:
       tags:
         - Projects
-      summary: Export a project (project + crons + rooms + wiki + kanban)
+      summary: Export a project (project + crons + wiki + kanban)
       description: Returns a V3 export envelope as a downloadable JSON attachment. Session-id linkages on kanban cards are stripped.
       parameters:
         - schema:
