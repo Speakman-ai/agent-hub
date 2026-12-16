@@ -173,6 +173,7 @@ import { installFetchDispatcher } from './fetch-dispatcher.js';
 import { closeAllBrowserSessions } from './browser.js';
 import { markServerShutdownTermination } from './process-termination.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
+import { holdQueuedMessagesOnStop } from './held-queued-messages.js';
 import { trustProxyValueFromEnv } from './trust-proxy.js';
 import { uriDecodeGuard, uriErrorHandler } from './uri-error-handler.js';
 import { publicCorsErrorHandler } from './public-cors-error-handler.js';
@@ -4385,8 +4386,7 @@ function handleCancel(sessionId: string, reason?: 'user_cancel' | 'mode_change')
   dropDesktopHeldTurns(sessionId);
   handleMultiAgentCancel(sessionId, reason === 'mode_change' ? reason : undefined);
   releaseBusyMachineHold(sessionId);
-  stmts!.clearSessionQueue.run(sessionId);
-  broadcast({ type: 'queue_updated', sessionId, queue: [] });
+  holdQueuedMessagesOnStop({ stmts: stmts!, broadcast, sessionId });
 }
 
 function handleDequeue(sessionId: string, messageId: string): void {

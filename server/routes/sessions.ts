@@ -82,6 +82,7 @@ import { scheduleAutonomousEpic, scheduleAutonomousPhase } from '../autonomous.j
 import { getEpicManager } from '../epic-manager.js';
 import { closeEpicManagedBySession, epicCloseImpact } from '../epic-session-close.js';
 import { cancelSessionChatRun } from '../session-chat-cancel.js';
+import { holdQueuedMessagesOnStop } from '../held-queued-messages.js';
 import { readAll } from '../db-async/read-facade.js';
 import {
   buildSessionRunSnapshot,
@@ -2267,8 +2268,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       return;
     }
     cancelSessionChatRun({ sessionId, activeProcesses, reason: 'mode_change' });
-    stmts.clearSessionQueue.run(sessionId);
-    broadcast({ type: 'queue_updated', sessionId, queue: [] });
+    holdQueuedMessagesOnStop({ stmts, broadcast, sessionId });
   }
 
   router.patch('/api/sessions/:sessionId', async (req: Request, res: Response) => {

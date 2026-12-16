@@ -243,6 +243,12 @@ import { syncPreviewAfterWorktreeTurnIfDirty } from './code-change-tracker.js';
 import { followCheckedOutBranch, takeBranchFollowNotice } from './session-branch-follow.js';
 import { markProactiveMessagesSeen, proactiveContextForTurn } from './proactive/prompt-context.js';
 import {
+  markHeldQueuedMessagesDelivered,
+  peekHeldQueuedMessages,
+  prependHeldQueuedMessages,
+  withHeldAttachments,
+} from './held-queued-messages.js';
+import {
   markMessagingPrefsSeen,
   messagingPreferenceLabels,
   messagingPrefsContextForTurn,
@@ -4776,6 +4782,26 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       } else if (!runningHubTurnHere && !machineTagsIt) {
         cliContent = `${cliContent}\n\n${buildSessionModeTurnTag(session!)}`;
       }
+      // Messages a Stop held back from the queue ride the next turn the user
+      // starts, with their attachments. Their flag clears once the CLI has the
+      // turn: on spawn here, on the machine's first reply for a desktop run.
+      const heldQueuedMessages =
+        isAutoContinuation || msg._multiAgentInternal || msg._finalizeInternal
+          ? []
+          : peekHeldQueuedMessages(sessionId);
+      cliContent = prependHeldQueuedMessages(cliContent, heldQueuedMessages);
+      const turnImages = withHeldAttachments(heldQueuedMessages, images);
+      const markHeldDelivered = (): void => {
+        if (heldQueuedMessages.length === 0) return;
+        try {
+          markHeldQueuedMessagesDelivered(
+            sessionId,
+            heldQueuedMessages.map((m) => m.id),
+          );
+        } catch (err) {
+          console.warn(`[chat] marking held queued messages delivered failed: ${String(err)}`);
+        }
+      };
       // What the prompt was built for; re-checked against the stored row right
       // before the CLI launches.
       const turnModeSnapshot: ModeSnapshot = {
@@ -4939,7 +4965,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           };
         }
         const desktopAttachments = await loadTurnAttachments(
-          turnAttachmentRefs(images),
+          turnAttachmentRefs(turnImages),
           async (filename) =>
             readFileSync(
               await ensureLocalUpload(createUploadStore(config, uploadsDir), uploadsDir, filename),
@@ -5022,12 +5048,16 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             // The transcript reached the machine's CLI only once it answered:
             // a turn refused by preflight or worktree setup keeps it pending
             // for the retry.
-            ...(historyPending
+            // Held queued messages are delivered on the same proof.
+            ...(historyPending || heldQueuedMessages.length > 0
               ? {
                   onAgentReply: () => {
-                    try {
-                      stmts.clearSessionRunnerHistoryPending.run(sessionId);
-                    } catch {}
+                    if (historyPending) {
+                      try {
+                        stmts.clearSessionRunnerHistoryPending.run(sessionId);
+                      } catch {}
+                    }
+                    markHeldDelivered();
                   },
                 }
               : {}),
@@ -5626,7 +5656,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const promptWithHistory: string = bootstrap ? bootstrap.prompt : cliContent;
 
       let imagePromptSuffix = '';
-      if (images && images.length > 0) {
+      if (turnImages.length > 0) {
         try {
           const imgPaths: string[] = [];
           // S3-backed hubs store uploads only in the artifacts bucket, never in
@@ -5637,7 +5667,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           const imgCwd = session!.worktree_path || project.cwd;
           const imgDir = path.join(imgCwd, '.agent-hub-images');
           mkdirSync(imgDir, { recursive: true });
-          for (const img of images as unknown as ImageRef[]) {
+          for (const img of turnImages as unknown as ImageRef[]) {
             const srcPath = await ensureLocalUpload(uploadStore, uploadsDir, img.filename);
             const destPath = path.join(imgDir, img.filename);
             copyFileSync(srcPath, destPath);
@@ -6661,6 +6691,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // so this can never race ahead of a shell THIS turn starts. A spawn that
       // fails emits `error` instead and leaves the records for the next attempt.
       cliIo.onSpawned(() => clearEphemeralBackgroundBash(sessionId));
+      if (heldQueuedMessages.length > 0) cliIo.onSpawned(markHeldDelivered);
       const prefsDigest = messagingPrefsContext.digest;
       if (prefsDigest) {
         cliIo.onSpawned(() => {
