@@ -129,9 +129,9 @@ describe('linked desktop project (Hub and This computer)', () => {
       options: ['cloud', 'this-computer'],
       defaultTarget: 'cloud',
     });
-    // A Local chat starts its cards on this computer only.
+    // A Local chat offers the Hub too, starting on this computer by default.
     expect(sessionForwardTargets({ ...here, linked: { ...both, sourcePlace: 'local' } })).toEqual({
-      options: ['this-computer'],
+      options: ['this-computer', 'cloud'],
       defaultTarget: 'this-computer',
     });
   });
@@ -154,9 +154,10 @@ describe('linked desktop project (Hub and This computer)', () => {
       agentId: HUB_DEV,
       runner: { kind: 'desktop', machineId: 'mac-1' },
     });
-    // A Local chat: this computer only, never the Hub.
+    // A Local chat: the local agent here, the Hub agent on the Hub.
     expect(linkedForwardStart(fromLocal, 'this-computer', 'mac-1')).toEqual({ agentId: 'dev' });
-    expect(linkedForwardStart(fromLocal, 'cloud', 'mac-1')).toBeNull();
+    expect(linkedForwardStart(fromLocal, 'cloud', 'mac-1')).toEqual({ agentId: HUB_DEV });
+    expect(linkedForwardStart({ ...fromLocal, hubAgentId: null }, 'cloud', 'mac-1')).toBeNull();
     expect(linkedForwardStart(fromHub, 'this-computer', null)).toBeNull();
   });
 
@@ -177,7 +178,7 @@ describe('linked desktop project (Hub and This computer)', () => {
     // A Local chat's card for that Hub agent starts the paired local dev here.
     const linked = { ...linkedForwardAgents(HUB, older), sourcePlace: 'local' as const };
     expect(sessionForwardTargets({ ...none, machineId: 'mac-1', linked })).toEqual({
-      options: ['this-computer'],
+      options: ['this-computer', 'cloud'],
       defaultTarget: 'this-computer',
     });
     expect(linkedForwardStart(linked, 'this-computer', 'mac-1')).toEqual({
@@ -185,17 +186,21 @@ describe('linked desktop project (Hub and This computer)', () => {
     });
   });
 
-  it("offers no place, with a reason, when the chat's server has no agent for the card", () => {
-    // A Local chat's card for a Hub agent with no local pair (the Hub QA agent).
+  it("offers no place, with a reason, when the card's agent can start nowhere", () => {
+    // A Local chat's card for a Hub agent with no local pair (the Hub QA agent) starts on the Hub.
     const choice = sessionForwardTargets({
       ...none,
       machineId: 'mac-1',
       linked: { hubAgentId: 'hub~0123456789ab~qa', localAgentId: null, sourcePlace: 'local' },
     });
-    expect(choice.options).toEqual([]);
-    expect(choice.unavailable).toMatch(/no local agent/);
-    // Never the generic Hub default the gateway would keep on this computer.
-    expect(choice.options).not.toContain('cloud');
+    expect(choice).toEqual({ options: ['cloud'], defaultTarget: 'cloud' });
+    const nowhere = sessionForwardTargets({
+      ...none,
+      machineId: 'mac-1',
+      linked: { hubAgentId: null, localAgentId: null, sourcePlace: 'local' },
+    });
+    expect(nowhere.options).toEqual([]);
+    expect(nowhere.unavailable).toBeTruthy();
     // A Hub chat whose card names no Hub agent.
     const fromHub = sessionForwardTargets({
       ...none,

@@ -6743,11 +6743,15 @@ function initDb(dataDir: string): void {
     // Completed Session forward keys are kept: they are the permanent record
     // that a card started, and Auto start rescans old cards, so letting one
     // expire would let its card start a second session.
+    // A claim held for a Hub start ('hub-forward', `holdLocalForward`) is kept
+    // too: only the Hub knows whether it started, and a later Hub attempt
+    // finds out.
     pruneSessionDispatchKeys: db.prepare(
       `DELETE FROM session_dispatch_keys
         WHERE (created_at < datetime('now', '-30 days')
                AND substr(idem_key, 1, 16) != 'session-forward:')
-           OR (session_id IS NULL AND created_at < datetime('now', '-5 minutes'))`,
+           OR (session_id IS NULL AND request_hash != 'hub-forward'
+               AND created_at < datetime('now', '-5 minutes'))`,
     ),
     markSessionSpawnedFrom: db.prepare(
       "UPDATE sessions SET spawned_from_session_id = ?, updated_at = datetime('now') WHERE id = ?",

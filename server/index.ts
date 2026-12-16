@@ -193,7 +193,10 @@ import createSkillRoutes, { DEFAULT_SKILLS_DIR, syncSkillsToClaude } from './rou
 import { resolveGlobalSkillsDir } from './global-skills-dir.js';
 import createSkillEvalRoutes from './routes/skill-evals.js';
 import createBackgroundAgentRoutes from './routes/background-agents.js';
-import createSessionDispatchRoutes, { dispatchProjectSession } from './routes/session-dispatch.js';
+import createSessionDispatchRoutes, {
+  dispatchProjectSession,
+  publishForwardStartedElsewhere,
+} from './routes/session-dispatch.js';
 import createOrchestrateLaunchRoutes from './routes/orchestrate-launch.js';
 import { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
 import { OrchestrateAutoStarter, setOrchestrateAutoStarter } from './orchestrate-auto-start.js';
@@ -520,6 +523,7 @@ import {
   syncLinkedRoster,
 } from './linked-agent-roster.js';
 import { createHubGatewayWs, type RelayDeliveryOptions } from './hub-gateway-ws.js';
+import { holdLocalForward } from './local-forward-hold.js';
 import { createHubUploadFallback } from './hub-gateway-uploads.js';
 import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import { createDevServerCommandApproval } from './desktop-runner/dev-server-approval.js';
@@ -3004,6 +3008,10 @@ app.use(
     messageSessionId: (id) =>
       (stmts!.getMessageById.get(id) as { session_id?: string | null } | undefined)?.session_id ??
       null,
+    holdLocalForward: (chatSessionId, dispatchKey) =>
+      holdLocalForward(stmts!, chatSessionId, dispatchKey, (owner, key, started) =>
+        publishForwardStartedElsewhere({ stmts: stmts!, broadcast }, key, owner, started),
+      ),
   }),
 );
 if (LOCAL_MODE) {
