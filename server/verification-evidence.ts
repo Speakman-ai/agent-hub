@@ -33,6 +33,8 @@ import {
 } from './artifacts/save-session-artifact.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
 import { desktopRunnerWorktreeFor } from './desktop-runner/turn-context.js';
+import { getLocalPreviewContext } from './desktop-runner/local-preview.js';
+import { getDesktopPreviewHub } from './desktop-runner/hub-preview.js';
 import type {
   AgentLookup,
   FinalizeRunRow,
@@ -452,6 +454,52 @@ export interface VerificationDeps {
   /** Test seam; defaults to the process-wide worktree resolver. */
   worktreeIoFor?: (sessionId: string, hostPath: string) => Promise<VerificationWorktreeIo>;
   baseRef?: string;
+  /** Test seam; defaults to the desktop app's and the Hub's live preview records. */
+  livePreview?: (sessionId: string) => boolean;
+  /** Test seam; defaults to reading the linked Hub project's dev server. */
+  linkedHubDevServer?: (project: Project) => Promise<boolean>;
+}
+
+/**
+ * A preview running for the session right now. In the desktop app that is
+ * the local preview manager (a dev server it started, or one the user
+ * started in the folder); on the Hub it is the desktop-run session's report.
+ */
+function defaultLivePreview(sessionId: string): boolean {
+  const local = getLocalPreviewContext()?.manager.snapshot(sessionId);
+  if (local && (local.hasDevServer || local.ports.length > 0)) return true;
+  return getDesktopPreviewHub()?.eventFor(sessionId) != null;
+}
+
+async function defaultLinkedHubDevServer(project: Project): Promise<boolean> {
+  if (!project.remoteLink?.projectId) return false;
+  // Lazy: the gateway pulls in the whole Hub client, which this module must not.
+  const { linkedHubDevServer } = await import('./preview/linked-hub-dev-server.js');
+  return (await linkedHubDevServer(project)) !== null;
+}
+
+/**
+ * Whether the session can be verified in a preview. A project linked to a
+ * Hub keeps its dev server on the Hub, so the desktop app's copy has none,
+ * yet its sessions still run a preview locally.
+ */
+async function previewAvailable(
+  deps: VerificationDeps,
+  sessionId: string,
+  project: Project | null,
+): Promise<boolean> {
+  if (isDevServerConfigured(project?.prEnv?.devServer)) return true;
+  try {
+    if ((deps.livePreview ?? defaultLivePreview)(sessionId)) return true;
+  } catch {
+    // An unreadable preview record falls through to the config checks.
+  }
+  if (!project) return false;
+  try {
+    return await (deps.linkedHubDevServer ?? defaultLinkedHubDevServer)(project);
+  } catch {
+    return false;
+  }
 }
 
 interface SessionContext {
@@ -486,7 +534,7 @@ export async function getSessionVerificationGate(
   if (!ctx.io) return skippedGate('no_worktree', evidence);
   const shipped = await shippedHead(deps.stmts, ctx.session, ctx.project, ctx.io);
   if (shipped) return skippedGate('shipped', evidence, shipped);
-  if (!isDevServerConfigured(ctx.project?.prEnv?.devServer)) {
+  if (!(await previewAvailable(deps, sessionId, ctx.project))) {
     return skippedGate('no_preview', evidence);
   }
   return gateForWorktree(ctx.io, evidence, deps.baseRef);

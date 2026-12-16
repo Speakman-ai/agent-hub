@@ -18,6 +18,10 @@ import {
 import config from './config.js';
 import type { FeatureEntry } from './feature-map.js';
 import { setDesktopRunnerWorktree } from './desktop-runner/turn-context.js';
+import {
+  setLocalPreviewContext,
+  type LocalPreviewContext,
+} from './desktop-runner/local-preview.js';
 
 const FEATURES_YAML = `version: 1
 features:
@@ -444,6 +448,66 @@ describe('getSessionVerificationGate', () => {
     expect(gate?.status).toBe('skipped');
     expect(gate?.skipReason).toBe('no_preview');
     expect(gate?.message).toContain('no dev preview');
+  });
+
+  it('does not skip when the preview is running locally without a dev server config', async () => {
+    const { deps } = makeDeps({ devServer: false });
+    const livePreview = vi.fn(() => true);
+    const gate = await getSessionVerificationGate({ ...deps, livePreview }, 's1');
+    expect(livePreview).toHaveBeenCalledWith('s1');
+    expect(gate?.skipReason).not.toBe('no_preview');
+  });
+
+  it("reads the desktop app's local preview for a session with ports listening", async () => {
+    const { deps } = makeDeps({ devServer: false });
+    const snapshot = vi.fn((id: string) =>
+      id === 's1' ? { sessionId: id, ports: [3000], hasDevServer: false } : null,
+    );
+    setLocalPreviewContext({ manager: { snapshot } } as unknown as LocalPreviewContext);
+    try {
+      const gate = await getSessionVerificationGate(deps, 's1');
+      expect(snapshot).toHaveBeenCalledWith('s1');
+      expect(gate?.skipReason).not.toBe('no_preview');
+    } finally {
+      setLocalPreviewContext(null);
+    }
+  });
+
+  it('does not skip when the linked Hub project defines the dev server', async () => {
+    const { deps } = makeDeps({ devServer: false });
+    const linkedHubDevServer = vi.fn(async () => true);
+    const gate = await getSessionVerificationGate(
+      { ...deps, livePreview: () => false, linkedHubDevServer },
+      's1',
+    );
+    expect(linkedHubDevServer).toHaveBeenCalledWith(expect.objectContaining({ id: 'p' }));
+    expect(gate?.skipReason).not.toBe('no_preview');
+  });
+
+  it('still skips when no preview runs and the linked Hub has no dev server', async () => {
+    const { deps } = makeDeps({ devServer: false });
+    const gate = await getSessionVerificationGate(
+      { ...deps, livePreview: () => false, linkedHubDevServer: async () => false },
+      's1',
+    );
+    expect(gate?.skipReason).toBe('no_preview');
+  });
+
+  it('treats a failing preview lookup as no preview rather than throwing', async () => {
+    const { deps } = makeDeps({ devServer: false });
+    const gate = await getSessionVerificationGate(
+      {
+        ...deps,
+        livePreview: () => {
+          throw new Error('boom');
+        },
+        linkedHubDevServer: async () => {
+          throw new Error('hub offline');
+        },
+      },
+      's1',
+    );
+    expect(gate?.skipReason).toBe('no_preview');
   });
 
   it('skips when the worktree has no feature map', async () => {
