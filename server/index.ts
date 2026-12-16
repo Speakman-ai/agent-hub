@@ -447,6 +447,7 @@ import {
   setDesktopRunnerSystemPrompt,
   setDesktopRunnerWorktree,
 } from './desktop-runner/turn-context.js';
+import { createRunnerBaseBranchStore } from './desktop-runner/runner-base-branches.js';
 import { attachLocalRunnerHostIpc, type HostProject } from './desktop-runner/local-host.js';
 import {
   folderHasActiveWriter,
@@ -2437,6 +2438,35 @@ async function resolveSessionWorktreeIo(sessionId: string): Promise<SessionWorkt
   return new HostWorktreeIo(worktreePath);
 }
 
+const runnerBaseBranches = createRunnerBaseBranchStore(
+  path.join(config.dataDir, 'runner-base-branches.json'),
+);
+
+/**
+ * Where the Changes pane of a desktop-run session reads on this computer: its
+ * runner worktree (known from this run, or found on disk after a restart),
+ * against the PR base the Hub last named. Null for any other session.
+ */
+function resolveDesktopRunnerChanges(
+  sessionId: string,
+): { io: SessionWorktreeIo | null; baseBranch: string | null } | null {
+  if (!isRunnerSessionRow(sessionId)) return null;
+  const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+  const baseBranch = runnerBaseBranches.get(sessionId);
+  if (!session || session.deleted_at) return { io: null, baseBranch };
+  const projectId = findAgent(session.agent_id)?.project?.id;
+  let folder = desktopRunnerWorktreeFor(sessionId);
+  if (!folder && projectId) {
+    const onDisk = localSessionWorktreePath(
+      path.join(config.dataDir, 'runner-worktrees'),
+      projectId,
+      sessionId,
+    );
+    if (existsSync(onDisk)) folder = onDisk;
+  }
+  return { io: folder ? new HostWorktreeIo(folder) : null, baseBranch };
+}
+
 // Modules below the route layer (chat-turn hooks, auto-commit) reach the
 // worktree through this registry rather than a threaded dependency.
 setSessionWorktreeIoResolver(resolveSessionWorktreeIo);
@@ -2874,6 +2904,7 @@ export const routeDeps: RouteDeps = {
     await sessionEnvManager.dispose(sessionId);
   },
   getSessionWorktreeIo: resolveSessionWorktreeIo,
+  resolveDesktopRunnerChanges: LOCAL_MODE ? resolveDesktopRunnerChanges : undefined,
   provisionSessionWorkspace: async (sessionId: string) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
     if (!session) {
@@ -4098,6 +4129,7 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         rootDir: path.join(config.dataDir, 'runner-worktrees'),
       }),
     setSessionWorktree: setDesktopRunnerWorktree,
+    setSessionBaseBranch: (sessionId, baseBranch) => runnerBaseBranches.set(sessionId, baseBranch),
     isRunnerSession: (sessionId) => isRunnerSessionRow(sessionId),
     hubDevServerSpec: (hostProject) => {
       const project = findProject(hostProject.id);
