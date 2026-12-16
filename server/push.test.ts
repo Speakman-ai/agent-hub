@@ -355,7 +355,7 @@ describe('dispatchPushEvent', () => {
 
 describe('mapBroadcastToPush', () => {
   it('returns null for unknown types', () => {
-    expect(mapBroadcastToPush({ type: 'room_message' })).toBeNull();
+    expect(mapBroadcastToPush({ type: 'unknown_event' })).toBeNull();
     expect(mapBroadcastToPush({})).toBeNull();
     expect(mapBroadcastToPush({ type: 'done' })).toBeNull();
   });
@@ -693,7 +693,7 @@ describe('handleBroadcastForPush', () => {
   it('short-circuits for ignored types', async () => {
     const fetchFn = vi.fn() as unknown as typeof fetch;
     const sent = await handleBroadcastForPush(
-      { type: 'room_message' },
+      { type: 'unknown_event' },
       { fetchFn, getAllTokens: () => [token('a', null, 'u1')], removeToken: () => {} },
     );
     expect(sent).toBe(0);

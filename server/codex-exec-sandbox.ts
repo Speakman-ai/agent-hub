@@ -1,6 +1,6 @@
 /**
- * Codex `exec` sandbox flags for Agent Hub spawns (interactive chat, rooms,
- * design). Mirrors branches in `chat.ts`.
+ * Codex `exec` sandbox flags for Agent Hub spawns (interactive chat,
+ * multi-agent sessions, design). Mirrors branches in `chat.ts`.
  *
  * Sandbox mode names verified against the installed Codex CLI:
  *   `codex exec --help` lists `[possible values: read-only, workspace-write,

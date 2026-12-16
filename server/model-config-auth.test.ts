@@ -41,7 +41,7 @@ function makeConfig(): AppConfig {
     defaultTimeoutMs: 1000,
     docsTimeoutMs: 1000,
     slackTimeoutMs: 1000,
-    conferenceTimeoutMs: 1000,
+    multiAgentTurnTimeoutMs: 1000,
     schedulerTimezone: 'UTC',
     scheduledJobsViaQueue: true,
     scheduledJobsConcurrency: 10,

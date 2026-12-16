@@ -18,7 +18,7 @@ beforeAll(async () => {
  * section / statement was at fault**. That made the failure effectively
  * un-triagable from the UI alone (no log access on remote installs).
  *
- * The fix wraps each section (`project`, `crons`, `rooms`, `webhooks`,
+ * The fix wraps each section (`project`, `crons`, `webhooks`,
  * `wiki`, `kanban`) in a `runSection(...)` boundary. When the section's
  * body throws — for any reason — the route's catch handler tags the 500
  * response with `section: "<name>"`. The legacy `error` field still carries

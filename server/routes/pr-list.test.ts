@@ -34,7 +34,6 @@ function buildMockDeps(overrides: Partial<RouteDeps> = {}): RouteDeps {
     getEnrichedAgent: vi.fn(),
     allAgents: vi.fn(),
     saveProjects: vi.fn(),
-    ensureProjectRoom: vi.fn(),
     handleChat: vi.fn(),
     pendingReviewComments: new Map(),
     lastDispatchedReviewId: new Map(),

@@ -1,10 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  formatSessionExport,
-  formatRoomExport,
-  buildNoteTitle,
-  saveConversationAsNote,
-} from './export';
+import { formatSessionExport, buildNoteTitle, saveConversationAsNote } from './export';
 
 describe('formatSessionExport', () => {
   beforeEach(() => {
@@ -81,64 +76,6 @@ describe('formatSessionExport', () => {
   });
 });
 
-describe('formatRoomExport', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2025-06-15T12:00:00Z'));
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('formats room with agents and messages', () => {
-    const result = formatRoomExport({
-      room: {
-        name: 'Design Review',
-        agents: [{ name: 'Alice' }, { name: 'Bob' }],
-      },
-      messages: [
-        { role: 'user', content: 'Start review' },
-        { role: 'assistant', agent_name: 'Alice', content: 'On it' },
-        { role: 'assistant', agent_name: 'Bob', content: 'Agreed' },
-      ],
-    });
-
-    expect(result!).toContain('# Design Review — Room Export');
-    expect(result!).toContain('Agents: Alice, Bob');
-    expect(result!).toContain('**User:**');
-    expect(result!).toContain('**Alice:**');
-    expect(result!).toContain('**Bob:**');
-  });
-
-  it('uses "Conference Room" when room name is missing', () => {
-    const result = formatRoomExport({
-      room: null,
-      messages: [],
-    });
-
-    expect(result!).toContain('# Conference Room — Room Export');
-  });
-
-  it('uses "Agent" when agent_name is missing on assistant message', () => {
-    const result = formatRoomExport({
-      room: { name: 'Room' },
-      messages: [{ role: 'assistant', content: 'Hello' }],
-    });
-
-    expect(result!).toContain('**Agent:**');
-  });
-
-  it('omits agents line when room has no agents', () => {
-    const result = formatRoomExport({
-      room: { name: 'Empty Room', agents: [] },
-      messages: [],
-    });
-
-    expect(result!).not.toContain('Agents:');
-  });
-});
-
 describe('buildNoteTitle', () => {
   const now = new Date('2026-04-18T10:00:00Z');
 
@@ -157,24 +94,14 @@ describe('buildNoteTitle', () => {
     expect(title!).toBe('Chat — raw — 2026-04-18');
   });
 
-  it('uses quoted room name when saving a room conversation', () => {
-    const title = buildNoteTitle({ kind: 'summary', room: { name: 'Design Review' }, now });
-    expect(title!).toBe('Room "Design Review" — summary — 2026-04-18');
-  });
-
-  it('prefers room over agent when both provided', () => {
+  it('ignores a room argument and titles by agent', () => {
     const title = buildNoteTitle({
       kind: 'raw',
       agent: { name: 'Alice' },
       room: { name: 'Standup' },
       now,
-    });
-    expect(title!).toBe('Room "Standup" — raw — 2026-04-18');
-  });
-
-  it('falls back to "Conference Room" when room name is missing', () => {
-    const title = buildNoteTitle({ kind: 'raw', room: {}, now });
-    expect(title!).toBe('Room "Conference Room" — raw — 2026-04-18');
+    } as never);
+    expect(title!).toBe('Alice — raw — 2026-04-18');
   });
 
   it('treats non-summary kinds as raw label', () => {

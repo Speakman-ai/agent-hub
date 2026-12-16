@@ -658,9 +658,7 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
     project.agents = project.agents.filter((a) => a.id !== agentId);
     saveProjects();
 
-    // 4. Refresh the project room so the participant list drops the agent.
-
-    // 5. Best-effort: remove the on-disk agent workspace. Failure here
+    // 4. Best-effort: remove the on-disk agent workspace. Failure here
     //    shouldn't block the delete — log and continue.
     try {
       const agentDir = path.join(project.ahw, 'agents', agentId);

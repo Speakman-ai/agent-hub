@@ -109,7 +109,7 @@ function setup(sessionId: string) {
       () =>
         ({
           dataDir: '/tmp',
-          conferenceTimeoutMs: 5000,
+          multiAgentTurnTimeoutMs: 5000,
           askModeSandboxMode: 'auto',
           codexDangerBypass: true,
         }) as unknown as AppConfig,

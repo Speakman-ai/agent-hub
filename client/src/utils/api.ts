@@ -3809,30 +3809,10 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ folderId }),
     }),
-  /** Session detail with agents roster (executor + advisors). */
-  getSessionDetail: (sessionId: string) =>
-    fetchJSON<SessionWire & Record<string, unknown>>(`/sessions/${sessionId}`),
   updateSession: (sessionId: any, data: any) =>
     fetchJSON(`/sessions/${sessionId}`, {
       method: 'PATCH',
       body: JSON.stringify(data),
-    }),
-  addSessionAgent: (sessionId: any, agentId: any, model: any = null, engine: any = null) =>
-    fetchJSON(`/sessions/${sessionId}/agents`, {
-      method: 'POST',
-      body: JSON.stringify({ agentId, model: model || null, engine: engine || null }),
-    }),
-  removeSessionAgent: (sessionId: any, participantId: any) =>
-    fetchJSON(`/sessions/${sessionId}/agents/${participantId}`, { method: 'DELETE' }),
-  setSessionAgentModel: (sessionId: any, participantId: any, model: any) =>
-    fetchJSON(`/sessions/${sessionId}/agents/${participantId}/model`, {
-      method: 'PUT',
-      body: JSON.stringify({ model: model || null }),
-    }),
-  setSessionAgentEngine: (sessionId: any, participantId: any, engine: any) =>
-    fetchJSON(`/sessions/${sessionId}/agents/${participantId}/engine`, {
-      method: 'PUT',
-      body: JSON.stringify({ engine: engine || null }),
     }),
   setSessionEngine: (sessionId: any, engine: any) =>
     fetchJSON(`/sessions/${sessionId}/engine`, {

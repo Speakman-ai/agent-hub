@@ -138,7 +138,7 @@ function makeReviewer(): EnrichedAgent {
 const fakeConfig: AppConfig = {
   port: 3051,
   defaultCwd: '/tmp',
-  conferenceTimeoutMs: 60_000,
+  multiAgentTurnTimeoutMs: 60_000,
   defaultModel: 'claude-opus-4-8',
   engineValidModels: {
     'claude-code': ['claude-opus-4-8'],

@@ -477,7 +477,6 @@ export default function FinalizeBar({
           visible={showSummary}
           onClose={() => setShowSummary(false)}
           sessionId={sessionId}
-          sessionAgents={sessionAgents}
         />
       ) : null}
 

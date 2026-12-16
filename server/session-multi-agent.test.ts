@@ -293,7 +293,7 @@ describe('advisor EngineAuthRequiredError does not crash the round', () => {
         () =>
           ({
             dataDir: '/tmp',
-            conferenceTimeoutMs: 1000,
+            multiAgentTurnTimeoutMs: 1000,
           }) as AppConfig,
       ),
       getMaxQueueSize: vi.fn(() => 10),
@@ -396,7 +396,7 @@ describe('advisor EngineAuthRequiredError does not crash the round', () => {
         () =>
           ({
             dataDir: '/tmp',
-            conferenceTimeoutMs: 1000,
+            multiAgentTurnTimeoutMs: 1000,
           }) as AppConfig,
       ),
       getMaxQueueSize: vi.fn(() => 10),

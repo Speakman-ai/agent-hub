@@ -41,9 +41,9 @@ import { buildSessionModeTurnNotice, buildSessionModeTurnTag } from './session-m
 import { createCursorChatBounded } from './cursor-create-chat.js';
 import { warmCursorAuthForSpawn } from './cursor-auth-warm.js';
 import {
-  createRoomTurnSnapshot,
+  createMultiAgentTurnSnapshot,
   type LocalTurnSnapshot,
-  type RoomTurnSnapshot,
+  type MultiAgentTurnSnapshot,
 } from './desktop-runner/turn-snapshot.js';
 
 interface MultiAgentDeps {
@@ -60,7 +60,7 @@ interface MultiAgentDeps {
   getMaxQueueSize: () => number;
   runExecutorTurn: (ws: WebSocketLike | null, msg: InternalMultiAgentMsg) => Promise<void>;
   /**
-   * Desktop app's bundled server only: snapshot the room turn's folder for
+   * Desktop app's bundled server only: snapshot the multi-agent turn's folder for
    * Code mode's Agent changes view. Absent or null everywhere else.
    */
   beginLocalTurnSnapshot?: (
@@ -185,7 +185,7 @@ function createAdvisorCursorChat(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): Promise<string> {
-  // Bounded: an unbounded exec strands the whole conference round when the
+  // Bounded: an unbounded exec strands the whole multi-agent round when the
   // Cursor CLI wedges (an expired login reproduces it). The awaiting promise
   // here gates every remaining planned turn, so a hang costs more than one
   // advisor. See `cursor-create-chat.ts`.
@@ -386,9 +386,9 @@ export async function handleMultiAgentChat(
 
   d.broadcast({ type: 'session_round_start', sessionId, agentCount: plan.length });
 
-  const roomTurnId = uuidv4();
-  const roomSnapshot = createRoomTurnSnapshot(
-    (folder) => d.beginLocalTurnSnapshot?.(sessionId, roomTurnId, folder) ?? null,
+  const roundTurnId = uuidv4();
+  const multiAgentSnapshot = createMultiAgentTurnSnapshot(
+    (folder) => d.beginLocalTurnSnapshot?.(sessionId, roundTurnId, folder) ?? null,
   );
 
   try {
@@ -434,7 +434,7 @@ export async function handleMultiAgentChat(
           _multiAgentInternal: true,
           _skipUserMessagePersist: true,
           _advisorFeedback: turn.advisorFeedback,
-          _roomTurnSnapshot: roomSnapshot,
+          _multiAgentTurnSnapshot: multiAgentSnapshot,
         });
         continue;
       }
@@ -446,7 +446,7 @@ export async function handleMultiAgentChat(
         primary,
         turn.agent,
         roundState,
-        roomSnapshot,
+        multiAgentSnapshot,
       ));
     }
   } catch (err: unknown) {
@@ -458,7 +458,7 @@ export async function handleMultiAgentChat(
     d.broadcast({ type: 'error', sessionId, error: errMsg });
   } finally {
     // Ends now if every participant's CLI has stopped, else when the last one does.
-    await roomSnapshot.close();
+    await multiAgentSnapshot.close();
     if (worktreeRoundLockHeld) {
       releaseSessionWorktreeLock(sessionId, 'multi-agent-round');
     }
@@ -550,7 +550,7 @@ async function runAdvisorTurn(
   primary: EnrichedAgent,
   advisor: PlannedAgent,
   roundState: RoundState,
-  roomSnapshot: RoomTurnSnapshot | null = null,
+  multiAgentSnapshot: MultiAgentTurnSnapshot | null = null,
 ): Promise<boolean> {
   const d = getDeps();
   const S = d.stmts;
@@ -700,7 +700,7 @@ ${buildSessionModeTurnNotice(modeRow)} Advisors stay read-only in every mode.`;
 
   let failed = false;
   const result = await new Promise<string>((resolve, reject) => {
-    const timeout = config.conferenceTimeoutMs;
+    const timeout = config.multiAgentTurnTimeoutMs;
 
     const planAndSpawn = async (): Promise<void> => {
       let cursorChatId: string | null = null;
@@ -791,7 +791,7 @@ ${buildSessionModeTurnNotice(modeRow)} Advisors stay read-only in every mode.`;
           launch.cleanup();
         };
       }
-      const snapshotHold = roomSnapshot ? await roomSnapshot.hold(cwd) : null;
+      const snapshotHold = multiAgentSnapshot ? await multiAgentSnapshot.hold(cwd) : null;
       // A Stop or mode switch during an await above (access probe, Cursor auth
       // warm, snapshot hold) found no process to kill: do not launch one now.
       if (roundState.cancelled) {

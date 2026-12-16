@@ -2065,8 +2065,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     // Workflow-mode scaffolding — match the shell a dev project gets minus
     // the GitHub/PR-specific bits. Without this, the wizard lands the user
     // on a blank page: no kanban columns until they visit /board, no default
-    // agent (so `ensureProjectRoom` early-returns), and no conference room.
-    // We seed the minimum so the project is immediately usable as a
+    // agent. We seed the minimum so the project is immediately usable as a
     // tasks-only workspace.
     //
     // Roster on a fresh workflow project:
@@ -2084,8 +2083,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
         getOrCreateBoard(stmts, project.id);
 
         // 2. Seed the primary agent so subsequent helpers
-        //    (`ensureProjectRoom`, `retireIntakeAgents`) have an anchor —
-        //    those helpers early-return on
+        //    (`retireIntakeAgents`) have an anchor; it early-returns on
         //    `project.agents.length === 0`. Engine defaults to claude-code
         //    but is overridable via the optional `engine` POST field for
         //    Cursor-only installs.
@@ -2102,7 +2100,6 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
 You own:
 - The kanban board (To Do → Done) at /api/projects/${project.id}/board
 - The wiki at /api/projects/${project.id}/wiki
-- Conversations with collaborators in this workspace's conference room
 - Triaging and routing user requests through the board
 
 This workspace has no git repo and no PR automation — your job is planning, organizing, and synthesizing, not shipping code. Use the kanban board to track work, the wiki to capture decisions and reference material, and chat sessions to drive the work forward.`,
@@ -2131,10 +2128,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
         ensureSkillBuilderAgents(project.id);
         ensureQaAgents(project.id);
 
-        // 5. Create the project's conference room now that we have an
-        //    anchor agent.
-
-        // 6. Seed the workspace's top-level context files (SOUL.md, AGENTS.md,
+        // 5. Seed the workspace's top-level context files (SOUL.md, AGENTS.md,
         //    USER.md, TOOLS.md, MEMORY.md). Without this, a freshly-scaffolded
         //    workflow project's data dir has empty `agents/`, `skills/`,
         //    `memory/` subdirs but no top-level context files until the next

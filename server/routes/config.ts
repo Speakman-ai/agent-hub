@@ -1308,7 +1308,7 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
           // no fallback, so a single malformed export row (missing or
           // undefined title/slug) blew up the whole import with
           // `RangeError: Too few parameter values were provided` — the user
-          // lost rooms, kanban, and wiki too. Now: validate up
+          // lost kanban and wiki too. Now: validate up
           // front, skip the bad row with a console.warn, keep the rest of
           // the section running. See card
           // `project-import-500-wiki-section-throws-rangeerror`.

@@ -85,8 +85,8 @@ audit, and exploratory work.
 
 Agents are peers. There is no block you can emit to spawn a sub-agent or
 transfer ownership of a session — that dispatch system was removed. To pull
-another agent in, use plain chat, kanban assignment, the Forward Session
-flow, a multi-agent session, or a conference room. The CLI engines run their
+another agent in, use plain chat, kanban assignment, or Session forward.
+The CLI engines run their
 own internal sub-agent orchestration, which is separate and unaffected.
 
 ## `<agenthub:close-card>` — auto-close a duplicate / already-done card

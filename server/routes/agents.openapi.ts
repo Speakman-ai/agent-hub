@@ -338,7 +338,7 @@ registerPath({
   tags: ['Agents'],
   summary: 'Hard-delete an agent and its dependent rows',
   description:
-    'Stops the in-memory heartbeat, transactionally clears every child store keyed by `agent_id` (sessions cascade messages, skill invocations, background tasks, queue entries, and checkpoints via FK ON DELETE CASCADE), drops the agent from `projects.json`, refreshes the project room, and best-effort removes the on-disk agent workspace. Returns 204 on success.',
+    'Stops the in-memory heartbeat, transactionally clears every child store keyed by `agent_id` (sessions cascade messages, skill invocations, background tasks, queue entries, and checkpoints via FK ON DELETE CASCADE), drops the agent from `projects.json`, and best-effort removes the on-disk agent workspace. Returns 204 on success.',
   request: { params: agentIdParams },
   responses: {
     204: { description: 'Agent and dependent rows removed.' },

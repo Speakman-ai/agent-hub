@@ -141,7 +141,6 @@ describe('agents route — project visibility filter', () => {
         ),
       getEnrichedAgent: vi.fn(),
       saveProjects: vi.fn(),
-      ensureProjectRoom: vi.fn(),
       getProjects: () => projects,
       config: {
         engineValidModels: { 'claude-code': ['claude-sonnet-4-5-20250929'] },

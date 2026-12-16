@@ -496,11 +496,7 @@ export default function DesignView({
   );
 }
 
-/**
- * DesignChat — single-agent chat pane adapted from RoomChat. Strips the
- * multi-agent @mention autocomplete and the "manage agents" / max-turns
- * controls — there's only ever one Design Studio agent per design.
- */
+/** DesignChat: the chat pane for the one Design Studio agent of a design. */
 function DesignChat({ design, messages, streaming, thinking, processing, send }: any) {
   const [input, setInput] = useState('');
   const messagesEndRef = useRef<any>(null);

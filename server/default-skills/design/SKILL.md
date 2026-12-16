@@ -7,7 +7,7 @@ description: >-
   TRIGGER when: the session is in design mode (`session_mode === 'design'`), or
   the legacy Design Studio path applies (cwd IS the design artifact directory and
   the system prompt identifies you as "Design Studio").
-  DO NOT TRIGGER on normal project chats, conference rooms, or anywhere a
+  DO NOT TRIGGER on normal project chats, multi-agent sessions, or anywhere a
   regular agent is active — designs are their own session type.
 version: 1.1.0
 ---

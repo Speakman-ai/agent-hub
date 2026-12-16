@@ -125,14 +125,3 @@ export function shouldShowViewChanges(session: any) {
   if (!session) return true;
   return session.use_worktree !== 0;
 }
-/**
- * Split a session's agent roster into executor + advisors for display.
- * @param {Array<{role?: string}>|null|undefined} sessionAgents
- */
-export function splitSessionRoster(sessionAgents: any) {
-  const list = Array.isArray(sessionAgents) ? sessionAgents.filter(Boolean) : [];
-  return {
-    executor: list.find((a: any) => a.role === 'executor') || null,
-    advisors: list.filter((a: any) => a.role === 'advisor'),
-  };
-}

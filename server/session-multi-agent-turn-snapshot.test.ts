@@ -1,5 +1,5 @@
 /**
- * A multi-agent room turn on the desktop app's bundled server takes one
+ * A multi-agent turn on the desktop app's bundled server takes one
  * Agent changes snapshot pair around the whole round: start before the first
  * participant's CLI spawns, end after the last one exits. `spawn` is mocked
  * with an in-memory child process, so no executable is launched.
@@ -91,7 +91,7 @@ vi.mock('./session-multi-engine.js', async (importOriginal) => {
   };
 });
 
-const FOLDER = '/tmp/room-worktree';
+const FOLDER = '/tmp/multi-agent-worktree';
 
 const primary = {
   id: 'primary',
@@ -111,7 +111,7 @@ type Executor = {
 let sessionCounter = 0;
 
 function setup(opts: { snapshots?: boolean; advisors?: number; snapshotFn?: SnapshotTurnFn } = {}) {
-  const sessionId = `room-snap-${++sessionCounter}`;
+  const sessionId = `multi-agent-snap-${++sessionCounter}`;
   const session = {
     id: sessionId,
     agent_id: primary.id,
@@ -130,9 +130,11 @@ function setup(opts: { snapshots?: boolean; advisors?: number; snapshotFn?: Snap
     opts.snapshots === false ? null : local.begin(sid, turnId, folder),
   );
   const executors: Executor[] = [];
-  // Stands in for chat.ts: hold the room pair around a CLI and return once it is spawned.
+  // Stands in for chat.ts: hold the round's pair around a CLI and return once it is spawned.
   const runExecutorTurn = vi.fn(async (_ws: unknown, msg: InternalMultiAgentMsg) => {
-    const hold = msg._roomTurnSnapshot ? await msg._roomTurnSnapshot.hold(FOLDER) : null;
+    const hold = msg._multiAgentTurnSnapshot
+      ? await msg._multiAgentTurnSnapshot.hold(FOLDER)
+      : null;
     log.push('spawn:executor');
     executors.push({ finish: async () => void (await hold?.release()) });
   });
@@ -162,7 +164,7 @@ function setup(opts: { snapshots?: boolean; advisors?: number; snapshotFn?: Snap
     getGeminiBin: () => FAKE_CLI,
     getCodexBin: () => FAKE_CLI,
     getGrokBin: () => FAKE_CLI,
-    getConfig: () => ({ conferenceTimeoutMs: 60_000 }) as AppConfig,
+    getConfig: () => ({ multiAgentTurnTimeoutMs: 60_000 }) as AppConfig,
     getMaxQueueSize: () => 10,
     runExecutorTurn,
     beginLocalTurnSnapshot: begin,
@@ -191,7 +193,7 @@ beforeEach(() => {
   activeMultiAgentRounds.clear();
 });
 
-describe('multi-agent room turn snapshots', () => {
+describe('multi-agent turn snapshots', () => {
   it('takes start before the first spawn and end after the last exit', async () => {
     const t = setup();
     await waitFor(() => advisorProcs.length === 1);
@@ -206,7 +208,7 @@ describe('multi-agent room turn snapshots', () => {
     expect(t.calls.map((c) => c.phase)).toEqual(['start']);
     await t.executors[1]!.finish();
     expect(t.calls.map((c) => c.phase)).toEqual(['start', 'end']);
-    // One pair, keyed to the room's own session, on the folder its CLIs run in.
+    // One pair, keyed to the round's own session, on the folder its CLIs run in.
     expect(t.begin).toHaveBeenCalledTimes(1);
     expect(new Set(t.calls.map((c) => c.turnId)).size).toBe(1);
     for (const c of t.calls) {

@@ -6,7 +6,7 @@ import type { Request, Response, NextFunction, Router } from 'express';
 import type Database from 'better-sqlite3';
 import type { DevServerConfig } from './dev-server-config.js';
 import type { SessionWorktreeIo } from './session-env/worktree-io.js';
-import type { RoomTurnSnapshot } from './desktop-runner/turn-snapshot.js';
+import type { MultiAgentTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 
 export type { DevServerConfig, DevServerPortMapEntry } from './dev-server-config.js';
 
@@ -4549,7 +4549,7 @@ export interface AppConfig {
   defaultTimeoutMs: number;
   docsTimeoutMs: number;
   slackTimeoutMs: number;
-  conferenceTimeoutMs: number;
+  multiAgentTurnTimeoutMs: number;
   /**
    * Fallback IANA timezone for scheduled user work when a row has no timezone.
    * New cron rows created from clients persist their own local timezone.
@@ -4687,7 +4687,7 @@ export interface AppConfig {
   transcriptionProvider: TranscriptionProvider;
   /**
    * Optional Codex CLI profile name. When set, every `codex exec` spawn
-   * (chat, room, design) gets `--profile <name>` appended so
+   * (chat, multi-agent, design) gets `--profile <name>` appended so
    * the CLI loads the matching profile from `~/.codex/config.toml`
    * (model / provider / approval / sandbox overrides). Empty / whitespace
    * is treated as unset. Configure via `codexProfile` in config.json,
@@ -4704,7 +4704,7 @@ export interface AppConfig {
    */
   commitRedactions: string | null;
   /**
-   * When true (the default), interactive Codex spawns (chat, rooms, design,
+   * When true (the default), interactive Codex spawns (chat, multi-agent, design,
    * outside Ask Mode pass `--dangerously-bypass-approvals-and-sandbox`
    * instead of `--full-auto`, so Codex works in environments where Linux
    * bubblewrap cannot create user namespaces. Set false to keep Codex's
@@ -5251,8 +5251,8 @@ export interface ChatMessage {
   _skipUserMessagePersist?: boolean;
   /** Internal: advisor feedback content for executor follow-up prompt. */
   _advisorFeedback?: { name: string; content: string };
-  /** Internal: the room turn's shared snapshot pair; this executor turn holds it around its CLI. */
-  _roomTurnSnapshot?: RoomTurnSnapshot;
+  /** Internal: the multi-agent turn's shared snapshot pair; this executor turn holds it around its CLI. */
+  _multiAgentTurnSnapshot?: MultiAgentTurnSnapshot;
   /** Internal: Finalize-dispatched turns run under the Finalize worktree lock. */
   _finalizeInternal?: boolean;
   /**
