@@ -1023,6 +1023,58 @@ describe('offers and worker starts share one readiness check', () => {
     expect(result).toMatchObject({ status: 'refused', code: 'agent_busy' });
     expect(stmts.moveKanbanCard.run).not.toHaveBeenCalled();
   });
+
+  it('reports the actual occupancy when it is above a lowered limit', () => {
+    const inFlight = ['p1', 'p2', 'p3'].map((id) =>
+      makeCard({ id, column_id: id === 'p3' ? 'col-review' : 'col-progress' }),
+    );
+    const card = makeCard({ id: 'c1' });
+    const epic = { ...ACTIVE_EPIC, autonomous_max_concurrent: 1 } as KanbanEpicRow;
+    const { stmts, deps } = epicDeps([...inFlight, card], epic);
+    (stmts as unknown as Record<string, unknown>).getKanbanCardsByColumn = {
+      all: vi.fn(() => [card]),
+    };
+    initAutonomous({ ...deps, epicManager: recordingManager() } as never);
+
+    const result = spawnEpicWorkerForCard({ projectId: 'proj-1', cardId: 'c1', ownerUserId: 'k' });
+
+    expect(result).toMatchObject({ status: 'refused', code: 'cap' });
+    expect((result as { error: string }).error).toContain(
+      'already has 3 cards in progress or review (limit 1)',
+    );
+  });
+
+  it('puts a card refused for room first in line and says what is full', () => {
+    const ahead = makeCard({ id: 'ahead', priority: 'high', position: 0 });
+    const card = makeCard({ id: 'c1', priority: 'medium', position: 3 });
+    const epic = { ...ACTIVE_EPIC, autonomous_max_concurrent: 1 } as KanbanEpicRow;
+    const { stmts, deps } = epicDeps([ahead, card], epic);
+    (stmts as unknown as Record<string, unknown>).getKanbanCardsByColumn = {
+      all: vi.fn(() => [ahead, card]),
+    };
+    deps.getActiveProcesses.mockReturnValue(
+      new Map([
+        ['s1', {}],
+        ['s2', {}],
+      ]),
+    );
+    stmts.getSession.get.mockImplementation((id: string) =>
+      id === 's1' ? { id, agent_id: 'dev-1' } : id === 's2' ? { id, agent_id: 'dev-2' } : null,
+    );
+    stmts.getKanbanCardBySession.get.mockImplementation(() =>
+      makeCard({ id: 'x', column_id: 'col-progress', dispatched_by_autonomous: 1 }),
+    );
+    initAutonomous({ ...deps, epicManager: recordingManager() } as never);
+
+    const result = spawnEpicWorkerForCard({ projectId: 'proj-1', cardId: 'c1', ownerUserId: 'k' });
+
+    expect(result).toMatchObject({ status: 'refused', code: 'agent_busy' });
+    const error = (result as { error: string }).error;
+    expect(error).toContain('already has 2 workers running (limit 1)');
+    expect(error).toContain('first in line');
+    expect(stmts.moveKanbanCard.run).toHaveBeenCalledWith('col-todo', -1, 'c1');
+    expect(stmts.updateKanbanCard.run.mock.calls[0][2]).toBe('high');
+  });
 });
 
 describe('worker prompt keeps the full card', () => {
