@@ -9,6 +9,8 @@ import {
   INTERNAL_PORT_MESSAGE,
   MAX_BROWSER_TABS,
   SCHEME_MESSAGE,
+  FILE_MESSAGE,
+  pageNavigationRefusal,
   configureDebugBrowserSession,
   createDebugBrowser,
   debugBrowserPermission,
@@ -174,9 +176,13 @@ describe('what the browser refuses to load', () => {
     expect(refusalFor('about:blank', ports)).toBeNull();
   });
 
-  it('refuses non-web schemes from pages', () => {
+  it('refuses non-web schemes typed or sent by the agent, and only files from pages', () => {
     expect(refusalFor('file:///Users/me/.ssh/id_rsa', ports)).toBe(SCHEME_MESSAGE);
     expect(refusalFor('vscode://file/x', ports)).toBe(SCHEME_MESSAGE);
+    expect(pageNavigationRefusal('file:///Users/me/.ssh/id_rsa', ports)).toBe(FILE_MESSAGE);
+    expect(pageNavigationRefusal('http://127.0.0.1:4100/', ports)).toBe(INTERNAL_PORT_MESSAGE);
+    expect(pageNavigationRefusal('chrome-extension://abc/index.html', ports)).toBeNull();
+    expect(pageNavigationRefusal('blob:https://example.com/1', ports)).toBeNull();
   });
 });
 
@@ -695,7 +701,30 @@ describe('tab bookkeeping', () => {
     const ok = { preventDefault: vi.fn() };
     fire(views[0].webContents, 'will-navigate', ok, 'https://example.com/');
     expect(ok.preventDefault).not.toHaveBeenCalled();
-    expect(last().message).toBe(SCHEME_MESSAGE);
+    expect(last().message).toBe(FILE_MESSAGE);
+  });
+
+  it('lets pages use non-web schemes such as the PDF viewer frame, blob: and data:', () => {
+    const { browser, views, last } = setup();
+    browser.open('https://files.example.com/plat.pdf');
+    const wc = views[0].webContents;
+    for (const url of [
+      'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html',
+      'blob:https://files.example.com/8a1f',
+      'data:text/html,<p>hi</p>',
+      'about:srcdoc',
+    ]) {
+      const frame = { url, preventDefault: vi.fn() };
+      fire(wc, 'will-frame-navigate', frame);
+      expect(frame.preventDefault, url).not.toHaveBeenCalled();
+      const nav = { preventDefault: vi.fn() };
+      fire(wc, 'will-navigate', nav, url);
+      expect(nav.preventDefault, url).not.toHaveBeenCalled();
+    }
+    expect(wc.openHandler!({ url: 'blob:https://files.example.com/8a1f' })).toMatchObject({
+      action: 'allow',
+    });
+    expect(last().message).toBeNull();
   });
 
   it("the agent's navigate and new tab go through the same refusals as the address bar", () => {
