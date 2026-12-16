@@ -300,6 +300,43 @@ export default function ChatScreen({
       });
     }
   };
+  const hasComposerChips = Boolean(orchestrateParentId || panelChips.length > 0);
+  // Chats with a model pill put it on the chip row so the composer stacks one
+  // row above the input instead of two.
+  const showComposerModelChip = Boolean(hubSession || simple);
+  const composerChips = hasComposerChips ? (
+    <>
+      {orchestrateParentId ? (
+        <TouchableOpacity
+          testID="open-spawned-sessions"
+          accessibilityRole="button"
+          accessibilityLabel="Sessions"
+          onPress={() => setSpawnedOpen(true)}
+          style={styles.sessionsBar}
+        >
+          <Text style={styles.sessionsBarText}>Sessions</Text>
+        </TouchableOpacity>
+      ) : null}
+      {panelChips.map((chip) => (
+        <TouchableOpacity
+          key={chip.key}
+          testID={`panel-chip-${chip.key}`}
+          accessibilityRole="button"
+          accessibilityLabel={chip.label}
+          accessibilityState={{ expanded: chip.open, disabled: chip.disabled }}
+          disabled={chip.disabled}
+          onPress={() => togglePanel(chip.key)}
+          style={[
+            styles.sessionsBar,
+            chip.open && styles.panelChipOpen,
+            chip.disabled && styles.panelChipDisabled,
+          ]}
+        >
+          <Text style={styles.sessionsBarText}>{chip.label}</Text>
+        </TouchableOpacity>
+      ))}
+    </>
+  ) : null;
   // In the embedded Hub assistant tab, only send once the live Hub session is
   // the active one. Before HubScreen's GET resolves (or if it failed) the
   // active session may still be a restored project row — never post there.
@@ -966,7 +1003,7 @@ export default function ChatScreen({
 
             <SessionApprovalCard sessionId={activeSessionId ?? null} />
             <ChromeConnectCard sessionId={activeSessionId ?? null} wsConnected={connected} />
-            {orchestrateParentId || panelChips.length > 0 ? (
+            {hasComposerChips && !showComposerModelChip ? (
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -975,35 +1012,7 @@ export default function ChatScreen({
                 contentContainerStyle={styles.composerBarContent}
                 testID="composer-panels-bar"
               >
-                {orchestrateParentId ? (
-                  <TouchableOpacity
-                    testID="open-spawned-sessions"
-                    accessibilityRole="button"
-                    accessibilityLabel="Sessions"
-                    onPress={() => setSpawnedOpen(true)}
-                    style={styles.sessionsBar}
-                  >
-                    <Text style={styles.sessionsBarText}>Sessions</Text>
-                  </TouchableOpacity>
-                ) : null}
-                {panelChips.map((chip) => (
-                  <TouchableOpacity
-                    key={chip.key}
-                    testID={`panel-chip-${chip.key}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={chip.label}
-                    accessibilityState={{ expanded: chip.open, disabled: chip.disabled }}
-                    disabled={chip.disabled}
-                    onPress={() => togglePanel(chip.key)}
-                    style={[
-                      styles.sessionsBar,
-                      chip.open && styles.panelChipOpen,
-                      chip.disabled && styles.panelChipDisabled,
-                    ]}
-                  >
-                    <Text style={styles.sessionsBarText}>{chip.label}</Text>
-                  </TouchableOpacity>
-                ))}
+                {composerChips}
               </ScrollView>
             ) : null}
             {desktopComposer.note ? (
@@ -1044,12 +1053,24 @@ export default function ChatScreen({
               rulesProjectId={hubSession ? null : (activeProject?.id ?? null)}
               rulesSessionId={activeSessionId || null}
               toolbarStart={
-                hubSession || simple ? (
-                  <View style={styles.simpleComposerTools}>
+                showComposerModelChip ? (
+                  <View style={styles.composerToolsRow} testID="composer-tools-row">
+                    {hasComposerChips ? (
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        keyboardShouldPersistTaps="handled"
+                        style={styles.composerToolsChips}
+                        contentContainerStyle={styles.composerToolsChipsContent}
+                        testID="composer-panels-bar"
+                      >
+                        {composerChips}
+                      </ScrollView>
+                    ) : null}
                     <TouchableOpacity
                       testID="hub-model-picker"
                       onPress={() => setShowHubModelPicker(true)}
-                      style={styles.hubModelChip}
+                      style={[styles.hubModelChip, styles.composerToolsModelChip]}
                       accessibilityLabel="Model"
                     >
                       <Text style={styles.hubModelLabel} numberOfLines={1}>
@@ -1206,11 +1227,17 @@ const styles = StyleSheet.create({
     color: colors.gray700,
     marginTop: 16,
   },
-  simpleComposerTools: {
+  composerToolsRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 0,
     gap: 8,
   },
+  // The chips give up width (and scroll) before the model pill does, but keep
+  // room for the Sessions button.
+  composerToolsChips: { flexGrow: 1, flexShrink: 1, minWidth: 72 },
+  composerToolsChipsContent: { gap: 6, alignItems: 'center' },
+  composerToolsModelChip: { alignSelf: 'center', flexShrink: 0, maxWidth: 160 },
   // ScrollView defaults to flexShrink: 1, so with the keyboard open and a long
   // transcript Yoga squeezed this row to a sliver under the composer border.
   composerBar: { flexGrow: 0, flexShrink: 0, marginBottom: 6 },
