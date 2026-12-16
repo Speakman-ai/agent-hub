@@ -1045,6 +1045,23 @@ describe('Code view host', () => {
     expect(t.log.filter((l) => l === 'page-focus a')).toHaveLength(2);
   });
 
+  it('gives a bug report the workbench stills without holding it', async () => {
+    const t = setup();
+    t.host.setRect({ x: 10, y: 20, width: 400, height: 300 });
+    await t.show('a');
+    const parts = await t.host.stills();
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toMatchObject({ x: 10, y: 20, dataUrl: 'data:x' });
+    // No hold: page focus and shortcuts still go to the workbench.
+    expect(t.host.shortcutsBlocked()).toBe(false);
+    t.host.confirmPageFocus();
+    expect(t.log).toContain('page-focus a');
+    // While an overlay hides the workbench, the page paints its own stills.
+    await t.host.snapshot();
+    t.host.setOverlayHidden(true);
+    expect(await t.host.stills()).toEqual([]);
+  });
+
   it('does not restore focus across session changes or when the Code view leaves', async () => {
     const t = setup();
     t.host.setRect({ x: 0, y: 0, width: 400, height: 300 });

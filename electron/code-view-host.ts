@@ -314,6 +314,46 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
 
   const live = (slot: Slot | null | undefined): slot is Slot => !!slot && !slot.disposed;
 
+  async function captureStills(hold: boolean): Promise<CodeViewSnapshotPart[]> {
+    if (
+      !live(attached) ||
+      !rect ||
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      !pageOnHub(attached.ref.hubUrl)
+    )
+      return [];
+    const at = rect;
+    const zoom = deps.page.zoomFactor() || 1;
+    const slot = attached;
+    if (hold) captured = slot;
+    const parts = await slot.wb.snapshot();
+    if (
+      attached !== slot ||
+      (hold && captured !== slot) ||
+      !live(slot) ||
+      !rect ||
+      !pageOnHub(slot.ref.hubUrl)
+    )
+      return [];
+    // Divider movement and zoom can change geometry while capture is pending.
+    // Keep the successful still for this hold, fitted to the current slot;
+    // only leaving the view/session invalidates it, not a layout update.
+    const currentRect = rect;
+    const scaleX = currentRect.width / at.width / zoom;
+    const scaleY = currentRect.height / at.height / zoom;
+    return parts.map((p) => ({
+      x: currentRect.x + p.x * scaleX,
+      y: currentRect.y + p.y * scaleY,
+      width: p.width * scaleX,
+      height: p.height * scaleY,
+      dataUrl: p.dataUrl,
+      // Carry the exact coordinate frame across IPC: the page may have sent
+      // another rectangle before this response reaches it.
+      frame: { ...currentRect },
+    }));
+  }
+
   function pageOnHub(hubUrl: string): boolean {
     const origin = urlOrigin(deps.page.origin());
     return deps.page.alive() && !!origin && origin === urlOrigin(hubUrl);
@@ -896,46 +936,14 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       }
     },
 
-    /** Still images of the shown workbench, in the page's CSS pixels. */
-    async snapshot(): Promise<CodeViewSnapshotPart[]> {
-      if (
-        !live(attached) ||
-        !rect ||
-        rect.width <= 0 ||
-        rect.height <= 0 ||
-        !pageOnHub(attached.ref.hubUrl)
-      )
-        return [];
-      const at = rect;
-      const zoom = deps.page.zoomFactor() || 1;
-      const slot = attached;
-      captured = slot;
-      const parts = await slot.wb.snapshot();
-      if (
-        attached !== slot ||
-        captured !== slot ||
-        !live(slot) ||
-        !rect ||
-        !pageOnHub(slot.ref.hubUrl)
-      )
-        return [];
-      // Divider movement and zoom can change geometry while capture is pending.
-      // Keep the successful still for this hold, fitted to the current slot;
-      // only leaving the view/session invalidates it, not a layout update.
-      const currentRect = rect;
-      const scaleX = currentRect.width / at.width / zoom;
-      const scaleY = currentRect.height / at.height / zoom;
-      return parts.map((p) => ({
-        x: currentRect.x + p.x * scaleX,
-        y: currentRect.y + p.y * scaleY,
-        width: p.width * scaleX,
-        height: p.height * scaleY,
-        dataUrl: p.dataUrl,
-        // Carry the exact coordinate frame across IPC: the page may have sent
-        // another rectangle before this response reaches it.
-        frame: { ...currentRect },
-      }));
-    },
+    /** Still images of the shown workbench, in the page's CSS pixels. Holds
+     * the workbench for the overlay swap that follows. */
+    snapshot: () => captureStills(true),
+
+    /** The same images for a screenshot of the window, without a hold. Empty
+     * while an overlay hides the workbench: the page then paints its own stills. */
+    stills: (): Promise<CodeViewSnapshotPart[]> =>
+      overlayHidden ? Promise.resolve([]) : captureStills(false),
 
     /** The page navigated: nothing is shown until it asks again; sessions stay loaded. */
     pageNavigated() {
