@@ -127,7 +127,12 @@ import { HUB_CHAT_WS_EVENTS } from '../utils/hubChatStore';
 import { uploadAttachments } from '../utils/uploadAttachments';
 import { coalescePromiseByKey } from '@shared/utils/coalesceInFlight';
 import { coalesceRefreshByKey, type PendingRefresh } from '@shared/utils/coalesceRefresh';
-import { createReloadMessages } from '../utils/sessionReload';
+import {
+  NO_OLDER_MESSAGES,
+  createSessionMessagesLoader,
+  transcriptForSession,
+  type OlderMessagesState,
+} from '../utils/sessionReload';
 import { deriveSessionState } from '../utils/deriveSessionState';
 import {
   firstEngineWithAuthenticatedModels,
@@ -211,6 +216,13 @@ export function AppProvider({ children }: any) {
   const hubFocusedRef = useRef(false);
   hubFocusedRef.current = hubFocused;
   const [messages, setMessages] = useState<any[]>([]);
+  const messagesRef = useRef<any[]>(messages);
+  messagesRef.current = messages;
+  const [olderMessages, setOlderMessages] = useState<OlderMessagesState>(NO_OLDER_MESSAGES);
+  // Session whose transcript `messages` holds. Screens only see the transcript
+  // of the active session: right after a switch, the previous session's rows
+  // are still in state for one render and must not be shown or scrolled.
+  const [messagesSessionId, setMessagesSessionId] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
   const [streamingMsgId, setStreamingMsgId] = useState<any>(null);
@@ -2066,30 +2078,33 @@ export function AppProvider({ children }: any) {
           ),
       }),
   });
-  // Reload messages for the currently-active session. Exposed via context so
-  // screens (e.g. ChatScreen on navigation focus, DrawerContent when the user
-  // re-taps the already-active session) can force a refresh without waiting
-  // for `activeSessionId` to change. The race-guard logic lives in the pure
-  // `createReloadMessages` factory.
-  const reloadMessages = useMemo<any>(
+  // Load messages for the currently-active session a page at a time (see
+  // createSessionMessagesLoader). Exposed via context so screens (ChatScreen
+  // on navigation focus, DrawerContent when the user re-taps the active
+  // session) can refresh without waiting for `activeSessionId` to change; a
+  // refresh merges the newest page into what is loaded.
+  const messagesLoader = useMemo(
     () =>
-      createReloadMessages({
-        fetchMessages: (sid: any) => api.getMessages(sid),
+      createSessionMessagesLoader({
+        fetchMessages: (sid, opts) => api.getMessages(sid, opts),
         getActiveSessionId: () => activeSessionIdRef.current,
+        getMessages: () => messagesRef.current,
         setMessages,
+        onOlderState: setOlderMessages,
+        onSessionLoaded: setMessagesSessionId,
       }),
     [],
   );
-  // Load messages when session changes.
+  const reloadMessages = messagesLoader.reload;
+  const loadOlderMessages = messagesLoader.loadOlder;
+  const loadMessagesThrough = messagesLoader.loadThrough;
+  // Load messages when session changes. The previous session's transcript is
+  // cleared first so it never shows (and gets scrolled) under the new one.
   // NOTE: when switching sessions via the drawer, reloadMessages may fire
   // twice — once here (activeSessionId changed) and once via ChatScreen's
-  // useFocusEffect (screen regained focus). The race guard inside
-  // createReloadMessages makes this safe; the duplicate fetch is harmless.
+  // useFocusEffect (screen regained focus). The loader merges the second.
   useEffect(() => {
-    if (!activeSessionId) {
-      setMessages([]);
-      return;
-    }
+    setMessages([]);
     reloadMessages();
   }, [activeSessionId, reloadMessages]);
   // Load handoffs emitted from this session so HandoffCard can resolve
@@ -3076,6 +3091,7 @@ export function AppProvider({ children }: any) {
     return api.cancelFinalizeRun(projectId, runId);
   }, []);
   const isProcessing = thinking || !!streamingContent || sessionRoundProcessing;
+  const sessionMessages = transcriptForSession(messages, messagesSessionId, activeSessionId);
   const value = {
     configReady,
     showAiSignInGuide,
@@ -3098,8 +3114,11 @@ export function AppProvider({ children }: any) {
     setHubSessionId,
     hubFocused,
     setHubFocused,
-    messages,
+    messages: sessionMessages,
     reloadMessages,
+    loadOlderMessages,
+    loadMessagesThrough,
+    olderMessages,
     thinking,
     streamingContent,
     streamingMsgId,

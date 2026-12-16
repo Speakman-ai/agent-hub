@@ -267,9 +267,21 @@ export const api = {
         ...(options.runner ? { runner: options.runner } : {}),
       }),
     }),
-  getMessages: async (sessionId: any, opts: any = {}) => {
-    const q = opts.limit != null ? `?limit=${encodeURIComponent(String(opts.limit))}` : '';
-    const data = await fetchJSON(`/sessions/${sessionId}/messages${q}`);
+  // With `limit` or `before` this is the keyset page (newest first, older
+  // pages via `before` = oldest loaded id), same as the web client. Without
+  // either it is the whole transcript.
+  getMessages: async (sessionId: any, opts: { limit?: number; before?: string | number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.limit != null) params.set('limit', String(opts.limit));
+    // An unknown cursor (deleted since it loaded) is a 404 `cursor_not_found`,
+    // not an empty page that would read as the start of history.
+    if (opts.before != null) {
+      params.set('before', String(opts.before));
+      params.set('strictCursor', '1');
+    }
+    if (opts.limit != null || opts.before != null) params.set('paginated', '1');
+    const qs = params.toString();
+    const data = await fetchJSON(`/sessions/${sessionId}/messages${qs ? `?${qs}` : ''}`);
     return normalizeSessionMessagesResponse(data).messages;
   },
   // Kick off an AI summary of the session transcript. The server spawns a

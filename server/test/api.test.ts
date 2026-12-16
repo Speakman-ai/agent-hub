@@ -1322,6 +1322,34 @@ describe('Sessions', () => {
     });
   });
 
+  describe('GET /api/sessions/:sessionId/messages strictCursor', () => {
+    it('reports an unknown before cursor instead of an empty page', async () => {
+      const sessionA = await createSession();
+      const sessionB = await createSession();
+      const { getDb } = await import('../db.js');
+      const insert = getDb().prepare(
+        `INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, 'user', ?, ?)`,
+      );
+      insert.run('s1', sessionA.id, 'one', '2026-03-04T00:00:00.000Z');
+      insert.run('s2', sessionA.id, 'two', '2026-03-04T00:00:00.000Z');
+      insert.run('sb', sessionB.id, 'b', '2026-03-04T00:00:00.000Z');
+      const base = `/api/sessions/${sessionA.id}/messages?paginated=1&limit=10&strictCursor=1`;
+
+      const known = await request.get(`${base}&before=s2`).expect(200);
+      expect(known.body.map((m: { id: string }) => m.id)).toEqual(['s1']);
+      // A known cursor at the start of history is still an empty page.
+      expect((await request.get(`${base}&before=s1`).expect(200)).body).toEqual([]);
+      // Deleted, or another session's message: 404 with a code.
+      for (const before of ['gone', 'sb']) {
+        const res = await request.get(`${base}&before=${before}`).expect(404);
+        expect(res.body.code).toBe('cursor_not_found');
+      }
+      // Without the flag the old empty-page answer stays.
+      const loose = `/api/sessions/${sessionA.id}/messages?paginated=1&limit=10&before=gone`;
+      expect((await request.get(loose).expect(200)).body).toEqual([]);
+    });
+  });
+
   describe('GET /api/sessions/:sessionId/summary', () => {
     it('returns session, project, run snapshot, and skills', async () => {
       const session = await createSession();

@@ -13,7 +13,9 @@ import {
   StyleSheet,
   TouchableOpacity,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
+import { MESSAGES_PAGE_SIZE } from '@shared/utils/messagePagination';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useApp } from '../context/AppContext';
@@ -40,7 +42,7 @@ import {
   useDockedForwards,
 } from '../components/SessionForwardCard';
 import ProactiveMessageItems from '../components/ProactiveMessageItems';
-import { lastUserMessageId, useChatAutoScroll } from '../hooks/useChatAutoScroll';
+import { useChatAutoScroll } from '../hooks/useChatAutoScroll';
 import {
   indexOfMessage,
   proactiveMetadataOf,
@@ -187,6 +189,9 @@ export default function ChatScreen({
     handleAskSubmit,
     handleCredentialSubmit,
     reloadMessages,
+    loadOlderMessages,
+    loadMessagesThrough,
+    olderMessages,
     sessionAgents,
     sessionRoundProcessing,
     handleSessionAgentsUpdated,
@@ -514,6 +519,27 @@ export default function ChatScreen({
     // Finalize controls live in FinalizeBar below TopBar (not inline in the feed).
   ];
   const focusIndex = indexOfMessage(listData, focusMessageId);
+  // A pushed message older than the loaded pages: load back to it, and the
+  // auto-scroll pins to it once its row exists. One lookup per push: a failed
+  // or fruitless one falls back to the latest messages instead of retrying.
+  const transcriptLoaded = messages.length > 0;
+  const focusLoaded = !!focusMessageId && messages.some((m: any) => m?.id === focusMessageId);
+  const focusLookupRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusMessageId || !transcriptLoaded || focusLoaded) return;
+    if (typeof loadMessagesThrough !== 'function') return;
+    const key = `${activeSessionId}:${focusRequest}:${focusMessageId}`;
+    if (focusLookupRef.current === key) return;
+    focusLookupRef.current = key;
+    void loadMessagesThrough(focusMessageId);
+  }, [
+    focusMessageId,
+    focusRequest,
+    activeSessionId,
+    transcriptLoaded,
+    focusLoaded,
+    loadMessagesThrough,
+  ]);
   // Every automatic scroll (following the end, jumping to a pushed message)
   // goes through this one controller; see useChatAutoScroll.
   const autoScroll = useChatAutoScroll(
@@ -524,7 +550,6 @@ export default function ChatScreen({
       count: messages.length,
       nonce: chatScrollNonce,
       hasContent: messages.length > 0 || !!thinking || !!streamingContent || chatScrollNonce > 0,
-      followKey: lastUserMessageId(messages),
     },
     {
       scrollToEnd: (animated) => flatListRef.current?.scrollToEnd({ animated }),
@@ -534,6 +559,7 @@ export default function ChatScreen({
         flatListRef.current?.scrollToOffset?.({ offset, animated: false }),
     },
     { messages, thinking, streaming: streamingContent },
+    { onReachTop: loadOlderMessages },
   );
   const renderItem = ({ item }: any) => {
     switch (item.type) {
@@ -987,29 +1013,47 @@ export default function ChatScreen({
             <SessionForwardChatProjectContext.Provider value={activeProject?.id ?? null}>
               <SessionForwardInlineContext.Provider value={channels}>
                 <SessionForwardDockContext.Provider value={!channels}>
-                  <FlatList
-                    ref={flatListRef}
-                    data={listData}
-                    renderItem={renderItem}
-                    keyExtractor={(item: any) => item.key}
-                    ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : undefined}
-                    contentContainerStyle={
-                      listData.length === 0 ? styles.emptyListContent : styles.listContent
-                    }
-                    showsVerticalScrollIndicator={false}
-                    onScrollToIndexFailed={autoScroll.onScrollToIndexFailed}
-                    onScroll={autoScroll.onScroll}
-                    scrollEventThrottle={32}
-                    onScrollBeginDrag={autoScroll.onScrollBeginDrag}
-                    onScrollEndDrag={autoScroll.onScrollEndDrag}
-                    onMomentumScrollBegin={autoScroll.onMomentumScrollBegin}
-                    onMomentumScrollEnd={autoScroll.onMomentumScrollEnd}
-                    onContentSizeChange={() => {
-                      if (listData.length > 0) {
-                        autoScroll.onContentSizeChange();
+                  <View style={styles.listFrame}>
+                    <FlatList
+                      ref={flatListRef}
+                      data={listData}
+                      renderItem={renderItem}
+                      keyExtractor={(item: any) => item.key}
+                      ListEmptyComponent={!thinking && !streamingContent ? renderEmpty : undefined}
+                      contentContainerStyle={
+                        listData.length === 0 ? styles.emptyListContent : styles.listContent
                       }
-                    }}
-                  />
+                      showsVerticalScrollIndicator={false}
+                      // Rows above the reader that load or grow (older pages,
+                      // tool lines, images) keep the visible row in place.
+                      maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT}
+                      initialNumToRender={MESSAGES_PAGE_SIZE}
+                      onLayout={autoScroll.onLayout}
+                      onScrollToIndexFailed={autoScroll.onScrollToIndexFailed}
+                      onScroll={autoScroll.onScroll}
+                      scrollEventThrottle={32}
+                      onScrollBeginDrag={autoScroll.onScrollBeginDrag}
+                      onScrollEndDrag={autoScroll.onScrollEndDrag}
+                      onMomentumScrollBegin={autoScroll.onMomentumScrollBegin}
+                      onMomentumScrollEnd={autoScroll.onMomentumScrollEnd}
+                      onContentSizeChange={() => {
+                        if (listData.length > 0) {
+                          autoScroll.onContentSizeChange();
+                        }
+                      }}
+                    />
+                    {/* An overlay, not a list header: a header is the list's first
+                        subview, and iOS would anchor older pages to it. */}
+                    {olderMessages?.loading ? (
+                      <View
+                        style={styles.olderLoading}
+                        pointerEvents="none"
+                        testID="chat-older-messages"
+                      >
+                        <ActivityIndicator size="small" color={colors.gray500} />
+                      </View>
+                    ) : null}
+                  </View>
                 </SessionForwardDockContext.Provider>
               </SessionForwardInlineContext.Provider>
             </SessionForwardChatProjectContext.Provider>
@@ -1147,7 +1191,19 @@ export default function ChatScreen({
     </SafeAreaView>
   );
 }
+const MAINTAIN_VISIBLE_CONTENT = { minIndexForVisible: 0 };
 const styles = StyleSheet.create({
+  listFrame: {
+    flex: 1,
+    minHeight: 0,
+  },
+  olderLoading: {
+    position: 'absolute',
+    top: 8,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
   runsOnLabel: {
     fontSize: 11,
     color: colors.gray400,

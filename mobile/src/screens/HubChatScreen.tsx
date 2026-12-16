@@ -903,6 +903,12 @@ function ChannelView({
               listRef.current?.scrollToEnd({ animated: false });
             }
           }}
+          // The keyboard resized the list: a reader at the bottom stays there.
+          onLayout={() => {
+            if (stickToBottomRef.current && !holdPositionRef.current) {
+              listRef.current?.scrollToEnd({ animated: false });
+            }
+          }}
           extraData={highlightId}
           onScrollToIndexFailed={(info) => {
             // The row is outside what has been laid out: jump near it, then retry.

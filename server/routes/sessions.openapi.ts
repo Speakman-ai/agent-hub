@@ -983,6 +983,10 @@ registerPath({
         description:
           'The oldest already-loaded message id. Returns the page of messages immediately older than it. Implies pagination.',
       }),
+      strictCursor: z.string().optional().openapi({
+        description:
+          'Set to `1` to get 404 `cursor_not_found` when `before` names no message in this session, instead of an empty page (which otherwise also means the start of history).',
+      }),
     }),
   },
   responses: {
@@ -991,7 +995,9 @@ registerPath({
         'Message rows (oldest-first), or a truncated envelope for very large un-paginated transcripts.',
       content: jsonContent(z.union([z.array(MessageComponent), SessionMessagesListComponent])),
     },
-    404: errorResponse('Session not found (or hidden by ownership).'),
+    404: errorResponse(
+      'Session not found (or hidden by ownership), or with `strictCursor=1` the `before` cursor is unknown (`code: cursor_not_found`).',
+    ),
   },
 });
 

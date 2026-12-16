@@ -37,6 +37,15 @@ export function isPaginatedMessagesQuery(query: {
   return p === '1' || p === 'true' || p === 'yes';
 }
 
+/**
+ * Whether the caller asked for an unknown `before` cursor to be reported
+ * (404 `cursor_not_found`) instead of answered with an empty page.
+ */
+export function isStrictCursorQuery(query: { strictCursor?: unknown }): boolean {
+  const v = query.strictCursor;
+  return v === '1' || v === 'true' || v === 'yes';
+}
+
 /** Parse `?limit=` into a clamped page size; defaults when missing/invalid. */
 export function parseMessagesPageSize(limitRaw: unknown): number {
   if (typeof limitRaw !== 'string') return DEFAULT_MESSAGES_PAGE_SIZE;

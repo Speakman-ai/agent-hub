@@ -33353,6 +33353,13 @@ paths:
           description: The oldest already-loaded message id. Returns the page of messages immediately older than it. Implies pagination.
           name: before
           in: query
+        - schema:
+            type: string
+            description: Set to `1` to get 404 `cursor_not_found` when `before` names no message in this session, instead of an empty page (which otherwise also means the start of history).
+          required: false
+          description: Set to `1` to get 404 `cursor_not_found` when `before` names no message in this session, instead of an empty page (which otherwise also means the start of history).
+          name: strictCursor
+          in: query
       responses:
         "200":
           description: Message rows (oldest-first), or a truncated envelope for very large un-paginated transcripts.
@@ -33365,7 +33372,7 @@ paths:
                       $ref: "#/components/schemas/Message"
                   - $ref: "#/components/schemas/SessionMessagesList"
         "404":
-          description: Session not found (or hidden by ownership).
+          description: "Session not found (or hidden by ownership), or with `strictCursor=1` the `before` cursor is unknown (`code: cursor_not_found`)."
           content:
             application/json:
               schema:
