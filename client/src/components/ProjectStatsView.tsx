@@ -4,6 +4,7 @@ import { api } from '../utils/api';
 import SessionHistoryTable from './SessionHistoryTable';
 import OutcomesPanel from './OutcomesPanel';
 import QualityPanel from './QualityPanel';
+import PipelinePanel from './PipelinePanel';
 
 type Granularity = 'day' | 'week' | 'month';
 
@@ -219,6 +220,8 @@ export default function ProjectStatsView({
         onOpenPr={onOpenPr}
         onOpenCard={onOpenCard}
       />
+
+      <PipelinePanel key={`pipeline:${projectId}`} projectId={projectId} />
 
       <QualityPanel key={`quality:${projectId}`} projectId={projectId} />
 

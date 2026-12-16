@@ -24,6 +24,12 @@ import {
   normalizeQualityMonths,
   QUALITY_MONTHS_MAX,
 } from '../agent-quality-stats.js';
+import {
+  computePipelineStats,
+  normalizePipelineMonths,
+  PIPELINE_MONTHS_MAX,
+  PIPELINE_TOP_INFRA_REASONS,
+} from '../pipeline-stats.js';
 import { computeSessionHistory, normalizeSessionHistoryLimit } from '../project-session-history.js';
 import { parseRange } from '../finalize/metrics.js';
 import {
@@ -211,6 +217,89 @@ registerPath({
   },
   responses: {
     200: { description: 'Quality series.', content: jsonContent(QualityStatsResponseSchema) },
+    404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
+    500: { description: 'Stats could not be read.', content: jsonContent(ErrorResponse) },
+  },
+});
+
+const PipelineStatsResponseSchema = z.object({
+  months: z.number().int(),
+  since: z
+    .string()
+    .openapi({ description: 'Window start (UTC `YYYY-MM-DD`), first day of the oldest month.' }),
+  commits: z.object({
+    default_branch: z.string().nullable(),
+    history_available: z.boolean().openapi({
+      description: 'False when no git history could be read; commit counts are then zero.',
+    }),
+    total: z
+      .number()
+      .int()
+      .openapi({ description: 'First-parent commits on the default branch in the window.' }),
+    agent: z.number().int().openapi({
+      description:
+        'The message has a Co-Authored-By trailer naming an AI engine, a `Generated with [Claude|Cursor|Codex|Gemini` footer or an `agent-hub/<agent>/session-<id>` branch name, or the commit merged a Hub PR from such a session branch. The author email is ignored: native merges are always authored `agent-hub@localhost`.',
+    }),
+    unmarked: z.number().int().openapi({
+      description:
+        'No agent marker. An upper bound on hand-written work: some engines commit without a trailer.',
+    }),
+    automation: z
+      .number()
+      .int()
+      .openapi({ description: 'Bot authors (`[bot]`) and the release and mirror bots.' }),
+  }),
+  pull_requests: z.object({
+    merged: z
+      .number()
+      .int()
+      .openapi({ description: 'Hub PRs merged in the window, any base branch.' }),
+    closed_unmerged: z
+      .number()
+      .int()
+      .openapi({ description: 'Hub PRs closed without merging in the window.' }),
+  }),
+  review: z.object({
+    sessions: z.number().int().openapi({
+      description:
+        'Sessions (or sessionless runs) whose first Finalize review round falls in the window.',
+    }),
+    first_round_approved: z
+      .number()
+      .int()
+      .openapi({ description: 'Of those, approved on the first round.' }),
+    rounds: z.number().int().openapi({ description: 'Review rounds in the window.' }),
+    changes_requested_rounds: z.number().int(),
+  }),
+  finalize: z.object({
+    runs: z.number().int().openapi({ description: 'Finalize runs started in the window.' }),
+    infra_error: z.number().int(),
+    timed_out: z.number().int(),
+    top_infra_reasons: z.array(z.object({ reason: z.string(), count: z.number().int() })).openapi({
+      description: `Most common \`infra_error\` failure reasons, at most ${PIPELINE_TOP_INFRA_REASONS}. An interruption superseded by an automatic re-run is grouped with the plain interruption.`,
+    }),
+  }),
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/stats/pipeline',
+  tags: ['Projects'],
+  summary: 'Agent authorship, PR merge, review and Finalize infra numbers',
+  description:
+    'Window totals for the pipeline panel: authorship of first-parent default-branch commits (agent, no agent marker, automation), PRs merged vs closed unmerged, Finalize review first-round approval, and Finalize infra errors and timeouts with the top failure reasons.',
+  request: {
+    params: z.object({ projectId: z.string() }),
+    query: z.object({
+      months: z.coerce
+        .number()
+        .int()
+        .optional()
+        .openapi({ description: `Defaults to 12, at most ${PIPELINE_MONTHS_MAX}.` }),
+    }),
+  },
+  responses: {
+    200: { description: 'Pipeline totals.', content: jsonContent(PipelineStatsResponseSchema) },
     404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
     500: { description: 'Stats could not be read.', content: jsonContent(ErrorResponse) },
   },
@@ -477,6 +566,25 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to read quality stats',
+      });
+    }
+  });
+
+  router.get('/api/projects/:projectId/stats/pipeline', async (req: Request, res: Response) => {
+    const project = findProjectOr404(req, res);
+    if (!project) return;
+    const monthsRaw = Number.parseInt((req.query.months as string) || '', 10);
+    try {
+      res.json(
+        await computePipelineStats(getDb(), {
+          project,
+          months: normalizePipelineMonths(Number.isFinite(monthsRaw) ? monthsRaw : undefined),
+          now: new Date(),
+        }),
+      );
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to read pipeline stats',
       });
     }
   });
