@@ -6,6 +6,7 @@ import {
   buildEvidenceView,
   type EvidenceItem,
   type EvidenceItemState,
+  EVIDENCE_PANEL_HINT,
   type VerificationGateRecord,
 } from '@shared/utils/verificationEvidenceView';
 
@@ -176,7 +177,7 @@ export function VerificationEvidencePanel({
       data-testid="verification-evidence-panel"
       data-tone={view.tone}
     >
-      <div className="flex items-center gap-2 px-3 py-1.5">
+      <div className="flex items-center gap-2 px-3 py-1.5" title={EVIDENCE_PANEL_HINT}>
         <Camera size={13} className="text-sky-300" />
         <span className="text-xs font-semibold text-gray-200">Verification evidence</span>
         {view.items.length > 0 ? (

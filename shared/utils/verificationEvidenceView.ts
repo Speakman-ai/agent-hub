@@ -61,6 +61,10 @@ export interface EvidenceView {
   tone: 'ok' | 'bad' | 'warn' | 'muted';
 }
 
+/** What the panel is, for a hover or accessibility hint on its header. */
+export const EVIDENCE_PANEL_HINT =
+  'Screenshots the agent took in the dev preview to prove each feature this session changed still works. Advisory: it never blocks Finalize.';
+
 export const EVIDENCE_STATE_LABELS: Record<EvidenceItemState, string> = {
   passed: 'Passed',
   failed: 'Failed',
@@ -120,12 +124,32 @@ function newestPerFeature(evidence: EvidenceRecord[]): EvidenceRecord[] {
   return out;
 }
 
-/** Null when there is no gate to show. */
+/**
+ * Skip reasons that mean verification does not apply to this session at all,
+ * as opposed to a broken setup someone should fix. With no evidence recorded
+ * the panel would only say "skipped", which reads as a problem, so it hides.
+ */
+const NOT_APPLICABLE_SKIPS = new Set([
+  'no_worktree',
+  'no_preview',
+  'no_feature_map',
+  'no_mapped_changes',
+  'shipped',
+]);
+
+/** Null when there is nothing worth showing. */
 export function buildEvidenceView(
   gate: VerificationGateRecord | null | undefined,
 ): EvidenceView | null {
   if (!gate || typeof gate !== 'object') return null;
   const evidence = Array.isArray(gate.evidence) ? gate.evidence : [];
+  if (
+    gate.status === 'skipped' &&
+    evidence.length === 0 &&
+    NOT_APPLICABLE_SKIPS.has(String(gate.skipReason))
+  ) {
+    return null;
+  }
   let items: EvidenceItem[];
   let skipLine: string | null = null;
 
