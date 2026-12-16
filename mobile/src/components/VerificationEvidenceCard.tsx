@@ -5,6 +5,7 @@ import { getApiBaseUrl, getAuthHeaders } from '../utils/config';
 import { colors } from '../theme/colors';
 import {
   buildEvidenceView,
+  EVIDENCE_PANEL_HINT,
   type EvidenceItem,
   type EvidenceItemState,
   type VerificationGateRecord,
@@ -91,7 +92,9 @@ export function VerificationEvidenceCard({
   return (
     <View style={styles.card} testID="verification-evidence-card">
       <View style={styles.header}>
-        <Text style={styles.title}>Verification evidence</Text>
+        <Text style={styles.title} accessibilityHint={EVIDENCE_PANEL_HINT}>
+          Verification evidence
+        </Text>
         {view.items.length > 0 ? (
           <Text
             style={[styles.headline, { color: TONE_COLOR[view.tone] }]}

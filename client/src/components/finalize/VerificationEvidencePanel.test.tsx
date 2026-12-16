@@ -137,17 +137,30 @@ describe('<VerificationEvidencePanel />', () => {
         gate={
           gate({
             status: 'skipped',
-            skipReason: 'no_mapped_changes',
-            message: 'Verification skipped: no changed file maps to a feature in the feature map.',
+            skipReason: 'feature_map_invalid',
+            message: 'Verification skipped: .agent-hub/features.yaml does not parse.',
           }) as any
         }
       />,
     );
     expect(screen.queryByTestId('verification-evidence-item')).toBeNull();
-    expect(screen.getByTestId('verification-evidence-skip')).toHaveTextContent(
-      'no changed file maps to a feature',
-    );
+    expect(screen.getByTestId('verification-evidence-skip')).toHaveTextContent('does not parse');
     expect(screen.queryByText(/unverified/i)).toBeNull();
+  });
+
+  it('renders nothing for a project with no dev preview and no evidence', () => {
+    const { container } = render(
+      <VerificationEvidencePanel
+        gate={
+          gate({
+            status: 'skipped',
+            skipReason: 'no_preview',
+            message: 'Verification skipped: this project has no dev preview configured.',
+          }) as any
+        }
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
   });
 });
 

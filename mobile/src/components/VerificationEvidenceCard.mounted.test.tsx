@@ -129,13 +129,26 @@ describe('<VerificationEvidenceCard />', () => {
       <VerificationEvidenceCard
         gate={gate({
           status: 'skipped',
-          skipReason: 'no_preview',
-          message: 'Verification skipped: this project has no dev preview configured.',
+          skipReason: 'base_unresolved',
+          message: 'Verification skipped: could not list this session’s changes.',
         })}
       />,
     );
     expect(r.root.findByProps({ testID: 'verification-evidence-skip' })).toBeTruthy();
     expect(textOf(r)).not.toMatch(/unverified/i);
+  });
+
+  it('renders nothing for a project with no dev preview and no evidence', async () => {
+    const r = await mount(
+      <VerificationEvidenceCard
+        gate={gate({
+          status: 'skipped',
+          skipReason: 'no_preview',
+          message: 'Verification skipped: this project has no dev preview configured.',
+        })}
+      />,
+    );
+    expect(r.toJSON()).toBeNull();
   });
 
   it('renders nothing without a gate', async () => {

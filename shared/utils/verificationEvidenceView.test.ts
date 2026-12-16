@@ -78,6 +78,40 @@ describe('buildEvidenceView', () => {
     expect(view.unverifiedCount).toBe(0);
   });
 
+  it('hides the panel when verification does not apply and nothing was recorded', () => {
+    for (const skipReason of [
+      'no_preview',
+      'no_feature_map',
+      'no_worktree',
+      'no_mapped_changes',
+      'shipped',
+    ]) {
+      expect(
+        buildEvidenceView({
+          status: 'skipped',
+          skipReason,
+          message: 'Verification skipped.',
+          features: [],
+          evidence: [],
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it('keeps the skip line for a setup problem someone should fix', () => {
+    for (const skipReason of ['feature_map_invalid', 'base_unresolved']) {
+      const view = buildEvidenceView({
+        status: 'skipped',
+        skipReason,
+        message: 'Verification skipped: broken.',
+        features: [],
+        evidence: [],
+      })!;
+      expect(view.skipLine).toBe('Verification skipped: broken.');
+      expect(view.items).toHaveLength(0);
+    }
+  });
+
   it('shows unverifiable features as not verifiable, never failed', () => {
     const feature = (featureId: string, state: 'passed' | 'unverifiable') => ({
       featureId,
