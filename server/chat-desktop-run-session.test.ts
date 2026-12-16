@@ -35,6 +35,8 @@ import {
   releaseBusyMachineHold,
 } from './desktop-runner/queued-messages.js';
 import { cancelSessionChatRun } from './session-chat-cancel.js';
+import { holdQueuedMessagesOnStop, peekHeldQueuedMessages } from './held-queued-messages.js';
+import { rmSync, writeFileSync } from 'fs';
 import type { MessageQueueRow } from './types.js';
 import { SessionPollerStore } from './session-pollers/session-poller-store.js';
 import {
@@ -281,6 +283,76 @@ describe('handleChat on a desktop-run session', () => {
     registration!.handleFrame({ type: 'turn-done', turnId: second.turnId, sessionId: t.sessionId });
     await retry;
     expect(pending()).toBe(0);
+  }, 30_000);
+
+  it('carries a message Stop held back, with its file, and clears it once the machine replies', async () => {
+    const t = setup();
+    registration?.unregister();
+    connectRunner(t.projectId, t.sent, undefined, ['turn-mode', 'turn-attachments']);
+    const filename = `held-${randomUUID().slice(0, 8)}.png`;
+    writeFileSync(`/tmp/${filename}`, 'png-bytes');
+    try {
+      // A message queued mid-run, then Stop.
+      const heldId = randomUUID();
+      const heldAttachments = JSON.stringify([
+        { filename, originalName: 'shot.png', contentType: 'image/png' },
+      ]);
+      t.stmts.addMessage.run(
+        heldId,
+        t.sessionId,
+        'user',
+        'look at this screenshot',
+        null,
+        null,
+        heldAttachments,
+        null,
+        null,
+        null,
+        null,
+      );
+      t.stmts.enqueueMessage.run(
+        heldId,
+        t.sessionId,
+        t.agentId,
+        'look at this screenshot',
+        heldAttachments,
+        0,
+        0,
+      );
+      expect(
+        holdQueuedMessagesOnStop({ stmts: t.stmts, broadcast: () => {}, sessionId: t.sessionId }),
+      ).toBe(1);
+
+      const run = t.handleChat(t.ws('alice') as never, {
+        type: 'chat',
+        agentId: t.agentId,
+        sessionId: t.sessionId,
+        content: 'and this one',
+      });
+      await vi.waitFor(() => expect(t.sent.some((f) => f.type === 'turn')).toBe(true), {
+        timeout: 10_000,
+      });
+      const turn = t.sent.find((f) => f.type === 'turn') as Extract<
+        HubToRunnerFrame,
+        { type: 'turn' }
+      >;
+      expect(turn.message).toContain('look at this screenshot');
+      expect(turn.message).toContain('and this one');
+      expect(turn.attachments?.map((a) => a.filename)).toEqual([filename]);
+      // Sent is not delivered: only the machine CLI's answer clears the flag.
+      expect(peekHeldQueuedMessages(t.sessionId)).toHaveLength(1);
+      registration!.handleFrame({
+        type: 'event',
+        turnId: turn.turnId,
+        sessionId: t.sessionId,
+        event: { type: 'stream', sessionId: t.sessionId, chunk: 'Looking.' },
+      });
+      registration!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: t.sessionId });
+      await run;
+      expect(peekHeldQueuedMessages(t.sessionId)).toEqual([]);
+    } finally {
+      rmSync(`/tmp/${filename}`, { force: true });
+    }
   }, 30_000);
 
   it('refuses messages while a move to the machine is still cleaning up after the switch', async () => {
