@@ -10798,7 +10798,13 @@ function HubApp({
                           state={agentChatReadiness}
                           onOpenSettings={(view) => setCurrentView(view)}
                         />
-                        {activeSessionId && <SessionApprovalBanner sessionId={activeSessionId} />}
+                        {activeSessionId && (
+                          <SessionApprovalBanner
+                            sessionId={activeSessionId}
+                            includeOtherSessions={sessionMode === 'hub'}
+                            onOpenSession={focusAgentSession}
+                          />
+                        )}
                         {activeSessionId && (
                           <ChromeConnectCard sessionId={activeSessionId} wsConnected={connected} />
                         )}

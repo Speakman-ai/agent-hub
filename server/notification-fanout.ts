@@ -430,6 +430,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         target?: unknown;
         domain?: unknown;
         canRemember?: unknown;
+        sessionGrant?: unknown;
         expiresAt?: unknown;
       };
       const approvalId = str(approval.id);
@@ -451,6 +452,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
           action,
           domain: str(approval.domain),
           canRemember: approval.canRemember === true,
+          canAllowSession: !!approval.sessionGrant,
           expiresAt: typeof approval.expiresAt === 'number' ? approval.expiresAt : undefined,
           type: 'approval_requested',
         },
@@ -1079,7 +1081,7 @@ export async function handleBroadcastForNotifications(
         body: text.body,
         // The category lets mobile gate foreground banners on the right pref.
         data: { ...text.data, category: intent.category },
-        categoryId: pushCategoryIdFor(intent.category),
+        categoryId: pushCategoryIdFor(intent.category, text.data),
       });
     });
     pushed = await sendExpoPush(messages, deps);

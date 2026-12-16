@@ -8,6 +8,8 @@
 import {
   APPROVAL_PUSH_ACTIONS,
   APPROVAL_PUSH_CATEGORY,
+  APPROVAL_PUSH_SESSION_ACTIONS,
+  APPROVAL_PUSH_SESSION_CATEGORY,
   approvalIdFromNotification,
   pushActionDecision,
   type ApprovalDecision,
@@ -33,20 +35,25 @@ export async function registerApprovalPushCategory(
 ): Promise<boolean> {
   if (typeof Notifications?.setNotificationCategoryAsync !== 'function') return false;
   try {
-    await Notifications.setNotificationCategoryAsync(
-      APPROVAL_PUSH_CATEGORY,
-      APPROVAL_PUSH_ACTIONS.map((a) => ({
-        identifier: a.identifier,
-        buttonTitle: a.buttonTitle,
-        // Open the app so the answer is sent from the foreground with the
-        // signed-in session; unlock first so a locked phone can't approve.
-        options: {
-          opensAppToForeground: true,
-          isDestructive: a.destructive,
-          isAuthenticationRequired: true,
-        },
-      })),
-    );
+    for (const [category, actions] of [
+      [APPROVAL_PUSH_CATEGORY, APPROVAL_PUSH_ACTIONS],
+      [APPROVAL_PUSH_SESSION_CATEGORY, APPROVAL_PUSH_SESSION_ACTIONS],
+    ] as const) {
+      await Notifications.setNotificationCategoryAsync(
+        category,
+        actions.map((a) => ({
+          identifier: a.identifier,
+          buttonTitle: a.buttonTitle,
+          // Open the app so the answer is sent from the foreground with the
+          // signed-in session; unlock first so a locked phone can't approve.
+          options: {
+            opensAppToForeground: true,
+            isDestructive: a.destructive,
+            isAuthenticationRequired: true,
+          },
+        })),
+      );
+    }
     return true;
   } catch {
     return false;

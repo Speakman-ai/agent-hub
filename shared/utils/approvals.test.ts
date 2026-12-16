@@ -11,6 +11,8 @@ import {
   groupCommandApprovalRules,
   pushActionDecision,
   pushCategoryIdFor,
+  allowSessionLabel,
+  approvalSourceLabel,
   reconcilePendingApprovals,
   sortPendingApprovals,
   withoutApproval,
@@ -74,6 +76,7 @@ describe('approval notification helpers', () => {
   it('maps push action buttons to decisions and ignores the default tap', () => {
     expect(pushActionDecision('allow_once')).toBe('allow_once');
     expect(pushActionDecision('deny')).toBe('deny');
+    expect(pushActionDecision('allow_session')).toBe('allow_session');
     expect(pushActionDecision('always_allow')).toBeNull();
     expect(pushActionDecision('expo.modules.notifications.actions.DEFAULT')).toBeNull();
   });
@@ -82,6 +85,39 @@ describe('approval notification helpers', () => {
     expect(pushCategoryIdFor('approval_requested')).toBe('approval_requested');
     expect(pushCategoryIdFor('awaiting_feedback')).toBeUndefined();
     expect(pushCategoryIdFor(undefined)).toBeUndefined();
+  });
+
+  it('picks the session category when the approval can be allowed for the session', () => {
+    expect(pushCategoryIdFor('approval_requested', { canAllowSession: true })).toBe(
+      'approval_requested_session',
+    );
+    expect(
+      pushCategoryIdFor('approval_requested', {
+        approval: { sessionGrant: { action: 'submit', domain: null } },
+      }),
+    ).toBe('approval_requested_session');
+    expect(pushCategoryIdFor('approval_requested', { canAllowSession: false })).toBe(
+      'approval_requested',
+    );
+  });
+});
+
+describe('Allow for this session labels', () => {
+  it('names what the session grant covers', () => {
+    expect(allowSessionLabel({ sessionGrant: { action: 'submit', domain: null } })).toBe(
+      'Allow every submit this session',
+    );
+    expect(allowSessionLabel({ sessionGrant: { action: 'click', domain: 'shop.example' } })).toBe(
+      'Allow every click on shop.example this session',
+    );
+    expect(allowSessionLabel({ sessionGrant: null })).toBeNull();
+    expect(allowSessionLabel({})).toBeNull();
+    expect(decisionResultLabel('allow_session')).toBe('Allowed for this session');
+  });
+
+  it('labels approvals from other sessions', () => {
+    expect(approvalSourceLabel({ sessionName: 'Leads', projectName: 'Home' })).toBe('Leads · Home');
+    expect(approvalSourceLabel({ sessionName: null, projectName: null })).toBe('Untitled session');
   });
 });
 

@@ -143,7 +143,7 @@ export async function presentLocalNotification(
   if (!Notifications?.scheduleNotificationAsync) return null;
   try {
     // Approval banners get the same Allow once / Deny buttons as the push.
-    const categoryIdentifier = pushCategoryIdFor(data?.event ?? data?.category);
+    const categoryIdentifier = pushCategoryIdFor(data?.event ?? data?.category, data);
     return await Notifications.scheduleNotificationAsync({
       content: {
         title,

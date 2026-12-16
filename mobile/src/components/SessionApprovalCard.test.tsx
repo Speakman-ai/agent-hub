@@ -118,4 +118,41 @@ describe('SessionApprovalCard', () => {
     });
     expect(byTestId(r, 'session-approval-card')).toHaveLength(0);
   });
+
+  it('in the Assistant chat, shows other sessions with where they came from', async () => {
+    const onOpenSession = vi.fn();
+    testState.api.listMyApprovals.mockResolvedValue({
+      approvals: [
+        approval('ap9', {
+          sessionId: 'other',
+          agentId: 'dev',
+          sessionName: 'Fill in forms',
+          projectName: 'Home',
+          action: 'submit',
+          sessionGrant: { action: 'submit', domain: null },
+        }),
+      ],
+    });
+    const r = await render(
+      <SessionApprovalCard
+        sessionId="assistant"
+        includeOtherSessions
+        onOpenSession={onOpenSession}
+      />,
+    );
+    expect(testState.api.listMyApprovals).toHaveBeenCalledWith({ status: 'pending' });
+    expect(allText(r)).toContain('Fill in forms · Home');
+    byTestId(r, 'session-approval-open')[0].props.onPress();
+    expect(onOpenSession).toHaveBeenCalledWith('dev', 'other');
+
+    const allowAll = byTestId(r, 'session-approval-allow_session');
+    expect(allowAll).toHaveLength(1);
+    expect(allowAll[0].props.accessibilityLabel).toBe('Allow every submit this session');
+    await TestRenderer.act(async () => {
+      allowAll[0].props.onPress();
+    });
+    await flush();
+    expect(testState.api.answerApproval).toHaveBeenCalledWith('ap9', 'allow_session');
+    expect(byTestId(r, 'session-approval-card')).toHaveLength(0);
+  });
 });

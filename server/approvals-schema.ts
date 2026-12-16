@@ -5,8 +5,8 @@
  * approval_requests: one row per agent request to perform an irreversible
  * action. Times are epoch milliseconds so the 24h expiry compares exactly.
  *   - status: pending | allowed | denied | cancelled
- *   - resolution: allow_once | always_allow | auto_allowed | deny | timeout |
- *     aborted (null while pending)
+ *   - resolution: allow_once | always_allow | auto_allowed | allow_session |
+ *     session_allowed | deny | timeout | aborted (null while pending)
  *   - profile_id / domain: what an always-allow rule would be keyed on. Both
  *     null when the request has no site (then no rule can be saved).
  *

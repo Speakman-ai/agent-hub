@@ -11,6 +11,13 @@
  * Always allow saves a rule keyed on (browser profile, domain, action); a
  * later matching request resolves at once without asking. A `require` rule
  * on the same key always asks.
+ *
+ * Allow for this session (`allow_session`) remembers nothing on disk: later
+ * requests in the same session with the same grant key (the action for an
+ * agent-declared request, the action and site for a host gate) resolve at
+ * once until the session is archived or deleted, or the Hub restarts. Command
+ * and Chrome access requests have their own remembering answers and cannot
+ * use it.
  */
 import { normalizeBrowserLoginDomain } from './browser-login-handoff.js';
 import { getBrowserProfile, getOrCreateBrowserProfile } from './browser-profiles-store.js';
@@ -35,7 +42,7 @@ export const APPROVAL_TARGET_MAX_CHARS = 500;
 export const APPROVAL_DETAILS_MAX_CHARS = 2000;
 export const APPROVAL_REQUESTED_EVENT = 'approval_requested';
 export const APPROVAL_RESOLVED_EVENT = 'approval_resolved';
-export const APPROVAL_DECISIONS = ['allow_once', 'always_allow', 'deny'] as const;
+export const APPROVAL_DECISIONS = ['allow_once', 'always_allow', 'allow_session', 'deny'] as const;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
 
 export function isApprovalDecision(v: unknown): v is ApprovalDecision {
@@ -101,15 +108,62 @@ interface Wake {
   approval: ApprovalRequest;
   rule?: ApprovalRule | null;
   detail?: string;
+  /** The session grant was keyed on the site too. */
+  sessionGrantHasDomain?: boolean;
+}
+
+/** What an `allow_session` answer covers; null when the request cannot offer it. */
+export interface SessionGrantScope {
+  action: string;
+  /** Null: every request of this action in the session. */
+  domain: string | null;
 }
 
 interface Waiter {
   sessionId: string;
   wake: (w: Wake) => void;
   timer: NodeJS.Timeout;
+  sessionGrant: SessionGrantScope | null;
 }
 
 const waiters = new Map<string, Waiter>();
+
+/** Session grants by session id, then grant key. Each records the owner who answered. */
+const sessionGrants = new Map<string, Map<string, string>>();
+
+function grantKey(scope: SessionGrantScope): string {
+  return `${scope.action}\n${scope.domain ?? ''}`;
+}
+
+/** Whether an Allow for this session answer in `sessionId` covers this request. */
+export function sessionGrantCovers(
+  sessionId: string,
+  ownerUserId: string | null,
+  scope: SessionGrantScope,
+): boolean {
+  if (!ownerUserId) return false;
+  return sessionGrants.get(sessionId)?.get(grantKey(scope)) === ownerUserId;
+}
+
+/** End every Allow for this session grant of a session (archived or deleted). */
+export function clearSessionApprovalGrants(sessionId: string): void {
+  sessionGrants.delete(sessionId);
+}
+
+function recordSessionGrant(sessionId: string, ownerUserId: string, scope: SessionGrantScope) {
+  let m = sessionGrants.get(sessionId);
+  if (!m) {
+    m = new Map();
+    sessionGrants.set(sessionId, m);
+  }
+  m.set(grantKey(scope), ownerUserId);
+}
+
+/** The session grant an answer to this request would record, while it is waiting. */
+function sessionGrantFor(a: ApprovalRequest): SessionGrantScope | null {
+  if (a.status !== 'pending' || !a.userId) return null;
+  return waiters.get(a.id)?.sessionGrant ?? null;
+}
 
 function release(id: string, w: Wake): boolean {
   const waiter = waiters.get(id);
@@ -153,6 +207,7 @@ export function serializeApproval(a: ApprovalRequest) {
     ruleId: a.ruleId,
     canRemember: rememberScope(a) !== null,
     rememberScope: rememberScope(a),
+    sessionGrant: sessionGrantFor(a),
     requestedAt: a.requestedAt,
     expiresAt: a.expiresAt,
     resolvedAt: a.resolvedAt,
@@ -200,7 +255,11 @@ export function abortApprovalsForSession(sessionId: string, detail: string): num
 
 export type AnswerApprovalResult =
   | { ok: true; approval: ApprovalRequest; rule: ApprovalRule | null }
-  | { ok: false; code: 'not_found' | 'not_pending' | 'expired'; approval?: ApprovalRequest };
+  | {
+      ok: false;
+      code: 'not_found' | 'not_pending' | 'expired' | 'session_grant_unavailable';
+      approval?: ApprovalRequest;
+    };
 
 /**
  * Apply a human's answer. The caller has already checked the actor may
@@ -224,6 +283,11 @@ export function answerApprovalRequest(
     const expired = settleApprovalRequest(id, { status: 'denied', resolution: 'timeout' }, now);
     if (expired) release(id, { approval: expired });
     return { ok: false, code: 'expired', approval: expired ?? current };
+  }
+
+  const grant = decision === 'allow_session' ? sessionGrantFor(current) : null;
+  if (decision === 'allow_session' && !grant) {
+    return { ok: false, code: 'session_grant_unavailable', approval: current };
   }
 
   let rule: ApprovalRule | null = null;
@@ -265,6 +329,7 @@ export function answerApprovalRequest(
   if (!settled) {
     return { ok: false, code: 'not_pending', approval: getApprovalRequest(id) ?? current };
   }
+  if (grant) recordSessionGrant(current.sessionId, current.userId!, grant);
   release(id, { approval: settled, rule });
   return { ok: true, approval: settled, rule };
 }
@@ -288,6 +353,10 @@ function existingProfileId(ctx: ApprovalContext): string | null {
 
 function describe(a: Pick<ApprovalRequest, 'action' | 'target'>): string {
   return `\`${a.action}\` on ${a.target}`;
+}
+
+function describeGrant(a: Pick<ApprovalRequest, 'action' | 'domain'>, sitewide: boolean): string {
+  return sitewide && a.domain ? `\`${a.action}\` on ${a.domain}` : `every \`${a.action}\``;
 }
 
 function body(lines: string[]): string {
@@ -325,6 +394,24 @@ export function approvalObservation(w: Wake, timeoutMs: number): ApprovalStepOut
         ]),
         hostExit: 0,
         hostDetail: 'auto_allowed',
+        approval: a,
+      };
+    case 'allow_session':
+      return {
+        markdown: body([
+          `The human allowed ${what} and ${describeGrant(a, w.sessionGrantHasDomain === true)} for the rest of this session: later requests for it in this session are approved without asking. Go ahead, and still request approval for any other irreversible action.`,
+        ]),
+        hostExit: 0,
+        hostDetail: 'allow_session',
+        approval: a,
+      };
+    case 'session_allowed':
+      return {
+        markdown: body([
+          `The human allowed ${describeGrant(a, w.sessionGrantHasDomain === true)} for this session, so ${what} is approved without asking. Go ahead.`,
+        ]),
+        hostExit: 0,
+        hostDetail: 'session_allowed',
         approval: a,
       };
     case 'deny':
@@ -436,9 +523,19 @@ export async function runApprovalReActStep(
     const approval = insertApprovalRequest({ ...base, autoAllowedByRuleId: rule.id });
     return approvalObservation({ approval, rule }, timeoutMs);
   }
+  // An agent names the verb, so one answer covers that verb on any target.
+  const grant: SessionGrantScope | null = ctx.ownerUserId ? { action, domain: null } : null;
+  if (
+    grant &&
+    rule?.effect !== 'require' &&
+    sessionGrantCovers(ctx.sessionId, ctx.ownerUserId, grant)
+  ) {
+    const approval = insertApprovalRequest({ ...base, autoResolution: 'session_allowed' });
+    return approvalObservation({ approval }, timeoutMs);
+  }
 
   const approval = insertApprovalRequest(base);
-  return approvalObservation(await waitForAnswer(approval, ctx, deps, timeoutMs), timeoutMs);
+  return approvalObservation(await waitForAnswer(approval, ctx, deps, timeoutMs, grant), timeoutMs);
 }
 
 /** Park until a pending request settles, broadcasting it open and closed. */
@@ -447,6 +544,7 @@ async function waitForAnswer(
   ctx: ApprovalContext,
   deps: ApprovalDeps,
   timeoutMs: number,
+  sessionGrant: SessionGrantScope | null = null,
 ): Promise<Wake> {
   const settled = new Promise<Wake>((resolve) => {
     const timer = setTimeout(() => {
@@ -457,7 +555,12 @@ async function waitForAnswer(
       release(approval.id, { approval: timedOut ?? getApprovalRequest(approval.id)! });
     }, timeoutMs);
     timer.unref?.();
-    waiters.set(approval.id, { sessionId: ctx.sessionId, wake: resolve, timer });
+    waiters.set(approval.id, {
+      sessionId: ctx.sessionId,
+      wake: (w) => resolve({ ...w, sessionGrantHasDomain: !!sessionGrant?.domain }),
+      timer,
+      sessionGrant,
+    });
   });
 
   try {
@@ -518,7 +621,24 @@ export async function requestHostApproval(
 ): Promise<ApprovalRequest> {
   const now = deps.now?.() ?? Date.now();
   const timeoutMs = Math.max(1, deps.timeoutMs ?? APPROVAL_TIMEOUT_MS);
-  const approval = insertApprovalRequest({
+  // A host gate asks about an op such as `click`, so a session grant also
+  // names the site; with no site there is nothing narrow enough to grant.
+  const grant: SessionGrantScope | null =
+    ctx.ownerUserId &&
+    input.domain &&
+    !input.commandTool &&
+    input.action !== CHROME_SESSION_APPROVAL_ACTION
+      ? { action: input.action, domain: input.domain }
+      : null;
+  const requireRule =
+    grant && input.profileId
+      ? findApprovalRule({
+          profileId: input.profileId,
+          domain: input.domain!,
+          action: input.action,
+        })?.effect === 'require'
+      : false;
+  const base = {
     sessionId: ctx.sessionId,
     userId: ctx.ownerUserId,
     agentId: ctx.agentId,
@@ -532,13 +652,18 @@ export async function requestHostApproval(
     expiresAt: now + timeoutMs,
     commandTool: input.commandTool ?? null,
     commandKey: input.commandKey ?? null,
-  });
+  };
+  if (grant && !requireRule && sessionGrantCovers(ctx.sessionId, ctx.ownerUserId, grant)) {
+    return insertApprovalRequest({ ...base, autoResolution: 'session_allowed' });
+  }
+  const approval = insertApprovalRequest(base);
   deps.onPending?.(approval);
-  return (await waitForAnswer(approval, ctx, deps, timeoutMs)).approval;
+  return (await waitForAnswer(approval, ctx, deps, timeoutMs, requireRule ? null : grant)).approval;
 }
 
 /** Test-only. */
 export function __resetApprovalWaitersForTests(): void {
+  sessionGrants.clear();
   for (const [id, w] of Array.from(waiters)) {
     clearTimeout(w.timer);
     waiters.delete(id);

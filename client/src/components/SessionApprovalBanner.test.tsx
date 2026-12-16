@@ -185,4 +185,47 @@ describe('SessionApprovalBanner: races', () => {
     });
     expect(await screen.findByTestId('session-approval')).toHaveTextContent('publish');
   });
+
+  it('in the Assistant chat, lists every session and answers one from another session', async () => {
+    const onOpenSession = vi.fn();
+    mocked.listMyApprovals.mockResolvedValue({
+      approvals: [
+        approval('ap9', {
+          sessionId: 'other',
+          agentId: 'dev',
+          sessionName: 'Fill in forms',
+          projectName: 'Home',
+          action: 'submit',
+          sessionGrant: { action: 'submit', domain: null },
+        }),
+      ],
+    });
+    mocked.answerApproval.mockResolvedValue({ approval: approval('ap9'), ruleId: null });
+    render(
+      <SessionApprovalBanner
+        sessionId="assistant"
+        includeOtherSessions
+        onOpenSession={onOpenSession}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('session-approval-source')).toBeTruthy());
+    expect(mocked.listMyApprovals).toHaveBeenCalledWith({ status: 'pending' });
+    expect(screen.getByTestId('session-approval-source').textContent).toBe('Fill in forms · Home');
+
+    fireEvent.click(screen.getByTestId('session-approval-open'));
+    expect(onOpenSession).toHaveBeenCalledWith('dev', 'other');
+
+    const allowAll = screen.getByTestId('session-approval-allow_session');
+    expect(allowAll.textContent).toBe('Allow every submit this session');
+    fireEvent.click(allowAll);
+    await waitFor(() => expect(mocked.answerApproval).toHaveBeenCalledWith('ap9', 'allow_session'));
+    await waitFor(() => expect(screen.queryByTestId('session-approval-banner')).toBeNull());
+  });
+
+  it('reloads on a request from another session only in the Assistant chat', async () => {
+    render(<SessionApprovalBanner sessionId="assistant" includeOtherSessions />);
+    await waitFor(() => expect(mocked.listMyApprovals).toHaveBeenCalledTimes(1));
+    emit({ type: 'approval_requested', sessionId: 'elsewhere' });
+    await waitFor(() => expect(mocked.listMyApprovals).toHaveBeenCalledTimes(2));
+  });
 });

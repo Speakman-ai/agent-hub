@@ -351,3 +351,142 @@ describe('approvalGranted', () => {
     expect(ap.approvalGranted(bad)).toBe(false);
   });
 });
+
+describe('Allow for this session', () => {
+  const SUBMIT_A = { op: 'request', action: 'submit', target: 'https://jobs.a.example/apply' };
+  const SUBMIT_B = { op: 'request', action: 'submit', target: 'https://careers.b.example/form' };
+
+  it('offers the grant on an agent request, keyed on the action alone', async () => {
+    const { id, done } = await startPending(SUBMIT_A);
+    const req = events.find((e) => e.type === ap.APPROVAL_REQUESTED_EVENT)!;
+    expect((req.approval as { sessionGrant: unknown }).sessionGrant).toEqual({
+      action: 'submit',
+      domain: null,
+    });
+    expect(ap.answerApprovalRequest(id, 'allow_session', alice).ok).toBe(true);
+    const out = await done;
+    expect(out.hostDetail).toBe('allow_session');
+    expect(ap.approvalGranted(out)).toBe(true);
+    expect(store.getApprovalRequest(id)).toMatchObject({
+      status: 'allowed',
+      resolution: 'allow_session',
+    });
+  });
+
+  it('later requests for that action in the same session are allowed without asking', async () => {
+    const first = await startPending(SUBMIT_A);
+    ap.answerApprovalRequest(first.id, 'allow_session', alice);
+    await first.done;
+    events = [];
+
+    const out = await ap.runApprovalReActStep(SUBMIT_B, ctx(), deps());
+    expect(out.hostDetail).toBe('session_allowed');
+    expect(ap.approvalGranted(out)).toBe(true);
+    expect(out.approval).toMatchObject({ status: 'allowed', resolution: 'session_allowed' });
+    expect(events).toHaveLength(0);
+  });
+
+  it('does not cover another action, another session, or another owner', async () => {
+    const first = await startPending(SUBMIT_A);
+    ap.answerApprovalRequest(first.id, 'allow_session', alice);
+    await first.done;
+
+    for (const [input, c] of [
+      [{ ...SUBMIT_B, action: 'purchase' }, ctx()],
+      [SUBMIT_B, ctx(alice, 'sess-2')],
+      [SUBMIT_B, ctx(bob)],
+    ] as const) {
+      events = [];
+      const { id, done } = await startPending(input, c);
+      expect(store.getApprovalRequest(id)!.status).toBe('pending');
+      ap.answerApprovalRequest(id, 'deny', c.ownerUserId);
+      await done;
+    }
+  });
+
+  it('ends when the session is archived or deleted', async () => {
+    const first = await startPending(SUBMIT_A);
+    ap.answerApprovalRequest(first.id, 'allow_session', alice);
+    await first.done;
+    ap.clearSessionApprovalGrants('sess-1');
+    events = [];
+    const { id, done } = await startPending(SUBMIT_B);
+    expect(store.getApprovalRequest(id)!.status).toBe('pending');
+    ap.answerApprovalRequest(id, 'deny', alice);
+    await done;
+  });
+
+  it('a require rule still asks', async () => {
+    const first = await startPending(SUBMIT_A);
+    ap.answerApprovalRequest(first.id, 'allow_session', alice);
+    await first.done;
+    const profile = profiles.getOrCreateBrowserProfile({
+      userId: alice,
+      agentId: 'agent-a',
+      projectId: 'proj-1',
+    });
+    store.saveApprovalRule({
+      profileId: profile.id,
+      userId: alice,
+      domain: 'careers.b.example',
+      action: 'submit',
+      effect: 'require',
+    });
+    events = [];
+    const { id, done } = await startPending(SUBMIT_B);
+    expect(store.getApprovalRequest(id)!.status).toBe('pending');
+    ap.answerApprovalRequest(id, 'deny', alice);
+    await done;
+  });
+
+  it('is not offered without an owner, and answering it then is refused', async () => {
+    const { id, done } = await startPending(SUBMIT_A, ctx(null));
+    const req = events.find((e) => e.type === ap.APPROVAL_REQUESTED_EVENT)!;
+    expect((req.approval as { sessionGrant: unknown }).sessionGrant).toBeNull();
+    const res = ap.answerApprovalRequest(id, 'allow_session', alice);
+    expect(res).toMatchObject({ ok: false, code: 'session_grant_unavailable' });
+    expect(store.getApprovalRequest(id)!.status).toBe('pending');
+    ap.answerApprovalRequest(id, 'deny', alice);
+    await done;
+  });
+
+  it('a host gate grant names the site, and command requests never offer it', async () => {
+    const host = (domain: string | null, commandTool: string | null = null) =>
+      ap.requestHostApproval(
+        {
+          profileId: null,
+          action: 'click',
+          target: `https://${domain ?? 'x.example'}/`,
+          domain,
+          details: 'click Submit',
+          commandTool,
+          commandKey: commandTool ? 'npm test' : null,
+        },
+        ctx(),
+        deps(),
+      );
+    const pendingId = () =>
+      events.filter((e) => e.type === ap.APPROVAL_REQUESTED_EVENT).at(-1)!.approval as {
+        id: string;
+        sessionGrant: unknown;
+      };
+
+    const first = host('shop.example');
+    expect(pendingId().sessionGrant).toEqual({ action: 'click', domain: 'shop.example' });
+    ap.answerApprovalRequest(pendingId().id, 'allow_session', alice);
+    expect((await first).status).toBe('allowed');
+
+    expect(await host('shop.example')).toMatchObject({ resolution: 'session_allowed' });
+
+    events = [];
+    const other = host('other.example');
+    expect(store.getApprovalRequest(pendingId().id)!.status).toBe('pending');
+    ap.answerApprovalRequest(pendingId().id, 'deny', alice);
+    await other;
+
+    const cmd = host('shop.example', 'Bash');
+    expect(pendingId().sessionGrant).toBeNull();
+    ap.answerApprovalRequest(pendingId().id, 'deny', alice);
+    await cmd;
+  });
+});

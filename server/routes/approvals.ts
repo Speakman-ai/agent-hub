@@ -7,12 +7,18 @@
  * answered by an Admin or Owner. Agents must never answer their own
  * approvals, so calls made with agent credentials (the global API key, a
  * per-session spawn key, or the `X-Agent-Hub-Session-Id` header the bundled
- * wrappers send) are refused.
+ * wrappers send) are refused, with one exception: the list is readable by an
+ * agent of a session, and shows that session owner's approvals, so an
+ * assistant can tell the person what is waiting on them.
  */
 import { Router, type Request, type Response } from 'express';
 import { isAgentCredentialRequest, type AuthenticatedRequest } from '../auth.js';
 import { hasAtLeastRole } from '../roles.js';
-import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
+import {
+  AGENT_HUB_SESSION_ID_HEADER,
+  isSingleSessionId,
+  readSessionIdHeader,
+} from '../kanban-caller-session.js';
 import {
   ANY_APPROVAL_ACTION,
   deleteApprovalRuleForUser,
@@ -47,9 +53,12 @@ export function isAgentCaller(req: Request): boolean {
   return isAgentCredentialRequest(req) || Boolean(req.get(AGENT_HUB_SESSION_ID_HEADER));
 }
 
-export default function createApprovalsRoutes(
-  deps: Partial<Pick<RouteDeps, 'findProject'>> = {},
-): Router {
+export interface ApprovalsRouteDeps extends Partial<Pick<RouteDeps, 'findProject'>> {
+  /** Owner and name of a session, null when it does not exist. */
+  sessionInfo?: (sessionId: string) => { ownerUserId: string | null; name: string | null } | null;
+}
+
+export default function createApprovalsRoutes(deps: ApprovalsRouteDeps = {}): Router {
   const router = Router();
 
   /** Settings shows the project name; a project that no longer resolves keeps its id. */
@@ -75,6 +84,41 @@ export default function createApprovalsRoutes(
     return userId;
   }
 
+  /**
+   * Whose approvals a list call reads: the person calling, or for an agent the
+   * owner of the session it runs in (its spawn key's session first, since that
+   * binding is verified). A caller with an identity reads only its own: a
+   * session it names must belong to it, so a header can't reach another
+   * user's approvals. Only the global key, which carries no identity and is
+   * already Owner everywhere, is trusted to name any session. Null after
+   * sending the error response.
+   */
+  function listReader(req: Request, res: Response): string | null {
+    if (!isAgentCaller(req)) return human(req, res);
+    const authed = req as AuthenticatedRequest;
+    const header = readSessionIdHeader(req);
+    const sessionId =
+      authed.authSpawnSessionId?.trim() || (isSingleSessionId(header) ? header : null);
+    const owner = sessionId ? (deps.sessionInfo?.(sessionId)?.ownerUserId ?? null) : null;
+    const caller = authed.authUserId ?? null;
+    const trusted = caller ? owner === caller : authed.authViaApiKey === true;
+    if (!owner || !trusted) {
+      res.status(403).json({
+        error: 'Agents can list approvals only from a session their caller owns',
+      });
+      return null;
+    }
+    return owner;
+  }
+
+  function sessionName(sessionId: string): string | null {
+    try {
+      return deps.sessionInfo?.(sessionId)?.name ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   function visibleApproval(req: Request, res: Response, userId: string): ApprovalRequest | null {
     const a = getApprovalRequest(String(req.params.approvalId ?? ''));
     const role = (req as AuthenticatedRequest).authRole;
@@ -87,7 +131,7 @@ export default function createApprovalsRoutes(
   }
 
   router.get('/api/me/approvals', (req: Request, res: Response) => {
-    const userId = human(req, res);
+    const userId = listReader(req, res);
     if (!userId) return;
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     if (status && !STATUSES.includes(status as ApprovalStatus)) {
@@ -99,7 +143,13 @@ export default function createApprovalsRoutes(
       status: status as ApprovalStatus | undefined,
       sessionId,
     });
-    res.json({ approvals: approvals.map(serializeApproval) });
+    res.json({
+      approvals: approvals.map((a) => ({
+        ...serializeApproval(a),
+        sessionName: sessionName(a.sessionId),
+        projectName: a.projectId ? projectName(a.projectId) : null,
+      })),
+    });
   });
 
   router.get('/api/me/approvals/:approvalId', (req: Request, res: Response) => {
@@ -114,7 +164,9 @@ export default function createApprovalsRoutes(
     if (!userId) return;
     const decision = (req.body as { decision?: unknown } | undefined)?.decision;
     if (!isApprovalDecision(decision)) {
-      res.status(400).json({ error: 'decision must be allow_once, always_allow or deny' });
+      res
+        .status(400)
+        .json({ error: 'decision must be allow_once, always_allow, allow_session or deny' });
       return;
     }
     const a = visibleApproval(req, res, userId);
@@ -123,6 +175,10 @@ export default function createApprovalsRoutes(
     if (!result.ok) {
       if (result.code === 'not_found') {
         res.status(404).json({ error: 'Approval not found' });
+        return;
+      }
+      if (result.code === 'session_grant_unavailable') {
+        res.status(400).json({ error: 'This approval cannot be allowed for the whole session' });
         return;
       }
       res.status(409).json({
