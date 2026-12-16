@@ -10581,6 +10581,11 @@ function HubApp({
                                   pressed: showSessionDiffPane,
                                   badge: diffFileCountBySession[activeSessionId],
                                   onSelect: () => {
+                                    // The diff lives in Code; the side pane only where Code is unavailable.
+                                    if (codeView.openChanges()) {
+                                      setSidebarOpen(false);
+                                      return;
+                                    }
                                     const opening = !diffPaneOpenBySession[activeSessionId];
                                     setDiffPaneOpenBySession((prev: any) => ({
                                       ...prev,

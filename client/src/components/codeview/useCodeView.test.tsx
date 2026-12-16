@@ -191,3 +191,70 @@ describe('Code view Browser tab addresses', () => {
     expect(result.current.openUrl).toBeNull();
   });
 });
+
+describe('Actions > Changes', () => {
+  it("switches to Code and reveals the editor's Agent changes view once it is ready", async () => {
+    const t = setup({ ...empty, loaded: [{ ...ref, status: { state: 'starting' } }] });
+    const showChanges = vi.fn(async () => ({ ok: true as const }));
+    (t.api as { showChanges?: unknown }).showChanges = showChanges;
+    const { result } = renderHook(() => useCodeView(t.params));
+    await act(async () => {});
+    let opened = false;
+    act(() => {
+      opened = result.current.openChanges();
+    });
+    expect(opened).toBe(true);
+    expect(result.current.view).toBe('code');
+    expect(showChanges).not.toHaveBeenCalled();
+    t.emit(loaded);
+    expect(showChanges).toHaveBeenCalledTimes(1);
+    expect(showChanges).toHaveBeenCalledWith(ref);
+    t.emit({ ...loaded });
+    expect(showChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the request when the person leaves Code before the editor is up', async () => {
+    const t = setup({ ...empty, loaded: [{ ...ref, status: { state: 'starting' } }] });
+    const showChanges = vi.fn(async () => ({ ok: true as const }));
+    (t.api as { showChanges?: unknown }).showChanges = showChanges;
+    const { result } = renderHook(() => useCodeView(t.params));
+    await act(async () => {});
+    act(() => {
+      result.current.openChanges();
+    });
+    act(() => result.current.setView('chat'));
+    t.emit(loaded);
+    act(() => result.current.setView('code'));
+    expect(showChanges).not.toHaveBeenCalled();
+  });
+
+  it('opens the diff-first Code view where the editor cannot host the session', () => {
+    const t = setup();
+    const { result } = renderHook(() => useCodeView({ ...t.params, api: null }));
+    let opened = false;
+    act(() => {
+      opened = result.current.openChanges();
+    });
+    expect(opened).toBe(true);
+    expect(result.current.changesOnScreen).toBe(true);
+  });
+
+  it('reports false for a desktop editor without the call, so the side pane opens instead', async () => {
+    const t = setup(loaded);
+    const { result } = renderHook(() => useCodeView(t.params));
+    await act(async () => {});
+    expect(result.current.codeKind).toBe('editor');
+    let opened = true;
+    act(() => {
+      opened = result.current.openChanges();
+    });
+    expect(opened).toBe(false);
+    expect(result.current.view).toBe('chat');
+  });
+
+  it('reports false when Code is not available, so the side pane opens instead', () => {
+    const t = setup();
+    const { result } = renderHook(() => useCodeView({ ...t.params, enabled: false }));
+    expect(result.current.openChanges()).toBe(false);
+  });
+});

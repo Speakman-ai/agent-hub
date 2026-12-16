@@ -58,6 +58,8 @@ export const CODE_VIEW_OPEN_IMAGE_CHANNEL = 'code-view:open-image';
 export const CODE_VIEW_OPEN_URL_CHANNEL = 'code-view:open-url';
 /** Page to main: show a loaded session's Browser tab, with an empty tab when it has none. */
 export const CODE_VIEW_SHOW_BROWSER_CHANNEL = 'code-view:show-browser';
+/** Page to main: reveal a loaded session's Agent changes view in its editor. */
+export const CODE_VIEW_SHOW_CHANGES_CHANNEL = 'code-view:show-changes';
 /** Page to main: search a loaded session's worktree files and symbols for the composer's `@` picker. */
 export const CODE_VIEW_SEARCH_REFS_CHANNEL = 'code-view:search-refs';
 /** Page to main: a loaded session's active editor file and selection, read now. */
@@ -134,6 +136,8 @@ export interface HostedWorkbench {
   pageKey?(event: { preventDefault(): void }, input: KeyInput): void;
   /** Toggle the Browser tab, or show/hide it when `show` is given. */
   toggleBrowser(show?: boolean): void;
+  /** Reveal the editor's Agent changes view. */
+  showChanges?(): void;
   openInBrowser(
     url: string,
     opts?: { newTab?: boolean; focus?: boolean },
@@ -736,6 +740,9 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       },
       switchFocus: () => wb.switchFocus(),
       toggleBrowser: (show) => wb.toggleBrowser(show),
+      showChanges() {
+        if (live(slot)) wb.showChanges?.();
+      },
       openInBrowser: (url, o) =>
         live(slot) ? wb.openInBrowser(url, o) : { ok: false, message: 'The Code view is closed.' },
       debugBrowser: () => (live(slot) ? wb.debugBrowser() : null),

@@ -155,6 +155,8 @@ interface CodeViewApi {
   ): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Show a loaded session's Browser tab, with an empty tab when it has none. Absent in older desktop apps. */
   showBrowser?(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Reveal a loaded session's Agent changes view in its editor. Absent in older desktop apps. */
+  showChanges?(payload: CodeViewSessionRef): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Search a loaded session's worktree files and symbols for the composer's `@` picker. Absent in older desktop apps. */
   searchRefs?(
     payload: CodeViewSessionRef & {

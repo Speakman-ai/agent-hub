@@ -439,6 +439,9 @@ export const BROWSER_TAB_COMMANDS = {
  */
 export const OPEN_GETTING_STARTED = 'agentHub.openGettingStarted';
 
+/** The extension's command that reveals its Agent changes view (per-turn diffs). */
+export const SHOW_AGENT_CHANGES = 'agentHub.showChanges';
+
 /**
  * The only editor commands main may ask the extension to run. Main sends
  * them for the Code mode menu bar and routed shortcuts; anything else is
@@ -450,6 +453,7 @@ export const EDITOR_COMMANDS = [
   BROWSER_TAB_COMMANDS.showInBackground,
   BROWSER_TAB_COMMANDS.close,
   OPEN_GETTING_STARTED,
+  SHOW_AGENT_CHANGES,
   'workbench.action.closeActiveEditor',
   'undo',
   'redo',

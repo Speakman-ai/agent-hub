@@ -24,6 +24,7 @@ import type { BrowserWindow, WebContents } from 'electron';
 import type { CodeModeStatus } from './code-mode-sessions.js';
 import {
   BROWSER_TAB_COMMANDS,
+  SHOW_AGENT_CHANGES,
   type ComposerInsert,
   type EditorCommandId,
 } from './code-mode-editor-protocol.js';
@@ -975,6 +976,12 @@ export function createWorkbench(
       editor.webContents.focus();
     },
     toggleBrowser: (show?: boolean) => toggleBrowser(show),
+    /** Reveal the editor's Agent changes view. */
+    showChanges() {
+      if (dead()) return;
+      focusPane('editor');
+      opts.runCommand?.(SHOW_AGENT_CHANGES);
+    },
     openInBrowser(
       url: string,
       openOpts?: { newTab?: boolean; focus?: boolean },

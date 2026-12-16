@@ -226,6 +226,7 @@ import {
   CODE_VIEW_OPEN_IMAGE_CHANNEL,
   CODE_VIEW_OPEN_URL_CHANNEL,
   CODE_VIEW_SHOW_BROWSER_CHANNEL,
+  CODE_VIEW_SHOW_CHANGES_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
   CODE_VIEW_SEARCH_REFS_CHANNEL,
   CODE_VIEW_SHOW_CHANNEL,
@@ -1974,6 +1975,17 @@ ipcMain.handle(CODE_VIEW_SHOW_BROWSER_CHANNEL, (event, payload): CodeModeOpenRes
     const loaded = loadedCodeViewSessionId(event, payload);
     if (!loaded.ok) return loaded;
     return codeModeSessions.showBrowser(loaded.sessionId);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// The chat's Actions > Changes: the editor's Agent changes view.
+ipcMain.handle(CODE_VIEW_SHOW_CHANGES_CHANNEL, (event, payload): CodeModeOpenResult => {
+  try {
+    const loaded = loadedCodeViewSessionId(event, payload);
+    if (!loaded.ok) return loaded;
+    return codeModeSessions.showChanges(loaded.sessionId);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
