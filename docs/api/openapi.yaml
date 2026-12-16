@@ -68411,6 +68411,155 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/stats/pipeline:
+    get:
+      tags:
+        - Projects
+      summary: Agent authorship, PR merge, review and Finalize infra numbers
+      description: "Window totals for the pipeline panel: authorship of first-parent default-branch commits (agent, no agent marker, automation), PRs merged vs closed unmerged, Finalize review first-round approval, and Finalize infra errors and timeouts with the top failure reasons."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: integer
+            nullable: true
+            description: Defaults to 12, at most 24.
+          required: false
+          description: Defaults to 12, at most 24.
+          name: months
+          in: query
+      responses:
+        "200":
+          description: Pipeline totals.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  months:
+                    type: integer
+                  since:
+                    type: string
+                    description: Window start (UTC `YYYY-MM-DD`), first day of the oldest month.
+                  commits:
+                    type: object
+                    properties:
+                      default_branch:
+                        type: string
+                        nullable: true
+                      history_available:
+                        type: boolean
+                        description: False when no git history could be read; commit counts are then zero.
+                      total:
+                        type: integer
+                        description: First-parent commits on the default branch in the window.
+                      agent:
+                        type: integer
+                        description: "The message has a Co-Authored-By trailer naming an AI engine, a `Generated with [Claude|Cursor|Codex|Gemini` footer or an `agent-hub/<agent>/session-<id>` branch name, or the commit merged a Hub PR from such a session branch. The author email is ignored: native merges are always authored `agent-hub@localhost`."
+                      unmarked:
+                        type: integer
+                        description: "No agent marker. An upper bound on hand-written work: some engines commit without a trailer."
+                      automation:
+                        type: integer
+                        description: Bot authors (`[bot]`) and the release and mirror bots.
+                    required:
+                      - default_branch
+                      - history_available
+                      - total
+                      - agent
+                      - unmarked
+                      - automation
+                  pull_requests:
+                    type: object
+                    properties:
+                      merged:
+                        type: integer
+                        description: Hub PRs merged in the window, any base branch.
+                      closed_unmerged:
+                        type: integer
+                        description: Hub PRs closed without merging in the window.
+                    required:
+                      - merged
+                      - closed_unmerged
+                  review:
+                    type: object
+                    properties:
+                      sessions:
+                        type: integer
+                        description: Sessions (or sessionless runs) whose first Finalize review round falls in the window.
+                      first_round_approved:
+                        type: integer
+                        description: Of those, approved on the first round.
+                      rounds:
+                        type: integer
+                        description: Review rounds in the window.
+                      changes_requested_rounds:
+                        type: integer
+                    required:
+                      - sessions
+                      - first_round_approved
+                      - rounds
+                      - changes_requested_rounds
+                  finalize:
+                    type: object
+                    properties:
+                      runs:
+                        type: integer
+                        description: Finalize runs started in the window.
+                      infra_error:
+                        type: integer
+                      timed_out:
+                        type: integer
+                      top_infra_reasons:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            reason:
+                              type: string
+                            count:
+                              type: integer
+                          required:
+                            - reason
+                            - count
+                        description: Most common `infra_error` failure reasons, at most 5. An interruption superseded by an automatic re-run is grouped with the plain interruption.
+                    required:
+                      - runs
+                      - infra_error
+                      - timed_out
+                      - top_infra_reasons
+                required:
+                  - months
+                  - since
+                  - commits
+                  - pull_requests
+                  - review
+                  - finalize
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Stats could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/outcomes:
     get:
       tags:

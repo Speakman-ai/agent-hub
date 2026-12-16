@@ -365,3 +365,30 @@ describe('GET /api/projects/:projectId/stats/quality', () => {
     expect(res.body.corrections.started_total).toBe(1);
   });
 });
+
+describe('GET /api/projects/:projectId/stats/pipeline', () => {
+  it('404s for an unknown project', async () => {
+    await request.get('/api/projects/does-not-exist/stats/pipeline').expect(404);
+  });
+
+  it('returns window totals against the real schema', async () => {
+    const projectId = await freshProject();
+    const now = Date.now();
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_review_rounds (id, run_id, project_id, session_id, round, verdict, created_at)
+         VALUES (?, ?, ?, ?, 1, 'approved', ?)`,
+      )
+      .run(uuidv4(), uuidv4(), projectId, uuidv4(), now);
+    const res = await request.get(`/api/projects/${projectId}/stats/pipeline?months=3`).expect(200);
+    expect(res.body.months).toBe(3);
+    expect(res.body.review).toEqual({
+      sessions: 1,
+      first_round_approved: 1,
+      rounds: 1,
+      changes_requested_rounds: 0,
+    });
+    expect(res.body.pull_requests).toEqual({ merged: 0, closed_unmerged: 0 });
+    expect(res.body.finalize.runs).toBe(0);
+  });
+});
