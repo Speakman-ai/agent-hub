@@ -19,7 +19,6 @@ vi.mock('./ChatScreen', () => ({
     return 'chat-transcript';
   },
 }));
-vi.mock('../context/AppContext', () => ({ useApp: () => ({ clearHubChat: vi.fn() }) }));
 
 const api = vi.hoisted(() => ({
   getServerAgentSettings: vi.fn(),
@@ -112,7 +111,7 @@ describe('ServerAgentScreen', () => {
       channels: true,
       assistantName: 'Jarvis',
     });
-    expect(typeof last.onClearChat).toBe('function');
+    expect(last).not.toHaveProperty('onClearChat');
   });
 });
 

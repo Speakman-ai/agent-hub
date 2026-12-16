@@ -58,7 +58,6 @@ export default function ChannelsScreen() {
     activeAgentId,
     activeSessionId,
     hubSessionId,
-    clearHubChat,
     handleOpenHandoffSession,
     handleSwitchOrg,
     openSpawnedSession,
@@ -392,13 +391,6 @@ export default function ChannelsScreen() {
           emptyHint={`Ask ${assistantName} anything.`}
           onOpenSession={openSessionInFullHub}
           onOpenSpawnedSession={openSpawnedInFullHub}
-          onClearChat={
-            active.isMain
-              ? () => {
-                  void Promise.resolve(clearHubChat()).then(() => reload());
-                }
-              : undefined
-          }
         />
       ) : (
         <View style={styles.loading}>

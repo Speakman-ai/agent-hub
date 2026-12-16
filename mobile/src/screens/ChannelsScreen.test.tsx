@@ -55,7 +55,6 @@ const app = vi.hoisted(() => ({
   activeAgentId: 'proj-agent',
   activeSessionId: null as string | null,
   hubSessionId: null as string | null,
-  clearHubChat: vi.fn(),
   handleOpenHandoffSession: vi.fn(),
   openSpawnedSession: vi.fn(async (_row: unknown) => undefined),
   setActiveSessionId: vi.fn(),
@@ -170,7 +169,7 @@ describe('ChannelsScreen', () => {
     expect(app.setHubSessionId).toHaveBeenCalledWith('hub-1');
     expect(app.handleOpenHandoffSession).toHaveBeenCalledWith('__hub_assistant__', 'hub-1');
     expect(chatProps.last).toMatchObject({ channels: true, simpleServer: true });
-    expect(chatProps.last.onClearChat).toBeTypeOf('function');
+    expect(chatProps.last).not.toHaveProperty('onClearChat');
     expect(allText(renderer)).not.toContain('Server Agent');
     // Work has unread, so the hamburger shows it.
     expect(has(renderer, 'channels-menu-unread')).toBe(true);
@@ -204,8 +203,6 @@ describe('ChannelsScreen', () => {
     expect(byId(renderer, 'channels-channel-name').props.children).toBe('Work');
     expect(app.setHubSessionId).toHaveBeenLastCalledWith('hub-2');
     expect(hubChannels.markRead).toHaveBeenCalledWith('work');
-    // Only Everything can be cleared.
-    expect(chatProps.last.onClearChat).toBeUndefined();
     renderer.unmount();
   });
 

@@ -22,7 +22,6 @@ vi.mock('../context/AppContext', () => ({
     setSessionModel: () => {},
     setHubSessionId: () => {},
     setHubFocused: () => {},
-    clearHubChat: () => {},
   }),
 }));
 const api = vi.hoisted(() => ({

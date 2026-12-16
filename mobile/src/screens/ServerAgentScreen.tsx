@@ -6,7 +6,6 @@ import {
   nextServerAgentSave,
   serverAgentDraftReducer,
 } from '@shared/utils/serverAgentDraft';
-import { useApp } from '../context/AppContext';
 import { colors } from '../theme/colors';
 import HubIcon from '../components/HubIcon';
 import { ServerAgentSkillsSection } from '../components/ServerAgentSkillsSection';
@@ -27,7 +26,6 @@ import { SERVER_AGENT_CHAT_MODE } from '../utils/channelsShell';
  * with their own permissions. Peer of the web `ServerAgentPage`.
  */
 export function ServerAgentScreen({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const { clearHubChat } = useApp();
   const settings = useServerAgentSettings();
   return (
     <View style={styles.flex} testID="server-agent-screen">
@@ -51,13 +49,7 @@ export function ServerAgentScreen({ onOpenSettings }: { onOpenSettings: () => vo
           <HubIcon name="Settings" size={18} color={colors.gray300} />
         </TouchableOpacity>
       </View>
-      <ChatScreen
-        {...SERVER_AGENT_CHAT_MODE}
-        assistantName={serverAgentDisplayName(settings)}
-        onClearChat={() => {
-          void clearHubChat();
-        }}
-      />
+      <ChatScreen {...SERVER_AGENT_CHAT_MODE} assistantName={serverAgentDisplayName(settings)} />
     </View>
   );
 }

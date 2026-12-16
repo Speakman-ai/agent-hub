@@ -80,38 +80,12 @@ describe('useHubChannels', () => {
     expect(result.current.scope).toBe('hub-b');
   });
 
-  it('ignores a rebind recorded for another Hub', async () => {
-    listHubChannels.mockResolvedValue({ channels: [ch('main-b', 'sess-b', true)] });
-    const { result } = renderHook(() => useHubChannels(true, 'hub-b'));
-    await waitFor(() => expect(result.current.active?.sessionId).toBe('sess-b'));
-    act(() => result.current.rebindSession('hub-a', 'sess-b', 'sess-x'));
-    expect(result.current.active?.sessionId).toBe('sess-b');
-    act(() => result.current.rebindSession('hub-b', 'sess-b', 'sess-new'));
-    expect(result.current.active?.sessionId).toBe('sess-new');
-  });
-
   async function mounted(initial: any[]) {
     listHubChannels.mockResolvedValueOnce({ channels: initial });
     const hook = renderHook(() => useHubChannels(true, 'hub-a', 'sess-main'));
     await waitFor(() => expect(hook.result.current.loaded).toBe(true));
     return hook;
   }
-
-  it('drops a list answer requested before Clear, so Everything keeps its new session', async () => {
-    const { result } = await mounted([ch('main', 'sess-old', true)]);
-    const stale = deferred<any>();
-    listHubChannels.mockReturnValueOnce(stale.promise);
-    act(() => {
-      void result.current.refresh();
-    });
-    act(() => result.current.invalidate());
-    act(() => result.current.rebindSession('hub-a', 'sess-old', 'sess-new'));
-    listHubChannels.mockResolvedValue({ channels: [ch('main', 'sess-new', true)] });
-    await act(async () => {
-      stale.resolve({ channels: [ch('main', 'sess-old', true)] });
-    });
-    expect(result.current.active?.sessionId).toBe('sess-new');
-  });
 
   it('keeps a created channel when an older list answer arrives', async () => {
     const { result } = await mounted([ch('main', 'sess-main', true)]);

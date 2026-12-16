@@ -206,6 +206,13 @@ describe('App — Channels shell', () => {
     expect(container.textContent).not.toContain('Server Agent');
   });
 
+  it('renders no Clear chat button in the Channels assistant', async () => {
+    const { container } = await mount('#/hub?shell=simple');
+    await waitFor(() => expect(ctl.list?.activeChannelId).toBe('ch-main'));
+    await waitFor(() => expect(container.querySelector('textarea')).not.toBeNull());
+    expect(container.querySelector('[data-testid="hub-clear-chat"]')).toBeNull();
+  });
+
   it('hides relay wake turns and renders proactive findings as bullets with actions', async () => {
     (api.getMessages as any).mockImplementation((sessionId: string) =>
       Promise.resolve(

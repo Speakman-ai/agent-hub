@@ -2035,7 +2035,6 @@ export const api = {
     backlinks: (kind: string, targetId: string) =>
       fetchJSON(`/chat/backlinks?${new URLSearchParams({ kind, targetId }).toString()}`),
   },
-  clearHubSession: () => fetchJSON('/me/hub-session/clear', { method: 'POST' }),
   getServerAgentSettings: () => fetchJSON('/me/server-agent'),
   putServerAgentSettings: (body: {
     name?: string;

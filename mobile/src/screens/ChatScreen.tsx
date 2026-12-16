@@ -112,7 +112,6 @@ export default function ChatScreen({
   assistantName,
   composePrefix = '',
   emptyHint,
-  onClearChat,
   onOpenSession,
   onOpenSpawnedSession,
 }: {
@@ -134,7 +133,6 @@ export default function ChatScreen({
   assistantName?: string;
   composePrefix?: string;
   emptyHint?: string;
-  onClearChat?: () => void;
   /** Opens a session linked from the transcript. Defaults to switching in place. */
   onOpenSession?: (agentId: string, sessionId: string) => void;
   /** Opens a row picked in the sessions sheet. Defaults to switching in place. */
@@ -676,20 +674,6 @@ export default function ChatScreen({
       {embedded || simple || hubSession ? null : (
         <ProjectViewTabs navigation={navigation} active="chat" menu={false} />
       )}
-      {hubSession && onClearChat ? (
-        <TouchableOpacity
-          testID="hub-clear-chat"
-          onPress={() => {
-            Alert.alert('Clear this Hub chat?', 'History is archived for a day.', [
-              { text: 'Cancel', style: 'cancel' },
-              { text: 'Clear', style: 'destructive', onPress: onClearChat },
-            ]);
-          }}
-          style={styles.clearButton}
-        >
-          <Text style={styles.clearLabel}>Clear chat</Text>
-        </TouchableOpacity>
-      ) : null}
       {!simple && activeSessionId && !hubSession ? (
         <FinalizeBar part="status" {...finalizeBarProps} />
       ) : null}
@@ -1222,18 +1206,6 @@ const styles = StyleSheet.create({
     color: colors.gray700,
     marginTop: 16,
   },
-  clearButton: {
-    alignSelf: 'flex-end',
-    marginHorizontal: 12,
-    marginTop: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.gray800,
-    backgroundColor: colors.gray900,
-  },
-  clearLabel: { color: colors.gray300, fontSize: 12, fontWeight: '600' },
   simpleComposerTools: {
     flexDirection: 'row',
     alignItems: 'center',

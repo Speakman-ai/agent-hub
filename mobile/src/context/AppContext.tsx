@@ -2678,23 +2678,6 @@ export function AppProvider({ children }: any) {
       setStreamingAgent(null);
     }
   }, [send]);
-  const clearHubChat = useCallback(async () => {
-    handleCancel();
-    const body: any = await api.clearHubSession();
-    const session = body?.session;
-    if (session?.id) {
-      // Clear mints a FRESH Hub session — advance the canonical Hub id too,
-      // or the embedded composer stays locked (activeSessionId !==
-      // hubSessionId) until Hub is unfocused and remounted.
-      setHubSessionId(session.id);
-      pendingSessionIdRef.current = session.id;
-      setActiveSessionId(session.id);
-      setMessages([]);
-      if (session.engine) setSessionEngine(session.engine);
-      if (session.model) setSessionModel(session.model);
-    }
-    return body;
-  }, [handleCancel]);
   // Derived from persisted message history: any user message containing an
   // `agenthub:ask:answer` block with a matching askId marks that picker as
   // submitted. Surviving reloads requires this — in-memory state is lost on
@@ -3146,7 +3129,6 @@ export function AppProvider({ children }: any) {
     handleEngineChange,
     handleModelChange,
     persistHubModel,
-    clearHubChat,
     handleDeleteSession,
     archivedSessions,
     handleRestoreSession,

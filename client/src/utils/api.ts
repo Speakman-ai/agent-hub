@@ -1745,12 +1745,6 @@ export const api = {
     fetchJSON<{ session: Record<string, unknown>; agent: Record<string, unknown> }>(
       '/me/hub-session',
     ),
-  clearHubSession: () =>
-    fetchJSON<{
-      session: Record<string, unknown>;
-      agent: Record<string, unknown>;
-      clearedSessionId: string | null;
-    }>('/me/hub-session/clear', { method: 'POST' }),
   /** The caller's hub channels: Everything first, then most recent. */
   listHubChannels: () => fetchJSON<{ channels: HubChannel[] }>('/me/channels'),
   createHubChannel: (body: { name: string; focus?: string | null }) =>

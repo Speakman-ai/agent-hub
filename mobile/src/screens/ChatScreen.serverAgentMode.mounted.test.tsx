@@ -184,4 +184,19 @@ describe('ChatScreen in Server Agent mode', () => {
     expect(seen.input.at(-1)?.consultMode).toBe(false);
     renderer.unmount();
   });
+  it('renders no Clear chat button on the Server Agent chat', async () => {
+    const app = appState as any;
+    app.sessions = [{ ...session, session_mode: 'hub' }];
+    let renderer!: ReturnType<typeof TestRenderer.create>;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        // A stale caller still passing the old prop must not bring the button back.
+        React.createElement(ChatScreen as any, { ...SERVER_AGENT_CHAT_MODE, onClearChat: vi.fn() }),
+        { createNodeMock: () => ({ scrollToEnd() {}, scrollToIndex() {}, scrollToOffset() {} }) },
+      );
+    });
+    expect(renderer.root.findAll((n: any) => n.props.testID === 'hub-clear-chat')).toHaveLength(0);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('Clear chat');
+    renderer.unmount();
+  });
 });
