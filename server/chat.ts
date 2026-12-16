@@ -351,6 +351,7 @@ import {
   stripFencedCodeBlockBodies,
 } from './action-block-parsing.js';
 import { stripAssistantControlBlocks } from '../shared/utils/stripAssistantControlBlocks.js';
+import { detectPollerBlocked } from '../shared/utils/sessionPoller.js';
 import { closeTagPatternSource } from '../shared/utils/controlTagPattern.js';
 import { answerStartsEpic, canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
 import {
@@ -9005,6 +9006,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // broadcast below). Only present when retrieval actually ran this turn.
         const assistantMetadataObj: Record<string, unknown> = {};
         if (wikiRagIndicator) assistantMetadataObj.wikiRag = wikiRagIndicator;
+        // Read by the poller scheduler after the run; the block itself is
+        // stripped from the stored reply.
+        const pollerBlocked = detectPollerBlocked(rawFinalContent);
+        if (pollerBlocked) assistantMetadataObj.pollerBlocked = pollerBlocked;
         if (awaitingUserInput) {
           assistantMetadataObj.awaitingUserInput = true;
           // Lets callers tell a question that needs an answer from a forward

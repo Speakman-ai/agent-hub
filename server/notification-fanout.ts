@@ -468,7 +468,10 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
       if (!sessionId || !pollerId) return null;
       const owner = str(data.ownerUserId);
       const kind =
-        data.kind === 'complete' || data.kind === 'reminder' || data.kind === 'skipped'
+        data.kind === 'complete' ||
+        data.kind === 'reminder' ||
+        data.kind === 'skipped' ||
+        data.kind === 'paused'
           ? data.kind
           : ('run' as const);
       const projectId = str(data.projectId) ?? null;
@@ -488,7 +491,9 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
               ? `reminder:${runKey}`
               : kind === 'skipped'
                 ? `skipped:${runKey}`
-                : `run:${runKey}`
+                : kind === 'paused'
+                  ? `paused:${runKey}`
+                  : `run:${runKey}`
         }`,
         recipients: owner ? { kind: 'users', userIds: [owner] } : { kind: 'session', sessionId },
       };

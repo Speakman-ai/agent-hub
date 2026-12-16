@@ -1129,6 +1129,11 @@ export const api = {
       `/sessions/${sessionId}/pollers/${encodeURIComponent(id)}/stop`,
       { method: 'POST' },
     ),
+  resumeSessionPoller: (sessionId: string, id: string) =>
+    fetchJSON<{ poller: SessionPoller }>(
+      `/sessions/${sessionId}/pollers/${encodeURIComponent(id)}/resume`,
+      { method: 'POST' },
+    ),
   getSessionCredentialRequest: (sessionId: string, requestId: string) =>
     fetchJSON(`/sessions/${sessionId}/credential-requests/${encodeURIComponent(requestId)}`),
   submitSessionCredentialRequest: (

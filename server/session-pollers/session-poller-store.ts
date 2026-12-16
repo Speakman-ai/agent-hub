@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS session_pollers (
   last_skipped_at TEXT,
   last_skip_reason TEXT,
   skip_notice TEXT,
+  blocked_runs INTEGER NOT NULL DEFAULT 0,
+  last_blocked_reason TEXT,
+  paused_at TEXT,
   UNIQUE(session_id, poller_id)
 );
 CREATE INDEX IF NOT EXISTS idx_session_pollers_status ON session_pollers(status);
@@ -71,6 +74,9 @@ interface SessionPollerRow {
   last_skipped_at: string | null;
   last_skip_reason: string | null;
   skip_notice: string | null;
+  blocked_runs: number;
+  last_blocked_reason: string | null;
+  paused_at: string | null;
 }
 
 /** Columns added after the table first shipped, with their definitions. */
@@ -80,6 +86,9 @@ const ADDED_COLUMNS: ReadonlyArray<[string, string]> = [
   ['last_skipped_at', 'TEXT'],
   ['last_skip_reason', 'TEXT'],
   ['skip_notice', 'TEXT'],
+  ['blocked_runs', 'INTEGER NOT NULL DEFAULT 0'],
+  ['last_blocked_reason', 'TEXT'],
+  ['paused_at', 'TEXT'],
 ];
 
 /**
@@ -130,6 +139,9 @@ function toPoller(row: SessionPollerRow): SessionPoller {
     skippedRuns: row.skipped_runs ?? 0,
     lastSkippedAt: row.last_skipped_at ?? null,
     lastSkipReason: row.last_skip_reason ?? null,
+    blockedRuns: row.blocked_runs ?? 0,
+    lastBlockedReason: row.last_blocked_reason ?? null,
+    pausedAt: row.paused_at ?? null,
   };
 }
 
@@ -342,16 +354,71 @@ export class SessionPollerStore {
     return updated ? { poller: updated, newReason: row.skip_notice !== code } : null;
   }
 
-  /** Move an active poller to a final state. Returns null when it was not active. */
+  /**
+   * Count a run that reported its task can't be done. Returns the updated
+   * poller; `blockedRuns` is the streak so far.
+   */
+  recordBlocked(id: string, reason: string): SessionPoller | null {
+    const result = this.db
+      .prepare(
+        `UPDATE session_pollers SET blocked_runs = blocked_runs + 1, last_blocked_reason = ?
+         WHERE id = ? AND status = 'active'`,
+      )
+      .run(reason, id);
+    return result.changes > 0 ? this.get(id) : null;
+  }
+
+  /** A run did its job: end any streak of blocked runs. */
+  clearBlocked(id: string): void {
+    this.db
+      .prepare(`UPDATE session_pollers SET blocked_runs = 0 WHERE id = ? AND blocked_runs != 0`)
+      .run(id);
+  }
+
+  /** Stop scheduling runs until the user resumes. Returns null when it was not active. */
+  pause(id: string, reason: string, now: Date = new Date()): SessionPoller | null {
+    const result = this.db
+      .prepare(
+        `UPDATE session_pollers SET status = 'paused', paused_at = ?, next_run_at = NULL,
+           last_blocked_reason = ?
+         WHERE id = ? AND status = 'active'`,
+      )
+      .run(now.toISOString(), reason, id);
+    return result.changes > 0 ? this.get(id) : null;
+  }
+
+  /**
+   * Resume a paused poller with a fresh blocked count. The next run is due
+   * now: the user just fixed the cause and wants to know it worked. Time
+   * spent paused does not use up the window: a bounded poller's end moves
+   * out by however long it was paused, so a resume after the original end
+   * still runs the rest of it. Returns null when it was not paused.
+   */
+  resume(id: string, now: Date = new Date()): SessionPoller | null {
+    const row = this.db
+      .prepare(`SELECT * FROM session_pollers WHERE id = ? AND status = 'paused'`)
+      .get(id) as SessionPollerRow | undefined;
+    if (!row) return null;
+    const result = this.db
+      .prepare(
+        `UPDATE session_pollers SET status = 'active', paused_at = NULL, blocked_runs = 0,
+           next_run_at = ?, ends_at = ?
+         WHERE id = ? AND status = 'paused'`,
+      )
+      .run(now.toISOString(), resumedEndsAt(row, now), id);
+    return result.changes > 0 ? this.get(id) : null;
+  }
+
+  /** Move an active or paused poller to a final state. Returns null when it had already finished. */
   finish(
     id: string,
-    status: Exclude<SessionPollerStatus, 'active'>,
+    status: Exclude<SessionPollerStatus, 'active' | 'paused'>,
     now: Date = new Date(),
   ): SessionPoller | null {
     const result = this.db
       .prepare(
         `UPDATE session_pollers SET status = ?, finished_at = ?, next_run_at = NULL
-         WHERE id = ? AND status = 'active'`,
+         WHERE id = ? AND status IN ('active', 'paused')`,
       )
       .run(status, now.toISOString(), id);
     return result.changes > 0 ? this.get(id) : null;
@@ -361,10 +428,25 @@ export class SessionPollerStore {
     return this.db
       .prepare(
         `UPDATE session_pollers SET status = 'cancelled', finished_at = ?, next_run_at = NULL
-         WHERE session_id = ? AND status = 'active'`,
+         WHERE session_id = ? AND status IN ('active', 'paused')`,
       )
       .run(now.toISOString(), sessionId).changes;
   }
+}
+
+/**
+ * `ends_at` for a poller resumed at `now`: the window left when it paused,
+ * counted from `now`, and at least one interval so the resume's own check
+ * is not cut off.
+ */
+function resumedEndsAt(row: SessionPollerRow, now: Date): string {
+  if (row.duration_minutes === POLLER_UNBOUNDED_DURATION) return row.ends_at;
+  const pausedAt = Date.parse(row.paused_at ?? '');
+  const endsAt = Date.parse(row.ends_at);
+  const left =
+    Number.isFinite(pausedAt) && Number.isFinite(endsAt) ? Math.max(0, endsAt - pausedAt) : 0;
+  const atLeast = row.interval_minutes * 60_000;
+  return new Date(now.getTime() + Math.max(left, atLeast)).toISOString();
 }
 
 /** The next slot on the poller's original cadence after `now`. */

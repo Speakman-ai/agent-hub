@@ -21,7 +21,28 @@ import {
   type SessionPoller,
   pollerMachineLine,
   pollerSkipLine,
+  detectPollerBlocked,
+  pollerPausedLine,
 } from './sessionPoller';
+import { stripAssistantControlBlocks } from './stripAssistantControlBlocks';
+
+const poller = (): SessionPoller => ({
+  id: 'a',
+  sessionId: 's',
+  pollerId: 'p',
+  task: 't',
+  intervalMinutes: 30,
+  durationMinutes: 120,
+  notifyEachRun: false,
+  notifyOnComplete: true,
+  status: 'active',
+  runCount: 1,
+  startedAt: '2026-11-11T15:00:00.000Z',
+  endsAt: '2026-11-11T17:00:00.000Z',
+  nextRunAt: '2026-11-11T15:30:00.000Z',
+  lastRunAt: null,
+  finishedAt: null,
+});
 
 const fence = (body: string) => '```agenthub:poller\n' + body + '\n```';
 
@@ -281,7 +302,7 @@ describe('session poller banner helpers', () => {
     finishedAt: null,
   } as SessionPoller;
 
-  it('keeps only active pollers, soonest next check first', () => {
+  it('keeps only active and paused pollers, soonest next check first', () => {
     const later = { ...base, id: 'b', nextRunAt: '2026-11-11T16:00:00.000Z' };
     const done = { ...base, id: 'c', status: 'cancelled' as const };
     expect(activeSessionPollers([later, done, base]).map((p) => p.id)).toEqual(['a', 'b']);
@@ -444,5 +465,54 @@ describe('pollerSkipLine', () => {
       '1 run skipped. Last: Ryan MacBook is offline.',
     );
     expect(pollerSkipLine({ skippedRuns: 3, lastSkipReason: null })).toBe('3 runs skipped.');
+  });
+});
+
+describe('poller-blocked control block', () => {
+  it('reads the reason from the last block, JSON or plain text', () => {
+    expect(
+      detectPollerBlocked(
+        'Can not run.\n<agenthub:poller-blocked>{"reason":"Google link revoked"}</agenthub:poller-blocked>',
+      ),
+    ).toEqual({ reason: 'Google link revoked' });
+    expect(
+      detectPollerBlocked(
+        '<agenthub:poller-blocked>first</agenthub:poller-blocked> then <agenthub:poller-blocked>  second\n reason </poller-blocked>',
+      ),
+    ).toEqual({ reason: 'second reason' });
+    expect(detectPollerBlocked('<agenthub:poller-blocked></agenthub:poller-blocked>')?.reason).toBe(
+      'The check reported it cannot run.',
+    );
+  });
+
+  it('is null for a normal reply or a block that never closes', () => {
+    expect(detectPollerBlocked('Found 3 new tickets.')).toBeNull();
+    expect(detectPollerBlocked('<agenthub:poller-blocked>{"reason":"x"}')).toBeNull();
+    expect(detectPollerBlocked(null)).toBeNull();
+  });
+
+  it('is stripped from the displayed reply', () => {
+    expect(
+      stripAssistantControlBlocks(
+        'The check cannot run.\n<agenthub:poller-blocked>{"reason":"x"}</agenthub:poller-blocked>',
+      ),
+    ).toBe('The check cannot run.');
+  });
+
+  it('keeps paused pollers on the banner, after running ones, with their reason', () => {
+    const running = { ...poller(), id: 'a', status: 'active' as const };
+    const paused = {
+      ...poller(),
+      id: 'b',
+      status: 'paused' as const,
+      nextRunAt: null,
+      blockedRuns: 2,
+      lastBlockedReason: 'Google link revoked',
+    };
+    const done = { ...poller(), id: 'c', status: 'cancelled' as const };
+    expect(activeSessionPollers([paused, done, running]).map((p) => p.id)).toEqual(['a', 'b']);
+    expect(pollerPausedLine(paused)).toBe('Paused after 2 blocked runs: Google link revoked');
+    expect(pollerPausedLine(running)).toBeNull();
+    expect(shouldReconcilePoller(paused)).toBe(true);
   });
 });

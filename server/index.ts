@@ -277,6 +277,8 @@ import {
   isPollerBlockedByUserInput,
   SESSION_POLLER_UPDATED_EVENT,
   SessionPollerScheduler,
+  pollerBlockedReasonFromMessages,
+  pollerRunReply,
 } from './session-pollers/session-poller-scheduler.js';
 import { summarizeActivePollers } from '../shared/utils/sessionPoller.js';
 import createSessionDiscardRoutes from './routes/session-discard.js';
@@ -2295,12 +2297,18 @@ const sessionPollerScheduler = new SessionPollerScheduler({
   dispatchChat: (msg) => handleChat!(null, msg as unknown as ChatMessage),
   desktopTurnCheck: (session, source) =>
     desktopAutomationCheck(session as SessionRow, getSessionOwner(session.id), source),
-  getLatestAssistantText: (sessionId) => {
+  getLatestAssistantText: (sessionId, afterMessageId) =>
+    pollerRunReply(stmts!.getMessages.all(sessionId) as MessageRow[], afterMessageId)?.content ??
+    null,
+  isTurnChainActive: (sessionId) => agentActivity.isActive(sessionId),
+  getRunBlockedReason: (sessionId, afterMessageId) =>
+    pollerBlockedReasonFromMessages(
+      stmts!.getMessages.all(sessionId) as MessageRow[],
+      afterMessageId,
+    ),
+  getLatestMessageId: (sessionId) => {
     const messages = stmts!.getMessages.all(sessionId) as MessageRow[];
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'assistant') return messages[i].content;
-    }
-    return null;
+    return messages.length > 0 ? messages[messages.length - 1].id : null;
   },
   broadcast: (event) => broadcastPollerEvent(event),
   persistSystemMessage: (sessionId, content, meta) =>

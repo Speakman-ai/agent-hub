@@ -8,6 +8,7 @@ import {
   pollerBannerReducer,
   pollerBannerSummary,
   pollerMachineLine,
+  pollerPausedLine,
   SESSION_POLLER_REFRESH_MS,
   type SessionPoller,
 } from '@shared/utils/sessionPoller';
@@ -21,6 +22,7 @@ import {
 export default function SessionPollerBanner({ sessionId }: { sessionId: string | null }) {
   const [state, dispatch] = useReducer(pollerBannerReducer, EMPTY_POLLER_BANNER);
   const [stopping, setStopping] = useState<string | null>(null);
+  const [resuming, setResuming] = useState<string | null>(null);
   const [error, setError] = useState('');
   // One counter orders every write and list request (see pollerBannerReducer).
   const stamp = useRef(0);
@@ -73,6 +75,23 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string |
     }
   };
 
+  const resume = async (poller: SessionPoller) => {
+    const sid = sessionId;
+    if (!sid) return;
+    setResuming(poller.id);
+    setError('');
+    try {
+      const body: any = await api.resumeSessionPoller(sid, poller.id);
+      if (body?.poller && current.current === sid) {
+        dispatch({ type: 'write', sessionId: sid, poller: body.poller, stamp: ++stamp.current });
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Could not resume the poller.');
+    } finally {
+      setResuming(null);
+    }
+  };
+
   const active =
     sessionId && state.sessionId === sessionId ? activeSessionPollers(state.pollers) : [];
   if (active.length === 0) return null;
@@ -83,11 +102,17 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string |
         <View key={p.id} style={styles.row}>
           <View style={styles.text}>
             <Text style={styles.title} numberOfLines={1}>
-              Poller running: {p.task}
+              {p.status === 'paused' ? 'Poller paused' : 'Poller running'}: {p.task}
             </Text>
-            <Text style={styles.meta} numberOfLines={1}>
-              {pollerBannerSummary(p)}
-            </Text>
+            {p.status === 'paused' ? (
+              <Text style={styles.warn} numberOfLines={3}>
+                {pollerPausedLine(p)}
+              </Text>
+            ) : (
+              <Text style={styles.meta} numberOfLines={1}>
+                {pollerBannerSummary(p)}
+              </Text>
+            )}
             {pollerMachineLine(p) ? (
               <Text
                 style={p.machine?.online === false ? styles.warn : styles.meta}
@@ -97,6 +122,17 @@ export default function SessionPollerBanner({ sessionId }: { sessionId: string |
               </Text>
             ) : null}
           </View>
+          {p.status === 'paused' ? (
+            <TouchableOpacity
+              style={styles.cancel}
+              onPress={() => resume(p)}
+              disabled={resuming === p.id}
+              accessibilityRole="button"
+              accessibilityLabel="Resume poller"
+            >
+              <Text style={styles.cancelText}>{resuming === p.id ? 'Resuming...' : 'Resume'}</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             style={styles.cancel}
             onPress={() => cancel(p)}
