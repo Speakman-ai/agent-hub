@@ -36,6 +36,7 @@ function host(
   sessionKnown = true,
   isFolderBusy?: (folder: string) => boolean,
   hasRunningShellIn?: (folder: string) => boolean,
+  setSessionBaseBranch?: LocalRunnerHostDeps['setSessionBaseBranch'],
 ) {
   const sessions = new Map<string, HostSessionRow>(
     sessionKnown
@@ -69,6 +70,7 @@ function host(
     logger: { warn: () => {} },
     ...(isFolderBusy ? { isFolderBusy } : {}),
     ...(hasRunningShellIn ? { hasRunningShellIn } : {}),
+    ...(setSessionBaseBranch ? { setSessionBaseBranch } : {}),
   };
   const runner = createLocalRunnerHost(deps);
   const ask = async (op: Record<string, unknown>) => {
@@ -161,6 +163,16 @@ describe('code-files on the machine', () => {
     shellRunning = false;
     expect((await save()).status).toBe(200);
     expect(fs.readFileSync(path.join(folder, 'a.txt'), 'utf8')).toBe('two\n');
+  });
+
+  it('remembers the target branch the Hub names, for the local Changes pane', async () => {
+    const setSessionBaseBranch = vi.fn();
+    const { ask } = host(true, undefined, undefined, setSessionBaseBranch);
+    await ask({ op: 'changes', baseBranch: 'release/2.0' });
+    expect(setSessionBaseBranch).toHaveBeenLastCalledWith('cloud-s1', 'release/2.0');
+    // The card's target was removed: the Hub names no base, so the old one is dropped.
+    await ask({ op: 'changes' });
+    expect(setSessionBaseBranch).toHaveBeenLastCalledWith('cloud-s1', null);
   });
 
   it('answers 404 for a session that never ran here', async () => {

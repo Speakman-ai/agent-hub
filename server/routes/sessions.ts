@@ -1730,7 +1730,10 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
    * Where a session's Changes pane reads from. A worktree session diffs its
    * worktree against the PR base branch. A session that edits a local folder
    * in place has no worktree, so it diffs the project folder against HEAD:
-   * only uncommitted work shows, never the user's own earlier commits.
+   * only uncommitted work shows, never the user's own earlier commits. A
+   * desktop-run session on this desktop server keeps no `worktree_path`, but
+   * works in its own runner worktree: that diffs against the PR base too, and
+   * never falls back to the project folder.
    */
   type ChangesTarget =
     | { kind: 'worktree'; io: SessionWorktreeIo; baseBranch: string | null }
@@ -1738,6 +1741,12 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     | { kind: 'none' };
 
   async function resolveChangesTarget(session: SessionRow): Promise<ChangesTarget> {
+    const runner = deps.resolveDesktopRunnerChanges?.(session.id);
+    if (runner) {
+      return runner.io
+        ? { kind: 'worktree', io: runner.io, baseBranch: runner.baseBranch }
+        : { kind: 'none' };
+    }
     if (session.worktree_path) {
       const io = await sessionWorktreeIo(session);
       if (!io) return { kind: 'none' };
@@ -1818,6 +1827,8 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       // A move checks, pushes and then removes this checkout: a save now
       // would not move with the session.
       if (sessionMoveInFlight(session.id)) return 'session_move';
+      // A desktop-run turn's own folder is not what `sessionWorkFolder` names.
+      if (activeProcesses.has(session.id)) return 'agent';
       if (
         folderHasActiveWriter(
           folder,

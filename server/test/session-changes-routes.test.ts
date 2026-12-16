@@ -130,6 +130,59 @@ describe('Changes pane reads through the worktree seam', () => {
   });
 });
 
+/**
+ * On the desktop app a Hub session that runs on this computer is a local row
+ * with no `worktree_path`. Its Changes pane must diff the runner worktree
+ * against the PR base, never the project folder against HEAD.
+ */
+describe('Changes pane for a desktop-run session', () => {
+  const NUL = '\0';
+
+  it('diffs the runner worktree against the target branch', async () => {
+    const session = await createSession();
+    const io = fakeHostSharedIo({
+      git: (args) => {
+        if (args.includes('--name-status')) return { stdout: `A${NUL}src/new.ts${NUL}` };
+        if (args.includes('--numstat')) return { stdout: `7\t0\tsrc/new.ts${NUL}` };
+        if (args[0] === 'merge-base') return { stdout: 'mergebase\n' };
+        if (args[0] === 'rev-parse' && args[1] === 'HEAD') return { stdout: 'runnerhead\n' };
+        if (args.includes('--abbrev-ref')) return { stdout: 'agent-hub/dev/session-r\n' };
+        if (args[0] === 'rev-parse') return { stdout: 'basesha\n' };
+        return { stdout: '' };
+      },
+    });
+    const worktreeIo = vi.spyOn(routeDeps, 'getSessionWorktreeIo');
+    const prev = routeDeps.resolveDesktopRunnerChanges;
+    routeDeps.resolveDesktopRunnerChanges = (id) =>
+      id === session.id ? { io, baseBranch: 'release/2.0' } : null;
+    try {
+      const res = await request.get(`/api/sessions/${session.id}/changes`).expect(200);
+      expect(res.body.diffBase).toBe('branch');
+      expect(res.body.baseBranch).toBe('release/2.0');
+      expect(res.body.files).toEqual([expect.objectContaining({ path: 'src/new.ts' })]);
+      expect(io.gitCalls.some((c) => c.args.some((a: string) => a.includes('release/2.0')))).toBe(
+        true,
+      );
+      expect(worktreeIo).not.toHaveBeenCalled();
+    } finally {
+      routeDeps.resolveDesktopRunnerChanges = prev;
+    }
+  });
+
+  it('shows nothing, not the project folder, before the runner worktree exists', async () => {
+    const session = await createSession();
+    const prev = routeDeps.resolveDesktopRunnerChanges;
+    routeDeps.resolveDesktopRunnerChanges = (id) =>
+      id === session.id ? { io: null, baseBranch: null } : null;
+    try {
+      const res = await request.get(`/api/sessions/${session.id}/changes`).expect(200);
+      expect(res.body).toMatchObject({ diffBase: 'branch', files: [] });
+    } finally {
+      routeDeps.resolveDesktopRunnerChanges = prev;
+    }
+  });
+});
+
 describe('Session commit routes', () => {
   const sha = (c: string) => c.repeat(40);
   const logLine = (s: string, subject: string) =>

@@ -410,6 +410,8 @@ export interface LocalRunnerHostDeps {
   hubDevServerSpec?: (project: HostProject) => Promise<LocalDevServerSpec | null | undefined>;
   /** Point the session's chat spawns, terminal and background shells at its worktree. */
   setSessionWorktree?: (sessionId: string, worktreePath: string | null) => void;
+  /** Remember the PR target branch the Hub named for the session (Changes pane base). */
+  setSessionBaseBranch?: (sessionId: string, baseBranch: string | null) => void;
   /** The branch checked out in a folder (null when detached). */
   currentBranch?: (dir: string) => Promise<string | null>;
   /**
@@ -1565,6 +1567,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         return;
       }
       const folder = resolved.folder;
+      // No base named means the default branch now, so an older target is dropped.
+      deps.setSessionBaseBranch?.(sessionId, frame.baseBranch ?? null);
       const result = await runCodeFilesOp(
         {
           io: new HostWorktreeIo(folder),
@@ -2002,6 +2006,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
         await reportStoppedBeforeChat();
         return;
       }
+      deps.setSessionBaseBranch?.(sessionId, frame.baseBranch ?? null);
       const { folder, note } =
         knownFolder(project, sessionId) ??
         (await resolveFolder(

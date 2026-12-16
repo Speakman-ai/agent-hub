@@ -5518,6 +5518,14 @@ export interface RouteDeps {
    */
   getSessionWorktreeIo?: (sessionId: string) => Promise<SessionWorktreeIo | null>;
   /**
+   * Desktop server only: the runner worktree and PR base of a desktop-run
+   * session (a local copy of a Hub session). Null for any other session;
+   * `io` is null while that session has no worktree on this computer.
+   */
+  resolveDesktopRunnerChanges?: (
+    sessionId: string,
+  ) => { io: SessionWorktreeIo | null; baseBranch: string | null } | null;
+  /**
    * Clone or attach the session git worktree. Clone-only and shared: also
    * called by Finalize/RUM setup apply and design import, which must NOT
    * start the session env. Wired from `index.ts` (`ensureWorktree`). Used by
