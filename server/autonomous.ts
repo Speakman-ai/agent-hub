@@ -31,6 +31,7 @@ import {
   isColumnCancelled,
 } from './kanban-blockers.js';
 import { pickAgentForCard, pickLead, pickMainDevAgent } from './routing.js';
+import { queueEpicCardNext } from './epic-card-queue.js';
 import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
 import { hasHoldLabel } from './epic-manager-events.js';
 import { canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
@@ -1627,6 +1628,16 @@ function autonomousEpicRoom(
   inProgressColId: string | undefined,
   reviewColId: string | undefined,
 ): number | null {
+  const load = autonomousEpicLoad(epicId, inProgressColId, reviewColId);
+  return load ? Math.max(0, load.cap - load.inFlight) : null;
+}
+
+/** An autonomous epic's cap and its cards in progress or review; null when not autonomous. */
+function autonomousEpicLoad(
+  epicId: string,
+  inProgressColId: string | undefined,
+  reviewColId: string | undefined,
+): { cap: number; inFlight: number } | null {
   const d = getDeps();
   const epic = d.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
   if (!epic?.autonomous) return null;
@@ -1637,7 +1648,7 @@ function autonomousEpicRoom(
   const inFlight = (d.stmts.getKanbanCardsByEpic.all(epicId) as KanbanCardRow[]).filter(
     (c) => c.column_id === inProgressColId || c.column_id === reviewColId,
   ).length;
-  return Math.max(0, cap - inFlight);
+  return { cap, inFlight };
 }
 
 /** The epic or phase whose run settings (cap, model, Auto Merge) govern a card. */
@@ -1689,6 +1700,16 @@ export type SpawnEpicWorkerResult =
       turn: Promise<void>;
     }
   | { status: 'refused'; code: SpawnEpicWorkerRefusal; error: string };
+
+/** Whether any agent on the project could take an epic card at all. */
+function hasWorkerAgent(project: Project): boolean {
+  return (
+    !!pickLead(project) ||
+    project.agents.some(
+      (a) => a.role !== 'docs' && a.role !== 'reviewer' && agentAcceptsAutonomousTickets(a),
+    )
+  );
+}
 
 function pickWorkerAgent(
   project: Project,
@@ -1772,12 +1793,6 @@ function startWorkerForCard(
   const effectiveMaxConcurrent = isIntegrationBranch ? 1 : dispatchEpic.autonomous_max_concurrent;
   // Same per-agent capacity the tick routes with. The manager may pick
   // another agent, so a full one is rerouted, or the start refused.
-  const agentCounts = scopeAgentActiveCounts(epic, phase);
-  const agent = pickWorkerAgent(project, card, args.agentId, agentCounts, effectiveMaxConcurrent);
-  if (!agent) {
-    return refuse('agent_busy', `No agent has room for "${card.title}" right now`);
-  }
-
   const cols = d.stmts.getKanbanColumns.all(args.boardId) as Array<{
     id: string;
     name: string;
@@ -1785,6 +1800,35 @@ function startWorkerForCard(
   const inProgressColId = findColumnByName(cols, 'In Progress')?.id;
   const reviewColId = findColumnByName(cols, 'Review')?.id;
   const todoColId = findColumnByName(cols, 'To Do')?.id;
+  const scopeName = phase ? `Phase "${phase.name}"` : `Epic "${epic.name}"`;
+  // A start refused for room puts the card first in line, so the next free
+  // slot goes to it rather than to whatever was queued ahead.
+  const refuseForRoom = (code: 'cap' | 'agent_busy', why: string): SpawnEpicWorkerResult => {
+    let queued = false;
+    try {
+      queued = queueEpicCardNext(d.stmts, card.id, todoColId);
+      if (queued) d.broadcast({ type: 'kanban_update', projectId });
+    } catch (err) {
+      console.error(`[Autonomous] Could not queue "${card.title}" next:`, err);
+    }
+    return refuse(
+      code,
+      queued ? `${why}. "${card.title}" is now first in line for the next free slot` : why,
+    );
+  };
+
+  const agentCounts = scopeAgentActiveCounts(epic, phase);
+  const agent = pickWorkerAgent(project, card, args.agentId, agentCounts, effectiveMaxConcurrent);
+  if (!agent) {
+    if (!hasWorkerAgent(project)) {
+      return refuse('no_agent', `No agent on "${project.name}" takes epic cards`);
+    }
+    const running = [...agentCounts.values()].reduce((a, b) => a + b, 0);
+    return refuseForRoom(
+      'agent_busy',
+      `${scopeName} already has ${running} worker${running === 1 ? '' : 's'} running (limit ${effectiveMaxConcurrent}${isIntegrationBranch ? ', 1 on an integration branch' : ''})`,
+    );
+  }
   if (!inProgressColId) return refuse('not_found', 'Board has no In Progress column');
 
   // Transactional slot claim. `BEGIN IMMEDIATE` serializes this against every
@@ -1805,6 +1849,9 @@ function startWorkerForCard(
   // so two starts cannot both take a machine's last worker slot.
   let machine: { machineId: string; machineName: string } | null = null;
   let machineRefusal: Extract<MachineDispatchCheck, { ok: false }> | null = null;
+  // Occupancy seen by the claim, so a refusal reports the count it was refused at.
+  let scopeInFlight = 0;
+  let epicCapLoad: { cap: number; inFlight: number } | null = null;
   const claimSlot = db.transaction((cardId: string): 'claimed' | 'cap' | 'epic_cap' | 'refused' => {
     const fresh = d.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
     refusal = cardStartRefusal(fresh, epic, todoColId);
@@ -1831,8 +1878,11 @@ function startWorkerForCard(
     const activeNow = scopeCardsNow.filter(
       (c) => c.column_id === inProgressColId || c.column_id === reviewColId,
     ).length;
+    scopeInFlight = activeNow;
     if (activeNow >= effectiveMaxConcurrent) return 'cap';
-    if (phase && autonomousEpicRoom(epic.id, inProgressColId, reviewColId) === 0) {
+    const epicLoad = phase ? autonomousEpicLoad(epic.id, inProgressColId, reviewColId) : null;
+    if (epicLoad && epicLoad.inFlight >= epicLoad.cap) {
+      epicCapLoad = epicLoad;
       return 'epic_cap';
     }
     d.stmts.markCardDispatchedByAutonomous.run(cardId);
@@ -1842,18 +1892,23 @@ function startWorkerForCard(
   const claimResult = claimSlot.immediate(card.id);
   if (claimResult === 'cap') {
     console.log(
-      `[Autonomous] Slot claim aborted for "${card.title}" — cap reached during dispatch (${effectiveMaxConcurrent} active${isIntegrationBranch ? ', integration branch serial cap' : ''})`,
+      `[Autonomous] Slot claim aborted for "${card.title}" — cap reached during dispatch (${scopeInFlight}/${effectiveMaxConcurrent} active${isIntegrationBranch ? ', integration branch serial cap' : ''})`,
     );
-    return refuse(
+    return refuseForRoom(
       'cap',
-      `Epic "${epic.name}" is at its concurrency cap (${effectiveMaxConcurrent})`,
+      `${scopeName} already has ${scopeInFlight} card${scopeInFlight === 1 ? '' : 's'} in progress or review (limit ${effectiveMaxConcurrent})`,
     );
   }
   if (claimResult === 'epic_cap') {
     console.log(
       `[Autonomous] Slot claim aborted for "${card.title}" — epic "${epic.name}" is at its own cap`,
     );
-    return refuse('cap', `Epic "${epic.name}" is at its concurrency cap`);
+    const load = epicCapLoad as { cap: number; inFlight: number } | null;
+    const inFlight = load?.inFlight ?? 0;
+    return refuseForRoom(
+      'cap',
+      `Epic "${epic.name}" already has ${inFlight} card${inFlight === 1 ? '' : 's'} in progress or review (limit ${load?.cap ?? epic.autonomous_max_concurrent})`,
+    );
   }
   if (claimResult === 'refused' && refusal) {
     const { code, error } = refusal as { code: SpawnEpicWorkerRefusal; error: string };
