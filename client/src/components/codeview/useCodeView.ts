@@ -203,7 +203,12 @@ export function useCodeView(params: UseCodeViewParams) {
   useEffect(() => {
     if (
       !api ||
-      !(searchable || typeof api.openUrl === 'function' || typeof api.showBrowser === 'function')
+      !(
+        searchable ||
+        typeof api.openUrl === 'function' ||
+        typeof api.showBrowser === 'function' ||
+        typeof api.showChanges === 'function'
+      )
     )
       return undefined;
     let live = true;
@@ -360,6 +365,35 @@ export function useCodeView(params: UseCodeViewParams) {
     [onScreen, ref, editorReady, showBrowserApi],
   );
 
+  // Actions > Changes shows the session's diff in Code. The editor can only
+  // reveal its Agent changes view once it is up, so the request waits for that.
+  const [changesRequestKey, setChangesRequestKey] = useState<string | null>(null);
+  const showChangesApi = api?.showChanges;
+  const openChanges = useCallback(() => {
+    if (!codeKind) return false;
+    // A desktop app without the call cannot reveal the diff; the caller's side pane can.
+    if (codeKind === 'editor' && (!ref || typeof showChangesApi !== 'function')) return false;
+    setView('code');
+    if (codeKind === 'editor') setChangesRequestKey(sessionKey(ref!));
+    return true;
+  }, [codeKind, setView, ref, showChangesApi]);
+  useEffect(() => {
+    if (!changesRequestKey) return;
+    // Dropped when the person moves on before the editor is up.
+    if (
+      !ref ||
+      sessionKey(ref) !== changesRequestKey ||
+      view !== 'code' ||
+      typeof showChangesApi !== 'function'
+    ) {
+      setChangesRequestKey(null);
+      return;
+    }
+    if (!onScreen || !editorReady) return;
+    setChangesRequestKey(null);
+    void showChangesApi({ ...ref }).catch(() => undefined);
+  }, [changesRequestKey, ref, view, onScreen, editorReady, showChangesApi]);
+
   return {
     api,
     /** The desktop editor can host the active session's Code view. */
@@ -392,6 +426,8 @@ export function useCodeView(params: UseCodeViewParams) {
     openImage,
     /** Opens a web address in this session's Browser tab; null off screen or when the app lacks it. */
     openUrl,
+    /** Opens the session's diff in Code: the changes view, or the editor's Agent changes view. False when Code is not available. */
+    openChanges,
     /** Shows this session's Browser tab, empty when nothing has opened in it; null off screen or when the app lacks it. */
     showBrowser,
   };

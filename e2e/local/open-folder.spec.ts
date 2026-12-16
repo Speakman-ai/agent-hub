@@ -69,14 +69,10 @@ test('an opened folder works in place: terminal open, uncommitted changes listed
   const trigger = page.getByTestId('session-actions-trigger');
   if (await trigger.isVisible()) await trigger.click();
   await page.getByTestId('toggle-changes-pane').click();
-  const pane = page.getByTestId('session-changes-pane');
-  await expect(pane).toBeVisible();
-  await expect(page.getByTestId('session-changes-pane-title')).toContainText('Uncommitted changes');
-  await expect(
-    page.getByTestId('session-changes-pane-file').filter({ hasText: 'notes.txt' }),
-  ).toBeVisible();
+  // Actions > Changes opens the session's diff in Code, not a side pane.
+  await expect(page.getByTestId('web-code-view')).toBeVisible();
+  await expect(page.getByTestId('session-changes-pane')).toHaveCount(0);
+  await expect(page.locator('[data-change-path="notes.txt"]')).toBeVisible();
   // Committed files are not changes.
-  await expect(
-    page.getByTestId('session-changes-pane-file').filter({ hasText: 'README.md' }),
-  ).toHaveCount(0);
+  await expect(page.locator('[data-change-path="README.md"]')).toHaveCount(0);
 });

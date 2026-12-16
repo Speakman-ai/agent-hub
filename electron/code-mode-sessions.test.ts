@@ -98,6 +98,9 @@ function fakeWindow(log: string[]): FakeWindow {
     toggleBrowser: (show?: boolean) => {
       w.panelCalls.push(show === undefined ? 'toggle-browser' : `toggle-browser:${show}`);
     },
+    showChanges: () => {
+      w.panelCalls.push('show-changes');
+    },
     openInBrowser: (url) => {
       w.panelCalls.push(`browse ${url}`);
       return url.startsWith('file:')
@@ -245,6 +248,17 @@ describe('Code views', () => {
     await h.manager.open(TARGET);
     expect(h.manager.showBrowser('s-1')).toEqual({ ok: true });
     expect(h.windows[0].panelCalls).toContain('toggle-browser:true');
+  });
+
+  it("reveals the session window's Agent changes view once its editor is up", async () => {
+    const h = setup();
+    expect(h.manager.showChanges('s-1')).toEqual({
+      ok: false,
+      error: 'The Code view for this session is closed.',
+    });
+    await h.manager.open(TARGET);
+    expect(h.manager.showChanges('s-1')).toEqual({ ok: true });
+    expect(h.windows[0].panelCalls).toContain('show-changes');
   });
 
   it("opens a suggested URL in the session window's browser", async () => {

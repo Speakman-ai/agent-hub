@@ -74,6 +74,8 @@ export interface CodeModeSessionHandle {
   switchFocus(): void;
   /** Show the debug browser (with a new tab when it has none), or hide it. */
   toggleBrowser(show?: boolean): void;
+  /** Reveal the editor's Agent changes view. */
+  showChanges?(): void;
   /** Show the debug browser and open `url` in its active tab, or a new one; `focus: false` leaves the keyboard where it is. */
   openInBrowser(
     url: string,
@@ -558,6 +560,16 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     return { ok: true };
   }
 
+  /** Reveal the editor's Agent changes view, e.g. from the chat's Actions > Changes. */
+  function showChanges(sessionId: string): { ok: true } | { ok: false; error: string } {
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
+    if (entry.outcome?.ok !== true) return { ok: false, error: 'The editor is not ready yet.' };
+    if (!entry.win.showChanges) return { ok: false, error: 'This editor cannot show changes.' };
+    entry.win.showChanges();
+    return { ok: true };
+  }
+
   /**
    * Open `url` in the debug browser of the session's window, e.g. a dev
    * server main detected. Refused when the window is closed or the address is not allowed.
@@ -860,6 +872,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     togglePanel,
     toggleBrowser,
     showBrowser,
+    showChanges,
     openInBrowser,
     browserOf,
     captureOf,

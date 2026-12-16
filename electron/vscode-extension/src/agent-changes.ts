@@ -14,6 +14,7 @@ import * as vscode from 'vscode';
 import {
   headMoveHidesFiles,
   MAX_DIFF_BYTES,
+  SHOW_AGENT_CHANGES,
   type TurnChangesSummary,
   type TurnFileChange,
   type TurnFileContent,
@@ -43,7 +44,7 @@ import {
 export const CHANGES_VIEW_ID = 'agentHub.changes';
 
 export const CHANGES_COMMANDS = {
-  show: 'agentHub.showChanges',
+  show: SHOW_AGENT_CHANGES,
   pickTurn: 'agentHub.pickTurn',
   refresh: 'agentHub.refreshChanges',
   open: 'agentHub.openChange',

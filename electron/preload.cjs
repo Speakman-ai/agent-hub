@@ -312,6 +312,12 @@ function codeViewApi() {
      */
     showBrowser: (payload) => ipcRenderer.invoke('code-view:show-browser', payload),
     /**
+     * Reveal a loaded session's Agent changes view in its editor.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    showChanges: (payload) => ipcRenderer.invoke('code-view:show-changes', payload),
+    /**
      * Search a loaded session's worktree files and symbols through its editor,
      * for the composer's `@` picker. Paths are worktree-relative.
      * @param {{ hubUrl: string, projectId: string, sessionId: string, query: string, kind?: 'all' | 'file' | 'symbol', limit?: number }} payload

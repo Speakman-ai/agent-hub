@@ -88,6 +88,7 @@ describe('preload codeView API', () => {
       'setShortcutsBlocked',
       'show',
       'showBrowser',
+      'showChanges',
       'snapshot',
     ]);
   });

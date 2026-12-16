@@ -1640,19 +1640,20 @@ features:
     name: Session Changes pane
     aliases:
       [changes, changes pane, diff pane, uncommitted changes, working tree changes, git status]
-    description: Toolbar "Changes" button opens a file list with per-file diffs. A worktree session diffs against the merge-base with its base branch. A session that edits a local folder in place lists the folder's uncommitted changes (staged, unstaged, untracked, deleted) vs HEAD; a folder that is not a git repository shows a clear empty state. The pane refetches after each assistant turn and on Refresh. Read-only.
+    description: Actions > Changes opens the session's diff in Code (the desktop editor reveals its Agent changes view; elsewhere the diff-first Code view opens); the side pane below opens only where Code is unavailable (simple mode). The pane shows a file list with per-file diffs. A worktree session diffs against the merge-base with its base branch. A session that edits a local folder in place lists the folder's uncommitted changes (staged, unstaged, untracked, deleted) vs HEAD; a folder that is not a git repository shows a clear empty state. The pane refetches after each assistant turn and on Refresh. Read-only.
     route: /#/chat
     steps:
       - Run the server in local mode and open a folder that is a git repository as a work-in-place project
-      - Ask the agent to edit a file, then click "Changes" in the session toolbar
+      - Ask the agent to edit a file, then pick Actions > Changes
       - Click a file in the list
     proof:
-      - The pane header reads "Uncommitted changes" with "<branch> vs HEAD" under it
+      - The session switches to Code with the changed files listed; no side pane opens
       - The edited file is listed and its diff renders; files committed earlier are not listed
       - After the next assistant turn the list updates without clicking Refresh
       - For a folder without git the pane reads "This folder is not a git repository"
     paths:
       - client/src/components/SessionChangesPane.tsx
+      - client/src/components/codeview/useCodeView.ts
       - client/src/utils/diffFileCount.ts
       - server/session-changes.ts
       - e2e/local/open-folder.spec.ts
