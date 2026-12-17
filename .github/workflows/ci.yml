@@ -54,7 +54,7 @@ jobs:
       - name: Install server dependencies
         run: |
           for attempt in 1 2 3 4; do
-            (cd server && npm ci --include=dev) && exit 0
+            (cd server && AGENT_HUB_REQUIRE_NODE_PTY=1 npm ci --include=dev) && exit 0
             echo "npm ci (server) failed attempt $attempt/4; retry in 15s..."
             sleep 15
           done
