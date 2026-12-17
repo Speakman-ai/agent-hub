@@ -91,6 +91,12 @@ describe('manifest', () => {
       'agentHub.changes',
       'agentHub.epic',
     ]);
+    // The Epic view only shows for a session with an epic.
+    expect(manifest.contributes.views.agentHub.find((v) => v.id === 'agentHub.epic')).toEqual({
+      id: 'agentHub.epic',
+      name: 'Epic',
+      when: 'agentHub.hasEpic',
+    });
     expect(manifest.contributes.menus['view/item/context'].map((m) => m.command)).toEqual(
       expect.arrayContaining([
         'agentHub.review.askToFix',
@@ -343,16 +349,14 @@ describe('epic view', () => {
   it('redraws the Epic view when main pushes epic progress, and acks it', async () => {
     const { push, send } = harness();
     const view = mockState.treeViews.find((v) => v.id === 'agentHub.epic')!;
-    expect(view.title).toBe('Epic');
     push({
       type: 'epicProgress',
       id: 'e9',
       state: {
-        version: 1,
+        version: 2,
         sessionId: 's1',
         hubReachable: true,
         loaded: true,
-        mode: 'mine',
         epic: null,
         phases: [],
         cards: [],
@@ -360,7 +364,7 @@ describe('epic view', () => {
       },
     });
     await flush();
-    expect(view.title).toBe('My cards');
+    expect(view.message).toBe('This session has no epic.');
     expect(send).toHaveBeenCalledWith({ type: 'ack', id: 'e9' });
   });
 });

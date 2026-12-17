@@ -136,7 +136,7 @@ describe('GET /api/sessions/:sessionId/board-progress', () => {
     ]);
   });
 
-  it("lists the owner's open cards when the session has no epic", async () => {
+  it("lists no cards when the session has no epic, not even the owner's", async () => {
     const session = await createSession({ agentId });
     const owner = 'user-progress-owner';
     getDb()
@@ -155,7 +155,7 @@ describe('GET /api/sessions/:sessionId/board-progress', () => {
     expect(SessionBoardProgressComponent.safeParse(res.body).success).toBe(true);
     expect(res.body.epic).toBeNull();
     expect(res.body.phases).toEqual([]);
-    expect(res.body.cards.map((c: { title: string }) => c.title)).toEqual(['Open one']);
+    expect(res.body.cards).toEqual([]);
   });
 
   it('404s for an unknown session', async () => {

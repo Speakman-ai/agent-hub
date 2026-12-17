@@ -13,7 +13,12 @@ import type {
   EpicProgressCard,
 } from '../../code-mode-editor-protocol.js';
 import type { BridgeSend } from './bridge-client.js';
-import { EPIC_COMMANDS, EPIC_VIEW_ID, registerEpicProgress } from './epic-progress.js';
+import {
+  EPIC_COMMANDS,
+  EPIC_CONTEXT_KEY,
+  EPIC_VIEW_ID,
+  registerEpicProgress,
+} from './epic-progress.js';
 import { buildEpicTree, epicViewMessage, type EpicNode, type PhaseNode } from './epic-tree.js';
 
 function card(id: string, over: Partial<EpicProgressCard> = {}): EpicProgressCard {
@@ -33,11 +38,10 @@ function card(id: string, over: Partial<EpicProgressCard> = {}): EpicProgressCar
 
 function epicState(over: Partial<EpicProgress> = {}): EpicProgress {
   return {
-    version: 1,
+    version: 2,
     sessionId: 's1',
     hubReachable: true,
     loaded: true,
-    mode: 'epic',
     epic: { id: 'epic-1', name: 'Code mode', state: 'in_progress', done: 1, total: 5 },
     phases: [
       { id: 'ph-1', name: 'Phase 1', current: false, done: 1, total: 1 },
@@ -63,18 +67,8 @@ function epicState(over: Partial<EpicProgress> = {}): EpicProgress {
   };
 }
 
-function mineState(): EpicProgress {
-  return {
-    ...epicState(),
-    mode: 'mine',
-    epic: null,
-    phases: [],
-    cards: [
-      card('m1', { column: 'To Do' }),
-      card('m2', { column: 'In Progress', state: 'in_progress' }),
-      card('m3', { column: 'To Do' }),
-    ],
-  };
+function noEpicState(): EpicProgress {
+  return { ...epicState(), epic: null, phases: [], cards: [] };
 }
 
 describe('buildEpicTree', () => {
@@ -110,12 +104,9 @@ describe('buildEpicTree', () => {
     expect(epicViewMessage(state, true)).toMatch(/counts include them/);
   });
 
-  it('groups the owner cards by column when the session has no epic', () => {
-    const rows = buildEpicTree(mineState());
-    expect(rows.map((r) => (r.kind === 'column' ? [r.column, r.cards.length] : null))).toEqual([
-      ['To Do', 2],
-      ['In Progress', 1],
-    ]);
+  it('has no rows when the session has no epic, even if cards arrive', () => {
+    expect(buildEpicTree(noEpicState())).toEqual([]);
+    expect(buildEpicTree({ ...noEpicState(), cards: [card('m1')] })).toEqual([]);
   });
 
   it('is empty until the Hub has answered', () => {
@@ -130,7 +121,7 @@ describe('buildEpicTree', () => {
       /unreachable\. Showing the last board/,
     );
     expect(epicViewMessage({ ...epicState(), cards: [] }, true)).toMatch(/no cards yet/);
-    expect(epicViewMessage({ ...mineState(), cards: [] }, true)).toMatch(/no epic/);
+    expect(epicViewMessage(noEpicState(), true)).toMatch(/no epic/);
     expect(epicViewMessage(epicState(), true)).toBeUndefined();
   });
 });
@@ -160,7 +151,6 @@ describe('Epic view', () => {
     const h = harness();
     await flush();
     expect(h.send).toHaveBeenCalledWith({ type: 'epicProgress' });
-    expect(h.view.title).toBe('Epic');
     expect(h.view.message).toBeUndefined();
     const [epicRow, p1, p2, p3, loose] = h.top();
     expect(h.item(epicRow)).toMatchObject({ label: 'Code mode', description: '1/5 done' });
@@ -192,13 +182,21 @@ describe('Epic view', () => {
     expect((blockedItem.iconPath as { id: string }).id).toBe('error');
   });
 
-  it('shows My cards by column when the session has no epic', async () => {
+  it('hides the view when the session has no epic and shows it once one is linked', async () => {
     const h = harness((msg) =>
-      msg.type === 'epicProgress' ? { ok: true, epicProgress: mineState() } : { ok: true },
+      msg.type === 'epicProgress' ? { ok: true, epicProgress: noEpicState() } : { ok: true },
     );
     await flush();
-    expect(h.view.title).toBe('My cards');
-    expect(h.top().map((n) => h.item(n).label)).toEqual(['To Do', 'In Progress']);
+    const hasEpic = () =>
+      mockState.executed
+        .filter((e) => e.id === 'setContext' && e.args[0] === EPIC_CONTEXT_KEY)
+        .map((e) => e.args[1]);
+    expect(hasEpic()).toEqual([false]);
+    expect(h.top()).toEqual([]);
+    expect(h.view.title).toBeUndefined();
+    h.epic.onState(epicState());
+    expect(hasEpic()).toEqual([false, true]);
+    expect(h.view.description).toBe('Code mode');
   });
 
   it('redraws on a pushed update, and an older request answer does not undo it', async () => {
@@ -209,13 +207,12 @@ describe('Epic view', () => {
     const view = mockState.treeViews.find((v) => v.id === EPIC_VIEW_ID)!;
     expect(view.message).toMatch(/Loading/);
     // The first answer is still out when main pushes a newer board.
-    epic.onState(mineState());
-    expect(view.title).toBe('My cards');
+    epic.onState(noEpicState());
+    expect(view.message).toMatch(/no epic/);
     answer({ ok: true, epicProgress: epicState() });
     await flush();
-    expect(view.title).toBe('My cards');
+    expect(view.message).toMatch(/no epic/);
     epic.onState({ ...epicState(), hubReachable: false });
-    expect(view.title).toBe('Epic');
     expect(view.message).toMatch(/unreachable/);
   });
 

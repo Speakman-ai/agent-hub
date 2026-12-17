@@ -74,7 +74,6 @@ export function emptyEpicProgress(sessionId: string, hubReachable: boolean): Epi
     sessionId,
     hubReachable,
     loaded: false,
-    mode: 'mine',
     epic: null,
     phases: [],
     cards: [],
@@ -102,7 +101,8 @@ export function mapHubBoardProgress(hub: unknown, sessionId: string): EpicProgre
   }
   const phaseIds = new Set(phases.map((p) => p.id));
   const sessionCardId = isHubId(r.sessionCardId) ? r.sessionCardId : null;
-  const rawCards = Array.isArray(r.cards) ? r.cards : [];
+  // Without an epic there is nothing to list; an older Hub sends the owner's cards here.
+  const rawCards = epic && Array.isArray(r.cards) ? r.cards : [];
   const cards: EpicProgressCard[] = [];
   for (const raw of rawCards.slice(0, EPIC_PROGRESS_MAX_CARDS)) {
     const c = rec(raw);
@@ -130,7 +130,6 @@ export function mapHubBoardProgress(hub: unknown, sessionId: string): EpicProgre
     sessionId,
     hubReachable: true,
     loaded: true,
-    mode: epic ? 'epic' : 'mine',
     epic,
     phases,
     cards,

@@ -1110,13 +1110,12 @@ export const SessionBoardProgressComponent = registerComponent(
         )
         .openapi({
           description:
-            "With an epic: its cards in phase order, then card order. Without: the session owner's open cards on the project board, in column order. Past 300 cards the list is trimmed (`truncated`), dropping finished cards first and never the session's own card; counts and `current` still cover every card.",
+            "The epic's cards in phase order, then card order; empty when the session has no epic. Past 300 cards the list is trimmed (`truncated`), dropping finished cards first and never the session's own card; counts and `current` still cover every card.",
         }),
       truncated: z.boolean(),
     })
     .openapi({
-      description:
-        "A session's epic progress, or its owner's open cards when it has no epic. Read by the desktop Code mode editor.",
+      description: "A session's epic progress. Read by the desktop Code mode editor.",
     }),
 );
 
@@ -1126,7 +1125,7 @@ registerPath({
   tags: ['Sessions'],
   summary: "Epic progress for a session's editor view",
   description:
-    "The session's epic with phases and each card's column, assignee and blocked flag, or the owner's open cards when the session has no epic. Small enough to poll.",
+    "The session's epic with phases and each card's column, assignee and blocked flag; no cards when the session has no epic. Small enough to poll.",
   request: { params: sessionIdParams },
   responses: {
     200: {

@@ -1373,15 +1373,14 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
   });
 
   /**
-   * The session's epic progress (or its owner's open cards) for the desktop
+   * The session's epic progress for the desktop
    * Code mode editor, which polls it while the session's window is open.
    */
   router.get('/api/sessions/:sessionId/board-progress', (req: Request, res: Response) => {
     const session = stmts.getSession.get(req.params.sessionId) as SessionRow | undefined;
     if (!session) return res.status(404).json({ error: 'Session not found' });
     const projectId = findAgent(session.agent_id)?.project?.id ?? null;
-    const ownerUserId = session.owner_user_id ?? (req as AuthenticatedRequest).authUserId ?? null;
-    res.json(buildSessionBoardProgress(stmts, getDb(), { session, projectId, ownerUserId }));
+    res.json(buildSessionBoardProgress(stmts, { session, projectId }));
   });
 
   /**

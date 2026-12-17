@@ -1673,11 +1673,11 @@ export function parseShipState(raw: unknown): ShipState | null {
 // ── Epic progress ───────────────────────────────────────────────────────────
 //
 // The session's epic as main reads it from the session's Hub: phases in saved
-// order and each card's column, assignee and blocked flag. With no epic, the
-// session owner's open cards. Read-only: nothing here writes to the board.
+// order and each card's column, assignee and blocked flag. With no epic, no
+// cards. Read-only: nothing here writes to the board.
 
 /** Bump when a change would make an older extension misread the state. */
-export const EPIC_PROGRESS_VERSION = 1;
+export const EPIC_PROGRESS_VERSION = 2;
 
 export const EPIC_CARD_STATES = [
   'not_started',
@@ -1697,7 +1697,7 @@ export interface EpicProgressCard {
   column: string;
   state: EpicCardState;
   assignee: string | null;
-  /** Null for a card outside any phase (and every card without an epic). */
+  /** Null for a card outside any phase. */
   phaseId: string | null;
   /** A blocker of this card is not done yet. */
   blocked: boolean;
@@ -1722,8 +1722,6 @@ export interface EpicProgress {
   hubReachable: boolean;
   /** False until the Hub has answered once. */
   loaded: boolean;
-  /** `epic`: the session's epic. `mine`: no epic, so the owner's open cards. */
-  mode: 'epic' | 'mine';
   /** `done` / `total` cover every card of the epic, like a phase's. */
   epic: { id: string; name: string; state: string | null; done: number; total: number } | null;
   phases: EpicProgressPhase[];
@@ -1787,7 +1785,6 @@ export function parseEpicProgress(raw: unknown): EpicProgress | null {
   if (!sessionId || typeof r.hubReachable !== 'boolean' || typeof r.loaded !== 'boolean') {
     return null;
   }
-  if (r.mode !== 'epic' && r.mode !== 'mine') return null;
   let epic: EpicProgress['epic'] = null;
   if (r.epic !== null) {
     const e = r.epic && typeof r.epic === 'object' ? (r.epic as Record<string, unknown>) : {};
@@ -1797,7 +1794,6 @@ export function parseEpicProgress(raw: unknown): EpicProgress | null {
     if (!isHubId(e.id) || name === null || state === undefined || !tally) return null;
     epic = { id: e.id, name, state, ...tally };
   }
-  if (r.mode === 'epic' && !epic) return null;
   const phases = parseList(r.phases, parseEpicPhase);
   const cards = parseList(r.cards, parseEpicCard);
   if (!phases || !cards) return null;
@@ -1809,7 +1805,6 @@ export function parseEpicProgress(raw: unknown): EpicProgress | null {
     sessionId,
     hubReachable: r.hubReachable,
     loaded: r.loaded,
-    mode: r.mode,
     epic,
     phases,
     cards,

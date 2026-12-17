@@ -718,7 +718,8 @@
         },
         {
           "id": "agentHub.epic",
-          "name": "Epic"
+          "name": "Epic",
+          "when": "agentHub.hasEpic"
         }
       ],
       "agentHubCI": [
