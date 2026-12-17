@@ -11,7 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "postinstall": "node ../scripts/ensure-native-modules.mjs"
+    "postinstall": "node ../scripts/ensure-native-modules.mjs && node ../scripts/check-native-modules.mjs"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^8.5.0",

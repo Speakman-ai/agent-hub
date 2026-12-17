@@ -30,8 +30,10 @@ jobs:
         run: npm ci --ignore-scripts --include=dev
       - name: Install client dependencies
         run: cd client && npm ci --include=dev
+      # The server postinstall fails here when node-pty did not build, instead
+      # of the drop surfacing later as a typecheck or Terminal test failure.
       - name: Install server dependencies
-        run: cd server && npm ci --include=dev
+        run: cd server && AGENT_HUB_REQUIRE_NODE_PTY=1 npm ci --include=dev
       - name: Install shared dependencies
         run: cd shared && npm ci --include=dev
       - name: Install mobile dependencies
@@ -82,7 +84,7 @@ jobs:
           }
           if [ "$FINALIZE_MATRIX_SUITE" = "server" ]; then
             npm rebuild better-sqlite3
-            (cd server && npm ci --include=dev)
+            (cd server && AGENT_HUB_REQUIRE_NODE_PTY=1 npm ci --include=dev)
             (cd server && npx vitest run --shard="$FINALIZE_MATRIX_SHARD/$FINALIZE_MATRIX_SHARDS" $(junit "server-$FINALIZE_MATRIX_SHARD" server))
           elif [ "$FINALIZE_MATRIX_SUITE" = "client" ]; then
             (cd shared && npm ci --include=dev)
