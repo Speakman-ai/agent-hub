@@ -93,7 +93,6 @@ describe('mapHubBoardProgress', () => {
       sessionId: 's1',
       hubReachable: true,
       loaded: true,
-      mode: 'epic',
       epic: { id: 'epic-1', name: 'Code mode', state: 'in_progress', done: 1, total: 3 },
       truncated: false,
     });
@@ -110,11 +109,11 @@ describe('mapHubBoardProgress', () => {
     expect(parseEpicProgress(JSON.parse(JSON.stringify(state)))).toEqual(state);
   });
 
-  it('reads no epic as the owner card list', () => {
+  it("lists no cards without an epic, even when an older Hub sends the owner's", () => {
     const state = mapHubBoardProgress(hubMine(), 's1');
-    expect(state.mode).toBe('mine');
     expect(state.epic).toBeNull();
-    expect(state.cards.map((c) => c.title)).toEqual(['Mine']);
+    expect(state.cards).toEqual([]);
+    expect(state).not.toHaveProperty('mode');
   });
 
   it('drops cards with bad ids, unknown phases and extra fields, and marks the loss', () => {
@@ -137,10 +136,9 @@ describe('mapHubBoardProgress', () => {
 describe('epic progress protocol', () => {
   const valid = (): EpicProgress => mapHubBoardProgress(hubEpic(), 's1');
 
-  it('refuses another version and an epic state without an epic', () => {
-    expect(parseEpicProgress({ ...valid(), version: 2 })).toBeNull();
-    expect(parseEpicProgress({ ...valid(), epic: null })).toBeNull();
-    expect(parseEpicProgress({ ...valid(), mode: 'board' })).toBeNull();
+  it('refuses another version, including the one that carried owner cards', () => {
+    expect(parseEpicProgress({ ...valid(), version: 1, mode: 'mine' })).toBeNull();
+    expect(parseEpicProgress({ ...valid(), version: 3 })).toBeNull();
   });
 
   it('refuses counts that are missing or impossible', () => {
@@ -252,7 +250,7 @@ describe('epic progress followers', () => {
     h.followers.start(TARGET);
     await vi.advanceTimersByTimeAsync(0);
     expect(h.states()).toHaveLength(1);
-    expect(h.states()[0].mode).toBe('epic');
+    expect(h.states()[0].epic?.id).toBe('epic-1');
     await vi.advanceTimersByTimeAsync(EPIC_PROGRESS_POLL.focusedMs);
     expect(h.fetchProgress).toHaveBeenCalledTimes(2);
     expect(h.states()).toHaveLength(1);
@@ -263,11 +261,11 @@ describe('epic progress followers', () => {
     h.followers.stop('s1');
   });
 
-  it('pushes the owner cards for a session with no epic', async () => {
+  it('pushes no cards for a session with no epic', async () => {
     const h = harness([hubMine()]);
     h.followers.start(TARGET);
     await vi.advanceTimersByTimeAsync(0);
-    expect(h.states()[0]).toMatchObject({ mode: 'mine', epic: null });
+    expect(h.states()[0]).toMatchObject({ epic: null, cards: [] });
     h.followers.stop('s1');
   });
 
@@ -275,7 +273,7 @@ describe('epic progress followers', () => {
     const h = harness([hubMine(), hubEpic()]);
     h.followers.start(TARGET);
     await vi.advanceTimersByTimeAsync(EPIC_PROGRESS_POLL.focusedMs);
-    expect(h.states().map((s) => s.mode)).toEqual(['mine', 'epic']);
+    expect(h.states().map((s) => s.epic?.id ?? null)).toEqual([null, 'epic-1']);
     h.followers.stop('s1');
   });
 

@@ -1,7 +1,8 @@
 /**
  * The Epic view in the Agent Hub activity bar container: the session's epic
- * with its phases in order and every card's column and assignee, or the
- * owner's open cards when the session has no epic. Main pushes each change
+ * with its phases in order and every card's column and assignee. The view is
+ * hidden (the `agentHub.hasEpic` context key) when the session has no epic.
+ * Main pushes each change
  * over the bridge; this view only reads. Clicking a card opens it on the
  * panel's Board tab, clicking the epic opens the panel's Epic tab.
  */
@@ -15,7 +16,7 @@ import {
   cardTooltip,
   childrenOf,
   epicViewMessage,
-  epicViewTitle,
+  hasEpic,
   phaseDescription,
   phaseIcon,
   phaseLabel,
@@ -23,6 +24,8 @@ import {
 } from './epic-tree.js';
 
 export const EPIC_VIEW_ID = 'agentHub.epic';
+/** True while the session has an epic; the Epic view's `when` clause. */
+export const EPIC_CONTEXT_KEY = 'agentHub.hasEpic';
 
 export const EPIC_COMMANDS = {
   epicOpenCard: 'agentHub.epic.openCard',
@@ -78,13 +81,6 @@ export function registerEpicProgress(
         item.contextValue = 'agentHubPhase';
         return item;
       }
-      if (node.kind === 'column') {
-        const item = new vscode.TreeItem(node.column, vscode.TreeItemCollapsibleState.Expanded);
-        item.id = `column:${node.column}`;
-        item.description = String(node.cards.length);
-        item.contextValue = 'agentHubColumn';
-        return item;
-      }
       const { card } = node;
       const label: vscode.TreeItemLabel = card.current
         ? { label: card.title, highlights: [[0, card.title.length]] }
@@ -108,11 +104,15 @@ export function registerEpicProgress(
     showCollapseAll: true,
   });
 
+  let shown: boolean | null = null;
   function render(): void {
-    view.title = epicViewTitle(state);
     view.message = epicViewMessage(state, !!send);
-    view.description =
-      state?.loaded && state.mode === 'epic' && state.epic ? state.epic.name : undefined;
+    view.description = hasEpic(state) ? state?.epic?.name : undefined;
+    const next = hasEpic(state);
+    if (next !== shown) {
+      shown = next;
+      void vscode.commands.executeCommand('setContext', EPIC_CONTEXT_KEY, next);
+    }
     changed.fire(undefined);
   }
 

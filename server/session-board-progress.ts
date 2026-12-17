@@ -2,12 +2,11 @@
  * The board slice a Code mode editor shows beside a session: the session's
  * epic (the one it is linked to, else its card's epic) with phases in saved
  * order and every card's column, assignee and blocked flag. A session with
- * no epic gets its owner's open cards on the project board instead.
+ * no epic gets no cards.
  *
  * Desktop main polls this for each open Code mode window, so it reads only
- * the epic's cards or the owner's cards, never the whole board.
+ * the epic's cards, never the whole board.
  */
-import type Database from 'better-sqlite3';
 import {
   isColumnCancelled,
   isColumnDone,
@@ -66,7 +65,7 @@ export interface SessionBoardProgress {
   epic: { id: string; name: string; state: string | null; done: number; total: number } | null;
   /** Epic phases in saved order; empty without an epic. */
   phases: BoardProgressPhase[];
-  /** With an epic: its cards by phase order then position. Without: the owner's open cards. */
+  /** The epic's cards by phase order then position; empty without an epic. */
   cards: BoardProgressCard[];
   truncated: boolean;
 }
@@ -110,8 +109,7 @@ export function trimCards(
 
 export function buildSessionBoardProgress(
   stmts: Stmts,
-  db: Database.Database,
-  params: { session: SessionRow; projectId: string | null; ownerUserId: string | null },
+  params: { session: SessionRow; projectId: string | null },
 ): SessionBoardProgress {
   const { session, projectId } = params;
   const sessionCard = stmts.getKanbanCardBySession.get(session.id) as KanbanCardRow | undefined;
@@ -189,24 +187,5 @@ export function buildSessionBoardProgress(
     };
   }
 
-  if (!params.ownerUserId) return empty;
-  const mine = (
-    db
-      .prepare(
-        'SELECT * FROM kanban_cards WHERE board_id = ? AND assigned_user_id = ? ORDER BY position ASC',
-      )
-      .all(board.id, params.ownerUserId) as KanbanCardRow[]
-  ).filter((row) => !finished(boardProgressColumnState(columnName.get(row.column_id))));
-  // Board column order, then saved card order.
-  const columnOrder = new Map(columns.map((c, i) => [c.id, i]));
-  const sorted = mine
-    .map((row, i) => ({ row, i }))
-    .sort(
-      (a, b) =>
-        (columnOrder.get(a.row.column_id) ?? columns.length) -
-          (columnOrder.get(b.row.column_id) ?? columns.length) || a.i - b.i,
-    )
-    .map(({ row }) => row);
-  const kept = trimCards(sorted, sessionCard?.id ?? null, () => false);
-  return { ...empty, cards: withBlockers(kept), truncated: sorted.length > kept.length };
+  return empty;
 }

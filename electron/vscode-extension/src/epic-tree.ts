@@ -28,18 +28,12 @@ export interface PhaseNode {
   finished: boolean;
 }
 
-export interface ColumnNode {
-  kind: 'column';
-  column: string;
-  cards: CardNode[];
-}
-
 export interface CardNode {
   kind: 'card';
   card: EpicProgressCard;
 }
 
-export type EpicNode = EpicRowNode | PhaseNode | ColumnNode | CardNode;
+export type EpicNode = EpicRowNode | PhaseNode | CardNode;
 
 /** Cancelled cards are dropped work: they count neither as done nor as left. */
 function counts(cards: EpicProgressCard[]): { done: number; total: number } {
@@ -48,23 +42,12 @@ function counts(cards: EpicProgressCard[]): { done: number; total: number } {
 }
 
 /**
- * Top-level rows. With an epic: the epic, then one row per phase in saved
- * order holding its cards, then the cards in no phase. Without: one row per
- * column (in the order the cards came) holding the owner's cards.
+ * Top-level rows: the epic, then one row per phase in saved order holding its
+ * cards, then the cards in no phase. Nothing without an epic.
  */
 export function buildEpicTree(state: EpicProgress | null): EpicNode[] {
-  if (!state || !state.loaded) return [];
+  if (!state || !state.loaded || !state.epic) return [];
   const toNode = (card: EpicProgressCard): CardNode => ({ kind: 'card', card });
-  if (state.mode === 'mine' || !state.epic) {
-    const columns = new Map<string, ColumnNode>();
-    for (const card of state.cards) {
-      const name = card.column || 'No column';
-      const node = columns.get(name) ?? { kind: 'column', column: name, cards: [] };
-      node.cards.push(toNode(card));
-      columns.set(name, node);
-    }
-    return [...columns.values()];
-  }
   // The Hub counts every card, including any the list leaves out; only the
   // cards outside a phase are counted here, from the list.
   const { epic } = state;
@@ -93,7 +76,7 @@ export function buildEpicTree(state: EpicProgress | null): EpicNode[] {
 }
 
 export function childrenOf(node: EpicNode): CardNode[] {
-  return node.kind === 'phase' || node.kind === 'column' ? node.cards : [];
+  return node.kind === 'phase' ? node.cards : [];
 }
 
 /** Codicon per column state. */
@@ -136,9 +119,9 @@ export function cardTooltip(card: EpicProgressCard): string {
   return lines.join('\n');
 }
 
-/** The view title: the epic's own view, or the owner's cards when the session has none. */
-export function epicViewTitle(state: EpicProgress | null): string {
-  return state?.loaded && state.mode === 'mine' ? 'My cards' : 'Epic';
+/** The session has an epic to show; the Epic view is hidden otherwise. */
+export function hasEpic(state: EpicProgress | null): boolean {
+  return !!state?.loaded && !!state.epic;
 }
 
 /** The line under the view title, or above an empty tree; undefined when the tree says enough. */
@@ -154,15 +137,10 @@ export function epicViewMessage(
       : 'Agent Hub is unreachable. The board will show once it answers.';
   }
   if (!state.loaded) return 'Loading the board…';
-  if (!state.cards.length) {
-    return state.mode === 'epic'
-      ? 'This epic has no cards yet.'
-      : 'This session has no epic, and no open cards are assigned to you.';
-  }
+  if (!state.epic) return 'This session has no epic.';
+  if (!state.cards.length) return 'This epic has no cards yet.';
   if (state.truncated) {
-    return state.mode === 'epic'
-      ? 'Some cards are not listed; the counts include them. Open the epic in the panel to see every card.'
-      : 'Some cards are not listed. Open the board in the panel to see every card.';
+    return 'Some cards are not listed; the counts include them. Open the epic in the panel to see every card.';
   }
   return undefined;
 }
