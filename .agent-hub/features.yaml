@@ -1520,6 +1520,7 @@ features:
       - Seed an old native panel width, open Code, restart and check the chat width; repeat with an existing chat layout
       - Load a new Hub on an older desktop without codeView, then an older Hub on a new desktop
       - Open File > Import Editor Settings and a design pop-out
+      - Start a dev server and a compose stack from the session folder and one from another session folder of the project, open the Agent Hub sidebar's Processes view, stop one row, then use Stop all
     proof:
       - Session actions use the main window and never open a second session window
       - Editor actions reach the selected session through its bridge; chat and file references remain usable
@@ -1529,6 +1530,7 @@ features:
       - Existing chat layout is preserved; a missing layout inherits the native width and only the obsolete width file is removed
       - The old-desktop action calls openCodeMode and its loaded page selects the requested session, opens file references, receives editor selections and offers reference search; the old Hub receives an Update the Hub error
       - Design and import windows still open normally
+      - Processes lists the listening processes and compose containers under This session and Other sessions of this project with their ports; Stop ends the row (SIGTERM, then SIGKILL after 3 s, or docker stop), Stop all asks first, and the globe opens http://localhost:<port>
     paths:
       - electron/code-mode-sessions.ts
       - electron/code-view-*.ts

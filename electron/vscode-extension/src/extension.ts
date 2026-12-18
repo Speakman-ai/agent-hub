@@ -38,6 +38,7 @@ import { revealEditorSidebar } from './editor-sidebar.js';
 import { bridgeConfigFromSettings, createBridgeClient, type BridgeSend } from './bridge-client.js';
 import { watchBranch, type BranchWatch } from './branch.js';
 import { EPIC_COMMANDS, registerEpicProgress } from './epic-progress.js';
+import { PROCESSES_COMMANDS, registerProcesses } from './processes-view.js';
 import { noticeEnforcedSettings } from './enforced-settings.js';
 import { connectEvents, type EventsConnection } from './events-client.js';
 import { FINALIZE_COMMAND, registerFinalize } from './finalize.js';
@@ -75,6 +76,7 @@ export const COMMANDS = {
   ...HUNK_COMMANDS,
   ...INLINE_EDIT_COMMANDS,
   ...EPIC_COMMANDS,
+  ...PROCESSES_COMMANDS,
   ...REVIEW_COMMANDS,
   ...REVIEW_CHANGES_COMMANDS,
   ...CI_COMMANDS,
@@ -292,6 +294,7 @@ export function activate(
   const aiGuard: AiGuard = registerAiGuard(context, { send, getGitApi: options.getGitApi });
   registerInlineEdit(context, { stream: aiStream, send, folder, guard: aiGuard });
   const epic = registerEpicProgress(context, send);
+  registerProcesses(context, { folder });
   const refSearch = registerRefSearch(context, { send, folder });
   const unsaved = registerUnsavedFiles({ send, folder });
 
