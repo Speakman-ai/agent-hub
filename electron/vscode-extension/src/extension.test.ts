@@ -17,6 +17,18 @@ import type { BridgeSend } from './bridge-client.js';
 import type { EditorBridgeEvent, EditorBridgeResponse } from '../../code-mode-editor-protocol.js';
 import type { BranchWatch } from './branch.js';
 
+// The Processes view probes the machine while visible; never run lsof or docker here.
+vi.mock('./processes-probe.js', () => ({
+  probeProcesses: vi.fn(async () => ({
+    groups: [],
+    dockerUnavailable: null,
+    error: null,
+    unsupported: false,
+  })),
+  stopProcess: vi.fn(),
+  stopContainer: vi.fn(),
+}));
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(readFileSync(path.join(HERE, '..', 'package.json'), 'utf8')) as {
   displayName: string;
@@ -90,6 +102,7 @@ describe('manifest', () => {
       'agentHub.session',
       'agentHub.changes',
       'agentHub.epic',
+      'agentHub.processes',
     ]);
     // The Epic view only shows for a session with an epic.
     expect(manifest.contributes.views.agentHub.find((v) => v.id === 'agentHub.epic')).toEqual({
@@ -137,11 +150,13 @@ describe('manifest', () => {
       'Agent Hub: Open in panel',
       'Agent Hub: Open job log',
       'Agent Hub: Open linked epic',
+      'Agent Hub: Open port in browser',
       'Agent Hub: Open the failure',
       'Agent Hub: Previous agent change',
       'Agent Hub: Refine edit',
       'Agent Hub: Refresh agent changes',
       'Agent Hub: Refresh epic',
+      'Agent Hub: Refresh processes',
       'Agent Hub: Refresh session history',
       'Agent Hub: Reject agent change at cursor',
       'Agent Hub: Reject all agent changes in file',
@@ -160,7 +175,10 @@ describe('manifest', () => {
       'Agent Hub: Show the Agent changes view',
       'Agent Hub: Show the Session view',
       'Agent Hub: Show the finding',
+      'Agent Hub: Stop all session processes',
       'Agent Hub: Stop automated turn',
+      'Agent Hub: Stop process',
+      'Agent Hub: Stop these processes',
       'Agent Hub: Tab completion options',
       'Agent Hub: Turn Tab completions on or off',
       'Agent Hub: Turn Tab completions on or off for this language',
