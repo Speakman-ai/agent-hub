@@ -529,6 +529,7 @@ import {
   syncLinkedRoster,
 } from './linked-agent-roster.js';
 import { createHubGatewayWs, type RelayDeliveryOptions } from './hub-gateway-ws.js';
+import { attachHubGatewayBrowserWs, hubGatewayBrowserWsDeps } from './hub-gateway-browser-ws.js';
 import { holdLocalForward } from './local-forward-hold.js';
 import { createHubUploadFallback } from './hub-gateway-uploads.js';
 import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-hubs.js';
@@ -3952,6 +3953,21 @@ const notifyChromeConnectionListeners = (): void => {
 };
 chromeExtensionRegistry.on('connect', notifyChromeConnectionListeners);
 chromeExtensionRegistry.on('disconnect', notifyChromeConnectionListeners);
+// Desktop app: the Agent browser pane of a Hub session watches the Hub's
+// browser. Registered first so it takes the upgrade before the local listener
+// answers 404 for a session it does not have.
+const hubGatewayBrowserWs = LOCAL_MODE
+  ? attachHubGatewayBrowserWs(
+      server,
+      hubGatewayBrowserWsDeps({
+        findProject,
+        getProjects,
+        hasLocalSession: (id) => !!stmts!.getSession.get(id),
+        hasLocalMessage: (id) => !!stmts!.getMessageById.get(id),
+        isRunnerSession: (id) => isRunnerSessionRow(id),
+      }),
+    )
+  : null;
 const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
   feedHost: agentPaneFeedHost,
   // The preview window is on the owner's machine: only the owner may watch or drive it.
@@ -4550,6 +4566,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       terminalWebSocket.close();
       desktopRunnerWebSocket.close();
       browserScreencastWebSocket.close();
+      hubGatewayBrowserWs?.close();
       agentPaneFeedHost.dispose();
       desktopScreencastHub.dispose();
       ptyHost.disposeAll();
