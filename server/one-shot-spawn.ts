@@ -225,6 +225,74 @@ export function buildOneShotSpawnArgs(
 }
 
 /**
+ * Reduce `codex exec --json` stdout to what a plain-text one-shot caller
+ * expects: the completed `agent_message` text, with `turn.failed` / `error`
+ * messages moved to `errors` so failover can still classify quota or auth
+ * failures. Stdout with no recognizable Codex events comes back unchanged.
+ */
+export function extractCodexExecOutput(stdout: string): { text: string; errors: string[] } {
+  const messages: string[] = [];
+  const errors: string[] = [];
+  const passthrough: string[] = [];
+  let sawEvent = false;
+  for (const line of stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let ev: Record<string, unknown> | null = null;
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          typeof (parsed as { type?: unknown }).type === 'string'
+        ) {
+          ev = parsed as Record<string, unknown>;
+        }
+      } catch {
+        ev = null;
+      }
+    }
+    if (!ev) {
+      passthrough.push(line);
+      continue;
+    }
+    sawEvent = true;
+    const item = (ev.item ?? {}) as Record<string, unknown>;
+    if (ev.type === 'item.completed' && item.type === 'agent_message') {
+      if (typeof item.text === 'string' && item.text.trim()) messages.push(item.text);
+    } else if (ev.type === 'item.completed' && item.type === 'error') {
+      if (typeof item.message === 'string') errors.push(item.message);
+    } else if (ev.type === 'turn.failed') {
+      const err = (ev.error ?? {}) as Record<string, unknown>;
+      if (typeof err.message === 'string') errors.push(err.message);
+    } else if (ev.type === 'error') {
+      if (typeof ev.message === 'string') errors.push(ev.message);
+    }
+  }
+  if (!sawEvent) return { text: stdout.trim(), errors: [] };
+  // Codex can emit interim agent messages before the final answer; the last
+  // one is the reply.
+  const text = messages.length
+    ? messages[messages.length - 1].trim()
+    : passthrough.join('\n').trim();
+  return { text, errors };
+}
+
+function normalizeOneShotOutput(
+  engine: SupportedEngine,
+  stdout: string,
+  stderr: string,
+): { stdout: string; stderr: string } {
+  if (engine !== 'codex-cli') return { stdout: stdout.trim(), stderr: stderr.trim() };
+  const { text, errors } = extractCodexExecOutput(stdout);
+  return {
+    stdout: text,
+    stderr: [stderr.trim(), ...errors].filter(Boolean).join('\n'),
+  };
+}
+
+/**
  * Spawn the resolved engine, wait for completion, and return either a
  * trimmed string (default) or a `{stdout, stderr, code, timedOut}`
  * record. Mirrors the historical `runClaude(...)` overloads so callers
@@ -307,22 +375,18 @@ export async function runOneShotPrompt(
     proc.on('close', (code: number | null) => {
       clearTimeout(timer);
       if (timedOut) return; // already rejected
+      const out = normalizeOneShotOutput(input.engine, stdout, stderr);
       if (input.detailed) {
-        resolve({
-          stdout: stdout.trim(),
-          stderr: stderr.trim(),
-          code,
-          timedOut: false,
-        });
+        resolve({ stdout: out.stdout, stderr: out.stderr, code, timedOut: false });
         return;
       }
-      if (code !== 0 && !stdout) {
-        const err = new Error(stderr || `Exited with code ${code}`);
+      if (code !== 0 && !out.stdout) {
+        const err = new Error(out.stderr || `Exited with code ${code}`);
         (err as Error & { engine?: string }).engine = input.engine;
         reject(err);
         return;
       }
-      resolve(stdout.trim() || stderr.trim() || '(empty response)');
+      resolve(out.stdout || out.stderr || '(empty response)');
     });
 
     proc.on('error', (err: Error) => {
