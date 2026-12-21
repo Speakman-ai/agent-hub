@@ -8,9 +8,12 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { spawn } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
+import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
 import {
   buildOneShotSpawnArgs,
+  extractCodexExecOutput,
   NoToolsUnsupportedError,
   runOneShotPrompt,
 } from './one-shot-spawn.js';
@@ -343,5 +346,101 @@ describe('noTools fails closed', () => {
     for (const engine of refused) {
       expect(() => buildOneShotSpawnArgs({ engine, model: '', prompt: 'p' }, CFG)).not.toThrow();
     }
+  });
+});
+
+// The stream a release digest email shipped verbatim after the run failed
+// over from Claude to Codex.
+const DIGEST_STREAM = [
+  '{"type":"thread.started","thread_id":"thread-1"}',
+  '{"type":"turn.started"}',
+  JSON.stringify({
+    type: 'item.completed',
+    item: {
+      id: 'item_0',
+      type: 'agent_message',
+      text: 'Hi Acme team,\n\n**V7 DGN support:** Attach DGN files.',
+    },
+  }),
+  '{"type":"turn.completed","usage":{"input_tokens":17483,"output_tokens":176}}',
+].join('\n');
+
+describe('extractCodexExecOutput', () => {
+  it('returns only the agent message text from a codex exec --json stream', () => {
+    const out = extractCodexExecOutput(DIGEST_STREAM);
+    expect(out.text).toBe('Hi Acme team,\n\n**V7 DGN support:** Attach DGN files.');
+    expect(out.errors).toEqual([]);
+  });
+
+  it('keeps the last agent message when Codex sends interim ones', () => {
+    const stream = [
+      '{"type":"item.completed","item":{"type":"agent_message","text":"Working on it"}}',
+      '{"type":"item.completed","item":{"type":"reasoning","text":"thinking"}}',
+      '{"type":"item.completed","item":{"type":"agent_message","text":"Final answer"}}',
+    ].join('\n');
+    expect(extractCodexExecOutput(stream).text).toBe('Final answer');
+  });
+
+  it('collects turn and stream errors so failover can classify them', () => {
+    const stream = [
+      '{"type":"thread.started","thread_id":"t"}',
+      '{"type":"error","message":"You have hit your usage limit"}',
+      '{"type":"turn.failed","error":{"message":"usage limit reached"}}',
+    ].join('\n');
+    const out = extractCodexExecOutput(stream);
+    expect(out.text).toBe('');
+    expect(out.errors).toEqual(['You have hit your usage limit', 'usage limit reached']);
+  });
+
+  it('passes plain text through unchanged', () => {
+    expect(extractCodexExecOutput('  just text\n')).toEqual({ text: 'just text', errors: [] });
+  });
+});
+
+describe('runOneShotPrompt codex-cli output', () => {
+  function fakeProc(stdout: string, code: number): ChildProcess {
+    const proc = new EventEmitter() as ChildProcess;
+    const out = new PassThrough();
+    const err = new PassThrough();
+    Object.assign(proc, { stdout: out, stderr: err, pid: undefined });
+    setImmediate(() => {
+      out.write(stdout);
+      out.end();
+      err.end();
+      proc.emit('close', code);
+    });
+    return proc;
+  }
+
+  const cfg = { ...CFG, codexBin: process.execPath, dataDir: tmpdir() } as AppConfig;
+
+  it('returns the digest text, not the raw event stream', async () => {
+    vi.mocked(spawn).mockImplementationOnce(() => fakeProc(DIGEST_STREAM, 0));
+    const result = await runOneShotPrompt(
+      {
+        engine: 'codex-cli',
+        model: '',
+        prompt: 'P',
+        cwd: tmpdir(),
+        timeoutMs: 10_000,
+        env: {},
+        detailed: true,
+      },
+      cfg,
+    );
+    expect(result.stdout).toBe('Hi Acme team,\n\n**V7 DGN support:** Attach DGN files.');
+    expect(result.stdout).not.toContain('thread.started');
+  });
+
+  it('rejects with the Codex error when the turn failed with no reply', async () => {
+    vi.mocked(spawn).mockImplementationOnce(() =>
+      fakeProc('{"type":"turn.failed","error":{"message":"usage limit reached"}}\n', 1),
+    );
+    await expect(
+      runOneShotPrompt(
+        { engine: 'codex-cli', model: '', prompt: 'P', cwd: tmpdir(), timeoutMs: 10_000, env: {} },
+        cfg,
+      ),
+    ).rejects.toThrow('usage limit reached');
   });
 });
