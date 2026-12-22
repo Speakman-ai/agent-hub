@@ -354,6 +354,26 @@ describe('dependency security guards (high-severity advisory floors)', () => {
       min: '7.5.24',
       advisory: ['GHSA-r292-9mhp-454m', 'GHSA-ph3c-p786-j4rp'],
     },
+    // GHSA-wp8c-jm64-5g84: DoS through incorrect low-surrogate pairing. Reached
+    // through jsdom, which declares ^8.0.x, so 8.1.1 re-resolves in range.
+    { pkg: 'parse5', min: '8.1.1', advisory: 'GHSA-wp8c-jm64-5g84', only: ['root', 'client'] },
+    // GHSA-f27v-pv5m-c5g6: `Vary: Accept, *` was not treated as never matching.
+    // This does not clear GHSA-ch52-4w7c-c8xp, which stays contained below.
+    {
+      pkg: 'http-cache-semantics',
+      min: '4.3.0',
+      advisory: 'GHSA-f27v-pv5m-c5g6',
+      only: ['root'],
+    },
+    // Three css-what advisories (nested-selector stack exhaustion in parse and
+    // stringify, raw CSS delimiters re-emitted) are fixed only in 8.1.0. Held
+    // there by the mobile override asserted in OVERRIDE_FLOORS below.
+    {
+      pkg: 'css-what',
+      min: '8.1.0',
+      advisory: ['GHSA-2xp8-p559-r942', 'GHSA-4x64-245j-54h4', 'GHSA-9j36-46c5-8qff'],
+      only: ['mobile'],
+    },
     // GHSA-c2j3-45gr-mqc4 (3.4.12): CUSTOM_ELEMENT_HANDLING bypasses
     // afterSanitizeElements. GHSA-55q2-fjhq-7xh7 (3.4.13) supersedes it: on the
     // IN_PLACE path a node detached by an uponSanitizeElement/beforeSanitizeElements
@@ -1331,6 +1351,65 @@ describe('proxy-addr keeps IPv4-mapped peers out of non-mapped IPv6 trust subnet
   }
 });
 
+describe('css-what parses nested selectors iteratively under css-select (GHSA-2xp8-p559-r942)', () => {
+  const root = join(here, '../mobile');
+  const manifest = join(root, 'node_modules/css-what/package.json');
+  const locked = lockPackages('../mobile/package-lock.json')['node_modules/css-what']?.version;
+  const installed = existsSync(manifest)
+    ? (JSON.parse(readFileSync(manifest, 'utf8')) as { version?: string }).version
+    : undefined;
+  const run = installed !== undefined && installed === locked ? it : it.skip;
+  const require_ = createRequire(join(root, 'package.json'));
+
+  run('survives a selector nested past the default stack size', () => {
+    const { parse, stringify } = require_('css-what') as {
+      parse(selector: string): unknown[][];
+      stringify(ast: unknown[][]): string;
+    };
+    const nested = ':not('.repeat(10_000) + 'a' + ')'.repeat(10_000);
+    expect(stringify(parse(nested))).toBe(nested);
+  });
+
+  run('still drives css-select 5, which declares css-what ^6', () => {
+    type Node = { name: string; attribs: Record<string, string>; children: Node[]; parent?: Node };
+    const { selectAll } = require_('css-select') as {
+      selectAll(selector: string, nodes: Node[], options: unknown): Node[];
+    };
+    const node = (name: string, attribs: Record<string, string>, children: Node[] = []): Node => {
+      const self: Node = { name, attribs, children };
+      for (const child of children) child.parent = self;
+      return self;
+    };
+    const a = node('rect', { class: 'st0', id: 'a' });
+    const b = node('path', { class: 'st1 st0', id: 'b' });
+    const svg = node('svg', {}, [node('g', { id: 'g' }, [a, b])]);
+    // Same adapter surface react-native-svg/css passes for its own AST.
+    const adapter = {
+      isTag: () => true,
+      getName: (n: Node) => n.name,
+      getChildren: (n: Node) => n.children,
+      getParent: (n: Node) => n.parent ?? null,
+      getSiblings: (n: Node) => n.parent?.children ?? [n],
+      getAttributeValue: (n: Node, name: string) => n.attribs[name],
+      hasAttrib: (n: Node, name: string) => name in n.attribs,
+      getText: () => '',
+      removeSubsets: (nodes: Node[]) => nodes,
+      existsOne: () => false,
+      findOne: () => null,
+      findAll: (test: (n: Node) => boolean, nodes: Node[]): Node[] =>
+        nodes.flatMap((n) => [...(test(n) ? [n] : []), ...adapter.findAll(test, n.children)]),
+    };
+    const ids = (selector: string) =>
+      selectAll(selector, [svg], { xmlMode: true, adapter }).map((n) => n.attribs.id);
+
+    expect(ids('.st0')).toEqual(['a', 'b']);
+    expect(ids('g > path.st1')).toEqual(['b']);
+    expect(ids('#a')).toEqual(['a']);
+    expect(ids('.st0:not(.st1)')).toEqual(['a']);
+    expect(ids('[id="b"], rect')).toEqual(['a', 'b']);
+  });
+});
+
 describe('override-backed advisory floors', () => {
   const OVERRIDE_FLOORS: Array<{
     manifest: (typeof LOCKFILES)[number]['name'];
@@ -1378,6 +1457,16 @@ describe('override-backed advisory floors', () => {
       // names, and mermaid asks for MathML output unless `legacyMathML` is set,
       // which MermaidDiagram never does, so the override is safe under mermaid.
       parentRange: '^0.16.45',
+    },
+    {
+      manifest: 'mobile',
+      pkg: 'css-what',
+      min: '8.1.0',
+      advisory: 'GHSA-2xp8-p559-r942',
+      // react-native-svg -> css-select 5 declares ^6.1.0. css-what 8 is
+      // ESM-only but keeps the exports css-select uses; the css-select guard
+      // above runs the pair together.
+      parentRange: '^6.1.0',
     },
   ];
 
@@ -1460,9 +1549,10 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['micromatch'],
       why: 'no braces release fixes it; micromatch only matches the watcher/ignore globs from metro, jest and patch-package config committed to this repo',
     },
-    // max-stale handling can serve a cached response across users. Vulnerable
-    // `<= 4.2.0`; 4.2.0 is the newest release and `first_patched_version` is
-    // null. Reached only through electron-builder's @electron/get -> got ->
+    // max-stale handling can serve a cached response across users. Recorded as
+    // `<= 4.2.0` with a null `first_patched_version`. 4.3.0 sits outside that
+    // range but leaves the max-stale code untouched (it only changes Vary
+    // matching), so the installed copy still carries this one. Reached only through electron-builder's @electron/get -> got ->
     // cacheable-request, which downloads Electron release archives at package
     // time: one user, public artifacts, no shared cache.
     {
@@ -1472,7 +1562,7 @@ describe('unpatched advisories (containment guards)', () => {
       vulnerableRange: '<= 4.2.0',
       dependents: ['cacheable-request'],
       flags: { dev: true },
-      why: 'no http-cache-semantics release fixes it; the only consumer caches public Electron downloads for a single packaging user, so there is no second user to leak a response to',
+      why: 'no http-cache-semantics release fixes it, 4.3.0 included; the only consumer caches public Electron downloads for a single packaging user, so there is no second user to leak a response to',
     },
     // DoS through an unbounded precision specifier (`%.999999999f`). Vulnerable
     // through 1.1.3, the newest release; `first_patched_version` is null. The
@@ -1605,6 +1695,30 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['app-builder-lib', 'node-gyp'],
       flags: { dev: true },
       why: 'the fixes are only on the tar 8 rewrite (promises/web streams, no callbacks or Node streams) and node-gyp / app-builder-lib declare ^7.5.x; dev-only extraction of archives those tools download themselves',
+    },
+    // Not affected in code. GHSA-rwwr-mcmf-whxp is exponential recursion in
+    // plist's binary parser (`parseBinary`), fixed in 5.0.1. The advisory range
+    // is `< 5.0.1`, but the 3.x copies here have no binary parser: parse() only
+    // reads XML. app-builder-lib pins 3.1.0 exactly and the other consumers
+    // declare ^3; forcing the ESM-only 5.x under them would add the binary
+    // parser and change the code that writes macOS entitlements and Info.plist.
+    {
+      workspace: 'root',
+      pkg: 'plist',
+      advisory: ['GHSA-rwwr-mcmf-whxp'],
+      vulnerableRange: '< 5.0.1',
+      dependents: ['@electron/osx-sign', '@electron/universal', 'app-builder-lib'],
+      flags: { dev: true },
+      why: 'the 3.x line has no binary parser, which is the vulnerable code; dev-only macOS packaging reading plists from our own app bundle',
+    },
+    {
+      workspace: 'mobile',
+      pkg: 'plist',
+      advisory: ['GHSA-rwwr-mcmf-whxp'],
+      vulnerableRange: '< 5.0.1',
+      // expo config-plugins -> xcode -> simple-plist, at prebuild time.
+      dependents: ['simple-plist'],
+      why: 'the 3.x line has no binary parser, which is the vulnerable code; only Expo prebuild tooling loads it, on plists from this repo',
     },
     // ReDoS through single-branch repeated extglobs (`+(*)`, `+(*a)`), which
     // analyzeRepeatedExtglob skips. Vulnerable `<= 4.0.7`; 4.0.7 is the newest
@@ -1792,6 +1906,23 @@ describe('unpatched advisories (containment guards)', () => {
         '(dependents, install class, why) before shipping them in the server tree',
     ).toEqual([]);
   });
+
+  it.each(['root', 'mobile'])(
+    '%s: plist stays on 3.x, which has no binary parser (GHSA-rwwr-mcmf-whxp)',
+    (workspace) => {
+      const packages = lockPackages(LOCKFILES.find((l) => l.name === workspace)!.lock);
+      const versions = Object.entries(packages)
+        .filter(([key]) => packageNameOf(key) === 'plist')
+        .map(([, meta]) => meta.version!);
+      expect(versions.length).toBeGreaterThan(0);
+      for (const version of versions) {
+        expect(
+          major(version) === 3 || compareSemver(version, '5.0.1') >= 0,
+          `${workspace}: plist@${version} is neither 3.x (XML only) nor >= 5.0.1 (patched)`,
+        ).toBe(true);
+      }
+    },
+  );
 
   it('root: electron no longer pulls in extract-zip (GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3)', () => {
     const packages = lockPackages(LOCKFILES.find((l) => l.name === 'root')!.lock);
