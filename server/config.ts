@@ -295,7 +295,7 @@ const DEFAULT_ENGINE_DEFAULT_MODELS: Record<string, string> = {
   'claude-code': 'claude-opus-5-5',
   'cursor-agent': 'grok-4.7-high',
   // No `gemini-cli` default — Gemini is RAG-only, not a selectable engine.
-  // Codex: GPT-6.2 Astra is the preferred model when the installed CLI
+  // Codex: GPT-6.3 Astra is the preferred model when the installed CLI
   // advertises it. Older CLIs default to the newest selectable model instead
   // (see buildAuthenticatedModelConfig).
   'codex-cli': CODEX_DEFAULT_MODEL,

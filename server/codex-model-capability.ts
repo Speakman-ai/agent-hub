@@ -49,6 +49,7 @@ import {
  * is empty (see codex-auth.ts).
  */
 export const CODEX_CAPABILITY_MODELS: readonly string[] = [
+  'gpt-6.3-astra',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
   'gpt-6.1-sol',

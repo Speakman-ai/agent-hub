@@ -16,6 +16,7 @@ import { CODEX_AUTO_MODEL } from './codex-auth.js';
 // Mirrors config: the static codex list is the known gated ids, plus one
 // ungated id to cover the pass-through branch.
 const KNOWN = [
+  'gpt-6.3-astra',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
   'gpt-6.1-sol',
@@ -158,11 +159,24 @@ describe('codex-model-capability', () => {
       expect(out).not.toContain('gpt-6-luna');
     });
 
-    it('leads with GPT-6.2 Astra when the CLI advertises it', () => {
+    it('leads with GPT-6.3 Astra when the CLI advertises it', () => {
       const home = join(dir, 'astra');
-      writeCache(home, ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra'], '0.174.0');
+      writeCache(home, ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-astra'], '0.174.0');
       const out = resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home));
       expect(out[0]).toBe(CODEX_DEFAULT_MODEL);
+      expect(out).toEqual([
+        'gpt-6.3-astra',
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6-astra',
+        ...BASELINE,
+      ]);
+    });
+
+    it('leads with GPT-6.2 Astra on a CLI that predates GPT-6.3 Astra', () => {
+      const home = join(dir, 'astra-6.2');
+      writeCache(home, ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra'], '0.174.0');
+      const out = resolveSelectableCodexModels(BASELINE, readCodexModelsCache(home));
       expect(out).toEqual(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', ...BASELINE]);
     });
 
@@ -215,8 +229,8 @@ describe('codex-model-capability', () => {
     }
   });
 
-  it('CODEX_DEFAULT_MODEL is GPT-6.2 Astra, the newest capability-gated model', () => {
-    expect(CODEX_DEFAULT_MODEL).toBe('gpt-6.2-astra');
+  it('CODEX_DEFAULT_MODEL is GPT-6.3 Astra, the newest capability-gated model', () => {
+    expect(CODEX_DEFAULT_MODEL).toBe('gpt-6.3-astra');
     // The default must stay the head of the picker list: capability resolution
     // prepends advertised gated models newest-first, so a default further down
     // would leave the picker's top entry disagreeing with the default.
