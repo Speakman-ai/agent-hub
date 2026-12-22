@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { stripComments } from '../shared/sourceComments.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SKIP = new Set(['node_modules', 'test', 'default-skills', 'data']);
@@ -26,8 +27,10 @@ function sources(dir: string): string[] {
 function broadcastsOf(type: string): { file: string; literal: string }[] {
   const hits: { file: string; literal: string }[] = [];
   for (const file of sources(ROOT)) {
-    const text = readFileSync(file, 'latin1');
+    const raw = readFileSync(file, 'latin1');
     const needle = `type: '${type}'`;
+    if (!raw.includes(needle)) continue;
+    const text = stripComments(file, raw);
     for (let i = text.indexOf(needle); i !== -1; i = text.indexOf(needle, i + 1)) {
       const open = text.lastIndexOf('{', i);
       const close = text.indexOf('}', i);

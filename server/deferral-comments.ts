@@ -13,6 +13,7 @@
  * "temporary") is a judgment call left to the reviewer agent.
  */
 import ts from 'typescript';
+import { commentRanges, scriptKindOf } from '../shared/sourceComments.js';
 
 export interface DeferralPhrase {
   id: string;
@@ -35,26 +36,8 @@ export interface CommentSegment {
 /** One logical comment: a block comment or a run of adjacent line comments. */
 export type LogicalComment = CommentSegment[];
 
-const TS_EXTENSIONS: Record<string, ts.ScriptKind> = {
-  '.ts': ts.ScriptKind.TS,
-  '.mts': ts.ScriptKind.TS,
-  '.cts': ts.ScriptKind.TS,
-  '.tsx': ts.ScriptKind.TSX,
-  '.js': ts.ScriptKind.JS,
-  '.mjs': ts.ScriptKind.JS,
-  '.cjs': ts.ScriptKind.JS,
-  '.jsx': ts.ScriptKind.JSX,
-};
-
-function extensionOf(filePath: string): string {
-  const base = filePath.slice(filePath.lastIndexOf('/') + 1);
-  const dot = base.lastIndexOf('.');
-  return dot <= 0 ? '' : base.slice(dot).toLowerCase();
-}
-
 export function isScannable(filePath: string): boolean {
-  const ext = extensionOf(filePath);
-  return ext in TS_EXTENSIONS;
+  return scriptKindOf(filePath) !== undefined;
 }
 
 function lineStarts(source: string): number[] {
@@ -76,29 +59,6 @@ function lineOf(starts: number[], pos: number): number {
   return lo + 1;
 }
 
-function tsCommentRanges(filePath: string, source: string, kind: ts.ScriptKind): ts.CommentRange[] {
-  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, kind);
-  const seen = new Map<number, ts.CommentRange>();
-  const collect = (ranges: ts.CommentRange[] | undefined) => {
-    for (const r of ranges ?? []) seen.set(r.pos, r);
-  };
-  // Every comment sits in the trivia in front of some token. Leading ranges
-  // cover comments after a line break, trailing ranges the ones on the same
-  // line as the previous token. JSX text has no trivia: its bytes are content.
-  const visit = (node: ts.Node) => {
-    const children = node.getChildren(sf);
-    if (children.length === 0) {
-      if (node.kind === ts.SyntaxKind.JsxText) return;
-      collect(ts.getLeadingCommentRanges(source, node.pos));
-      collect(ts.getTrailingCommentRanges(source, node.pos));
-      return;
-    }
-    for (const child of children) visit(child);
-  };
-  visit(sf);
-  return [...seen.values()].sort((a, b) => a.pos - b.pos);
-}
-
 function stripBlockLine(raw: string, first: boolean, last: boolean): string {
   let s = raw;
   if (first) s = s.replace(/^\/\*+!?/, '');
@@ -115,7 +75,7 @@ function extractTsComments(
   const starts = lineStarts(source);
   const out: LogicalComment[] = [];
   let lastLineComment: { endLine: number; comment: LogicalComment } | null = null;
-  for (const r of tsCommentRanges(filePath, source, kind)) {
+  for (const r of commentRanges(filePath, source, kind)) {
     const raw = source.slice(r.pos, r.end);
     const startLine = lineOf(starts, r.pos);
     if (r.kind === ts.SyntaxKind.SingleLineCommentTrivia) {
@@ -145,8 +105,7 @@ function extractTsComments(
 
 /** Logical comments in a file, or null for an unsupported file type. */
 export function extractComments(filePath: string, source: string): LogicalComment[] | null {
-  const ext = extensionOf(filePath);
-  const kind = TS_EXTENSIONS[ext];
+  const kind = scriptKindOf(filePath);
   if (kind !== undefined) return extractTsComments(filePath, source, kind);
   return null;
 }

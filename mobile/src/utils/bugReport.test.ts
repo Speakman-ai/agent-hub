@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { stripComments } from '@shared/sourceComments';
 
 vi.mock('react-native-view-shot', () => ({
   captureScreen: vi.fn(async () => 'file:///tmp/screenshot.png'),
@@ -77,7 +78,10 @@ describe('resolveBugReportEndpoint', () => {
   // reporting. Vitest can't catch that (Node keeps a live process.env), so we
   // assert the source shape directly.
   it('reads the literal process.env member access so Metro inlines it', () => {
-    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'bugReport.ts'), 'utf8');
+    const src = stripComments(
+      'bugReport.ts',
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'bugReport.ts'), 'utf8'),
+    );
     expect(src).toContain('process.env.EXPO_PUBLIC_BUG_REPORT_ENDPOINT');
     // No aliased / destructured / bracket forms that the transform won't rewrite.
     expect(src).not.toMatch(/=\s*process\.env\b(?!\.EXPO_PUBLIC_BUG_REPORT_ENDPOINT)/);

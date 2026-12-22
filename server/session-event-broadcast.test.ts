@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { buildSessionEventBroadcast } from './session-event-broadcast.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 describe('buildSessionEventBroadcast', () => {
   it('carries the envelope fields the client indexes on', () => {
@@ -57,7 +58,10 @@ describe('buildSessionEventBroadcast', () => {
   it('is the only builder chat.ts uses for session-event broadcasts', () => {
     // Guards against a future hand-rolled `type: 'session-event'` literal
     // slipping back in without a timestamp.
-    const src = readFileSync(new URL('./chat.ts', import.meta.url), 'utf8');
+    const src = stripComments(
+      'chat.ts',
+      readFileSync(new URL('./chat.ts', import.meta.url), 'utf8'),
+    );
     expect(src).not.toMatch(/type:\s*'session-event'/);
     expect(src).toContain('buildSessionEventBroadcast');
   });

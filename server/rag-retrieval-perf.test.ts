@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { describe, it, expect } from 'vitest';
 import { getStmts } from './db.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,7 +28,7 @@ describe('RAG retrieval hot-path', () => {
   });
 
   it('runs wiki-RAG and code-RAG concurrently on each eligible user turn', () => {
-    const src = readFileSync(path.join(here, 'chat.ts'), 'utf8');
+    const src = stripComments('chat.ts', readFileSync(path.join(here, 'chat.ts'), 'utf8'));
     expect(src).toMatch(
       /const \[wikiRag,\s*codeRag\] = await Promise\.all\(\[\s*runWikiHybridRagForUserTurn\(/s,
     );

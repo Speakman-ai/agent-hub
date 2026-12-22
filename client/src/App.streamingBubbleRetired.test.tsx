@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, it, expect } from 'vitest';
+import { stripComments } from '@shared/sourceComments';
 
 /**
  * Regression guard: the legacy heavy grey "cross-agent" streaming bubble was
@@ -20,7 +21,7 @@ import { describe, it, expect } from 'vitest';
  * the original bug and prevents the bubble from being reintroduced.
  */
 const here = dirname(fileURLToPath(import.meta.url));
-const appSource = readFileSync(join(here, 'App.tsx'), 'utf8');
+const appSource = stripComments('App.tsx', readFileSync(join(here, 'App.tsx'), 'utf8'));
 
 describe('retired web cross-agent streaming bubble', () => {
   it('App.jsx no longer gates rendering on streamingAgent.agentId !== activeAgentId', () => {

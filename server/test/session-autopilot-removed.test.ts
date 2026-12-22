@@ -12,6 +12,7 @@ import { fileURLToPath } from 'url';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { createProject, createAgent, getRequest } from './helpers.js';
 import type { RouteDeps } from '../types.js';
+import { stripComments } from '../../shared/sourceComments.js';
 
 const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -90,7 +91,10 @@ describe('retired autopilot session mode', () => {
 
 describe('boot wiring', () => {
   it('does not start the mainline reconciler or deploy watcher', () => {
-    const index = readFileSync(path.join(SERVER_DIR, 'index.ts'), 'utf8');
+    const index = stripComments(
+      'index.ts',
+      readFileSync(path.join(SERVER_DIR, 'index.ts'), 'utf8'),
+    );
     expect(index).not.toMatch(/MainlineDeployWatcher|mainline-reconciler|MainlineSlot/);
     for (const mod of [
       'autopilot-mainline-reconciler.ts',

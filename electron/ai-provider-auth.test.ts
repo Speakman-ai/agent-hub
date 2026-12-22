@@ -14,6 +14,7 @@ import {
 } from './ai-provider-auth.js';
 import { createAiProviderStore, type AiProviderStore } from './ai-provider-store.js';
 import { fakeCipher } from './test/fake-key-cipher.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ANTHROPIC_KEY = 'sk-ant-api03-anthropicsecret0123456789abcdef';
@@ -353,6 +354,19 @@ describe('getProviderForUse', () => {
   });
 });
 
+type SourceFile = { name: string; text: string };
+
+/** Files whose code (not comments) matches. */
+function filesWithCode(sources: SourceFile[], pattern: RegExp): string[] {
+  return sources
+    .filter(({ name, text }) => pattern.test(text) && pattern.test(stripComments(name, text)))
+    .map(({ name }) => name)
+    .sort();
+}
+
+const REVEAL_KEY = /\brevealKey\(/;
+const AUTH_HEADER = /x-goog-api-key|anthropic-version/i;
+
 describe('secrets', () => {
   it('scrubs the key and key-shaped strings', () => {
     const out = scrubSecrets(`bad ${OPENAI_KEY} and AIzaSyAnotherKey12345 Bearer abc`, OPENAI_KEY);
@@ -367,20 +381,39 @@ describe('secrets', () => {
   });
 
   it('decrypts keys and builds auth headers only in ai-provider-auth.ts', () => {
-    const sources = readdirSync(here).filter(
-      (f) => /\.(ts|cjs|js)$/.test(f) && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'),
-    );
-    const callers = sources.filter((f) =>
-      readFileSync(path.join(here, f), 'utf8').includes('revealKey('),
-    );
+    const sources = readdirSync(here)
+      .filter((f) => /\.(ts|cjs|js)$/.test(f) && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'))
+      .map((name) => ({ name, text: readFileSync(path.join(here, name), 'utf8') }));
     // The store defines it; only the auth module calls it.
-    expect(callers.sort()).toEqual(['ai-provider-auth.ts', 'ai-provider-store.ts']);
-    const headerBuilders = sources.filter((f) =>
-      /x-goog-api-key|anthropic-version/.test(readFileSync(path.join(here, f), 'utf8')),
-    );
-    expect(headerBuilders).toEqual(['ai-provider-auth.ts']);
-    const store = readFileSync(path.join(here, 'ai-provider-store.ts'), 'utf8');
-    expect(store.match(/revealKey\(/g)).toHaveLength(1);
+    expect(filesWithCode(sources, REVEAL_KEY)).toEqual([
+      'ai-provider-auth.ts',
+      'ai-provider-store.ts',
+    ]);
+    expect(filesWithCode(sources, AUTH_HEADER)).toEqual(['ai-provider-auth.ts']);
+    const store = sources.find((s) => s.name === 'ai-provider-store.ts')!;
+    expect(stripComments(store.name, store.text).match(/revealKey\(/g)).toHaveLength(1);
+  });
+
+  it('the header and key guard ignores comments', () => {
+    const text = [
+      '// The gateway sends `anthropic-version` and calls revealKey(provider).',
+      '/** Gemini takes x-goog-api-key instead. */',
+      'export const adapter = 1; // not revealKey()',
+    ].join('\n');
+    const sources = [{ name: 'ai-model-adapters.ts', text }];
+    expect(filesWithCode(sources, AUTH_HEADER)).toEqual([]);
+    expect(filesWithCode(sources, REVEAL_KEY)).toEqual([]);
+  });
+
+  it.each([
+    ["const h = { 'anthropic-version': v };", AUTH_HEADER],
+    ['headers.set("x-goog-api-key", key);', AUTH_HEADER],
+    ['headers[`x-goog-api-key`] = key; // a comment too', AUTH_HEADER],
+    ['const key = store.revealKey(provider);', REVEAL_KEY],
+  ])('the header and key guard flags code in another file: %s', (text, pattern) => {
+    expect(filesWithCode([{ name: 'ai-model-adapters.ts', text }], pattern)).toEqual([
+      'ai-model-adapters.ts',
+    ]);
   });
 });
 

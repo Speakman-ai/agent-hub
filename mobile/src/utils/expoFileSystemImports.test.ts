@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { stripComments } from '@shared/sourceComments';
 
 // The main `expo-file-system` module still exports the old function API
 // (`readAsStringAsync`, `writeAsStringAsync`, ...), but every one of them
@@ -39,7 +40,9 @@ describe('expo-file-system imports', () => {
     const files = [...sourceFiles(path.join(mobileRoot, 'src')), path.join(mobileRoot, 'App.tsx')];
     const offenders: string[] = [];
     for (const file of files) {
-      const src = readFileSync(file, 'utf8');
+      const raw = readFileSync(file, 'utf8');
+      if (!raw.includes('expo-file-system')) continue;
+      const src = stripComments(file, raw);
       // Namespace bindings: `import * as X from`, `const X = ... import(...)`,
       // and `const X = ... require(...)` of the main module.
       const bindings = [

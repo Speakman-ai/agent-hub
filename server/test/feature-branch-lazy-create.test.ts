@@ -9,10 +9,14 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import { stripComments } from '../../shared/sourceComments.js';
 
 describe('feature branch lazy creation contract', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const boardSrc = readFileSync(path.resolve(here, '..', 'routes', 'board.ts'), 'utf8');
+  const boardSrc = stripComments(
+    'board.ts',
+    readFileSync(path.resolve(here, '..', 'routes', 'board.ts'), 'utf8'),
+  );
   const indexSrc = readFileSync(path.resolve(here, '..', 'index.ts'), 'utf8');
 
   it('does not create the remote branch while saving feature settings', () => {

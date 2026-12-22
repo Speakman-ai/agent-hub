@@ -28,6 +28,7 @@ import {
   type DebugBrowserSession,
   type TabView,
 } from './debug-browser.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -377,7 +378,7 @@ describe('favicons', () => {
   });
 
   it('main fetches favicons through the browser partition', () => {
-    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    const main = stripComments('main.ts', readFileSync(path.join(here, 'main.ts'), 'utf8'));
     expect(main).toMatch(
       /\.fromPartition\(DEBUG_BROWSER_PARTITION\)\s*\.fetch\(u, \{ credentials: 'omit', redirect: 'error', signal: init\.signal \}\)/,
     );
@@ -505,7 +506,7 @@ describe('the browser profile', () => {
   });
 
   it('main injects no Hub credentials into any browser session', () => {
-    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    const main = stripComments('main.ts', readFileSync(path.join(here, 'main.ts'), 'utf8'));
     expect(main.match(/[\w.]+\.webRequest\.onBeforeSendHeaders/g) ?? []).toEqual([]);
     expect(main).toContain('session.fromPartition(DEBUG_BROWSER_PARTITION)');
   });

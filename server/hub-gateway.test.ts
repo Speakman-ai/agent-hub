@@ -41,6 +41,7 @@ import type { HubGatewayDeps } from './hub-gateway.js';
 import { getStmts } from './db.js';
 import { holdLocalForward } from './local-forward-hold.js';
 import { dispatchProjectSession, type SessionDispatchDeps } from './routes/session-dispatch.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const HUB_A = 'https://a.example.com';
 const HUB_B = 'https://b.example.com';
@@ -1875,7 +1876,9 @@ describe('file bodies', () => {
       /(?:router|app)\.(post|put|patch)\(\s*'([^']+)',\s*(?:[^,]*,\s*)?express\.raw/g;
     const found: Array<[string, string]> = [];
     for (const file of sources) {
-      for (const m of readFileSync(file, 'utf8').matchAll(RAW_ROUTE_RE)) {
+      const text = readFileSync(file, 'utf8');
+      if (!text.includes('express.raw')) continue;
+      for (const m of stripComments(file, text).matchAll(RAW_ROUTE_RE)) {
         found.push([m[1].toUpperCase(), m[2].replace(/:[A-Za-z]+/g, 'x')]);
       }
     }

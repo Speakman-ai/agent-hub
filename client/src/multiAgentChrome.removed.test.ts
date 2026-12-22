@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { stripComments } from '@shared/sourceComments';
 
 // Multi-agent sessions exist only for the Finalize reviewer, so neither web
 // (and the desktop app, which renders it) nor mobile may offer UI to create,
@@ -37,7 +38,11 @@ describe('multi-agent and conference-room UI is gone', () => {
 
   for (const [label, pattern] of FORBIDDEN) {
     it(`has no ${label}`, () => {
-      const hits = files.filter((f) => pattern.test(readFileSync(f, 'utf8')));
+      const hits = files.filter((f) => {
+        const text = readFileSync(f, 'utf8');
+        // Only parse a file whose raw text already matches.
+        return pattern.test(text) && pattern.test(stripComments(f, text));
+      });
       expect(hits.map((f) => path.relative(root, f))).toEqual([]);
     });
   }

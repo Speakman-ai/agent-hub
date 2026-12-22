@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { stripComments } from '@shared/sourceComments';
 
 // Tailwind's stock gray and slate steps are blue-tinted. The client's grays
 // come from the neutral theme variables, so these must not come back as
@@ -42,7 +43,12 @@ describe('client grays', () => {
     const root = path.resolve(__dirname, '..');
     const hits: string[] = [];
     for (const file of sources(root)) {
-      const text = readFileSync(file, 'utf8');
+      const raw = readFileSync(file, 'utf8');
+      const text = file.endsWith('.css')
+        ? raw.replace(/\/\*[\s\S]*?\*\//g, '')
+        : /#[0-9a-fA-F]{6}\b|rgba?\(/.test(raw)
+          ? stripComments(file, raw)
+          : '';
       for (const m of text.matchAll(/#([0-9a-fA-F]{6})\b/g)) {
         if (BLUE_GRAY_HEX.includes(m[1].toLowerCase())) hits.push(`${file}: ${m[0]}`);
       }

@@ -7,6 +7,7 @@ import {
   mainWindowUrl,
   shouldQuitWhenAllWindowsClosed,
 } from './main-window-url.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,7 +29,7 @@ describe('main window URL', () => {
   });
 
   it('ignores a saved remote-mode connection: main never reads it to load the window', () => {
-    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    const main = stripComments('main.ts', readFileSync(path.join(here, 'main.ts'), 'utf8'));
     expect(main).not.toMatch(/mode\s*===\s*'remote'/);
     expect(main).not.toContain('remoteUrl');
     expect(main).not.toContain("'get-connection-config'");
@@ -53,7 +54,7 @@ describe('quitting when all windows close', () => {
   });
 
   it('main runs the migration, with its hidden window, before the main window counts', () => {
-    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    const main = stripComments('main.ts', readFileSync(path.join(here, 'main.ts'), 'utf8'));
     const migration = main.indexOf('await runRemoteModeMigration()');
     const created = main.indexOf('mainWindowCreated = true;');
     expect(migration).toBeGreaterThan(-1);

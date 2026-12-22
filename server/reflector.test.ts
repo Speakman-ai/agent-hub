@@ -54,6 +54,7 @@ import type { AppConfig, Project } from './types.js';
 import { readFileSync as readFile } from 'fs';
 import { MEMORY_FILE, mutateMemory, recordInjectedMemoryEntries } from './memory-entries.js';
 import { readMemoryProposals, reviewMemoryProposal } from './memory-proposals.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const PROJECT_ID = 'proj';
 const SESSION_ID = 'sess-1';
@@ -392,9 +393,10 @@ describe('reflector', () => {
   });
 
   it('the reflector module never reaches the memory applier or writes MEMORY.md', () => {
-    const src = readFile(path.join(__dirname, 'reflector.ts'), 'utf-8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/^\s*\/\/.*$/gm, '');
+    const src = stripComments(
+      'reflector.ts',
+      readFile(path.join(__dirname, 'reflector.ts'), 'utf-8'),
+    );
     for (const forbidden of [
       'applyMemoryDeltas',
       'mutateMemory',
