@@ -102,6 +102,8 @@ import {
 import {
   compileGithubWorkflowResumeRun,
   parseGithubRunMarker,
+  describeGithubRunOutcome,
+  type GithubRunResult,
   parseReleaseVersionMarker,
   type GithubWorkflowStepSpec,
 } from './github-workflow-step.js';
@@ -1267,6 +1269,7 @@ export async function runDeployment(
 
       let outcome: StepRunOutcome | null = null;
       let stepLossRetries = 0;
+      let lastGithubRun: GithubRunResult | null = null;
       let budgetExpiredBeforeStep = false;
       let reacquireError: string | null = null;
       let resuming = ctx.recovering === true && stepRow.status === 'running';
@@ -1307,7 +1310,10 @@ export async function runDeployment(
           active,
           (line) => {
             const githubRun = parseGithubRunMarker([line]);
-            if (githubRun) setDeploymentStepGithubRun(stepRow.id, githubRun);
+            if (githubRun) {
+              lastGithubRun = githubRun;
+              setDeploymentStepGithubRun(stepRow.id, githubRun);
+            }
           },
           redactOutput,
         );
@@ -1408,8 +1414,14 @@ export async function runDeployment(
       // page can link the dispatched GitHub Actions run whether it passed or not.
       const githubRun = parseGithubRunMarker(outcome.tail);
       if (githubRun) {
+        lastGithubRun = githubRun;
         setDeploymentStepGithubRun(stepRow.id, githubRun);
       }
+      // What GitHub itself reported for the dispatched run, so a failed or
+      // timed-out step names the failing job and links it instead of hiding it.
+      const githubRunNote = describeGithubRunOutcome(lastGithubRun);
+      const withGithubRun = (message: string): string =>
+        githubRunNote ? `${message}; ${githubRunNote}` : message;
 
       // A successful release workflow prints the published tag; record it on the
       // deployment so the UI / emails show `v2.31.18` instead of the commit SHA.
@@ -1421,11 +1433,13 @@ export async function runDeployment(
       if (outcome.timedOut) {
         updateDeploymentStepStatus(stepRow.id, 'error', {
           exitCode: outcome.exitCode,
-          error: `step timed out (deployment ${envConfig.timeoutMinutes}m budget)`,
+          error: withGithubRun(`step timed out (deployment ${envConfig.timeoutMinutes}m budget)`),
         });
         emitDeploymentUpdate(deps, projectId, deploymentId);
         failure = {
-          error: `timed out after ${envConfig.timeoutMinutes}m on step "${stepCfg.name}"`,
+          error: withGithubRun(
+            `timed out after ${envConfig.timeoutMinutes}m on step "${stepCfg.name}"`,
+          ),
         };
         failedAtOrder = stepRow.step_order;
         break;
@@ -1456,7 +1470,7 @@ export async function runDeployment(
 
       const detail = outcome.spawnError
         ? `failed to spawn: ${outcome.spawnError}`
-        : `exited ${outcome.exitCode}${outcome.tail.length ? `\n${outcome.tail.join('\n')}` : ''}`;
+        : `${withGithubRun(`exited ${outcome.exitCode}`)}${outcome.tail.length ? `\n${outcome.tail.join('\n')}` : ''}`;
       updateDeploymentStepStatus(stepRow.id, 'error', {
         exitCode: outcome.exitCode,
         error: lastRunnerLoss
@@ -1464,7 +1478,9 @@ export async function runDeployment(
           : detail,
       });
       emitDeploymentUpdate(deps, projectId, deploymentId);
-      failure = { error: `step "${stepCfg.name}" failed (exit ${outcome.exitCode})` };
+      failure = {
+        error: withGithubRun(`step "${stepCfg.name}" failed (exit ${outcome.exitCode})`),
+      };
       failedAtOrder = stepRow.step_order;
       break;
     }
