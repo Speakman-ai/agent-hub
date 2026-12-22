@@ -25,7 +25,7 @@ vi.mock('./session-ownership.js', () => ({ setSessionOwner: mocks.setSessionOwne
 const broadcastSessionCreated = vi.hoisted(() => vi.fn());
 vi.mock('./session-checkpoint-rewind.js', () => ({ broadcastSessionCreated }));
 vi.mock('./effective-model.js', () => ({
-  resolveEffectiveEngineAndModel: () => ({ engine: 'claude-code', model: 'claude-opus-5-5' }),
+  resolveEffectiveEngineAndModel: () => ({ engine: 'claude-code', model: 'claude-opus-5-6' }),
 }));
 vi.mock('./project-paths.js', () => ({ resolveWorkspaceSkillsDir: () => '/tmp/skills' }));
 

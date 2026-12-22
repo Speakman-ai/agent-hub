@@ -172,7 +172,7 @@ describe('model vs installed CLI version', () => {
   it('reports the CLI version error once, not as a context-length error, and gates the next turn', async () => {
     // A model with no known minimum: the CLI's own error is the first signal.
     probe.mockResolvedValue('2.1.281');
-    const { handleChat, sessionId } = setup('claude-opus-5-5');
+    const { handleChat, sessionId } = setup('claude-opus-5-6');
     await handleChat(null, { type: 'chat', agentId, sessionId, content: 'hello' });
     await waitFor(() => procs.length > 0);
     const proc = procs[0];
@@ -206,7 +206,7 @@ describe('model vs installed CLI version', () => {
     async (_label, retriesSoFar) => {
       // 2.1.500 matches the transient "500" pattern once the text is rewritten.
       probe.mockResolvedValue(null);
-      const { handleChat, sessionId } = setup('claude-opus-5-5');
+      const { handleChat, sessionId } = setup('claude-opus-5-6');
       await handleChat(null, {
         type: 'chat',
         agentId,
@@ -243,7 +243,7 @@ describe('model vs installed CLI version', () => {
   it('keeps a successful reply that quotes the version error', async () => {
     // Someone asks what the error means; the answer quotes it on a clean exit.
     probe.mockResolvedValue('2.1.281');
-    const { handleChat, sessionId } = setup('claude-opus-5-5');
+    const { handleChat, sessionId } = setup('claude-opus-5-6');
     await handleChat(null, { type: 'chat', agentId, sessionId, content: 'what does it mean?' });
     await waitFor(() => procs.length > 0);
     const reply = `The CLI said: "${VERSION_ERROR}" so it needs an update.`;
@@ -280,7 +280,7 @@ describe('system notices are never user turns', () => {
     ['a notice with an emoji', '⚠️ **Preview stopped.** The dev server exited 🛑'],
   ])('refuses %s copied from far back in a long session', async (_label, notice) => {
     probe.mockResolvedValue(null);
-    const { handleChat, sessionId } = setup('claude-opus-5-5');
+    const { handleChat, sessionId } = setup('claude-opus-5-6');
     const add = (role: string, content: string) =>
       getStmts().addMessage.run(
         randomUUID(),
@@ -316,7 +316,7 @@ describe('system notices are never user turns', () => {
 
   it('refuses a user message that only repeats a turn-error notice', async () => {
     probe.mockResolvedValue(null);
-    const { handleChat, sessionId } = setup('claude-opus-5-5');
+    const { handleChat, sessionId } = setup('claude-opus-5-6');
     const notice = buildTurnErrorHaltNotice(VERSION_ERROR, 0);
     getStmts().addMessage.run(
       randomUUID(),
@@ -350,7 +350,7 @@ describe('system notices are never user turns', () => {
 
   it('still sends a message that quotes the notice inside the person’s own words', async () => {
     probe.mockResolvedValue(null);
-    const { handleChat, sessionId } = setup('claude-opus-5-5');
+    const { handleChat, sessionId } = setup('claude-opus-5-6');
     const notice = buildTurnErrorHaltNotice(VERSION_ERROR, 0);
     getStmts().addMessage.run(
       randomUUID(),
@@ -377,7 +377,7 @@ describe('system notices are never user turns', () => {
 
   it('refuses a queued-message edit into a notice, so the drain runs the original', async () => {
     probe.mockResolvedValue(null);
-    const { handleChat, sessionId } = setup('claude-opus-5-5');
+    const { handleChat, sessionId } = setup('claude-opus-5-6');
     const notice = buildTurnErrorHaltNotice(VERSION_ERROR, 0);
     getStmts().addMessage.run(
       randomUUID(),
@@ -444,7 +444,7 @@ describe('system notices are never user turns', () => {
       agentId,
       'Gate',
       'claude-code',
-      'claude-opus-5-5',
+      'claude-opus-5-6',
       1,
       0,
       1,
@@ -471,7 +471,7 @@ describe('system notices are never user turns', () => {
           agentId,
           'Gate',
           'claude-code',
-          'claude-opus-5-5',
+          'claude-opus-5-6',
           1,
           0,
           1,

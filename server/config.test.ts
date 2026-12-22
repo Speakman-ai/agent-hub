@@ -417,25 +417,25 @@ describe('config.ts — claude-code model defaults', () => {
     return (await import('./config.js')).default;
   }
 
-  it('offers claude-opus-5-5 as a selectable claude-code model', async () => {
-    // Regression: Claude Opus 5.5 (API id `claude-opus-5-5`) is Anthropic's flagship
+  it('offers claude-opus-5-6 as a selectable claude-code model', async () => {
+    // Regression: Claude Opus 5.6 (API id `claude-opus-5-6`) is Anthropic's flagship
     // Opus model and must be selectable, otherwise PUT /api/sessions/:id/model
     // rejects it as invalid.
     const cfg = await importDefaults();
-    expect(cfg.engineValidModels['claude-code']).toContain('claude-opus-5-5');
-    expect(cfg.allValidModels).toContain('claude-opus-5-5');
+    expect(cfg.engineValidModels['claude-code']).toContain('claude-opus-5-6');
+    expect(cfg.allValidModels).toContain('claude-opus-5-6');
   });
 
-  it('lists claude-opus-5-5 first as the flagship claude-code option', async () => {
+  it('lists claude-opus-5-6 first as the flagship claude-code option', async () => {
     const cfg = await importDefaults();
-    expect(cfg.engineValidModels['claude-code'][0]).toBe('claude-opus-5-5');
+    expect(cfg.engineValidModels['claude-code'][0]).toBe('claude-opus-5-6');
   });
 
-  it('defaults claude-code to claude-opus-5-5', async () => {
-    // Regression: claude-opus-5-5 is the configured claude-code + top-level default.
+  it('defaults claude-code to claude-opus-5-6', async () => {
+    // Regression: claude-opus-5-6 is the configured claude-code + top-level default.
     const cfg = await importDefaults();
-    expect(cfg.engineDefaultModels['claude-code']).toBe('claude-opus-5-5');
-    expect(cfg.defaultModel).toBe('claude-opus-5-5');
+    expect(cfg.engineDefaultModels['claude-code']).toBe('claude-opus-5-6');
+    expect(cfg.defaultModel).toBe('claude-opus-5-6');
   });
 
   it('offers claude-fable-5-2 as a selectable claude-code model and retires older Fable ids', async () => {
@@ -453,13 +453,13 @@ describe('config.ts — claude-code model defaults', () => {
     expect(cfg.engineValidModels['claude-code']).toContain(cfg.engineDefaultModels['claude-code']);
   });
 
-  it('offers claude-sonnet-5-5 and drops the retired Sonnet and Opus ids', async () => {
-    // Sonnet 5.5 replaces Sonnet 5 as the selectable Sonnet-tier option, and the
+  it('offers claude-sonnet-5-6 and drops the retired Sonnet and Opus ids', async () => {
+    // Sonnet 5.6 replaces Sonnet 5 as the selectable Sonnet-tier option, and the
     // older Opus ids are no longer offered. Retired ids must stay out of the
     // allowlist or the picker offers models we no longer use.
     const cfg = await importDefaults();
-    expect(cfg.engineValidModels['claude-code']).toContain('claude-sonnet-5-5');
-    expect(cfg.allValidModels).toContain('claude-sonnet-5-5');
+    expect(cfg.engineValidModels['claude-code']).toContain('claude-sonnet-5-6');
+    expect(cfg.allValidModels).toContain('claude-sonnet-5-6');
     for (const retired of [
       'claude-sonnet-5',
       'claude-sonnet-4-6',
@@ -472,16 +472,16 @@ describe('config.ts — claude-code model defaults', () => {
     }
   });
 
-  it('defaults claude-code to Sonnet 5.5 for workflow-mode and Opus 5.5 for dev-mode', async () => {
+  it('defaults claude-code to Sonnet 5.6 for workflow-mode and Opus 5.6 for dev-mode', async () => {
     // Mode-aware default: workflow (no-code) projects run the lighter Sonnet,
-    // dev/code projects run Opus 5.5. Both ids must stay selectable so the
+    // dev/code projects run Opus 5.6. Both ids must stay selectable so the
     // resolved default is not filtered out downstream.
     const cfg = await importDefaults();
     const modeDefaults = cfg.engineModeDefaultModels['claude-code'];
-    expect(modeDefaults?.workflow).toBe('claude-sonnet-5-5');
-    expect(modeDefaults?.dev).toBe('claude-opus-5-5');
-    expect(cfg.engineValidModels['claude-code']).toContain('claude-sonnet-5-5');
-    expect(cfg.engineValidModels['claude-code']).toContain('claude-opus-5-5');
+    expect(modeDefaults?.workflow).toBe('claude-sonnet-5-6');
+    expect(modeDefaults?.dev).toBe('claude-opus-5-6');
+    expect(cfg.engineValidModels['claude-code']).toContain('claude-sonnet-5-6');
+    expect(cfg.engineValidModels['claude-code']).toContain('claude-opus-5-6');
   });
 });
 

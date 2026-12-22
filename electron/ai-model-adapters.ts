@@ -104,6 +104,20 @@ function anthropicFinish(reason: unknown): AiFinishReason {
   }
 }
 
+/**
+ * Claude 4.7 and later (Haiku 5.5, Sonnet 5.6 and Opus 5.6 included) refuse
+ * any temperature other than 1 under API version 2023-06-01, never take
+ * top_k, and refuse all sampling parameters under newer versions, so they get
+ * none. Matches family-major[-minor] ids, with or without a dated snapshot.
+ */
+export function anthropicRejectsSampling(model: string): boolean {
+  const m = /^claude-(?:opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(model);
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = m[2] === undefined ? 0 : Number(m[2]);
+  return major > 4 || (major === 4 && minor >= 7);
+}
+
 export const anthropicAdapter: ProviderAdapter = {
   build(req, { baseUrl, model }) {
     // Thinking is left at the model's default: some models refuse
@@ -116,7 +130,9 @@ export const anthropicAdapter: ProviderAdapter = {
     };
     if (req.system) body.system = req.system;
     if (req.stop?.length) body.stop_sequences = req.stop;
-    if (req.temperature !== undefined) body.temperature = Math.min(req.temperature, 1);
+    if (req.temperature !== undefined && !anthropicRejectsSampling(model)) {
+      body.temperature = Math.min(req.temperature, 1);
+    }
     return { url: `${baseUrl}/messages`, headers: { ...SSE_HEADERS }, body };
   },
   decoder() {

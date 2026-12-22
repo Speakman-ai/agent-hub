@@ -47,13 +47,13 @@ describe('runReleaseDigestModel', () => {
       expect.objectContaining({
         userId: 'user-1',
         preferred: 'claude-code',
-        preferredModel: 'claude-sonnet-5-5',
+        preferredModel: 'claude-sonnet-5-6',
       }),
     );
     expect(runFailover).toHaveBeenCalledWith(
       expect.objectContaining({
         engine: 'claude-code',
-        model: 'claude-sonnet-5-5',
+        model: 'claude-sonnet-5-6',
         prompt: 'facts',
         systemPrompt: RELEASE_DIGEST_SYSTEM_PROMPT,
         claudePermissionMode: 'default',
@@ -78,7 +78,7 @@ describe('runReleaseDigestModel', () => {
         },
       ),
     ).rejects.toThrow(
-      'Release digest generation failed on claude-code (claude-sonnet-5-5): rate limited',
+      'Release digest generation failed on claude-code (claude-sonnet-5-6): rate limited',
     );
   });
 

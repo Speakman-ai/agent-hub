@@ -22,11 +22,11 @@ const view: {
 // The app context's picker wiring: state, the selection queue and the row sync.
 function Picker() {
   const [sessions, setSessions] = React.useState<Row[]>([
-    { id: 'A', engine: 'claude-code', model: 'claude-opus-5-5' },
+    { id: 'A', engine: 'claude-code', model: 'claude-opus-5-6' },
     { id: 'B', engine: 'codex-cli', model: 'gpt-6-astra' },
   ]);
   const [sessionEngine, setSessionEngine] = React.useState('claude-code');
-  const [sessionModel, setSessionModel] = React.useState('claude-opus-5-5');
+  const [sessionModel, setSessionModel] = React.useState('claude-opus-5-6');
   const [activeSessionId, setActiveSessionId] = React.useState('A');
   const activeSessionIdRef = React.useRef<string | null>(activeSessionId);
   activeSessionIdRef.current = activeSessionId;

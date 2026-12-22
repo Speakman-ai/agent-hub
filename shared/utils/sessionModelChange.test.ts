@@ -10,7 +10,7 @@ interface Call {
 
 /** Model the engine route's reset of a model the new engine cannot run. */
 const ENGINE_DEFAULTS: Record<string, string> = {
-  'claude-code': 'claude-opus-5-5',
+  'claude-code': 'claude-opus-5-6',
   'codex-cli': 'gpt-6-astra',
   'grok-cli': 'grok-4.7',
 };
@@ -18,11 +18,11 @@ const ENGINE_DEFAULTS: Record<string, string> = {
 /** Picker refs and session rows; every save waits until the test answers it. */
 function harness(sessionId: string | null) {
   const activeSessionIdRef = { current: sessionId };
-  const sessionModelRef = { current: 'claude-opus-5-5' };
+  const sessionModelRef = { current: 'claude-opus-5-6' };
   const sessionEngineRef = { current: 'claude-code' };
   const rows = new Map<string, { model: string; engine: string }>([
-    ['A', { model: 'claude-opus-5-5', engine: 'claude-code' }],
-    ['B', { model: 'claude-sonnet-5-5', engine: 'claude-code' }],
+    ['A', { model: 'claude-opus-5-6', engine: 'claude-code' }],
+    ['B', { model: 'claude-sonnet-5-6', engine: 'claude-code' }],
   ]);
   const calls: Call[] = [];
   const notify = vi.fn();
@@ -73,7 +73,7 @@ describe('session selection', () => {
     expect(h.picker().model).toBe('claude-fable-5-2');
     await h.answer('claude-fable-5-2', false, 'Claude Code 2.1.281 can’t run it');
     await p;
-    expect(h.picker().model).toBe('claude-opus-5-5');
+    expect(h.picker().model).toBe('claude-opus-5-6');
     expect(h.notify).toHaveBeenCalledWith(expect.stringContaining('2.1.281'));
   });
 
@@ -94,7 +94,7 @@ describe('session selection', () => {
     // Haiku was replaced before it was sent: only Fable goes out.
     await h.answer('claude-fable-5-2', false);
     await Promise.all([haiku, fable]);
-    expect(h.picker().model).toBe('claude-opus-5-5');
+    expect(h.picker().model).toBe('claude-opus-5-6');
 
     const haiku2 = h.changeModel('claude-haiku-5-5');
     await flush();
@@ -112,13 +112,13 @@ describe('session selection', () => {
     const a = h.changeModel('claude-fable-5-2');
     await flush();
     const b = h.changeModel('claude-haiku-5-5');
-    const c = h.changeModel('claude-sonnet-5-5');
+    const c = h.changeModel('claude-sonnet-5-6');
     await h.answer('claude-fable-5-2');
-    await h.answer('claude-sonnet-5-5');
+    await h.answer('claude-sonnet-5-6');
     await Promise.all([a, b, c]);
-    expect(h.calls.map((x) => x.value)).toEqual(['claude-fable-5-2', 'claude-sonnet-5-5']);
-    expect(h.picker().model).toBe('claude-sonnet-5-5');
-    expect(h.rows.get('A')!.model).toBe('claude-sonnet-5-5');
+    expect(h.calls.map((x) => x.value)).toEqual(['claude-fable-5-2', 'claude-sonnet-5-6']);
+    expect(h.picker().model).toBe('claude-sonnet-5-6');
+    expect(h.rows.get('A')!.model).toBe('claude-sonnet-5-6');
   });
 
   it('a refusal after switching sessions leaves the new session’s picker alone', async () => {
@@ -126,11 +126,11 @@ describe('session selection', () => {
     const p = h.changeModel('claude-fable-5-2');
     await flush();
     h.activeSessionIdRef.current = 'B';
-    h.sessionModelRef.current = 'claude-sonnet-5-5';
+    h.sessionModelRef.current = 'claude-sonnet-5-6';
     await h.answer('claude-fable-5-2', false);
     await p;
-    expect(h.picker().model).toBe('claude-sonnet-5-5');
-    expect(h.rows.get('A')!.model).toBe('claude-opus-5-5');
+    expect(h.picker().model).toBe('claude-sonnet-5-6');
+    expect(h.rows.get('A')!.model).toBe('claude-opus-5-6');
     expect(h.notify).toHaveBeenCalledTimes(1);
   });
 
@@ -168,7 +168,7 @@ describe('session selection', () => {
     expect(h.picker()).toEqual({ model: 'gpt-6-astra', engine: 'codex-cli' });
     await h.answer('codex-cli', false);
     await engine;
-    expect(h.picker()).toEqual({ model: 'claude-opus-5-5', engine: 'claude-code' });
+    expect(h.picker()).toEqual({ model: 'claude-opus-5-6', engine: 'claude-code' });
     expect(h.notify).toHaveBeenCalledTimes(1);
   });
 
@@ -198,7 +198,7 @@ describe('session selection', () => {
     'a refusal (%s) after another client changed the session shows that change',
     async (_code, external) => {
       const h = harness('A');
-      h.observeSessions([{ id: 'A', model: 'claude-opus-5-5', engine: 'claude-code' }]);
+      h.observeSessions([{ id: 'A', model: 'claude-opus-5-6', engine: 'claude-code' }]);
       const fable = h.changeModel('claude-fable-5-2');
       await flush();
       // Another client's change arrives as a session update while Fable waits.
@@ -211,7 +211,7 @@ describe('session selection', () => {
 
   it('a render still showing older rows does not undo a newer answer', async () => {
     const h = harness('A');
-    const initial = [{ id: 'A', model: 'claude-opus-5-5', engine: 'claude-code' }];
+    const initial = [{ id: 'A', model: 'claude-opus-5-6', engine: 'claude-code' }];
     h.observeSessions(initial);
     const haiku = h.changeModel('claude-haiku-5-5');
     await h.answer('claude-haiku-5-5');

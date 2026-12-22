@@ -1,5 +1,6 @@
 import {
   anthropicAdapter,
+  anthropicRejectsSampling,
   geminiAdapter,
   geminiCompletionThinking,
   openAiAdapter,
@@ -69,6 +70,44 @@ describe('Anthropic adapter', () => {
       temperature: 1,
       stream: true,
     });
+  });
+
+  it.each([
+    'claude-haiku-5-5',
+    'claude-haiku-5-5-20261015',
+    'claude-sonnet-5-5',
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6-20261021',
+    'claude-opus-4-7',
+    'claude-fable-5-2',
+    'claude-opus-6',
+  ])('omits temperature for %s, which rejects sampling parameters', (model) => {
+    const call = anthropicAdapter.build(
+      { ...REQ, purpose: 'edit', temperature: 0.2 },
+      { baseUrl: 'https://api.anthropic.com/v1', model },
+    );
+    const body = call.body as Record<string, unknown>;
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('top_p');
+    expect(body).not.toHaveProperty('top_k');
+  });
+
+  it('keeps temperature for models before 4.7, which accept a range', () => {
+    for (const model of [
+      'claude-haiku-4-5',
+      'claude-opus-4-6',
+      'claude-sonnet-4-6',
+      'claude-sonnet-4-20250514',
+      'claude-3-5-sonnet-20241022',
+    ]) {
+      expect(anthropicRejectsSampling(model)).toBe(false);
+    }
+    const call = anthropicAdapter.build(REQ, {
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-sonnet-4-6',
+    });
+    expect((call.body as Record<string, unknown>).temperature).toBe(1);
   });
 
   const STREAM = [

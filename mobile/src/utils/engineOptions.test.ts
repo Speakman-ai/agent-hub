@@ -77,18 +77,18 @@ describe('mobile engine picker constants', () => {
     expect(models).not.toContain('gpt-5.2-codex');
     expect(models).not.toContain('gpt-5.1-codex-max');
   });
-  it('exposes claude-opus-5-5 first for claude-code with an Opus 5.5 label', () => {
-    // Regression: Claude Opus 5.5 (claude-opus-5-5) is the flagship Claude Code
+  it('exposes claude-opus-5-6 first for claude-code with an Opus 5.6 label', () => {
+    // Regression: Claude Opus 5.6 (claude-opus-5-6) is the flagship Claude Code
     // model and the default. It must appear first in the mobile picker and
     // stay aligned with server/config.ts and client TopBar.tsx.
     const models = ENGINE_MODELS['claude-code'];
     const ids = models.map((m: any) => m.id);
-    expect(ids).toContain('claude-opus-5-5');
-    expect(ids[0]).toBe('claude-opus-5-5');
-    const opus5 = models.find((m: any) => m.id === 'claude-opus-5-5');
-    expect(opus5.label).toBe('Opus 5.5');
-    expect(opus5.short).toBe('Opus 5.5');
-    expect(ENGINE_DEFAULT_MODELS['claude-code']).toBe('claude-opus-5-5');
+    expect(ids).toContain('claude-opus-5-6');
+    expect(ids[0]).toBe('claude-opus-5-6');
+    const opus5 = models.find((m: any) => m.id === 'claude-opus-5-6');
+    expect(opus5.label).toBe('Opus 5.6');
+    expect(opus5.short).toBe('Opus 5.6');
+    expect(ENGINE_DEFAULT_MODELS['claude-code']).toBe('claude-opus-5-6');
   });
   it('exposes claude-fable-5-2 for claude-code with a Fable 5.2 label and drops retired Fable ids', () => {
     const models = ENGINE_MODELS['claude-code'];
@@ -109,12 +109,14 @@ describe('mobile engine picker constants', () => {
     expect(out.label).toBe('Fable 5');
     expect(out.short).toBe('Fable');
   });
-  it('exposes claude-sonnet-5-5 as the selectable Sonnet and drops retired Sonnet/Opus ids', () => {
+  it('exposes claude-sonnet-5-6 as the selectable Sonnet and drops retired Sonnet/Opus ids', () => {
     // The server allowlist no longer accepts these ids, so the picker must not
     // offer them. Labels stay available for historical sessions.
     const ids = ENGINE_MODELS['claude-code'].map((m: any) => m.id);
-    expect(ids).toContain('claude-sonnet-5-5');
+    expect(ids).toContain('claude-sonnet-5-6');
     for (const retired of [
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
       'claude-sonnet-5',
       'claude-sonnet-4-6',
       'claude-opus-5',
@@ -125,8 +127,8 @@ describe('mobile engine picker constants', () => {
       expect(ids).not.toContain(retired);
       expect(modelDisplay(retired).label).not.toMatch(/^Claude /);
     }
-    const sonnet = ENGINE_MODELS['claude-code'].find((m: any) => m.id === 'claude-sonnet-5-5');
-    expect(sonnet.label).toBe('Sonnet 5.5');
+    const sonnet = ENGINE_MODELS['claude-code'].find((m: any) => m.id === 'claude-sonnet-5-6');
+    expect(sonnet.label).toBe('Sonnet 5.6');
     expect(modelDisplay('claude-opus-4-8').label).toBe('Opus 4.8');
   });
   it('still labels the retired claude-sonnet-4-6 cleanly for historical sessions', () => {
@@ -180,7 +182,7 @@ describe('mobile engine picker constants', () => {
     const models = modelsForEngine('claude-code', undefined);
     expect(models.map((m: any) => m.id)).not.toContain('claude-opus-4-8');
     expect(currentModelDisplay(models, 'claude-opus-4-8').label).toBe('Opus 4.8');
-    expect(currentModelDisplay(models, 'claude-sonnet-5-5').label).toBe('Sonnet 5.5');
+    expect(currentModelDisplay(models, 'claude-sonnet-5-6').label).toBe('Sonnet 5.6');
     expect(currentModelDisplay(models, '').id).toBe(models[0].id);
   });
 });

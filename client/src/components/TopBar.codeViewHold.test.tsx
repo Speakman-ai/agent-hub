@@ -44,7 +44,7 @@ describe('<TopBar /> menus over the Code view', () => {
           onToggleSidebar={() => {}}
           sessionEngine="claude-code"
           onEngineChange={vi.fn()}
-          sessionModel="claude-opus-5-5"
+          sessionModel="claude-opus-5-6"
           onModelChange={vi.fn()}
           messages={[]}
           activeSessionId="s1"

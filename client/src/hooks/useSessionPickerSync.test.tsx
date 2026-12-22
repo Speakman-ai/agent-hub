@@ -28,11 +28,11 @@ function mountPicker() {
 
   function Picker() {
     const [sessions, setSessions] = useState<Row[]>([
-      { id: 'A', engine: 'claude-code', model: 'claude-opus-5-5' },
+      { id: 'A', engine: 'claude-code', model: 'claude-opus-5-6' },
       { id: 'B', engine: 'codex-cli', model: 'gpt-6-astra' },
     ]);
     const [sessionEngine, setSessionEngine] = useState('claude-code');
-    const [sessionModel, setSessionModel] = useState('claude-opus-5-5');
+    const [sessionModel, setSessionModel] = useState('claude-opus-5-6');
     const [activeSessionId, setActiveSessionId] = useState('A');
     const activeSessionIdRef = useRef<string | null>(activeSessionId);
     activeSessionIdRef.current = activeSessionId;

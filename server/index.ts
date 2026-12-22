@@ -4101,7 +4101,7 @@ const localRunnerHost = attachLocalRunnerHostIpc(
     setEngineSessionId: (sessionId, cliSessionId) => {
       stmts!.updateSessionEngineSessionId.run(cliSessionId, sessionId);
     },
-    defaultModel: (engine) => defaultModelForEngine(engine) || 'claude-opus-5-5',
+    defaultModel: (engine) => defaultModelForEngine(engine) || 'claude-opus-5-6',
     isKnownEngine: (engine) => (SELECTABLE_ENGINES as readonly string[]).includes(engine),
     handleChat: (msg) => handleChat!(null, msg as unknown as ChatMessage),
     handleCancel,

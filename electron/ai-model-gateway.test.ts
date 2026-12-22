@@ -412,6 +412,44 @@ describe('model gateway errors', () => {
     expect(JSON.stringify(result)).not.toContain(CUSTOM_KEY);
   });
 
+  it('sends no sampling parameters to Sonnet 5.6 for an inline edit', async () => {
+    setUp('anthropic');
+    store.setModels('anthropic', { completion: 'claude-haiku-5-5', edit: 'claude-sonnet-5-6' });
+    const { fn, calls } = fakeFetch(() =>
+      streamResponse([
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]),
+    );
+    const { gateway } = gatewayWith(fn);
+    const result = await run(gateway, { purpose: 'edit', prompt: 'x', temperature: 0.2 }).done;
+    expect(result).toMatchObject({ ok: true, text: 'ok' });
+    expect(calls[0].body.model).toBe('claude-sonnet-5-6');
+    expect(calls[0].body).not.toHaveProperty('temperature');
+    expect(calls[0].body).not.toHaveProperty('top_p');
+    expect(calls[0].body).not.toHaveProperty('top_k');
+  });
+
+  it('sends no sampling parameters to Haiku 5.5 for a completion', async () => {
+    setUp('anthropic');
+    store.setModels('anthropic', { completion: 'claude-haiku-5-5', edit: 'claude-sonnet-5-6' });
+    const { fn, calls } = fakeFetch(() =>
+      streamResponse([
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]),
+    );
+    const { gateway } = gatewayWith(fn);
+    const result = await run(gateway, { purpose: 'completion', prompt: 'x', temperature: 0 }).done;
+    expect(result).toMatchObject({ ok: true, text: 'ok' });
+    expect(calls[0].body.model).toBe('claude-haiku-5-5');
+    expect(calls[0].body).not.toHaveProperty('temperature');
+    expect(calls[0].body).not.toHaveProperty('top_p');
+    expect(calls[0].body).not.toHaveProperty('top_k');
+  });
+
   it('reports an Anthropic error event in the stream', async () => {
     setUp('anthropic');
     const { fn } = fakeFetch(() =>

@@ -673,7 +673,7 @@ function HubApp({
   const [composerPrefill, setComposerPrefill] = useState<any>(null);
   const [streamingEngine, setStreamingEngine] = useState<any>(null);
   const [sessionEngine, setSessionEngine] = useState('claude-code');
-  const [sessionModel, setSessionModel] = useState('claude-opus-5-5');
+  const [sessionModel, setSessionModel] = useState('claude-opus-5-6');
   // Codex reasoning ("thinking") preset for the active session: 'high' (default)
   // or 'pro' (→ xhigh). Only meaningful for the codex-cli engine.
   const [sessionReasoningEffort, setSessionReasoningEffort] = useState('high');
@@ -2401,7 +2401,7 @@ function HubApp({
           setSessionModel(
             target.model ||
               modelConfig?.engineDefaultModels?.[target.engine || ag?.engine || 'claude-code'] ||
-              'claude-opus-5-5',
+              'claude-opus-5-6',
           );
           setSessionConsultMode(isSessionConsultModeEnabled(target));
         } else {
@@ -2410,7 +2410,7 @@ function HubApp({
           const fallbackEngine =
             agentsRef.current.find((a: any) => a.id === agentId)?.engine || 'claude-code';
           setSessionEngine(fallbackEngine);
-          setSessionModel(modelConfig?.engineDefaultModels?.[fallbackEngine] || 'claude-opus-5-5');
+          setSessionModel(modelConfig?.engineDefaultModels?.[fallbackEngine] || 'claude-opus-5-6');
           setSessionConsultMode(false);
         }
       }
@@ -5109,7 +5109,7 @@ function HubApp({
           setSessionModel(
             target.model ||
               modelConfig?.engineDefaultModels?.[target.engine || ag?.engine || 'claude-code'] ||
-              'claude-opus-5-5',
+              'claude-opus-5-6',
           );
           setSessionConsultMode(isSessionConsultModeEnabled(target));
         } else {
@@ -5117,7 +5117,7 @@ function HubApp({
           setMessages([]);
           const fallbackEngine = agents.find((a: any) => a.id === agentId)?.engine || 'claude-code';
           setSessionEngine(fallbackEngine);
-          setSessionModel(modelConfig?.engineDefaultModels?.[fallbackEngine] || 'claude-opus-5-5');
+          setSessionModel(modelConfig?.engineDefaultModels?.[fallbackEngine] || 'claude-opus-5-6');
           setSessionConsultMode(false);
         }
       })
@@ -6134,7 +6134,7 @@ function HubApp({
     setSessionModel(
       session.model ||
         modelConfig?.engineDefaultModels?.[session.engine || agent?.engine || 'claude-code'] ||
-        'claude-opus-5-5',
+        'claude-opus-5-6',
     );
     setSessionConsultMode(isSessionConsultModeEnabled(session));
     setMessages([]);
@@ -6407,7 +6407,7 @@ function HubApp({
         setSessionModel(
           updated.model ||
             modelConfig?.engineDefaultModels?.[updated.engine || agent.engine || 'claude-code'] ||
-            'claude-opus-5-5',
+            'claude-opus-5-6',
         );
         setSessionConsultMode(false);
         setMessages([]);
@@ -6448,7 +6448,7 @@ function HubApp({
         setSessionModel(
           session.model ||
             modelConfig?.engineDefaultModels?.[session.engine || agent?.engine || 'claude-code'] ||
-            'claude-opus-5-5',
+            'claude-opus-5-6',
         );
         setSessionConsultMode(isSessionConsultModeEnabled(session));
         setMessages([]);
@@ -6470,7 +6470,7 @@ function HubApp({
       if (engine === 'codex-cli') return 'gpt-6-astra';
       if (engine === 'grok-cli') return 'grok-4.7';
       if (engine === 'muse-code') return 'muse-spark-1.3';
-      return 'claude-opus-5-5';
+      return 'claude-opus-5-6';
     },
     [modelConfig],
   );
@@ -7744,7 +7744,7 @@ function HubApp({
       setSessionModel(
         session.model ||
           modelConfig?.engineDefaultModels?.[session.engine || 'claude-code'] ||
-          'claude-opus-5-5',
+          'claude-opus-5-6',
       );
       setSessionConsultMode(isSessionConsultModeEnabled(session));
       setMessages([]);

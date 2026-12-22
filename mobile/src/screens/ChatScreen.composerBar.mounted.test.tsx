@@ -135,7 +135,7 @@ const appState: Record<string, unknown> = {
   messages: [] as any[],
   isProcessing: false,
   connected: true,
-  sessionModel: 'claude-sonnet-5-5',
+  sessionModel: 'claude-sonnet-5-6',
 };
 vi.mock('../context/AppContext', () => ({
   useApp: () =>
