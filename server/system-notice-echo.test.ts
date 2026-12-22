@@ -36,7 +36,7 @@ describe('findEchoedSystemNotice', () => {
     const failover = buildEngineFailoverNotice({
       trigger: 'engine-auth',
       fromEngine: 'claude-code',
-      fromModel: 'claude-opus-5-5',
+      fromModel: 'claude-opus-5-6',
       toEngine: 'codex-cli',
       toModel: 'gpt-6-astra',
       errorText: 'API Error: 401 authentication_error',

@@ -236,12 +236,12 @@ if (!existsSync(DEFAULT_PROJECTS_DIR) && existsSync(LEGACY_PROJECTS_DIR)) {
 const DEFAULT_ENGINE_VALID_MODELS: Record<string, string[]> = {
   // Keep Claude model IDs and labels aligned with the web and mobile pickers.
   'claude-code': [
-    'claude-opus-5-5',
+    'claude-opus-5-6',
     'claude-fable-5-2',
-    // Sonnet 5.5 (API id `claude-sonnet-5-5`, released 2026-09-28). The retired
-    // Sonnet and Opus ids keep display labels for historical sessions in
+    // Opus 5.6 and Sonnet 5.6 superseded the 5.5 ids. There is no Haiku 5.6, so
+    // Haiku stays on 5.5. The retired Sonnet and Opus ids keep display labels for historical sessions in
     // TopBar.tsx / systemBannerModel.ts / mobile engineOptions.ts.
-    'claude-sonnet-5-5',
+    'claude-sonnet-5-6',
     'claude-haiku-5-5',
   ],
   // cursor-agent: only IDs the Hub passes through to `agent --model` (see
@@ -292,7 +292,7 @@ const mergedEngineValidModelsRaw =
 const mergedEngineValidModels = normalizeCursorAgentEngineModels(mergedEngineValidModelsRaw);
 
 const DEFAULT_ENGINE_DEFAULT_MODELS: Record<string, string> = {
-  'claude-code': 'claude-opus-5-5',
+  'claude-code': 'claude-opus-5-6',
   'cursor-agent': 'grok-4.7-high',
   // No `gemini-cli` default — Gemini is RAG-only, not a selectable engine.
   // Codex: GPT-6.3 Astra is the preferred model when the installed CLI
@@ -308,15 +308,15 @@ const mergedEngineDefaultModelsRaw =
 const mergedEngineDefaultModels = { ...mergedEngineDefaultModelsRaw };
 
 // Per-engine, per-project-mode default model. Workflow-mode projects get a
-// lighter Claude default (Sonnet 5.5); dev/code-mode projects get Opus 5.5.
+// lighter Claude default (Sonnet 5.6); dev/code-mode projects get Opus 5.6.
 // Consulted only at the bottom default tier of model resolution — explicit
 // picks and per-user overrides still win — and only when a caller threads the
 // project mode through. Engines/modes without an entry fall through to the
 // flat `engineDefaultModels`.
 const DEFAULT_ENGINE_MODE_DEFAULT_MODELS: Record<string, Partial<Record<ProjectMode, string>>> = {
   'claude-code': {
-    workflow: 'claude-sonnet-5-5',
-    dev: 'claude-opus-5-5',
+    workflow: 'claude-sonnet-5-6',
+    dev: 'claude-opus-5-6',
   },
 };
 
@@ -465,7 +465,7 @@ const config: AppConfig = {
   ) as string,
 
   // Models
-  defaultModel: resolve(null, 'defaultModel', 'claude-opus-5-5') as string,
+  defaultModel: resolve(null, 'defaultModel', 'claude-opus-5-6') as string,
 
   engineDefaultModels: mergedEngineDefaultModels,
   engineModeDefaultModels: mergedEngineModeDefaultModels,

@@ -62,12 +62,12 @@ describe('POST /api/projects/:projectId/board/cards/:cardId/assign', () => {
     const projectId = project.id as string;
     const agent = await createAgent({
       projectId,
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
     });
     const agentId = agent.id as string;
     const card = await createCard(projectId, { title: 'Model override card' });
     const cardId = card.id as string;
-    const override = 'claude-sonnet-5-5';
+    const override = 'claude-sonnet-5-6';
 
     const res = await request
       .post(`/api/projects/${projectId}/board/cards/${cardId}/assign`)
@@ -82,7 +82,7 @@ describe('POST /api/projects/:projectId/board/cards/:cardId/assign', () => {
   it('falls back to agent model when assign body omits model', async () => {
     const project = await createProject();
     const projectId = project.id as string;
-    const fixed = 'claude-opus-5-5';
+    const fixed = 'claude-opus-5-6';
     const agent = await createAgent({ projectId, model: fixed });
     const card = await createCard(projectId, { title: 'Default model card' });
 
@@ -191,7 +191,7 @@ describe('POST /api/projects/:projectId/board/cards/:cardId/assign', () => {
 
     const res = await request
       .post(`/api/projects/${projectId}/board/cards/${card.id}/assign`)
-      .send({ agentId: agent.id, engine: 'codex-cli', model: 'claude-opus-5-5' })
+      .send({ agentId: agent.id, engine: 'codex-cli', model: 'claude-opus-5-6' })
       .expect(400);
 
     expect((res.body as { error?: string }).error).toContain('not valid for engine');
@@ -397,7 +397,7 @@ describe('POST /api/projects/:projectId/board/cards/:cardId/unassign', () => {
     const projectId = project.id as string;
     const agent = await createAgent({ projectId });
     const card = await createCard(projectId);
-    const override = 'claude-sonnet-5-5';
+    const override = 'claude-sonnet-5-6';
 
     const assignRes = await request
       .post(`/api/projects/${projectId}/board/cards/${card.id}/assign`)

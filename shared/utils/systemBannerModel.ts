@@ -7,10 +7,10 @@ const ENGINE_DISPLAY: Record<string, string> = {
 };
 
 const MODEL_KNOWN_LABELS: Record<string, string> = {
-  'claude-opus-5-5': 'Opus 5.5',
+  'claude-opus-5-6': 'Opus 5.6',
   'claude-opus-5': 'Opus 5',
   'claude-fable-5-2': 'Fable 5.2',
-  'claude-sonnet-5-5': 'Sonnet 5.5',
+  'claude-sonnet-5-6': 'Sonnet 5.6',
   // Retired from selection (superseded by Fable 5.2); labels retained for history.
   'claude-fable-5-1': 'Fable 5.1',
   'claude-fable-5': 'Fable 5',
@@ -18,6 +18,8 @@ const MODEL_KNOWN_LABELS: Record<string, string> = {
   'claude-opus-4-7': 'Opus 4.7',
   'claude-opus-4-6': 'Opus 4.6',
   'claude-sonnet-5': 'Sonnet 5',
+  'claude-opus-5-5': 'Opus 5.5',
+  'claude-sonnet-5-5': 'Sonnet 5.5',
   // Retired from selection; label retained for historical sessions.
   'claude-sonnet-4-6': 'Sonnet 4.6',
   'composer-2.5': 'Composer 2.5',

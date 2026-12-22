@@ -72,7 +72,7 @@ describe('resolveMuseSpawnModel / resolveMuseReasoningEffort', () => {
 
   it('passes an allowed model through and replaces an unknown one with the default', () => {
     expect(resolveMuseSpawnModel('muse-spark-1.2', cfg)).toBe('muse-spark-1.2');
-    expect(resolveMuseSpawnModel('claude-opus-5-5', cfg)).toBe('muse-spark-1.3');
+    expect(resolveMuseSpawnModel('claude-opus-5-6', cfg)).toBe('muse-spark-1.3');
     expect(resolveMuseSpawnModel(null, cfg)).toBe('muse-spark-1.3');
   });
 

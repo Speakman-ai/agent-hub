@@ -55,7 +55,7 @@ beforeEach(() => {
   (api.summarizeVoiceTranscript as any).mockResolvedValue({
     summary: '**Gist.**',
     engine: 'claude-code',
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
   });
   (window as any).MediaRecorder = FakeMediaRecorder;
   (globalThis as any).MediaRecorder = FakeMediaRecorder;

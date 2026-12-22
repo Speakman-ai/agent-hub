@@ -34,8 +34,8 @@ const REPO_ROOT = resolve(SKILL_ROOT, '..', '..', '..');
 // ---------------------------------------------------------------------------
 const MODELS = {
   haiku: 'claude-haiku-5-5',
-  sonnet: 'claude-sonnet-5-5',
-  opus: 'claude-opus-5-5',
+  sonnet: 'claude-sonnet-5-6',
+  opus: 'claude-opus-5-6',
 };
 
 // ---------------------------------------------------------------------------

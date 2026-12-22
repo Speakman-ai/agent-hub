@@ -43,7 +43,7 @@ describe('checkModelCliSupport', () => {
     ).toBeNull();
     probe.mockClear();
     expect(
-      await checkModelCliSupport({ engine: 'claude-code', model: 'claude-opus-5-5', bin: 'b' }),
+      await checkModelCliSupport({ engine: 'claude-code', model: 'claude-opus-5-6', bin: 'b' }),
     ).toBeNull();
     expect(probe).not.toHaveBeenCalled();
   });

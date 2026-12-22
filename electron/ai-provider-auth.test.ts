@@ -63,8 +63,8 @@ describe('provider Test and model list', () => {
     store.save({ provider: 'anthropic', key: ANTHROPIC_KEY });
     const { fn, calls } = mockFetch((url) =>
       url.includes('after_id')
-        ? json({ data: [{ id: 'claude-sonnet-4-5-20250929' }], has_more: false })
-        : json({ data: [{ id: 'claude-haiku-4-5-20251001' }], has_more: true, last_id: 'p1' }),
+        ? json({ data: [{ id: 'claude-sonnet-5-6' }], has_more: false })
+        : json({ data: [{ id: 'claude-haiku-5-5' }], has_more: true, last_id: 'p1' }),
     );
     const gw = createAiProviderGateway({ store, fetch: fn });
     const res = await gw.test({ provider: 'anthropic' });
@@ -78,8 +78,8 @@ describe('provider Test and model list', () => {
     // Saved key: the result and the suggested models land on the record.
     expect(store.get('anthropic').lastTest?.ok).toBe(true);
     expect(store.get('anthropic').models).toEqual({
-      completion: 'claude-haiku-4-5-20251001',
-      edit: 'claude-sonnet-4-5-20250929',
+      completion: 'claude-haiku-5-5',
+      edit: 'claude-sonnet-5-6',
     });
     expect(JSON.stringify(res)).not.toContain(ANTHROPIC_KEY);
   });

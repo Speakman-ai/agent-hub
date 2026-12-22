@@ -6,11 +6,11 @@ import { createSessionModelPicker } from '@shared/utils/sessionModelChange';
 function wire(activeSessionId: string) {
   const open: Array<{ value: string; ok: () => void; fail: () => void }> = [];
   const activeSessionIdRef = { current: activeSessionId as string | null };
-  const sessionModelRef = { current: 'claude-opus-5-5' };
+  const sessionModelRef = { current: 'claude-opus-5-6' };
   const sessionEngineRef = { current: 'claude-code' };
   let sessions = [
-    { id: 'A', engine: 'claude-code', model: 'claude-opus-5-5' },
-    { id: 'B', engine: 'claude-code', model: 'claude-sonnet-5-5' },
+    { id: 'A', engine: 'claude-code', model: 'claude-opus-5-6' },
+    { id: 'B', engine: 'claude-code', model: 'claude-sonnet-5-6' },
   ];
   const notify = vi.fn();
   const hold = <T>(value: string, result: T) =>
@@ -68,10 +68,10 @@ describe('session model picker', () => {
     const pending = w.changeModel('claude-fable-5-2');
     await flush();
     w.activeSessionIdRef.current = 'B';
-    w.sessionModelRef.current = 'claude-sonnet-5-5';
+    w.sessionModelRef.current = 'claude-sonnet-5-6';
     await w.answer('claude-fable-5-2', false);
     await pending;
-    expect(w.sessionModelRef.current).toBe('claude-sonnet-5-5');
+    expect(w.sessionModelRef.current).toBe('claude-sonnet-5-6');
     expect(w.notify).toHaveBeenCalledTimes(1);
   });
 

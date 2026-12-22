@@ -33,8 +33,13 @@ describe('systemBannerModel', () => {
     expect(modelPrimaryLabel('gpt-5.6-luna')).toBe('GPT-5.6 Luna');
   });
 
-  it('labels Opus 5.5 in session banners', () => {
+  it('labels Opus 5.6 in session banners', () => {
+    expect(modelPrimaryLabel('claude-opus-5-6')).toBe('Opus 5.6');
+  });
+
+  it('keeps the superseded 5.5 labels for historical sessions', () => {
     expect(modelPrimaryLabel('claude-opus-5-5')).toBe('Opus 5.5');
+    expect(modelPrimaryLabel('claude-sonnet-5-5')).toBe('Sonnet 5.5');
   });
 
   it('maps claude-opus-5 to Opus 5', () => {
@@ -51,8 +56,8 @@ describe('systemBannerModel', () => {
     expect(modelPrimaryLabel('claude-fable-5')).toBe('Fable 5');
   });
 
-  it('maps claude-sonnet-5-5 to Sonnet 5.5 and keeps older Sonnet ids as historical', () => {
-    expect(modelPrimaryLabel('claude-sonnet-5-5')).toBe('Sonnet 5.5');
+  it('maps claude-sonnet-5-6 to Sonnet 5.6 and keeps older Sonnet ids as historical', () => {
+    expect(modelPrimaryLabel('claude-sonnet-5-6')).toBe('Sonnet 5.6');
     expect(modelPrimaryLabel('claude-sonnet-5')).toBe('Sonnet 5');
     expect(modelPrimaryLabel('claude-sonnet-4-6')).toBe('Sonnet 4.6');
   });

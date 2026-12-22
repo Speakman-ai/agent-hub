@@ -4,7 +4,7 @@ import { formatSystemBannerModelLine, modelPrimaryLabel } from '@shared/utils/sy
 describe('modelPrimaryLabel', () => {
   it('maps known ids', () => {
     expect(modelPrimaryLabel('gpt-5.3-codex')).toBe('GPT-5.3 Codex');
-    expect(modelPrimaryLabel('claude-sonnet-5-5')).toBe('Sonnet 5.5');
+    expect(modelPrimaryLabel('claude-sonnet-5-6')).toBe('Sonnet 5.6');
     expect(modelPrimaryLabel('claude-sonnet-5')).toBe('Sonnet 5');
     // Retired-from-selection id keeps a clean historical label.
     expect(modelPrimaryLabel('claude-sonnet-4-6')).toBe('Sonnet 4.6');

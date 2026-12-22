@@ -361,7 +361,7 @@ describe('agent-hub skill — evals harness', () => {
     const block = src.match(/const MODELS = \{([\s\S]*?)\};/);
     expect(block, 'run.mjs: MODELS map not found').not.toBeNull();
     const ids = [...block![1].matchAll(/'(claude-[a-z0-9-]+)'/g)].map((m) => m[1]);
-    expect(ids).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+    expect(ids).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']);
     expect(src).not.toMatch(/claude-(haiku|sonnet|opus)-4-5/);
     const maxTokens = Number(src.match(/max_tokens:\s*(\d+)/)?.[1]);
     expect(maxTokens).toBeGreaterThanOrEqual(16000);

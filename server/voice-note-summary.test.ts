@@ -28,7 +28,7 @@ describe('summarizeVoiceTranscript', () => {
   it("runs the caller's default engine/model through the failover runner", async () => {
     const resolveEngine = vi.fn(async () => ({ engine: 'codex-cli', model: 'gpt-user-pick' }));
     const runFailover = vi.fn(async () =>
-      outcome('**Call Bob.**\n\n- [ ] Call Bob', 0, 'claude-code', 'claude-opus-5-5'),
+      outcome('**Call Bob.**\n\n- [ ] Call Bob', 0, 'claude-code', 'claude-opus-5-6'),
     );
     const res = await summarizeVoiceTranscript({
       userId: 'u1',
@@ -53,7 +53,7 @@ describe('summarizeVoiceTranscript', () => {
     expect(res).toEqual({
       summary: '**Call Bob.**\n\n- [ ] Call Bob',
       engine: 'claude-code',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
     });
   });
 

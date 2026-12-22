@@ -763,7 +763,7 @@ describe('support-tickets routes', () => {
     routeMocks.resolveOneShotEngine.mockClear();
     routeMocks.resolveOneShotEngine.mockResolvedValueOnce({
       engine: 'claude-code',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
     });
     triggerInvestigation.mockClear();
     const response = await request
@@ -774,7 +774,7 @@ describe('support-tickets routes', () => {
     expect(response.body).toMatchObject({
       queued: true,
       engine: 'claude-code',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
     });
     expect(triggerInvestigation).toHaveBeenCalledTimes(1);
     expect(triggerInvestigation).toHaveBeenCalledWith(
@@ -788,7 +788,7 @@ describe('support-tickets routes', () => {
       expect.any(Object),
       expect.objectContaining({
         preferred: 'claude-code',
-        preferredModel: 'claude-opus-5-5',
+        preferredModel: 'claude-opus-5-6',
         userId: 'user-selected',
         fallbackChain: ['claude-code'],
       }),

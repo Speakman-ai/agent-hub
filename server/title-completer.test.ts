@@ -62,7 +62,7 @@ describe('createCliTitleCompleter', () => {
   it('retries once on the engine default model when the title model run fails', async () => {
     const resolve = vi.fn(async (_cfg: unknown, input: { preferredModel?: string }) => ({
       engine: 'claude-code',
-      model: input.preferredModel ?? 'claude-opus-5-5',
+      model: input.preferredModel ?? 'claude-opus-5-6',
       availability: {},
     }));
     const runFailover = vi
@@ -84,7 +84,7 @@ describe('createCliTitleCompleter', () => {
     expect((runFailover.mock.calls[0][0] as { model: string }).model).toBe(
       DEFAULT_TITLE_ANTHROPIC_MODEL,
     );
-    expect((runFailover.mock.calls[1][0] as { model: string }).model).toBe('claude-opus-5-5');
+    expect((runFailover.mock.calls[1][0] as { model: string }).model).toBe('claude-opus-5-6');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('model not found'));
     warn.mockRestore();
   });
@@ -96,7 +96,7 @@ describe('createCliTitleCompleter', () => {
   it('retries on the engine default model when the title model run rejects', async () => {
     const resolve = vi.fn(async (_cfg: unknown, input: { preferredModel?: string }) => ({
       engine: 'claude-code',
-      model: input.preferredModel ?? 'claude-opus-5-5',
+      model: input.preferredModel ?? 'claude-opus-5-6',
       availability: {},
     }));
     const runFailover = vi
@@ -111,7 +111,7 @@ describe('createCliTitleCompleter', () => {
     await expect(complete!({ system: 's', content: 'c' })).resolves.toBe(
       'Project rules without commits',
     );
-    expect((runFailover.mock.calls[1][0] as { model: string }).model).toBe('claude-opus-5-5');
+    expect((runFailover.mock.calls[1][0] as { model: string }).model).toBe('claude-opus-5-6');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('every engine'));
     warn.mockRestore();
   });

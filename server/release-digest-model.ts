@@ -20,7 +20,7 @@ import { RELEASE_DIGEST_GROUPING_AND_COVERAGE_RULES } from './release-digest-pro
 import type { AppConfig } from './types.js';
 
 export const RELEASE_DIGEST_ENGINE = 'claude-code';
-export const RELEASE_DIGEST_MODEL = 'claude-sonnet-5-5';
+export const RELEASE_DIGEST_MODEL = 'claude-sonnet-5-6';
 const RELEASE_DIGEST_TIMEOUT_MS = 180_000;
 
 export const RELEASE_DIGEST_SYSTEM_PROMPT = [

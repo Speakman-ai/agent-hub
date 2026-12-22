@@ -18,7 +18,7 @@ function makeSession(overrides: Partial<SessionRow> = {}): SessionRow {
     agent_id: 'agent-1',
     name: 'Claude session',
     engine: 'claude-code',
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
     owner_user_id: 'user-owner',
     engine_session_id: null,
     use_worktree: 1,
@@ -58,7 +58,7 @@ function makeApp(options: { session?: Partial<SessionRow> } = {}) {
       publicUrl: null,
       dataDir: '/tmp/data',
       engineValidModels: {
-        'claude-code': ['claude-opus-5-5', 'claude-fable-5-2'],
+        'claude-code': ['claude-opus-5-6', 'claude-fable-5-2'],
       },
     },
     getEnrichedAgent: vi.fn(() => ({
@@ -151,14 +151,14 @@ describe('PUT /api/sessions/:sessionId/model — installed CLI version', () => {
     // Re-picking the saved model (Opus) completes at once: no probe, no change.
     await request(app)
       .put('/api/sessions/sess-1/model')
-      .send({ model: 'claude-opus-5-5' })
+      .send({ model: 'claude-opus-5-6' })
       .expect(200);
 
     releaseProbe('2.1.300');
     const res = await firstDone;
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('superseded');
-    expect(session.model).toBe('claude-opus-5-5');
+    expect(session.model).toBe('claude-opus-5-6');
     expect(stmts.updateSessionModel.run).not.toHaveBeenCalledWith('claude-fable-5-2', 'sess-1');
     expect(deps.handleChat).not.toHaveBeenCalled();
   });

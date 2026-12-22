@@ -14,9 +14,9 @@ export const ENGINE_OPTIONS = [
 ];
 export const ENGINE_MODELS: Record<string, any> = {
   'claude-code': [
-    { id: 'claude-opus-5-5', label: 'Opus 5.5', short: 'Opus 5.5' },
+    { id: 'claude-opus-5-6', label: 'Opus 5.6', short: 'Opus 5.6' },
     { id: 'claude-fable-5-2', label: 'Fable 5.2', short: 'Fable' },
-    { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', short: 'Sonnet 5.5' },
+    { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', short: 'Sonnet 5.6' },
   ],
   'cursor-agent': [
     { id: 'grok-4.7-high', label: 'Grok 4.7', short: 'Grok 4.7' },
@@ -52,7 +52,7 @@ export const ENGINE_MODELS: Record<string, any> = {
   ],
 };
 export const ENGINE_DEFAULT_MODELS: Record<string, any> = {
-  'claude-code': 'claude-opus-5-5',
+  'claude-code': 'claude-opus-5-6',
   'cursor-agent': 'grok-4.7-high',
   'codex-cli': 'gpt-6-astra',
   'grok-cli': 'grok-4.7',
@@ -65,6 +65,8 @@ export const ENGINE_DEFAULT_MODELS: Record<string, any> = {
 // client's split between MODEL_LABELS (display) and fallbackModelsForEngine
 // (selectable) in client/src/components/TopBar.tsx.
 export const HISTORICAL_MODEL_LABELS: Record<string, { label: string; short: string }> = {
+  'claude-opus-5-5': { label: 'Opus 5.5', short: 'Opus 5.5' },
+  'claude-sonnet-5-5': { label: 'Sonnet 5.5', short: 'Sonnet 5.5' },
   'claude-sonnet-5': { label: 'Sonnet 5', short: 'Sonnet 5' },
   'claude-sonnet-4-6': { label: 'Sonnet 4.6', short: 'Sonnet 4.6' },
   'claude-opus-5': { label: 'Opus 5', short: 'Opus' },

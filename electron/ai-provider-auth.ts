@@ -44,7 +44,7 @@ export const ANTHROPIC_VERSION = '2023-06-01';
  * or a dated snapshot of it). Anything else stays a free choice for the user.
  */
 export const SUGGESTED_MODELS: Partial<Record<AiProviderId, Record<AiPurpose, string>>> = {
-  anthropic: { completion: 'claude-haiku-4-5', edit: 'claude-sonnet-4-5' },
+  anthropic: { completion: 'claude-haiku-5-5', edit: 'claude-sonnet-5-6' },
   openai: { completion: 'gpt-4.1-mini', edit: 'gpt-4.1' },
   gemini: { completion: 'gemini-2.5-flash', edit: 'gemini-2.5-pro' },
 };
