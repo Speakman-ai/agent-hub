@@ -9,6 +9,7 @@ import {
   compileGithubWorkflowRun,
   compileGithubWorkflowResumeRun,
   parseGithubRunMarker,
+  describeGithubRunOutcome,
   parseReleaseVersionMarker,
   parseGithubWorkflowStepConfig,
 } from './github-workflow-step.js';
@@ -466,7 +467,31 @@ describe('parseGithubRunMarker', () => {
       conclusion: 'success',
       workflowName: 'Release',
       displayTitle: 'Release main',
+      failedJobs: [],
     });
+  });
+
+  it('parses failed jobs with their links, as gh run view --json jobs prints them', () => {
+    const payload = JSON.stringify({
+      runId: '49902668469',
+      conclusion: 'failure',
+      failedJobs: [
+        {
+          name: 'ECR push and prod sandbox / Build + push image',
+          url: 'https://github.com/o/r/actions/runs/49902668469/job/153795303831',
+          conclusion: 'failure',
+        },
+        { url: 'https://github.com/o/r/actions/runs/1/job/2' },
+        'junk',
+      ],
+    });
+    expect(parseGithubRunMarker([`${GITHUB_RUN_MARKER}${payload}`])?.failedJobs).toEqual([
+      {
+        name: 'ECR push and prod sandbox / Build + push image',
+        url: 'https://github.com/o/r/actions/runs/49902668469/job/153795303831',
+        conclusion: 'failure',
+      },
+    ]);
   });
 
   it('takes the LAST marker when several are present', () => {
@@ -509,5 +534,59 @@ describe('parseReleaseVersionMarker', () => {
   it('returns null when no marker is present or the value is empty', () => {
     expect(parseReleaseVersionMarker(['build output'])).toBeNull();
     expect(parseReleaseVersionMarker([`${GITHUB_RELEASE_VERSION_MARKER}   `])).toBeNull();
+  });
+});
+
+describe('describeGithubRunOutcome', () => {
+  const base = {
+    runId: '77',
+    url: 'https://github.com/o/r/actions/runs/77',
+    status: 'completed',
+    conclusion: 'failure',
+    workflowName: 'Release',
+    displayTitle: 'Release',
+    failedJobs: [],
+  };
+
+  it('names the conclusion, run link and each failed job link', () => {
+    expect(
+      describeGithubRunOutcome({
+        ...base,
+        failedJobs: [
+          {
+            name: 'Build',
+            url: 'https://github.com/o/r/actions/runs/77/job/1',
+            conclusion: 'failure',
+          },
+          { name: 'Slow', url: null, conclusion: 'timed_out' },
+        ],
+      }),
+    ).toBe(
+      'GitHub workflow run 77 concluded failure (https://github.com/o/r/actions/runs/77); ' +
+        'failed job "Build": https://github.com/o/r/actions/runs/77/job/1; ' +
+        'failed job "Slow" (timed_out)',
+    );
+  });
+
+  it('does not restate a possibly stale status as fact when the run had not concluded', () => {
+    expect(describeGithubRunOutcome({ ...base, status: 'queued', conclusion: null })).toBe(
+      'GitHub workflow run 77 had not concluded (https://github.com/o/r/actions/runs/77)',
+    );
+  });
+
+  it('adds nothing for a successful run or when no run was resolved', () => {
+    expect(describeGithubRunOutcome({ ...base, conclusion: 'success' })).toBeNull();
+    expect(describeGithubRunOutcome({ ...base, runId: null, url: null })).toBeNull();
+    expect(describeGithubRunOutcome(null)).toBeNull();
+  });
+});
+
+describe('compileGithubWorkflowRun — failed job capture', () => {
+  it('asks gh for jobs and keeps only failed or timed-out ones in the marker', () => {
+    const script = compileGithubWorkflowRun({ workflow: 'release.yml', ref: 'main' });
+    expect(script).toContain(
+      '--json databaseId,url,status,conclusion,workflowName,displayTitle,jobs',
+    );
+    expect(script).toContain('select(.conclusion == "failure" or .conclusion == "timed_out")');
   });
 });

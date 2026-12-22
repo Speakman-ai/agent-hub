@@ -1374,6 +1374,127 @@ environments:
   });
 });
 
+describe('triggerDeployment — github_workflow step error reporting', () => {
+  const marker = (payload: object): string => `${GITHUB_RUN_MARKER}${JSON.stringify(payload)}\n`;
+  const config = parseDeployConfig(`
+version: 1
+environments:
+  production:
+    timeout_minutes: 30
+    steps:
+      - name: trigger-release-all
+        github_workflow:
+          workflow: release-all.yml
+          ref: main
+`);
+  const RUN_URL = 'https://github.com/o/r/actions/runs/49902668469';
+  const JOB_URL = `${RUN_URL}/job/153795303831`;
+  const BUDGET_MS = 30 * 60_000;
+  // First read sets the deadline; later reads leave 20ms so the hung step times out.
+  const nearlyExpired = (): (() => number) => {
+    let calls = 0;
+    return () => (calls++ === 0 ? 0 : BUDGET_MS - 20);
+  };
+
+  it('keeps the timeout and adds the failed workflow run and job links', async () => {
+    const fb = makeFakeBackend([
+      {
+        exitCode: 0,
+        hang: true,
+        stdout: marker({
+          runId: '49902668469',
+          url: RUN_URL,
+          status: 'completed',
+          conclusion: 'failure',
+          failedJobs: [
+            {
+              name: 'ECR push and prod sandbox / Build + push image',
+              url: JOB_URL,
+              conclusion: 'failure',
+            },
+          ],
+        }),
+      },
+    ]);
+    const dep = await triggerDeployment(
+      {
+        projectId: PROJECT,
+        environment: 'production',
+        ref: 'sha-release',
+        worktreePath: WORKTREE,
+        config,
+      },
+      { ...makeGithubWorkflowDeps(fb.backend), now: nearlyExpired() },
+    );
+
+    expect(dep.status).toBe('error');
+    expect(dep.error).toBe(
+      `timed out after 30m on step "trigger-release-all"; ` +
+        `GitHub workflow run 49902668469 concluded failure (${RUN_URL}); ` +
+        `failed job "ECR push and prod sandbox / Build + push image": ${JOB_URL}`,
+    );
+    const step = listDeploymentSteps(dep.id)[0];
+    expect(step.error).toContain('step timed out (deployment 30m budget)');
+    expect(step.error).toContain(JOB_URL);
+    expect(step.github_conclusion).toBe('failure');
+  });
+
+  it('reports a bare timeout when no workflow run was resolved', async () => {
+    const fb = makeFakeBackend([{ exitCode: 0, hang: true, stdout: 'Dispatching workflow ...\n' }]);
+    const dep = await triggerDeployment(
+      {
+        projectId: PROJECT,
+        environment: 'production',
+        ref: 'sha-release',
+        worktreePath: WORKTREE,
+        config,
+      },
+      { ...makeGithubWorkflowDeps(fb.backend), now: nearlyExpired() },
+    );
+
+    expect(dep.status).toBe('error');
+    expect(dep.error).toBe('timed out after 30m on step "trigger-release-all"');
+  });
+
+  it('names the failed job on a non-zero exit as well', async () => {
+    // Enough trailing output to push the marker out of the retained step tail.
+    const afterMarker = Array.from({ length: 80 }, (_, i) => `post-run log ${i}\n`).join('');
+    const fb = makeFakeBackend([
+      {
+        exitCode: 1,
+        stdout:
+          marker({
+            runId: '77',
+            url: 'https://github.com/o/r/actions/runs/77',
+            conclusion: 'failure',
+            failedJobs: [{ name: 'Build', url: 'https://github.com/o/r/actions/runs/77/job/1' }],
+          }) + afterMarker,
+      },
+    ]);
+    const dep = await triggerDeployment(
+      {
+        projectId: PROJECT,
+        environment: 'production',
+        ref: 'sha-release',
+        worktreePath: WORKTREE,
+        config,
+      },
+      makeGithubWorkflowDeps(fb.backend),
+    );
+
+    expect(dep.error).toBe(
+      'step "trigger-release-all" failed (exit 1); GitHub workflow run 77 concluded failure ' +
+        '(https://github.com/o/r/actions/runs/77); failed job "Build": https://github.com/o/r/actions/runs/77/job/1',
+    );
+    const step = listDeploymentSteps(dep.id)[0];
+    expect(step.error).not.toContain(GITHUB_RUN_MARKER);
+    expect(step.error!.split('\n')[0]).toBe(
+      'exited 1; GitHub workflow run 77 concluded failure (https://github.com/o/r/actions/runs/77); ' +
+        'failed job "Build": https://github.com/o/r/actions/runs/77/job/1',
+    );
+  });
+});
+
 describe('recoverInFlightDeployments', () => {
   const marker = (payload: object): string => `${GITHUB_RUN_MARKER}${JSON.stringify(payload)}\n`;
 

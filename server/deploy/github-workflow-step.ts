@@ -91,7 +91,18 @@ export interface GithubRunResult {
   conclusion: string | null;
   workflowName: string | null;
   displayTitle: string | null;
+  /** Jobs GitHub reported as `failure` or `timed_out`, with their html links. */
+  failedJobs: GithubFailedJob[];
 }
+
+export interface GithubFailedJob {
+  name: string;
+  url: string | null;
+  conclusion: string | null;
+}
+
+/** Cap on failed jobs carried in one marker line so the output tail stays small. */
+export const GITHUB_RUN_MARKER_MAX_FAILED_JOBS = 5;
 
 export interface GithubWorkflowResumeSpec {
   runId?: string | null;
@@ -210,8 +221,8 @@ function shSingleQuote(value: string): string {
 
 function githubRunMarkerLines(fallbackStatus: string): string[] {
   return [
-    `MARKER_JSON="$(gh run view "\${RUN_ID}" --json databaseId,url,status,conclusion,workflowName,displayTitle \\`,
-    `  --jq '{runId:(.databaseId|tostring),url:.url,status:.status,conclusion:.conclusion,workflowName:.workflowName,displayTitle:.displayTitle}' 2>/dev/null || printf '{"runId":"%s","status":"${fallbackStatus}"}' "\${RUN_ID}")"`,
+    `MARKER_JSON="$(gh run view "\${RUN_ID}" --json databaseId,url,status,conclusion,workflowName,displayTitle,jobs \\`,
+    `  --jq '{runId:(.databaseId|tostring),url:.url,status:.status,conclusion:.conclusion,workflowName:.workflowName,displayTitle:.displayTitle,failedJobs:([.jobs[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | {name:.name,url:.url,conclusion:.conclusion}] | .[:${GITHUB_RUN_MARKER_MAX_FAILED_JOBS}])}' 2>/dev/null || printf '{"runId":"%s","status":"${fallbackStatus}"}' "\${RUN_ID}")"`,
     `echo "${GITHUB_RUN_MARKER}\${MARKER_JSON}"`,
   ];
 }
@@ -453,9 +464,48 @@ export function parseGithubRunMarker(tail: string[]): GithubRunResult | null {
       conclusion: asNullableString(parsed.conclusion),
       workflowName: asNullableString(parsed.workflowName),
       displayTitle: asNullableString(parsed.displayTitle),
+      failedJobs: parseFailedJobs(parsed.failedJobs),
     };
   }
   return null;
+}
+
+function parseFailedJobs(raw: unknown): GithubFailedJob[] {
+  if (!Array.isArray(raw)) return [];
+  const jobs: GithubFailedJob[] = [];
+  for (const entry of raw) {
+    if (!isPlainObject(entry)) continue;
+    const name = asNullableString(entry.name);
+    if (!name) continue;
+    jobs.push({
+      name,
+      url: asNullableString(entry.url),
+      conclusion: asNullableString(entry.conclusion),
+    });
+    if (jobs.length >= GITHUB_RUN_MARKER_MAX_FAILED_JOBS) break;
+  }
+  return jobs;
+}
+
+/**
+ * One-line account of what GitHub reported for a dispatched run, for deployment
+ * and step error text. Only states facts the run marker carried: returns null
+ * for a successful run, or when there is no run id or url to point at. It never
+ * guesses why a job failed; the job link is where the cause lives.
+ */
+export function describeGithubRunOutcome(run: GithubRunResult | null): string | null {
+  if (!run || (!run.runId && !run.url)) return null;
+  if (run.conclusion === 'success') return null;
+  const label = run.runId ? `GitHub workflow run ${run.runId}` : 'GitHub workflow run';
+  // The status in a marker can be minutes old (one is printed before the
+  // watch starts), so only a conclusion is stated as fact.
+  const state = run.conclusion ? `concluded ${run.conclusion}` : 'had not concluded';
+  const parts = [`${label} ${state}${run.url ? ` (${run.url})` : ''}`];
+  for (const job of run.failedJobs) {
+    const verdict = job.conclusion && job.conclusion !== 'failure' ? ` (${job.conclusion})` : '';
+    parts.push(`failed job "${job.name}"${verdict}${job.url ? `: ${job.url}` : ''}`);
+  }
+  return parts.join('; ');
 }
 
 /**
