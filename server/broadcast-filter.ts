@@ -38,6 +38,7 @@ import {
   CHROME_CONNECT_RESOLVED_EVENT,
 } from '../shared/utils/chromeConnect.js';
 import { HUB_CHAT_EVENT_TYPES } from './hub-chat-events.js';
+import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js';
 
 export interface BroadcastFilterDeps {
   /** Resolve a projectId from the broadcast payload; null when unresolvable. */
@@ -108,6 +109,8 @@ const INBOX_EVENT_TYPES = new Set([
   'server_agent_proactive_message',
   'notification_created',
   'notification_read',
+  // Feeds the inbox only; no client reads it.
+  DEPLOY_SCHEDULE_NOTICE_EVENT,
   // Personal reminders: owner-only, same as the inbox they feed.
   'reminder_due',
   'reminder_update',

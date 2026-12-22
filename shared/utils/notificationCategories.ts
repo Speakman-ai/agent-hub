@@ -189,7 +189,7 @@ export const NOTIFICATION_SECTIONS = [
       {
         id: 'deploy_outcome',
         label: 'Deploy outcomes',
-        description: 'A deployment succeeded or failed',
+        description: 'A deployment succeeded or failed, or a scheduled one was late or missed',
         defaults: QUIET,
       },
     ],

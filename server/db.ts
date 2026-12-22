@@ -70,7 +70,7 @@ import { DEPLOYMENT_ENV_RUNTIME_CONFIG_SCHEMA } from './deploy/deployment-env-co
 import { DEPLOYMENT_ENV_SECRETS_SCHEMA } from './deploy/deployment-env-secrets-schema.js';
 import { DEPLOYMENT_PROJECT_SETTINGS_SCHEMA } from './deploy/deploy-settings-schema.js';
 import { DEPLOYMENT_ENV_TRIGGER_SCHEMA } from './deploy/deployment-trigger-schema.js';
-import { DEPLOYMENT_ENV_SCHEDULE_SCHEMA } from './deploy/deployment-schedule-schema.js';
+import { migrateDeploymentEnvSchedule } from './deploy/deployment-schedule-schema.js';
 import { DEPLOYMENT_ENV_NOTIFICATION_ROUTING_SCHEMA } from './deploy/deployment-notification-routing-schema.js';
 import { DEPLOYMENT_ENV_RELEASE_GATE_SCHEMA } from './deploy/deployment-release-gate-schema.js';
 import { RELEASE_NOTIFICATION_SETTINGS_SCHEMA } from './release-notification-settings.js';
@@ -5056,7 +5056,7 @@ function initDb(dataDir: string): void {
   // Multi-environment management (scheduling phase): operator-editable per-env
   // cron deploy schedules. Co-located schema so its store test can migrate an
   // in-memory DB in isolation.
-  db.exec(DEPLOYMENT_ENV_SCHEDULE_SCHEMA);
+  migrateDeploymentEnvSchedule(db);
 
   // Multi-environment management (notification-routing phase): operator-editable
   // per-env selection of which release notification types fire on a successful
@@ -6122,8 +6122,8 @@ function initDb(dataDir: string): void {
     // created_at.
     insertDeploymentEnvSchedule: db.prepare(
       `INSERT INTO deployment_env_schedule
-        (id, project_id, environment_name, ref, cron, timezone, owner_user_id, enabled, meta)
-       VALUES (@id, @project_id, @environment_name, @ref, @cron, @timezone, @owner_user_id, @enabled, @meta)`,
+        (id, project_id, environment_name, ref, cron, timezone, owner_user_id, enabled, meta, handled_through_ms)
+       VALUES (@id, @project_id, @environment_name, @ref, @cron, @timezone, @owner_user_id, @enabled, @meta, @now_ms)`,
     ),
     updateDeploymentEnvSchedule: db.prepare(
       `UPDATE deployment_env_schedule
@@ -6132,8 +6132,25 @@ function initDb(dataDir: string): void {
            timezone = @timezone,
            enabled = @enabled,
            meta = @meta,
+           handled_through_ms = CASE WHEN @restart_slots = 1
+             THEN MAX(COALESCE(handled_through_ms, 0), @now_ms)
+             ELSE handled_through_ms END,
            updated_at = datetime('now')
        WHERE project_id = @project_id AND id = @id`,
+    ),
+    // Compare-and-set: the cron/timezone guards reject a slot computed from a
+    // row that was re-timed since it was read.
+    claimDeploymentEnvScheduleSlot: db.prepare(
+      `UPDATE deployment_env_schedule
+       SET handled_through_ms = @slot_ms, last_slot_ms = @slot_ms, last_slot_status = @status
+       WHERE project_id = @project_id AND id = @id AND enabled = 1
+         AND cron = @cron AND timezone IS @timezone
+         AND handled_through_ms < @slot_ms`,
+    ),
+    settleDeploymentEnvScheduleSlot: db.prepare(
+      `UPDATE deployment_env_schedule SET last_slot_status = @status
+       WHERE project_id = @project_id AND id = @id
+         AND last_slot_ms = @slot_ms AND last_slot_status = 'pending'`,
     ),
     getDeploymentEnvSchedule: db.prepare(
       'SELECT * FROM deployment_env_schedule WHERE project_id = ? AND id = ?',

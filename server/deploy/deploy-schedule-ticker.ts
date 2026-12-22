@@ -25,6 +25,15 @@
  *      busy environment rejects with {@link EnvironmentBusyError}, treated as a
  *      normal skip.
  *
+ * node-cron runs a task only when its heartbeat lands on the matching second, so
+ * an event-loop stall or a restart across the slot loses it, sometimes without a
+ * warning. Slots are therefore tracked in the schedule row, not in node-cron: the
+ * tick and a reconcile pass (every {@link RECONCILE_INTERVAL_MS} and at boot) both
+ * go through {@link handleDueSlot}, which claims the latest due slot in SQLite
+ * before firing. The claim is what keeps a slot to one deployment when the two
+ * race or the Hub restarts. A slot older than {@link CATCH_UP_GRACE_MS} is
+ * recorded as missed instead of deploying at an unexpected time of day.
+ *
  * Every failure is logged and swallowed — a bad schedule (missing deploy.yaml,
  * vanished ref, busy env) must never take down the scheduler or crash the tick.
  */
@@ -50,9 +59,37 @@ import { isEnvironmentDeployable as defaultIsEnvironmentDeployable } from './dep
 import {
   getSchedule as defaultGetSchedule,
   listEnabledSchedules as defaultListEnabledSchedules,
+  claimScheduleSlot,
+  settleScheduleSlot,
+  type DeployScheduleSlotStatus,
 } from './deployment-schedule-store.js';
 import { buildDeployOrchestratorDeps } from './deploy-trigger-hook.js';
+import { latestDueSlot } from './deploy-schedule-slots.js';
+import {
+  deployScheduleNoticeEvent,
+  formatSlot,
+  type DeployScheduleNotice,
+} from './deploy-schedule-notice.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
+
+/** How late a slot may still start. Older slots are reported, not deployed. */
+export const CATCH_UP_GRACE_MS = 15 * 60_000;
+export const RECONCILE_INTERVAL_MS = 30_000;
+/** The reconcile pass leaves slots this fresh to the cron tick. */
+const TICK_HEAD_START_MS = 5_000;
+/** A tick can match its second and still start late if the loop then stalls. */
+const LATE_TICK_MS = 60_000;
+/** Slots closer together than this are one gap in a fast schedule, not two misses. */
+const DISTINCT_MISS_MS = 60_000;
+/** A schedule failing the same way more often than this notifies once. */
+const REPEAT_NOTICE_WINDOW_MS = 60 * 60_000;
+
+/** What came of one attempt. `reason` is set when the owner should hear about it. */
+export interface ScheduledDeploymentOutcome {
+  status: Exclude<DeployScheduleSlotStatus, 'pending' | 'missed' | 'interrupted'>;
+  deploymentId?: string;
+  reason?: string;
+}
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -77,6 +114,8 @@ export interface DeployScheduleTickerDeps {
   scheduleFn?: typeof cron.schedule;
   /** Orchestrator overrides (runner backend, clock, env, …) for tests. */
   orchestratorDeps?: Partial<DeployOrchestratorDeps>;
+  /** Test seam for the wall clock, in epoch ms. */
+  now?: () => number;
   /** Override for tests to capture log lines. */
   log?: (msg: string) => void;
 }
@@ -84,6 +123,7 @@ export interface DeployScheduleTickerDeps {
 // Module-level state
 /** scheduleId → running node-cron task. Registered at boot + on CRUD change. */
 const scheduleTasks = new Map<string, ScheduledTask>();
+let reconcileTimer: ReturnType<typeof setInterval> | null = null;
 
 /** Injected deps (set via {@link initDeploySchedules}). */
 let tickerDeps: DeployScheduleTickerDeps | null = null;
@@ -108,12 +148,12 @@ async function cleanupCheckout(checkout: CheckoutResult | null): Promise<void> {
 /**
  * Fire a single schedule: checkout `ref`, confirm the environment is still
  * deployable, and enqueue the deployment under the owner's identity. Never
- * rejects — every failure is logged and swallowed. Exported for tests.
+ * rejects: every failure is logged and returned as the outcome. Exported for tests.
  */
 export async function runScheduledDeployment(
   schedule: DeploymentEnvironmentScheduleRow,
   deps: DeployScheduleTickerDeps,
-): Promise<void> {
+): Promise<ScheduledDeploymentOutcome> {
   const prepareCheckout = deps.prepareCheckout ?? prepareDeploymentCheckout;
   const loadRepoConfig = deps.loadConfig ?? loadDeployConfig;
   // Environments saved in the Deployments settings win over deploy.yaml.
@@ -128,12 +168,15 @@ export async function runScheduledDeployment(
   // tick already dispatched to the macrotask queue can still run against a stale
   // snapshot. The DB row is the source of truth for enabled + ref + owner.
   const current = getSchedule(schedule.project_id, schedule.id);
-  if (!current || current.enabled !== 1) return;
+  if (!current || current.enabled !== 1) return { status: 'cancelled' };
 
   const project = deps.findProject(current.project_id);
   if (!project) {
     log(`[deploy-schedule] ${current.project_id}/${current.id}: project not found — skipped`);
-    return;
+    return {
+      status: 'failed',
+      reason: `project ${current.project_id} no longer exists in Agent Hub`,
+    };
   }
 
   const orchestratorDeps = buildDeployOrchestratorDeps({
@@ -155,7 +198,13 @@ export async function runScheduledDeployment(
     if (!isDeployable(project.id, current.environment_name, declared)) {
       log(`[deploy-schedule] ${label}: not deployable — skipped`);
       await cleanupCheckout(checkout);
-      return;
+      // Pausing is the operator's own choice; a vanished environment is not.
+      return declared.includes(current.environment_name)
+        ? { status: 'paused' }
+        : {
+            status: 'not_configured',
+            reason: `the environment is not declared in deploy.yaml at ${current.ref}`,
+          };
     }
 
     const deployment = await trigger(
@@ -179,17 +228,189 @@ export async function runScheduledDeployment(
     // exists; on ANY throw below/above we still own it (cleanup is idempotent).
     checkout = null;
     log(`[deploy-schedule] ${label} → deploy (${deployment.id})`);
+    return { status: 'deployed', deploymentId: deployment.id };
   } catch (err) {
     await cleanupCheckout(checkout);
     if (err instanceof EnvironmentBusyError) {
       log(`[deploy-schedule] ${label}: env busy — skipped`);
+      return { status: 'busy', reason: 'another deployment was already running there' };
     } else if (err instanceof DeployConfigError && err.reason === 'not_found') {
       // No deploy.yaml at this ref (or the ref vanished) ⇒ nothing to deploy.
       log(`[deploy-schedule] ${label}: no deploy.yaml at ref — skipped`);
-    } else {
-      log(`[deploy-schedule] ${label}: deploy failed: ${errMessage(err)}`);
+      return { status: 'not_configured', reason: `there is no deploy.yaml at ${current.ref}` };
     }
+    log(`[deploy-schedule] ${label}: deploy failed: ${errMessage(err)}`);
+    return { status: 'failed', reason: errMessage(err).slice(0, 200) };
   }
+}
+
+function describeDelay(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 120) return `${seconds} seconds`;
+  return `${Math.round(seconds / 60)} minutes`;
+}
+
+/** Log a problem with a slot and tell the schedule's owner. Never throws. */
+function notifyOwner(
+  row: DeploymentEnvironmentScheduleRow,
+  deps: DeployScheduleTickerDeps,
+  notice: DeployScheduleNotice,
+): void {
+  const label = `${row.project_id} env "${row.environment_name}" schedule ${row.id}`;
+  (deps.log ?? defaultLog)(`[deploy-schedule] ${label}: ${notice.kind}: ${notice.message}`);
+  try {
+    deps.broadcast(deployScheduleNoticeEvent(row, notice, !deps.findProject(row.project_id)));
+  } catch (err) {
+    console.error(`[deploy-schedule] ${label}: notification failed:`, errMessage(err));
+  }
+}
+
+/**
+ * Settle the schedule's latest due slot, if it has one nobody claimed: deploy
+ * it, or report it missed when it is past the grace window. Exported for tests.
+ */
+export async function handleDueSlot(
+  schedule: DeploymentEnvironmentScheduleRow,
+  deps: DeployScheduleTickerDeps,
+  source: 'tick' | 'reconcile',
+): Promise<void> {
+  const row = (deps.getSchedule ?? defaultGetSchedule)(schedule.project_id, schedule.id);
+  if (!row || row.enabled !== 1 || row.handled_through_ms === null) return;
+
+  const now = (deps.now ?? Date.now)();
+  const horizon = source === 'tick' ? now : now - TICK_HEAD_START_MS;
+  const slotMs = latestDueSlot(row.cron, row.timezone, row.handled_through_ms, horizon);
+  if (slotMs === null) return;
+  // Only the latest slot can run; anything unclaimed before it was missed.
+  const earlierMs = latestDueSlot(
+    row.cron,
+    row.timezone,
+    row.handled_through_ms,
+    slotMs - DISTINCT_MISS_MS,
+  );
+
+  const lateMs = now - slotMs;
+  const overdue = lateMs > CATCH_UP_GRACE_MS;
+
+  const target = `${row.environment_name} @ ${row.ref}`;
+  const slotTime = formatSlot(slotMs, row.timezone);
+  // Nothing would have deployed to a paused environment, so nothing was missed.
+  const paused = !(deps.isEnvironmentDeployable ?? defaultIsEnvironmentDeployable)(
+    row.project_id,
+    row.environment_name,
+    [row.environment_name],
+  );
+  if (!claimScheduleSlot(row, slotMs, overdue ? 'missed' : 'pending')) return;
+
+  const reportMissed = (missedMs: number, message: string): void => {
+    if (paused) {
+      (deps.log ?? defaultLog)(
+        `[deploy-schedule] ${row.project_id}/${row.id}: slot passed while the environment is paused`,
+      );
+      return;
+    }
+    notifyOwner(row, deps, { kind: 'missed', slotMs: missedMs, message });
+  };
+
+  if (overdue) {
+    reportMissed(
+      slotMs,
+      `${target} was due ${slotTime} and the Hub could not start it in time. ` +
+        `It is skipped because it is more than ${CATCH_UP_GRACE_MS / 60_000} minutes late.` +
+        (earlierMs === null ? '' : ' Earlier runs were missed too.'),
+    );
+    return;
+  }
+  if (earlierMs !== null) {
+    reportMissed(
+      earlierMs,
+      `${target} was due ${formatSlot(earlierMs, row.timezone)} and did not run. ` +
+        `The ${slotTime} run replaces it.`,
+    );
+  }
+
+  let outcome: ScheduledDeploymentOutcome;
+  try {
+    outcome = await runScheduledDeployment(row, deps);
+  } catch (err) {
+    outcome = { status: 'failed', reason: errMessage(err).slice(0, 200) };
+    console.error(`[deploy-schedule] ${row.project_id}/${row.id} run error:`, errMessage(err));
+  }
+  settleScheduleSlot(row, slotMs, outcome.status);
+
+  if (outcome.status === 'deployed') {
+    if (source === 'reconcile' || lateMs >= LATE_TICK_MS) {
+      notifyOwner(row, deps, {
+        kind: 'late',
+        slotMs,
+        message: `${target} was due ${slotTime} and started ${describeDelay(lateMs)} late.`,
+        deploymentId: outcome.deploymentId,
+      });
+    }
+    return;
+  }
+  const repeat =
+    row.last_slot_status === outcome.status &&
+    row.last_slot_ms !== null &&
+    slotMs - row.last_slot_ms < REPEAT_NOTICE_WINDOW_MS;
+  if (outcome.reason && !repeat) {
+    notifyOwner(row, deps, {
+      kind: 'not_started',
+      slotMs,
+      message: `${target}, due ${slotTime}, did not start: ${outcome.reason}`,
+    });
+  }
+}
+
+/**
+ * Settle every enabled schedule's due slot. Independent of node-cron, whose
+ * missed-execution hook stays silent for a task's first slot after a restart.
+ * Resolves once every started deployment is enqueued. Exported for tests.
+ */
+export async function reconcileDeploySchedules(deps: DeployScheduleTickerDeps): Promise<void> {
+  const listEnabled = deps.listEnabledSchedules ?? defaultListEnabledSchedules;
+  await Promise.all(
+    listEnabled().map((row) =>
+      handleDueSlot(row, deps, 'reconcile').catch((err: unknown) => {
+        console.error(
+          `[deploy-schedule] reconcile error for ${row.project_id}/${row.id}:`,
+          errMessage(err),
+        );
+      }),
+    ),
+  );
+}
+
+function runReconcile(deps: DeployScheduleTickerDeps): void {
+  reconcileDeploySchedules(deps).catch((err: unknown) => {
+    console.error('[deploy-schedule] reconcile error:', errMessage(err));
+  });
+}
+
+/**
+ * A slot still pending at boot was claimed by a Hub that stopped before the
+ * deployment was enqueued. It is not retried, since it may have got that far.
+ */
+function reportInterruptedSlots(
+  rows: DeploymentEnvironmentScheduleRow[],
+  deps: DeployScheduleTickerDeps,
+): void {
+  for (const row of rows) {
+    if (row.last_slot_status !== 'pending' || row.last_slot_ms === null) continue;
+    if (!settleScheduleSlot(row, row.last_slot_ms, 'interrupted')) continue;
+    notifyOwner(row, deps, {
+      kind: 'not_started',
+      slotMs: row.last_slot_ms,
+      message:
+        `${row.environment_name} @ ${row.ref}, due ${formatSlot(row.last_slot_ms, row.timezone)}, ` +
+        'was interrupted by a Hub restart and will not be retried. Check Deployments before starting it again.',
+    });
+  }
+}
+
+function stopReconcile(): void {
+  if (reconcileTimer) clearInterval(reconcileTimer);
+  reconcileTimer = null;
 }
 
 /** Stop and drop the running task for a schedule (if any). */
@@ -219,7 +440,7 @@ function registerSchedule(
     row.cron,
     wrapCronTick(
       () =>
-        runScheduledDeployment(row, deps).catch((err: unknown) => {
+        handleDueSlot(row, deps, 'tick').catch((err: unknown) => {
           console.error(`[deploy-schedule] ${name} tick error:`, errMessage(err));
         }),
       name,
@@ -236,6 +457,7 @@ function registerSchedule(
 /**
  * Register every enabled schedule at boot and stash deps so the CRUD routes can
  * refresh individual registrations without re-plumbing the orchestrator wiring.
+ * Then settles slots that came due while the Hub was down and keeps reconciling.
  * Idempotent: clears any existing tasks first, so a re-init re-syncs cleanly.
  */
 export function initDeploySchedules(deps: DeployScheduleTickerDeps): void {
@@ -243,8 +465,9 @@ export function initDeploySchedules(deps: DeployScheduleTickerDeps): void {
   for (const id of [...scheduleTasks.keys()]) stopTask(id);
 
   const listEnabled = deps.listEnabledSchedules ?? defaultListEnabledSchedules;
+  const rows = listEnabled();
   let count = 0;
-  for (const row of listEnabled()) {
+  for (const row of rows) {
     try {
       registerSchedule(row, deps);
       count += 1;
@@ -256,6 +479,12 @@ export function initDeploySchedules(deps: DeployScheduleTickerDeps): void {
     }
   }
   if (count > 0) console.log(`[deploy-schedule] registered ${count} enabled schedule(s) on boot`);
+
+  stopReconcile();
+  reportInterruptedSlots(rows, deps);
+  runReconcile(deps);
+  reconcileTimer = setInterval(() => runReconcile(deps), RECONCILE_INTERVAL_MS);
+  reconcileTimer.unref();
 }
 
 /**
@@ -290,6 +519,7 @@ export function unregisterSchedule(scheduleId: string): void {
 /** Test/shutdown helper: stop every registered task and clear injected deps. */
 export function stopAllDeploySchedules(): void {
   for (const id of [...scheduleTasks.keys()]) stopTask(id);
+  stopReconcile();
   tickerDeps = null;
 }
 

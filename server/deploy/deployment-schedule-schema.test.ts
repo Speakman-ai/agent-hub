@@ -5,7 +5,10 @@
  */
 import Database from 'better-sqlite3';
 import { describe, it, expect, beforeEach } from 'vitest';
-import { DEPLOYMENT_ENV_SCHEDULE_SCHEMA } from './deployment-schedule-schema.js';
+import {
+  DEPLOYMENT_ENV_SCHEDULE_SCHEMA,
+  migrateDeploymentEnvSchedule,
+} from './deployment-schedule-schema.js';
 
 type TableInfoRow = { name: string };
 
@@ -48,6 +51,9 @@ describe('deployment env schedule schema', () => {
         'owner_user_id',
         'enabled',
         'meta',
+        'handled_through_ms',
+        'last_slot_ms',
+        'last_slot_status',
         'created_at',
         'updated_at',
       ].sort(),
@@ -157,5 +163,36 @@ describe('deployment env schedule schema', () => {
     expect(db.prepare('SELECT COUNT(*) c FROM deployment_env_schedule').get()).toMatchObject({
       c: 1,
     });
+  });
+
+  it('adds slot columns to an existing table and settles its past slots once', () => {
+    const old = new Database(':memory:');
+    old.exec(
+      DEPLOYMENT_ENV_SCHEDULE_SCHEMA.replace(
+        /^\s*(handled_through_ms|last_slot_ms|last_slot_status) .*$/gm,
+        '',
+      ),
+    );
+    expect(colNames(old, 'deployment_env_schedule')).not.toContain('handled_through_ms');
+    insert(old, {
+      id: 'old',
+      project_id: 'p1',
+      environment_name: 'prod',
+      ref: 'main',
+      cron: '0 3 * * *',
+    });
+    const before = Date.now();
+    migrateDeploymentEnvSchedule(old);
+    const marker = () =>
+      (
+        old.prepare('SELECT handled_through_ms AS ms FROM deployment_env_schedule').get() as {
+          ms: number;
+        }
+      ).ms;
+    expect(marker()).toBeGreaterThanOrEqual(before);
+
+    old.prepare('UPDATE deployment_env_schedule SET handled_through_ms = 5').run();
+    migrateDeploymentEnvSchedule(old);
+    expect(marker()).toBe(5);
   });
 });

@@ -489,7 +489,7 @@ features:
   - id: deployments
     name: Deployments
     aliases: [deploy, releases, rollout]
-    description: Runs the environments declared in .agent-hub/deploy.yaml.
+    description: Runs the environments declared in .agent-hub/deploy.yaml. A scheduled deploy whose time passes while the Hub is stalled or restarting still starts if it is at most 15 minutes late, otherwise it is skipped; the schedule owner gets a notification for a late start, a missed run, or a run that ended before a deployment existed.
     route: /projects/agent-hub/deployments
     steps:
       - In the top bar click Repository, then the Deployments tab

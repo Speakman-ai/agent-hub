@@ -171,6 +171,7 @@ export function createSchedule(input: CreateScheduleInput): DeploymentEnvironmen
       owner_user_id: ownerUserId,
       enabled: input.enabled === false ? 0 : 1,
       meta: serializeMeta(input.meta),
+      now_ms: Date.now(),
     });
   } catch (err: unknown) {
     if (err instanceof Error && err.message.includes('UNIQUE')) {
@@ -214,6 +215,12 @@ export function updateSchedule(
         ? null
         : JSON.stringify(input.meta);
 
+  // Slots from before a schedule was turned on or re-timed must not fire.
+  const restartSlots =
+    cronExpr !== current.cron ||
+    timezone !== current.timezone ||
+    (enabled && current.enabled !== 1);
+
   try {
     getStmts().updateDeploymentEnvSchedule.run({
       id: scheduleId,
@@ -223,6 +230,8 @@ export function updateSchedule(
       timezone,
       enabled: enabled ? 1 : 0,
       meta,
+      restart_slots: restartSlots ? 1 : 0,
+      now_ms: Date.now(),
     });
   } catch (err: unknown) {
     if (err instanceof Error && err.message.includes('UNIQUE')) {
@@ -234,6 +243,59 @@ export function updateSchedule(
     throw err;
   }
   return getSchedule(projectId, scheduleId);
+}
+
+/**
+ * Outcome of the last claimed slot. `pending` while the attempt runs; every
+ * other value is final.
+ */
+export type DeployScheduleSlotStatus =
+  | 'pending'
+  | 'deployed'
+  | 'missed'
+  | 'interrupted'
+  | 'paused'
+  | 'cancelled'
+  | 'busy'
+  | 'not_configured'
+  | 'failed';
+
+/**
+ * Take a slot for this process. Returns false when it was already taken, or the
+ * schedule was paused, deleted or re-timed since `row` was read. The slot is
+ * spent on success whatever happens next, so a slot fires at most once.
+ */
+export function claimScheduleSlot(
+  row: DeploymentEnvironmentScheduleRow,
+  slotMs: number,
+  status: 'pending' | 'missed',
+): boolean {
+  return (
+    getStmts().claimDeploymentEnvScheduleSlot.run({
+      id: row.id,
+      project_id: row.project_id,
+      cron: row.cron,
+      timezone: row.timezone,
+      slot_ms: slotMs,
+      status,
+    }).changes > 0
+  );
+}
+
+/** Record how a pending slot ended. No-op once a newer slot was claimed. */
+export function settleScheduleSlot(
+  row: DeploymentEnvironmentScheduleRow,
+  slotMs: number,
+  status: Exclude<DeployScheduleSlotStatus, 'pending'>,
+): boolean {
+  return (
+    getStmts().settleDeploymentEnvScheduleSlot.run({
+      id: row.id,
+      project_id: row.project_id,
+      slot_ms: slotMs,
+      status,
+    }).changes > 0
+  );
 }
 
 /** Delete a schedule scoped by (project, id). Returns true if a row was removed. */
