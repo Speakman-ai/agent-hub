@@ -989,6 +989,27 @@ describe('runFinalize — split modes', () => {
     expect(args.card).toBe(fakeCard);
   });
 
+  it.each([
+    ['files late findings', vi.fn().mockResolvedValue([{ id: 'c9' }]), [{ id: 'c9' }]],
+    ['survives a filing failure', vi.fn().mockRejectedValue(new Error('board gone')), []],
+  ])('%s before the summary', async (_name, fileLateFindingFollowUps, followUpCards) => {
+    const { deps, emitRunSummary } = makeDeps({ fileLateFindingFollowUps });
+
+    const result = await runFinalize(deps, baseOpts());
+
+    expect(result.kind).toBe('ready_to_push');
+    expect(fileLateFindingFollowUps).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reviewRunId: result.runId,
+        sessionId: 'sess-1',
+        cardId: fakeCard.id,
+        worktreePath: '/tmp/wt',
+        headSha: 'deadbeefcafebabe',
+      }),
+    );
+    expect(emitRunSummary.mock.calls[0]?.[1].followUpCards).toEqual(followUpCards);
+  });
+
   it('does not emit a summary for a single-phase run awaiting its sibling', async () => {
     const { deps, emitRunSummary } = makeDeps();
 

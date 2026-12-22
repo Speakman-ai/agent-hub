@@ -238,6 +238,13 @@ export function parseFinalizeRunSummaryMetadata(metadataString: any) {
     followUps: Array.isArray(parsed.followUps)
       ? parsed.followUps.filter((s: any) => typeof s === 'string' && s)
       : [],
+    followUpCards: ((Array.isArray(parsed.followUpCards) ? parsed.followUpCards : []) as any[])
+      .filter((c: any) => c && typeof c.id === 'string' && typeof c.projectId === 'string')
+      .map((c: any) => ({
+        id: c.id as string,
+        projectId: c.projectId as string,
+        title: typeof c.title === 'string' && c.title ? c.title : 'Review follow-up',
+      })),
   };
 }
 

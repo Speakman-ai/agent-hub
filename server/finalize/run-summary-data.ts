@@ -12,7 +12,9 @@
  * timeline is the durable record of what the reviewer actually raised.
  */
 
+import { boardCardPath } from '../../shared/utils/testSelectionDisplay.js';
 import {
+  FOLLOW_UP_CARDS_MESSAGE,
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
 } from '../../shared/utils/finalizeSummaryCopy.js';
@@ -38,6 +40,14 @@ export interface FinalizeReviewRoundSummary {
   findings: FinalizeReviewFinding[];
   /** Findings dropped by {@link MAX_FINDINGS_PER_ROUND}. */
   truncatedFindings: number;
+}
+
+/** An open card holding review findings that did not block the run. */
+export interface FinalizeFollowUpCard {
+  id: string;
+  projectId: string;
+  title: string;
+  findingCount: number;
 }
 
 export interface DiffStatTotals {
@@ -181,6 +191,8 @@ export interface FinalizeRunSummaryPayload {
    * list as "confirmed nothing to do".
    */
   followUps: string[];
+  /** Cards filed for review findings that were waived as late and are still open. */
+  followUpCards: FinalizeFollowUpCard[];
 }
 
 export interface BuildRunSummaryPayloadArgs {
@@ -196,6 +208,7 @@ export interface BuildRunSummaryPayloadArgs {
     manualTesting: string[];
     followUps?: string[];
   } | null;
+  followUpCards?: readonly FinalizeFollowUpCard[];
 }
 
 export function buildFinalizeRunSummaryPayload(
@@ -228,6 +241,7 @@ export function buildFinalizeRunSummaryPayload(
     reviewNotes: args.narrative?.reviewNotes?.trim() ?? '',
     manualTesting: args.narrative?.manualTesting ?? [],
     followUps: args.narrative?.followUps ?? [],
+    followUpCards: [...(args.followUpCards ?? [])],
   };
 }
 
@@ -253,6 +267,19 @@ export function renderFinalizeRunSummaryMarkdown(payload: FinalizeRunSummaryPayl
       ? payload.followUps.map((step) => `- [ ] ${step}`).join('\n')
       : followUpsEmptyStateMessage(payload.summarySource),
   );
+
+  if (payload.followUpCards.length) {
+    out.push('### Open review findings');
+    out.push(FOLLOW_UP_CARDS_MESSAGE);
+    out.push(
+      payload.followUpCards
+        .map((c) => {
+          const title = c.title.replace(/([\\[\]])/g, '\\$1');
+          return `- [${title}](${boardCardPath(c.projectId, c.id)})`;
+        })
+        .join('\n'),
+    );
+  }
 
   out.push('### What changed');
   const statLine = [

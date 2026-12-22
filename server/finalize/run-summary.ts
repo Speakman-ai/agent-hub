@@ -20,6 +20,7 @@ import {
   collectFinalizeReviewRounds,
   renderFinalizeRunSummaryMarkdown,
 } from './run-summary-data.js';
+import type { FinalizeFollowUpCard } from './run-summary-data.js';
 import { generateFinalizeRunSummary } from './run-summary-llm.js';
 import { writeFinalizeRunSummaryTimeline } from './timeline-message.js';
 import type { TimelineMessageDeps } from './timeline-message.js';
@@ -56,6 +57,8 @@ export interface EmitFinalizeRunSummaryArgs {
   baseBranch: string;
   headSha?: string | null;
   card?: { title?: string | null; description?: string | null } | null;
+  /** Cards filed for findings the review waived and nobody fixed. */
+  followUpCards?: readonly FinalizeFollowUpCard[];
   config?: FinalizeRunSummaryConfig | null;
   env?: NodeJS.ProcessEnv;
 }
@@ -124,6 +127,7 @@ export async function emitFinalizeRunSummary(
       diffStat,
       reviewRounds,
       narrative,
+      followUpCards: args.followUpCards,
     });
 
     const timelineDeps: TimelineMessageDeps = {

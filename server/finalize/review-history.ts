@@ -16,6 +16,7 @@
 
 import { createHash, randomUUID } from 'crypto';
 import type { FinalizeReviewFindingRow, FinalizeReviewRoundRow, Stmts } from '../types.js';
+import { waivedFindingText } from './late-finding-note.js';
 import { reviewFindingClusterKey } from './review-cluster-tracker.js';
 import { findingSeverity } from './review-dispute.js';
 import {
@@ -87,11 +88,12 @@ type Spot = {
 export const STILL_RAISED_BODY_SIMILARITY = 0.5;
 
 function bodyTokens(body: string): Set<string> {
-  const text = (body ?? '').replace(/\*\*\[\d+\s*\/\s*10\]\*\*/g, ' ').toLowerCase();
+  const own = waivedFindingText(body ?? '') ?? body ?? '';
+  const text = own.replace(/\*\*\[\d+\s*\/\s*10\]\*\*/g, ' ').toLowerCase();
   return new Set(text.match(/[a-z0-9_]{3,}/g) ?? []);
 }
 
-/** Jaccard overlap of the two bodies' word sets (severity prefix ignored). */
+/** Jaccard overlap of the two bodies' word sets (severity prefix and waiver note ignored). */
 export function findingBodySimilarity(a: string, b: string): number {
   const ta = bodyTokens(a);
   const tb = bodyTokens(b);

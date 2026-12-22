@@ -13,6 +13,7 @@ function nativeHost(name: string) {
   return ({ children, ...props }: any) => React.createElement(name, props, children);
 }
 
+vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock('react-native', () => ({
   ActivityIndicator: nativeHost('ActivityIndicator'),
   Alert: { alert: vi.fn() },

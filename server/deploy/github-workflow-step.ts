@@ -35,7 +35,8 @@
  *      that did NOT exist in a pre-dispatch id snapshot — clock-independent and
  *      version-robust, works on older `gh` too),
  *   3. watches it to completion (`gh run watch --exit-status`), so the step's
- *      exit code MIRRORS the workflow conclusion (fail-fast still applies), and
+ *      exit code MIRRORS the workflow conclusion (fail-fast still applies),
+ *      re-printing the marker below as jobs fail, and
  *   4. prints a {@link GITHUB_RUN_MARKER} line carrying the run id / url /
  *      conclusion as compact JSON, which the orchestrator parses out of the
  *      step output tail and persists on the `deployment_steps` row.
@@ -75,6 +76,9 @@ export const GITHUB_RELEASE_VERSION_MARKER = '::agent-hub-release-version::';
 export const GITHUB_WORKFLOW_POLL_DEFAULT_SECONDS = 10;
 export const GITHUB_WORKFLOW_POLL_MIN_SECONDS = 5;
 export const GITHUB_WORKFLOW_POLL_MAX_SECONDS = 300;
+
+/** Floor between run-marker refreshes during the watch; each one costs GitHub API calls. */
+export const GITHUB_RUN_REFRESH_MIN_SECONDS = 30;
 
 const SUPPORTED_GITHUB_WORKFLOW_KEYS = new Set([
   'workflow',
@@ -219,11 +223,48 @@ function shSingleQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function githubRunMarkerLines(fallbackStatus: string): string[] {
+/** `gh` call printing the run and its failed jobs as one line of marker JSON. */
+function githubRunViewLines(): [string, string] {
   return [
-    `MARKER_JSON="$(gh run view "\${RUN_ID}" --json databaseId,url,status,conclusion,workflowName,displayTitle,jobs \\`,
-    `  --jq '{runId:(.databaseId|tostring),url:.url,status:.status,conclusion:.conclusion,workflowName:.workflowName,displayTitle:.displayTitle,failedJobs:([.jobs[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | {name:.name,url:.url,conclusion:.conclusion}] | .[:${GITHUB_RUN_MARKER_MAX_FAILED_JOBS}])}' 2>/dev/null || printf '{"runId":"%s","status":"${fallbackStatus}"}' "\${RUN_ID}")"`,
+    `gh run view "\${RUN_ID}" --json databaseId,url,status,conclusion,workflowName,displayTitle,jobs \\`,
+    `  --jq '{runId:(.databaseId|tostring),url:.url,status:.status,conclusion:.conclusion,workflowName:.workflowName,displayTitle:.displayTitle,failedJobs:([.jobs[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | {name:.name,url:.url,conclusion:.conclusion}] | .[:${GITHUB_RUN_MARKER_MAX_FAILED_JOBS}])}' 2>/dev/null`,
+  ];
+}
+
+function githubRunMarkerLines(fallbackStatus: string): string[] {
+  const [view, jq] = githubRunViewLines();
+  return [
+    `MARKER_JSON="$(${view}`,
+    `${jq} || printf '{"runId":"%s","status":"${fallbackStatus}"}' "\${RUN_ID}")"`,
     `echo "${GITHUB_RUN_MARKER}\${MARKER_JSON}"`,
+  ];
+}
+
+/**
+ * Keep the run marker current while `gh run watch` blocks. The deployment
+ * deadline SIGKILLs this script, so whatever it printed last is all a timeout
+ * error can report: without a refresh, a job that failed mid-watch is missing.
+ *
+ * Prints only when the marker changed, and nothing when the lookup fails, so a
+ * good marker is never replaced by an empty one. SIGKILL gives no chance to
+ * clean up, hence the check that the script is still alive (`$$` stays the
+ * parent's pid in a subshell).
+ */
+function githubRunRefreshLines(): string[] {
+  const [view, jq] = githubRunViewLines();
+  return [
+    `REFRESH=$(( POLL > ${GITHUB_RUN_REFRESH_MIN_SECONDS} ? POLL : ${GITHUB_RUN_REFRESH_MIN_SECONDS} ))`,
+    `(`,
+    `  LAST_JSON="\${MARKER_JSON}"`,
+    `  while sleep "\${REFRESH}" >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; do`,
+    `    NEXT_JSON="$(${view}`,
+    `    ${jq})" || continue`,
+    `    if [ -z "\${NEXT_JSON}" ] || [ "\${NEXT_JSON}" = "\${LAST_JSON}" ]; then continue; fi`,
+    `    LAST_JSON="\${NEXT_JSON}"`,
+    `    echo "${GITHUB_RUN_MARKER}\${NEXT_JSON}"`,
+    `  done`,
+    `) &`,
+    `REFRESH_PID=$!`,
   ];
 }
 
@@ -273,8 +314,11 @@ function githubWorkflowWatchLines(context: string, captureReleaseVersion: boolea
     ...githubRunMarkerLines('queued'),
     `echo "Watching workflow run \${RUN_ID} ..."`,
     `set +e`,
+    ...githubRunRefreshLines(),
     `gh run watch "\${RUN_ID}" --interval "\${POLL}" --exit-status`,
     `WATCH_EXIT=$?`,
+    `kill "\${REFRESH_PID}" 2>/dev/null`,
+    `wait "\${REFRESH_PID}" 2>/dev/null`,
     `set -e`,
     ...githubRunMarkerLines('unknown'),
     ...githubRunStateLines(),
