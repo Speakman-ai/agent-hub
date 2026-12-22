@@ -110,4 +110,88 @@ for _c in "$_literal" "$_cmd"; do
   esac
 done
 
+# PR commands on a repo whose origin is this Hub's git host. gh resolves the
+# repo from git remotes, so it either finds no GitHub remote (exit 1) or
+# reads the GitHub mirror, which has no PRs. An explicit -R/--repo, GH_REPO
+# or PR URL names a GitHub repo on purpose and passes; `gh run`, `gh api`
+# and every other command group are untouched.
+_explicit_repo() {
+  for _a in "$@"; do
+    case "$_a" in
+      -R | --repo | -R?* | --repo=* | http://* | https://*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Print the hosted project id when origin is this Hub's repo: the bare repo
+# under AGENT_HUB_GIT_HOST_ROOT, or <base>/git/<id>.git on one of
+# AGENT_HUB_GIT_BASE_URLS (both set at spawn from server/git-host). The
+# same /git/<id>.git path on any other host is a different repository.
+_hub_hosted_project() {
+  _url=$("${AGENT_HUB_REAL_GIT:-git}" remote get-url origin 2>/dev/null) || return 1
+  _url="${_url%/}"
+  case "$_url" in
+    *'?'* | *'#'*) return 1 ;;
+    http://* | https://*)
+      _scheme=$(printf '%s' "${_url%%://*}" | tr 'A-Z' 'a-z')
+      _rest="${_url#*://}"
+      _host="${_rest%%/*}"
+      [ "$_host" = "$_rest" ] && return 1
+      _host=$(printf '%s' "${_host##*@}" | tr 'A-Z' 'a-z')
+      _url="$_scheme://$_host/${_rest#*/}"
+      for _b in ${AGENT_HUB_GIT_BASE_URLS:-}; do
+        _b="${_b%/}"
+        case "$_url" in
+          "$_b/git/"?*.git) _name="${_url#"$_b/git/"}" ;;
+          *) continue ;;
+        esac
+        _name="${_name%.git}"
+        case "$_name" in */*) continue ;; esac
+        printf '%s' "$_name"
+        return 0
+      done
+      return 1
+      ;;
+    file://*) _url="${_url#file://}" ;;
+  esac
+  _root="${AGENT_HUB_GIT_HOST_ROOT:-}"
+  _root="${_root%/}"
+  [ -n "$_root" ] || return 1
+  case "$_url" in
+    "$_root/"?*.git) _name="${_url#"$_root/"}" ;;
+    *) return 1 ;;
+  esac
+  _name="${_name%.git}"
+  case "$_name" in */* | .*) return 1 ;; esac
+  printf '%s' "$_name"
+}
+
+case " $_cmd" in
+  " pr "*)
+    set -f
+    # shellcheck disable=SC2086
+    if [ -z "${GH_REPO:-}" ] && ! _explicit_repo "$@" $_alias && _p=$(_hub_hosted_project); then
+      set +f
+      _sub="${_cmd#pr }"
+      _sub="${_sub%% *}"
+      cat >&2 <<HUBHOSTED
+error: gh pr ${_sub} blocked: this repository is hosted on Agent Hub, not GitHub.
+
+origin is the Hub's git host, so gh has no GitHub repo to read PRs from.
+Use the Hub's native PR API through the session wrapper:
+
+  ah-api.sh GET "/api/projects/${_p}/pulls?state=closed&limit=10"   # merged/closed history
+  ah-api.sh GET "/api/projects/${_p}/pulls?state=open"              # open PRs
+  ah-api.sh GET "/api/projects/${_p}/pulls/<number>"                # one PR
+
+GitHub Actions stay on gh (gh run list, gh run view). To read a GitHub
+repo's PRs on purpose, name it with -R owner/repo or pass the PR URL.
+HUBHOSTED
+      exit 4
+    fi
+    set +f
+    ;;
+esac
+
 exec "$REAL_GH" "$@"
