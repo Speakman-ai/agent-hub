@@ -12,8 +12,11 @@
  *   - scores below {@link LATE_FINDING_BLOCKING_SEVERITY},
  *
  * is "late": it stays on the review as a note, but cannot keep the round at
- * `changes_requested` on its own. Pure module apart from the git read.
+ * `changes_requested` on its own. If it is still open when the run finishes,
+ * `late-finding-follow-up.ts` files it as a card. Pure module apart from the
+ * git read.
  */
+import { lateFindingNote } from './late-finding-note.js';
 import { laterFindingStillRaises } from './review-history.js';
 import { findingSeverity } from './review-dispute.js';
 
@@ -25,8 +28,6 @@ export const INTER_ROUND_LINE_SLACK = 3;
 
 /** File-level prose the reviewer could not anchor; never treated as late. */
 const UNANCHORED_FINDING_PATHS = new Set(['General review feedback']);
-
-export const LATE_FINDING_NOTE_MARKER = 'Not blocking: raised late';
 
 /** New-side changed line ranges per file path, inclusive. */
 export type ChangedLines = Map<string, Array<[number, number]>>;
@@ -80,10 +81,17 @@ export function unquoteGitPath(raw: string): string {
   return Buffer.from(bytes).toString('utf8');
 }
 
+interface DiffVisitor {
+  /** A file block with a new side starts. */
+  file(path: string): void;
+  /** The diff adds or rewrites this new-side line. */
+  line(n: number): void;
+  /** The diff only removes here, between new-side lines `before` and `before + 1`. */
+  cut(before: number): void;
+}
+
 /**
- * Parse a unified diff into new-side changed line ranges: the lines the diff
- * adds, plus the two lines around each spot where it only removes. Deleted
- * files are skipped.
+ * Walk a unified diff's new side. Deleted files are skipped.
  *
  * Read structurally, never by line prefix alone or by assuming a hunk shape:
  * hunk content can look like a header (an added `++ x;` prints as `+++ x;`),
@@ -93,25 +101,17 @@ export function unquoteGitPath(raw: string): string {
  * walked: context advances both sides, `-` the old side, `+` the new side, and
  * the hunk ends when both sides' counts from its header are used up.
  */
-export function parseChangedLines(diff: string): ChangedLines {
-  const out: ChangedLines = new Map();
-  let file: string | null = null;
+function walkDiff(diff: string, visit: DiffVisitor): void {
+  let inFile = false;
   let inFileHeader = false;
   let oldLeft = 0;
   let newLeft = 0;
   let newLine = 0;
-  const mark = (a: number, b: number): void => {
-    if (!file) return;
-    const ranges = out.get(file)!;
-    const last = ranges[ranges.length - 1];
-    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
-    else ranges.push([a, b]);
-  };
-  // A run of `-` lines with no `+` in its place is a pure removal; it marks the
-  // two lines around the cut once the run ends.
+  // A run of `-` lines with no `+` in its place is a pure removal, known once
+  // the run ends.
   let cutPending = false;
   const flushCut = (): void => {
-    if (cutPending) mark(Math.max(1, newLine - 1), newLine);
+    if (cutPending && inFile) visit.cut(newLine - 1);
     cutPending = false;
   };
   for (const line of diff.split('\n')) {
@@ -120,7 +120,7 @@ export function parseChangedLines(diff: string): ChangedLines {
       if (tag === '\\') continue; // `\ No newline at end of file`: not a body line.
       if (tag === '+') {
         cutPending = false;
-        mark(newLine, newLine);
+        if (inFile) visit.line(newLine);
         newLine += 1;
         newLeft -= 1;
       } else if (tag === '-') {
@@ -137,13 +137,14 @@ export function parseChangedLines(diff: string): ChangedLines {
       continue;
     }
     if (line.startsWith('diff --git ')) {
-      file = null;
+      inFile = false;
       inFileHeader = true;
       continue;
     }
     if (inFileHeader && line.startsWith('+++ ')) {
-      file = diffHeaderPath(line.slice(4));
-      if (file && !out.has(file)) out.set(file, []);
+      const path = diffHeaderPath(line.slice(4));
+      inFile = path !== null;
+      if (path !== null) visit.file(path);
       continue;
     }
     if (!line.startsWith('@@')) continue;
@@ -156,7 +157,67 @@ export function parseChangedLines(diff: string): ChangedLines {
     // line is one past it.
     newLine = newLeft === 0 ? Number(m[2]) + 1 : Number(m[2]);
   }
+}
+
+/**
+ * New-side changed line ranges, read generously: a spot where the diff only
+ * removes counts as both lines around it. For deciding what a round may block
+ * on; {@link parseLineEdits} is the exact reading.
+ */
+export function parseChangedLines(diff: string): ChangedLines {
+  const out: ChangedLines = new Map();
+  let ranges: Array<[number, number]> = [];
+  const mark = (a: number, b: number): void => {
+    const last = ranges[ranges.length - 1];
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
+    else ranges.push([a, b]);
+  };
+  walkDiff(diff, {
+    file: (path) => {
+      ranges = out.get(path) ?? [];
+      out.set(path, ranges);
+    },
+    line: (n) => mark(n, n),
+    cut: (before) => mark(Math.max(1, before), before + 1),
+  });
   return out;
+}
+
+/** What a diff did to one file's new side, with nothing widened. */
+export interface LineEdits {
+  /** Lines added or rewritten. */
+  lines: Set<number>;
+  /** Removals, each as the line just before the cut. */
+  cuts: Set<number>;
+}
+
+export function parseLineEdits(diff: string): Map<string, LineEdits> {
+  const out = new Map<string, LineEdits>();
+  let edits: LineEdits = { lines: new Set(), cuts: new Set() };
+  walkDiff(diff, {
+    file: (path) => {
+      edits = out.get(path) ?? { lines: new Set(), cuts: new Set() };
+      out.set(path, edits);
+    },
+    line: (n) => edits.lines.add(n),
+    cut: (before) => edits.cuts.add(before),
+  });
+  return out;
+}
+
+/**
+ * True only when the finding's own lines were edited: one of them rewritten,
+ * or a cut strictly between two of them. A change beside the range is not
+ * evidence, and neither is any change to the file of an unanchored finding.
+ */
+export function editsFindingLines(f: Spot, edits: ReadonlyMap<string, LineEdits>): boolean {
+  const file = edits.get(f.file_path.trim());
+  if (!file || f.line_start === null) return false;
+  const start = f.line_start;
+  const end = f.line_end ?? start;
+  for (const n of file.lines) if (n >= start && n <= end) return true;
+  for (const n of file.cuts) if (n >= start && n < end) return true;
+  return false;
 }
 
 /** Path from a `+++` header: tab terminator dropped, quoting undone, `b/` stripped. */
@@ -196,10 +257,6 @@ export function isLateFinding(
   return !priorFindings.some((p) => laterFindingStillRaises(p, f));
 }
 
-export function lateFindingNote(priorRound: number): string {
-  return `\n\n_${LATE_FINDING_NOTE_MARKER}: this code is unchanged since review round ${priorRound}, so it does not block this round. Fix it here or in a follow-up._`;
-}
-
 /**
  * Apply the late-finding rule to one round's reviewer output. Late findings
  * that would have blocked get a note appended. The verdict drops to
@@ -231,12 +288,7 @@ export function scopeRoundFindings<T extends Spot>(args: {
   return { verdict: scoped, threads, lateCount };
 }
 
-/**
- * Changed lines between the commit the previous round reviewed and the one
- * this round reviews, or null when git cannot say (missing object, desktop
- * worktree not on this host): the round is then judged unscoped.
- */
-export async function collectInterRoundChangedLines(args: {
+interface InterRoundDiffArgs {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   fromSha: string;
@@ -245,7 +297,36 @@ export async function collectInterRoundChangedLines(args: {
     args: string[],
     opts: { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv; maxBufferBytes?: number },
   ) => Promise<{ stdout: string; stderr: string }>;
-}): Promise<ChangedLines | null> {
+}
+
+/**
+ * Changed lines between the commit the previous round reviewed and the one
+ * this round reviews, or null when git cannot say (missing object, desktop
+ * worktree not on this host): the round is then judged unscoped.
+ */
+export async function collectInterRoundChangedLines(
+  args: InterRoundDiffArgs,
+): Promise<ChangedLines | null> {
+  const diff = await readInterRoundDiff(args);
+  return diff === null ? null : parseChangedLines(diff);
+}
+
+/**
+ * Exact edits since `reviewedSha`, numbered as of that commit (the diff is
+ * read backwards), or null when git cannot say.
+ */
+export async function collectLineEditsSince(
+  args: Omit<InterRoundDiffArgs, 'fromSha' | 'toSha'> & { reviewedSha: string; headSha: string },
+): Promise<Map<string, LineEdits> | null> {
+  const diff = await readInterRoundDiff({
+    ...args,
+    fromSha: args.headSha,
+    toSha: args.reviewedSha,
+  });
+  return diff === null ? null : parseLineEdits(diff);
+}
+
+async function readInterRoundDiff(args: InterRoundDiffArgs): Promise<string | null> {
   try {
     const res = await args.runGit(
       [
@@ -262,7 +343,7 @@ export async function collectInterRoundChangedLines(args: {
       ],
       { cwd: args.cwd, env: args.env, timeoutMs: 60_000, maxBufferBytes: 64 * 1024 * 1024 },
     );
-    return parseChangedLines(res.stdout);
+    return res.stdout;
   } catch {
     return null;
   }

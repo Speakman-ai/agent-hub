@@ -10,6 +10,7 @@ function nativeHost(name: string) {
 }
 
 const alert = vi.fn();
+vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock('react-native', () => ({
   ActivityIndicator: nativeHost('ActivityIndicator'),
   Alert: { alert: (...a: unknown[]) => alert(...a) },

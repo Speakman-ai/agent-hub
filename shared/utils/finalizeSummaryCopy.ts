@@ -52,3 +52,8 @@ export const FOLLOW_UPS_UNAVAILABLE_MESSAGE =
 export function followUpsEmptyStateMessage(summarySource: string | null | undefined): string {
   return summarySource === 'llm' ? NO_FOLLOW_UPS_MESSAGE : FOLLOW_UPS_UNAVAILABLE_MESSAGE;
 }
+
+/** Intro above the cards Finalize filed for review findings it did not block on. */
+export const FOLLOW_UP_CARDS_MESSAGE =
+  'The reviewer raised these too late to block this run, and they are still open. ' +
+  'They are tracked on the board:';

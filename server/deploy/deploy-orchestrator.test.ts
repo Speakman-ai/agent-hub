@@ -7,7 +7,11 @@
  * exit-code logic runs end-to-end.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'child_process';
 import { randomUUID } from 'crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import os from 'os';
+import path from 'path';
 import { EventEmitter, Readable } from 'stream';
 import { getDb, getStmts } from '../db.js';
 import { wipeTables } from '../test/destructive-db.js';
@@ -1438,6 +1442,83 @@ environments:
     expect(step.error).toContain(JOB_URL);
     expect(step.github_conclusion).toBe('failure');
   });
+
+  it('names a job that failed while the watch was still blocked', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'deploy-watch-timeout-'));
+    const run = (conclusion: string, failedJobs: object[]) =>
+      JSON.stringify({ runId: '77', url: RUN_URL, status: 'in_progress', conclusion, failedJobs });
+    // The first view is the marker printed before the watch; the job fails after it.
+    const gh = `#!/usr/bin/env bash
+cd "${dir}"
+case "$1 $2" in
+  "workflow run") touch dispatched ;;
+  "run list") if [ -f dispatched ]; then echo 77; else echo '[]'; fi ;;
+  "run watch") touch watching; exec /bin/sleep 30 ;;
+  "run view")
+    if [ -f watching ]; then echo '${run('', [{ name: 'Build image', url: JOB_URL, conclusion: 'failure' }])}'
+    else echo '${run('', [])}'; fi ;;
+  *) echo '[]' ;;
+esac
+`;
+    writeFileSync(path.join(dir, 'gh'), gh, { mode: 0o755 });
+    writeFileSync(path.join(dir, 'sleep'), '#!/usr/bin/env bash\nexec /bin/sleep 0.05\n', {
+      mode: 0o755,
+    });
+    const children: ChildProcess[] = [];
+    const markers: string[] = [];
+    const lease: RunnerLease = {
+      spawnStep({ step }) {
+        const child = spawn('bash', ['-euo', 'pipefail', '-c', step.run], {
+          cwd: dir,
+          env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true,
+        });
+        children.push(child);
+        child.stdout!.on('data', (chunk) => markers.push(String(chunk)));
+        return {
+          stdout: child.stdout,
+          stderr: child.stderr,
+          on: (event: string, listener: (...a: any[]) => void) => child.on(event, listener),
+          kill: () => process.kill(-child.pid!, 'SIGKILL'),
+        } as SpawnedStep;
+      },
+      async release() {},
+    };
+    let calls = 0;
+    try {
+      const dep = await triggerDeployment(
+        {
+          projectId: PROJECT,
+          environment: 'production',
+          ref: 'sha-release',
+          worktreePath: WORKTREE,
+          config,
+        },
+        {
+          ...makeGithubWorkflowDeps({ kind: 'fake', acquire: async () => lease }),
+          now: () => (calls++ === 0 ? 0 : BUDGET_MS - 3000),
+        },
+      );
+
+      expect(markers.join('').split(GITHUB_RUN_MARKER)[1]).toContain('"failedJobs":[]');
+      expect(dep.error).toBe(
+        `timed out after 30m on step "trigger-release-all"; ` +
+          `GitHub workflow run 77 had not concluded (${RUN_URL}); ` +
+          `failed job "Build image": ${JOB_URL}`,
+      );
+      expect(listDeploymentSteps(dep.id)[0].error).toContain(JOB_URL);
+    } finally {
+      for (const child of children) {
+        try {
+          process.kill(-child.pid!, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   it('reports a bare timeout when no workflow run was resolved', async () => {
     const fb = makeFakeBackend([{ exitCode: 0, hang: true, stdout: 'Dispatching workflow ...\n' }]);

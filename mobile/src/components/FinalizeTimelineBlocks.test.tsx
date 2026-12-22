@@ -18,6 +18,8 @@ vi.mock('react-native', () => ({
   TouchableOpacity: nativeHost('TouchableOpacity'),
   View: nativeHost('View'),
 }));
+const navigate = vi.fn();
+vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate }) }));
 vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
 
 const { renderTimelineSystemMessage } = await import('./FinalizeTimelineBlocks');
@@ -89,6 +91,20 @@ describe('renderTimelineSystemMessage', () => {
     expect(byTestId(r, 'finalize-summary-manual-step')).toHaveLength(1);
     expect(text).not.toContain('###');
     expect(text).not.toContain('**[6/10]**');
+  });
+
+  it('opens the card filed for a waived review finding', () => {
+    const r = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_run_summary',
+          followUpCards: [{ id: 'card-9', projectId: 'p1', title: 'Review follow-up: no retry' }],
+        }),
+      ),
+    );
+    const [link] = byTestId(r, 'finalize-summary-follow-up-card');
+    act(() => link.props.onPress());
+    expect(navigate).toHaveBeenCalledWith('Kanban', { projectId: 'p1', cardId: 'card-9' });
   });
 
   it('groups review-round findings by file with a verdict pill', () => {

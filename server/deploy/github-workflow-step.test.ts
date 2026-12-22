@@ -590,3 +590,53 @@ describe('compileGithubWorkflowRun — failed job capture', () => {
     expect(script).toContain('select(.conclusion == "failure" or .conclusion == "timed_out")');
   });
 });
+
+describe('compileGithubWorkflowRun: marker refresh during the watch', () => {
+  it('stops with the watch, prints only changes, and never replaces a marker on a failed lookup', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'github-refresh-'));
+    try {
+      writeFileSync(
+        path.join(dir, 'gh'),
+        `#!/usr/bin/env bash
+cd "${dir}"
+case "$1 $2" in
+  "workflow run") touch dispatched ;;
+  "run list") if [ -f dispatched ]; then echo 77; else echo '[]'; fi ;;
+  "run watch") touch watching; /bin/sleep 1; touch done ;;
+  "run view")
+    if [[ "$*" == *"--json status"* ]]; then echo completed
+    elif [[ "$*" == *"--json conclusion"* ]]; then echo success
+    elif [ -f done ]; then echo '{"runId":"77","conclusion":"success"}'
+    elif [ -f watching ]; then echo x >> lookups; exit 1
+    else echo '{"runId":"77","url":"u"}'; fi ;;
+  *) echo '[]' ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      writeFileSync(path.join(dir, 'sleep'), '#!/usr/bin/env bash\nexec /bin/sleep 0.05\n', {
+        mode: 0o755,
+      });
+      const result = spawnSync(
+        'bash',
+        ['-c', compileGithubWorkflowRun({ workflow: 'release.yml', ref: 'main' })],
+        {
+          cwd: dir,
+          env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` },
+          encoding: 'utf8',
+          timeout: 10_000,
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(readFileSync(path.join(dir, 'lookups'), 'utf8')).toContain('x');
+      const markers = result.stdout.split('\n').filter((l) => l.startsWith(GITHUB_RUN_MARKER));
+      expect(markers).toEqual([
+        `${GITHUB_RUN_MARKER}{"runId":"77","url":"u"}`,
+        `${GITHUB_RUN_MARKER}{"runId":"77","conclusion":"success"}`,
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

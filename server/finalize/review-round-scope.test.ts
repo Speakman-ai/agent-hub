@@ -15,12 +15,8 @@ import {
   type ReviewerLocalDiffInputs,
   type ReviewerRunResult,
 } from './reviewer-dispatch.js';
-import {
-  LATE_FINDING_NOTE_MARKER,
-  parseChangedLines,
-  scopeRoundFindings,
-  unquoteGitPath,
-} from './review-round-scope.js';
+import { parseChangedLines, scopeRoundFindings, unquoteGitPath } from './review-round-scope.js';
+import { LATE_FINDING_NOTE_MARKER } from './late-finding-note.js';
 
 const ROUND1_HEAD = 'aaaa1111';
 const ROUND2_HEAD = 'bbbb2222';

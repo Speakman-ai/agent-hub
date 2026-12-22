@@ -68,6 +68,24 @@ describe('FinalizeRunSummaryBlock', () => {
     expect(screen.getAllByTestId('finalize-summary-manual-step')).toHaveLength(2);
   });
 
+  it('links the cards filed for waived review findings', () => {
+    render(
+      <FinalizeRunSummaryBlock
+        message={summaryMessage({
+          followUpCards: [{ id: 'card-9', projectId: 'p1', title: 'Review follow-up: no retry' }],
+        })}
+      />,
+    );
+    const link = screen.getByTestId('finalize-summary-follow-up-card');
+    expect(link).toHaveTextContent('Review follow-up: no retry');
+    expect(link).toHaveAttribute('href', '/projects/p1/board?card=card-9');
+  });
+
+  it('shows no open-findings section when nothing was filed', () => {
+    render(<FinalizeRunSummaryBlock message={summaryMessage()} />);
+    expect(screen.queryByTestId('finalize-summary-follow-up-cards')).toBeNull();
+  });
+
   it('shows the final review verdict as a pill', () => {
     render(<FinalizeRunSummaryBlock message={summaryMessage()} />);
     const pill = screen.getByTestId('finalize-summary-verdict');

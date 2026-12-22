@@ -17,6 +17,8 @@
  *       - `hub_chat` (cards only) captured from an Agent Hub chat message
  *       - `todo`     (cards only) promoted from a personal todo
  *       - `log_issue` (cards only) created from a grouped application error
+ *       - `finalize_review` (cards only) filed by Finalize for review findings a
+ *         run waived; `source_id` is the run id
  *     A todo can never originate from another todo, so the todo surface uses the
  *     narrower `TODO_SOURCE_TYPES`; cards additionally allow `todo`.
  *   - `source_id`: opaque id of the origin (Gmail message id, Calendar event id,
@@ -35,6 +37,7 @@ export const CARD_SOURCE_TYPES = [
   'hub_chat',
   'todo',
   'log_issue',
+  'finalize_review',
 ] as const;
 export type CardSourceType = (typeof CARD_SOURCE_TYPES)[number];
 

@@ -129,6 +129,7 @@ features:
       - The button reads "Finalized" when every check passes
       - The Changes pane shows "Verification evidence" above the diff, with each changed feature's proof and result
       - Under each reviewer finding in "Reviewer notes", replies and disputes left from the Code mode editor show with author, time, kind and outcome (waiting for the next review pass, withdrawn, upheld); earlier findings with replies are listed after the current ones
+      - When the review passed over a late finding that is still open, the "Finalize summary" block shows "Open review findings" with a link to the follow-up card, which sits in To Do blocked by the session's card
       - Opening a failed formal-verify step's log shows "Rule broken" with the rule in words and the numbered counterexample steps, with "View raw log" to see the full output
       - When a local session's review cannot start the reviewer's engine on its machine, the Finalize strip shows "Review with another engine" with the engines that can start there; picking one restarts Finalize's review with it
     paths:
@@ -2161,7 +2162,14 @@ features:
       - server/hub-mode-prompt.ts
   - id: server-agent-session-control
     name: Server Agent session control
-    aliases: [stop a session from chat, finalize from the server agent, change session level, sessions.sh cancel, finalize.sh start]
+    aliases:
+      [
+        stop a session from chat,
+        finalize from the server agent,
+        change session level,
+        sessions.sh cancel,
+        finalize.sh start,
+      ]
     description: "When the user asks, the Server Agent changes a project session's level (Build, Build and Review, Build and Push, Auto Merge, Consult), stops its running turn, and starts Finalize, on sessions the user owns. It acts on the session the user named and links it. Before Finalize it reads readiness and refuses on uncommitted changes, a branch behind its base, a running turn or an open or parked run, nothing to ship, or a session on a desktop machine (whose Finalize starts only from the desktop app there). Setting Push or Auto Merge, and Finalize on a session at either level, waits for an approval card. A background run does none of this unless its brief asks. REST: POST /api/sessions/<id>/cancel (the Stop button's handler) and GET /api/sessions/<id>/finalize-readiness, both owner only."
     route: /#/hub
     steps:

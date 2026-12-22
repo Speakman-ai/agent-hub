@@ -166,6 +166,8 @@ import {
   type TimelineMessageDeps,
 } from './timeline-message.js';
 import { emitFinalizeRunSummary } from './run-summary.js';
+import type { FinalizeFollowUpCard } from './run-summary-data.js';
+import type { FileLateFindingFollowUpsArgs } from './late-finding-follow-up.js';
 import { classifyRunFlakeRecovery, recordJobAttemptsForRound } from './flake-gate.js';
 import {
   blockedGateResult,
@@ -662,6 +664,13 @@ export interface OrchestratorDeps {
     sessionId: string;
     signal?: CancelSignal;
   }) => Promise<'ready' | 'timed_out' | 'aborted'>;
+  /**
+   * File a card for review findings the run waived as late and nobody fixed.
+   * Production binds the DB; without it no card is filed.
+   */
+  fileLateFindingFollowUps?: (
+    args: FileLateFindingFollowUpsArgs,
+  ) => Promise<FinalizeFollowUpCard[]>;
   /** End-of-run summary writer. Tests inject a stub to avoid git + LLM calls. */
   emitRunSummary?: typeof emitFinalizeRunSummary;
   /** Override the active-time budget cap (seconds). Defaults to {@link FINALIZE_BUDGET_SECONDS}. */
@@ -2883,6 +2892,19 @@ export async function runFinalize(
             round: loopCount,
             host: opts.project.gitHost === 'agenthub' ? 'agenthub' : 'github',
           });
+          const followUpCards = await fileLateFindingFollowUps(
+            deps,
+            {
+              reviewRunId: reviewRunIdFor(deps, sessionId, mode, runId),
+              sessionId,
+              cardId: opts.card.id,
+              projectId: opts.project.id,
+              worktreePath,
+              headSha: gateOutcome.validatedHeadSha,
+              env: spawnEnv,
+            },
+            log,
+          );
           // Awaited so the briefing lands ahead of the push/merge automation's
           // own terminal block. The run is already parked and off the budget
           // clock here, so the bounded LLM wait costs nothing but push latency.
@@ -2904,6 +2926,7 @@ export async function runFinalize(
                 baseBranch: opts.baseBranch,
                 headSha: gateOutcome.validatedHeadSha,
                 card: opts.card,
+                followUpCards,
                 config: { openaiApiKey: deps.config.openaiApiKey ?? null },
               },
             );
@@ -4066,6 +4089,39 @@ function isBranchFullyValidated(
   if (!sibling || sibling.id === currentRunId) return false;
   const siblingPassed = sibling.status === 'ready_to_push' || sibling.status === 'pushed';
   return siblingPassed && sibling.validated_head_sha === validatedHeadSha;
+}
+
+/** The run whose review vouches for this branch: the sibling for a checks-only run. */
+function reviewRunIdFor(
+  deps: OrchestratorDeps,
+  sessionId: string | null,
+  mode: FinalizeRunMode,
+  runId: string,
+): string {
+  if (mode !== 'checks' || !sessionId) return runId;
+  const sibling = deps.stmts.getLatestReviewRunForSession.get(sessionId) as
+    | FinalizeRunRow
+    | undefined;
+  return sibling?.id ?? runId;
+}
+
+/** Never throws: a card that could not be filed must not unwind a passed run. */
+async function fileLateFindingFollowUps(
+  deps: OrchestratorDeps,
+  args: FileLateFindingFollowUpsArgs,
+  log: (msg: string) => void,
+): Promise<FinalizeFollowUpCard[]> {
+  if (!deps.fileLateFindingFollowUps) return [];
+  try {
+    return await deps.fileLateFindingFollowUps(args);
+  } catch (err) {
+    log(
+      `[finalize-orchestrator] run=${args.reviewRunId} late finding follow-up failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return [];
+  }
 }
 
 /**

@@ -11,7 +11,12 @@ import {
   MessageSquare,
   PlayCircle,
 } from 'lucide-react';
-import { followUpsEmptyStateMessage, NO_COMMITS_MESSAGE } from '@shared/utils/finalizeSummaryCopy';
+import {
+  FOLLOW_UP_CARDS_MESSAGE,
+  followUpsEmptyStateMessage,
+  NO_COMMITS_MESSAGE,
+} from '@shared/utils/finalizeSummaryCopy';
+import { boardCardPath } from '@shared/utils/testSelectionDisplay';
 import { parseFinalizeRunSummaryMetadata } from '../../../utils/finalizeTimeline';
 import { relativeTime } from '../../../utils/time';
 
@@ -186,6 +191,32 @@ export default function FinalizeRunSummaryBlock({ message, onStartFollowUp }: an
               </button>
             ) : null}
           </Section>
+
+          {meta.followUpCards.length ? (
+            <Section
+              testId="finalize-summary-follow-up-cards"
+              icon={AlertTriangle}
+              title="Open review findings"
+              highlighted
+            >
+              <p className="mb-1">{FOLLOW_UP_CARDS_MESSAGE}</p>
+              <ul className="space-y-1">
+                {meta.followUpCards.map((card) => (
+                  <li key={card.id}>
+                    <a
+                      href={boardCardPath(card.projectId, card.id) ?? undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      data-testid="finalize-summary-follow-up-card"
+                      className="break-words text-amber-300 underline decoration-dotted hover:text-amber-200"
+                    >
+                      {card.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          ) : null}
 
           <Section
             testId="finalize-summary-changes"

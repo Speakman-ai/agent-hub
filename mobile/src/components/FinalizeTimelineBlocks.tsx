@@ -12,6 +12,7 @@ import { OnDemandReviewBlock } from './OnDemandReview';
 import { FinalizeReviewEngineBlock } from './FinalizeReviewEngine';
 import { parseFinalizeReviewEngineChoice } from '@shared/utils/engineStartFailure';
 import React, { useMemo, useState } from 'react';
+import { useNavigation } from '@react-navigation/native';
 import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'react-native';
 import AppIcon from './AppIcon';
 import FinalizeChecksCard from './FinalizeChecksCard';
@@ -41,7 +42,11 @@ import {
 import { parseTurnChangeSummaryMetadata } from '@shared/utils/turnChangeSummary';
 import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
 import { describeFinalizeFailureReason } from '@shared/utils/finalizeFailureReason';
-import { followUpsEmptyStateMessage, NO_COMMITS_MESSAGE } from '@shared/utils/finalizeSummaryCopy';
+import {
+  FOLLOW_UP_CARDS_MESSAGE,
+  followUpsEmptyStateMessage,
+  NO_COMMITS_MESSAGE,
+} from '@shared/utils/finalizeSummaryCopy';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -587,6 +592,20 @@ function ManualTestingList({ steps, testID }: any) {
   ));
 }
 
+function FollowUpCardLink({ card }: { card: { id: string; projectId: string; title: string } }) {
+  const navigation = useNavigation<any>();
+  return (
+    <Text
+      style={[styles.body, { color: colors.amber400 }]}
+      accessibilityRole="link"
+      testID="finalize-summary-follow-up-card"
+      onPress={() => navigation.navigate('Kanban', { projectId: card.projectId, cardId: card.id })}
+    >
+      {card.title}
+    </Text>
+  );
+}
+
 export function FinalizeRunSummaryBlock({ message }: any) {
   const meta = useMemo(() => parseFinalizeRunSummaryMetadata(message.metadata), [message.metadata]);
   if (!meta) return null;
@@ -651,6 +670,20 @@ export function FinalizeRunSummaryBlock({ message }: any) {
           <Text style={styles.muted}>{followUpsEmptyStateMessage(meta.summarySource)}</Text>
         )}
       </Section>
+
+      {meta.followUpCards.length ? (
+        <Section
+          icon="alert-circle-outline"
+          title="Open review findings"
+          highlighted
+          testID="finalize-summary-follow-up-cards"
+        >
+          <Text style={styles.body}>{FOLLOW_UP_CARDS_MESSAGE}</Text>
+          {meta.followUpCards.map((card) => (
+            <FollowUpCardLink key={card.id} card={card} />
+          ))}
+        </Section>
+      ) : null}
 
       <Section
         icon="git-commit-outline"

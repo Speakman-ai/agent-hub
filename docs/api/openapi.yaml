@@ -2918,6 +2918,7 @@ components:
             - hub_chat
             - todo
             - log_issue
+            - finalize_review
             - null
           description: "Capture provenance (spec CAPTURE-PROVENANCE): the origin this card was captured from. `todo` means it was promoted from a personal todo; `email`/`calendar`/`chat` a direct dashboard capture; `hub_chat` an Agent Hub chat message (source_meta carries channelId/messageId); `manual`/null a card with no tracked origin."
         source_id:
@@ -30553,6 +30554,7 @@ paths:
                         - hub_chat
                         - todo
                         - log_issue
+                        - finalize_review
                     sourceId:
                       type: string
                       nullable: true
