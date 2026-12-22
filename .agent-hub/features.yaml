@@ -159,7 +159,7 @@ features:
         cmd 1 2 3 4,
       ]
     description: >-
-      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Hub | Chat | Code | Board | Repository switch and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Repository opens the project's repository page, whose tabs are Code (Agent Hub-hosted repo), Pull requests (hosted or GitHub repo) and Deployments, landing on the first one the project has; it stays marked on all three. Epics is a sidebar page under Planning. Each session remembers its last view in this browser or machine. Below the agents, the sessions sidebar lists every other project page in collapsible groups (Planning, Support, AI, Settings; a group stays open once opened and while it holds the open page): (Epics, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules, with the unread-issues, security and pending-lesson badges (open pulls count on the Pull requests tab). Cmd/Ctrl+1/2/3/4 switch views. Hub, first in the switch, opens the Server Agent and stays marked on every Hub pane; the sidebar then lists only Server Agent, Chat, Google Chat (when connected), Todos, Reminders, Calendar, Mail and Server, and the project sidebars no longer show them. The mobile drawer does the same on the Hub screen. Mobile shows Hub | Chat | Code | Board | Repository tabs on the chat, changes, board, repository, pull requests and deployments screens (the last three add a Code / Pull requests / Deployments row), and the drawer holds the other project pages, with no Git group.
+      One bar on web and desktop (the window title bar in the desktop app): project switcher, session picker for the project's sessions, the Hub | Chat | Code | Board | Repository switch and settings. Chat and Code act on the selected session; Code without a session opens a pick-a-session page, and for a session the desktop editor cannot host (web, cloud sessions) Code shows its Changes in the session's main area at every width, with Back to chat. Board opens the project's kanban. Repository opens the project's repository page, whose tabs are Code (Agent Hub-hosted repo), Pull requests (hosted or GitHub repo) and Deployments, landing on the first one the project has; it stays marked on all three. Epics is a sidebar page under Planning. Each session remembers its last view in this browser or machine. Below the agents, the sessions sidebar lists every other project page in collapsible groups (Planning, Support, AI, Settings; a group stays open once opened and while it holds the open page): (Epics, QA, Stats, Notes, Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security, Reviewer, Agents, Background Agents, Skills, Wiki, Project Configuration, Finalize CI, Previews) under the same visibility rules, with the unread-issues, security and pending-lesson badges (open pulls count on the Pull requests tab). Cmd/Ctrl+1/2/3/4 switch views. Hub, first in the switch, opens the Server Agent and stays marked on every Hub pane; the sidebar then lists only Server Agent, Chat, Google Chat (when connected), Slack, Todos, Reminders, Calendar, Mail and Server, and the project sidebars no longer show them. The mobile drawer does the same on the Hub screen. Mobile shows Hub | Chat | Code | Board | Repository tabs on the chat, changes, board, repository, pull requests and deployments screens (the last three add a Code / Pull requests / Deployments row), and the drawer holds the other project pages, with no Git group.
     route: /#/chat
     steps:
       - Open a project, then pick a session in the top bar's session picker
@@ -173,7 +173,7 @@ features:
       - Returning to a session reopens the view it was left on
       - The sidebar opens each page for the project shown in the switcher and marks the open one; the top bar has no More menu
       - Code with no session shows "Pick a session" with the project's sessions
-      - Hub opens the Server Agent with a sidebar of Server Agent, Chat, Todos, Reminders, Calendar, Mail and Server; Chat's sidebar has no Hub entries
+      - Hub opens the Server Agent with a sidebar of Server Agent, Chat, Slack, Todos, Reminders, Calendar, Mail and Server; Chat's sidebar has no Hub entries
     paths:
       - client/src/components/AppTopBar.tsx
       - client/src/utils/sidebarContent.ts
@@ -2182,3 +2182,27 @@ features:
       - server/hub-mode-prompt.ts
       - server/default-skills/agent-hub/scripts/sessions.sh
       - server/default-skills/agent-hub/scripts/finalize.sh
+  - id: slack-inbox
+    name: Slack inbox
+    aliases: [slack dms, slack mentions, slack page, my slack]
+    description: "The user's own Slack accounts, one tab per workspace: DMs, mentions and the channels they add. They read, reply as themselves, and turn a message into a session, ticket or todo. A reply an agent writes with the slack skill waits for the owner's approval, on the Slack page and in the agent's session. Each workspace is linked by creating an internal Slack app from a prefilled link and pasting its user token. Separate from the project Slack bots in settings."
+    route: /#/hub%3Aslack
+    steps:
+      - Click Hub, then Slack in the sidebar
+      - Follow the steps to create the Slack app, paste its User OAuth Token and click Connect
+      - Click Add workspace and repeat for a second workspace
+      - Open a DM, send a reply, then click Send to agent on a message
+      - Click Add channels and pick one
+    proof:
+      - Each workspace has its own tab with its own conversations
+      - The reply appears in Slack under the user's name
+      - The agent's reply shows "Slack reply awaiting your approval" and posts only after Approve and send
+    paths:
+      - client/src/components/Slack*.tsx
+      - mobile/src/screens/SlackInboxScreen.tsx
+      - mobile/src/components/SlackDrafts.tsx
+      - shared/utils/slackInbox.ts
+      - server/routes/slack-inbox.ts
+      - server/slack-inbox-*.ts
+      - server/slack-user-client.ts
+      - server/default-skills/slack/**

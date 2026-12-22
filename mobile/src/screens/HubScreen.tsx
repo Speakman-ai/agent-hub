@@ -17,6 +17,7 @@ import SupportOverviewScreen from './SupportOverviewScreen';
 import HubChatScreen from './HubChatScreen';
 import { ServerAgentScreen, ServerAgentSettingsScreen } from './ServerAgentScreen';
 import GoogleChatPane from './GoogleChatScreen';
+import SlackInboxScreen from './SlackInboxScreen';
 import { useAccountScoped } from '../hooks/useHubChat';
 import {
   DEFAULT_HUB_PANE,
@@ -102,6 +103,8 @@ function HubBody({
       );
     case 'google-chat':
       return <GoogleChatPane />;
+    case 'slack':
+      return <SlackInboxScreen navigation={navigation} />;
     case 'support':
       return <SupportOverviewScreen />;
     default: {

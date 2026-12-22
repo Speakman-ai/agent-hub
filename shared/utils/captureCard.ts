@@ -8,6 +8,7 @@ import { hubChatMessageHash } from './hubChatCapture.js';
 import {
   buildCalendarTodoDraft,
   chatCaptureParts,
+  chatOriginLabel,
   type ChatCaptureInput,
   buildEmailTodoDraft,
   safeCaptureDeepLink,
@@ -82,7 +83,7 @@ export function cardOriginLabel(card: CardOriginLike): string | null {
     case 'calendar':
       return 'From calendar';
     case 'chat':
-      return 'From Google Chat';
+      return chatOriginLabel(card.source_meta);
     case 'hub_chat':
       return 'From Agent Hub chat';
     default:

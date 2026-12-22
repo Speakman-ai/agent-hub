@@ -21,7 +21,7 @@ export interface CaptureTodoDraft {
 const MAX_TITLE = 140;
 
 /** Collapse whitespace, trim, ellipsize to MAX_TITLE, or fall back if empty. */
-function clampTitle(value: string, fallback: string): string {
+export function clampTitle(value: string, fallback: string): string {
   const trimmed = value.trim().replace(/\s+/g, ' ');
   if (!trimmed) return fallback;
   return trimmed.length > MAX_TITLE ? `${trimmed.slice(0, MAX_TITLE - 1)}…` : trimmed;
@@ -175,12 +175,12 @@ export function buildChatTodoDraft(input: ChatCaptureInput): CaptureTodoDraft {
 }
 
 /**
- * Only `https://*.google.com` / `google.com`. `source_meta` is attacker-influenced
+ * Only `https` links on `google.com`, `slack.com` and their subdomains. `source_meta` is attacker-influenced
  * and is handed to `<a href>` / `Linking.openURL`.
  */
-const SAFE_CAPTURE_DEEP_LINK = /^https:\/\/([a-z0-9-]+\.)*google\.com([/?#]|$)/i;
+const SAFE_CAPTURE_DEEP_LINK = /^https:\/\/([a-z0-9-]+\.)*(google|slack)\.com([/?#]|$)/i;
 
-/** Trimmed URL if it is a safe Google https link, else null. */
+/** Trimmed URL if it is a safe Google or Slack https link, else null. */
 export function safeCaptureDeepLink(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -193,6 +193,11 @@ export interface TodoOriginLike {
   sourceMeta?: Record<string, unknown> | null;
 }
 
+/** Google Chat and Slack captures share the `chat` source type; `kind` tells them apart. */
+export function chatOriginLabel(meta: Record<string, unknown> | null | undefined): string {
+  return meta?.kind === 'slack' ? 'From Slack' : 'From Google Chat';
+}
+
 /** Short human origin label for a captured todo, or null for manual/unknown. */
 export function todoOriginLabel(todo: TodoOriginLike): string | null {
   switch (todo.sourceType) {
@@ -201,7 +206,7 @@ export function todoOriginLabel(todo: TodoOriginLike): string | null {
     case 'calendar':
       return 'From calendar';
     case 'chat':
-      return 'From Google Chat';
+      return chatOriginLabel(todo.sourceMeta);
     default:
       return null;
   }

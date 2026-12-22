@@ -928,6 +928,7 @@ export default function DrawerContent({ navigation }: any) {
           },
         ]
       : []),
+    { pane: 'slack', label: 'Slack', icon: 'Hash', testID: 'drawer-slack' },
     { pane: 'todos', label: 'Todos', icon: 'ListTodo', testID: 'drawer-home-todos' },
     { pane: 'reminders', label: 'Reminders', icon: 'Clock', testID: 'drawer-home-reminders' },
     { pane: 'calendar', label: 'Calendar', icon: 'CalendarDays', testID: 'drawer-home-calendar' },

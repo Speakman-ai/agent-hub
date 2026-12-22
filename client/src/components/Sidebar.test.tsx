@@ -176,6 +176,7 @@ describe('Sidebar — Hub nav (global home)', () => {
       agent: 'sidebar-home-server-agent',
       chat: 'sidebar-chat',
       'google-chat': 'sidebar-google-chat',
+      slack: 'sidebar-slack',
       todos: 'sidebar-home-todos',
       reminders: 'sidebar-home-reminders',
       calendar: 'sidebar-home-calendar',

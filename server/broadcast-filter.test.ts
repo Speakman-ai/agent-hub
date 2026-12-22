@@ -416,6 +416,18 @@ describe('google_chat_draft_update', () => {
   });
 });
 
+describe('slack_draft_update', () => {
+  it('goes only to the draft owner, and to nobody without one', () => {
+    const deps = makeDeps();
+    const data = { type: 'slack_draft_update', ownerUserId: 'u1' };
+    expect(shouldDeliverBroadcast(data, { userId: 'u1', role: 'User' }, deps)).toBe(true);
+    expect(shouldDeliverBroadcast(data, { userId: 'u2', role: 'Owner' }, deps)).toBe(false);
+    expect(shouldDeliverBroadcast({ type: data.type }, { userId: 'u1', role: 'User' }, deps)).toBe(
+      false,
+    );
+  });
+});
+
 describe('bell inbox events', () => {
   for (const type of [
     'notification_created',

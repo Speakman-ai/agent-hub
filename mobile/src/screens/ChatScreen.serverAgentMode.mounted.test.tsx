@@ -68,6 +68,7 @@ vi.mock('../components/SessionArtifactsPanel', async () => {
   };
 });
 vi.mock('../components/SessionChatDraftsPanel', () => ({ default: () => null }));
+vi.mock('../components/SlackDrafts', () => ({ default: () => null }));
 vi.mock('../components/SessionTimelinePanel', () => ({ default: () => null }));
 vi.mock('../components/MobileTerminalPane', () => ({ default: () => null }));
 vi.mock('../components/MobileBrowserPane', () => ({ default: () => null }));

@@ -1,3 +1,10 @@
+import type {
+  SlackConnectionWire,
+  SlackConversationWire,
+  SlackDraftWire,
+  SlackMessageView,
+  SlackMessageWire,
+} from '@shared/utils/slackInbox';
 import { saveProjectSettings } from '../../../shared/utils/settingsScopes';
 import type { GithubDevicePollResponse, GithubDeviceStart } from '@shared/utils/githubDeviceFlow';
 import type { ChromeConnectStateWire } from '@shared/utils/chromeConnect';
@@ -2250,6 +2257,58 @@ export const api = {
     fetchJSON(`/google/chat/spaces/${encodeURIComponent(spaceId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(data),
+    }),
+  // Slack inbox: the user's own Slack accounts, one per workspace.
+  listSlackConnections: (): Promise<{ connections: SlackConnectionWire[] }> =>
+    fetchJSON('/me/slack/connections'),
+  connectSlack: (token: string): Promise<{ connection: SlackConnectionWire }> =>
+    fetchJSON('/me/slack/connections', { method: 'POST', body: JSON.stringify({ token }) }),
+  disconnectSlack: (connectionId: string) =>
+    fetchJSON(`/me/slack/connections/${encodeURIComponent(connectionId)}`, { method: 'DELETE' }),
+  listSlackConversations: (
+    connectionId: string,
+  ): Promise<{ conversations: SlackConversationWire[]; truncated: boolean }> =>
+    fetchJSON(`/me/slack/connections/${encodeURIComponent(connectionId)}/conversations`),
+  setSlackInboxChannel: (connectionId: string, channelId: string, inInbox: boolean) =>
+    fetchJSON(`/me/slack/connections/${encodeURIComponent(connectionId)}/channels/${channelId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ inInbox }),
+    }),
+  listSlackMentions: (connectionId: string): Promise<{ messages: SlackMessageWire[] }> =>
+    fetchJSON(`/me/slack/connections/${encodeURIComponent(connectionId)}/mentions`),
+  listSlackMessages: (
+    connectionId: string,
+    channelId: string,
+    { threadTs, before }: { threadTs?: string | null; before?: string } = {},
+  ): Promise<SlackMessageView> => {
+    const params = new URLSearchParams();
+    if (threadTs) params.set('threadTs', threadTs);
+    if (before) params.set('before', before);
+    const qs = params.toString();
+    return fetchJSON(
+      `/me/slack/connections/${encodeURIComponent(connectionId)}/conversations/${channelId}/messages${qs ? `?${qs}` : ''}`,
+    );
+  },
+  sendSlackMessage: (
+    connectionId: string,
+    channelId: string,
+    data: { text: string; threadTs?: string },
+  ) =>
+    fetchJSON(
+      `/me/slack/connections/${encodeURIComponent(connectionId)}/conversations/${channelId}/messages`,
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+  listSlackDrafts: (sessionId?: string | null): Promise<{ drafts: SlackDraftWire[] }> =>
+    fetchJSON(`/me/slack/drafts${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
+  approveSlackDraft: (draftId: string, revision: number, text?: string) =>
+    fetchJSON(`/me/slack/drafts/${encodeURIComponent(draftId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(text === undefined ? { revision } : { revision, text }),
+    }),
+  discardSlackDraft: (draftId: string, revision: number) =>
+    fetchJSON(`/me/slack/drafts/${encodeURIComponent(draftId)}/discard`, {
+      method: 'POST',
+      body: JSON.stringify({ revision }),
     }),
   getGoogleChatSettings: () => fetchJSON('/google/chat/settings'),
   setGoogleChatSettings: (data: { autoSendAgentReplies: boolean }) =>

@@ -20,6 +20,7 @@ import {
   GOOGLE_CHAT_DRAFTS_SCHEMA,
   migrateChatDraftAccounts,
 } from './google-chat-drafts-schema.js';
+import { SLACK_INBOX_SCHEMA } from './slack-inbox-schema.js';
 import {
   GMAIL_IMPORTANCE_SCHEMA,
   migrateGmailImportanceToMultiAccount,
@@ -249,6 +250,7 @@ export function initOrgsDb(): void {
   // Agent-written Chat replies held for the owner's approval.
   migrateChatDraftAccounts(orgsDb);
   orgsDb.exec(GOOGLE_CHAT_DRAFTS_SCHEMA);
+  orgsDb.exec(SLACK_INBOX_SCHEMA);
   // AI importance scan settings + cached per-thread verdicts for the Gmail pane.
   // Per Google account; older installs are rekeyed onto each user's default.
   migrateGmailImportanceToMultiAccount(orgsDb);

@@ -24113,6 +24113,158 @@ components:
         - previous
         - current
       description: Per-case differences between two runs of the same skill, matched by eval id.
+    SlackInboxError:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+      required:
+        - error
+        - code
+    SlackInboxConnection:
+      type: object
+      properties:
+        id:
+          type: string
+        teamId:
+          type: string
+        teamName:
+          type: string
+        teamUrl:
+          type: string
+        slackUserId:
+          type: string
+        slackUserName:
+          type: string
+      required:
+        - id
+        - teamId
+        - teamName
+        - teamUrl
+        - slackUserId
+        - slackUserName
+    SlackInboxConversation:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - dm
+            - group_dm
+            - channel
+        name:
+          type: string
+        isPrivate:
+          type: boolean
+        inInbox:
+          type: boolean
+        lastMessage:
+          type: object
+          nullable: true
+          properties:
+            ts:
+              type: string
+            text:
+              type: string
+          required:
+            - ts
+            - text
+      required:
+        - id
+        - kind
+        - name
+        - isPrivate
+        - inInbox
+        - lastMessage
+    SlackInboxMessage:
+      type: object
+      properties:
+        ts:
+          type: string
+        threadTs:
+          type: string
+          nullable: true
+        channelId:
+          type: string
+        channelName:
+          type: string
+          nullable: true
+        userName:
+          type: string
+        isSelf:
+          type: boolean
+        text:
+          type: string
+        replyCount:
+          type: number
+        fileCount:
+          type: number
+        permalink:
+          type: string
+      required:
+        - ts
+        - threadTs
+        - channelId
+        - channelName
+        - userName
+        - isSelf
+        - text
+        - replyCount
+        - fileCount
+        - permalink
+    SlackInboxDraft:
+      type: object
+      properties:
+        id:
+          type: string
+        connectionId:
+          type: string
+        sessionId:
+          type: string
+        channelId:
+          type: string
+        channelName:
+          type: string
+          nullable: true
+        teamName:
+          type: string
+        threadTs:
+          type: string
+          nullable: true
+        text:
+          type: string
+        revision:
+          type: number
+        status:
+          type: string
+          enum:
+            - pending
+            - sending
+            - unconfirmed
+            - sent
+            - discarded
+        error:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+      required:
+        - id
+        - connectionId
+        - sessionId
+        - channelId
+        - channelName
+        - teamName
+        - threadTs
+        - text
+        - revision
+        - status
+        - error
+        - createdAt
     SupportTicketVoteAggregate:
       type: object
       properties:
@@ -78459,6 +78611,779 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SkillEvalsError"
+  /api/me/slack/connections:
+    get:
+      tags:
+        - Slack inbox
+      summary: List the caller's linked Slack workspaces
+      responses:
+        "200":
+          description: Linked workspaces.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connections:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SlackInboxConnection"
+                required:
+                  - connections
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+    post:
+      tags:
+        - Slack inbox
+      summary: Link a Slack workspace with a user token
+      description: Takes the User OAuth Token (`xoxp-`) of an internal app in that workspace. The token is stored encrypted and never returned.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+              required:
+                - token
+              additionalProperties: false
+      responses:
+        "201":
+          description: Linked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connection:
+                    $ref: "#/components/schemas/SlackInboxConnection"
+                required:
+                  - connection
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/connections/{connectionId}:
+    delete:
+      tags:
+        - Slack inbox
+      summary: Unlink a Slack workspace and drop its waiting drafts
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: connectionId
+          in: path
+      responses:
+        "200":
+          description: Unlinked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/connections/{connectionId}/conversations:
+    get:
+      tags:
+        - Slack inbox
+      summary: List DMs and joined channels
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: connectionId
+          in: path
+      responses:
+        "200":
+          description: Conversations, most recent first where known.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  conversations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SlackInboxConversation"
+                  truncated:
+                    type: boolean
+                    description: More conversations exist than are listed.
+                required:
+                  - conversations
+                  - truncated
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/connections/{connectionId}/channels/{channelId}:
+    put:
+      tags:
+        - Slack inbox
+      summary: Add a channel to the inbox or remove it
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: connectionId
+          in: path
+        - schema:
+            type: string
+            pattern: ^[CDG][A-Z0-9]{2,30}$
+          required: true
+          name: channelId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                inInbox:
+                  type: boolean
+              required:
+                - inInbox
+              additionalProperties: false
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/connections/{connectionId}/mentions:
+    get:
+      tags:
+        - Slack inbox
+      summary: Latest messages that mention the caller
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: connectionId
+          in: path
+      responses:
+        "200":
+          description: Newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SlackInboxMessage"
+                required:
+                  - messages
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/connections/{connectionId}/conversations/{channelId}/messages:
+    get:
+      tags:
+        - Slack inbox
+      summary: Read a conversation or one thread
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: connectionId
+          in: path
+        - schema:
+            type: string
+            pattern: ^[CDG][A-Z0-9]{2,30}$
+          required: true
+          name: channelId
+          in: path
+        - schema:
+            type: string
+            pattern: ^\d{1,12}\.\d{1,8}$
+          required: false
+          name: threadTs
+          in: query
+        - schema:
+            type: string
+            pattern: ^\d{1,12}\.\d{1,8}$
+            description: Read the page just before this message. A thread is always read whole.
+          required: false
+          description: Read the page just before this message. A thread is always read whole.
+          name: before
+          in: query
+      responses:
+        "200":
+          description: A page of messages, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SlackInboxMessage"
+                  hasOlder:
+                    type: boolean
+                required:
+                  - messages
+                  - hasOlder
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+    post:
+      tags:
+        - Slack inbox
+      summary: Send a message as the caller
+      description: A message from an agent session is held as a draft for the owner's approval (202).
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: connectionId
+          in: path
+        - schema:
+            type: string
+            pattern: ^[CDG][A-Z0-9]{2,30}$
+          required: true
+          name: channelId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+                  maxLength: 12000
+                threadTs:
+                  type: string
+                  pattern: ^\d{1,12}\.\d{1,8}$
+              required:
+                - text
+              additionalProperties: false
+      responses:
+        "201":
+          description: Sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ts:
+                    type: string
+                required:
+                  - ts
+        "202":
+          description: Held for approval.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - pending_approval
+                  message:
+                    type: string
+                  draft:
+                    $ref: "#/components/schemas/SlackInboxDraft"
+                required:
+                  - status
+                  - message
+                  - draft
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/drafts:
+    get:
+      tags:
+        - Slack inbox
+      summary: List agent replies waiting for the caller
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: false
+          name: sessionId
+          in: query
+      responses:
+        "200":
+          description: Open drafts, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  drafts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SlackInboxDraft"
+                required:
+                  - drafts
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/drafts/{draftId}/approve:
+    post:
+      tags:
+        - Slack inbox
+      summary: Send an agent reply, optionally with edited text
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: draftId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  exclusiveMinimum: true
+                text:
+                  type: string
+                  minLength: 1
+                  maxLength: 12000
+              required:
+                - revision
+              additionalProperties: false
+      responses:
+        "200":
+          description: Sent.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  draft:
+                    $ref: "#/components/schemas/SlackInboxDraft"
+                required:
+                  - draft
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+  /api/me/slack/drafts/{draftId}/discard:
+    post:
+      tags:
+        - Slack inbox
+      summary: Discard an agent reply
+      parameters:
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          required: true
+          name: draftId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  exclusiveMinimum: true
+              required:
+                - revision
+              additionalProperties: false
+      responses:
+        "200":
+          description: Discarded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  draft:
+                    $ref: "#/components/schemas/SlackInboxDraft"
+                required:
+                  - draft
+        "400":
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "403":
+          description: Only the account owner can do this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "409":
+          description: Reconnect needed, or the draft changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "429":
+          description: Slack rate limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
+        "502":
+          description: Slack refused the call or did not answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlackInboxError"
   /api/projects/{projectId}/support-tickets:
     get:
       tags:
