@@ -36,6 +36,7 @@ import {
   lastOperatorBaseBranchFailureSignature,
 } from '../autonomous.js';
 import type { KanbanEpicRow, Project } from '../types.js';
+import { stripComments } from '../../shared/sourceComments.js';
 
 const mockedExecFile = execFile as unknown as ReturnType<typeof vi.fn>;
 
@@ -204,7 +205,10 @@ describe('createUmbrellaBranch', () => {
     // `runAutonomousLoop` must not contain a call to `createUmbrellaBranch`.
     // If a future change re-introduces auto-creation, this test fails.
     const here = path.dirname(fileURLToPath(import.meta.url));
-    const src = readFileSync(path.resolve(here, '..', 'autonomous.ts'), 'utf8');
+    const src = stripComments(
+      'autonomous.ts',
+      readFileSync(path.resolve(here, '..', 'autonomous.ts'), 'utf8'),
+    );
 
     // Locate the runAutonomousLoop function body.
     // `runAutonomousLoop` is now a thin per-epic single-flight gate; the
@@ -678,7 +682,10 @@ describe('runAutonomousLoop — operator base branch contract', () => {
     // check) so an operator-typed branch is created before per-card PRs try
     // to target it.
     const here = path.dirname(fileURLToPath(import.meta.url));
-    const src = readFileSync(path.resolve(here, '..', 'autonomous.ts'), 'utf8');
+    const src = stripComments(
+      'autonomous.ts',
+      readFileSync(path.resolve(here, '..', 'autonomous.ts'), 'utf8'),
+    );
 
     // `runAutonomousLoop` is now a thin per-epic single-flight gate; the
     // dispatch body lives in `runAutonomousLoopInner`. Scan that function's

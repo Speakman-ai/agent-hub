@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, it, expect } from 'vitest';
+import { stripComments } from '@shared/sourceComments';
 
 /**
  * Regression guard: "Sessions kill processes but continue to wait".
@@ -32,8 +33,8 @@ const mobileChatSource = readFileSync(
 );
 
 const SURFACES: Array<[string, string]> = [
-  ['web client', appSource],
-  ['mobile client', mobileSource],
+  ['web client', stripComments('App.tsx', appSource)],
+  ['mobile client', stripComments('AppContext.tsx', mobileSource)],
 ];
 
 describe('active-tasks-snapshot streaming reconciliation', () => {

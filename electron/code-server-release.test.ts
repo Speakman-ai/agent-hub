@@ -14,6 +14,7 @@ import {
 } from './code-server-release.js';
 import { UNCONFIGURED_FEED_URL } from './update-feed.mjs';
 import { parseManifest, renderReleaseTs } from '../editor-build/scripts/lib.mjs';
+import { stripComments } from '../shared/sourceComments.js';
 
 // Every platform/arch Code mode promises to run on. Removing one from the
 // pinned table must be a deliberate edit here too.
@@ -105,7 +106,9 @@ describe('code-server release pins', () => {
       fileURLToPath(new URL('./code-server-release.ts', import.meta.url)),
       'utf8',
     );
-    expect(source).not.toMatch(/github\.com|githubusercontent/);
+    expect(stripComments('code-server-release.ts', source)).not.toMatch(
+      /github\.com|githubusercontent/,
+    );
     for (const asset of Object.values(CODE_SERVER_ASSETS)) {
       expect(asset).not.toHaveProperty('url');
     }

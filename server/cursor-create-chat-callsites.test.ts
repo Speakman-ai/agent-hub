@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { stripComments } from '../shared/sourceComments.js';
 
 const SERVER_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'test', 'default-skills', '.git']);
@@ -29,9 +30,13 @@ describe('cursor create-chat call sites', () => {
   it('are all routed through the bounded helper', () => {
     const offenders = walk(SERVER_ROOT)
       .filter((f) => path.basename(f) !== OWNER)
-      .filter((f) =>
-        /\[\s*'create-chat'\s*\]|\[\s*"create-chat"\s*\]/.test(readFileSync(f, 'utf8')),
-      )
+      .filter((f) => {
+        const text = readFileSync(f, 'utf8');
+        return (
+          text.includes('create-chat') &&
+          /\[\s*'create-chat'\s*\]|\[\s*"create-chat"\s*\]/.test(stripComments(f, text))
+        );
+      })
       .map((f) => path.relative(SERVER_ROOT, f));
 
     expect(

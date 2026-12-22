@@ -17,6 +17,7 @@ const role = { admin: false };
 vi.mock('../../utils/auth', () => ({ isAdminPlus: () => role.admin }));
 
 import ConnectionsSection from './ConnectionsSection';
+import { stripComments } from '@shared/sourceComments';
 
 describe('mobile ConnectionsSection', () => {
   it('renders a Google card and a GitHub card', () => {
@@ -35,9 +36,9 @@ describe('mobile ConnectionsSection', () => {
   });
 
   it('regression: decides with the shared isAdminPlus gate (covers servers without auth)', () => {
-    const src = readFileSync(
-      fileURLToPath(new URL('./ConnectionsSection.tsx', import.meta.url)),
-      'utf8',
+    const src = stripComments(
+      'ConnectionsSection.tsx',
+      readFileSync(fileURLToPath(new URL('./ConnectionsSection.tsx', import.meta.url)), 'utf8'),
     );
     expect(src).toContain('isAdminPlus()');
     expect(src).not.toContain("hasRole('Admin')");

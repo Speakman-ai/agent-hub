@@ -11,6 +11,7 @@ import {
   createSectionScroller,
   SETTINGS_TABS,
 } from './settingsTabs';
+import { stripComments } from '@shared/sourceComments';
 const VALID = ['notifications', 'general', 'servers', 'account', 'logs'];
 const LEGACY = new Set(['orgs', 'heartbeats', 'crons', 'projects', 'agents', 'config']);
 describe('normalizeSettingsTab', () => {
@@ -83,7 +84,9 @@ describe('connect-Google deep links', () => {
         'utf8',
       );
       expect(src).toContain("navigation.navigate('Settings', CONNECTIONS_SETTINGS_PARAMS)");
-      expect(src).not.toMatch(/navigate\('Settings', \{ tab: 'account' \}\)/);
+      expect(stripComments(`${screen}.tsx`, src)).not.toMatch(
+        /navigate\('Settings', \{ tab: 'account' \}\)/,
+      );
     },
   );
 });

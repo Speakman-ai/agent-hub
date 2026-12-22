@@ -14,6 +14,7 @@ import {
   viewModeMenuItems,
   TOGGLE_BROWSER_ACCELERATOR,
 } from './app-menu.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -196,7 +197,7 @@ describe('Help menu', () => {
   });
 
   it('main replays the tour from Help in both menu layouts', () => {
-    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    const main = stripComments('main.ts', readFileSync(path.join(here, 'main.ts'), 'utf8'));
     expect(main.match(/onReplayTour: replayTourFromMenu,/g)).toHaveLength(2);
   });
 

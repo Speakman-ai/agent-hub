@@ -11,6 +11,7 @@ import {
 } from './wiki-file-extract.js';
 import { AdmissionRejectedError, RequestCancelledError } from './upload-admission.js';
 import { makePdf, makeDocx, makeCompressedStreamPdf } from './test/wiki-file-fixtures.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 describe('detectWikiFileKind', () => {
   it('prefers the extension over a generic MIME type', () => {
@@ -266,7 +267,10 @@ describe('linear-time normalization (no super-linear regex on untrusted text)', 
 describe('main-process invariant', () => {
   it('the server-side module never parses document content itself', async () => {
     const { readFileSync } = await import('fs');
-    const src = readFileSync(new URL('./wiki-file-extract.ts', import.meta.url), 'utf8');
+    const src = stripComments(
+      'wiki-file-extract.ts',
+      readFileSync(new URL('./wiki-file-extract.ts', import.meta.url), 'utf8'),
+    );
     // Parsers and sanitizers belong in wiki-file-extract-core.mjs, which only
     // the time-boxed, memory-capped child process runs.
     for (const lib of ['sanitize-html', 'unpdf', 'mammoth', 'jszip']) {

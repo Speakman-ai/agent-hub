@@ -17,6 +17,7 @@ import {
   DESKTOP_RUNNER_IPC_CODE_MODE_FOLDER_RESULT,
   DESKTOP_RUNNER_IPC_LOCAL_CODE_MODE_FOLDER,
 } from '../shared/utils/desktopRunnerProtocol.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HUB = 'https://hub.example.com';
@@ -241,8 +242,11 @@ describe('createCodeModeFolderClient', () => {
 
 describe('preload wiring', () => {
   it('exposes Code mode only to the local UI, on the channels main handles', () => {
-    const preload = readFileSync(path.join(here, 'preload.cjs'), 'utf8');
-    const main = readFileSync(path.join(here, 'main.ts'), 'utf8');
+    const preload = stripComments(
+      'preload.cjs',
+      readFileSync(path.join(here, 'preload.cjs'), 'utf8'),
+    );
+    const main = stripComments('main.ts', readFileSync(path.join(here, 'main.ts'), 'utf8'));
     expect(preload).not.toContain("'local-session:allowed'");
     const localUi = preload.slice(preload.indexOf(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`));
     expect(preload).toContain(`sendSync('${CODE_MODE_LOCAL_UI_CHANNEL}')`);

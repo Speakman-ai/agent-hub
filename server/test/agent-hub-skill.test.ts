@@ -31,6 +31,7 @@ import {
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
+import { stripComments } from '../../shared/sourceComments.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SKILLS_DIR = path.join(__dirname, '..', 'default-skills');
@@ -357,7 +358,7 @@ describe('agent-hub skill — evals harness', () => {
   // 2027-01-22. A retired id makes its whole column come back as API errors.
   // The 5.5 models always think, so a small max_tokens truncates before any text.
   it('run.mjs targets current model ids, not retired 4.x ones', () => {
-    const src = readFileSync(path.join(DEFAULT_EVALS, 'run.mjs'), 'utf8');
+    const src = stripComments('run.mjs', readFileSync(path.join(DEFAULT_EVALS, 'run.mjs'), 'utf8'));
     const block = src.match(/const MODELS = \{([\s\S]*?)\};/);
     expect(block, 'run.mjs: MODELS map not found').not.toBeNull();
     const ids = [...block![1].matchAll(/'(claude-[a-z0-9-]+)'/g)].map((m) => m[1]);

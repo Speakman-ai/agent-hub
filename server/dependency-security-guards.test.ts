@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { major, minVersion, satisfies, subset } from 'semver';
+import { stripComments } from '../shared/sourceComments.js';
 
 /**
  * Regression guards for PR #272 (security: bump 20 dependencies).
@@ -1944,6 +1945,8 @@ describe('unpatched advisories (containment guards)', () => {
     expect(version, 'root lockfile has no electron entry').toBeTruthy();
     return version!;
   };
+  /** Source of a repo file without comments, so prose about an API is not a use of it. */
+  const readCode = (f: string) => stripComments(f, readFileSync(join(here, '..', f), 'utf8'));
   const electronHasFix = (fixedIn: string) => satisfies(lockedElectron(), `>=${fixedIn}`);
 
   it('the lockfile installs an electron with every advisory below fixed', () => {
@@ -1976,7 +1979,7 @@ describe('unpatched advisories (containment guards)', () => {
     expect(shell.length, 'expected electron/ sources').toBeGreaterThan(0);
     const shellHandlers =
       /setPermissionCheckHandler|setDevicePermissionHandler|select-hid-device|select-usb-device/;
-    const shellHits = shell.filter((f) => shellHandlers.test(readFileSync(join(root, f), 'utf8')));
+    const shellHits = shell.filter((f) => shellHandlers.test(readCode(f)));
     expect(
       shellHits,
       'the desktop shell now handles hid/usb permission checks, which electron < 42.11.3 attributes ' +
@@ -1986,7 +1989,7 @@ describe('unpatched advisories (containment guards)', () => {
     const client = listSources('client/src', /\.[jt]sx?$/);
     expect(client.length, 'expected client sources').toBeGreaterThan(0);
     const delegation = /\ballow\s*=\s*[{"'`][^\n]*\b(hid|usb)\b/;
-    const clientHits = client.filter((f) => delegation.test(readFileSync(join(root, f), 'utf8')));
+    const clientHits = client.filter((f) => delegation.test(readCode(f)));
     expect(
       clientHits,
       'an iframe now delegates hid/usb, which electron < 42.11.3 checks against the top-level ' +
@@ -2027,7 +2030,7 @@ describe('unpatched advisories (containment guards)', () => {
           !f.startsWith('electron/vscode-extension/'),
       );
     expect(shell.length, 'expected electron/ sources').toBeGreaterThan(0);
-    const sources = shell.map((f) => [f, readFileSync(join(root, f), 'utf8')] as const);
+    const sources = shell.map((f) => [f, readCode(f)] as const);
 
     const preconditions: Array<{ pattern: RegExp; advisory: string; fixedIn: string }> = [
       {

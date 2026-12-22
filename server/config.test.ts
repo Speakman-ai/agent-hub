@@ -26,6 +26,7 @@ import {
 import { CODEX_CAPABILITY_MODELS, resolveSelectableCodexModels } from './codex-model-capability.js';
 import { fileURLToPath } from 'url';
 import { resolveLocalBindHost } from '../shared/utils/localNetwork.js';
+import { stripComments } from '../shared/sourceComments.js';
 
 const originalEnv = { ...process.env };
 const PRODUCTION_DEFAULT = path.join(os.homedir(), '.agent-hub', 'data');
@@ -1138,9 +1139,9 @@ describe('server/index.ts — server.listen() binds config.host (regression guar
   // way this file already guards the Terraform/workflow bootstrap scripts:
   // observe the address literally passed to server.listen(). These assertions
   // FAIL if index.ts reverts to `server.listen(PORT, '0.0.0.0', …)`.
-  const indexSrc = fs.readFileSync(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.ts'),
-    'utf8',
+  const indexSrc = stripComments(
+    'index.ts',
+    fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.ts'), 'utf8'),
   );
 
   it('derives the bind host from config.host (no hardcoded default at the call site)', () => {

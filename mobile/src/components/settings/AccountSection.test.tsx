@@ -17,6 +17,7 @@ vi.mock('./GitHubSettingsSection', () => ({ default: () => 'github-connection' }
 vi.mock('./ConnectionsSection', () => ({ default: () => 'connections-area' }));
 
 import AccountSection from './AccountSection';
+import { stripComments } from '@shared/sourceComments';
 
 describe('mobile AccountSection', () => {
   it('holds personal credentials and the Connections area', () => {
@@ -29,9 +30,12 @@ describe('mobile AccountSection', () => {
   });
 
   it('is the Account tab SettingsScreen renders, with no inline Google or GitHub section', () => {
-    const src = readFileSync(
-      fileURLToPath(new URL('../../screens/SettingsScreen.tsx', import.meta.url)),
-      'utf8',
+    const src = stripComments(
+      'SettingsScreen.tsx',
+      readFileSync(
+        fileURLToPath(new URL('../../screens/SettingsScreen.tsx', import.meta.url)),
+        'utf8',
+      ),
     );
     expect(src).toContain("import AccountSection from '../components/settings/AccountSection';");
     expect(src).toContain('<AccountSection onConnectionsLayout={scrollToConnections} />');
