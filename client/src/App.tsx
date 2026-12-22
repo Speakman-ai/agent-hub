@@ -254,6 +254,8 @@ import SupportOverviewPage from './components/SupportOverviewPage';
 import CalendarAgendaPage from './components/CalendarAgendaPage';
 import GmailPage from './components/GmailPage';
 import GoogleChatPage from './components/GoogleChatPage';
+import SlackInboxPage from './components/SlackInboxPage';
+import SlackDrafts from './components/SlackDrafts';
 import HubChatPage from './components/HubChatPage';
 import { ServerAgentPage, ServerAgentSettingsPage } from './components/ServerAgentPage';
 import { serverAgentDisplayName, useServerAgentSettings } from './utils/serverAgentSettings';
@@ -4098,6 +4100,9 @@ function HubApp({
           break;
         // Agent-written Google Chat reply draft changed. Owner-only on the
         // server; bridged so the session panel and the Chat pane both update.
+        case 'slack_draft_update':
+          window.dispatchEvent(new CustomEvent('slack_draft_update', { detail: data }));
+          break;
         case 'google_chat_draft_update':
           window.dispatchEvent(new CustomEvent('google_chat_draft_update', { detail: data }));
           break;
@@ -9749,6 +9754,9 @@ function HubApp({
                       }
                     />
                   }
+                  slack={
+                    <SlackInboxPage key={hubScope} onSessionStarted={handleOpenCreatedSession} />
+                  }
                   support={
                     <SupportOverviewPage
                       onOpenProjectSupport={(projectId: any, ticketId: any = null) => {
@@ -10325,6 +10333,7 @@ function HubApp({
                                       {activeSessionId && (
                                         <div className="px-3 md:px-0 mb-3 max-w-[95%] sm:max-w-[90%] mx-auto empty:hidden">
                                           <GoogleChatDraftsPanel sessionId={activeSessionId} />
+                                          <SlackDrafts sessionId={activeSessionId} />
                                         </div>
                                       )}
                                       {/* Streaming assistant turn — always render via

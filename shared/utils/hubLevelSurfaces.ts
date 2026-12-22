@@ -64,6 +64,7 @@ export const HUB_LEVEL_EVENT_TYPES: ReadonlySet<string> = new Set([
   'google_chat_events_status',
   'google_chat_mutes',
   'google_chat_draft_update',
+  'slack_draft_update',
 ]);
 
 /**

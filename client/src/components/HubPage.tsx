@@ -14,6 +14,7 @@ export interface HubPageProps {
   mail: ReactNode;
   chat: ReactNode;
   googleChat: ReactNode;
+  slack: ReactNode;
   support: ReactNode;
 }
 
@@ -31,6 +32,7 @@ function workspaceBody(
     | 'mail'
     | 'chat'
     | 'googleChat'
+    | 'slack'
     | 'support'
   >,
 ): ReactNode {
@@ -55,6 +57,8 @@ function workspaceBody(
       return panes.chat;
     case 'google-chat':
       return panes.googleChat;
+    case 'slack':
+      return panes.slack;
     case 'support':
       return panes.support;
     default: {
@@ -81,6 +85,7 @@ export default function HubPage({
   mail,
   chat,
   googleChat,
+  slack,
   support,
 }: HubPageProps) {
   const workspace = workspaceBody(parseHubPane(pane), {
@@ -94,6 +99,7 @@ export default function HubPage({
     mail,
     chat,
     googleChat,
+    slack,
     support,
   });
 

@@ -60,6 +60,7 @@ import SpawnedSessionsSheet from '../components/SpawnedSessionsSheet';
 import SessionDesignFilesPanel from '../components/SessionDesignFilesPanel';
 import SessionArtifactsPanel from '../components/SessionArtifactsPanel';
 import SessionChatDraftsPanel from '../components/SessionChatDraftsPanel';
+import SlackDrafts from '../components/SlackDrafts';
 import SessionTimelinePanel from '../components/SessionTimelinePanel';
 import MobileTerminalPane from '../components/MobileTerminalPane';
 import MobileBrowserPane from '../components/MobileBrowserPane';
@@ -773,7 +774,10 @@ export default function ChatScreen({
         />
       ) : null}
       {!simple && activeSessionId && !hubSession ? (
-        <SessionChatDraftsPanel sessionId={activeSessionId} />
+        <>
+          <SessionChatDraftsPanel sessionId={activeSessionId} />
+          <SlackDrafts sessionId={activeSessionId} />
+        </>
       ) : null}
       {activeSessionId && (simple || !hubSession) ? (
         <>

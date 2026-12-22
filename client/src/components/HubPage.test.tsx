@@ -13,6 +13,7 @@ const panes = {
   mail: <span>mail-body</span>,
   chat: <span>chat-body</span>,
   googleChat: <span>google-chat-body</span>,
+  slack: <span>slack-body</span>,
   support: <span>support-body</span>,
 };
 

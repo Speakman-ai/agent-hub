@@ -193,6 +193,11 @@ export function shouldDeliverBroadcast(
     return stamp.userId === owner;
   }
 
+  // Slack reply drafts likewise, and a missing owner denies.
+  if (data.type === 'slack_draft_update') {
+    return !!data.ownerUserId && stamp.userId === data.ownerUserId;
+  }
+
   // 3b-chat. Google Chat push events belong to one Hub user's Google account,
   //    and bell inbox events belong to one Hub user. No admin override, and
   //    unlike todos a missing owner denies: these are never meant to fan out.

@@ -24,12 +24,15 @@ export default function StartSessionModal({
   contextLabel,
   seedMessage,
   defaultName,
+  autoStart = false,
   onClose,
   onStarted,
 }: {
   contextLabel: string;
   seedMessage: string;
   defaultName?: string;
+  /** Run the opening message as the first turn right away instead of waiting for a follow-up. */
+  autoStart?: boolean;
   onClose: () => void;
   onStarted: (session: any) => void;
 }) {
@@ -100,6 +103,7 @@ export default function StartSessionModal({
     try {
       const session: any = await api.createSession(agentId, defaultName, {
         seedMessage: seed.trim(),
+        autoStart,
       });
       onStarted(session);
       onClose();

@@ -13,7 +13,7 @@
  *       - `manual`   hand-created, no external origin
  *       - `email`    captured from a Gmail message
  *       - `calendar` captured from a Calendar event
- *       - `chat`     captured from a Google Chat message
+ *       - `chat`     captured from a Google Chat or Slack message (`source_meta.kind`)
  *       - `hub_chat` (cards only) captured from an Agent Hub chat message
  *       - `todo`     (cards only) promoted from a personal todo
  *       - `log_issue` (cards only) created from a grouped application error

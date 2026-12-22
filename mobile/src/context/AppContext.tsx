@@ -370,6 +370,8 @@ export function AppProvider({ children }: any) {
       offerListenersRef.current.delete(listener);
     };
   }, []);
+  // Bumped by the owner-only `slack_draft_update` event so open lists reload.
+  const [slackDraftBump, setSlackDraftBump] = useState(0);
   // Last `google_chat_draft_update` WS event (owner-only on the server):
   // { draft, bump }. Drives the session's agent-reply approval panel.
   const [lastGoogleChatDraftEvent, setLastGoogleChatDraftEvent] = useState<any>(null);
@@ -1194,6 +1196,9 @@ export function AppProvider({ children }: any) {
           break;
         case 'webhook_pr_merged':
           qaUpdateHub.emit({ projectId: data.projectId, action: 'pr_merged' });
+          break;
+        case 'slack_draft_update':
+          setSlackDraftBump((n) => n + 1);
           break;
         case 'google_chat_draft_update':
           setLastGoogleChatDraftEvent({ draft: data.draft ?? null, bump: Date.now() });
@@ -3212,6 +3217,7 @@ export function AppProvider({ children }: any) {
     subscribeServerAgentOffers,
     subscribeChannelActivity,
     lastGoogleChatDraftEvent,
+    slackDraftBump,
     // Shared org todos (live refetch signal)
     lastOrgTodoEvent,
     lastDesignEvent,

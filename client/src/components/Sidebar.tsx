@@ -32,6 +32,7 @@ import {
   MonitorPlay,
   PanelLeftClose,
   MessagesSquare,
+  Hash,
   MessageCircle,
   FolderInput,
   Pin,
@@ -395,6 +396,7 @@ export default function Sidebar({
           },
         ]
       : []),
+    { pane: 'slack', label: 'Slack', icon: Hash, testId: 'sidebar-slack' },
     { pane: 'todos', label: 'Todos', icon: ListTodo, testId: 'sidebar-home-todos' },
     { pane: 'reminders', label: 'Reminders', icon: BellRing, testId: 'sidebar-home-reminders' },
     { pane: 'calendar', label: 'Calendar', icon: CalendarDays, testId: 'sidebar-home-calendar' },
