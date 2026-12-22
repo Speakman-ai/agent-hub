@@ -32,6 +32,7 @@
  * inbox row and push. Other channel traffic (notify_level=all) never creates
  * an inbox row and keeps the device-level `chat_message` push check.
  */
+import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js';
 import { QA_ATTENTION_EVENT } from './qa-attention-event.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -780,6 +781,47 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         projectId,
         sourceKey: `deploy:${id}:${status}`,
         recipients: triggeredBy ? { kind: 'users', userIds: [triggeredBy] } : { kind: 'project' },
+      };
+    }
+
+    case DEPLOY_SCHEDULE_NOTICE_EVENT: {
+      const projectId = str(data.projectId);
+      const scheduleId = str(data.scheduleId);
+      const kind = str(data.kind);
+      const slotMs = data.slotMs;
+      if (!projectId || !scheduleId || !kind || typeof slotMs !== 'number') return null;
+      const owner = str(data.ownerUserId);
+      // With the project gone there is no access list to check and no page to
+      // open, but the text only repeats the owner's own schedule settings.
+      const projectMissing = data.projectMissing === true;
+      if (projectMissing && !owner) return null;
+      const linkedProjectId = projectMissing ? null : projectId;
+      const recipients: RecipientSpec = !owner
+        ? { kind: 'project' }
+        : projectMissing
+          ? { kind: 'self', userId: owner }
+          : { kind: 'users', userIds: [owner] };
+      return {
+        category: 'deploy_outcome',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title:
+          kind === 'late'
+            ? 'Scheduled deploy started late'
+            : kind === 'missed'
+              ? 'Scheduled deploy missed'
+              : 'Scheduled deploy did not start',
+        body: str(data.message) ?? '',
+        data: {
+          projectId: linkedProjectId,
+          scheduleId,
+          environment: data.environment,
+          deploymentId: str(data.deploymentId),
+          type: 'deploy_outcome',
+        },
+        projectId: linkedProjectId,
+        sourceKey: `deploy_schedule:${scheduleId}:${slotMs}:${kind}`,
+        recipients,
       };
     }
 

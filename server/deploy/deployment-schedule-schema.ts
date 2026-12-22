@@ -32,12 +32,20 @@
  * deploy.yaml before enqueuing). The CRUD API guards against typos by requiring
  * the environment to be declared or already configured at create time.
  *
+ * Slot bookkeeping (a slot is one moment the cron was due):
+ *   - `handled_through_ms`: epoch ms; every slot at or before it is settled and
+ *     must never fire. Claiming a slot advances it, and creating, re-enabling or
+ *     re-timing a schedule moves it to now so past slots stay past.
+ *   - `last_slot_ms` / `last_slot_status`: the last claimed slot and how it
+ *     ended. `pending` found at boot means the Hub stopped mid-attempt.
+ *
  * `enabled` carries a CHECK. `UNIQUE(project, env, ref, cron)` prevents duplicate
  * identical schedules. Kept in its own const/file (not folded into
  * DEPLOYMENT_SCHEMA) so `deployment-schedule-schema.test.ts` can migrate an
  * in-memory DB in isolation and the Phase-2 schema test's table-set assertion is
  * unaffected. Imported by `db.ts` at boot and by the store's tests.
  */
+import type DatabaseType from 'better-sqlite3';
 
 export const DEPLOYMENT_ENV_SCHEDULE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS deployment_env_schedule (
@@ -61,6 +69,9 @@ export const DEPLOYMENT_ENV_SCHEDULE_SCHEMA = `
     enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
     -- Free-form JSON stash for forward-compat.
     meta TEXT,
+    handled_through_ms INTEGER,
+    last_slot_ms INTEGER,
+    last_slot_status TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (project_id, environment_name, ref, cron)
@@ -71,3 +82,26 @@ export const DEPLOYMENT_ENV_SCHEDULE_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_deployment_env_schedule_enabled
     ON deployment_env_schedule(enabled);
 `;
+
+/**
+ * Create the table, add the slot columns to one that predates them, and start
+ * any row without a marker at the current time. Such a row says nothing about
+ * which slots already ran, so treating them all as settled is the only choice
+ * that cannot deploy twice.
+ */
+export function migrateDeploymentEnvSchedule(db: DatabaseType.Database): void {
+  db.exec(DEPLOYMENT_ENV_SCHEDULE_SCHEMA);
+  const cols = new Set(
+    (db.pragma('table_info(deployment_env_schedule)') as { name: string }[]).map((c) => c.name),
+  );
+  for (const [name, type] of [
+    ['handled_through_ms', 'INTEGER'],
+    ['last_slot_ms', 'INTEGER'],
+    ['last_slot_status', 'TEXT'],
+  ] as const) {
+    if (!cols.has(name)) db.exec(`ALTER TABLE deployment_env_schedule ADD COLUMN ${name} ${type}`);
+  }
+  db.prepare(
+    'UPDATE deployment_env_schedule SET handled_through_ms = ? WHERE handled_through_ms IS NULL',
+  ).run(Date.now());
+}

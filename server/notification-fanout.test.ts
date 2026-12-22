@@ -625,6 +625,38 @@ describe('mapBroadcastToNotification: new producers', () => {
   });
 });
 
+describe('mapBroadcastToNotification: deploy schedule notice', () => {
+  const notice = {
+    type: 'deploy_schedule_notice',
+    projectId: 'p1',
+    scheduleId: 's1',
+    environment: 'production',
+    slotMs: 1000,
+    message: 'why',
+  };
+
+  it.each([
+    ['late', 'Scheduled deploy started late'],
+    ['missed', 'Scheduled deploy missed'],
+    ['not_started', 'Scheduled deploy did not start'],
+  ])('tells the owner about a %s slot', (kind, title) => {
+    expect(mapBroadcastToNotification({ ...notice, kind, ownerUserId: 'u3' })).toMatchObject({
+      category: 'deploy_outcome',
+      title,
+      body: 'why',
+      data: { projectId: 'p1', type: 'deploy_outcome' },
+      sourceKey: `deploy_schedule:s1:1000:${kind}`,
+      recipients: { kind: 'users', userIds: ['u3'] },
+    });
+  });
+
+  it('tells the project when the schedule has no owner', () => {
+    expect(
+      mapBroadcastToNotification({ ...notice, kind: 'missed', ownerUserId: null }),
+    ).toMatchObject({ recipients: { kind: 'project' } });
+  });
+});
+
 describe('mapBroadcastToNotification: PR environment ready', () => {
   const env = {
     id: 'env1',
@@ -817,6 +849,31 @@ describe('handleBroadcastForNotifications: Hub Chat', () => {
     );
     expect(h.inserted).toHaveLength(0);
     expect(h.sentTo()).toEqual([]);
+  });
+});
+
+describe('handleBroadcastForNotifications: deploy schedule notice', () => {
+  const notice = {
+    type: 'deploy_schedule_notice',
+    projectId: 'gone',
+    scheduleId: 's1',
+    kind: 'not_started',
+    slotMs: 1000,
+    message: 'why',
+    ownerUserId: 'u3',
+  };
+
+  it('still reaches the owner when the project no longer exists', async () => {
+    const h = harness({ tokens: [], projectUsers: [] });
+    const res = await handleBroadcastForNotifications({ ...notice, projectMissing: true }, h.deps);
+    expect(res).toMatchObject({ recipients: ['u3'], inserted: 1 });
+    expect(h.inserted[0]).toMatchObject({ userId: 'u3', projectId: null, body: 'why' });
+  });
+
+  it('skips an owner who lost access to an existing project', async () => {
+    const h = harness({ tokens: [], projectUsers: ['u1'] });
+    const res = await handleBroadcastForNotifications({ ...notice, projectMissing: false }, h.deps);
+    expect(res.recipients).toEqual([]);
   });
 });
 

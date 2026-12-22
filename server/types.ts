@@ -712,6 +712,12 @@ export interface DeploymentEnvironmentScheduleRow {
   enabled: number;
   /** Free-form JSON stash for forward-compat. */
   meta: string | null;
+  /** Epoch ms; slots at or before this are settled and never fire. */
+  handled_through_ms: number | null;
+  /** Epoch ms of the last claimed slot, null before the first. */
+  last_slot_ms: number | null;
+  /** How the last claimed slot ended (`DeployScheduleSlotStatus`). */
+  last_slot_status: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2505,6 +2511,8 @@ export interface Stmts {
   deleteDeploymentEnvTrigger: Stmt;
   insertDeploymentEnvSchedule: Stmt;
   updateDeploymentEnvSchedule: Stmt;
+  claimDeploymentEnvScheduleSlot: Stmt;
+  settleDeploymentEnvScheduleSlot: Stmt;
   getDeploymentEnvSchedule: Stmt;
   listDeploymentEnvSchedulesForProject: Stmt;
   listDeploymentEnvSchedulesForEnvironment: Stmt;

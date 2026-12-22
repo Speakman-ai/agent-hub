@@ -431,6 +431,7 @@ describe('slack_draft_update', () => {
 describe('bell inbox events', () => {
   for (const type of [
     'notification_created',
+    'deploy_schedule_notice',
     'notification_read',
     'server_agent_proactive_message',
   ]) {

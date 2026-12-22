@@ -20,9 +20,17 @@ import type {
 import type { DeployConfig } from './deploy-config.js';
 import { DeployConfigError } from './deploy-config.js';
 import { EnvironmentBusyError, type TriggerDeploymentInput } from './deploy-orchestrator.js';
+import { getDb } from '../db.js';
+import { wipeTables } from '../test/destructive-db.js';
+import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy-schedule-notice.js';
+import { createSchedule, getSchedule, updateSchedule } from './deployment-schedule-store.js';
 import {
+  CATCH_UP_GRACE_MS,
   getRegisteredScheduleIds,
+  handleDueSlot,
   initDeploySchedules,
+  RECONCILE_INTERVAL_MS,
+  reconcileDeploySchedules,
   refreshScheduleRegistration,
   runScheduledDeployment,
   stopAllDeploySchedules,
@@ -51,6 +59,9 @@ function scheduleRow(
     owner_user_id: 'user-42',
     enabled: 1,
     meta: null,
+    handled_through_ms: null,
+    last_slot_ms: null,
+    last_slot_status: null,
     created_at: '2026-07-02T00:00:00Z',
     updated_at: '2026-07-02T00:00:00Z',
     ...overrides,
@@ -246,7 +257,7 @@ describe('runScheduledDeployment', () => {
           log,
         }),
       ),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ status: 'busy' });
 
     expect(triggerDeployment).toHaveBeenCalledTimes(1);
     expect(existsSync(created[0]!)).toBe(false);
@@ -450,5 +461,295 @@ describe('registration', () => {
 
     expect(getRegisteredScheduleIds()).toEqual(['sch-b']);
     expect(calls[0]!.stop).toHaveBeenCalledTimes(1); // sch-a task stopped
+  });
+});
+
+describe('missed slot recovery', () => {
+  const SLOT = Date.parse('2026-12-22T04:35:00Z');
+  const SECOND = 1000;
+  const MINUTE = 60 * SECOND;
+  const DAY = 24 * 60 * MINUTE;
+
+  let broadcast: ReturnType<typeof vi.fn>;
+  let log: ReturnType<typeof vi.fn>;
+  let triggerDeployment: ReturnType<typeof mockTrigger>;
+
+  beforeEach(() => {
+    wipeTables(getDb(), ['deployment_env_schedule']);
+    vi.useFakeTimers();
+    broadcast = vi.fn();
+    log = vi.fn();
+    triggerDeployment = mockTrigger('dep-1');
+  });
+  afterEach(() => {
+    stopAllDeploySchedules();
+    vi.useRealTimers();
+  });
+
+  const deps = (over: Partial<DeployScheduleTickerDeps> = {}): DeployScheduleTickerDeps => ({
+    broadcast: broadcast as unknown as DeployScheduleTickerDeps['broadcast'],
+    config: APP_CONFIG,
+    findProject: () => PROJECT,
+    prepareCheckout: async () => ({ worktreePath: '/nonexistent/dst', resolvedRef: 'sha' }),
+    loadConfig: async () => configWith('prod'),
+    isEnvironmentDeployable: (_p, env, declared) => [...declared].includes(env),
+    triggerDeployment,
+    log: log as unknown as DeployScheduleTickerDeps['log'],
+    ...over,
+  });
+
+  /** A nightly 23:35 New York schedule created at `createdAt`. */
+  function nightly(
+    createdAt: number,
+    over: { cron?: string; enabled?: boolean } = {},
+  ): DeploymentEnvironmentScheduleRow {
+    vi.setSystemTime(createdAt);
+    return createSchedule({
+      projectId: PROJECT.id,
+      environmentName: 'prod',
+      ref: 'main',
+      cron: '35 23 * * *',
+      timezone: 'America/New_York',
+      ownerUserId: 'user-42',
+      ...over,
+    });
+  }
+  const read = (row: DeploymentEnvironmentScheduleRow) => getSchedule(PROJECT.id, row.id)!;
+  const notices = () =>
+    broadcast.mock.calls
+      .map(([e]) => e as Record<string, unknown>)
+      .filter((e) => e.type === DEPLOY_SCHEDULE_NOTICE_EVENT);
+
+  it('recovers a slot whose node-cron heartbeat arrives late, the first after a restart', async () => {
+    nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT - 20 * SECOND);
+    initDeploySchedules(deps());
+    // The clock moves while no timer runs: a stalled event loop.
+    vi.setSystemTime(SLOT + 9 * SECOND);
+    await vi.advanceTimersByTimeAsync(RECONCILE_INTERVAL_MS + SECOND);
+
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+    expect(triggerDeployment.mock.calls[0]![0]).toMatchObject({
+      trigger: 'schedule',
+      triggeredBy: 'user-42',
+    });
+    expect(notices()).toMatchObject([
+      {
+        kind: 'late',
+        slotMs: SLOT,
+        ownerUserId: 'user-42',
+        projectMissing: false,
+        deploymentId: 'dep-1',
+      },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(20 * MINUTE);
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires once and quietly when the heartbeat is on time', async () => {
+    const row = nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT - 20 * SECOND);
+    initDeploySchedules(deps());
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+    expect(notices()).toEqual([]);
+    expect(read(row)).toMatchObject({
+      handled_through_ms: SLOT,
+      last_slot_ms: SLOT,
+      last_slot_status: 'deployed',
+    });
+  });
+
+  it('recovers at boot when the Hub was down across the slot', async () => {
+    nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT + 4 * MINUTE);
+    initDeploySchedules(deps());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+    expect(notices()).toMatchObject([{ kind: 'late', slotMs: SLOT }]);
+
+    initDeploySchedules(deps());
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires once when the tick and the recovery race, even from stale rows', async () => {
+    const row = nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT + 10 * SECOND);
+    await Promise.all([
+      handleDueSlot(row, deps(), 'tick'),
+      reconcileDeploySchedules(deps()),
+      handleDueSlot(row, deps({ getSchedule: () => row }), 'reconcile'),
+    ]);
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a slot that just came due to the cron tick', async () => {
+    nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT + SECOND);
+    await reconcileDeploySchedules(deps());
+    expect(triggerDeployment).not.toHaveBeenCalled();
+  });
+
+  it('starts a slot at the edge of the grace window', async () => {
+    nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT + CATCH_UP_GRACE_MS);
+    await reconcileDeploySchedules(deps());
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a slot past the grace window once and never deploys it', async () => {
+    const row = nightly(SLOT - 3 * DAY + MINUTE);
+    vi.setSystemTime(SLOT + CATCH_UP_GRACE_MS + SECOND);
+    await reconcileDeploySchedules(deps());
+    await reconcileDeploySchedules(deps());
+
+    expect(triggerDeployment).not.toHaveBeenCalled();
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]).toMatchObject({ kind: 'missed', slotMs: SLOT });
+    expect(notices()[0]!.message).toContain('Earlier runs were missed too');
+    expect(log.mock.calls.some(([m]) => String(m).includes('missed'))).toBe(true);
+    expect(read(row).last_slot_status).toBe('missed');
+  });
+
+  it('reports an earlier missed slot when a later one runs', async () => {
+    const row = nightly(SLOT - 30 * SECOND, { cron: '*/5 * * * *' });
+    vi.setSystemTime(SLOT + 5 * MINUTE);
+    await handleDueSlot(row, deps(), 'tick');
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+    expect(notices()).toMatchObject([{ kind: 'missed', slotMs: SLOT }]);
+  });
+
+  it('does not report missed slots of a paused environment', async () => {
+    nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT + DAY / 2);
+    await reconcileDeploySchedules(deps({ isEnvironmentDeployable: () => false }));
+    expect(notices()).toEqual([]);
+  });
+
+  it('does not fire a past slot for a new, re-enabled or re-timed schedule', async () => {
+    nightly(SLOT + MINUTE);
+
+    const reenabled = nightly(SLOT - DAY, { cron: '35 23 * * 0-6', enabled: false });
+    vi.setSystemTime(SLOT + MINUTE);
+    updateSchedule(PROJECT.id, reenabled.id, { enabled: true });
+
+    const retimed = nightly(SLOT - DAY, { cron: '0 12 * * *' });
+    vi.setSystemTime(SLOT + MINUTE);
+    updateSchedule(PROJECT.id, retimed.id, { cron: '35 23 * * 1-5' });
+
+    const rezoned = nightly(SLOT - DAY, { cron: '35 4 * * *' });
+    vi.setSystemTime(SLOT + MINUTE);
+    updateSchedule(PROJECT.id, rezoned.id, { timezone: 'UTC' });
+
+    vi.setSystemTime(SLOT + 2 * MINUTE);
+    await reconcileDeploySchedules(deps());
+    expect(triggerDeployment).not.toHaveBeenCalled();
+    expect(notices()).toEqual([]);
+
+    vi.setSystemTime(SLOT + DAY + MINUTE);
+    await reconcileDeploySchedules(deps());
+    expect(triggerDeployment).toHaveBeenCalledTimes(4);
+  });
+
+  it('still recovers a missed slot after an edit that does not change its time', async () => {
+    const row = nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT + 30 * SECOND);
+    updateSchedule(PROJECT.id, row.id, { ref: 'release', enabled: true });
+    await reconcileDeploySchedules(deps());
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refire a handled slot when the schedule is toggled', async () => {
+    const row = nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT);
+    await handleDueSlot(row, deps(), 'tick');
+    vi.setSystemTime(SLOT + 20 * SECOND);
+    updateSchedule(PROJECT.id, row.id, { enabled: false });
+    updateSchedule(PROJECT.id, row.id, { enabled: true });
+    vi.setSystemTime(SLOT + MINUTE);
+    await reconcileDeploySchedules(deps());
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'checkout error',
+      {
+        prepareCheckout: async () => {
+          throw new Error('clone failed');
+        },
+      },
+      'failed',
+      'clone failed',
+    ],
+    [
+      'missing deploy.yaml',
+      {
+        loadConfig: async () => {
+          throw new DeployConfigError('not_found', 'nope');
+        },
+      },
+      'not_configured',
+      'no deploy.yaml',
+    ],
+    [
+      'undeclared environment',
+      { loadConfig: async () => configWith('staging') },
+      'not_configured',
+      'not declared',
+    ],
+    [
+      'busy environment',
+      {
+        triggerDeployment: async () => {
+          throw new EnvironmentBusyError('other');
+        },
+      },
+      'busy',
+      'already running',
+    ],
+    ['missing project', { findProject: () => null }, 'failed', 'no longer exists'],
+  ] as Array<[string, Partial<DeployScheduleTickerDeps>, string, string]>)(
+    'notifies the owner when a run ends before a deployment exists: %s',
+    async (_name, over, status, text) => {
+      const row = nightly(SLOT - DAY + MINUTE);
+      vi.setSystemTime(SLOT);
+      await handleDueSlot(row, deps(over), 'tick');
+      expect(notices()).toMatchObject([{ kind: 'not_started', slotMs: SLOT }]);
+      expect(notices()[0]!.message).toContain(text);
+      expect(notices()[0]!.projectMissing).toBe(!!over.findProject);
+      expect(read(row).last_slot_status).toBe(status);
+    },
+  );
+
+  it('notifies once for a fast schedule that keeps failing the same way', async () => {
+    const row = nightly(SLOT - SECOND, { cron: '*/5 * * * *' });
+    const busy = deps({
+      triggerDeployment: async () => {
+        throw new EnvironmentBusyError('other');
+      },
+    });
+    for (let i = 0; i < 4; i++) {
+      vi.setSystemTime(SLOT + i * 5 * MINUTE);
+      await handleDueSlot(row, busy, 'tick');
+    }
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('reports, but does not retry, a slot interrupted by a restart', async () => {
+    const row = nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT);
+    void handleDueSlot(row, deps({ prepareCheckout: () => new Promise(() => {}) }), 'tick');
+    expect(read(row).last_slot_status).toBe('pending');
+
+    vi.setSystemTime(SLOT + MINUTE);
+    initDeploySchedules(deps());
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(triggerDeployment).not.toHaveBeenCalled();
+    expect(notices()).toMatchObject([{ kind: 'not_started', slotMs: SLOT }]);
+    expect(read(row).last_slot_status).toBe('interrupted');
   });
 });
