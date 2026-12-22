@@ -776,3 +776,159 @@ describe('git spawn-guard shim — aliases', () => {
     expect(r.stdout).toContain('PASSTHROUGH');
   });
 });
+
+describe('gh shim routes PR commands on Hub-hosted repos to the native PR API', () => {
+  const ghGuard = path.join(path.dirname(GUARD_GIT), 'gh');
+  const root = path.join(os.tmpdir(), `gh-host-route-${process.pid}-${Date.now()}`);
+  const repo = path.join(root, 'repo');
+  const stubDir = path.join(root, 'bin');
+
+  beforeEach(() => {
+    mkdirSync(stubDir, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(
+      path.join(stubDir, 'gh'),
+      '#!/bin/sh\nif [ "$1" = "alias" ]; then cat "$(dirname "$0")/aliases.txt"; exit 0; fi\necho "PASSTHROUGH:$*"\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(stubDir, 'aliases.txt'), 'prs: pr list --state merged\n');
+    // The ship gate must never be the reason a read command is refused.
+    writeFileSync(path.join(stubDir, 'curl'), '#!/bin/sh\nprintf \'{"allowed":true}\'\n', {
+      mode: 0o755,
+    });
+    spawnSync(REAL_GIT_BIN, ['init', '-q', repo], {
+      env: { ...process.env, ...ISOLATED_GIT_CONFIG },
+    });
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  function setOrigin(url: string | null) {
+    spawnSync(REAL_GIT_BIN, ['remote', 'remove', 'origin'], { cwd: repo });
+    if (url) spawnSync(REAL_GIT_BIN, ['remote', 'add', 'origin', url], { cwd: repo });
+  }
+
+  function gh(args: string[], extraEnv: Record<string, string> = {}) {
+    return spawnSync('sh', [ghGuard, ...args], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: {
+        PATH: `${stubDir}:/usr/bin:/bin`,
+        ...ISOLATED_GIT_CONFIG,
+        AGENT_HUB_SESSION_ID: 'test-session',
+        AGENT_HUB_URL: 'http://127.0.0.1',
+        AGENT_HUB_API_KEY: 'test-key',
+        AGENT_HUB_REAL_GIT: REAL_GIT_BIN,
+        AGENT_HUB_REAL_GH: path.join(stubDir, 'gh'),
+        PROJECT_ID: 'agent-hub',
+        AGENT_HUB_GIT_HOST_ROOT: '/data/git',
+        AGENT_HUB_GIT_BASE_URLS: 'https://hub.example.com http://127.0.0.1:3051',
+        ...extraEnv,
+      },
+    });
+  }
+
+  const hubOrigins = [
+    '/data/git/agent-hub.git',
+    'https://hub.example.com/git/agent-hub.git',
+    'http://127.0.0.1:3051/git/agent-hub.git',
+    'https://agent:ahub_x@HUB.example.com/git/agent-hub.git/',
+    'file:///data/git/agent-hub.git',
+  ];
+
+  // The mistake agents kept making: `gh pr list --state merged` for PR
+  // history on a Hub-hosted repo, which exits 1 with no useful pointer.
+  it.each(hubOrigins)('refuses `gh pr list --state merged` with origin %s', (origin) => {
+    setOrigin(origin);
+    const r = gh(['pr', 'list', '--state', 'merged', '--limit', '10']);
+    expect(r.status, r.stderr).toBe(4);
+    expect(r.stdout).not.toContain('PASSTHROUGH');
+    expect(r.stderr).toContain('hosted on Agent Hub');
+    expect(r.stderr).toContain('ah-api.sh GET "/api/projects/agent-hub/pulls?state=closed');
+  });
+
+  it.each([
+    [['pr', 'view', '12']],
+    [['pr', 'diff', '12']],
+    [['pr', '--json', 'number', 'status']],
+    [['prs']],
+  ])('refuses gh %j on a Hub-hosted origin', (args) => {
+    setOrigin(hubOrigins[1]!);
+    const r = gh(args);
+    expect(r.status, r.stderr).toBe(4);
+    expect(r.stdout).not.toContain('PASSTHROUGH');
+  });
+
+  it.each([
+    [['run', 'list', '--limit', '5']],
+    [['run', 'view', '123', '--log']],
+    [['workflow', 'list']],
+    [['api', 'repos/Speakman-ai/agent-hub/actions/runs']],
+  ])('keeps GitHub Actions access: gh %j passes on a Hub-hosted origin', (args) => {
+    setOrigin(hubOrigins[1]!);
+    const r = gh(args);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
+  });
+
+  it.each([
+    [['pr', 'list', '-R', 'Speakman-ai/agent-hub'], {}],
+    [['pr', 'list', '--repo=Speakman-ai/agent-hub'], {}],
+    [['pr', 'list', '-RSpeakman-ai/agent-hub'], {}],
+    [['pr', 'list'], { GH_REPO: 'Speakman-ai/agent-hub' }],
+    [['pr', 'view', 'https://github.com/Speakman-ai/agent-hub/pull/123'], {}],
+    [['pr', 'checkout', 'https://ghe.example.com/acme/app/pull/7'], {}],
+  ])('passes gh %j when a GitHub repo is named explicitly', (args, env) => {
+    setOrigin(hubOrigins[1]!);
+    const r = gh(args, env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
+  });
+
+  it.each([
+    'https://github.com/Speakman-ai/agent-hub.git',
+    'git@github.com:Speakman-ai/agent-hub.git',
+    'https://github.com/acme/git/thing.git',
+    // the Hub's path shape on hosts and roots this Hub does not serve
+    'https://ghe.example.com/git/agent-hub.git',
+    'http://127.0.0.1:9999/git/agent-hub.git',
+    'https://hub.example.com/prefix/git/agent-hub.git',
+    'https://hub.example.com/git/agent-hub.git?x=1',
+    '/srv/other/git/agent-hub.git',
+    '/data/git/nested/agent-hub.git',
+  ])('passes gh pr list when origin is not this Hub (%s)', (origin) => {
+    setOrigin(origin);
+    const r = gh(['pr', 'list', '--state', 'merged']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
+  });
+
+  it('names the hosted project from origin, not the session env', () => {
+    setOrigin('https://hub.example.com/git/other-proj.git');
+    const r = gh(['pr', 'list']);
+    expect(r.status, r.stderr).toBe(4);
+    expect(r.stderr).toContain('/api/projects/other-proj/pulls');
+  });
+
+  it('passes when the spawn did not say where the Hub serves git', () => {
+    setOrigin(hubOrigins[0]!);
+    const r = gh(['pr', 'list'], { AGENT_HUB_GIT_HOST_ROOT: '', AGENT_HUB_GIT_BASE_URLS: '' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
+  });
+
+  it('applySessionGitGuards hands the shim this Hub git root and bases', () => {
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/bin' };
+    applySessionGitGuards(env, null);
+    expect(env.AGENT_HUB_GIT_HOST_ROOT).toMatch(/[/\\]git$/);
+    expect((env.AGENT_HUB_GIT_BASE_URLS ?? '').split(' ')).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/)]),
+    );
+  });
+
+  it('passes gh pr list with no origin (gh reports its own error)', () => {
+    setOrigin(null);
+    const r = gh(['pr', 'list']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('PASSTHROUGH');
+  });
+});

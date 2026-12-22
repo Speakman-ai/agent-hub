@@ -57,7 +57,7 @@ export type InstallationTokenResolver = (repoUrl: string) => Promise<string | nu
 /** Project ids are UUIDs / slug-safe strings; anything else is rejected. */
 const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-function gitHostRootDir(dataDir: string = config.dataDir): string {
+export function gitHostRootDir(dataDir: string = config.dataDir): string {
   return path.join(dataDir, 'git');
 }
 

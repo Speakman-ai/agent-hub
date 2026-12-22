@@ -3,6 +3,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { worktreeHasFinalizeCi } from './worktree-has-ci.js';
 import { NO_GUARDRAILS_ENV } from '../no-guardrails.js';
+import { gitHostRootDir } from '../git-host/repo-store.js';
+import { hubGitBaseUrls } from '../git-host/hosted-remote.js';
 
 /** Env flag the `git` shim reads to refuse every write (see `spawn-guards/git`). */
 export const BLOCK_GIT_WRITES_ENV = 'AGENT_HUB_BLOCK_GIT_WRITES';
@@ -44,6 +46,10 @@ export function applySessionGitGuards(
   const pathBefore = env.PATH ?? process.env.PATH ?? '';
   env.AGENT_HUB_REAL_GIT = resolveRealBinary('git', pathBefore, GUARD_DIR);
   env.AGENT_HUB_REAL_GH = resolveRealBinary('gh', pathBefore, GUARD_DIR);
+  // Where this Hub serves git, so the gh shim can tell a Hub-hosted origin
+  // from an unrelated host with the same /git/<id>.git path.
+  env.AGENT_HUB_GIT_HOST_ROOT = gitHostRootDir();
+  env.AGENT_HUB_GIT_BASE_URLS = hubGitBaseUrls().join(' ');
   // (1) Branch protection: active for every worktree-backed session.
   if (worktreePath) env.AGENT_HUB_PROTECT_SESSION_BRANCH = '1';
   if (worktreeHasFinalizeCi(worktreePath)) {
