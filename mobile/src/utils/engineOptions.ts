@@ -78,6 +78,7 @@ export const HISTORICAL_MODEL_LABELS: Record<string, { label: string; short: str
   'codex-default': { label: 'Codex default', short: 'Default' },
   // Capability-gated: absent from the offline fallback list, but the server
   // can advertise them, so keep labels.
+  'gpt-6.3-astra': { label: 'GPT-6.3 Astra', short: '6.3 Astra' },
   'gpt-6.2-astra': { label: 'GPT-6.2 Astra', short: '6.2 Astra' },
   'gpt-6.2-sol': { label: 'GPT-6.2 Sol', short: '6.2 Sol' },
   'gpt-6.1-sol': { label: 'GPT-6.1 Sol', short: '6.1 Sol' },

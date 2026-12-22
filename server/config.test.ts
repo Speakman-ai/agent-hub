@@ -365,13 +365,13 @@ describe('config.ts — codex-cli model defaults', () => {
     return (await import('./config.js')).default;
   }
 
-  it('lists the known gated Codex ids and configures GPT-6.2 Astra as the default', async () => {
+  it('lists the known gated Codex ids and configures GPT-6.3 Astra as the default', async () => {
     const cfg = await importDefaults();
     expect(cfg.engineValidModels['codex-cli']).toEqual([
       ...CODEX_CAPABILITY_MODELS,
       CODEX_AUTO_MODEL,
     ]);
-    expect(cfg.engineDefaultModels['codex-cli']).toBe('gpt-6.2-astra');
+    expect(cfg.engineDefaultModels['codex-cli']).toBe('gpt-6.3-astra');
   });
 
   it('offers only "let Codex pick" without an account cache', async () => {
@@ -395,7 +395,7 @@ describe('config.ts — codex-cli model defaults', () => {
     const cfg = await importDefaults();
     expect(cfg.engineValidModels['codex-cli']).not.toContain('gpt-5.3-codex');
     expect(cfg.engineDefaultModels['codex-cli']).not.toBe('gpt-5.3-codex');
-    expect(cfg.engineDefaultModels['codex-cli']).toBe('gpt-6.2-astra');
+    expect(cfg.engineDefaultModels['codex-cli']).toBe('gpt-6.3-astra');
   });
 
   it('offers no gpt-5.x model: all are retired for ChatGPT sign-in', async () => {

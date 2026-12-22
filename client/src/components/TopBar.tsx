@@ -68,6 +68,7 @@ const MODEL_LABELS = {
   'gpt-5.6': { label: 'GPT-5.6', short: '5.6' },
   // Offered when the account's Codex models cache lists no known model.
   'codex-default': { label: 'Codex default', short: 'Default' },
+  'gpt-6.3-astra': { label: 'GPT-6.3 Astra', short: '6.3 Astra' },
   'gpt-6.2-astra': { label: 'GPT-6.2 Astra', short: '6.2 Astra' },
   'gpt-6.2-sol': { label: 'GPT-6.2 Sol', short: '6.2 Sol' },
   'gpt-6.1-sol': { label: 'GPT-6.1 Sol', short: '6.1 Sol' },
