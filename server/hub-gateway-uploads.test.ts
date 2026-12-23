@@ -148,22 +148,86 @@ describe('Hub upload fallback', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('passes a Hub redirect to signed storage on, and 404s when no Hub has the file', async () => {
-    hubFiles[HUB_A].set('x', Buffer.from(''));
+  /** A Hub with object storage: signs a URL for any name, held or not. */
+  function useObjectStorage(hub: string, bucket: string, held: Record<string, string>) {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
+      const u = new URL(url);
+      if (u.origin === hub) {
+        return new Response(null, {
+          status: 307,
+          headers: { Location: `${bucket}${u.pathname}?X-Amz-Signature=s` },
+        });
+      }
+      if (u.origin === bucket) {
+        const bytes = init.method && init.method !== 'GET' ? undefined : held[u.pathname];
+        return bytes === undefined
+          ? new Response('<Error/>', { status: 403 })
+          : new Response(bytes, { headers: { 'Content-Type': 'image/png' } });
+      }
+      return base(url, init);
+    });
+  }
+
+  const BUCKET_A = 'https://bucket-a.s3.amazonaws.com';
+  const BUCKET_B = 'https://bucket-b.s3.amazonaws.com';
+
+  it('serves a file from signed storage without sending it the Hub key', async () => {
+    useObjectStorage(HUB_A, BUCKET_A, { '/uploads/x.png': 'png-a' });
+    const app = makeApp();
+    const res = await request(app).get('/uploads/x.png');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('image/png');
+    expect((res.body as Buffer).toString()).toBe('png-a');
+    expect(JSON.stringify(res.headers)).not.toContain('X-Amz-Signature');
+    const storage = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(BUCKET_A));
+    expect(storage).toHaveLength(1);
+    expect(new Headers(storage[0][1]?.headers).get('x-api-key')).toBeNull();
+
+    expect((await request(app).head('/uploads/x.png')).status).toBe(200);
+  });
+
+  it('asks the next Hub when the first signs a URL for a file it does not have', async () => {
+    useObjectStorage(HUB_A, BUCKET_A, {});
+    useObjectStorage(HUB_B, BUCKET_B, { '/uploads/shot.png': 'png-b' });
+    const app = makeApp();
+    const res = await request(app).get('/uploads/shot.png');
+    expect(res.status).toBe(200);
+    expect((res.body as Buffer).toString()).toBe('png-b');
+
+    // The Hub that had it is asked first next time.
+    fetchMock.mockClear();
+    expect((await request(app).get('/uploads/shot.png')).status).toBe(200);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith(HUB_A))).toBe(false);
+
+    expect((await request(app).get('/uploads/nowhere.png')).status).toBe(404);
+  });
+
+  it('asks the next Hub when the first answers with its web page', async () => {
+    hubFiles[HUB_B].set('shot.png', Buffer.from('png-b'));
     fetchMock.mockImplementationOnce(
       async () =>
-        new Response(null, {
-          status: 307,
-          headers: { Location: 'https://bucket.s3.amazonaws.com/x.png?X-Amz-Signature=s' },
+        new Response('<!doctype html>', {
+          headers: { 'Content-Type': 'text/html; charset=UTF-8' },
         }),
     );
-    const app = makeApp();
-    const moved = await request(app).get('/uploads/x.png');
-    expect(moved.status).toBe(307);
-    expect(moved.headers.location).toBe('https://bucket.s3.amazonaws.com/x.png?X-Amz-Signature=s');
+    const res = await request(makeApp()).get('/uploads/shot.png');
+    expect(res.status).toBe(200);
+    expect((res.body as Buffer).toString()).toBe('png-b');
+  });
 
-    const missing = await request(app).get('/uploads/nowhere.png');
-    expect(missing.status).toBe(404);
+  it('still serves an uploaded HTML file, which a Hub sends as an attachment', async () => {
+    fetchMock.mockImplementationOnce(
+      async () =>
+        new Response('<p>report</p>', {
+          headers: { 'Content-Type': 'text/html', 'Content-Disposition': 'attachment' },
+        }),
+    );
+    const res = await request(makeApp()).get('/uploads/report.html');
+    expect(res.status).toBe(200);
+    expect(res.text).toBe('<p>report</p>');
+    expect(res.headers['content-disposition']).toBe('attachment');
+    expect(res.headers['content-security-policy']).toBe('sandbox');
   });
 
   it('does nothing outside the desktop or without gateway projects', async () => {
