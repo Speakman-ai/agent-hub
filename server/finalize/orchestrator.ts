@@ -513,6 +513,7 @@ export interface OrchestratorDeps {
         | 'updateFinalizeRunReviewerDiffOnly'
         | ReviewHistoryStmtKey
         // Lesson crediting at the terminal outcome write (see lesson-credit.ts).
+        | 'listFinalizeReviewRoundsForRun'
         | 'listFinalizeReviewFindingsForRun'
         | 'listSessionInjectedLessons'
         | 'insertLessonCredit'
