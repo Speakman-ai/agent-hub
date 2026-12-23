@@ -28,6 +28,10 @@ const BackgroundShell = registerComponent(
           '1 while the watch loop checks progress (every 10 minutes while output changes, backing off to 4 hours while silent) and reports completion.',
       }),
       watch_resolved_at: z.string().nullable(),
+      report_next_turn: z.number().int().openapi({
+        description:
+          "1 while the result waits for the session's next turn because the shell ended during a turn.",
+      }),
       timeout_ms: z.number().int().openapi({
         description:
           'Optional deadline in milliseconds. Zero (the default) means no automatic deadline.',

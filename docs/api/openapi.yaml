@@ -1058,6 +1058,9 @@ components:
         watch_resolved_at:
           type: string
           nullable: true
+        report_next_turn:
+          type: integer
+          description: 1 while the result waits for the session's next turn because the shell ended during a turn.
         timeout_ms:
           type: integer
           description: Optional deadline in milliseconds. Zero (the default) means no automatic deadline.
@@ -1079,6 +1082,7 @@ components:
         - log_path
         - watch
         - watch_resolved_at
+        - report_next_turn
         - timeout_ms
         - created_at
         - updated_at

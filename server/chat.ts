@@ -128,7 +128,10 @@ import {
   recordEphemeralBackgroundBash,
 } from './ephemeral-background-bash.js';
 import {
+  buildHeldCompletionsNotice,
+  buildHeldCompletionsTurnEndNotice,
   buildWatchTurnEndNotice,
+  type WakePromptShell,
   type WatchedShellSummary,
 } from './background-shells/background-shell-watch.js';
 import { createStreamParser } from './stream-parser.js';
@@ -907,6 +910,10 @@ export interface ChatHandlerDeps {
    * of going silent. Null-when-unwired, matching the sibling accessors.
    */
   listWatchedBackgroundShells?: (sessionId: string) => WatchedShellSummary[];
+  /** Results of shells that ended during an earlier turn, not yet given to one. */
+  listHeldBackgroundShells?: (sessionId: string) => WakePromptShell[];
+  /** The listed held results reached a spawned CLI. */
+  markHeldBackgroundShellsDelivered?: (shellIds: string[]) => void;
   /**
    * Render an HTML/CSS/JS document to a screenshot for the ReAct `design`
    * tool. Injected so tests exercise the dispatch + broadcast wiring without
@@ -2988,6 +2995,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     getDevServerRuntime,
     getPtyHost,
     listWatchedBackgroundShells,
+    listHeldBackgroundShells,
+    markHeldBackgroundShellsDelivered,
     renderDesign,
     autoCommitAndPR,
     tryAutonomousDispatch,
@@ -3352,6 +3361,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
   function scheduleTurn(sessionId: string, delayMs: number, start: () => void): void {
     scheduleAgentTurn(agentActivity, sessionId, delayMs, start);
+  }
+
+  function readHeldBackgroundShells(sessionId: string): WakePromptShell[] {
+    try {
+      return listHeldBackgroundShells?.(sessionId) ?? [];
+    } catch (err) {
+      console.warn(`[bg-watch] reading held results failed: ${(err as Error).message}`);
+      return [];
+    }
   }
 
   async function handleChat(
@@ -5620,6 +5638,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (ephemeralBashNotice) {
         cliContent = `${ephemeralBashNotice}\n\n${cliContent}`;
       }
+      // Peeked here and cleared on spawn, for the same reason as above.
+      const heldShells = readHeldBackgroundShells(sessionId);
+      if (heldShells.length > 0) {
+        cliContent = `${buildHeldCompletionsNotice(heldShells)}\n\n${cliContent}`;
+      }
       const branchNotice = takeBranchFollowNotice(sessionId);
       if (branchNotice) {
         cliContent = `${branchNotice}\n\n${cliContent}`;
@@ -6704,6 +6727,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // so this can never race ahead of a shell THIS turn starts. A spawn that
       // fails emits `error` instead and leaves the records for the next attempt.
       cliIo.onSpawned(() => clearEphemeralBackgroundBash(sessionId));
+      if (heldShells.length > 0) {
+        cliIo.onSpawned(() => {
+          try {
+            markHeldBackgroundShellsDelivered?.(heldShells.map((shell) => shell.id));
+          } catch (err) {
+            console.warn(
+              `[bg-watch] marking held results delivered failed: ${(err as Error).message}`,
+            );
+          }
+        });
+      }
       if (heldQueuedMessages.length > 0) cliIo.onSpawned(markHeldDelivered);
       const prefsDigest = messagingPrefsContext.digest;
       if (prefsDigest) {
@@ -9644,6 +9678,25 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           } catch (err: unknown) {
             console.warn(
               '[bg-watch] turn-end notice failed:',
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
+
+        const endedDuringTurn = readHeldBackgroundShells(sessionId);
+        if (endedDuringTurn.length > 0) {
+          try {
+            persistCloseCardGateSystemMessage(
+              sessionId,
+              buildHeldCompletionsTurnEndNotice(endedDuringTurn),
+              {
+                kind: 'background_shell_finished_in_turn',
+                shellIds: endedDuringTurn.map((shell) => shell.id),
+              },
+            );
+          } catch (err: unknown) {
+            console.warn(
+              '[bg-watch] finished-in-turn notice failed:',
               err instanceof Error ? err.message : String(err),
             );
           }

@@ -102,6 +102,11 @@ export interface BackgroundShellRow {
   watch: number;
   /** When the watch was consumed or cancelled. Null while still armed. */
   watch_resolved_at: string | null;
+  /**
+   * 1 while a completion is held for the session's next turn: the shell ended
+   * during a turn, so it does not start one of its own.
+   */
+  report_next_turn: number;
   /** Optional wall-clock deadline in ms; zero disables it. */
   timeout_ms: number;
   created_at: string;
@@ -606,6 +611,38 @@ export class BackgroundShellRuntime {
   }
 
   /**
+   * Resolve a finished shell's watch by holding its result for the session's
+   * next turn. Disarming in the same statement means a Hub restart cannot turn
+   * the held result back into a wake.
+   */
+  holdForNextTurn(shellId: string): void {
+    this.db
+      .prepare(
+        `UPDATE background_shells
+            SET watch = 0, watch_resolved_at = ?, report_next_turn = 1
+          WHERE id = ? AND watch = 1`,
+      )
+      .run(this.clock.nowIso(), shellId);
+  }
+
+  /** Finished shells whose result the session's next turn should carry. */
+  listHeldForNextTurn(sessionId: string): BackgroundShellRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM background_shells
+          WHERE session_id = ? AND report_next_turn = 1
+          ORDER BY updated_at ASC, rowid ASC`,
+      )
+      .all(sessionId) as BackgroundShellRow[];
+  }
+
+  /** The given held results reached a turn. */
+  markHeldDelivered(shellIds: readonly string[]): void {
+    const clear = this.db.prepare(`UPDATE background_shells SET report_next_turn = 0 WHERE id = ?`);
+    for (const id of shellIds) clear.run(id);
+  }
+
+  /**
    * Disarm every armed shell in a session in one statement, whatever its
    * status. Used before any teardown that kills a session's shells: the kill
    * finalizes them, and a still-armed row would make that finalize look like a
@@ -636,6 +673,7 @@ export class BackgroundShellRuntime {
    */
   async cancelWatch(sessionId: string): Promise<BackgroundShellRow[]> {
     const armed = this.disarmSessionWatch(sessionId);
+    this.markHeldDelivered(this.listHeldForNextTurn(sessionId).map((row) => row.id));
     const stopped: BackgroundShellRow[] = [];
     for (const row of armed) {
       if (row.status === 'running') {
@@ -1057,6 +1095,11 @@ export class BackgroundShellRuntime {
     }
     if (!has('watch_resolved_at')) {
       this.db.exec(`ALTER TABLE background_shells ADD COLUMN watch_resolved_at TEXT`);
+    }
+    if (!has('report_next_turn')) {
+      this.db.exec(
+        `ALTER TABLE background_shells ADD COLUMN report_next_turn INTEGER NOT NULL DEFAULT 0`,
+      );
     }
   }
 

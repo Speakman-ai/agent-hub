@@ -265,7 +265,7 @@ export function buildBackgroundShellWakePrompt(
     const more = stillRunning.length - Math.min(stillRunning.length, MAX_LISTED_SHELLS);
     parts.push(
       [
-        `Still running (you will be woken again when ${stillRunning.length === 1 ? 'it finishes' : 'they finish'}):`,
+        `Still running (you will be woken again if ${stillRunning.length === 1 ? 'it finishes' : 'they finish'} after this turn ends):`,
         more > 0 ? `${names}\n- …and ${more} more` : names,
       ].join('\n'),
     );
@@ -282,6 +282,56 @@ export function buildBackgroundShellWakePrompt(
   }
 
   return parts.join('\n\n');
+}
+
+/**
+ * Lead-in for the next turn's content when shells ended during an earlier
+ * turn. That turn may or may not have read the result, so it is given in full
+ * along with leave to ignore it.
+ *
+ * The caller marks every shell passed here as delivered, so each one must
+ * appear: past the listing cap only the output is dropped, never the outcome.
+ */
+export function buildHeldCompletionsNotice(shells: readonly WakePromptShell[]): string {
+  if (shells.length === 0) return '';
+  const sections = shells
+    .slice(0, MAX_LISTED_SHELLS)
+    .map(
+      (shell) =>
+        `**${shellTitle(shell)}** (shell id: ${shell.id}): ${outcomeOf(shell)}\n\n${formatLogTail(shell.logTail)}`,
+    );
+  const withoutOutput = shells.slice(MAX_LISTED_SHELLS);
+  if (withoutOutput.length > 0) {
+    sections.push(
+      [
+        'Also finished (read the output with `bg.sh logs <shellId>`):',
+        ...withoutOutput.map(
+          (shell) => `- ${shellTitle(shell)} (shell id: ${shell.id}): ${outcomeOf(shell)}`,
+        ),
+      ].join('\n'),
+    );
+  }
+  return [
+    `[Agent Hub: ${shells.length === 1 ? 'a background shell' : `${shells.length} background shells`} finished while an earlier turn was running. This is context, not a request: if you already covered a result below, do not repeat it.]`,
+    ...sections,
+  ].join('\n\n');
+}
+
+/**
+ * Transcript line for a turn that ends with held completions. No turn follows
+ * by itself, so the human needs to see that the work is done.
+ */
+export function buildHeldCompletionsTurnEndNotice(shells: readonly WatchedShellSummary[]): string {
+  if (shells.length === 0) return '';
+  const shown = shells
+    .slice(0, MAX_LISTED_SHELLS)
+    .map((shell) => `- ${shellTitle(shell)}: ${outcomeOf(shell)}`);
+  const more = shells.length - shown.length;
+  if (more > 0) shown.push(`- ${more} more`);
+  return [
+    `${shells.length === 1 ? 'A background shell' : `${shells.length} background shells`} finished while this turn was running. The output goes to the agent with the next message.`,
+    shown.join('\n'),
+  ].join('\n\n');
 }
 
 /**
