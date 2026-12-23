@@ -2680,7 +2680,14 @@ export interface DevtoolsWindowTarget {
   flowSecrets?: FlowRunSecrets | null;
   /** Maps recorded stack frames to worktree files. */
   frames?: Pick<FrameMapper, 'map'> | null;
+  /** Bring the browser on screen for the person on this tab (null: the selected one), at most once a turn. */
+  revealForAgent?(tabId: number | null): void;
 }
+
+/** Control ops with nothing to watch on the page. */
+const UNSEEN_CONTROL_OPS: ReadonlySet<string> = new Set(['status', 'frames', 'close_tab']);
+/** Read ops the person expects to see happen: a picture of the page, a recorded reload. */
+const SEEN_READ_OPS: ReadonlySet<unknown> = new Set(['screenshot', 'trace']);
 
 /**
  * Control ops that run page script or send the page input: on a page the
@@ -2733,6 +2740,12 @@ export function createDevtoolsRouter(deps: {
     if (isDevtoolsDebuggerOp(rawOp)) return runDebugger(req, rawOp);
     if (isDevtoolsFlowInternalOp(rawOp)) return runFlowInternal(req);
     if (!isDevtoolsControlOp(rawOp)) {
+      if (SEEN_READ_OPS.has(rawOp) && SESSION_ID_RE.test(req.sessionId ?? '')) {
+        const tab = (req.action as { tab?: unknown }).tab;
+        deps
+          .resolve(req.sessionId, req.hubUrl ?? null)
+          ?.revealForAgent?.(typeof tab === 'number' ? tab : null);
+      }
       const read = await deps.inspector.run(req);
       const r = await withMappedFrames(req, read);
       if (r.ok && r.data.op === 'network') {
@@ -2814,6 +2827,7 @@ export function createDevtoolsRouter(deps: {
         `The page is paused in your debugger, so ${pinned.op} would wait until it runs again. Resume it first with {"op":"resume"}.`,
       );
     }
+    if (!UNSEEN_CONTROL_OPS.has(pinned.op)) target.revealForAgent?.(tabId);
     return target.control.run(pinned, tabId, req.expectOrigin, {
       worktree: target.folder,
       ...(promptAnswer ? { promptAnswer } : {}),

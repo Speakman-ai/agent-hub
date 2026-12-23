@@ -496,6 +496,7 @@ import {
 import CodeViewFrame from './components/codeview/CodeViewFrame';
 import CodePickSession from './components/codeview/CodePickSession';
 import { useCodeView } from './components/codeview/useCodeView';
+import { useAgentBrowserInCode } from './components/codeview/useAgentBrowserInCode';
 import { useLinksOpenInBrowserTab } from './components/codeview/codeViewLinks';
 import {
   LegacyCodeModePage,
@@ -2532,6 +2533,8 @@ function HubApp({
 
   // Channels' list refetches on chat events for its sessions (set once the hook runs below).
   const hubChannelsWsRef = useRef<((data: any) => void) | null>(null);
+  // Set below, once the Code view's controller exists.
+  const noteAgentBrowserUseRef = useRef<ReturnType<typeof useAgentBrowserInCode> | null>(null);
   const handleWsMessage = useCallback(
     (data: any) => {
       hubChannelsWsRef.current?.(data);
@@ -2557,6 +2560,7 @@ function HubApp({
       // A sign-in handoff needs the human in the pane, even one they closed.
       if (data.type === 'browser_login_requested' && typeof data.sessionId === 'string') {
         openBrowserPaneForSession(data.sessionId);
+        noteAgentBrowserUseRef.current?.(data.sessionId, { force: true });
       }
 
       noteHubScope(sessionHubScopesRef.current, data);
@@ -2842,6 +2846,7 @@ function HubApp({
           // who closed it stays closed — only the undecided state auto-opens.
           if (event?.type === 'browser_tool_activity' && event.phase === 'started') {
             const sid = data.sessionId;
+            if (sid) noteAgentBrowserUseRef.current?.(sid);
             if (sid && browserPaneOpenBySessionRef.current[sid] === undefined) {
               // The ref updates synchronously, so a burst of activity events in
               // the same tick cannot re-run the auto-open.
@@ -3226,6 +3231,7 @@ function HubApp({
           // The agent's Playwright script got its own browser. Open the pane
           // so the human sees the script run, unless they closed it.
           const sid = data.sessionId;
+          if (typeof sid === 'string') noteAgentBrowserUseRef.current?.(sid);
           if (typeof sid === 'string' && browserPaneOpenBySessionRef.current[sid] === undefined) {
             openBrowserPaneForSession(sid);
           }
@@ -5869,6 +5875,19 @@ function HubApp({
   });
   // A local session's links open in its editor's Browser tab while the Code view is up.
   useLinksOpenInBrowserTab(codeView.openUrl);
+  noteAgentBrowserUseRef.current = useAgentBrowserInCode({
+    show: codeView.showAgentBrowser,
+    sessionId: codeView.session?.sessionId ?? null,
+    running: !!codeView.session && !!activeTasks[codeView.session.sessionId],
+  });
+  /** In Code the Agent browser is a tab of the editor's browser; false when it cannot go there. */
+  const showAgentBrowserInCode = () => {
+    if (!codeView.showAgentBrowser) return false;
+    void codeView.showAgentBrowser().then((result) => {
+      if (!result.ok) showToast(result.error, 'error', 6000);
+    });
+    return true;
+  };
   const codeViewSessionRef = useRef<{ projectId: string } | null>(codeView.session);
   // The editor's session, or the browser Code view's: either one's base follows the board.
   codeViewSessionRef.current =
@@ -10506,6 +10525,7 @@ function HubApp({
                               type="button"
                               data-testid="reopen-browser-pane"
                               onClick={() => {
+                                if (showAgentBrowserInCode()) return;
                                 setBrowserPaneOpenBySession((prev) => ({
                                   ...prev,
                                   [activeSessionId]: true,
@@ -10678,6 +10698,7 @@ function HubApp({
                                     "Watch the agent live — public web or this session's preview",
                                   pressed: showSessionBrowserPane,
                                   onSelect: () => {
+                                    if (showAgentBrowserInCode()) return;
                                     const opening =
                                       browserPaneOpenBySession[activeSessionId] !== true;
                                     setBrowserPaneOpenBySession((prev) => ({

@@ -372,6 +372,7 @@ features:
       - The button reads "Starting preview…" and then "Restart preview"
       - The preview pane shows the running app
       - In Code, the editor's Browser tab opens on the running app without taking focus from the chat
+      - In Code, when the agent acts on a page with its devtools tool, the Browser tab comes forward on that page (once a turn, focus stays put); when it uses its browser or preview tool, the Browser tab opens on a live "Agent browser" tab
       - In Code, "Open browser" in the Session actions menu shows the Browser tab on the running app, or an empty tab to type an address when no preview is running
       - After browsing to another page in the preview and asking the agent about "this page", the agent names that page's route
     paths:
@@ -380,6 +381,8 @@ features:
       - client/src/utils/previewRouting.ts
       - client/src/components/CodeViewOpenBrowserButton.tsx
       - electron/code-view-open-url.ts
+      - electron/agent-live-view.ts
+      - client/src/components/codeview/useAgentBrowserInCode.ts
       - client/src/hooks/usePreviewViewingReport.ts
       - shared/utils/previewLocation.ts
       - client/src/components/DevServerSection.tsx

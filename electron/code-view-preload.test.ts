@@ -87,6 +87,7 @@ describe('preload codeView API', () => {
       'setRect',
       'setShortcutsBlocked',
       'show',
+      'showAgentBrowser',
       'showBrowser',
       'showChanges',
       'snapshot',

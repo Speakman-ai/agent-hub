@@ -111,6 +111,7 @@ export function createCodeViewWorkbench(
       },
       size: () => size,
       origin: () => (bounds ? { x: bounds.x, y: bounds.y } : { x: 0, y: 0 }),
+      onScreen: () => attached && !!bounds,
       isDestroyed: dead,
       window: () => (main.isDestroyed() ? null : main),
     },
@@ -146,15 +147,17 @@ export function createCodeViewWorkbench(
   });
 
   function place(next: Rect | null) {
+    const wasOn = !!bounds;
     bounds = next;
     if (dead()) return;
     if (!next || next.width <= 0 || next.height <= 0) {
       container.setVisible(false);
+      workbench.layout();
       return;
     }
     container.setBounds(next);
     container.setVisible(true);
-    const changed = next.width !== size.width || next.height !== size.height;
+    const changed = !wasOn || next.width !== size.width || next.height !== size.height;
     size = { width: next.width, height: next.height };
     placeShellView();
     if (changed) workbench.layout();
@@ -170,6 +173,7 @@ export function createCodeViewWorkbench(
       main.contentView.addChildView(container);
       attached = true;
       place(bounds);
+      workbench.layout();
     },
     detach() {
       if (!attached) return;
@@ -177,6 +181,7 @@ export function createCodeViewWorkbench(
       overlayFocus = null;
       prePageFocus = null;
       if (!main.isDestroyed()) main.contentView.removeChildView(container);
+      workbench.layout();
     },
     setBounds: place,
     showStatus: workbench.showStatus,
@@ -194,6 +199,9 @@ export function createCodeViewWorkbench(
     pageKey: (event: { preventDefault(): void }, input: KeyInput) =>
       workbench.onKey('panel')(event, input),
     toggleBrowser: (show?: boolean) => workbench.toggleBrowser(show),
+    showAgentBrowser: workbench.showAgentBrowser,
+    revealForAgent: workbench.revealForAgent,
+    agentTurnStarted: workbench.agentTurnStarted,
     showChanges: workbench.showChanges,
     openInBrowser: workbench.openInBrowser,
     debugBrowser: workbench.debugBrowser,

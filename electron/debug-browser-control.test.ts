@@ -2138,6 +2138,28 @@ describe('the devtools router', () => {
     expect(inspector.run).toHaveBeenCalledTimes(2);
     const bad = await router.run({ sessionId: 's1', hubUrl: null, action: { op: 'click' } as any });
     expect(bad).toMatchObject({ ok: false, code: 'bad_request' });
+    // What the person can watch brings the browser forward; bookkeeping does not.
+    const revealForAgent = vi.fn();
+    const seen = createDevtoolsRouter({
+      inspector,
+      resolve: () => ({
+        browser: w.browser,
+        control: w.control,
+        folder: null,
+        revealForAgent,
+      }),
+    });
+    const run = (action: unknown) =>
+      seen.run({ sessionId: 's1', hubUrl: null, action: action as any });
+    await run({ op: 'network' });
+    await run({ op: 'status' });
+    expect(revealForAgent).not.toHaveBeenCalled();
+    await run({ op: 'reload' });
+    await run({ op: 'screenshot' });
+    await run({ op: 'reload', tab: 2 });
+    await run({ op: 'screenshot', tab: 2 });
+    // The tab the op acts on; a read without one leaves the selected tab.
+    expect(revealForAgent.mock.calls).toEqual([[1], [null], [2], [2]]);
     const none = createDevtoolsRouter({ inspector, resolve: () => null });
     expect(
       await none.run({
