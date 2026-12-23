@@ -58,6 +58,8 @@ export const CODE_VIEW_OPEN_IMAGE_CHANNEL = 'code-view:open-image';
 export const CODE_VIEW_OPEN_URL_CHANNEL = 'code-view:open-url';
 /** Page to main: show a loaded session's Browser tab, with an empty tab when it has none. */
 export const CODE_VIEW_SHOW_BROWSER_CHANNEL = 'code-view:show-browser';
+/** Page to main: show the live Agent browser in a session's Browser tab. */
+export const CODE_VIEW_SHOW_AGENT_BROWSER_CHANNEL = 'code-view:show-agent-browser';
 /** Page to main: reveal a loaded session's Agent changes view in its editor. */
 export const CODE_VIEW_SHOW_CHANGES_CHANNEL = 'code-view:show-changes';
 /** Page to main: search a loaded session's worktree files and symbols for the composer's `@` picker. */
@@ -136,6 +138,12 @@ export interface HostedWorkbench {
   pageKey?(event: { preventDefault(): void }, input: KeyInput): void;
   /** Toggle the Browser tab, or show/hide it when `show` is given. */
   toggleBrowser(show?: boolean): void;
+  /** Show the live Agent browser in the Browser tab; `auto` at most once an agent turn. */
+  showAgentBrowser?(auto: boolean): { ok: true } | { ok: false; message: string };
+  /** The agent acts on a debug browser page: bring the Browser tab forward on it, once a turn. */
+  revealForAgent?(tabId: number | null): void;
+  /** The agent's interaction with the session started. */
+  agentTurnStarted?(): void;
   /** Reveal the editor's Agent changes view. */
   showChanges?(): void;
   openInBrowser(
@@ -740,6 +748,16 @@ export function createCodeViewHost(deps: CodeViewHostDeps) {
       },
       switchFocus: () => wb.switchFocus(),
       toggleBrowser: (show) => wb.toggleBrowser(show),
+      showAgentBrowser: (auto) =>
+        live(slot) && wb.showAgentBrowser
+          ? wb.showAgentBrowser(auto)
+          : { ok: false, message: 'The Code view is closed.' },
+      revealForAgent(tabId) {
+        if (live(slot)) wb.revealForAgent?.(tabId);
+      },
+      agentTurnStarted() {
+        if (live(slot)) wb.agentTurnStarted?.();
+      },
       showChanges() {
         if (live(slot)) wb.showChanges?.();
       },

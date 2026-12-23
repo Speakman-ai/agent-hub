@@ -73,6 +73,7 @@ function shell() {
     dom,
     doc,
     push,
+    pushState: (state: unknown) => onBrowser(state),
     tabEl,
     browserCommand,
     layout: (value: unknown) => layouts.forEach((cb) => cb(value)),
@@ -364,5 +365,26 @@ describe('flow recording in the window page', () => {
     expect(input.value).toBe('');
     (doc.getElementById('browser-flow-cancel') as HTMLButtonElement).click();
     expect(browserCommand).toHaveBeenLastCalledWith({ op: 'flowPromptCancel' });
+  });
+});
+
+describe('the live Agent browser tab', () => {
+  it('shows only while main has one, and marks which view is selected', () => {
+    const { dom, doc, tabEl, browserCommand, pushState } = shell();
+    const agentTab = doc.getElementById('browser-agent-tab')!;
+    const select = doc.getElementById('browser-agent-tab-select') as HTMLButtonElement;
+    const state = { tabs: [tab(1)], activeId: 1, message: null, visible: true };
+    pushState({ ...state, agentView: null });
+    expect(agentTab.hidden).toBe(true);
+    expect(tabEl(1).getAttribute('aria-selected')).toBe('true');
+    pushState({ ...state, agentView: { selected: true } });
+    expect(agentTab.hidden).toBe(false);
+    expect(select.getAttribute('aria-pressed')).toBe('true');
+    expect(tabEl(1).getAttribute('aria-selected')).toBe('false');
+    select.click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'agentView' });
+    (doc.getElementById('browser-agent-tab-close') as HTMLButtonElement).click();
+    expect(browserCommand).toHaveBeenLastCalledWith({ op: 'closeAgentView' });
+    dom.window.close();
   });
 });

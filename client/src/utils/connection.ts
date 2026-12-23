@@ -8,6 +8,7 @@
  */
 
 import { getToken as getJwtToken } from './auth';
+import { agentBrowserViewSession } from './agentBrowserView';
 import { clientMachineId } from './clientMachine';
 import {
   LOCAL_PAIRING_HEADER,
@@ -27,7 +28,8 @@ const DEFAULT_CONFIG = {
 export function getConnectionConfig() {
   // The desktop app always talks to its own local server; it reaches remote
   // Hubs through that server's Hub gateway.
-  if (window.electronAPI?.isElectron) return { ...DEFAULT_CONFIG };
+  // The live Agent browser page is part of that app but has no preload.
+  if (window.electronAPI?.isElectron || agentBrowserViewSession()) return { ...DEFAULT_CONFIG };
 
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

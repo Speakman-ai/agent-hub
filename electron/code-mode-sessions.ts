@@ -74,6 +74,12 @@ export interface CodeModeSessionHandle {
   switchFocus(): void;
   /** Show the debug browser (with a new tab when it has none), or hide it. */
   toggleBrowser(show?: boolean): void;
+  /** Show the live Agent browser in the Browser tab; `auto` at most once an agent turn. */
+  showAgentBrowser?(auto: boolean): { ok: true } | { ok: false; message: string };
+  /** The agent acts on a debug browser page: bring the Browser tab forward on it, once a turn. */
+  revealForAgent?(tabId: number | null): void;
+  /** The agent's interaction with the session started. */
+  agentTurnStarted?(): void;
   /** Reveal the editor's Agent changes view. */
   showChanges?(): void;
   /** Show the debug browser and open `url` in its active tab, or a new one; `focus: false` leaves the keyboard where it is. */
@@ -560,6 +566,21 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     return { ok: true };
   }
 
+  /** Show the live Agent browser in the session's Browser tab (see agent-live-view.ts). */
+  function showAgentBrowser(
+    sessionId: string,
+    opts: { auto: boolean },
+  ): { ok: true } | { ok: false; error: string } {
+    const entry = liveEntry(sessionId);
+    if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
+    if (entry.outcome?.ok !== true) return { ok: false, error: 'The editor is not ready yet.' };
+    if (!entry.win.showAgentBrowser) {
+      return { ok: false, error: 'This editor cannot show the Agent browser.' };
+    }
+    const shown = entry.win.showAgentBrowser(opts.auto);
+    return shown.ok ? shown : { ok: false, error: shown.message };
+  }
+
   /** Reveal the editor's Agent changes view, e.g. from the chat's Actions > Changes. */
   function showChanges(sessionId: string): { ok: true } | { ok: false; error: string } {
     const entry = liveEntry(sessionId);
@@ -614,6 +635,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     frames: FrameMapper | null;
     folder: string | null;
     flowSecrets: FlowRunSecrets | null;
+    revealForAgent(tabId: number | null): void;
   } | null {
     const key = hubUrl ? codeModeSessionKey(hubUrl, sessionId) : null;
     for (const entry of windows.values()) {
@@ -634,6 +656,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
             frames: entry.win.browserFrames?.() ?? null,
             folder: entry.folder || null,
             flowSecrets: entry.win.flowSecrets?.() ?? null,
+            revealForAgent: (tabId) => entry.win.revealForAgent?.(tabId),
           }
         : null;
     }
@@ -644,6 +667,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
   function agentTurnStarted(sessionId: string): void {
     for (const entry of windows.values()) {
       if (entry.sessionId !== sessionId || !isLive(entry)) continue;
+      entry.win.agentTurnStarted?.();
       entry.win.browserDebugger()?.turnStarted();
     }
   }
@@ -877,6 +901,7 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
     togglePanel,
     toggleBrowser,
     showBrowser,
+    showAgentBrowser,
     showChanges,
     openInBrowser,
     browserOf,

@@ -174,6 +174,7 @@ import { mainWindowFrame } from './main-window-frame.js';
 import { createDebugBrowserInspector, handleDevtoolsOpMessage } from './debug-browser-inspect.js';
 import { createDevtoolsRouter } from './debug-browser-control.js';
 import { createDebugBrowserPerf, nodePerfFiles } from './debug-browser-perf.js';
+import { agentLiveViewUrl } from './agent-live-view.js';
 import { agentActiveOf, agentIdleOf } from './debug-browser-debugger.js';
 import { cloneProjectRepo, parseGhGitProtocol, type RepoSource } from './hub-repo-clone.js';
 import {
@@ -225,6 +226,7 @@ import {
   CODE_VIEW_OPEN_FILE_CHANNEL,
   CODE_VIEW_OPEN_IMAGE_CHANNEL,
   CODE_VIEW_OPEN_URL_CHANNEL,
+  CODE_VIEW_SHOW_AGENT_BROWSER_CHANNEL,
   CODE_VIEW_SHOW_BROWSER_CHANNEL,
   CODE_VIEW_SHOW_CHANGES_CHANNEL,
   CODE_VIEW_RECT_CHANNEL,
@@ -703,6 +705,10 @@ const codeViewHost = createCodeViewHost({
       editorLayouts,
       hubUrl,
       projectId,
+      agentLiveViewUrl: () => {
+        const page = liveMainWindow()?.webContents.getURL();
+        return page ? agentLiveViewUrl(page, sessionId) : null;
+      },
       onTextFocus: (focused) => {
         codeFiles.editorFocus({ sessionId, hubUrl, projectId }, focused);
       },
@@ -1978,6 +1984,19 @@ ipcMain.handle(CODE_VIEW_SHOW_BROWSER_CHANNEL, (event, payload): CodeModeOpenRes
     const loaded = loadedCodeViewSessionId(event, payload);
     if (!loaded.ok) return loaded;
     return codeModeSessions.showBrowser(loaded.sessionId);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// The agent started using its own browser (or the person asked to watch it):
+// the live Agent browser, in the Browser tab since Code has no side panes.
+ipcMain.handle(CODE_VIEW_SHOW_AGENT_BROWSER_CHANNEL, (event, payload): CodeModeOpenResult => {
+  try {
+    const loaded = loadedCodeViewSessionId(event, payload);
+    if (!loaded.ok) return loaded;
+    const auto = (payload as { auto?: unknown } | null)?.auto === true;
+    return codeModeSessions.showAgentBrowser(loaded.sessionId, { auto });
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

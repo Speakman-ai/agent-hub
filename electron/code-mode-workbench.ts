@@ -84,7 +84,8 @@ import { captureSiteOf } from '../shared/utils/devtoolsCapture.js';
 import type { FlowSiteSealer } from './flow-site-seal.js';
 import { routeCodeViewKey, type SessionView } from './code-view-shortcuts.js';
 import { browserTabForLink, editorBaseOf, editorLinkTarget } from './code-mode-editor-links.js';
-import { palette, colors } from '../shared/designTokens.js';
+import { createAgentLiveView, type LiveView } from './agent-live-view.js';
+import { palette, colors, layout as layoutTokens } from '../shared/designTokens.js';
 
 /** Shell keys the surface handles itself; the rest go to `onAppShortcut`. */
 export type WorkbenchShellAction = 'switchFocus' | 'togglePanel' | 'toggleBrowser' | 'closeWindow';
@@ -122,6 +123,8 @@ export interface WorkbenchOptions {
   folder?: string;
   /** Seals a recorded secret field to its site; without it stored secrets are never typed. */
   flowSealer?: FlowSiteSealer;
+  /** The app's live Agent browser page for this session; null while the app's page is not up. */
+  agentLiveViewUrl?: () => string | null;
   /** Fetch a tab's favicon through the browser partition, as a data URL. */
   loadFavicon?: (url: string) => Promise<string | null>;
   /** The agent emulates a location in a tab: the browser profile grants that tab geolocation meanwhile. */
@@ -167,6 +170,8 @@ export interface WorkbenchSurface {
   size(): { width: number; height: number };
   /** Where the shell page's top left corner is in the window's content area. */
   origin(): { x: number; y: number };
+  /** The workbench is in the window with a rectangle; false while another view is on screen. */
+  onScreen?(): boolean;
   isDestroyed(): boolean;
   /** The window dialogs and menus attach to. */
   window(): BrowserWindow | null;
@@ -220,6 +225,13 @@ export function createWorkbench(
   // The browser was asked to open: it takes focus once its tab shows.
   let focusWhenShown = false;
   let disposed = false;
+  // The Agent browser is the selected tab in the strip, over the debug pages.
+  let liveSelected = false;
+  // What the Browser tab already opened for in this agent turn. Once each: a
+  // person who closes it or goes back to a file mid-turn is not pulled back.
+  let revealed = { page: false, live: false };
+  // The agent's first op opens the first page: show the tab once it exists.
+  let revealOnTab = false;
 
   // The person's choice of sites shown unmasked; the recorder only reads it.
   const masking = opts.masking ?? createMaskingStore(null, { log });
@@ -267,7 +279,8 @@ export function createWorkbench(
     ...(opts.loadFavicon ? { loadFavicon: opts.loadFavicon } : {}),
     onState: (state) => {
       // The last tab went (closed, or closed by its own page): close the Browser tab.
-      if (browserShown && state.tabs.length === 0) toggleBrowser(false);
+      if (state.tabs.length === 0 && live.isOpen()) selectLive(true);
+      else if (browserShown && state.tabs.length === 0) toggleBrowser(false);
       sendBrowserState(state);
     },
     onFocus: () => {
@@ -283,7 +296,36 @@ export function createWorkbench(
     log,
   });
 
+  const live = createAgentLiveView({
+    // The app's own page in the app's own session: signed in as the person,
+    // and out of reach of the debug browser's recorder and agent tools.
+    createView: () => {
+      const view = new WebContentsView({
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      view.setBackgroundColor(colors.canvas);
+      return view as unknown as LiveView;
+    },
+    attach: (v) => {
+      if (!dead()) surface.container.addChildView(v as unknown as WebContentsView);
+    },
+    detach: (v) => {
+      if (!dead()) surface.container.removeChildView(v as unknown as WebContentsView);
+    },
+    url: () => opts.agentLiveViewUrl?.() ?? null,
+    openExternal: openExternalHttp,
+    onFocus: (contents) => {
+      focusedNativeContents = contents;
+      browserChromeFocused = false;
+      setPane('browser');
+    },
+    onKey: (event, input) => onKey('browser')(event, input as KeyInput),
+    log,
+  });
+  const liveOn = () => liveSelected && live.isOpen();
+
   browser.events.on('tab-created', ({ id }: { id: number }) => {
+    if (revealOnTab) revealForAgent();
     const wc = browser.webContentsOf(id);
     if (!wc) return;
     try {
@@ -403,6 +445,7 @@ export function createWorkbench(
   });
   /** Every request to focus the page: the cover takes it while an agent op holds the tab. */
   function focusBrowserPage(): boolean {
+    if (liveOn()) return live.focus();
     return overlay.focus() || browser.focus();
   }
 
@@ -462,8 +505,15 @@ export function createWorkbench(
       shellRaisedAt = raise;
       surface.placeShell(raise);
     }
-    browser.setBounds(bounds.browser?.content ?? null);
-    browserContentBounds = bounds.browser?.content ?? null;
+    browserContentBounds = liveOn() ? null : (bounds.browser?.content ?? null);
+    browser.setBounds(browserContentBounds);
+    // The Agent browser has its own address bar, so it fills everything under the tab strip.
+    const strip = layoutTokens.tabStrip;
+    const liveBounds =
+      liveOn() && rect && rect.height > strip && (surface.onScreen?.() ?? true)
+        ? { ...rect, y: rect.y + strip, height: rect.height - strip }
+        : null;
+    live.setBounds(liveBounds);
     browser.setVisible(browserShown);
     syncOverlay();
     const focusRect =
@@ -524,6 +574,7 @@ export function createWorkbench(
       },
       flow: flows?.view() ?? null,
       visible: browserShown,
+      agentView: live.isOpen() ? { selected: liveSelected } : null,
     });
   }
   const stopMaskingWatch = masking.onChange(() => sendBrowserState());
@@ -610,7 +661,7 @@ export function createWorkbench(
   function toggleBrowser(show = !browserShown, focus = true) {
     if (dead()) return;
     if (show) {
-      if (browser.listTabs().length === 0) browser.newTab();
+      if (browser.listTabs().length === 0 && !liveOn()) browser.newTab();
       if (browserShown) {
         if (focus) focusPane('browser');
         return;
@@ -626,13 +677,71 @@ export function createWorkbench(
     }
   }
 
+  function selectLive(selected: boolean) {
+    if (liveSelected === selected) return;
+    liveSelected = selected;
+    layout();
+    sendBrowserState();
+  }
+
+  /** The person closed the Agent browser's tab in the strip. */
+  function closeLive() {
+    const focused = liveOn() && pane === 'browser';
+    live.close();
+    liveSelected = false;
+    layout();
+    sendBrowserState();
+    if (browser.listTabs().length === 0) toggleBrowser(false);
+    else if (focused) focusPane('browser');
+  }
+
+  const canReveal = () => editorAttached && (opts.editorConnected?.() ?? false);
+
+  /**
+   * The agent is about to act on a debug browser page: bring the Browser tab
+   * forward on the page it acts on (`tabId`; the selected one when null), so
+   * the person sees it happen, without moving their keyboard.
+   */
+  function revealForAgent(tabId: number | null = null) {
+    if (dead() || revealed.page || !canReveal()) return;
+    if (browser.listTabs().length === 0) {
+      revealOnTab = true;
+      return;
+    }
+    revealOnTab = false;
+    revealed.page = true;
+    selectLive(false);
+    if (tabId !== null && tabId !== browser.state().activeId) browser.activate(tabId);
+    if (!browserShown) toggleBrowser(true, false);
+  }
+
+  /**
+   * Show the Agent browser. `auto` is the agent starting to use it, at most
+   * once a turn; otherwise the person asked, or a sign-in waits for them.
+   */
+  function showAgentBrowser(auto: boolean): { ok: true } | { ok: false; message: string } {
+    if (dead()) return { ok: false, message: 'The Code mode workbench is closed.' };
+    if (auto && revealed.live) return { ok: true };
+    if (!canReveal()) return { ok: false, message: 'The editor is not connected to Agent Hub.' };
+    if (!opts.agentLiveViewUrl?.()) {
+      return { ok: false, message: 'The Agent browser cannot be shown here.' };
+    }
+    revealed.live = true;
+    live.open();
+    liveSelected = true;
+    layout();
+    sendBrowserState();
+    if (!browserShown) toggleBrowser(true, false);
+    return { ok: true };
+  }
+
   /** The editor page reported the Browser tab moved, hid, showed or was covered. */
   function onTabReport(report: { rect: unknown; covered: boolean }) {
     if (dead()) return;
     tabReport = report;
     const wasShown = browserShown;
     browserShown = tabRect() !== null;
-    if (browserShown && browser.listTabs().length === 0) browser.newTab();
+    if (browserShown && browser.listTabs().length === 0 && !liveOn()) browser.newTab();
     layout();
     if (browserShown !== wasShown) sendBrowserState();
     if (browserShown && !wasShown && focusWhenShown) {
@@ -652,7 +761,26 @@ export function createWorkbench(
     onTabReport({ rect: r.rect ?? null, covered: r.covered === true });
   });
 
+  /** Next or previous tab in the strip: the Agent browser sits before the pages. */
+  function cycleTabs(step: 1 | -1) {
+    const ids = browser.listTabs().map((t) => t.id);
+    const strip: Array<number | null> = live.isOpen() ? [null, ...ids] : ids;
+    if (strip.length < 2) return;
+    const from = strip.indexOf(liveOn() ? null : browser.state().activeId);
+    const next = strip[(from + step + strip.length) % strip.length];
+    selectLive(next === null);
+    if (next !== null) browser.activate(next);
+    focusPane('browser');
+  }
+
   function runBrowserKey(action: BrowserKeyAction) {
+    if (liveOn()) {
+      if (action === 'closeTab') return closeLive();
+      if (action === 'reload') return live.reload();
+      // Page actions have no page to act on.
+      if (action !== 'newTab' && action !== 'nextTab' && action !== 'previousTab') return;
+      if (action === 'newTab') selectLive(false);
+    }
     switch (action) {
       case 'newTab':
         if (browser.newTab() !== null) focusBrowserAddress();
@@ -660,7 +788,7 @@ export function createWorkbench(
       case 'closeTab': {
         const active = browser.state().activeId;
         if (active !== null) browser.closeTab(active);
-        if (browser.listTabs().length === 0) toggleBrowser(false);
+        if (browser.listTabs().length === 0 && !live.isOpen()) toggleBrowser(false);
         else focusPane('browser');
         break;
       }
@@ -681,7 +809,7 @@ export function createWorkbench(
         break;
       case 'nextTab':
       case 'previousTab':
-        if (browser.cycle(action === 'nextTab' ? 1 : -1)) focusPane('browser');
+        cycleTabs(action === 'nextTab' ? 1 : -1);
         break;
     }
   }
@@ -784,7 +912,16 @@ export function createWorkbench(
         browser.closeTab(command.tabId);
         break;
       case 'activate':
+        selectLive(false);
         browser.activate(command.tabId);
+        break;
+      case 'agentView':
+        if (!live.isOpen()) break;
+        selectLive(true);
+        live.focus();
+        break;
+      case 'closeAgentView':
+        closeLive();
         break;
       case 'navigate':
         if (browser.open(command.url).ok) focusBrowserPage();
@@ -871,6 +1008,7 @@ export function createWorkbench(
     if (target.kind === 'stay') return false;
     if (target.kind === 'ignore' || dead()) return true;
     const focus = target.port === null;
+    if (focus) selectLive(false);
     const choice = browserTabForLink(browser.listTabs(), browser.state().activeId, target.url);
     let opened: { ok: true } | { ok: false; message: string };
     if ('reuse' in choice) {
@@ -929,6 +1067,7 @@ export function createWorkbench(
     problems.dispose();
     frames.dispose();
     overlay.dispose();
+    live.dispose();
     browser.dispose();
     capture.dispose();
     stopMaskingWatch();
@@ -976,6 +1115,13 @@ export function createWorkbench(
       editor.webContents.focus();
     },
     toggleBrowser: (show?: boolean) => toggleBrowser(show),
+    revealForAgent,
+    showAgentBrowser,
+    /** A new agent turn may bring the Browser tab forward again. */
+    agentTurnStarted() {
+      revealed = { page: false, live: false };
+      revealOnTab = false;
+    },
     /** Reveal the editor's Agent changes view. */
     showChanges() {
       if (dead()) return;
@@ -991,6 +1137,8 @@ export function createWorkbench(
       // An automatic open (the dev preview coming up) shows the tab but leaves
       // the keyboard where the person has it.
       const focus = openOpts?.focus !== false;
+      // An automatic open does not take the screen from the Agent browser.
+      if (focus) selectLive(false);
       if (!browserShown) toggleBrowser(true, focus);
       if (opened.ok && focus) focusBrowserPage();
       return opened.ok ? { ok: true } : opened;
@@ -1024,6 +1172,18 @@ export function createWorkbench(
         parts.push({
           rect: browserContentBounds,
           wc: active as { capturePage(): Promise<Electron.NativeImage> },
+        });
+      }
+      const liveContents = live.shownContents() as unknown as Part['wc'] | null;
+      if (liveContents && shellRaisedAt) {
+        const strip = layoutTokens.tabStrip;
+        parts.push({
+          rect: {
+            ...shellRaisedAt,
+            y: shellRaisedAt.y + strip,
+            height: shellRaisedAt.height - strip,
+          },
+          wc: liveContents,
         });
       }
       const out: Array<Rect & { dataUrl: string }> = [];

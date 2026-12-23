@@ -207,6 +207,7 @@ export function useCodeView(params: UseCodeViewParams) {
         searchable ||
         typeof api.openUrl === 'function' ||
         typeof api.showBrowser === 'function' ||
+        typeof api.showAgentBrowser === 'function' ||
         typeof api.showChanges === 'function'
       )
     )
@@ -365,6 +366,15 @@ export function useCodeView(params: UseCodeViewParams) {
     [onScreen, ref, editorReady, showBrowserApi],
   );
 
+  const showAgentBrowserApi = api?.showAgentBrowser;
+  const showAgentBrowser = useMemo(
+    () =>
+      onScreen && ref && editorReady && typeof showAgentBrowserApi === 'function'
+        ? (opts?: { auto?: boolean }) => showAgentBrowserApi({ ...ref, auto: opts?.auto === true })
+        : null,
+    [onScreen, ref, editorReady, showAgentBrowserApi],
+  );
+
   // Actions > Changes shows the session's diff in Code. The editor can only
   // reveal its Agent changes view once it is up, so the request waits for that.
   const [changesRequestKey, setChangesRequestKey] = useState<string | null>(null);
@@ -430,6 +440,8 @@ export function useCodeView(params: UseCodeViewParams) {
     openChanges,
     /** Shows this session's Browser tab, empty when nothing has opened in it; null off screen or when the app lacks it. */
     showBrowser,
+    /** Shows the live Agent browser in this session's Browser tab; null off screen or when the app lacks it. */
+    showAgentBrowser,
   };
 }
 

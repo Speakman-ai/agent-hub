@@ -62,10 +62,13 @@ const defaultWebSocketFactory = (url: string) => new WebSocket(url);
 export default function SessionBrowserPane({
   sessionId,
   onClose,
+  fill = false,
   webSocketFactory = defaultWebSocketFactory,
 }: {
   sessionId: string;
   onClose?: () => void;
+  /** Fill the page instead of docking beside the chat. */
+  fill?: boolean;
   webSocketFactory?: (url: string) => WebSocket;
 }) {
   const socketRef = useRef<WebSocket | null>(null);
@@ -417,7 +420,11 @@ export default function SessionBrowserPane({
 
   return (
     <aside
-      className="hidden lg:flex flex-col shrink-0 border-l border-gray-800 bg-gray-950 w-[640px] min-w-0"
+      className={
+        fill
+          ? 'flex flex-col bg-gray-950 w-full h-dvh min-w-0'
+          : 'hidden lg:flex flex-col shrink-0 border-l border-gray-800 bg-gray-950 w-[640px] min-w-0'
+      }
       data-testid="session-browser-pane"
       aria-label="Agent browser"
     >

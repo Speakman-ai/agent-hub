@@ -312,6 +312,14 @@ function codeViewApi() {
      */
     showBrowser: (payload) => ipcRenderer.invoke('code-view:show-browser', payload),
     /**
+     * Show the live Agent browser in a loaded session's Browser tab, without
+     * moving keyboard focus. `auto`: the agent started using it; honored once
+     * per agent turn.
+     * @param {{ hubUrl: string, projectId: string, sessionId: string, auto?: boolean }} payload
+     * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+     */
+    showAgentBrowser: (payload) => ipcRenderer.invoke('code-view:show-agent-browser', payload),
+    /**
      * Reveal a loaded session's Agent changes view in its editor.
      * @param {{ hubUrl: string, projectId: string, sessionId: string }} payload
      * @returns {Promise<{ ok: true } | { ok: false, error: string }>}

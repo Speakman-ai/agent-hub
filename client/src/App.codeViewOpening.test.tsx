@@ -522,3 +522,47 @@ describe('pages opened by an older desktop', () => {
     },
   );
 });
+
+it("opens the agent's browser in the editor when it is used in Code", async () => {
+  const stateListeners = new Set<any>();
+  bridge.codeView.onState = (callback: any) => {
+    stateListeners.add(callback);
+    return () => stateListeners.delete(callback);
+  };
+  bridge.codeView.showAgentBrowser = vi.fn(async () => ({ ok: true }));
+  await start();
+  const sid = ctl.CONSULT.id;
+  await act(async () =>
+    ctl.ws({
+      type: 'active-tasks-snapshot',
+      tasks: [{ sessionId: sid, agentId: 'agent-a', messageId: 'm-1', startedAt: Date.now() }],
+    }),
+  );
+  await act(async () =>
+    ctl.ws({
+      type: 'session-event',
+      sessionId: sid,
+      messageId: 'm-1',
+      seq: 1,
+      event: { type: 'browser_tool_activity', phase: 'started', actionId: 'a-1', op: 'navigate' },
+    }),
+  );
+  expect(bridge.codeView.showAgentBrowser).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId('code-view-toggle-code'));
+  await waitFor(() => expect(bridge.codeView.show).toHaveBeenCalled());
+  const shown = { ...bridge.codeView.show.mock.calls[0][0], status: { state: 'ready' } };
+  await act(async () =>
+    stateListeners.forEach((listener) => listener({ shown, visible: true, loaded: [shown] })),
+  );
+  await waitFor(() =>
+    expect(bridge.codeView.showAgentBrowser).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: sid, projectId: 'proj-1', auto: true }),
+    ),
+  );
+  await act(async () => ctl.ws({ type: 'browser_login_requested', sessionId: sid }));
+  await waitFor(() =>
+    expect(bridge.codeView.showAgentBrowser).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: sid, auto: false }),
+    ),
+  );
+});

@@ -382,6 +382,195 @@ describe('Code view debug browser in the main window', () => {
     expect(tabs()[0].webContents.focused).toBe(0);
   });
 
+  describe('while the agent works', () => {
+    const LIVE = 'http://localhost:3051/?agentBrowser=s-1';
+    const withEditor = async (extra: Parameters<typeof open>[1] = {}) => {
+      const t = open('darwin', { agentLiveViewUrl: () => LIVE, ...extra });
+      await t.handle.loadEditor('http://127.0.0.1:4100/?folder=x');
+      const lives = () => FakeView.all.filter((v) => v.webContents.loads.includes(LIVE));
+      const agentView = () =>
+        (lastBrowser(t.win) as unknown as { agentView: { selected: boolean } | null }).agentView;
+      return { ...t, lives, agentView };
+    };
+
+    it('opens the Browser tab for the first page the agent opens, without taking focus', async () => {
+      const { handle, tabs, win, editor } = await withEditor();
+      const editorFocus = editor.webContents.focused;
+      handle.revealForAgent!(null);
+      // Nothing to show yet: no empty tab of ours in the agent's way.
+      expect(runCommand).not.toHaveBeenCalled();
+      expect(tabs()).toHaveLength(0);
+      handle.debugBrowser()!.open('http://localhost:3000/', { newTab: true });
+      expect(runCommand.mock.calls).toEqual([
+        ['agentHub.browser.showInBackground', { focus: false }],
+      ]);
+      expect(tabs()).toHaveLength(1);
+      expect(lastBrowser(win).visible).toBe(true);
+      expect(win.children).toContain(tabs()[0]);
+      expect(tabs()[0].webContents.focused).toBe(0);
+      expect(editor.webContents.focused).toBe(editorFocus);
+    });
+
+    it('does not pull the person back in the same turn, and shows again in the next', async () => {
+      const { handle, reportTab } = await withEditor();
+      handle.debugBrowser()!.open('http://localhost:3000/', { newTab: true });
+      handle.revealForAgent!(null);
+      expect(runCommand).toHaveBeenCalledTimes(1);
+      reportTab(null);
+      handle.revealForAgent!(null);
+      expect(runCommand).toHaveBeenCalledTimes(1);
+      handle.agentTurnStarted!();
+      handle.revealForAgent!(null);
+      expect(runCommand).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows the page the first op targets, not the one that was selected', async () => {
+      const { handle, tabs, win, reportTab } = await withEditor();
+      handle.openInBrowser('http://localhost:3000/');
+      handle.openInBrowser('http://localhost:4000/', { newTab: true });
+      const [a, b] = tabs();
+      command(win, { op: 'activate', tabId: 1 });
+      reportTab(null);
+      const focused = b.webContents.focused;
+      handle.revealForAgent!(2);
+      expect(lastBrowser(win)).toMatchObject({ visible: true, activeId: 2 });
+      expect(win.children).toContain(b);
+      expect(win.children).not.toContain(a);
+      expect(b.webContents.focused).toBe(focused);
+      // Later ops of the turn leave the person's own choice of page alone.
+      command(win, { op: 'activate', tabId: 1 });
+      handle.revealForAgent!(2);
+      expect(lastBrowser(win).activeId).toBe(1);
+    });
+
+    it('tries again when the editor was not connected', async () => {
+      let connected = false;
+      const { handle } = await withEditor({ editorConnected: () => connected });
+      handle.debugBrowser()!.open('http://localhost:3000/', { newTab: true });
+      handle.revealForAgent!(null);
+      expect(handle.showAgentBrowser!(true)).toMatchObject({ ok: false });
+      expect(runCommand).not.toHaveBeenCalled();
+      connected = true;
+      handle.revealForAgent!(null);
+      expect(runCommand).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the live Agent browser under the tab strip, outside the debug browser', async () => {
+      const { handle, tabs, win, lives, agentView } = await withEditor();
+      expect(handle.showAgentBrowser!(true)).toEqual({ ok: true });
+      expect(runCommand).toHaveBeenCalledWith('agentHub.browser.showInBackground', {
+        focus: false,
+      });
+      const [live] = lives();
+      const strip = BROWSER_CHROME_HEIGHT / 2;
+      expect(live.bounds).toEqual({ x: 900, y: strip, width: 500, height: 900 - strip });
+      expect(win.children).toContain(live);
+      expect(live.webContents.focused).toBe(0);
+      expect(agentView()).toEqual({ selected: true });
+      // The app's own signed-in page: never a tab the agent's tools can reach.
+      expect(live.options.webPreferences.partition).toBeUndefined();
+      expect(live.options.webPreferences.preload).toBeUndefined();
+      expect(tabs()).toHaveLength(0);
+      expect(handle.debugBrowser()!.listTabs()).toEqual([]);
+    });
+
+    it('switches between the live view and the pages, and closes', async () => {
+      const { handle, tabs, win, lives, agentView } = await withEditor();
+      handle.openInBrowser('localhost:3000');
+      const page = tabs()[0];
+      handle.showAgentBrowser!(true);
+      const [live] = lives();
+      expect(win.children).toContain(live);
+      expect(win.children).not.toContain(page);
+      // An automatic open (the dev preview) leaves the live view on screen.
+      handle.openInBrowser('http://localhost:3000/', { focus: false });
+      expect(win.children).toContain(live);
+      command(win, { op: 'activate', tabId: 1 });
+      expect(win.children).toContain(page);
+      expect(win.children).not.toContain(live);
+      expect(agentView()).toEqual({ selected: false });
+      command(win, { op: 'agentView' });
+      expect(win.children).toContain(live);
+      command(win, { op: 'closeAgentView' });
+      expect(live.webContents.closed).toBe(true);
+      expect(agentView()).toBeNull();
+      expect(win.children).toContain(page);
+      // Closed: the rest of the turn leaves it closed, a sign-in request does not.
+      handle.showAgentBrowser!(true);
+      expect(agentView()).toBeNull();
+      handle.showAgentBrowser!(false);
+      expect(agentView()).toEqual({ selected: true });
+    });
+
+    it('cycles through the live view and the pages, in strip order', async () => {
+      const { handle, win, lives, agentView } = await withEditor();
+      const next = key('BracketRight', { meta: true, shift: true });
+      const previous = key('BracketLeft', { meta: true, shift: true });
+      handle.showAgentBrowser!(true);
+      const [live] = lives();
+      // The only tab stays selected.
+      expect(press(live.webContents, next)).toBe(true);
+      expect(press(live.webContents, previous)).toBe(true);
+      expect(agentView()).toEqual({ selected: true });
+      expect(win.children).toContain(live);
+
+      handle.openInBrowser('http://localhost:3000/');
+      handle.openInBrowser('http://localhost:4000/', { newTab: true });
+      command(win, { op: 'agentView' });
+      const selected = () => (agentView()!.selected ? 'live' : lastBrowser(win).activeId);
+      const walk = (input: ReturnType<typeof key>) =>
+        [1, 2, 3].map(() => {
+          press(live.webContents, input);
+          return selected();
+        });
+      expect(walk(next)).toEqual([1, 2, 'live']);
+      expect(walk(previous)).toEqual([2, 1, 'live']);
+      expect(live.webContents.focused).toBeGreaterThan(0);
+    });
+
+    it('falls back to the live view when the last page closes', async () => {
+      const { handle, win, tabs, lives, agentView } = await withEditor();
+      handle.showAgentBrowser!(true);
+      handle.openInBrowser('http://localhost:3000/');
+      expect(agentView()).toEqual({ selected: false });
+      press(tabs()[0].webContents, key('KeyW', { meta: true }));
+      expect(agentView()).toEqual({ selected: true });
+      expect(win.children).toContain(lives()[0]);
+      expect(runCommand).not.toHaveBeenCalledWith('agentHub.browser.close');
+    });
+
+    it('closes the Browser tab with the live view when it has no pages', async () => {
+      const { handle, win, tabs } = await withEditor();
+      handle.showAgentBrowser!(true);
+      command(win, { op: 'closeAgentView' });
+      expect(runCommand).toHaveBeenLastCalledWith('agentHub.browser.close');
+      expect(tabs()).toHaveLength(0);
+    });
+
+    it('stops watching when off screen for a while, and loads again when shown', async () => {
+      const { handle, lives } = await withEditor();
+      handle.showAgentBrowser!(true);
+      vi.useFakeTimers();
+      try {
+        // A menu over the editor hides it for a moment.
+        const rect = { x: 0, y: 0, width: 1400, height: 900 };
+        handle.setBounds(null);
+        vi.advanceTimersByTime(2_000);
+        handle.setBounds(rect);
+        vi.advanceTimersByTime(60_000);
+        expect(lives()[0].webContents.closed).toBe(false);
+        handle.detach();
+        vi.advanceTimersByTime(60_000);
+        expect(lives()[0].webContents.closed).toBe(true);
+        handle.attach();
+        expect(lives()).toHaveLength(2);
+        expect(lives()[1].webContents.closed).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('follows the tab as the editor moves it, and hides while it is in the background or covered', async () => {
     const { handle, tabs, win, shell, reportTab, editor } = open();
     await handle.loadEditor('http://127.0.0.1:4100/?folder=x');

@@ -400,6 +400,19 @@
         white-space: nowrap;
         text-overflow: ellipsis;
       }
+      #browser-agent-tab {
+        flex: none;
+      }
+      #browser-agent-tab-select {
+        height: 100%;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: default;
+      }
       .browser-tab.loading .title {
         font-style: italic;
       }
@@ -864,6 +877,24 @@
       <section id="browser" data-testid="code-mode-browser" aria-label="Browser" hidden>
         <div id="browser-chrome">
           <div id="browser-tabs-row" class="code-pane-tabs">
+            <div id="browser-agent-tab" class="browser-tab code-pane-tab" hidden>
+              <button
+                id="browser-agent-tab-select"
+                class="title"
+                type="button"
+                title="Watch the browser the agent drives, live"
+              >
+                Agent browser
+              </button>
+              <button
+                id="browser-agent-tab-close"
+                class="icon-button"
+                type="button"
+                title="Close Agent browser"
+              >
+                &#215;
+              </button>
+            </div>
             <div id="browser-tabs" role="tablist"></div>
             <button id="browser-new-tab" class="icon-button" type="button" title="New tab">
               +
@@ -1155,6 +1186,25 @@
           return browserState.tabs.find((t) => t.id === browserState.activeId) || null;
         }
 
+        // The live view of the agent's own browser. It is not one of the tabs:
+        // main draws it over everything under this strip while it is selected.
+        const agentTab = document.getElementById('browser-agent-tab');
+        const agentTabSelect = document.getElementById('browser-agent-tab-select');
+        agentTabSelect.addEventListener('click', () => send({ op: 'agentView' }));
+        document
+          .getElementById('browser-agent-tab-close')
+          .addEventListener('click', () => send({ op: 'closeAgentView' }));
+
+        function agentViewSelected() {
+          return !!(browserState.agentView && browserState.agentView.selected);
+        }
+
+        function renderAgentTab() {
+          agentTab.hidden = !browserState.agentView;
+          agentTab.classList.toggle('active', agentViewSelected());
+          agentTabSelect.setAttribute('aria-pressed', String(agentViewSelected()));
+        }
+
         // Tab elements are keyed by tab id and updated in place. State arrives
         // on every load, title and focus change; rebuilding the strip would
         // remove the element under a click or keyboard focus mid-interaction.
@@ -1204,9 +1254,9 @@
 
         function updateTabEl(entry, tab) {
           const { el } = entry;
-          const active = tab.id === browserState.activeId;
+          const active = tab.id === browserState.activeId && !agentViewSelected();
           // One tab stop for the strip (the active tab); arrow keys move between tabs.
-          el.tabIndex = active ? 0 : -1;
+          el.tabIndex = tab.id === browserState.activeId ? 0 : -1;
           el.setAttribute('aria-selected', String(active));
           el.classList.toggle('active', active);
           el.classList.toggle('loading', !!tab.loading);
@@ -1276,6 +1326,7 @@
         }
 
         function renderBrowser() {
+          renderAgentTab();
           renderTabs();
           const activeEl = tabEls.get(browserState.activeId);
           if (activeEl) activeEl.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
