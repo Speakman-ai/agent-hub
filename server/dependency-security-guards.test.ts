@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import sanitizeHtml from 'sanitize-html';
 import { major, minVersion, satisfies, subset } from 'semver';
 import { stripComments } from '../shared/sourceComments.js';
 
@@ -644,7 +645,7 @@ describe('dependency security guards (high-severity advisory floors)', () => {
 
     // --- 11-finding audit (axios; extract-zip & image-size contained) ---
 
-    // Seven advisories against axios, all first patched by 1.20.0:
+    // Seven advisories against axios, first patched by 1.20.0, and one by 1.21.0:
     //   GHSA-3pq3-5fj3-cg6v  HTTP/2 adapter bypasses DNS lookup / proxy controls
     //   GHSA-c29m-xwm3-cm6r  ReDoS in the data: URL parser
     //   GHSA-mghh-pgcx-3jjj  ReDoS in shouldBypassProxy via redirect Location
@@ -652,11 +653,12 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     //   GHSA-x97p-jq2g-jp4f  prototype-pollution gadget in toFormData options
     //   GHSA-9fr6-4gfg-395g  prototype-pollution gadget overriding HTTP method
     //   GHSA-vh66-26gq-q6x8  prototype-pollution gadget in the fetch adapter
+    //   GHSA-6746-99mh-37fc  polluted unsubscribe crashes fetch signal cleanup
     // Server-only, via @slack/bolt (`^1.12.0`) and @slack/web-api (`^1.13.5`);
-    // both ranges admit 1.20.0, so it re-resolves with no override.
+    // both ranges admit 1.21.0, so it re-resolves with no override.
     {
       pkg: 'axios',
-      min: '1.20.0',
+      min: '1.21.0',
       advisory: [
         'GHSA-3pq3-5fj3-cg6v',
         'GHSA-c29m-xwm3-cm6r',
@@ -665,6 +667,7 @@ describe('dependency security guards (high-severity advisory floors)', () => {
         'GHSA-x97p-jq2g-jp4f',
         'GHSA-9fr6-4gfg-395g',
         'GHSA-vh66-26gq-q6x8',
+        'GHSA-6746-99mh-37fc',
       ],
       only: ['server'],
     },
@@ -754,12 +757,18 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // A meta-refresh `content` carrying javascript:/data: URLs
     // (GHSA-cv27-6wvh-8x7j), a nonTextTags discard region closed early by an
     // implied end tag so <noscript> content rendered (GHSA-x3q4-9hxx-gx8m), and
-    // a SMIL namespace-prefix bypass for javascript: URIs (GHSA-374f-7chj-9948).
+    // a SMIL namespace-prefix bypass for javascript: URIs (GHSA-374f-7chj-9948),
+    // whose fix missed names with an extra colon (GHSA-8g6g-w2rq-xcmc, 2.18.2).
     // Direct server dependency.
     {
       pkg: 'sanitize-html',
-      min: '2.18.0',
-      advisory: ['GHSA-cv27-6wvh-8x7j', 'GHSA-x3q4-9hxx-gx8m', 'GHSA-374f-7chj-9948'],
+      min: '2.18.2',
+      advisory: [
+        'GHSA-cv27-6wvh-8x7j',
+        'GHSA-x3q4-9hxx-gx8m',
+        'GHSA-374f-7chj-9948',
+        'GHSA-8g6g-w2rq-xcmc',
+      ],
       only: ['server'],
     },
 
@@ -816,11 +825,36 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // only on 7.x; 6.1.5 is the 6.x backport. tailwindcss 3 and postcss-nested
     // declare `^6.1.x`, but @tailwindcss/typography pins exactly 6.0.10, so the
     // client `postcss-selector-parser` override is what lifts that copy.
+    // GHSA-67xj-gfww-g738 (more quadratic parsing) moved the 6.x fix to 6.1.6.
     {
       pkg: 'postcss-selector-parser',
-      min: '6.1.5',
-      advisory: 'GHSA-rj75-hqrm-r3gf',
+      min: '6.1.6',
+      advisory: ['GHSA-67xj-gfww-g738', 'GHSA-rj75-hqrm-r3gf'],
       only: ['client'],
+    },
+
+    // Code injection through `compat` template() options. Client only, via
+    // mermaid (`^1.45.1`), so it re-resolves in range.
+    { pkg: 'es-toolkit', min: '1.53.1', advisory: 'GHSA-mc5p-3gj7-h877', only: ['client'] },
+
+    // Six domutils advisories: getFeed() output multiplication, quadratic
+    // removeSubsets / find / position comparison, and stack overflows on deeply
+    // nested documents. Fixed only in 4.1.0, no 3.x backport. The server's
+    // copies come in through htmlparser2 12 (sanitize-html and its types,
+    // `^4.0.2`); mobile's comes in
+    // through the css-select override asserted in OVERRIDE_FLOORS.
+    {
+      pkg: 'domutils',
+      min: '4.1.0',
+      advisory: [
+        'GHSA-67qx-9g9r-35qr',
+        'GHSA-42h4-gpjh-8xhf',
+        'GHSA-f3vc-4w2g-4762',
+        'GHSA-qx47-vpjg-465w',
+        'GHSA-5pwf-qwq7-cwxj',
+        'GHSA-pvqx-4ghw-x6gp',
+      ],
+      only: ['server', 'mobile'],
     },
   ];
 
@@ -1371,7 +1405,7 @@ describe('css-what parses nested selectors iteratively under css-select (GHSA-2x
     expect(stringify(parse(nested))).toBe(nested);
   });
 
-  run('still drives css-select 5, which declares css-what ^6', () => {
+  run('drives css-select through the adapter react-native-svg passes', () => {
     type Node = { name: string; attribs: Record<string, string>; children: Node[]; parent?: Node };
     const { selectAll } = require_('css-select') as {
       selectAll(selector: string, nodes: Node[], options: unknown): Node[];
@@ -1411,6 +1445,97 @@ describe('css-what parses nested selectors iteratively under css-select (GHSA-2x
   });
 });
 
+describe('domutils handles deeply nested documents (GHSA-5pwf-qwq7-cwxj, GHSA-f3vc-4w2g-4762)', () => {
+  type El = {
+    type: 'tag';
+    name: string;
+    attribs: Record<string, string>;
+    children: El[];
+    parent: El | null;
+    prev: El | null;
+    next: El | null;
+  };
+  const el = (name: string, attribs: Record<string, string> = {}, children: El[] = []): El => {
+    const self: El = {
+      type: 'tag',
+      name,
+      attribs,
+      children,
+      parent: null,
+      prev: null,
+      next: null,
+    };
+    children.forEach((child, i) => {
+      child.parent = self;
+      child.prev = children[i - 1] ?? null;
+      child.next = children[i + 1] ?? null;
+    });
+    return self;
+  };
+
+  for (const workspace of ['server', 'mobile'] as const) {
+    const lock = LOCKFILES.find((l) => l.name === workspace)!.lock;
+    const root = join(here, lock, '..');
+    const manifest = join(root, 'node_modules/domutils/package.json');
+    const installed = existsSync(manifest)
+      ? (JSON.parse(readFileSync(manifest, 'utf8')) as { version?: string }).version
+      : undefined;
+    const run =
+      installed !== undefined && installed === lockPackages(lock)['node_modules/domutils']?.version
+        ? it
+        : it.skip;
+    const require_ = createRequire(join(root, 'package.json'));
+
+    run(`${workspace}: searches and reads text past the default stack size`, () => {
+      const { findOne, textContent } = require_('domutils') as {
+        findOne(test: (n: El) => boolean, nodes: El[]): El | null;
+        textContent(node: El): string;
+      };
+      const leaf = el('b', { id: 'leaf' });
+      let doc = leaf;
+      for (let i = 0; i < 50_000; i++) doc = el('i', {}, [doc]);
+      expect(findOne((n) => n.attribs.id === 'leaf', [doc]) === leaf).toBe(true);
+      expect(textContent(doc)).toBe('');
+    });
+
+    if (workspace !== 'mobile') continue;
+    run('mobile: backs the default adapter of css-select', () => {
+      const { selectAll, selectOne, is } = require_('css-select') as {
+        selectAll(selector: string, nodes: El[]): El[];
+        selectOne(selector: string, nodes: El[]): El | null;
+        is(node: El, selector: string): boolean;
+      };
+      const a = el('rect', { class: 'st0', id: 'a' });
+      const b = el('path', { class: 'st1 st0', id: 'b' });
+      const svg = el('svg', {}, [el('g', { id: 'g' }, [a, b])]);
+      const ids = (selector: string) => selectAll(selector, [svg]).map((n) => n.attribs.id);
+
+      expect(ids('.st0')).toEqual(['a', 'b']);
+      expect(ids('g > path.st1')).toEqual(['b']);
+      expect(ids('rect + path')).toEqual(['b']);
+      expect(ids('g:has(> path)')).toEqual(['g']);
+      expect(ids('path:nth-child(2)')).toEqual(['b']);
+      expect(selectOne('#a', [svg])?.attribs.id).toBe('a');
+      expect(is(b, 'g .st1')).toBe(true);
+    });
+  }
+});
+
+describe('sanitize-html checks schemes on multi-colon attribute names (GHSA-8g6g-w2rq-xcmc)', () => {
+  it('drops a javascript: URI animated onto xlink:href:x', () => {
+    const clean = (attributeName: string, to: string) =>
+      sanitizeHtml(
+        `<svg><a><animate attributeName="${attributeName}" to="${to}"></animate></a></svg>`,
+        {
+          allowedTags: ['svg', 'a', 'animate'],
+          allowedAttributes: { animate: ['attributeName', 'attributename', 'to'] },
+        },
+      );
+    expect(clean('xlink:href:x', 'javascript:alert(1)')).not.toContain('javascript:');
+    expect(clean('opacity', '1')).toContain('to="1"');
+  });
+});
+
 describe('override-backed advisory floors', () => {
   const OVERRIDE_FLOORS: Array<{
     manifest: (typeof LOCKFILES)[number]['name'];
@@ -1442,11 +1567,11 @@ describe('override-backed advisory floors', () => {
     {
       manifest: 'client',
       pkg: 'postcss-selector-parser',
-      min: '6.1.5',
-      advisory: 'GHSA-rj75-hqrm-r3gf',
+      min: '6.1.6',
+      advisory: 'GHSA-67xj-gfww-g738',
       // @tailwindcss/typography pins `postcss-selector-parser: 6.0.10` exactly,
       // even in its newest release, so without the override that copy stays
-      // inside the vulnerable `< 6.1.5` range.
+      // inside the vulnerable `< 6.1.6` range.
       parentRange: '6.0.10',
     },
     {
@@ -1464,10 +1589,21 @@ describe('override-backed advisory floors', () => {
       pkg: 'css-what',
       min: '8.1.0',
       advisory: 'GHSA-2xp8-p559-r942',
-      // react-native-svg -> css-select 5 declares ^6.1.0. css-what 8 is
-      // ESM-only but keeps the exports css-select uses; the css-select guard
-      // above runs the pair together.
-      parentRange: '^6.1.0',
+      // The overridden css-select 7 declares ^8.0.0, which still admits the
+      // vulnerable 8.0.x releases.
+      parentRange: '^8.0.0',
+    },
+    {
+      manifest: 'mobile',
+      pkg: 'css-select',
+      min: '7.0.0',
+      advisory: 'GHSA-42h4-gpjh-8xhf',
+      // react-native-svg declares ^5.1.0, and css-select 5 pulls domutils 3,
+      // which has no fix. Overriding domutils alone breaks css-select 5: its
+      // default adapter calls `isTag`, which domutils 4 no longer exports.
+      // css-select 7 declares domutils ^4.0.2 and css-what ^8 itself, and the
+      // guards above run the calls react-native-svg/css makes.
+      parentRange: '^5.1.0',
     },
   ];
 
