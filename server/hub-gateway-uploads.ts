@@ -9,10 +9,14 @@
  * the reference is never rewritten; retrieval falls back to the Hubs instead.
  * Upload names are random, so asking each Hub cannot return another file.
  *
+ * A Hub's answer alone does not mean it has the file. One with object storage
+ * signs a redirect for any name without looking, and one without answers an
+ * unknown path with its web page. So a redirect is followed here and its bytes
+ * streamed, and either false answer moves on to the next Hub.
+ *
  * Mounted after the local static and object-store handlers, so a file held
- * here always wins. Local mode only. The Hub key stays in this process: a Hub
- * that answers with a redirect to signed storage has the browser follow it
- * without any Hub credential.
+ * here always wins. Local mode only. The Hub key stays in this process and is
+ * never sent to the storage a Hub redirects to.
  */
 import { Readable } from 'node:stream';
 import type { NextFunction, Request, Response } from 'express';
@@ -37,7 +41,7 @@ function onePerHub(getProjects: () => Project[]): GatewayTarget[] {
   return [...byHub.values()];
 }
 
-/** A redirect the browser may follow without a credential: another origin, over https. */
+/** A redirect to signed storage: another origin, over https. */
 function externalLocation(location: string | null, hubUrl: string): string | null {
   if (!location) return null;
   try {
@@ -47,6 +51,43 @@ function externalLocation(location: string | null, hubUrl: string): string | nul
   } catch {
     return null;
   }
+}
+
+/** The Hub's web page, served for a path it does not know. An uploaded HTML file is an attachment. */
+function isWebPage(res: globalThis.Response): boolean {
+  return (
+    /^text\/html\b/i.test(res.headers.get('content-type') ?? '') &&
+    !/^attachment\b/i.test(res.headers.get('content-disposition') ?? '')
+  );
+}
+
+function discard(res: globalThis.Response): void {
+  void res.body?.cancel().catch(() => {});
+}
+
+/**
+ * The file's response from one Hub, or null when that Hub does not have it.
+ * Always a GET: a URL signed for GET is refused for HEAD.
+ */
+async function fetchFromHub(
+  target: GatewayTarget,
+  path: string,
+  timeoutMs: number,
+): Promise<{ file: globalThis.Response; done: () => void } | null> {
+  const { res, done } = await hubGatewayFetch(target, path, {}, { timeoutMs });
+  if (res.ok && !isWebPage(res)) return { file: res, done };
+  done();
+  discard(res);
+  if (res.status < 300 || res.status >= 400) return null;
+  const location = externalLocation(res.headers.get('location'), target.link.hubUrl);
+  if (!location) return null;
+  const file = await fetch(location, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (file.ok) return { file, done: () => {} };
+  discard(file);
+  return null;
 }
 
 export function createHubUploadFallback(
@@ -72,49 +113,32 @@ export function createHubUploadFallback(
 
     const path = `/uploads/${encodeURIComponent(filename)}`;
     for (const target of hubs) {
-      let upstream: globalThis.Response;
-      let done: () => void;
+      let found: Awaited<ReturnType<typeof fetchFromHub>>;
       try {
-        ({ res: upstream, done } = await hubGatewayFetch(
-          target,
-          path,
-          { method: req.method },
-          { timeoutMs },
-        ));
+        found = await fetchFromHub(target, path, timeoutMs);
       } catch {
-        // Offline or signed out: its status is recorded; try the next Hub.
+        // Hub offline or signed out (its status is recorded), or its storage
+        // unreachable: try the next Hub.
         continue;
       }
-      const redirect =
-        upstream.status >= 300 && upstream.status < 400
-          ? externalLocation(upstream.headers.get('location'), target.link.hubUrl)
-          : null;
-      if (!upstream.ok && !redirect) {
-        done();
-        void upstream.body?.cancel().catch(() => {});
-        continue;
-      }
+      if (!found) continue;
+      const { file, done } = found;
       if (ownerByFile.size >= MAX_REMEMBERED) ownerByFile.clear();
       ownerByFile.set(filename, normHub(target.link.hubUrl));
       // This server's own rules for uploads, whatever the Hub sent.
       setUploadHeaders(res, filename);
-      if (redirect) {
-        done();
-        void upstream.body?.cancel().catch(() => {});
-        res.redirect(307, redirect);
-        return;
-      }
-      res.status(upstream.status);
+      res.status(file.status);
       for (const name of PASS_HEADERS) {
-        const v = upstream.headers.get(name);
+        const v = file.headers.get(name);
         if (v) res.setHeader(name, v);
       }
-      if (!upstream.body || req.method === 'HEAD') {
+      if (!file.body || req.method === 'HEAD') {
         done();
+        discard(file);
         res.end();
         return;
       }
-      const source = Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream);
+      const source = Readable.fromWeb(file.body as import('node:stream/web').ReadableStream);
       source.on('end', done);
       source.on('error', () => {
         done();
