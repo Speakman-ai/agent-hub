@@ -163,6 +163,8 @@ describe('protocol', () => {
 
   it('parses openFile events and drops malformed ones', () => {
     expect(parseEditorBridgeEvent({ ...OPEN, id: 'e1' })).toEqual({ ...OPEN, id: 'e1' });
+    const quiet = { ...OPEN, id: 'e1', preserveFocus: true };
+    expect(parseEditorBridgeEvent(quiet)).toEqual(quiet);
     expect(parseEditorBridgeEvent(OPEN)).toBeNull();
     expect(parseEditorBridgeEvent({ ...OPEN, id: 'e1', line: 0 })).toBeNull();
     expect(parseEditorBridgeEvent({ ...OPEN, path: '' })).toBeNull();

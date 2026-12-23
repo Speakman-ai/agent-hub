@@ -24,6 +24,7 @@
  * returns as soon as a confirm or prompt opens, naming it; the `dialog` op
  * or an op's `dialog` argument answers it.
  */
+import { parseEditorAction } from '../shared/utils/editorTool.js';
 import { nameDict } from '../shared/utils/nameDict.js';
 import { AsyncLocalStorage } from 'async_hooks';
 import { createHash } from 'crypto';
@@ -2695,9 +2696,40 @@ const PAUSE_BLOCKED_OPS: ReadonlySet<string> = new Set([...PAGE_OPS, 'dialog']);
 export function createDevtoolsRouter(deps: {
   inspector: { run(req: DevtoolsRequest): Promise<DevtoolsResult> };
   resolve(sessionId: string, hubUrl: string | null): DevtoolsWindowTarget | null;
+  /** Opens a file of the session folder in the window's editor (the `editor` tool). */
+  openFile?(
+    sessionId: string,
+    file: { path: string; line?: number; column?: number },
+  ): Promise<{ ok: true } | { ok: false; error: string }>;
 }) {
+  async function runOpenFile(req: DevtoolsRequest): Promise<DevtoolsResult> {
+    const fail = (code: DevtoolsErrorCode, error: string): DevtoolsResult => ({
+      ok: false,
+      op: 'open_file',
+      code,
+      error,
+    });
+    if (!SESSION_ID_RE.test(req?.sessionId ?? ''))
+      return fail('bad_request', 'Invalid session id.');
+    const parsed = parseEditorAction({ ...req.action, op: 'open' });
+    if (!parsed.ok) return fail('bad_request', parsed.detail);
+    // The same window check as every op: only the asking session's, on its own Hub.
+    if (!deps.openFile || !deps.resolve(req.sessionId, req.hubUrl ?? null)) {
+      return fail(
+        'no_window',
+        'This session has no Code view open on this computer. Ask the human to open the session in Code.',
+      );
+    }
+    const { path, line, column } = parsed.action;
+    const opened = await deps.openFile(req.sessionId, { path, line, column });
+    return opened.ok
+      ? { ok: true, tab: null, data: { op: 'open_file' } }
+      : fail('failed', opened.error);
+  }
+
   async function run(req: DevtoolsRequest): Promise<DevtoolsResult> {
     const rawOp = (req?.action as { op?: unknown } | undefined)?.op;
+    if (rawOp === 'open_file') return runOpenFile(req);
     if (isDevtoolsDebuggerOp(rawOp)) return runDebugger(req, rawOp);
     if (isDevtoolsFlowInternalOp(rawOp)) return runFlowInternal(req);
     if (!isDevtoolsControlOp(rawOp)) {

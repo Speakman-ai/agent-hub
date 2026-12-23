@@ -686,7 +686,11 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
   }
 
   /** Panel to editor: open a worktree file at a line. Paths outside the worktree are refused. */
-  async function openFile(sessionId: string, request: FileOpenRequest): Promise<OpenResult> {
+  async function openFile(
+    sessionId: string,
+    request: FileOpenRequest,
+    opts: { preserveFocus?: boolean } = {},
+  ): Promise<OpenResult> {
     const entry = liveEntry(sessionId);
     if (!entry) return { ok: false, error: 'The Code view for this session is closed.' };
     const push = deps.editorBridge?.push;
@@ -699,9 +703,10 @@ export function createCodeModeSessions(deps: CodeModeSessionsDeps) {
       ...(typeof request.preview === 'boolean' ? { preview: request.preview } : {}),
       line: request.line ?? 1,
       column: request.column ?? 1,
+      ...(opts.preserveFocus ? { preserveFocus: true } : {}),
     });
     if (!result.ok) return result;
-    if (!entry.win.isDestroyed()) entry.win.focusEditor();
+    if (!opts.preserveFocus && !entry.win.isDestroyed()) entry.win.focusEditor();
     return { ok: true };
   }
 

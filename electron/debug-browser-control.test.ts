@@ -2012,6 +2012,35 @@ describe('frame origins for interception', () => {
 });
 
 describe('the devtools router', () => {
+  it("opens the agent's file in the asking session's window only", async () => {
+    const w = fakeWorld();
+    const openFile = vi.fn(async (_id: string, file: { path: string }) =>
+      file.path.startsWith('..')
+        ? { ok: false as const, error: 'outside the worktree' }
+        : { ok: true as const },
+    );
+    const router = createDevtoolsRouter({
+      inspector: { run: vi.fn() },
+      resolve: (id, hubUrl) =>
+        id === 's1' && hubUrl === null
+          ? { browser: w.browser, control: w.control, folder: null }
+          : null,
+      openFile,
+    });
+    const run = (path: string, hubUrl: string | null = null) =>
+      router.run({ sessionId: 's1', hubUrl, action: { op: 'open_file', path, line: 7 } });
+    expect(await run('src/a.ts')).toMatchObject({ ok: true, data: { op: 'open_file' } });
+    expect(openFile).toHaveBeenCalledWith('s1', { path: 'src/a.ts', line: 7, column: undefined });
+    expect(await run('../x')).toMatchObject({ ok: false, error: 'outside the worktree' });
+    openFile.mockClear();
+    expect(await run('src/a.ts', 'https://other.example.com')).toMatchObject({
+      ok: false,
+      code: 'no_window',
+    });
+    expect(await run('')).toMatchObject({ ok: false, code: 'bad_request' });
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
   it('accepts the parsed form the server sends, for every kind of op', async () => {
     const w = fakeWorld();
     const router = createDevtoolsRouter({

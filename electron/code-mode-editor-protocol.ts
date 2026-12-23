@@ -377,7 +377,15 @@ export type ComposerInsert = EditorSelection | AgentPrompt;
 /** Main to extension, over the events stream. */
 export type EditorBridgeEventBody =
   /** Open `path` (absolute, already checked to be inside the worktree) at a 1-based line and column. */
-  | { type: 'openFile'; path: string; line: number; column: number; preview?: boolean }
+  | {
+      type: 'openFile';
+      path: string;
+      line: number;
+      column: number;
+      preview?: boolean;
+      /** Show the file without moving keyboard focus into it. */
+      preserveFocus?: boolean;
+    }
   /**
    * Show a diff: `path` (and `oldPath` for a rename) relative to `root`, the
    * worktree; checked by main to stay inside it. The left side is the file at
@@ -1052,6 +1060,7 @@ export function parseEditorBridgeEvent(raw: unknown): EditorBridgeEvent | null {
     line: r.line,
     column: r.column,
     ...(typeof r.preview === 'boolean' ? { preview: r.preview } : {}),
+    ...(r.preserveFocus === true ? { preserveFocus: true } : {}),
   };
 }
 

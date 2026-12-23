@@ -126,7 +126,7 @@ export async function openFileAt(event: Extract<EditorBridgeEvent, { type: 'open
     const editor = await vscode.window.showTextDocument(doc, {
       selection: range,
       preview: event.preview ?? false,
-      preserveFocus: false,
+      preserveFocus: event.preserveFocus ?? false,
     });
     editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   } catch (err) {
