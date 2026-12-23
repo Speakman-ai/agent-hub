@@ -19,6 +19,7 @@ function row(overrides: Partial<BackgroundShellRow> = {}): BackgroundShellRow {
     log_path: '/var/log/agent-hub/sh-1.log',
     watch: 1,
     watch_resolved_at: null,
+    report_next_turn: 0,
     pid_start_time: null,
     timeout_ms: 1_800_000,
     created_at: '2026-01-01T00:00:00.000Z',

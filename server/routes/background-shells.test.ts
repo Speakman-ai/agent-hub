@@ -38,6 +38,7 @@ function row(over: Partial<BackgroundShellRow> = {}): BackgroundShellRow {
     log_path: '/data/background-shells/shell-1.log',
     watch: 1,
     watch_resolved_at: null,
+    report_next_turn: 0,
     timeout_ms: 1_800_000,
     created_at: '2026-01-01',
     updated_at: '2026-01-01',

@@ -873,6 +873,38 @@ describe('BackgroundShellRuntime — watch surface', () => {
     expect(h.runtime.getById(row.id)!.watch_resolved_at).toBe(after.watch_resolved_at);
   });
 
+  it('holds a result for the next turn until it is delivered, without staying armed', () => {
+    const h = makeHarness();
+    const row = h.runtime.start({ ...START, watch: true });
+    h.children[0].emitExit(0);
+    h.runtime.holdForNextTurn(row.id);
+
+    // `watch = 0` is what keeps the boot replay from waking the session for it.
+    expect(h.runtime.getById(row.id)!.watch).toBe(0);
+    expect(h.runtime.listHeldForNextTurn('sess-1').map((r) => r.id)).toEqual([row.id]);
+    expect(h.runtime.listHeldForNextTurn('sess-2')).toEqual([]);
+
+    h.runtime.markHeldDelivered([row.id]);
+    expect(h.runtime.listHeldForNextTurn('sess-1')).toEqual([]);
+  });
+
+  it('does not hold a result whose watch was already cancelled', () => {
+    const h = makeHarness();
+    const row = h.runtime.start({ ...START, watch: true });
+    h.runtime.clearWatch(row.id);
+    h.runtime.holdForNextTurn(row.id);
+    expect(h.runtime.listHeldForNextTurn('sess-1')).toEqual([]);
+  });
+
+  it('cancelWatch discards held results', async () => {
+    const h = makeHarness();
+    const row = h.runtime.start({ ...START, watch: true });
+    h.children[0].emitExit(0);
+    h.runtime.holdForNextTurn(row.id);
+    await h.runtime.cancelWatch('sess-1');
+    expect(h.runtime.listHeldForNextTurn('sess-1')).toEqual([]);
+  });
+
   it('notifies subscribers on a clean exit', () => {
     const h = makeHarness();
     const seen: string[] = [];

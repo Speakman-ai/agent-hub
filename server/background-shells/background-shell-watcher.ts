@@ -12,6 +12,10 @@
  * itself start a shell. Keeping that policy in {@link planBackgroundShellWake}
  * and the bookkeeping here leaves the runtime a pure process owner.
  *
+ * Only a shell that ends while its session is idle wakes it. One that ends
+ * during a turn is held for the next turn instead: the running agent can read
+ * the result itself, and a wake afterwards mostly repeats what it just said.
+ *
  * Durability: a completion is only "consumed" (`watch` cleared) once its wake
  * has actually been dispatched. A shell that finishes while the Hub is down —
  * or while a wake is deferred and the process restarts — is still armed on the
@@ -49,6 +53,8 @@ export interface WatchRuntimeLike {
   getById(shellId: string): BackgroundShellRow | null;
   getLogTail(shellId: string, limit?: number): string[];
   clearWatch(shellId: string): void;
+  /** Resolve the watch by attaching the result to the session's next turn. */
+  holdForNextTurn(shellId: string): void;
 }
 
 /** Minimal session shape the wake needs: who to dispatch as, and whether it still exists. */
@@ -367,8 +373,28 @@ export class BackgroundShellWatcher {
 
   private onFinalize(row: BackgroundShellRow): void {
     if (row.watch !== 1) return;
+    if (this.endedDuringTurn(row.session_id)) {
+      this.deps.runtime.holdForNextTurn(row.id);
+      this.logger.log(`[bg-watch] held for next turn session=${row.session_id} shell=${row.id}`);
+      return;
+    }
     this.enqueue(row);
     this.tick(row.session_id);
+  }
+
+  /**
+   * Whether a shell ending right now falls between a turn's start and end.
+   *
+   * The runtime notifies synchronously as it records the exit, so "a turn is in
+   * flight now" is the same test as "turn start <= exit <= turn end". It has to
+   * be asked here: by the time a queued completion is looked at again, that
+   * turn may be over, or another may have started after an idle exit. Finalize
+   * and deleted sessions keep their own drop rules in the wake plan.
+   */
+  private endedDuringTurn(sessionId: string): boolean {
+    const session = this.deps.getSession(sessionId);
+    if (!session || session.deleted_at || this.sessionIsFinalizing(sessionId)) return false;
+    return this.deps.isSessionBusy(sessionId);
   }
 
   private stateFor(sessionId: string): SessionWatchState {

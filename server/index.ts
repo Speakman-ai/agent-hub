@@ -630,6 +630,7 @@ import {
   BackgroundShellWatcher,
   WATCH_SWEEP_INTERVAL_MS,
 } from './background-shells/background-shell-watcher.js';
+import { WAKE_LOG_TAIL_LINES } from './background-shells/background-shell-watch.js';
 import type { BackgroundShellRow } from './background-shells/background-shell-runtime.js';
 import {
   createPreviewUrlBase,
@@ -4071,6 +4072,18 @@ const chatHandler = createChatHandler({
       status: shell.status,
       exit_code: shell.exit_code,
     })),
+  listHeldBackgroundShells: (sessionId: string) =>
+    backgroundShellRuntime.listHeldForNextTurn(sessionId).map((shell) => ({
+      id: shell.id,
+      label: shell.label,
+      command: shell.command,
+      status: shell.status,
+      exit_code: shell.exit_code,
+      timeout_ms: shell.timeout_ms,
+      logTail: backgroundShellRuntime.getLogTail(shell.id, WAKE_LOG_TAIL_LINES),
+    })),
+  markHeldBackgroundShellsDelivered: (shellIds: string[]) =>
+    backgroundShellRuntime.markHeldDelivered(shellIds),
   autoCommitAndPR,
   tryAutonomousDispatch,
   noteDesktopWorkerTurn: noteDesktopWorkerTurnOutcome,

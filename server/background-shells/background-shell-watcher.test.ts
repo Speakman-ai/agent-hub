@@ -41,6 +41,7 @@ function row(over: Partial<BackgroundShellRow> = {}): BackgroundShellRow {
     log_path: null,
     watch: 1,
     watch_resolved_at: null,
+    report_next_turn: 0,
     timeout_ms: 1_800_000,
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-01T00:00:00.000Z',
@@ -78,6 +79,10 @@ function fakeRuntime(initial: BackgroundShellRow[] = []) {
     clearWatch: (id) => {
       const existing = rows.get(id);
       if (existing) existing.watch = 0;
+    },
+    holdForNextTurn: (id) => {
+      const existing = rows.get(id);
+      if (existing) Object.assign(existing, { watch: 0, report_next_turn: 1 });
     },
     put: (r) => rows.set(r.id, { ...r }),
     rows,
@@ -430,11 +435,51 @@ describe('BackgroundShellWatcher', () => {
     expect(content).toContain('lint');
   });
 
-  it('defers while the session is busy, then wakes on the next sweep', async () => {
+  it('never wakes for a shell that exits during a turn, and holds its result instead', async () => {
     let busy = true;
-    const { watcher, dispatchChat } = build(runtime, { isSessionBusy: () => busy });
+    const { watcher, dispatchChat, advance } = build(runtime, { isSessionBusy: () => busy });
 
     runtime.emitFinalize(row());
+    await settle();
+    expect(runtime.rows.get('shell-1')).toMatchObject({ watch: 0, report_next_turn: 1 });
+
+    // The turn runs on for minutes after the exit, then ends.
+    advance(7 * 60_000);
+    busy = false;
+    watcher.tickAll();
+    await settle();
+    advance(MIN_WAKE_INTERVAL_MS);
+    watcher.tickAll();
+    await settle();
+    expect(dispatchChat).not.toHaveBeenCalled();
+    expect(watcher.pendingCount('sess-1')).toBe(0);
+  });
+
+  it('wakes for a shell that exits once the turn is over', async () => {
+    let busy = true;
+    const { watcher, dispatchChat } = build(runtime, { isSessionBusy: () => busy });
+    runtime.put(row({ status: 'running', created_at: new Date(1_000_000).toISOString() }));
+    watcher.tickAll();
+    busy = false;
+
+    runtime.emitFinalize(row());
+    await settle();
+    expect(dispatchChat).toHaveBeenCalledTimes(1);
+    expect(runtime.rows.get('shell-1')?.report_next_turn).toBe(0);
+  });
+
+  it('keeps the wake for an idle exit when another turn starts before it is delivered', async () => {
+    let busy = false;
+    let awaiting = true;
+    const { watcher, dispatchChat } = build(runtime, {
+      isSessionBusy: () => busy,
+      isSessionAwaitingUserInput: () => awaiting,
+    });
+    runtime.emitFinalize(row());
+
+    awaiting = false;
+    busy = true;
+    watcher.tickAll();
     await settle();
     expect(dispatchChat).not.toHaveBeenCalled();
     expect(watcher.pendingCount('sess-1')).toBe(1);
@@ -446,7 +491,7 @@ describe('BackgroundShellWatcher', () => {
   });
 
   it('keeps a deferred completion pending rather than dropping it', async () => {
-    const { watcher } = build(runtime, { isSessionBusy: () => true });
+    const { watcher } = build(runtime, { isSessionAwaitingUserInput: () => true });
     runtime.emitFinalize(row());
     watcher.tickAll();
     watcher.tickAll();
@@ -455,7 +500,7 @@ describe('BackgroundShellWatcher', () => {
   });
 
   it('drops a pending wake whose watch was cancelled out from under it', async () => {
-    const { watcher, dispatchChat } = build(runtime, { isSessionBusy: () => true });
+    const { watcher, dispatchChat } = build(runtime, { isSessionAwaitingUserInput: () => true });
     runtime.emitFinalize(row());
 
     runtime.clearWatch('shell-1');
@@ -647,7 +692,7 @@ describe('BackgroundShellWatcher', () => {
   });
 
   it('forgetSession clears pending state when the watch is cancelled', () => {
-    const { watcher } = build(runtime, { isSessionBusy: () => true });
+    const { watcher } = build(runtime, { isSessionAwaitingUserInput: () => true });
     runtime.emitFinalize(row());
     expect(watcher.pendingCount('sess-1')).toBe(1);
 
