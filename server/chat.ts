@@ -34,6 +34,8 @@ import {
   parseDevtoolsAction,
   type DevtoolsAction,
 } from '../shared/utils/devtoolsTool.js';
+import { parseEditorAction, type EditorOpenAction } from '../shared/utils/editorTool.js';
+import { EDITOR_PROMPT_SECTION, runEditorReActStep } from './devtools/editor-react.js';
 import { isCloudInspectOp, runCloudInspectStep } from './browser-devtools.js';
 import {
   chromePromptSectionFor,
@@ -1075,6 +1077,7 @@ type ReActTool =
   | 'approval'
   | 'computer'
   | 'devtools'
+  | 'editor'
   | 'chrome'
   | 'features'
   | 'rule';
@@ -1083,6 +1086,8 @@ interface ReActAction {
   tool: ReActTool;
   /** devtools — validated debug browser op; see server/devtools/devtools-react.ts */
   devtools?: DevtoolsAction;
+  /** editor: open a file in the Code view's editor; see server/devtools/editor-react.ts */
+  editor?: EditorOpenAction;
   /** chrome — an op on the owner's own Chrome; see server/chrome-extension/chrome-react.ts */
   chrome?: ChromeAction;
   /**
@@ -2558,6 +2563,12 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       });
       continue;
     }
+    if (a.tool === 'editor') {
+      const parsedEditor = parseEditorAction(a);
+      if (!parsedEditor.ok) return { error: 'malformed', detail: parsedEditor.detail };
+      actions.push({ tool: 'editor', op: parsedEditor.action.op, editor: parsedEditor.action });
+      continue;
+    }
     if (a.tool === 'chrome') {
       const parsedChrome = parseChromeAction(a);
       if (!parsedChrome.ok) return { error: 'malformed', detail: parsedChrome.detail };
@@ -2600,7 +2611,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
     return {
       error: 'malformed',
       detail:
-        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", "chrome", "features", or "rule"',
+        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", "editor", "chrome", "features", or "rule"',
     };
   }
   return { actions };
@@ -5735,6 +5746,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         enrichedPrompt += devtoolsPromptSection(
           isFirstMessage || !engineResumesAcrossTurns(engine),
         );
+        enrichedPrompt += EDITOR_PROMPT_SECTION;
       }
       // The owner's Chrome is described only while their extension is connected.
       enrichedPrompt += await chromePromptSectionFor(
@@ -8114,6 +8126,19 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 if (d.haltRemaining) haltRemainingActions = d.haltRemaining;
                 hostExit = d.hostExit;
                 hostDetail = d.hostDetail;
+                continue;
+              }
+
+              if (action.tool === 'editor' && action.editor) {
+                const e = await runEditorReActStep(sessionId, action.editor, getDevtoolsContext());
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${e.markdown}`
+                  : e.markdown;
+                reactObservations.push(
+                  `- editor(${action.op}) host step finished (exit ${e.hostExit}).`,
+                );
+                hostExit = e.hostExit;
+                hostDetail = e.hostDetail;
                 continue;
               }
 

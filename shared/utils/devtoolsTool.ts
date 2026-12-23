@@ -980,6 +980,7 @@ export type DevtoolsOkData =
       detail?: string;
     }
   | { op: 'probe'; connected: true }
+  | { op: 'open_file' }
   | { op: 'tabs'; tabs: DevtoolsTabInfo[] }
   | ({ op: 'console' } & DevtoolsListData<
       ConsoleRecord | Extract<CaptureRecord, { kind: 'marker' }>
@@ -1028,6 +1029,7 @@ export interface DevtoolsRequest {
   /**
    * `probe` answers whether the session has a Code mode window; `end_turn`
    * stops and discards the session's running trace and coverage.
+   * `open_file` (the `editor` tool) opens a session file in the window's editor.
    * `chrome_access` (chrome relay only) asks the session's Hub for the
    * owner's permission before the chrome op `forOp`; `chrome_access_done`
    * reports that op finished, ending an Allow once answer;
@@ -1039,6 +1041,7 @@ export interface DevtoolsRequest {
     | DevtoolsAction
     | { op: 'probe' }
     | { op: 'end_turn' }
+    | { op: 'open_file'; path: string; line?: number; column?: number }
     | { op: 'chrome_access'; forOp: string }
     | { op: 'chrome_access_done' }
     | { op: 'chrome_access_cancel' }

@@ -1086,6 +1086,9 @@ const debugBrowserInspector = createDebugBrowserInspector({
 // Reads go to the inspector; control, evaluate and interception ops to the window's controller.
 const devtoolsRouter = createDevtoolsRouter({
   inspector: debugBrowserInspector,
+  // The person may be typing in the chat or a terminal while the agent works.
+  openFile: (sessionId, file) =>
+    codeModeSessions.openFile(sessionId, file, { preserveFocus: true }),
   resolve: (sessionId, hubUrl) => codeModeSessions.debugBrowserFor(sessionId, hubUrl),
 });
 const previewDriver = createPreviewDriver({

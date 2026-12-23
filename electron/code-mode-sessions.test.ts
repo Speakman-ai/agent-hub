@@ -767,6 +767,23 @@ describe('panel and editor routing', () => {
     expect(windows[0].panelCalls).toContain('editor');
   });
 
+  it('leaves keyboard focus alone when the agent opens a file', async () => {
+    const { manager, push, windows } = routed();
+    await manager.open({ ...TARGET, waitForEditor: true });
+    const before = windows[0].panelCalls.length;
+    expect(await manager.openFile('s-1', { path: 'src/a.ts' }, { preserveFocus: true })).toEqual({
+      ok: true,
+    });
+    expect(push).toHaveBeenCalledWith('s-1', {
+      type: 'openFile',
+      path: `${FOLDER}/src/a.ts`,
+      line: 1,
+      column: 1,
+      preserveFocus: true,
+    });
+    expect(windows[0].panelCalls).toHaveLength(before);
+  });
+
   it('pushes openDiff with worktree-relative paths, a deleted file included', async () => {
     const { manager, push, windows } = routed();
     const resolveTarget = vi.fn(async (worktree: string, relative: string) =>

@@ -883,6 +883,7 @@ export function formatDevtoolsData(
     case 'chrome_access_done':
     case 'chrome_connect':
     case 'probe':
+    case 'open_file':
       return [head];
     default:
       return [head, '', data.summary];

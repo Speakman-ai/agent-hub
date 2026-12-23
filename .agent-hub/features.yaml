@@ -1207,6 +1207,27 @@ features:
       - server/devtools/**
       - server/desktop-runner/hub-site-policy.ts
 
+  - id: editor-agent-tool
+    name: Agent opens files in the Code view editor
+    aliases: [editor tool, open it in the editor, agent opens file, open file in code]
+    description: >-
+      Desktop app only. While a session's Code view is open, the agent can open a file of the session
+      folder at a line in the embedded editor, without taking keyboard focus from the chat or a
+      terminal. Paths outside the session folder are refused, and the agent is told not to launch an
+      external editor such as Cursor or VS Code unless the person names it.
+    route: /#/chat
+    steps:
+      - Open a session in the desktop app and click Code
+      - Ask the agent to find a function, then say "open it in the editor"
+    proof:
+      - The file opens in a tab of the Code view's editor at the function's line, and no other editor app opens
+      - Text typed in the chat while the file opens stays in the chat
+    paths:
+      - shared/utils/editorTool.ts
+      - server/devtools/editor-react.ts
+      - electron/debug-browser-control.ts
+      - electron/code-mode-sessions.ts
+
   - id: debug-browser-flows
     name: Record and replay browser flows (Code mode debug browser)
     aliases:
