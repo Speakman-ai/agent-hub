@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 
@@ -50,6 +50,8 @@ export default function EpicTargetBranchPicker({
   // The request in flight, apart from what is shown: a save that succeeds
   // re-enables the picker even if the board refresh after it never arrives.
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [creator, setCreator] = useState<{ key: string; name: string } | null>(null);
+  const [creatingKey, setCreatingKey] = useState<string | null>(null);
   const loadGen = useRef(0);
 
   useEffect(() => {
@@ -78,6 +80,9 @@ export default function EpicTargetBranchPicker({
   const optimistic = pending?.key === currentKey ? pending.value : null;
   const value = optimistic ?? stored;
   const saving = savingKey === currentKey;
+  const creating = creatingKey === currentKey;
+  const busy = saving || creating;
+  const draft = creator?.key === currentKey ? creator.name : null;
   const error = failure?.key === currentKey ? failure.message : null;
   const inFlight = epicCardsInFlight(epicId, cards, columns);
   const names: string[] = branches
@@ -111,6 +116,35 @@ export default function EpicTargetBranchPicker({
     }
   };
 
+  const closeCreator = () => {
+    setCreator(null);
+    setFailure(null);
+  };
+
+  const createBranch = async () => {
+    const name = draft?.trim();
+    if (!name || busy) return;
+    const key = currentKey;
+    setFailure(null);
+    setCreatingKey(key);
+    try {
+      await api.createProjectBranch(projectId, name);
+      setLoaded((prev) =>
+        prev && prev.projectId === projectId && !prev.branches.some((b: any) => b?.name === name)
+          ? { projectId, branches: [...prev.branches, { name, isDefault: false }] }
+          : prev,
+      );
+      setCreator((c) => (c?.key === key ? null : c));
+      // The person may have moved to another epic while the branch was made.
+      if (key === epicKey.current) await choose(name);
+    } catch (err: any) {
+      if (key !== epicKey.current) return;
+      setFailure({ key, message: err?.message || 'Could not create the branch.' });
+    } finally {
+      setCreatingKey((k) => (k === key ? null : k));
+    }
+  };
+
   return (
     <View style={styles.card} testID="epic-target-branch">
       <Text style={styles.title}>Target branch</Text>
@@ -122,20 +156,64 @@ export default function EpicTargetBranchPicker({
           <TouchableOpacity
             key={o.id || 'default'}
             testID={`epic-target-branch-${o.id || 'default'}`}
-            disabled={saving}
+            disabled={busy}
             onPress={() => void choose(o.id)}
-            style={[
-              styles.pill,
-              o.id === selected && styles.pillActive,
-              saving && { opacity: 0.5 },
-            ]}
+            style={[styles.pill, o.id === selected && styles.pillActive, busy && { opacity: 0.5 }]}
           >
             <Text style={[styles.pillText, o.id === selected && styles.pillTextActive]}>
               {o.label}
             </Text>
           </TouchableOpacity>
         ))}
+        {draft === null ? (
+          <TouchableOpacity
+            testID="epic-target-branch-create"
+            disabled={busy}
+            onPress={() => setCreator({ key: currentKey, name: '' })}
+            style={[styles.pill, styles.pillOutline, busy && { opacity: 0.5 }]}
+          >
+            <Text style={styles.pillText}>+ Create branch</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
+      {draft !== null ? (
+        <View>
+          <View style={styles.row}>
+            <TextInput
+              testID="epic-target-branch-name"
+              accessibilityLabel="New branch name"
+              autoFocus
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="feature/my-epic"
+              placeholderTextColor={colors.gray500}
+              value={draft}
+              editable={!creating}
+              onChangeText={(name) => setCreator({ key: currentKey, name })}
+              onSubmitEditing={() => void createBranch()}
+              style={styles.input}
+            />
+            <TouchableOpacity
+              testID="epic-target-branch-create-submit"
+              disabled={busy || !draft.trim()}
+              onPress={() => void createBranch()}
+              style={[styles.pill, styles.pillActive, (busy || !draft.trim()) && { opacity: 0.5 }]}
+            >
+              <Text style={styles.pillTextActive}>{creating ? 'Creating…' : 'Create'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              disabled={creating}
+              onPress={closeCreator}
+              style={[styles.pill, creating && { opacity: 0.5 }]}
+            >
+              <Text style={styles.pillText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.hint}>
+            Created from the remote&apos;s default branch and set as this epic&apos;s target.
+          </Text>
+        </View>
+      ) : null}
       {inFlight > 0 ? (
         <Text style={styles.wait} testID="epic-target-branch-in-flight">
           {inFlight === 1 ? '1 card is' : `${inFlight} cards are`} running. Changing the target
@@ -165,8 +243,20 @@ const styles = StyleSheet.create({
     backgroundColor: colors.gray800,
   },
   pillActive: { backgroundColor: colors.indigo500 },
+  pillOutline: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.gray700 },
+  input: {
+    flexGrow: 1,
+    minWidth: 160,
+    borderWidth: 1,
+    borderColor: colors.gray700,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 12,
+    color: colors.gray100,
+  },
   pillText: { fontSize: 12, color: colors.gray300 },
-  pillTextActive: { color: '#FFFFFF', fontWeight: '600' },
+  pillTextActive: { fontSize: 12, color: '#FFFFFF', fontWeight: '600' },
   wait: { fontSize: 12, color: colors.amber400, marginTop: 8 },
   error: { fontSize: 12, color: colors.red400, marginTop: 8 },
 });

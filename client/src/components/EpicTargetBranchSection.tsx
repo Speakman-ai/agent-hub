@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { GitBranch } from 'lucide-react';
+import { GitBranch, Plus } from 'lucide-react';
 import { api } from '../utils/api';
 
 const DEFAULT = '';
@@ -48,6 +48,8 @@ export default function EpicTargetBranchSection({
   // The request in flight, apart from what is shown: a save that succeeds
   // re-enables the picker even if the board refresh after it never arrives.
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [creator, setCreator] = useState<{ key: string; name: string } | null>(null);
+  const [creatingKey, setCreatingKey] = useState<string | null>(null);
   const loadGen = useRef(0);
 
   useEffect(() => {
@@ -81,6 +83,9 @@ export default function EpicTargetBranchSection({
   const optimistic = pending?.key === currentKey ? pending.value : null;
   const value = optimistic ?? stored;
   const saving = savingKey === currentKey;
+  const creating = creatingKey === currentKey;
+  const busy = saving || creating;
+  const draft = creator?.key === currentKey ? creator.name : null;
   const error = failure?.key === currentKey ? failure.message : null;
   const inFlight = epicCardsInFlight(epicId, cards, columns);
   const names: string[] = branches
@@ -110,6 +115,35 @@ export default function EpicTargetBranchSection({
     }
   };
 
+  const closeCreator = () => {
+    setCreator(null);
+    setFailure(null);
+  };
+
+  const createBranch = async () => {
+    const name = draft?.trim();
+    if (!name || busy) return;
+    const key = currentKey;
+    setFailure(null);
+    setCreatingKey(key);
+    try {
+      await api.createProjectBranch(projectId, name);
+      setLoaded((prev) =>
+        prev && prev.projectId === projectId && !prev.branches.some((b: any) => b?.name === name)
+          ? { projectId, branches: [...prev.branches, { name, isDefault: false }] }
+          : prev,
+      );
+      setCreator((c) => (c?.key === key ? null : c));
+      // The person may have moved to another epic while the branch was made.
+      if (key === epicKey.current) await choose(name);
+    } catch (err: any) {
+      if (key !== epicKey.current) return;
+      setFailure({ key, message: err?.message || 'Could not create the branch.' });
+    } finally {
+      setCreatingKey((k) => (k === key ? null : k));
+    }
+  };
+
   return (
     <section
       className={`rounded-xl border border-white/[0.08] bg-white/[0.02] ${
@@ -127,24 +161,80 @@ export default function EpicTargetBranchSection({
             New workers branch from it and open their pull requests against it.
           </p>
         </div>
-        <select
-          aria-label="Target branch"
-          data-testid="epic-target-branch-select"
-          value={value || DEFAULT}
-          disabled={saving}
-          onChange={(e) => void choose(e.target.value)}
-          className="max-w-[14rem] truncate rounded-md border border-white/10 bg-gray-900 px-2 py-1 text-xs text-gray-100"
-        >
-          <option value={DEFAULT}>
-            {defaultBranch ? `${defaultBranch} (default)` : 'Default branch'}
-          </option>
-          {names.map((name) => (
-            <option key={name} value={name}>
-              {name}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <select
+            aria-label="Target branch"
+            data-testid="epic-target-branch-select"
+            value={value || DEFAULT}
+            disabled={busy}
+            onChange={(e) => void choose(e.target.value)}
+            className="max-w-[14rem] truncate rounded-md border border-white/10 bg-gray-900 px-2 py-1 text-xs text-gray-100"
+          >
+            <option value={DEFAULT}>
+              {defaultBranch ? `${defaultBranch} (default)` : 'Default branch'}
             </option>
-          ))}
-        </select>
+            {names.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+          {draft === null ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setCreator({ key: currentKey, name: '' })}
+              className="inline-flex items-center gap-1 rounded-md border border-white/10 px-2 py-1 text-xs text-gray-300 hover:bg-white/[0.06] disabled:opacity-50"
+            >
+              <Plus size={12} />
+              Create branch
+            </button>
+          ) : null}
+        </div>
       </div>
+      {draft !== null ? (
+        <form
+          className="mt-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void createBranch();
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              autoFocus
+              type="text"
+              aria-label="New branch name"
+              placeholder="feature/my-epic"
+              value={draft}
+              disabled={creating}
+              onChange={(e) => setCreator({ key: currentKey, name: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !creating) closeCreator();
+              }}
+              className="min-w-0 flex-1 rounded-md border border-white/10 bg-gray-900 px-2 py-1 font-mono text-xs text-gray-100 placeholder-gray-500"
+            />
+            <button
+              type="submit"
+              disabled={busy || !draft.trim()}
+              className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {creating ? 'Creating…' : 'Create'}
+            </button>
+            <button
+              type="button"
+              disabled={creating}
+              onClick={closeCreator}
+              className="rounded-md px-2 py-1 text-xs text-gray-400 hover:text-gray-200 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+          <p className="mt-1 text-[11px] text-gray-500">
+            Created from the remote&apos;s default branch and set as this epic&apos;s target.
+          </p>
+        </form>
+      ) : null}
       {inFlight > 0 ? (
         <p className="mt-2 text-[11px] text-amber-300" data-testid="epic-target-branch-in-flight">
           {inFlight === 1 ? '1 card is' : `${inFlight} cards are`} running. Changing the target

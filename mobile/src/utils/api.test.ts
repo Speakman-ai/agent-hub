@@ -477,6 +477,13 @@ describe('api deployment helpers — URL + body parity with web client', () => {
     expect(url).toBe('https://example.test/api/projects/agent-hub/branches');
     expect(init.method ?? 'GET').toBe('GET');
   });
+  it('createProjectBranch(projectId, name) → POST /projects/:id/branches', async () => {
+    await api.createProjectBranch('agent-hub', 'feature/new');
+    const [url, init] = lastCall();
+    expect(url).toBe('https://example.test/api/projects/agent-hub/branches');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ name: 'feature/new' });
+  });
   it('startDeployWizard(projectId) → POST /projects/:id/deploy/setup-wizard', async () => {
     await api.startDeployWizard('agent-hub');
     const [url, init] = lastCall();

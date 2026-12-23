@@ -1345,6 +1345,11 @@ export const api = {
     ),
   getProjectBranches: (projectId: any, refresh = false) =>
     fetchJSON(`/projects/${projectId}/branches${refresh ? '?refresh=1' : ''}`),
+  createProjectBranch: (projectId: any, name: string) =>
+    fetchJSON(`/projects/${projectId}/branches`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
   // Agent Hub-hosted git (gitHost: 'agenthub') — see server/routes/git-host.ts
   getGitHostStatus: (projectId: any) => fetchJSON(`/projects/${projectId}/git-host`),
   enableGitHost: (projectId: any, importFrom?: any) =>

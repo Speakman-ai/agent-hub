@@ -4,10 +4,12 @@ import EpicTargetBranchSection, { epicCardsInFlight } from './EpicTargetBranchSe
 
 const getProjectBranches = vi.fn();
 const updateEpic = vi.fn();
+const createProjectBranch = vi.fn();
 vi.mock('../utils/api', () => ({
   api: {
     getProjectBranches: (...args: any[]) => getProjectBranches(...args),
     updateEpic: (...args: any[]) => updateEpic(...args),
+    createProjectBranch: (...args: any[]) => createProjectBranch(...args),
   },
 }));
 
@@ -28,6 +30,7 @@ describe('EpicTargetBranchSection', () => {
   beforeEach(() => {
     getProjectBranches.mockReset().mockResolvedValue(branches);
     updateEpic.mockReset();
+    createProjectBranch.mockReset();
   });
 
   it('defaults to the project default branch', async () => {
@@ -129,6 +132,50 @@ describe('EpicTargetBranchSection', () => {
     });
     expect(await screen.findByText('nope')).toBeInTheDocument();
     expect((screen.getByTestId('epic-target-branch-select') as HTMLSelectElement).value).toBe('');
+  });
+
+  const submitNewBranch = async (name: string) => {
+    await screen.findByRole('option', { name: 'main (default)' });
+    fireEvent.click(screen.getByRole('button', { name: 'Create branch' }));
+    fireEvent.change(screen.getByLabelText('New branch name'), { target: { value: name } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+  };
+
+  it('creates a branch and makes it the epic target', async () => {
+    createProjectBranch.mockResolvedValue({ name: 'feature/new', from: 'main' });
+    updateEpic.mockResolvedValue({ id: 'e1', pr_base_branch: 'feature/new' });
+    render(<EpicTargetBranchSection projectId="p" epic={{ id: 'e1', pr_base_branch: null }} />);
+    await submitNewBranch(' feature/new ');
+    await waitFor(() =>
+      expect(updateEpic).toHaveBeenCalledWith('p', 'e1', { prBaseBranch: 'feature/new' }),
+    );
+    expect(createProjectBranch).toHaveBeenCalledWith('p', 'feature/new');
+    await waitFor(() => expect(screen.queryByLabelText('New branch name')).toBeNull());
+    expect((screen.getByTestId('epic-target-branch-select') as HTMLSelectElement).value).toBe(
+      'feature/new',
+    );
+  });
+
+  it('keeps the typed name and the target when the branch cannot be created', async () => {
+    createProjectBranch.mockRejectedValue(new Error('Branch "release" already exists.'));
+    render(<EpicTargetBranchSection projectId="p" epic={{ id: 'e1', pr_base_branch: null }} />);
+    await submitNewBranch('release');
+    expect(await screen.findByText('Branch "release" already exists.')).toBeInTheDocument();
+    expect(screen.getByLabelText('New branch name')).toHaveValue('release');
+    expect(updateEpic).not.toHaveBeenCalled();
+  });
+
+  it('does not retarget another epic opened while the branch was being created', async () => {
+    let finish!: (v: unknown) => void;
+    createProjectBranch.mockReturnValue(new Promise((r) => (finish = r)));
+    const { rerender } = render(
+      <EpicTargetBranchSection projectId="p" epic={{ id: 'e1', pr_base_branch: null }} />,
+    );
+    await submitNewBranch('feature/new');
+    rerender(<EpicTargetBranchSection projectId="p" epic={{ id: 'e2', pr_base_branch: null }} />);
+    finish({ name: 'feature/new', from: 'main' });
+    await screen.findByRole('option', { name: 'feature/new' });
+    expect(updateEpic).not.toHaveBeenCalled();
   });
 });
 
