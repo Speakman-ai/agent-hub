@@ -13,6 +13,7 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { CreateProjectBranchRequestSchema } from '../create-remote-branch.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 
 // Component schemas
@@ -1057,6 +1058,44 @@ registerPath({
     404: { description: 'Project not found', content: jsonContent(ProjectDetailErrorComponent) },
     409: {
       description: 'Project configuration conflict',
+      content: jsonContent(ProjectDetailErrorComponent),
+    },
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/branches',
+  tags: ['Projects'],
+  summary: 'Create a branch on the project remote',
+  description:
+    'Creates the branch on `origin` at the tip of the default branch. An existing branch is never moved.',
+  request: {
+    params: z.object({ projectId: z.string() }),
+    body: { content: jsonContent(CreateProjectBranchRequestSchema) },
+  },
+  responses: {
+    201: {
+      description: 'Branch created',
+      content: jsonContent(
+        z.object({
+          name: z.string(),
+          from: z.string().openapi({ description: 'Default branch it was cut from.' }),
+        }),
+      ),
+    },
+    400: {
+      description: 'Invalid branch name, or the project has no usable checkout or origin',
+      content: jsonContent(ProjectDetailErrorComponent),
+    },
+    404: { description: 'Project not found', content: jsonContent(ProjectDetailErrorComponent) },
+    409: {
+      description:
+        'The branch exists, conflicts with an existing branch path, or the remote has no default branch',
+      content: jsonContent(ProjectDetailErrorComponent),
+    },
+    500: {
+      description: 'The remote refused the push or could not be reached',
       content: jsonContent(ProjectDetailErrorComponent),
     },
   },

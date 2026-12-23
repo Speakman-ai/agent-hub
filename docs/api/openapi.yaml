@@ -70671,6 +70671,71 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectDetailErrorResponse"
+  /api/projects/{projectId}/branches:
+    post:
+      tags:
+        - Projects
+      summary: Create a branch on the project remote
+      description: Creates the branch on `origin` at the tip of the default branch. An existing branch is never moved.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  example: feature/statements
+              required:
+                - name
+              description: Body for POST /api/projects/{projectId}/branches.
+      responses:
+        "201":
+          description: Branch created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  from:
+                    type: string
+                    description: Default branch it was cut from.
+                required:
+                  - name
+                  - from
+        "400":
+          description: Invalid branch name, or the project has no usable checkout or origin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
+        "409":
+          description: The branch exists, conflicts with an existing branch path, or the remote has no default branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
+        "500":
+          description: The remote refused the push or could not be reached
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailErrorResponse"
   /api/projects/provision/suggest:
     post:
       tags:

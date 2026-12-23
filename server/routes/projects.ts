@@ -1,10 +1,17 @@
 import { isLocalProjectPatch } from '../../shared/utils/settingsScopes.js';
+import {
+  CreateBranchError,
+  CreateProjectBranchRequestSchema,
+  createRemoteBranch,
+  parseRemoteHeads,
+  resolveListedDefaultBranch,
+} from '../create-remote-branch.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 import { MAX_REFLECTOR_DAILY_CAP } from '../reflector.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
 import { Router, Request, Response, NextFunction } from 'express';
 import cron from 'node-cron';
-import { execFileSync, spawn, ChildProcess, exec, execFile } from 'child_process';
+import { execFileSync, spawn, ChildProcess, execFile } from 'child_process';
 import { promisify } from 'util';
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs';
 import path from 'path';
@@ -89,7 +96,6 @@ import {
 } from '../user-project-settings.js';
 import { archiveHostedRepo, refreshBranchProtection } from '../git-host/repo-store.js';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 const SECURITY_SCAN_CATEGORY_KEYS: ReadonlySet<string> = new Set(SECURITY_RUN_CATEGORIES);
@@ -1723,105 +1729,84 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
   const BRANCH_CACHE_TTL_MS = 30_000;
   const branchCache = new Map<string, BranchCacheEntry>();
 
+  /**
+   * The project's checkout and the remote git should talk to, or null after
+   * answering 404/400. For a github.com HTTPS origin the requesting user's
+   * token is embedded in the URL; a failed token lookup falls back to plain
+   * `origin`.
+   */
+  async function resolveBranchRemote(
+    req: Request,
+    res: Response,
+  ): Promise<{ project: Project; remote: string; injectedToken: string | null } | null> {
+    const project = findProject(req.params.projectId as string);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return null;
+    }
+    if (!project.cwd || !existsSync(project.cwd)) {
+      res.status(400).json({ error: 'Project cwd is missing or does not exist on disk' });
+      return null;
+    }
+    let originUrl = '';
+    try {
+      const { stdout } = await execFileAsync('git', ['remote', 'get-url', 'origin'], {
+        cwd: project.cwd,
+        timeout: 5000,
+      });
+      originUrl = stdout.trim();
+    } catch {
+      res.status(400).json({
+        error: 'Project has no `origin` git remote configured',
+        branches: [],
+      });
+      return null;
+    }
+    if (classifyCloneUrl(originUrl).kind === 'github-https') {
+      try {
+        const userId = resolveCloneUserId(req);
+        if (userId) {
+          const token = await resolveUserGithubToken(userId, {
+            oauthCredentials: resolveOAuthAppCredentials(config),
+          });
+          const resolved = resolveBranchLsRemoteTarget(originUrl, token);
+          return { project, remote: resolved.target, injectedToken: resolved.injectedToken };
+        }
+      } catch (err) {
+        console.warn(
+          `[projects] branch token lookup failed for ${project.id}: ${
+            (err as Error).message?.split('\n')[0]
+          }`,
+        );
+      }
+    }
+    return { project, remote: 'origin', injectedToken: null };
+  }
+
   router.get(
     '/api/projects/:projectId/branches',
     async (req: Request, res: Response): Promise<void> => {
-      const project = findProject(req.params.projectId as string);
-      if (!project) {
-        res.status(404).json({ error: 'Project not found' });
-        return;
-      }
-      if (!project.cwd || !existsSync(project.cwd)) {
-        res.status(400).json({ error: 'Project cwd is missing or does not exist on disk' });
-        return;
-      }
-
       const force = req.query.refresh === '1' || req.query.refresh === 'true';
-      const cached = branchCache.get(project.id);
+      const known = findProject(req.params.projectId as string);
+      const cached = known?.cwd && existsSync(known.cwd) ? branchCache.get(known.id) : undefined;
       if (!force && cached && Date.now() - cached.fetchedAt < BRANCH_CACHE_TTL_MS) {
         res.json({ branches: cached.branches, cached: true });
         return;
       }
 
-      let injectedToken: string | null = null;
+      const target = await resolveBranchRemote(req, res);
+      if (!target) return;
+      const { project, remote, injectedToken } = target;
       try {
-        // Confirm there's a git remote first so we return a clean error
-        // instead of letting `ls-remote` produce a cryptic stderr.
-        let originUrl = '';
-        try {
-          const { stdout: urlOut } = await execAsync('git remote get-url origin', {
-            cwd: project.cwd,
-            timeout: 5000,
-          });
-          originUrl = urlOut.trim();
-        } catch {
-          res.status(400).json({
-            error: 'Project has no `origin` git remote configured',
-            branches: [],
-          });
-          return;
-        }
-
-        // Inject the requesting user's GitHub token into the ls-remote URL
-        // when origin is a github.com HTTPS remote. Best-effort: token
-        // lookup failures fall through to the plain `origin` remote.
-        let lsRemoteTarget = 'origin';
-        if (classifyCloneUrl(originUrl).kind === 'github-https') {
-          try {
-            const userId = resolveCloneUserId(req);
-            if (userId) {
-              const oauthCreds = resolveOAuthAppCredentials(config);
-              const token = await resolveUserGithubToken(userId, {
-                oauthCredentials: oauthCreds,
-              });
-              const resolved = resolveBranchLsRemoteTarget(originUrl, token);
-              lsRemoteTarget = resolved.target;
-              injectedToken = resolved.injectedToken;
-            }
-          } catch (err) {
-            console.warn(
-              `[projects] branch-list token lookup failed for ${project.id}: ${
-                (err as Error).message?.split('\n')[0]
-              }`,
-            );
-          }
-        }
-
         // execFile (argv, no shell) so an embedded-credential URL is never
         // parsed by a shell.
-        const { stdout } = await execFileAsync('git', ['ls-remote', '--heads', lsRemoteTarget], {
+        const { stdout } = await execFileAsync('git', ['ls-remote', '--heads', remote], {
           cwd: project.cwd,
           timeout: 15_000,
           maxBuffer: 5 * 1024 * 1024,
         });
-
-        // Lines look like: "<sha>\trefs/heads/<branch-name>"
-        const branchNames: string[] = [];
-        for (const line of stdout.split('\n')) {
-          const match = line.match(/^[0-9a-f]{40,}\trefs\/heads\/(.+)$/);
-          if (match) branchNames.push(match[1].trim());
-        }
-        branchNames.sort((a, b) => a.localeCompare(b));
-
-        // Resolve the default branch so the UI can flag it. Reuse the same
-        // ordering as `auto-git.ts#resolveDefaultBranch`: origin/HEAD, then
-        // local main / master.
-        let defaultBranch: string | null = null;
-        try {
-          const { stdout: headOut } = await execAsync('git symbolic-ref refs/remotes/origin/HEAD', {
-            cwd: project.cwd,
-            timeout: 5000,
-          });
-          defaultBranch = headOut.trim().replace('refs/remotes/origin/', '') || null;
-        } catch {
-          for (const candidate of ['main', 'master']) {
-            if (branchNames.includes(candidate)) {
-              defaultBranch = candidate;
-              break;
-            }
-          }
-        }
-
+        const branchNames = [...parseRemoteHeads(stdout).keys()].sort((a, b) => a.localeCompare(b));
+        const defaultBranch = await resolveListedDefaultBranch(project.cwd, branchNames);
         const branches: BranchListEntry[] = branchNames.map((name) => ({
           name,
           isDefault: name === defaultBranch,
@@ -1833,6 +1818,41 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
         const msg = redactToken(rawMsg, injectedToken);
         console.warn(`[projects] branch listing failed for ${project.id}: ${msg}`);
         res.status(500).json({ error: `Failed to list branches: ${msg}`, branches: [] });
+      }
+    },
+  );
+
+  router.post(
+    '/api/projects/:projectId/branches',
+    async (req: Request, res: Response): Promise<void> => {
+      const body = CreateProjectBranchRequestSchema.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json({ error: 'A branch name is required' });
+        return;
+      }
+      const target = await resolveBranchRemote(req, res);
+      if (!target) return;
+      const { project, remote, injectedToken } = target;
+      try {
+        const created = await createRemoteBranch({
+          cwd: project.cwd,
+          remote,
+          name: body.data.name,
+        });
+        branchCache.delete(project.id);
+        res.status(201).json(created);
+      } catch (err: unknown) {
+        if (err instanceof CreateBranchError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        const stderr = String((err as { stderr?: unknown }).stderr ?? '').trim();
+        const msg = redactToken(
+          stderr || (err instanceof Error ? err.message : String(err)),
+          injectedToken,
+        );
+        console.warn(`[projects] branch creation failed for ${project.id}: ${msg}`);
+        res.status(500).json({ error: `Failed to create the branch: ${msg}` });
       }
     },
   );

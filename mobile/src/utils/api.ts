@@ -584,6 +584,11 @@ export const api = {
       },
     ),
   getProjectBranches: (projectId: any) => fetchJSON(`/projects/${projectId}/branches`),
+  createProjectBranch: (projectId: any, name: string) =>
+    fetchJSON(`/projects/${projectId}/branches`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
   getSessionGitBranch: (sessionId: any) =>
     fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/git-branch`),
   setSessionWorktreeBranch: (sessionId: any, branch: string | null) =>
