@@ -6,9 +6,10 @@
  * already read (and passed) in an earlier round turns every round into one more
  * fix loop. From round 2 on, a finding that
  *
- *   - sits on lines the commits since the previous round did not touch,
- *   - matches no finding of an earlier round of the run (a repeat means the
- *     earlier finding is unresolved, which stays blocking), and
+ *   - sits on lines the session did not touch since the previous round
+ *     (commits a rebase brought in from the base branch do not count),
+ *   - repeats no unresolved blocker of an earlier round (a finding that never
+ *     blocked, or that a later round approved over, is not one), and
  *   - scores below {@link LATE_FINDING_BLOCKING_SEVERITY},
  *
  * is "late": it stays on the review as a note, but cannot keep the round at
@@ -16,7 +17,7 @@
  * `late-finding-follow-up.ts` files it as a card. Pure module apart from the
  * git read.
  */
-import { lateFindingNote } from './late-finding-note.js';
+import { lateFindingNote, waivedFindingText } from './late-finding-note.js';
 import { laterFindingStillRaises } from './review-history.js';
 import { findingSeverity } from './review-dispute.js';
 
@@ -243,6 +244,11 @@ function touchesChangedLines(f: Spot, changed: ChangedLines): boolean {
   return ranges.some(([a, b]) => a <= end && start <= b);
 }
 
+/** A finding that held its own round at `changes_requested`. */
+function wasBlocking(f: Spot): boolean {
+  return isBlockingScore(f.body) && waivedFindingText(f.body) === null;
+}
+
 /** True when `f` is a new finding on code unchanged since the previous round. */
 export function isLateFinding(
   f: Spot,
@@ -254,7 +260,23 @@ export function isLateFinding(
   const score = findingSeverity(f.body);
   if (score === null || score >= LATE_FINDING_BLOCKING_SEVERITY) return false;
   if (touchesChangedLines(f, changed)) return false;
-  return !priorFindings.some((p) => laterFindingStillRaises(p, f));
+  return !priorFindings.some((p) => wasBlocking(p) && laterFindingStillRaises(p, f));
+}
+
+/**
+ * Findings raised since the run's most recent approval. An approval settles
+ * everything raised up to and including its own round, however many blocked
+ * rounds follow it.
+ */
+export function unsettledFindings<T extends { round: number }>(
+  findings: readonly T[],
+  rounds: ReadonlyArray<{ round: number; verdict: string }>,
+): T[] {
+  const settled = Math.max(
+    0,
+    ...rounds.filter((r) => r.verdict === 'approved').map((r) => r.round),
+  );
+  return findings.filter((f) => f.round > settled);
 }
 
 /**
@@ -266,6 +288,7 @@ export function scopeRoundFindings<T extends Spot>(args: {
   verdict: 'approved' | 'changes_requested';
   threads: readonly T[];
   changed: ChangedLines;
+  /** Findings no later round approved over; see {@link unsettledFindings}. */
   priorFindings: readonly Spot[];
   priorRound: number;
 }): { verdict: 'approved' | 'changes_requested'; threads: T[]; lateCount: number } {
@@ -300,15 +323,48 @@ interface InterRoundDiffArgs {
 }
 
 /**
- * Changed lines between the commit the previous round reviewed and the one
- * this round reviews, or null when git cannot say (missing object, desktop
- * worktree not on this host): the round is then judged unscoped.
+ * Lines the session changed between the commit the previous round reviewed and
+ * the one this round reviews, or null when git cannot say (missing object,
+ * desktop worktree not on this host): the round is then judged unscoped.
  */
 export async function collectInterRoundChangedLines(
-  args: InterRoundDiffArgs,
+  args: InterRoundDiffArgs & { baseSha: string },
 ): Promise<ChangedLines | null> {
-  const diff = await readInterRoundDiff(args);
+  const replayed = await replayOntoCurrentBase(args);
+  const diff = await readInterRoundDiff({ ...args, fromSha: replayed ?? args.fromSha });
   return diff === null ? null : parseChangedLines(diff);
+}
+
+const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/**
+ * The tree `fromSha` would have on the base `toSha` sits on. Diffing from it
+ * leaves out what a rebase brought in from the base. Where the two conflict the
+ * tree holds conflict markers, so the resolution reads as a session change.
+ * Null when git cannot build it (no common history, git older than 2.38); the
+ * plain diff then over-reports changes, which only keeps findings blocking.
+ */
+async function replayOntoCurrentBase(
+  args: InterRoundDiffArgs & { baseSha: string },
+): Promise<string | null> {
+  const opts = { cwd: args.cwd, env: args.env, timeoutMs: 60_000 };
+  try {
+    // The base tip may have moved past the commit this round was rebased onto.
+    const fork = await args.runGit(['merge-base', args.baseSha, args.toSha], opts);
+    const base = fork.stdout.trim();
+    if (!OBJECT_ID.test(base)) return null;
+    const merge = await args
+      .runGit(['merge-tree', '--write-tree', '--no-messages', args.fromSha, base], opts)
+      .catch((err: { code?: unknown; stdout?: unknown }) => {
+        // Exit 1 is a conflicted merge, with the tree still printed.
+        if (err?.code === 1 && typeof err.stdout === 'string') return { stdout: err.stdout };
+        throw err;
+      });
+    const tree = merge.stdout.split('\n', 1)[0]!.trim();
+    return OBJECT_ID.test(tree) ? tree : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

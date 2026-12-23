@@ -85,7 +85,11 @@ import {
   type ReviewFindingCategory,
 } from './review-verdict-block.js';
 import { recordReviewRound, type ReviewHistoryWriteStmts } from './review-history.js';
-import { collectInterRoundChangedLines, scopeRoundFindings } from './review-round-scope.js';
+import {
+  collectInterRoundChangedLines,
+  scopeRoundFindings,
+  unsettledFindings,
+} from './review-round-scope.js';
 import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-infra-stall.js';
 import { isReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { isReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
@@ -380,7 +384,14 @@ export interface ReviewerDispatchDeps {
     // Review history writers. Optional so narrow test fakes still type-check;
     // production passes the full Stmts and history is always recorded.
     Partial<ReviewHistoryWriteStmts> &
-    Partial<Pick<Stmts, 'updateFinalizeRunReviewerDiffOnly' | 'listFinalizeReviewFindingsForRun'>>;
+    Partial<
+      Pick<
+        Stmts,
+        | 'updateFinalizeRunReviewerDiffOnly'
+        | 'listFinalizeReviewRoundsForRun'
+        | 'listFinalizeReviewFindingsForRun'
+      >
+    >;
   broadcast: BroadcastFn;
   /** The reviewer driver. See {@link RunReviewerOnLocalDiff}. */
   runReviewer: RunReviewerOnLocalDiff;
@@ -663,7 +674,7 @@ export async function runReviewerDispatch(
     verdict: coerceEnvironmentOnlyReviewVerdict(result.verdict, sanitised),
   };
   if (result.verdict === 'changes_requested') {
-    const scoped = await scopeToInterRoundDiff(deps, opts, runGit, inputs.headSha, sanitised);
+    const scoped = await scopeToInterRoundDiff(deps, opts, runGit, inputs, sanitised);
     if (scoped) {
       sanitised = scoped.threads;
       result = { ...result, verdict: scoped.verdict };
@@ -761,8 +772,8 @@ export async function runReviewerDispatch(
 }
 
 /**
- * From the second review pass of a run on, a new finding on code the fix
- * commits did not touch is a note rather than a blocker (see
+ * From the second review pass of a run on, a new finding on code the
+ * session did not touch since is a note rather than a blocker (see
  * `review-round-scope.ts`). Returns null when there is no earlier pass with a
  * recorded commit, or git cannot diff the two, so the pass stands as reviewed.
  */
@@ -770,19 +781,21 @@ async function scopeToInterRoundDiff(
   deps: ReviewerDispatchDeps,
   opts: ReviewerDispatchOptions,
   runGit: NonNullable<ReviewerDispatchDeps['runGit']>,
-  headSha: string,
+  { baseSha, headSha }: Pick<ReviewerLocalDiffInputs, 'baseSha' | 'headSha'>,
   threads: ReviewerThreadInput[],
 ): Promise<ReturnType<typeof scopeRoundFindings<ReviewerThreadInput>> | null> {
-  const { getLatestFinalizeReviewRoundForRun, listFinalizeReviewFindingsForRun } = deps.stmts;
-  if (!getLatestFinalizeReviewRoundForRun || !listFinalizeReviewFindingsForRun) return null;
+  const { listFinalizeReviewRoundsForRun, listFinalizeReviewFindingsForRun } = deps.stmts;
+  if (!listFinalizeReviewRoundsForRun || !listFinalizeReviewFindingsForRun) return null;
   let prior: FinalizeReviewRoundRow | undefined;
   let priorFindings: FinalizeReviewFindingRow[];
   try {
-    prior = getLatestFinalizeReviewRoundForRun.get(opts.runId) as
-      | FinalizeReviewRoundRow
-      | undefined;
+    const rounds = listFinalizeReviewRoundsForRun.all(opts.runId) as FinalizeReviewRoundRow[];
+    prior = rounds[rounds.length - 1];
     if (!prior?.head_sha || !headSha) return null;
-    priorFindings = listFinalizeReviewFindingsForRun.all(opts.runId) as FinalizeReviewFindingRow[];
+    priorFindings = unsettledFindings(
+      listFinalizeReviewFindingsForRun.all(opts.runId) as FinalizeReviewFindingRow[],
+      rounds,
+    );
   } catch {
     return null;
   }
@@ -791,6 +804,7 @@ async function scopeToInterRoundDiff(
     env: opts.env,
     fromSha: prior.head_sha,
     toSha: headSha,
+    baseSha,
     runGit,
   });
   if (!changed) return null;
