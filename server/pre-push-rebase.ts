@@ -15,12 +15,15 @@
  * - The tree must be clean when called (we just committed in `auto-git.ts`).
  * - Returns one of four kinds; never throws on git failure (callers must
  *   decide whether a conflict blocks the push or just gets surfaced).
- * - On conflict, ALWAYS issues `git rebase --abort` so the worktree is
- *   restored to the pre-rebase state — never leave the agent's tree in
- *   "rebase in progress" limbo.
+ * - The session's branch is moved only once every commit is replayed. Until
+ *   then the work happens on a detached HEAD, so the branch always holds
+ *   either all of the original commits or all of the replayed ones.
+ * - On failure the original branch is checked out again. When even that cannot
+ *   run, the outcome is `skipped` and a record in the git dir lets the next
+ *   call (see `restoreInterruptedReplay`) finish the job.
  */
 import { execFile } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 
@@ -144,6 +147,74 @@ function isRebaseInProgressOnDisk(cwd: string): boolean {
   );
 }
 
+type RunGitHook = NonNullable<RebaseOntoBaseOptions['runGit']>;
+
+/** Where the worktree was before a replay started. */
+interface ReplayRecord {
+  /** Checked-out branch, or null when HEAD was already detached. */
+  branch: string | null;
+  head: string;
+}
+
+const REPLAY_RECORD_FILE = 'agent-hub-replay.json';
+
+/** The worktree's own git dir, found without running git. */
+function gitDirOf(cwd: string): string | null {
+  const dotGit = path.join(cwd, '.git');
+  try {
+    if (statSync(dotGit).isDirectory()) return dotGit;
+    const target = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
+    return target ? path.resolve(cwd, target) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Checked-out branch, or null when HEAD is detached. Reads the file, runs no git. */
+function checkedOutBranch(gitDir: string): string | null {
+  const head = readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+  return /^ref: refs\/heads\/(.+)$/.exec(head)?.[1] ?? null;
+}
+
+function clearReplayRecord(cwd: string): void {
+  const gitDir = gitDirOf(cwd);
+  if (gitDir) rmSync(path.join(gitDir, REPLAY_RECORD_FILE), { force: true });
+}
+
+/**
+ * Put the worktree back on its branch when a replay by this module was cut
+ * off, whatever step it had reached. Without a record this does nothing: a
+ * rebase or detached HEAD then belongs to the agent or the user.
+ *
+ * The branch itself needs no repair, because a replay never moves it early.
+ * Throws when git cannot do it; the record stays for the next attempt.
+ */
+export async function restoreInterruptedReplay(
+  cwd: string,
+  opts: { env?: NodeJS.ProcessEnv; runGit?: RunGitHook } = {},
+): Promise<void> {
+  const runGit = opts.runGit ?? defaultRunGit;
+  const gitDir = gitDirOf(cwd);
+  if (!gitDir) return;
+  const recordPath = path.join(gitDir, REPLAY_RECORD_FILE);
+  if (!existsSync(recordPath)) return;
+  const record = JSON.parse(readFileSync(recordPath, 'utf8')) as ReplayRecord;
+  const run = (args: string[]) =>
+    runGit(args, { cwd, env: opts.env, timeoutMs: PRE_PUSH_REBASE_TIMEOUT_MS });
+
+  if (
+    existsSync(path.join(gitDir, 'rebase-merge')) ||
+    existsSync(path.join(gitDir, 'rebase-apply'))
+  )
+    await run(['rebase', '--abort']);
+  // On a branch, the replay either never left it or had finished. Forcing a
+  // checkout there could only discard edits made since.
+  if (checkedOutBranch(gitDir) === null) {
+    await run(['checkout', '--force', record.branch ?? record.head, '--']);
+  }
+  rmSync(recordPath, { force: true });
+}
+
 /**
  * Rebase the current branch onto `origin/<baseBranch>` and return a
  * structured outcome.
@@ -155,8 +226,8 @@ function isRebaseInProgressOnDisk(cwd: string): boolean {
  *   3. Compare `HEAD` to merge-base with `origin/<baseBranch>` — if
  *      equal, no commits to fold in: return `noop`.
  *   4. `git rebase origin/<baseBranch>` — on success report `rebased`,
- *      on failure run `git rebase --abort` and return `conflict` with
- *      the rebase stderr/stdout as `detail`.
+ *      on failure restore the branch and return `conflict` with the rebase
+ *      stderr/stdout as `detail`.
  */
 export async function rebaseOntoBase(opts: RebaseOntoBaseOptions): Promise<RebaseOutcome> {
   const { cwd, baseBranch, featureBranch, env, prLog } = opts;
@@ -180,6 +251,16 @@ export async function rebaseOntoBase(opts: RebaseOntoBaseOptions): Promise<Rebas
     // the rebase itself doesn't depend on the feature branch name, and the
     // caller will fall back to a bare `--force-with-lease`.
     prLog?.(`  (feature branch name failed validation — skipping ls-remote)\n`);
+  }
+
+  const skipped = (reason: string): RebaseOutcome =>
+    wantExpectedSha
+      ? { kind: 'skipped', reason, expectedRemoteSha: null }
+      : { kind: 'skipped', reason };
+  try {
+    await restoreInterruptedReplay(cwd, { env, runGit });
+  } catch (err: unknown) {
+    return skipped(`could not undo an interrupted rebase: ${formatGitError(err).split('\n')[0]}`);
   }
 
   // Defensive cleanup: a prior rebase invocation that got SIGTERM'd or
@@ -329,20 +410,61 @@ export async function rebaseOntoBase(opts: RebaseOntoBaseOptions): Promise<Rebas
     /* informational; never block the rebase on this */
   }
 
-  const transplant = await maybeTransplantDefaultBasedBranch({
-    runGit,
-    cwd,
-    env,
-    prLog,
-    baseBranch,
-    defaultBranch,
-    commitsBehind,
-    expectedRemoteSha,
-    wantExpectedSha,
-  });
-  if (transplant) return transplant;
+  try {
+    const gitDir = gitDirOf(cwd);
+    if (!gitDir) return skipped('no git directory');
+    const { stdout } = await runGit(['rev-parse', '--verify', 'HEAD'], {
+      cwd,
+      env,
+      timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
+    });
+    const record: ReplayRecord = { branch: checkedOutBranch(gitDir), head: stdout.trim() };
+    writeFileSync(path.join(gitDir, REPLAY_RECORD_FILE), JSON.stringify(record));
+  } catch (err: unknown) {
+    return skipped(
+      `could not record the branch before rebasing: ${formatGitError(err).split('\n')[0]}`,
+    );
+  }
 
-  // Attempt the rebase. `--empty=drop`: if a branch commit becomes empty against
+  const replay =
+    (await maybeTransplantDefaultBasedBranch({
+      runGit,
+      cwd,
+      env,
+      prLog,
+      baseBranch,
+      defaultBranch,
+    })) ?? (await plainRebase({ runGit, cwd, env, prLog, baseBranch, commitsBehind }));
+
+  if (replay.kind === 'replayed') {
+    clearReplayRecord(cwd);
+    return wantExpectedSha
+      ? { kind: 'rebased', commitsBehind, expectedRemoteSha }
+      : { kind: 'rebased', commitsBehind };
+  }
+  try {
+    await restoreInterruptedReplay(cwd, { env, runGit });
+  } catch (err: unknown) {
+    const why = formatGitError(err).split('\n')[0];
+    prLog?.(`  could not restore the branch: ${why}\n`);
+    return skipped(`rebase failed and the branch could not be checked out again: ${why}`);
+  }
+  return { kind: 'conflict', detail: replay.detail };
+}
+
+type ReplayResult = { kind: 'replayed' } | { kind: 'failed'; detail: string };
+
+interface ReplayArgs {
+  runGit: RunGitHook;
+  cwd: string;
+  env: NodeJS.ProcessEnv | undefined;
+  prLog: ((text: string) => void) | undefined;
+  baseBranch: string;
+}
+
+async function plainRebase(args: ReplayArgs & { commitsBehind: number }): Promise<ReplayResult> {
+  const { runGit, cwd, env, prLog, baseBranch, commitsBehind } = args;
+  // `--empty=drop`: if a branch commit becomes empty against
   // an advanced base (its change already upstream, or a redundant 3-way result),
   // drop it and continue instead of pausing with "no conflicted files (possibly
   // an empty commit)" — which otherwise wedges the rebase and blocks Finalize.
@@ -353,42 +475,15 @@ export async function rebaseOntoBase(opts: RebaseOntoBaseOptions): Promise<Rebas
       env,
       timeoutMs: PRE_PUSH_REBASE_TIMEOUT_MS,
     });
-    return wantExpectedSha
-      ? { kind: 'rebased', commitsBehind, expectedRemoteSha }
-      : { kind: 'rebased', commitsBehind };
+    return { kind: 'replayed' };
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const stderrOut =
-      typeof (err as { stderr?: unknown }).stderr === 'string'
-        ? ((err as { stderr?: string }).stderr as string)
-        : '';
-    const stdoutOut =
-      typeof (err as { stdout?: unknown }).stdout === 'string'
-        ? ((err as { stdout?: string }).stdout as string)
-        : '';
-    const detail = [stderrOut, stdoutOut, msg]
-      .map((s) => (s ?? '').toString().trim())
-      .filter(Boolean)
-      .join('\n');
-
-    // Always abort to unstick the worktree. `git rebase --abort` exits
-    // non-zero when there is no rebase in progress; tolerate that.
     prLog?.(`  rebase failed — aborting\n`);
-    try {
-      await runGit(['rebase', '--abort'], {
-        cwd,
-        env,
-        timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
-      });
-    } catch {
-      /* best-effort */
-    }
-    return { kind: 'conflict', detail };
+    return { kind: 'failed', detail: formatGitError(err) };
   }
 }
 
 async function resolveOriginDefaultBranch(
-  runGit: NonNullable<RebaseOntoBaseOptions['runGit']>,
+  runGit: RunGitHook,
   cwd: string,
   env: NodeJS.ProcessEnv | undefined,
 ): Promise<string | null> {
@@ -406,49 +501,23 @@ async function resolveOriginDefaultBranch(
   }
 }
 
-async function maybeTransplantDefaultBasedBranch(args: {
-  runGit: NonNullable<RebaseOntoBaseOptions['runGit']>;
-  cwd: string;
-  env: NodeJS.ProcessEnv | undefined;
-  prLog: ((text: string) => void) | undefined;
-  baseBranch: string;
-  defaultBranch: string | null;
-  commitsBehind: number;
-  expectedRemoteSha: string | null;
-  wantExpectedSha: boolean;
-}): Promise<RebaseOutcome | null> {
-  const {
-    runGit,
-    cwd,
-    env,
-    prLog,
-    baseBranch,
-    defaultBranch,
-    commitsBehind,
-    expectedRemoteSha,
-    wantExpectedSha,
-  } = args;
+/** Null when the branch carries no default-branch commits, so a plain rebase is right. */
+async function maybeTransplantDefaultBasedBranch(
+  args: ReplayArgs & { defaultBranch: string | null },
+): Promise<ReplayResult | null> {
+  const { runGit, cwd, env, prLog, baseBranch, defaultBranch } = args;
   if (!defaultBranch || defaultBranch === baseBranch || !SAFE_BRANCH_RE.test(defaultBranch)) {
     return null;
   }
+  const run = (gitArgs: string[]) =>
+    runGit(gitArgs, { cwd, env, timeoutMs: PRE_PUSH_REBASE_TIMEOUT_MS });
 
   let regularCount = 0;
   let replayCommits: string[] = [];
   try {
     const [regularRes, replayRes] = await Promise.all([
-      runGit(['rev-list', '--count', 'HEAD', `^origin/${baseBranch}`], {
-        cwd,
-        env,
-        timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
-      }),
-      runGit(
-        ['rev-list', '--reverse', 'HEAD', `^origin/${baseBranch}`, `^origin/${defaultBranch}`],
-        {
-          cwd,
-          env,
-          timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
-        },
-      ),
+      run(['rev-list', '--count', 'HEAD', `^origin/${baseBranch}`]),
+      run(['rev-list', '--reverse', 'HEAD', `^origin/${baseBranch}`, `^origin/${defaultBranch}`]),
     ]);
     regularCount = Number.parseInt(regularRes.stdout.trim(), 10) || 0;
     replayCommits = replayRes.stdout
@@ -465,105 +534,39 @@ async function maybeTransplantDefaultBasedBranch(args: {
     `  detected ${regularCount - replayCommits.length} default-branch commit(s) between HEAD and origin/${baseBranch}; transplanting ${replayCommits.length} session commit(s)\n`,
   );
 
-  let originalHead = '';
   try {
-    const headRes = await runGit(['rev-parse', 'HEAD'], {
-      cwd,
-      env,
-      timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
-    });
-    originalHead = headRes.stdout.trim();
-    await runGit(['reset', '--hard', `origin/${baseBranch}`], {
-      cwd,
-      env,
-      timeoutMs: PRE_PUSH_REBASE_TIMEOUT_MS,
-    });
+    const gitDir = gitDirOf(cwd);
+    if (!gitDir) throw new Error('no git directory');
+    const branch = checkedOutBranch(gitDir);
+    await run(['checkout', '--detach', `origin/${baseBranch}`, '--']);
     for (const commit of replayCommits) {
       try {
-        await runGit(['cherry-pick', commit], {
-          cwd,
-          env,
-          timeoutMs: PRE_PUSH_REBASE_TIMEOUT_MS,
-        });
+        await run(['cherry-pick', commit]);
       } catch (err: unknown) {
-        const unmerged = await listUnmergedFiles(runGit, cwd, env);
-        if (unmerged.length === 0) {
-          await runGit(['cherry-pick', '--skip'], {
-            cwd,
-            env,
-            timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
-          });
-          continue;
-        }
-        const detail = formatGitError(err);
-        prLog?.(`  transplant failed, restoring original HEAD\n`);
-        await abortCherryPick(runGit, cwd, env);
-        if (originalHead) {
-          await runGit(['reset', '--hard', originalHead], {
-            cwd,
-            env,
-            timeoutMs: PRE_PUSH_REBASE_TIMEOUT_MS,
-          });
-        }
-        return { kind: 'conflict', detail };
+        // A commit whose change is already on the base stops here with nothing
+        // staged, and is dropped. Any other stop means the commit was not
+        // replayed: skipping it would lose it.
+        if (!(await stoppedOnEmptyPick(run, gitDir))) throw err;
+        await run(['cherry-pick', '--skip']);
       }
     }
-    return wantExpectedSha
-      ? { kind: 'rebased', commitsBehind, expectedRemoteSha }
-      : { kind: 'rebased', commitsBehind };
+    // The only step that moves the branch.
+    if (branch) await run(['checkout', '-B', branch]);
+    return { kind: 'replayed' };
   } catch (err: unknown) {
-    const detail = formatGitError(err);
     prLog?.(`  transplant failed, restoring original HEAD\n`);
-    await abortCherryPick(runGit, cwd, env);
-    if (originalHead) {
-      try {
-        await runGit(['reset', '--hard', originalHead], {
-          cwd,
-          env,
-          timeoutMs: PRE_PUSH_REBASE_TIMEOUT_MS,
-        });
-      } catch {
-        /* best-effort */
-      }
-    }
-    return { kind: 'conflict', detail };
+    return { kind: 'failed', detail: formatGitError(err) };
   }
 }
 
-async function listUnmergedFiles(
-  runGit: NonNullable<RebaseOntoBaseOptions['runGit']>,
-  cwd: string,
-  env: NodeJS.ProcessEnv | undefined,
-): Promise<string[]> {
-  try {
-    const { stdout } = await runGit(['diff', '--name-only', '--diff-filter=U'], {
-      cwd,
-      env,
-      timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
-    });
-    return stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-async function abortCherryPick(
-  runGit: NonNullable<RebaseOntoBaseOptions['runGit']>,
-  cwd: string,
-  env: NodeJS.ProcessEnv | undefined,
-): Promise<void> {
-  try {
-    await runGit(['cherry-pick', '--abort'], {
-      cwd,
-      env,
-      timeoutMs: PRE_PUSH_FETCH_TIMEOUT_MS,
-    });
-  } catch {
-    /* best-effort */
-  }
+/** Throws or answers false when git cannot confirm that index and tree match HEAD. */
+async function stoppedOnEmptyPick(
+  run: (args: string[]) => Promise<GitRunResult>,
+  gitDir: string,
+): Promise<boolean> {
+  if (!existsSync(path.join(gitDir, 'CHERRY_PICK_HEAD'))) return false;
+  const { stdout } = await run(['status', '--porcelain', '--untracked-files=no']);
+  return stdout.trim() === '';
 }
 
 function formatGitError(err: unknown): string {
@@ -583,7 +586,7 @@ function formatGitError(err: unknown): string {
 }
 
 async function ensureGitCommitterIdentity(
-  runGit: NonNullable<RebaseOntoBaseOptions['runGit']>,
+  runGit: RunGitHook,
   cwd: string,
   env: NodeJS.ProcessEnv | undefined,
   prLog: ((text: string) => void) | undefined,
@@ -615,7 +618,7 @@ async function ensureGitCommitterIdentity(
 }
 
 async function hasGitConfigValue(
-  runGit: NonNullable<RebaseOntoBaseOptions['runGit']>,
+  runGit: RunGitHook,
   cwd: string,
   env: NodeJS.ProcessEnv | undefined,
   key: 'user.name' | 'user.email',

@@ -1,5 +1,32 @@
 #!/bin/sh
 # Shared Finalize direct-ship gate for spawn PATH wrappers (git push, gh pr create).
+
+# Called by each shim before it runs anything: _guard_enter <name> <real binary>
+# Exits when running the "real" binary would only reach a guard again. A guard
+# that calls a guard never ends, and the chain takes every process slot in the
+# container. Uses shell builtins only, since it runs on every git call.
+_guard_enter() {
+  _real="$2"
+  case "$_real" in
+    */*) ;;
+    *) _real=$(command -v "$_real") ;;
+  esac
+  if [ -f "${_real%/*}/_finalize-ship-gate.sh" ]; then
+    echo "error: $1 guard: the configured real $1 ($2) is itself an Agent Hub guard. Refusing to call it, because it would loop forever." >&2
+    exit 126
+  fi
+  # Hooks and scripts may nest guards a few levels. The cap stops loops the
+  # check above cannot see, such as another wrapper that finds $1 on PATH.
+  case "${AGENT_HUB_GUARD_DEPTH:-0}" in
+    [0-7]) AGENT_HUB_GUARD_DEPTH=$((${AGENT_HUB_GUARD_DEPTH:-0} + 1)) ;;
+    *)
+      echo "error: $1 guard: nested ${AGENT_HUB_GUARD_DEPTH} levels deep, refusing to continue. Something named $1 on PATH is calling the guard back." >&2
+      exit 126
+      ;;
+  esac
+  export AGENT_HUB_GUARD_DEPTH
+}
+
 _finalize_direct_ship_gate() {
   _cmd_name="$1"
   # Both actions ship through Finalize, including updates to existing PRs.

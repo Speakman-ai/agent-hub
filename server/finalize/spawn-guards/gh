@@ -15,6 +15,7 @@ GUARD_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$GUARD_DIR/_finalize-ship-gate.sh"
 
 REAL_GH="${AGENT_HUB_REAL_GH:-gh}"
+_guard_enter gh "$REAL_GH"
 
 if [ -z "${AGENT_HUB_SESSION_ID:-}" ] || [ "${AGENT_HUB_NO_GUARDRAILS:-}" = "1" ]; then
   exec "$REAL_GH" "$@"
