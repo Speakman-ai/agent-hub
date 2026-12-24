@@ -133,6 +133,10 @@ export const SessionComponent = registerComponent(
       created_at: z.string(),
       updated_at: z.string(),
       owner_user_id: z.string().nullable().optional(),
+      owner_name: z.string().nullable().optional().openapi({
+        description:
+          "The owner's username. Only on `GET /api/agents/{agentId}/sessions?owner=all` for callers who may list every user's sessions.",
+      }),
       orchestration_phase: z.string().nullable().optional(),
       orchestration_meta: z.string().nullable().optional(),
       max_turns: z.number().int().optional(),
@@ -710,12 +714,18 @@ registerPath({
   method: 'get',
   path: '/api/agents/{agentId}/sessions',
   tags: ['Sessions'],
-  summary: 'List sessions for an agent (owner-filtered)',
+  summary: 'List sessions for an agent',
   description:
-    'Returns only sessions the caller owns. Pre-Phase-4 NULL-owner rows fall through to org-owner ownership.',
-  request: { params: agentIdParams },
+    "By default returns the live sidebar sessions the caller owns. With `owner=all`, org Admins/Owners and the break-glass API key get every user's sessions for the agent, including archived (`deleted_at` set), worker and hidden sessions, each with `owner_name`. Other callers passing `owner=all` still get only their own.",
+  request: {
+    params: agentIdParams,
+    query: z.object({
+      owner: z.enum(['own', 'all']).optional().openapi({ description: 'Defaults to `own`.' }),
+    }),
+  },
   responses: {
     200: { description: 'Array of sessions.', content: jsonContent(z.array(SessionComponent)) },
+    400: errorResponse('`invalid_owner`: `owner` is neither `own` nor `all`.'),
   },
 });
 

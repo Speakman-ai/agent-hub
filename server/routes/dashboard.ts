@@ -13,7 +13,7 @@ import { bareRepoPath, hostedRepoExists, isAgentHubHosted } from '../native-pr/h
 import { reviewDecisionFor } from '../native-pr/review-decision.js';
 import { mapWithConcurrency } from '../git-host/recent-pushes.js';
 import { computeSessionState } from '../session-state.js';
-import { getUserById } from '../users-store.js';
+import { createOwnerNameResolver } from '../session-ownership.js';
 import { isHubAssistantAgentId } from '../../shared/utils/hub.js';
 import { isWikiDocSessionName } from '../wiki-doc-session.js';
 import { organizationChatAgentIds } from '../organization-chat-sessions.js';
@@ -299,21 +299,7 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
       updated_at: string;
     }>;
 
-    // Cache owner lookups — many sessions share an owner and getUserById hits
-    // the shared orgs DB on each call.
-    const ownerNameCache = new Map<string, string | null>();
-    const resolveOwnerName = (ownerId: string | null): string | null => {
-      if (!ownerId) return null;
-      if (ownerNameCache.has(ownerId)) return ownerNameCache.get(ownerId) ?? null;
-      let name: string | null = null;
-      try {
-        name = getUserById(ownerId)?.username ?? null;
-      } catch {
-        name = null;
-      }
-      ownerNameCache.set(ownerId, name);
-      return name;
-    };
+    const resolveOwnerName = createOwnerNameResolver();
 
     const activeSessionsResolved = candidateSessionRows
       // Drop orphaned/cross-org rows, then cheaply pre-exclude merged sessions.

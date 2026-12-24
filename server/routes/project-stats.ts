@@ -45,7 +45,11 @@ import {
   OUTCOME_TOP_N,
 } from '../finalize/outcomes-report.js';
 import type { AuthenticatedRequest } from '../auth.js';
-import { callerCanReadAllSessions, resolveOwnerUserId } from '../session-ownership.js';
+import {
+  callerCanReadAllSessions,
+  createOwnerNameResolver,
+  resolveOwnerUserId,
+} from '../session-ownership.js';
 
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
@@ -406,9 +410,15 @@ registerPath({
 const OutcomeRunSchema = z.object({
   run_id: z.string(),
   session_id: z.string().nullable(),
+  session_name: z.string().nullable().openapi({
+    description: 'Null for a run with no session, or once the session row has been purged.',
+  }),
   session_owner_user_id: z.string().nullable().openapi({
     description:
       'Owner of the session the run finalized. Null for a run with no session or an unowned session.',
+  }),
+  session_owner_name: z.string().nullable().openapi({
+    description: "The owner's username, or null when there is no owner or the user is unknown.",
   }),
   agent_id: z.string().nullable(),
   card_id: z.string().nullable(),
@@ -422,6 +432,18 @@ const OutcomeRunSchema = z.object({
   reviewer_verdict: z.string().nullable(),
   failure_reason: z.string().nullable(),
   fix_round_count: z.number().int().nullable(),
+  review_rounds: z
+    .array(
+      z.object({
+        round: z.number().int(),
+        verdict: z.string(),
+        finding_count: z.number().int(),
+        created_at: z.number().int().openapi({ description: 'Unix ms.' }),
+      }),
+    )
+    .openapi({
+      description: 'Every reviewer pass of the run, first round first. Empty when none ran.',
+    }),
   started_at: z.number().int().nullable().openapi({ description: 'Unix ms.' }),
   ended_at: z.number().int().nullable().openapi({ description: 'Unix ms.' }),
   completed_at: z.number().int().openapi({ description: 'Unix ms the outcome was recorded.' }),
@@ -449,7 +471,7 @@ registerPath({
   tags: ['Projects'],
   summary: 'Finalize runs in a window, one row per run',
   description: [
-    'Lists the runs behind `/outcomes` newest first, each with its session, session owner, agent, outcome, fix rounds and timestamps.',
+    'Lists the runs behind `/outcomes` newest first, each with its session, session owner, agent, outcome, fix rounds, reviewer verdict per round and timestamps.',
     '',
     'Org Admins/Owners and the break-glass API key see every run, and can read each listed session through `/api/sessions/{sessionId}/messages`. Other callers see only runs of sessions they own.',
   ].join('\n'),
@@ -642,6 +664,7 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
         outcome,
         limit,
       });
+      const ownerName = createOwnerNameResolver();
       res.json({
         project_id: project.id,
         range: {
@@ -652,7 +675,10 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
         },
         scope: seeAll ? 'all' : 'own',
         truncated,
-        runs,
+        runs: runs.map((run) => ({
+          ...run,
+          session_owner_name: ownerName(run.session_owner_user_id),
+        })),
       });
     } catch (err) {
       res.status(500).json({

@@ -293,9 +293,18 @@ export function classifyRunOutcome(
   return 'failed';
 }
 
+export interface OutcomeReviewRound {
+  round: number;
+  verdict: string;
+  finding_count: number;
+  /** Unix ms the round's verdict was recorded. */
+  created_at: number;
+}
+
 export interface OutcomeRunRow {
   run_id: string;
   session_id: string | null;
+  session_name: string | null;
   session_owner_user_id: string | null;
   agent_id: string | null;
   card_id: string | null;
@@ -306,6 +315,8 @@ export interface OutcomeRunRow {
   reviewer_verdict: string | null;
   failure_reason: string | null;
   fix_round_count: number | null;
+  /** Every reviewer pass of the run, first round first; empty when none was recorded. */
+  review_rounds: OutcomeReviewRound[];
   started_at: number | null;
   ended_at: number | null;
   completed_at: number;
@@ -325,13 +336,35 @@ const OUTCOME_SQL = `CASE
     ELSE 'failed'
   END`;
 
+function loadReviewRounds(
+  db: Database.Database,
+  runIds: readonly string[],
+): Map<string, OutcomeReviewRound[]> {
+  const byRun = new Map<string, OutcomeReviewRound[]>();
+  if (runIds.length === 0) return byRun;
+  const rows = db
+    .prepare(
+      `SELECT run_id, round, verdict, finding_count, created_at
+         FROM finalize_review_rounds
+        WHERE run_id IN (SELECT value FROM json_each(?))
+        ORDER BY run_id, round`,
+    )
+    .all(JSON.stringify(runIds)) as Array<OutcomeReviewRound & { run_id: string }>;
+  for (const { run_id, ...round } of rows) {
+    const rounds = byRun.get(run_id);
+    if (rounds) rounds.push(round);
+    else byRun.set(run_id, [round]);
+  }
+  return byRun;
+}
+
 /**
  * One row per outcome-ledger run in `[fromMs, toMs)`, newest first.
  * `ownerUserId` set to a string keeps only runs whose session that user owns;
  * `null` keeps none (callers pass it for an anonymous non-admin); omitted
  * lists every run. Dedup (newest row of a run wins), the outcome filter and the
- * limit all run in SQL, so the query returns at most `limit + 1` rows; the
- * extra row only reports truncation.
+ * limit all run in SQL, so the run query returns at most `limit + 1` rows; the
+ * extra row only reports truncation. Review rounds are read for the listed runs.
  */
 export function loadOutcomeRuns(
   db: Database.Database,
@@ -370,7 +403,7 @@ export function loadOutcomeRuns(
   params.push(limit + 1);
   const rows = db
     .prepare(
-      `SELECT m.run_id, m.session_id, s.owner_user_id AS session_owner_user_id,
+      `SELECT m.run_id, m.session_id, s.name AS session_name, s.owner_user_id AS session_owner_user_id,
               m.agent_id, r.card_id, r.branch, r.pr_url,
               ${OUTCOME_SQL} AS outcome,
               m.final_status, m.reviewer_verdict, m.failure_reason, m.fix_round_count,
@@ -391,7 +424,15 @@ export function loadOutcomeRuns(
         ORDER BY m.observed_at DESC, m.id DESC
         LIMIT ?`,
     )
-    .all(...params) as OutcomeRunRow[];
+    .all(...params) as Array<Omit<OutcomeRunRow, 'review_rounds'>>;
   const truncated = rows.length > limit;
-  return { runs: truncated ? rows.slice(0, limit) : rows, truncated };
+  const listed = truncated ? rows.slice(0, limit) : rows;
+  const rounds = loadReviewRounds(
+    db,
+    listed.map((r) => r.run_id),
+  );
+  return {
+    runs: listed.map((r) => ({ ...r, review_rounds: rounds.get(r.run_id) ?? [] })),
+    truncated,
+  };
 }
