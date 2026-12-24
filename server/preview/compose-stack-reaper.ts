@@ -24,6 +24,9 @@
  *   - **boot + periodic sweep** → every `session-<id8>` stack whose session is
  *     archived or no longer exists, volumes included.
  *
+ * Volumes of a stopped preview whose session is still open are handled by
+ * `unused-volume-reaper.ts`.
+ *
  * Only Hub-shaped names (`session-<8 hex>`) are ever reaped. A project that
  * sets its own `COMPOSE_PROJECT_NAME` (typically a static name shared by every
  * session) opts out — reaping a shared name from one session would tear down
@@ -95,7 +98,7 @@ function parseLines(stdout: string): string[] {
  * through Go's `json` function: a tab or newline inside a value is escaped
  * instead of splitting it into another field or row.
  */
-function jsonRowFormat(idField: '.ID' | '.Name', label: string): string {
+export function jsonRowFormat(idField: '.ID' | '.Name', label: string): string {
   return `{"id":{{json ${idField}}},"label":{{json (.Label "${label}")}}}`;
 }
 
@@ -105,7 +108,7 @@ interface LabelRow {
 }
 
 /** Rows printed with `jsonRowFormat`; a line that does not decode is skipped. */
-function parseLabelRows(stdout: string): LabelRow[] {
+export function parseLabelRows(stdout: string): LabelRow[] {
   const rows: LabelRow[] = [];
   for (const line of parseLines(stdout)) {
     try {

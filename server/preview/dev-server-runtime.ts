@@ -528,6 +528,8 @@ export class DevServerRuntime {
   private readonly logger: NonNullable<DevServerRuntimeDeps['logger']>;
 
   private readonly active = new Map<string, ActiveDevServer>();
+  /** Preview starts this process has admitted, by compose project name. */
+  private readonly previewStarts = new Map<string, number>();
   private readonly sessionLocks = new Map<string, Promise<unknown>>();
 
   constructor(deps: DevServerRuntimeDeps) {
@@ -1288,7 +1290,18 @@ export class DevServerRuntime {
          VALUES (?, ?, ?, 'starting', ?)`,
       )
       .run(groupId, sessionId, projectId, DEV_SERVER_RUNTIME_KIND);
+    const composeProject = composeProjectNameForSession(sessionId);
+    this.previewStarts.set(composeProject, this.getPreviewStartCount(composeProject) + 1);
     return true;
+  }
+
+  /**
+   * How many previews have started under this compose project since boot. A
+   * changed count tells a periodic observer that a preview ran in between, even
+   * when it started and stopped without ever being seen running.
+   */
+  getPreviewStartCount(composeProject: string): number {
+    return this.previewStarts.get(composeProject) ?? 0;
   }
 
   // Internals
