@@ -7,6 +7,7 @@ import type { AppConfig } from './types.js';
 function makeConfig(): AppConfig {
   return {
     port: 3051,
+    albIdleTimeoutSeconds: 300,
     host: '0.0.0.0',
     claudeBin: '/usr/local/bin/claude',
     cursorBin: '/usr/local/bin/agent',
