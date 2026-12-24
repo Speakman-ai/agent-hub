@@ -1122,6 +1122,19 @@ describe('DevServerRuntime lifecycle', () => {
     expect(h.envs.every((env) => env.disposed)).toBe(true);
   });
 
+  it('counts each preview start, and keeps the count after the preview stops', async () => {
+    const h = makeHarness();
+    const sessionId = 'dfcb608c-d8ba-479f-8d60-5b9bc6f34c86';
+    const count = () => h.runtime.getPreviewStartCount('session-dfcb608c');
+    expect(count()).toBe(0);
+    const first = await h.runtime.start(sessionId, makeProject(), '/wt');
+    expect(count()).toBe(1);
+    await h.runtime.stop(first.devServerId);
+    expect(count()).toBe(1);
+    await h.runtime.start(sessionId, makeProject(), '/wt');
+    expect(count()).toBe(2);
+  });
+
   it('reap sheds over-cap ready stacks (LRU) that outlived a restart / cap change', async () => {
     // Start-time admission control cannot produce an over-cap set on its own, so
     // the reap-time cap is the backstop for rows that survived a Hub restart or a

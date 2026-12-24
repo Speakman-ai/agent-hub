@@ -127,6 +127,11 @@ import {
   sweepOrphanedComposeStacks,
   sweepSessionLabelledResources,
 } from './preview/compose-stack-reaper.js';
+import {
+  createUnusedVolumeReaper,
+  makePreviewSessionUsageLookup,
+  readDockerDiskUsedPercent,
+} from './preview/unused-volume-reaper.js';
 import { SessionEnvManager, type SessionEnvEnsureOpts } from './session-env/session-env-manager.js';
 import { allocateEphemeralHostPort } from './session-env/ephemeral-host-port.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from './session-env/worktree-io.js';
@@ -2611,6 +2616,12 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
         composeSweepRunning = false;
       }
     };
+    const reapUnusedPreviewVolumes = createUnusedVolumeReaper({
+      run: runDockerCommand,
+      getUsage: makePreviewSessionUsageLookup(getDb()),
+      getStartCount: (composeProject) => devServerRuntime.getPreviewStartCount(composeProject),
+      diskUsedPercent: () => readDockerDiskUsedPercent(runDockerCommand),
+    });
     const sweepDockerLeftovers = async () => {
       const isSessionLive = makeSessionLivenessCheck(getDb());
       await sweepOrphanedComposeStacks({ run: runDockerCommand, isSessionLive }).catch((err) => {
@@ -2618,6 +2629,9 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
       });
       await sweepSessionLabelledResources({ run: runDockerCommand, isSessionLive }).catch((err) => {
         console.warn('[session-label-reaper] sweep failed:', (err as Error).message);
+      });
+      await reapUnusedPreviewVolumes().catch((err) => {
+        console.warn('[preview-volume-reaper] sweep failed:', (err as Error).message);
       });
     };
     void sweepComposeStacks();
