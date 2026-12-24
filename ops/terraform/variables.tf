@@ -357,7 +357,7 @@ variable "agent_hub_target_port" {
 }
 
 variable "alb_idle_timeout" {
-  description = "ALB idle timeout in seconds (raise for long-lived WebSocket streams; max 4000)."
+  description = "ALB idle timeout in seconds (raise for long-lived WebSocket streams; max 4000). Injected as AGENT_HUB_ALB_IDLE_TIMEOUT_SECONDS so the Hub keeps idle connections open longer than the ALB does; keep the default equal to DEFAULT_ALB_IDLE_TIMEOUT_SECONDS in server/http-keep-alive.ts."
   type        = number
   default     = 300
 }

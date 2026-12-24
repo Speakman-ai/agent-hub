@@ -14,6 +14,7 @@ import {
   mergePaths,
 } from './shell-path.js';
 import { getActualPort } from './server-port.js';
+import { resolveAlbIdleTimeoutSeconds } from './http-keep-alive.js';
 import { ensurePerUserHome } from './per-user-home.js';
 import { ensureHostCliHome } from './host-cli-home.js';
 import { isLocalBundledServer } from './local-mode.js';
@@ -812,6 +813,9 @@ const config: AppConfig = {
   ),
   desktopWorkerSessionCap: resolveDesktopWorkerSessionCap(
     process.env.AGENT_HUB_DESKTOP_WORKER_SESSION_CAP ?? fileConfig.desktopWorkerSessionCap,
+  ),
+  albIdleTimeoutSeconds: resolveAlbIdleTimeoutSeconds(
+    process.env.AGENT_HUB_ALB_IDLE_TIMEOUT_SECONDS ?? fileConfig.albIdleTimeoutSeconds,
   ),
 
   // DB statement instrumentation (Phase 1 async-DB epic)

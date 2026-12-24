@@ -7,6 +7,7 @@ import express from 'express';
 import { startEmbeddingMaintenance } from './wiki-embeddings.js';
 import type { Request, Response, NextFunction } from 'express';
 import { createServer } from 'http';
+import { applyKeepAliveTimeout } from './http-keep-alive.js';
 import createWebSocket from './websocket.js';
 import cors from 'cors';
 import { EXPO_WEB_DEV_PORT, corsOptions, getAllowedOrigins } from './cors-config.js';
@@ -3482,6 +3483,7 @@ app.use(createSlackInboxRoutes(routeDeps));
 app.use(createGoogleChatAccountRoutes(routeDeps));
 
 const server = createServer(app);
+applyKeepAliveTimeout(server, config.albIdleTimeoutSeconds);
 // Desktop app: Host, Origin and pairing checks on every WebSocket upgrade,
 // before any upgrade listener (chat, terminal, screencast, preview, runner).
 if (LOCAL_MODE) {

@@ -102,6 +102,7 @@ locals {
     [
       "NODE_ENV=production",
       "AGENT_HUB_PORT=${tostring(var.agent_hub_target_port)}",
+      "AGENT_HUB_ALB_IDLE_TIMEOUT_SECONDS=${tostring(var.alb_idle_timeout)}",
     ],
     local.agent_hub_trust_proxy_hops > 0 ? [
       "TRUST_PROXY=${tostring(local.agent_hub_trust_proxy_hops)}",
@@ -148,6 +149,7 @@ locals {
       "NODE_ENV=production",
       "AGENT_HUB_DATA_DIR=/data",
       "AGENT_HUB_PORT=${tostring(var.agent_hub_target_port)}",
+      "AGENT_HUB_ALB_IDLE_TIMEOUT_SECONDS=${tostring(var.alb_idle_timeout)}",
       "AGENT_HUB_HOST=0.0.0.0",
       "AGENT_HUB_PUBLIC_URL=${local.docker_public_url_value}",
     ],
@@ -244,6 +246,7 @@ locals {
     "NODE_ENV",
     "AGENT_HUB_DATA_DIR",
     "AGENT_HUB_PORT",
+    "AGENT_HUB_ALB_IDLE_TIMEOUT_SECONDS",
     "AGENT_HUB_HOST",
     "AGENT_HUB_PUBLIC_URL",
     "TRUST_PROXY",

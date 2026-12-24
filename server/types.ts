@@ -4880,6 +4880,13 @@ export interface AppConfig {
    */
   desktopWorkerSessionCap?: number;
   /**
+   * Idle timeout of the load balancer in front of the Hub, in seconds. The
+   * HTTP server keeps idle connections open slightly longer than this. Env:
+   * `AGENT_HUB_ALB_IDLE_TIMEOUT_SECONDS`; config.json: `albIdleTimeoutSeconds`.
+   * Default 300, matching `alb_idle_timeout` in ops/terraform/variables.tf.
+   */
+  albIdleTimeoutSeconds: number;
+  /**
    * Phase-1 async-DB instrumentation. When `enabled` is true at boot, every
    * prepared statement is wrapped to time its `run`/`get`/`all` calls
    * (`iterate` is intentionally not timed — it returns a lazy iterator);

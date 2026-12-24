@@ -5,6 +5,7 @@ export type SettingsScope = 'hub' | 'project' | 'computer';
 /** Ownership, independent of the host currently executing a session. */
 export const CONFIG_KEY_SCOPES = {
   port: 'hub',
+  albIdleTimeoutSeconds: 'hub',
   host: 'hub',
   claudeBin: 'computer',
   cursorBin: 'computer',
