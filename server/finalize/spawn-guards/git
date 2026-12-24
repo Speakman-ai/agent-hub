@@ -26,6 +26,7 @@ GUARD_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$GUARD_DIR/_finalize-ship-gate.sh"
 
 REAL_GIT="${AGENT_HUB_REAL_GIT:-git}"
+_guard_enter git "$REAL_GIT"
 
 _protect=0
 if [ "${AGENT_HUB_PROTECT_SESSION_BRANCH:-}" = "1" ] && [ "${AGENT_HUB_ALLOW_BRANCH_OPS:-}" != "1" ]; then

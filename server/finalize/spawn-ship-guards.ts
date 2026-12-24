@@ -10,10 +10,21 @@ import { hubGitBaseUrls } from '../git-host/hosted-remote.js';
 export const BLOCK_GIT_WRITES_ENV = 'AGENT_HUB_BLOCK_GIT_WRITES';
 
 const GUARD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'spawn-guards');
+/** Sourced by every shim, so it sits in every guard directory. The shims test for it too. */
+const GUARD_MARKER_FILE = '_finalize-ship-gate.sh';
 
-function resolveRealBinary(binaryName: string, pathEnv: string, skipDir: string): string {
+/**
+ * Any Hub's guard directory, not only this checkout's: a server started from a
+ * session worktree inherits the outer Hub's guard on PATH, and taking that for
+ * the real git makes the shims call each other without end.
+ */
+function isGuardDir(dir: string): boolean {
+  return dir === GUARD_DIR || existsSync(path.join(dir, GUARD_MARKER_FILE));
+}
+
+function resolveRealBinary(binaryName: string, pathEnv: string): string {
   for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir || dir === skipDir) continue;
+    if (!dir || isGuardDir(dir)) continue;
     const candidate = path.join(dir, binaryName);
     if (existsSync(candidate)) return candidate;
   }
@@ -44,8 +55,8 @@ export function applySessionGitGuards(
   opts: { noGuardrails?: boolean; blockGitWrites?: boolean } = {},
 ): void {
   const pathBefore = env.PATH ?? process.env.PATH ?? '';
-  env.AGENT_HUB_REAL_GIT = resolveRealBinary('git', pathBefore, GUARD_DIR);
-  env.AGENT_HUB_REAL_GH = resolveRealBinary('gh', pathBefore, GUARD_DIR);
+  env.AGENT_HUB_REAL_GIT = resolveRealBinary('git', pathBefore);
+  env.AGENT_HUB_REAL_GH = resolveRealBinary('gh', pathBefore);
   // Where this Hub serves git, so the gh shim can tell a Hub-hosted origin
   // from an unrelated host with the same /git/<id>.git path.
   env.AGENT_HUB_GIT_HOST_ROOT = gitHostRootDir();

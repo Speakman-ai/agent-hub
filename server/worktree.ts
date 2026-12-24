@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { execFile, exec } from 'child_process';
 import { promisify } from 'util';
 import {
@@ -38,7 +39,11 @@ import {
 } from './clone-url-auth.js';
 import { gitAuthArgsForGithubPat, resolveUserGithubToken } from './skill-credentials-github.js';
 import { resolveOAuthAppCredentials } from './spawn-github-credentials.js';
-import { rebaseOntoBase } from './pre-push-rebase.js';
+import {
+  rebaseOntoBase,
+  restoreInterruptedReplay,
+  type RebaseOntoBaseOptions,
+} from './pre-push-rebase.js';
 import { CURSOR_HUB_SESSION_RULE_GLOB } from './spawn-prompt-payload.js';
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
 
@@ -568,19 +573,151 @@ interface RunGitOptions {
  * try/catch (mirrors the previous `execSync` + try/catch shape).
  */
 async function runGit(args: string[], opts: RunGitOptions = {}): Promise<string> {
-  const { stdout } = await execFileP('git', args, {
-    cwd: opts.cwd,
-    env: gitEnv(),
-    timeout: opts.timeoutMs ?? SHORT_GIT_TIMEOUT_MS,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  return stdout.toString().trim();
+  try {
+    const { stdout } = await execFileP('git', args, {
+      cwd: opts.cwd,
+      env: gitEnv(),
+      timeout: opts.timeoutMs ?? SHORT_GIT_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return stdout.toString().trim();
+  } catch (err: unknown) {
+    noteHostExhaustion(err);
+    throw err;
+  }
 }
 
+/**
+ * The host could not start or finish a command (no processes, no memory), so
+ * provisioning stopped. Nothing is wrong with the project or the session: the
+ * same call can succeed a minute later, and callers must not record a lasting
+ * failure for it.
+ */
+export class HostExhaustedError extends Error {
+  constructor(detail: string) {
+    super(`The host is out of processes or memory, try again shortly: ${detail}`);
+    this.name = 'HostExhaustedError';
+  }
+}
+
+/**
+ * Whether any command of the current provisioning call hit host exhaustion.
+ * Recorded where commands run, because many helpers between there and the
+ * fallback decision swallow the error or reduce it to a message.
+ */
+const hostExhaustionScope = new AsyncLocalStorage<{ exhausted: boolean }>();
+
+const EXHAUSTION_CODES = new Set(['EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE']);
+const EXHAUSTION_OUTPUT =
+  /(?:cannot|can't|unable to) fork|fork: retry|resource temporarily unavailable|cannot allocate memory|out of memory|\bspawn\b.*\b(?:EAGAIN|ENOMEM|EMFILE|ENFILE)\b/i;
+
+/**
+ * Our own timeouts (`killed`) do not count: a clone or install that is simply
+ * too slow would time out again on every retry.
+ */
+function isHostExhaustion(err: unknown): boolean {
+  const e = err as {
+    code?: string | number;
+    killed?: boolean;
+    signal?: string | null;
+    stderr?: string | Buffer;
+    message?: string;
+  } | null;
+  if (EXHAUSTION_CODES.has(String(e?.code))) return true;
+  if (e?.signal && !e.killed) return true;
+  return EXHAUSTION_OUTPUT.test(String(e?.stderr || e?.message || ''));
+}
+
+/** Record `err` for the current provisioning call when it is host exhaustion. */
+function noteHostExhaustion(err: unknown): boolean {
+  const exhausted = isHostExhaustion(err);
+  if (exhausted) markHostExhausted();
+  return exhausted;
+}
+
+function markHostExhausted(): void {
+  const scope = hostExhaustionScope.getStore();
+  if (scope) scope.exhausted = true;
+}
+
+function hostExhausted(): boolean {
+  return hostExhaustionScope.getStore()?.exhausted === true;
+}
+
+/** `detail` reaches the chat, so secrets must already be redacted from it. */
+function throwIfHostExhausted(detail: string): void {
+  if (hostExhausted()) throw new HostExhaustedError(detail);
+}
+
+/**
+ * The one place that decides how a provisioning call ends. Reuse, fresh clone
+ * and every fallback return through here, so none of them can report success
+ * (a stale or half set up workspace, or the shared checkout) after a command
+ * could not run. Checks elsewhere only stop side effects that cannot be undone
+ * once made: a lasting failure report, a recorded worktree, a rebase.
+ */
+async function runProvisioning<T>(provision: () => Promise<T>): Promise<T> {
+  return hostExhaustionScope.run({ exhausted: false }, async () => {
+    let result: T;
+    try {
+      result = await provision();
+    } catch (err: unknown) {
+      if (err instanceof HostExhaustedError || !hostExhausted()) throw err;
+      throw new HostExhaustedError(
+        redactAuthHeader(err instanceof Error ? err.message : String(err)),
+      );
+    }
+    throwIfHostExhausted('workspace setup was interrupted');
+    return result;
+  });
+}
+
+/**
+ * Git could not say whether a directory is a repository. The directory may
+ * well be a healthy checkout, so it must never be deleted on this error.
+ */
+export class GitProbeError extends Error {
+  constructor(dir: string, detail: string) {
+    super(`Could not check whether ${dir} is a git repo, leaving it untouched: ${detail}`);
+    this.name = 'GitProbeError';
+  }
+}
+
+/**
+ * Whether `dir` is a git repo, as answered by git itself. `false` only when
+ * git ran and said "not a git repository"; any other failure (git could not
+ * be started, was killed, refused the directory) throws {@link GitProbeError}.
+ * Use this, not {@link isGitRepo}, wherever `false` leads to a delete.
+ */
+export async function probeGitRepo(dir: string): Promise<boolean> {
+  try {
+    await execFileP('git', ['rev-parse', '--git-dir'], {
+      cwd: dir,
+      // The verdict is read from git's message, so it must not be translated.
+      env: { ...gitEnv(), LC_ALL: 'C' },
+      timeout: SHORT_GIT_TIMEOUT_MS,
+    });
+    return true;
+  } catch (err: unknown) {
+    const e = err as {
+      code?: string | number;
+      killed?: boolean;
+      stderr?: string | Buffer;
+      message?: string;
+    };
+    const stderr = String(e.stderr ?? '').trim();
+    if (e.code === 128 && /^fatal: not a git repository/m.test(stderr)) return false;
+    // This local lookup takes milliseconds, so a timeout means a starved host.
+    if (e.killed) markHostExhausted();
+    else noteHostExhaustion(err);
+    throw new GitProbeError(dir, stderr || e.message || String(err));
+  }
+}
+
+/** Best-effort form of {@link probeGitRepo}: an inconclusive probe reads as `false`. */
 export async function isGitRepo(dir: string): Promise<boolean> {
   try {
-    await runGit(['rev-parse', '--git-dir'], { cwd: dir });
-    return true;
+    return await probeGitRepo(dir);
   } catch {
     return false;
   }
@@ -1436,11 +1573,14 @@ async function getDefaultBranch(cwd: string): Promise<string> {
   try {
     const ref = await runGit(['symbolic-ref', 'refs/remotes/origin/HEAD'], { cwd });
     return ref.replace('refs/remotes/origin/', '');
-  } catch {
+  } catch (err: unknown) {
+    // Only git's own answer may lead to a guess, not git failing to run.
+    if (isHostExhaustion(err)) throw err;
     try {
       await runGit(['rev-parse', '--verify', 'main'], { cwd });
       return 'main';
-    } catch {
+    } catch (mainErr: unknown) {
+      if (isHostExhaustion(mainErr)) throw mainErr;
       return 'master';
     }
   }
@@ -3095,7 +3235,11 @@ async function provisionAndInstallLocked(
     if (!outcome.ok) {
       const message =
         outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
-      writeDependencyInstallFailureMarker(cloneDir, message);
+      // The marker makes every later open fail fast, so it is only for installs
+      // that would fail again.
+      if (!noteHostExhaustion(outcome.error)) {
+        writeDependencyInstallFailureMarker(cloneDir, message);
+      }
       throw new SessionDependencyInstallError(
         `[Workspace] Dependency install failed in ${cloneDir}: ${message}`,
       );
@@ -3192,7 +3336,7 @@ export async function ensureProjectRepoCloned(
   if (!repoUrl) return false;
 
   // Fast-path — already a healthy git repo, nothing to do.
-  if (existsSync(projectCwd) && (await isGitRepo(projectCwd))) {
+  if (existsSync(projectCwd) && (await probeGitRepo(projectCwd))) {
     return false;
   }
 
@@ -3300,7 +3444,7 @@ export async function ensureProjectCwdFromHostedRepo(
   hostedBarePath: string,
   options: { projectId?: string } = {},
 ): Promise<boolean> {
-  if (existsSync(projectCwd) && (await isGitRepo(projectCwd))) {
+  if (existsSync(projectCwd) && (await probeGitRepo(projectCwd))) {
     return false;
   }
   if (!existsSync(hostedBarePath)) {
@@ -3432,7 +3576,9 @@ export async function updateProjectCloneToOrigin(
 export function getOrCreateProcessWorktree(
   ...args: Parameters<typeof getOrCreateProcessWorktreeUnlocked>
 ): Promise<string> {
-  return withKeyedLock(`process:${args[1]}`, () => getOrCreateProcessWorktreeUnlocked(...args));
+  return withKeyedLock(`process:${args[1]}`, () =>
+    runProvisioning(() => getOrCreateProcessWorktreeUnlocked(...args)),
+  );
 }
 
 /**
@@ -3483,6 +3629,7 @@ async function getOrCreateProcessWorktreeUnlocked(
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : String(err);
       const message = redactAuthHeader(redactToken(raw, userToken));
+      throwIfHostExhausted(message);
       if (!userToken && isGitAuthCloneFailure(message)) {
         console.info(
           `[Workspace] Skipping project auto-clone for ${projectId ?? '<unknown>'}: no GitHub credential (connect Settings → Account → Connections or set GH_TOKEN)`,
@@ -3574,6 +3721,7 @@ async function getOrCreateProcessWorktreeUnlocked(
   // "destination path already exists and is not an empty directory" forever.
   removeZombieCloneDir(cloneDir);
 
+  let unfinishedClone = false;
   try {
     const remoteUrl = await getRemoteUrl(projectCwd);
     if (remoteUrl) {
@@ -3607,6 +3755,7 @@ async function getOrCreateProcessWorktreeUnlocked(
         cloneDir,
       );
     }
+    unfinishedClone = true;
     await copyGitUserConfig(projectCwd, cloneDir);
     const syncBranch = await resolveSyncBranch(projectCwd, syncBaseBranch);
     try {
@@ -3638,7 +3787,9 @@ async function getOrCreateProcessWorktreeUnlocked(
     // base tip, hooks wired. Dependency install is deliberately outside the
     // marker — it is idempotent and re-run on every reuse, so a failure there
     // must not condemn the workspace.
+    throwIfHostExhausted(`setup of ${cloneDir} was interrupted`);
     markCloneComplete(cloneDir);
+    unfinishedClone = false;
     await setupDependencies(projectCwd, cloneDir, installCommand ?? null, {
       awaitInstall: false,
       preferInstallAllScript: false,
@@ -3655,6 +3806,10 @@ async function getOrCreateProcessWorktreeUnlocked(
       );
     } else {
       console.error(`[Workspace] Failed to create clone "${safeName}":`, message);
+    }
+    if (hostExhausted()) {
+      if (unfinishedClone) cleanupPartialClone(cloneDir);
+      throw err instanceof HostExhaustedError ? err : new HostExhaustedError(message);
     }
     return await copyFallback(projectCwd, cloneDir);
   }
@@ -3696,6 +3851,24 @@ export interface BaseBranchAdvancedInfo {
 }
 
 export type OnBaseBranchAdvancedFn = (info: BaseBranchAdvancedInfo) => void;
+
+/** Git runner for the shared rebase code, so its failures are recorded here too. */
+const runReplayGit: NonNullable<RebaseOntoBaseOptions['runGit']> = async (
+  args,
+  { cwd, env, timeoutMs },
+) => {
+  try {
+    return await execFileP('git', args, {
+      cwd,
+      env,
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (err: unknown) {
+    noteHostExhaustion(err);
+    throw err;
+  }
+};
 
 /**
  * Detect whether the session's `pr_base_branch` on origin has advanced past
@@ -3801,14 +3974,18 @@ async function detectAndHandleBaseBranchDrift(
   // `origin/<base>` (see `maybeTransplantDefaultBasedBranch`), so the two
   // rebase code paths can never disagree on the exact git semantics.
   //
-  // `rebaseOntoBase` guarantees the worktree is never left in a
-  // "rebase in progress" limbo: on conflict it always issues
-  // `git rebase --abort` internally before returning.
+  // On conflict `rebaseOntoBase` checks the original branch out again before
+  // returning.
   const outcome = await rebaseOntoBase({
     cwd: cloneDir,
     baseBranch,
     env: gitEnv(),
+    runGit: runReplayGit,
   });
+  // The helper reads a rebase that could not run as a conflict.
+  if (hostExhausted()) {
+    throw new HostExhaustedError(`rebase of ${cloneDir} was interrupted`);
+  }
 
   if (outcome.kind === 'rebased' || outcome.kind === 'noop') {
     console.log(
@@ -3877,6 +4054,8 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
     onBaseBranchAdvanced,
   } = opts;
 
+  await restoreInterruptedReplay(cloneDir, { env: gitEnv(), runGit: runReplayGit });
+
   const syncBranch = await resolveSyncBranch(projectCwd, prBaseBranch);
   let priorTip: string | null = null;
   try {
@@ -3924,6 +4103,9 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
     );
   }
 
+  // From here on the session's branch may be rebased.
+  throwIfHostExhausted(`refresh of ${cloneDir} was interrupted`);
+
   const trimmedBase = prBaseBranch?.trim();
   if (fetchSucceeded && baseRefRefreshed && trimmedBase) {
     // Ensure the reused (possibly shallow, network-cloned) worktree can still
@@ -3945,7 +4127,7 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
   if (fetchSucceeded && baseRefRefreshed && trimmedBase && onBaseBranchAdvanced) {
     try {
       const drift = await detectAndHandleBaseBranchDrift(cloneDir, sessionId, trimmedBase);
-      if (drift) {
+      if (drift && !hostExhausted()) {
         try {
           onBaseBranchAdvanced(drift);
         } catch (cbErr: unknown) {
@@ -4065,6 +4247,21 @@ export type SessionWorkspaceBranchSwitchResult =
  * path.
  */
 export async function switchSessionWorkspaceBranch(
+  ...args: Parameters<typeof switchSessionWorkspaceBranchUnchecked>
+): Promise<SessionWorkspaceBranchSwitchResult> {
+  try {
+    return await hostExhaustionScope.run({ exhausted: false }, () =>
+      switchSessionWorkspaceBranchUnchecked(...args),
+    );
+  } catch (err: unknown) {
+    return {
+      kind: 'error',
+      message: redactAuthHeader(err instanceof Error ? err.message : String(err)),
+    };
+  }
+}
+
+async function switchSessionWorkspaceBranchUnchecked(
   session: SessionRow,
   branch: string,
   githubRepo?: string | null,
@@ -4094,8 +4291,14 @@ export async function switchSessionWorkspaceBranch(
     cwd: worktreePath,
   }).then(
     () => true,
-    () => false,
+    (err: unknown) => {
+      // Exit 1 is git's "no such ref". Reading any other failure that way
+      // would reset the local branch to origin.
+      if ((err as { code?: unknown }).code === 1) return false;
+      throw err;
+    },
   );
+  throwIfHostExhausted(`could not inspect ${worktreePath}`);
   if (hasLocal) {
     try {
       await runGit(['checkout', branch], { cwd: worktreePath });
@@ -4141,7 +4344,9 @@ export async function switchSessionWorkspaceBranch(
 export function ensureSessionWorkspace(
   ...args: Parameters<typeof ensureSessionWorkspaceUnlocked>
 ): Promise<string> {
-  return withKeyedLock(`session:${args[0].id}`, () => ensureSessionWorkspaceUnlocked(...args));
+  return withKeyedLock(`session:${args[0].id}`, () =>
+    runProvisioning(() => ensureSessionWorkspaceUnlocked(...args)),
+  );
 }
 
 /**
@@ -4162,7 +4367,7 @@ async function ensureSessionWorkspaceUnlocked(
   agentId: string,
   persistFn: PersistFn,
   installCommand?: string | null,
-  onFailure?: OnFailureFn,
+  reportFailure?: OnFailureFn,
   /** When set (e.g. kanban `pr_base_branch`), the session branch is created from `origin/<branch>` instead of the repo default after shallow clone. */
   prBaseBranch?: string | null,
   /** Optional auto-clone source for self-healing project workspaces (Project.repoUrl). */
@@ -4196,6 +4401,13 @@ async function ensureSessionWorkspaceUnlocked(
   if (Number(session.use_worktree) !== 1) {
     return projectCwd;
   }
+
+  // Reporting a failure moves the session into the shared checkout for good.
+  // When the host was exhausted, only this call may fail.
+  const onFailure: OnFailureFn = (sessionId, message) => {
+    throwIfHostExhausted(message);
+    reportFailure?.(sessionId, message);
+  };
 
   // Per-session GitHub token resolution. Pulled once at the top (before
   // any branch) so every git network call below — the reuse-path fetches
@@ -4239,7 +4451,7 @@ async function ensureSessionWorkspaceUnlocked(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[Workspace] ${message}`);
-      onFailure?.(session.id, message);
+      onFailure(session.id, message);
       return projectCwd;
     }
 
@@ -4265,7 +4477,7 @@ async function ensureSessionWorkspaceUnlocked(
   if (!(await isGitRepo(projectCwd))) {
     const message = `${projectCwd} is not a git repo`;
     console.warn(`[Workspace] Workspace requested but ${message} — falling back`);
-    onFailure?.(session.id, message);
+    onFailure(session.id, message);
     return projectCwd;
   }
 
@@ -4307,7 +4519,7 @@ async function ensureSessionWorkspaceUnlocked(
       });
     } catch (err: unknown) {
       if (!(err instanceof SessionDependencyInstallError)) throw err;
-      onFailure?.(session.id, err.message);
+      onFailure(session.id, err.message);
       return projectCwd;
     }
     return session.worktree_path;
@@ -4337,9 +4549,10 @@ async function ensureSessionWorkspaceUnlocked(
       });
     } catch (err: unknown) {
       if (!(err instanceof SessionDependencyInstallError)) throw err;
-      onFailure?.(session.id, err.message);
+      onFailure(session.id, err.message);
       return projectCwd;
     }
+    throwIfHostExhausted(`setup of ${cloneDir} was interrupted`);
     persistFn(cloneDir, branchName, session.id);
     return cloneDir;
   }
@@ -4355,6 +4568,7 @@ async function ensureSessionWorkspaceUnlocked(
   // redaction in the catch below. Declared outside the try so the catch
   // can reference it even when the error fires before we reach the strip.
   let embeddedToken: string | null = null;
+  let unfinishedClone = false;
 
   try {
     if (hostedBarePath) {
@@ -4428,6 +4642,7 @@ async function ensureSessionWorkspaceUnlocked(
         );
       }
     }
+    unfinishedClone = true;
     // The branch the session worktree ends up on. A resolve-PR session or a
     // user-chosen `worktree_checkout_branch` positions the worktree directly on
     // that existing branch (see below); everything else cuts the default
@@ -4479,7 +4694,7 @@ async function ensureSessionWorkspaceUnlocked(
           if (requireExactBranch) {
             const message = `Chosen branch '${requestedExistingBranch}' no longer exists on origin`;
             console.error(`[Workspace] ${message} (${cloneDir}); not falling back to a new branch`);
-            onFailure?.(session.id, message);
+            onFailure(session.id, message);
             return projectCwd;
           }
           // Reachable origin without the ref: fork PR (head lives on the fork) or
@@ -4496,7 +4711,7 @@ async function ensureSessionWorkspaceUnlocked(
             `[Workspace] Failed to position session on existing branch '${requestedExistingBranch}' (${cloneDir}); not falling back to a new branch:`,
             positioned.message,
           );
-          onFailure?.(session.id, positioned.message);
+          onFailure(session.id, positioned.message);
           return projectCwd;
         }
       }
@@ -4558,7 +4773,7 @@ async function ensureSessionWorkspaceUnlocked(
           `[Workspace] Failed to position session clone on origin/${syncBranch}:`,
           message,
         );
-        onFailure?.(session.id, message);
+        onFailure(session.id, message);
         return projectCwd;
       }
 
@@ -4581,15 +4796,23 @@ async function ensureSessionWorkspaceUnlocked(
     // `projectCwd` without throwing; condemning the workspace for it would
     // strand the session, since the sweep is (correctly) vetoed once a session
     // branch exists.
+    //
+    // Best-effort helpers above swallow their own errors, so a step that never
+    // ran (origin, default branch, hooks) only shows up here.
+    throwIfHostExhausted(`setup of ${cloneDir} was interrupted`);
     markCloneComplete(cloneDir);
+    unfinishedClone = false;
 
     try {
       await setupDependencies(projectCwd, cloneDir, installCommand ?? null, {
         ...sessionWorkspaceDependencyInstallOpts(),
       });
     } catch (err: unknown) {
+      // The clone is finished and on its branch. Record it so the retry only
+      // reruns the install, on the branch chosen above.
+      if (hostExhausted()) persistFn(cloneDir, effectiveBranch, session.id);
       if (!(err instanceof SessionDependencyInstallError)) throw err;
-      onFailure?.(session.id, err.message);
+      onFailure(session.id, err.message);
       return projectCwd;
     }
     persistFn(cloneDir, effectiveBranch, session.id);
@@ -4611,8 +4834,12 @@ async function ensureSessionWorkspaceUnlocked(
     const once = redactToken(normalized, userToken);
     const twice = redactToken(once, embeddedToken);
     const message = redactAuthHeader(twice);
+    // A clone left on the default branch would be adopted as finished by the
+    // next call. This call created it, so it holds no one's work.
+    if (hostExhausted() && unfinishedClone) cleanupPartialClone(cloneDir);
+    if (err instanceof HostExhaustedError) throw err;
     console.error(`[Workspace] Failed to create session clone:`, message);
-    onFailure?.(session.id, message);
+    onFailure(session.id, message);
     return projectCwd;
   }
 }
