@@ -254,6 +254,28 @@ export function getSessionOwner(sessionId: string): string | null {
 }
 
 /**
+ * Username lookup for listings that show who owns each session. Caches per
+ * resolver, since rows share owners and each miss reads the orgs DB. Unknown
+ * users and an unavailable orgs DB resolve to null.
+ */
+export function createOwnerNameResolver(): (ownerId: string | null | undefined) => string | null {
+  const cache = new Map<string, string | null>();
+  return (ownerId) => {
+    if (!ownerId) return null;
+    const cached = cache.get(ownerId);
+    if (cached !== undefined) return cached;
+    let name: string | null = null;
+    try {
+      name = getUserById(ownerId)?.username ?? null;
+    } catch {
+      name = null;
+    }
+    cache.set(ownerId, name);
+    return name;
+  };
+}
+
+/**
  * Reads the agent id a session belongs to, or `null` if the row is missing.
  * Used to forward `agentId` on push payloads so a cold-start notification tap
  * can open the right chat before the sessions list has loaded.

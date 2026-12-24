@@ -11,6 +11,7 @@ import { getRequest } from '../test/helpers.js';
 import { getDb } from '../db.js';
 import createProjectStatsRoutes from './project-stats.js';
 import type { RouteDeps } from '../types.js';
+import { createUser } from '../users-store.js';
 import { loadOutcomeRuns } from '../finalize/outcomes-report.js';
 
 let request: supertest.Agent;
@@ -314,6 +315,85 @@ describe('GET /api/projects/:projectId/outcomes/runs', () => {
       fix_round_count: 3,
     });
     expect(byId[`${projectId}-r-cancel`].outcome).toBe('cancelled');
+  });
+
+  it('names the session and its owner, and lists the verdict of each review round', async () => {
+    const projectId = await freshProject();
+    const owner = createUser({ username: `kevin-${uuidv4().slice(0, 8)}`, passwordHash: 'h' });
+    const sessionId = `${projectId}-s`;
+    const runId = `${projectId}-r`;
+    seedSession(sessionId, owner.id);
+    seedRun(projectId, {
+      runId,
+      agentId: 'dev',
+      model: null,
+      labels: null,
+      status: 'pushed',
+      fixRounds: 1,
+      sessionId,
+    });
+    seedRun(projectId, {
+      runId: `${projectId}-no-session`,
+      agentId: 'dev',
+      model: null,
+      labels: null,
+      status: 'failed',
+      fixRounds: 0,
+    });
+    const addRound = getDb().prepare(
+      `INSERT INTO finalize_review_rounds
+        (id, run_id, project_id, session_id, round, verdict, finding_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    addRound.run(uuidv4(), runId, projectId, sessionId, 2, 'approved', 0, 2000);
+    addRound.run(uuidv4(), runId, projectId, sessionId, 1, 'changes_requested', 3, 1000);
+
+    const res = await appAs({ authRole: 'Owner', authUserId: 'ryan' })
+      .get(`/api/projects/${projectId}/outcomes/runs`)
+      .expect(200);
+    const byId = Object.fromEntries(res.body.runs.map((r: { run_id: string }) => [r.run_id, r]));
+    expect(byId[runId]).toMatchObject({
+      session_name: sessionId,
+      session_owner_user_id: owner.id,
+      session_owner_name: owner.username,
+      review_rounds: [
+        { round: 1, verdict: 'changes_requested', finding_count: 3, created_at: 1000 },
+        { round: 2, verdict: 'approved', finding_count: 0, created_at: 2000 },
+      ],
+    });
+    expect(byId[`${projectId}-no-session`]).toMatchObject({
+      session_name: null,
+      session_owner_name: null,
+      review_rounds: [],
+    });
+  });
+
+  it('lists only runs completed inside the range', async () => {
+    const projectId = await freshProject();
+    const hour = 3_600_000;
+    for (const [name, age] of [
+      ['recent', hour],
+      ['old', 48 * hour],
+    ] as const) {
+      seedRun(projectId, {
+        runId: `${projectId}-${name}`,
+        agentId: 'dev',
+        model: null,
+        labels: null,
+        status: 'pushed',
+        fixRounds: 0,
+        observedAt: Date.now() - age,
+      });
+    }
+    const ids = async (range: string): Promise<string[]> => {
+      const res = await appAs({ authRole: 'Owner' })
+        .get(`/api/projects/${projectId}/outcomes/runs`)
+        .query({ range })
+        .expect(200);
+      return res.body.runs.map((r: { run_id: string }) => r.run_id);
+    };
+    expect(await ids('24h')).toEqual([`${projectId}-recent`]);
+    expect(await ids('7d')).toEqual([`${projectId}-recent`, `${projectId}-old`]);
   });
 
   it("hides another user's runs from a plain User", async () => {

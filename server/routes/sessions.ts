@@ -181,6 +181,8 @@ import {
   inheritOwnerFromSession,
   userOwnsSession,
   userCanReadSession,
+  callerCanReadAllSessions,
+  createOwnerNameResolver,
   getSessionOwner,
 } from '../session-ownership.js';
 import { requireRole } from '../roles.js';
@@ -743,6 +745,13 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
   const router = Router();
 
   router.get('/api/agents/:agentId/sessions', async (req: Request, res: Response) => {
+    const ownerScope = req.query.owner ?? 'own';
+    if (ownerScope !== 'own' && ownerScope !== 'all') {
+      return res.status(400).json({ error: 'invalid_owner' });
+    }
+    const authReq = req as AuthenticatedRequest;
+    // A caller without org-wide read asking for `all` gets their own list.
+    const listAll = ownerScope === 'all' && callerCanReadAllSessions(authReq);
     // Unbounded session-list read: a full `WHERE agent_id = ? ORDER BY
     // updated_at DESC` scan over the agent's entire lifetime session partition,
     // which only grows. Route it through the async reader pool so the SQLite
@@ -751,13 +760,15 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     // async-boundary no-interleaving rule holds.
     let all: SessionRow[];
     try {
-      all = await readAll<SessionRow>(stmts.getSessions, [req.params.agentId]);
+      all = await readAll<SessionRow>(listAll ? stmts.getAllSessionsByAgent : stmts.getSessions, [
+        req.params.agentId,
+      ]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: 'sessions_read_failed', message: msg });
       return;
     }
-    // Sidebar list = the caller's OWN sessions only. We use the strict
+    // Default (sidebar) list = the caller's OWN sessions only. We use the strict
     // `userOwnsSession` predicate (not the permissive `userCanReadSession`)
     // so sessions the caller does not own — including shared reviewer
     // threads and other users' sessions — are hidden from the sidebar.
@@ -765,11 +776,18 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     // dashboard deep-link), which goes through the permissive read gate on
     // `/api/sessions/:sessionId`. Local / single-tenant / apiKey callers
     // still see everything via the bypasses inside `userOwnsSession`.
-    const sessions = all.filter((s) => userOwnsSession(req as AuthenticatedRequest, s.id));
+    // `owner=all` is the org-wide view: every row the by-id read gate would
+    // open, including archived, worker and hidden sessions the sidebar omits.
+    const sessions = all.filter((s) =>
+      listAll ? userCanReadSession(authReq, s.id) : userOwnsSession(authReq, s.id),
+    );
     // All rows belong to this one agent → one project; resolve it once so
     // `can_design_mode` reflects workflow (no-code) projects, not just worktrees.
     const listProject = findAgent(String(req.params.agentId))?.project ?? null;
-    res.json(sessions.map((s) => enrichSessionForClient(s, stmts, listProject)));
+    const rows = sessions.map((s) => enrichSessionForClient(s, stmts, listProject));
+    if (!listAll) return res.json(rows);
+    const ownerName = createOwnerNameResolver();
+    res.json(rows.map((row) => ({ ...row, owner_name: ownerName(row.owner_user_id) })));
   });
 
   router.post('/api/agents/:agentId/sessions', (req: Request, res: Response) => {

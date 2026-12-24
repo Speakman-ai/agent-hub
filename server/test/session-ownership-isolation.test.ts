@@ -28,6 +28,7 @@ import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { getSessionOwner } from '../session-ownership.js';
 import config from '../config.js';
+import { getDb } from '../db.js';
 
 interface User {
   id: string;
@@ -44,6 +45,7 @@ let userB: User;
 // does NOT extend to the `User` role — a plain member still cannot read a
 // session they do not own.
 let userC: User;
+let userOwner: User;
 
 /**
  * Issue a Bearer-style HS256 token for `userId` against the test
@@ -119,6 +121,17 @@ beforeAll(async () => {
   createMembership(aRow.id, orgId, 'Admin');
   createMembership(bRow.id, orgId, 'Admin');
   createMembership(cRow.id, orgId, 'User');
+  const ownerRow = createUser({
+    username: `iso-user-owner-${Date.now()}`,
+    passwordHash: 'h',
+    createdAt: '2026-01-04T00:00:00Z',
+  });
+  createMembership(ownerRow.id, orgId, 'Owner');
+  userOwner = {
+    id: ownerRow.id,
+    username: ownerRow.username,
+    token: issueTokenForUser(jwtSecret, ownerRow),
+  };
 
   userA = {
     id: aRow.id,
@@ -357,6 +370,69 @@ describe('Per-user session ownership — REST isolation', () => {
       .expect(200);
     const sessions = res.body as Array<{ id: string; name: string }>;
     expect(sessions.find((s) => s.name === 'iso-test-enumerate')).toBeUndefined();
+  });
+
+  it('owner=all lists every user’s sessions for Owner, Admin and API key, but not for a User', async () => {
+    const agentId = await createProjectAndAgentAs(userA);
+    const create = async (user: User, name: string): Promise<string> => {
+      const res = await request
+        .post(`/api/agents/${agentId}/sessions`)
+        .set('Authorization', `Bearer ${user.token}`)
+        .send({ name })
+        .expect(200);
+      return (res.body as { id: string }).id;
+    };
+    const live = await create(userA, 'iso-all-live');
+    const archived = await create(userA, 'iso-all-archived');
+    const worker = await create(userA, 'iso-all-worker');
+    const plain = await create(userC, 'iso-all-plain-user');
+    getDb().prepare("UPDATE sessions SET deleted_at = datetime('now') WHERE id = ?").run(archived);
+    getDb()
+      .prepare('UPDATE sessions SET spawned_from_session_id = ? WHERE id = ?')
+      .run(live, worker);
+
+    const list = async (headers: Record<string, string>, owner?: string) => {
+      const res = await request
+        .get(`/api/agents/${agentId}/sessions`)
+        .query(owner ? { owner } : {})
+        .set(headers)
+        .expect(200);
+      return res.body as Array<{ id: string; owner_user_id: string; owner_name?: string }>;
+    };
+    const bearer = (u: User) => ({ Authorization: `Bearer ${u.token}` });
+    const everything = [live, archived, worker, plain].sort();
+
+    const priorKey = config.apiKey;
+    config.apiKey = 'iso-break-glass';
+    try {
+      for (const headers of [
+        bearer(userOwner),
+        bearer(userB),
+        { 'x-api-key': 'iso-break-glass' },
+      ]) {
+        const rows = await list(headers, 'all');
+        expect(rows.map((r) => r.id).sort()).toEqual(everything);
+        expect(rows.find((r) => r.id === live)).toMatchObject({
+          owner_user_id: userA.id,
+          owner_name: userA.username,
+        });
+      }
+    } finally {
+      config.apiKey = priorKey;
+    }
+
+    const own = await list(bearer(userC), 'all');
+    expect(own.map((r) => r.id)).toEqual([plain]);
+
+    // The sidebar's default list stays owner-only, even for an org Owner.
+    expect(await list(bearer(userOwner))).toEqual([]);
+    expect((await list(bearer(userA))).map((r) => r.id)).toEqual([live]);
+
+    await request
+      .get(`/api/agents/${agentId}/sessions`)
+      .query({ owner: 'everyone' })
+      .set(bearer(userB))
+      .expect(400);
   });
 
   it('messages list is scoped to owner — plain User is blocked by the read gate before the handler', async () => {

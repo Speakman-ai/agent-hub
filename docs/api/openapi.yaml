@@ -3659,6 +3659,10 @@ components:
         owner_user_id:
           type: string
           nullable: true
+        owner_name:
+          type: string
+          nullable: true
+          description: The owner's username. Only on `GET /api/agents/{agentId}/sessions?owner=all` for callers who may list every user's sessions.
         orchestration_phase:
           type: string
           nullable: true
@@ -32746,8 +32750,8 @@ paths:
     get:
       tags:
         - Sessions
-      summary: List sessions for an agent (owner-filtered)
-      description: Returns only sessions the caller owns. Pre-Phase-4 NULL-owner rows fall through to org-owner ownership.
+      summary: List sessions for an agent
+      description: By default returns the live sidebar sessions the caller owns. With `owner=all`, org Admins/Owners and the break-glass API key get every user's sessions for the agent, including archived (`deleted_at` set), worker and hidden sessions, each with `owner_name`. Other callers passing `owner=all` still get only their own.
       parameters:
         - schema:
             type: string
@@ -32756,6 +32760,16 @@ paths:
           description: Agent ID.
           name: agentId
           in: path
+        - schema:
+            type: string
+            enum:
+              - own
+              - all
+            description: Defaults to `own`.
+          required: false
+          description: Defaults to `own`.
+          name: owner
+          in: query
       responses:
         "200":
           description: Array of sessions.
@@ -32765,6 +32779,12 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Session"
+        "400":
+          description: "`invalid_owner`: `owner` is neither `own` nor `all`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionErrorResponse"
     post:
       tags:
         - Sessions
@@ -69218,7 +69238,7 @@ paths:
         - Projects
       summary: Finalize runs in a window, one row per run
       description: |-
-        Lists the runs behind `/outcomes` newest first, each with its session, session owner, agent, outcome, fix rounds and timestamps.
+        Lists the runs behind `/outcomes` newest first, each with its session, session owner, agent, outcome, fix rounds, reviewer verdict per round and timestamps.
 
         Org Admins/Owners and the break-glass API key see every run, and can read each listed session through `/api/sessions/{sessionId}/messages`. Other callers see only runs of sessions they own.
       parameters:
@@ -69298,10 +69318,18 @@ paths:
                         session_id:
                           type: string
                           nullable: true
+                        session_name:
+                          type: string
+                          nullable: true
+                          description: Null for a run with no session, or once the session row has been purged.
                         session_owner_user_id:
                           type: string
                           nullable: true
                           description: Owner of the session the run finalized. Null for a run with no session or an unowned session.
+                        session_owner_name:
+                          type: string
+                          nullable: true
+                          description: The owner's username, or null when there is no owner or the user is unknown.
                         agent_id:
                           type: string
                           nullable: true
@@ -69334,6 +69362,26 @@ paths:
                         fix_round_count:
                           type: integer
                           nullable: true
+                        review_rounds:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              round:
+                                type: integer
+                              verdict:
+                                type: string
+                              finding_count:
+                                type: integer
+                              created_at:
+                                type: integer
+                                description: Unix ms.
+                            required:
+                              - round
+                              - verdict
+                              - finding_count
+                              - created_at
+                          description: Every reviewer pass of the run, first round first. Empty when none ran.
                         started_at:
                           type: integer
                           nullable: true
@@ -69348,7 +69396,9 @@ paths:
                       required:
                         - run_id
                         - session_id
+                        - session_name
                         - session_owner_user_id
+                        - session_owner_name
                         - agent_id
                         - card_id
                         - branch
@@ -69358,6 +69408,7 @@ paths:
                         - reviewer_verdict
                         - failure_reason
                         - fix_round_count
+                        - review_rounds
                         - started_at
                         - ended_at
                         - completed_at
