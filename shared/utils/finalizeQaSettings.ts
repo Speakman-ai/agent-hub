@@ -120,6 +120,13 @@ export function finalizeQaSetupSummary(setup: FinalizeQaSetupWire): string {
   return `QA can run. It starts the app with ${ENVIRONMENT_LABELS[setup.environment]}.`;
 }
 
+/** What QA starts the app with, which says nothing about whether it starts. */
+export function finalizeQaEnvironmentLine(setup: FinalizeQaSetupWire): string | null {
+  if (!setup.environment) return null;
+  const branch = setup.branch ? ` Its settings were read from ${setup.branch}.` : '';
+  return `QA starts the app with ${ENVIRONMENT_LABELS[setup.environment]}.${branch}`;
+}
+
 /** A project page that fixes a setup gap. */
 export type FinalizeQaSetupPage = 'previews' | 'deployments' | 'agents';
 

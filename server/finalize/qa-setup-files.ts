@@ -159,6 +159,12 @@ export function dockerfileFacts(text: string): { workDirs: string[]; initSources
   return { workDirs, initSources };
 }
 
+/** `init/*.sql` as `init`, the folder it picks from. */
+const beforeWildcard = (source: string): string => {
+  const at = source.search(/[*?]/);
+  return at < 0 ? source : source.slice(0, at).replace(/[^/]*$/, '') || '.';
+};
+
 /**
  * Whether a mounted folder is the code a service runs: it is mounted at, in or
  * around the folder the service works in, and is not named like data.
@@ -184,6 +190,15 @@ const words = (command: string): string[] =>
     // `-fdump.sql` names a file, `--file` does not.
     .map((w) => (w.startsWith('--') ? '' : w.replace(/^-\w?/, '')))
     .filter(Boolean);
+
+/** The files a wildcard picks. */
+function matching(files: readonly string[], pattern: string): string[] {
+  const re = pattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*+/g, (stars) => (stars.length > 1 ? '.*' : '[^/]*'))
+    .replace(/\?/g, '[^/]');
+  return files.filter((f) => new RegExp(`^${re}$`).test(f));
+}
 
 interface NamedPath {
   path: string;
@@ -311,16 +326,17 @@ export async function readQaSetupFiles(
     return files;
   };
 
-  let allFiles: Promise<string[]> | null = null;
+  let listing: Promise<string[]> | null = null;
+  const allFiles = (): Promise<string[]> =>
+    (listing ??= git(['ls-tree', '-r', '-z', '--name-only', '--full-tree', headSha]).then((out) =>
+      out.split('\0').filter(Boolean),
+    ));
   /** Folders of every manifest in the repo, for commands that pick a workspace. */
   const manifestFolders = async (): Promise<string[]> => {
-    allFiles ??= git(['ls-tree', '-r', '-z', '--name-only', '--full-tree', headSha]).then((out) =>
-      out.split('\0'),
-    );
     const names = new Set(MANIFESTS.map(([file]) => file));
     return [
       ...new Set(
-        (await allFiles)
+        (await allFiles())
           .filter((f) => names.has(path.posix.basename(f)) && !f.includes('node_modules/'))
           .map((f) => repoPath('', path.posix.dirname(f)) ?? ''),
       ),
@@ -365,10 +381,12 @@ export async function readQaSetupFiles(
       if (dockerfile) {
         const facts = dockerfileFacts(await show(dockerfile));
         workDirs.push(...facts.workDirs);
-        await lookUp(
-          facts.initSources.map((p) => repoPath(context, p)),
-          { folders: true },
-        );
+        for (const source of facts.initSources) {
+          const at = repoPath(context, beforeWildcard(source));
+          // The folder is the repo itself, which would make every commit count.
+          const picked = at === '' ? repoPath(context, source) : null;
+          await lookUp(picked ? matching(await allFiles(), picked) : [at], { folders: true });
+        }
       }
     }
     for (const mount of service.mounts) {

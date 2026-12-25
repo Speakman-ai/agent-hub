@@ -29,8 +29,20 @@ const api = vi.hoisted(() => ({
   getQaSetup: vi.fn(),
   clearQaSetup: vi.fn(),
   startQaSetup: vi.fn(),
+  getQaSetupLink: vi.fn(),
+  setQaSetupLinkHidden: vi.fn(),
 }));
 vi.mock('../../utils/api', () => ({ api }));
+const events = vi.hoisted(() => ({ listeners: new Set<(e: object) => void>() }));
+vi.mock('../../context/AppContext', () => {
+  const subscribeQaUpdates = (fn: (e: object) => void) => {
+    events.listeners.add(fn);
+    return () => events.listeners.delete(fn);
+  };
+  return { useApp: () => ({ subscribeQaUpdates }) };
+});
+vi.mock('../AppIcon', () => ({ default: 'AppIcon' }));
+vi.mock('../QaRunResults', () => ({ QaScreenshotGallery: 'QaScreenshotGallery' }));
 
 const { default: FinalizeQaSection } = await import('./FinalizeQaSection');
 
@@ -42,6 +54,40 @@ function setup(codes: FinalizeQaGapCode[] = []) {
     configError: null,
   };
 }
+
+const failedData = {
+  id: 'data',
+  status: 'failed',
+  detail: 'Without data: Orders.',
+  nextStep: 'Add orders to the seed.',
+};
+const check = (over = {}) => ({
+  id: 'c1',
+  projectId: 'p1',
+  sessionId: null,
+  branch: 'main',
+  headSha: 'abcdef1234',
+  status: 'finished',
+  step: 'test',
+  waitingReason: null,
+  level: 'app_runs',
+  checks: [failedData],
+  screens: [],
+  error: null,
+  finishedAt: 2,
+  ...over,
+});
+/** The state after a finished check, or of a project that never had one. */
+const readiness = (result: any = null, over = {}) => ({
+  level: result?.level ?? null,
+  outOfDate: false,
+  result,
+  running: null,
+  lastAttempt: result,
+  canTurnOn: result?.level === 'testable',
+  gap: null,
+  ...over,
+});
 
 const onSave = vi.fn();
 const onOpenPage = vi.fn();
@@ -80,15 +126,16 @@ beforeEach(() => {
   api.getFinalizeQaSetup.mockResolvedValue(setup());
   api.listQaEnvironments.mockResolvedValue({ environments: [] });
   api.getQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
+  api.getQaReadiness.mockResolvedValue(readiness());
+  api.getQaSetupLink.mockResolvedValue({ mayStart: true, hidden: false, offered: false });
 });
 
 describe('mobile FinalizeQaSection', () => {
-  it('is off by default with only the modes, and saves a choice', async () => {
+  it('is off by default without limits, and saves a choice', async () => {
     const r = await show();
     expect(labelled(r, 'Off')[0]!.props.accessibilityState).toEqual({ selected: true });
     expect(text(r)).toContain('it tests the deployed app after the change has merged');
     expect(labelled(r, 'Fix rounds')).toHaveLength(0);
-    expect(api.getFinalizeQaSetup).not.toHaveBeenCalled();
     await press(r, 'Advisory');
     expect(onSave).toHaveBeenCalledWith({ mode: 'advisory' });
   });
@@ -106,8 +153,9 @@ describe('mobile FinalizeQaSection', () => {
     await act(async () => r.update(element(undefined, 1)));
     expect(text(r)).toContain('QA does not apply to this project. It is a library.');
     expect(labelled(r, 'Set up QA')).toHaveLength(0);
-    api.clearQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
+    api.getQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
     await press(r, 'It does apply');
+    expect(api.clearQaSetup).toHaveBeenCalledWith('p1');
     expect(labelled(r, 'Set up QA')).toHaveLength(1);
   });
 
@@ -124,38 +172,92 @@ describe('mobile FinalizeQaSection', () => {
     expect(text(r)).toContain('turns on in advisory mode when the changes of');
     await press(r, 'Open session');
     expect(onOpenSession).toHaveBeenCalledWith({ sessionId: 's1', agentId: 'dev' });
-    api.clearQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
-    await press(r, 'Cancel');
+    api.getQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
+    await press(r, 'Do not turn it on');
     expect(labelled(r, 'Open session')).toHaveLength(0);
   });
 
-  it('explains a refusal, runs the check, and lets a person turn QA on anyway', async () => {
-    const gap = { check: null, message: 'Not checked yet.', nextStep: 'Run the readiness check.' };
-    const state = { gap, running: null, lastAttempt: null };
+  it('shows a failed check, runs it again, and lets a person turn QA on anyway', async () => {
     onSave.mockRejectedValueOnce(
-      Object.assign(new Error('409: no'), { code: 'finalize_qa_not_ready', body: { gap } }),
+      Object.assign(new Error('409: no'), {
+        code: 'finalize_qa_not_ready',
+        body: { gap: { check: 'data', message: 'm', nextStep: 'n' } },
+      }),
     );
-    api.getQaReadiness.mockResolvedValue(state);
+    api.getQaReadiness.mockResolvedValue(readiness(check()));
     const r = await show();
-    await press(r, 'Advisory');
-    expect(text(r)).toContain('QA is still off. Not checked yet.');
+    await press(r, 'Required');
+    expect(text(r)).toContain('QA is still off');
+    expect(text(r)).toContain('Without data: Orders.');
+    expect(text(r)).toContain('Add orders to the seed.');
     expect(text(r)).toContain('Test accounts (optional)');
     expect(labelled(r, 'Fix rounds')).toHaveLength(0);
 
-    api.getQaReadiness.mockResolvedValue({
-      ...state,
-      running: { status: 'running', step: 'test', waitingReason: null },
-    });
-    await press(r, 'Run readiness check');
+    const running = check({ status: 'running', level: null, checks: [] });
+    api.getQaReadiness.mockResolvedValue(readiness(check(), { running }));
+    await press(r, 'Check again');
     expect(api.startQaReadiness).toHaveBeenCalledWith('p1');
-    expect(text(r)).toContain('The QA agent is looking at the app.');
-    api.getQaReadiness.mockResolvedValue(state);
+    expect(text(r)).toContain('step 3 of 3. The QA agent is looking at the app.');
+    api.getQaReadiness.mockResolvedValue(readiness(check()));
     await press(r, 'Cancel check');
     expect(api.cancelQaReadiness).toHaveBeenCalledWith('p1');
 
     await press(r, 'Turn on anyway');
-    expect(onSave).toHaveBeenLastCalledWith({ mode: 'advisory', overrideReadiness: true });
-    expect(text(r)).not.toContain('QA is still off');
+    expect(onSave).toHaveBeenLastCalledWith({ mode: 'required', overrideReadiness: true });
+  });
+
+  it('keeps an out-of-date level, follows events, and offers to turn QA on', async () => {
+    const result = check({ level: 'testable', checks: [] });
+    api.getQaReadiness.mockResolvedValue(readiness(result, { outOfDate: true }));
+    const r = await show();
+    expect(text(r)).toContain('This result is out of date');
+    expect(labelled(r, 'Check again')).toHaveLength(1);
+    api.getQaReadiness.mockResolvedValue(readiness(result));
+    await act(async () => {
+      for (const fn of events.listeners) fn({ projectId: 'p1', action: 'readiness_updated' });
+    });
+    expect(text(r)).not.toContain('This result is out of date');
+    await press(r, 'Turn on advisory mode');
+    expect(onSave).toHaveBeenCalledWith({ mode: 'advisory' });
+  });
+
+  it('records production-like data, and calls it recommended and optional', async () => {
+    api.getQaReadiness.mockResolvedValue(readiness(check({ level: 'testable', checks: [] })));
+    const r = await show({ mode: 'advisory' });
+    expect(text(r)).toContain('Recommended, optional');
+    const [toggle] = labelled(r, 'This environment uses production-like data');
+    await act(async () => toggle!.props.onValueChange(true));
+    expect(onSave).toHaveBeenCalledWith({ productionLikeData: true });
+  });
+
+  it('opens a screenshot of the last check only when asked', async () => {
+    const screen = {
+      name: 'Orders',
+      route: '/orders',
+      loaded: true,
+      hasData: false,
+      emptyByDesign: false,
+      missing: 'orders',
+      screenshotArtifactId: 'a1',
+    };
+    api.getQaReadiness.mockResolvedValue(readiness(check({ screens: [screen] })));
+    const r = await show();
+    const gallery = () => r.root.findAll((n) => (n.type as unknown) === 'QaScreenshotGallery');
+    await press(r, 'What the last check saw');
+    expect(text(r)).toContain('No data: orders');
+    expect(gallery()).toHaveLength(0);
+    await press(r, 'Show the screenshot of Orders');
+    expect(gallery()[0]!.props.screenshots[0].contentPath).toBe(
+      '/projects/p1/qa/readiness/c1/screenshots/a1',
+    );
+  });
+
+  it('brings the hidden timeline link back', async () => {
+    api.getQaSetupLink.mockResolvedValueOnce({ mayStart: true, hidden: true, offered: false });
+    const r = await show();
+    await press(r, 'Show it again');
+    expect(api.setQaSetupLinkHidden).toHaveBeenCalledWith('p1', false);
+    expect(labelled(r, 'Show it again')).toHaveLength(0);
   });
 
   it('saves changed limits, refuses invalid ones and shows a server error', async () => {
@@ -191,7 +293,7 @@ describe('mobile FinalizeQaSection', () => {
     const r = await show({ mode: 'advisory' });
     await press(r, 'Add QA agent');
     expect(api.addQaAgent).toHaveBeenCalledWith('p1');
-    expect(text(r)).toContain('QA can run. It starts the app with the preview stack');
+    expect(text(r)).toContain('QA starts the app with the preview stack');
   });
 
   it('checks again when the screen comes back into focus', async () => {
@@ -199,7 +301,7 @@ describe('mobile FinalizeQaSection', () => {
     const r = await show({ mode: 'advisory' });
     expect(text(r)).toContain('QA cannot run yet');
     await act(async () => r.update(element({ mode: 'advisory' }, 1)));
-    expect(text(r)).toContain('QA can run.');
+    expect(text(r)).toContain('QA starts the app');
   });
 
   it('creates the test accounts for the app Finalize starts', async () => {

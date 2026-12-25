@@ -34,7 +34,7 @@ import type {
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
-import type { QaSetupOffer, QaSetupState } from '@shared/utils/qaSetup';
+import type { QaSetupLink, QaSetupOffer, QaSetupState } from '@shared/utils/qaSetup';
 import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
@@ -1026,6 +1026,13 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa-setup/offer`, { method: 'DELETE' }),
   startQaSetup: (projectId: string): Promise<{ sessionId: string; agentId: string }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa-setup/wizard`, { method: 'POST' }),
+  getQaSetupLink: (projectId: string): Promise<QaSetupLink> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa-setup/link`),
+  setQaSetupLinkHidden: (projectId: string, hidden: boolean): Promise<QaSetupLink> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa-setup/link`, {
+      method: 'PUT',
+      body: JSON.stringify({ hidden }),
+    }),
   addQaAgent: (projectId: string): Promise<{ agentId: string }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/agent`, { method: 'POST' }),
   listQaEnvironments: (projectId: string): Promise<{ environments: QaEnvironmentWire[] }> =>

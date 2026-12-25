@@ -121,6 +121,29 @@ describe('compose files', () => {
     );
   });
 
+  it('count what a wildcard picks at the root of the repo, and not the rest of it', async () => {
+    await expectTracked(
+      {
+        'c.yml': 'services:\n  db:\n    build: .\n',
+        Dockerfile: 'FROM postgres\nCOPY *.sql /docker-entrypoint-initdb.d/\n',
+      },
+      preview(),
+      { counts: ['01.sql'], ignored: ['README.md', 'src/app.ts', 'src/query.sql'] },
+    );
+  });
+
+  it('count the folder a wildcard in a Dockerfile copies from', async () => {
+    await expectTracked(
+      {
+        'c.yml': 'services:\n  db:\n    build: ./db\n  search:\n    build: ./search\n',
+        'db/Dockerfile': 'FROM postgres\nCOPY sql/*.sql /docker-entrypoint-initdb.d/\n',
+        'search/Dockerfile': 'FROM postgres\nADD ["0?.sql", "/docker-entrypoint-initdb.d/"]\n',
+      },
+      preview(),
+      { counts: ['db/sql/1.sql', 'search/01.sql'], ignored: ['db/README.md', 'src/app.ts'] },
+    );
+  });
+
   it('tell the app source from data, also in a built image', async () => {
     await expectTracked(
       {

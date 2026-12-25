@@ -50,7 +50,7 @@ import type {
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
-import type { QaSetupOffer, QaSetupState } from '@shared/utils/qaSetup';
+import type { QaSetupLink, QaSetupOffer, QaSetupState } from '@shared/utils/qaSetup';
 import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
@@ -3605,6 +3605,18 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/qa/readiness/cancel`,
       { method: 'POST' },
     ),
+  fetchQaReadinessScreenshot: async (
+    projectId: string,
+    checkId: string,
+    artifactId: string,
+  ): Promise<Blob> => {
+    const res = await fetch(
+      `${getApiBase()}/projects/${encodeURIComponent(projectId)}/qa/readiness/${encodeURIComponent(checkId)}/screenshots/${encodeURIComponent(artifactId)}`,
+      { headers: getAuthHeaders() },
+    );
+    if (!res.ok) throw new Error(`Failed to load the screenshot (${res.status})`);
+    return res.blob();
+  },
   // Guided "Set up QA" session.
   getQaSetup: (projectId: string) =>
     fetchJSON<QaSetupState>(`/projects/${encodeURIComponent(projectId)}/qa-setup`),
@@ -3626,6 +3638,13 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/qa-setup/wizard`,
       { method: 'POST' },
     ),
+  getQaSetupLink: (projectId: string) =>
+    fetchJSON<QaSetupLink>(`/projects/${encodeURIComponent(projectId)}/qa-setup/link`),
+  setQaSetupLinkHidden: (projectId: string, hidden: boolean) =>
+    fetchJSON<QaSetupLink>(`/projects/${encodeURIComponent(projectId)}/qa-setup/link`, {
+      method: 'PUT',
+      body: JSON.stringify({ hidden }),
+    }),
   addQaAgent: (projectId: string) =>
     fetchJSON<{ agentId: string }>(`/projects/${encodeURIComponent(projectId)}/qa/agent`, {
       method: 'POST',

@@ -23,13 +23,14 @@ import {
   emptyFinalizeQaEnvironment,
   type QaEnvironmentWire,
 } from '@shared/utils/qaEnvironments';
-import { finalizeQaRefusal, type QaReadinessGap } from '@shared/utils/qaReadiness';
+import { useQaSetup } from '@shared/hooks/useQaSetup';
+import { qaSetupView } from '@shared/utils/qaNextStep';
+import { finalizeQaRefusal } from '@shared/utils/qaReadiness';
+import { useApp } from '../../context/AppContext';
 import { api } from '../../utils/api';
 import { colors } from '../../theme/colors';
 import { QaEnvironmentEditor } from '../QaEnvironmentsSettings';
-import FinalizeQaGuidedSetup from './FinalizeQaGuidedSetup';
-import FinalizeQaRefusal from './FinalizeQaRefusal';
-import FinalizeQaSetupStatus from './FinalizeQaSetupStatus';
+import FinalizeQaReadiness from './FinalizeQaReadiness';
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -102,6 +103,7 @@ export default function FinalizeQaSection({
   onSave,
   onOpenPage,
   onOpenSession,
+  onSetupChange,
   refreshKey,
 }: {
   projectId: string;
@@ -109,6 +111,9 @@ export default function FinalizeQaSection({
   onSave: (patch: FinalizeQaPatch) => Promise<unknown>;
   onOpenPage: (page: FinalizeQaSetupPage) => void;
   onOpenSession: (session: { sessionId: string; agentId?: string }) => void;
+  /** What guided setup recorded changed, possibly because QA was just turned on. */
+  onSetupChange?: () => void;
+  /** Change it to read the setup again, e.g. on return from a page that fixes a gap. */
   refreshKey?: number;
 }) {
   const mode = finalizeQaMode(settings);
@@ -116,10 +121,8 @@ export default function FinalizeQaSection({
   const storedKey = JSON.stringify(stored);
   const [form, setForm] = useState(stored);
   const [saving, setSaving] = useState(false);
-  /** The mode the server would not turn on, and why. */
-  const [refused, setRefused] = useState<{ mode: FinalizeQaMode; gap: QaReadinessGap } | null>(
-    null,
-  );
+  /** The mode the server would not turn on. */
+  const [refused, setRefused] = useState<FinalizeQaMode | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setForm(JSON.parse(storedKey)), [storedKey]);
@@ -132,15 +135,31 @@ export default function FinalizeQaSection({
     setError(null);
     try {
       await onSave(patch);
-      setRefused(null);
+      if (patch.mode) setRefused(null);
     } catch (e) {
-      const gap = finalizeQaRefusal(e);
-      if (gap && patch.mode) setRefused({ mode: patch.mode, gap });
+      if (finalizeQaRefusal(e) && patch.mode) setRefused(patch.mode);
       else setError(errorText(e));
     } finally {
       setSaving(false);
     }
   };
+
+  const { subscribeQaUpdates } = useApp();
+  const qa = useQaSetup({
+    api,
+    projectId,
+    subscribe: subscribeQaUpdates,
+    refreshKey: `${refreshKey}:${mode}:${settings?.productionLikeData}`,
+    handlers: {
+      onTurnOn: ({ mode: wanted, override }) =>
+        void save({ mode: wanted, ...(override ? { overrideReadiness: true } : {}) }),
+      onOpenPage,
+      onOpenSession,
+      onSetupChange,
+    },
+  });
+  const view =
+    qa.data && qaSetupView({ settings, ...qa.data, mayStart: qa.data.link.mayStart, refused });
 
   const saveLimits = () => {
     const { patch, error: invalid } = finalizeQaLimitsPatch(form, settings);
@@ -179,14 +198,6 @@ export default function FinalizeQaSection({
         })}
       </View>
 
-      {mode === 'off' ? (
-        <FinalizeQaGuidedSetup
-          projectId={projectId}
-          refreshKey={refreshKey}
-          onOpenSession={onOpenSession}
-        />
-      ) : null}
-
       {mode === 'required' ? (
         <Text style={styles.warning}>{FINALIZE_QA_MERGE_QUEUE_NOTE}</Text>
       ) : null}
@@ -197,24 +208,33 @@ export default function FinalizeQaSection({
         </Text>
       ) : null}
 
-      {refused ? (
-        <FinalizeQaRefusal
-          projectId={projectId}
-          gap={refused.gap}
-          busy={saving}
-          onTurnOn={(override) =>
-            void save({ mode: refused.mode, ...(override ? { overrideReadiness: true } : {}) })
-          }
+      {view ? (
+        <FinalizeQaReadiness
+          view={view}
+          qa={qa}
+          saving={saving}
+          productionLikeData={settings?.productionLikeData === true}
+          onProductionLikeData={(on) => void save({ productionLikeData: on })}
         />
+      ) : qa.loadError ? null : (
+        <Text style={styles.hint}>Reading the QA setup…</Text>
+      )}
+      {qa.loadError ? (
+        <>
+          <Text style={styles.error} accessibilityRole="alert">
+            {`The QA setup could not be read. ${qa.loadError}`}
+          </Text>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Try again"
+            onPress={qa.reload}
+            style={styles.linkRow}
+          >
+            <Text style={styles.link}>Try again</Text>
+          </TouchableOpacity>
+        </>
       ) : null}
 
-      {mode !== 'off' || refused ? (
-        <FinalizeQaSetupStatus
-          projectId={projectId}
-          refreshKey={refreshKey}
-          onOpenPage={onOpenPage}
-        />
-      ) : null}
       {mode !== 'off' ? (
         <>
           {FINALIZE_QA_LIMIT_FIELDS.map(({ key, label, hint, range }) => (
@@ -242,7 +262,7 @@ export default function FinalizeQaSection({
           </TouchableOpacity>
         </>
       ) : null}
-      {mode !== 'off' || refused ? <FinalizeQaAccounts projectId={projectId} /> : null}
+      {mode !== 'off' || view?.showAccounts ? <FinalizeQaAccounts projectId={projectId} /> : null}
     </View>
   );
 }

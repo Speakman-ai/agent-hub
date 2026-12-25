@@ -171,20 +171,26 @@ features:
       ]
     description: >-
       Turns on the QA stage of Finalize for a project (off, advisory or required), sets its limits and test accounts,
-      and says whether QA can run on the default branch and what is missing. Turning it on needs a readiness check
-      that found the project testable: the app starts, a test account signs in, and the main screens show data.
+      and shows how far the project is (app runs, testable, production-like data) with one next step. Turning it on
+      needs a readiness check that found the project testable: the app starts, a test account signs in, and the main
+      screens show data. Production-like data is recommended and optional.
     route: /#/runners%3Aagent-hub
     steps:
       - In the sidebar, open the Settings group and choose "Finalize CI"
       - Under "QA before push", choose "Advisory"
-      - If it says "QA is still off", press "Run readiness check" and wait, or press "Turn on anyway"
+      - If it says "QA is still off", follow "Next step", or press "Turn on anyway"
+      - To see the level without opening settings, open the QA page; its first line names the level and next step
     proof:
-      - A project that was never checked, or whose check failed, stays Off and shows which check failed and the next step
-      - While the check runs its step is shown with "Cancel check"; once it passed the button reads "Turn on QA"
+      - Three steps show "Done", "Not done" or "Not checked yet", and "Next step" always has at most one main button
+      - A project that was never checked, or whose check failed, stays Off and shows which check failed and what to do
+      - While the check runs its step is shown with "Cancel check"; once it passed the button reads "Turn on advisory mode"
+      - A result that is out of date keeps its level and offers "Check again"; a check stopped by an infrastructure problem says so and keeps the earlier result
+      - Opening "What the last check saw" lists each check and screen; a screenshot loads when "Show screenshot" is pressed
+      - The "This environment uses production-like data" switch is saved by itself and makes the last result out of date
       - Pressing "Turn on anyway" turns the chosen mode on; a project that already has QA on changes modes without a check
-      - Off shows the three modes and "Set up QA"; Advisory and Required also show whether QA can run, three limits and "Test accounts (optional)"
+      - Advisory and Required also show three limits and "Test accounts (optional)"
       - The choice and saved limits are still there after a reload; a limit out of range is refused with a message
-      - A project with no preview stack and no dev server shows "QA cannot run yet" with links to Previews and Deployments
+      - A project with no preview stack and no dev server shows "Set up QA" with links to Previews and Deployments
       - With "Browser tools" switched off for the QA agent on the Agents page, the section says so and links there
       - A project whose QA agent was deleted shows "Add QA agent", which adds it again
       - Required shows a note about GitHub merge queues
@@ -198,7 +204,11 @@ features:
       - server/qa-readiness*.ts
       - server/qa-sign-in-diagnosis.ts
       - server/routes/qa-readiness*.ts
+      - client/src/components/QaSetupSummary.tsx
+      - mobile/src/components/QaSetupSummary.tsx
+      - shared/hooks/useQaSetup.ts
       - shared/utils/finalizeQaSettings.ts
+      - shared/utils/qaNextStep.ts
       - shared/utils/qaReadiness.ts
       - shared/utils/browserTools.ts
 
@@ -213,16 +223,18 @@ features:
     steps:
       - In the sidebar, open the Settings group and choose "Finalize CI"
       - Under "QA before push", with QA off, press "Set up QA"
+      - Or press "Set up QA" under the "QA skipped" line of a session whose Finalize run skipped QA for missing setup
       - Answer the questions in the session, then ship its changes with Finalize
     proof:
       - A session named "[QA Setup] <project>" opens and its agent starts from what the repository scan found
       - While the readiness check runs the session is idle; its next turn starts with the result when the check ends
-      - After agreeing to turn QA on, the settings say it turns on when the session's changes are merged, with "Open session" and "Cancel"
+      - After agreeing to turn QA on, the settings say it turns on when the session's changes are merged, with "Open session" and "Do not turn it on"
       - Once merged, QA is on in advisory mode and a notification says so; if it could not be turned on, the notification and the settings say why
       - For a project without a web interface the settings say "QA does not apply to this project" with the reason, and "Set up QA" is gone until someone presses "It does apply"
+      - The timeline link shows only to Admins, while QA is on and its setup misses something; "Hide this link for the project" hides it for everyone, and "Show it again" in the settings undoes that
     paths:
-      - client/src/components/FinalizeQaGuidedSetup.tsx
-      - mobile/src/components/settings/FinalizeQaGuidedSetup.tsx
+      - client/src/components/FinalizeQaSetupLink.tsx
+      - mobile/src/components/FinalizeQaSetupLink.tsx
       - server/default-skills/qa-setup/**
       - server/qa-setup-*.ts
       - server/qa-readiness-wake.ts

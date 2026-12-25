@@ -31,6 +31,7 @@ import { qaSetupFingerprint, readFinalizeQaSetup } from '../finalize/qa-setup.js
 import { signJwt } from '../jwt.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
+import { addProjectMember } from '../project-members-store.js';
 import { loadProjectEnvForSpawn } from '../preview/preview-secrets-store.js';
 import { listQaEnvironments, loadQaProjectPasswords } from '../qa-environments.js';
 import type { QaSetupDraft } from '../qa-setup-draft.js';
@@ -38,6 +39,7 @@ import {
   QA_TURN_ON_MAX_WAIT_DAYS,
   qaTurnOnProjectFor,
   readQaSetupRow,
+  recordQaNotApplicable,
   settleQaTurnOn,
   type QaTurnOnDeps,
 } from '../qa-setup-turn-on.js';
@@ -51,6 +53,7 @@ import { createUser } from '../users-store.js';
 
 let request: supertest.Agent;
 let adminId: string;
+let userId: string;
 let admin: Record<string, string>;
 let user: Record<string, string>;
 
@@ -79,7 +82,9 @@ beforeAll(async () => {
   const a = person('Admin');
   adminId = a.id;
   admin = a.headers;
-  user = person('User').headers;
+  const u = person('User');
+  userId = u.id;
+  user = u.headers;
 }, 60_000);
 
 const git = (cwd: string, ...args: string[]) =>
@@ -203,6 +208,7 @@ describe('starting', () => {
       ['post', '/accounts'],
       ['post', '/complete'],
       ['delete', ''],
+      ['put', '/link'],
     ] as const) {
       const res = await request[method](`${base('any-id')}${route}`)
         .set(user)
@@ -266,6 +272,79 @@ describe('starting', () => {
     expect(loaded({ devServerScan: {} as never }).ids).toEqual(['dev-server-setup', 'qa-setup']);
     const ready = { level: 'testable' as const, outOfDate: false, canTurnOn: true, gap: null };
     expect(loaded({ readiness: ready }).message).toContain('already passes');
+  });
+});
+
+describe('the link in session timelines', () => {
+  const link = async (id: string, headers = admin) =>
+    (
+      await request
+        .get(`${base(id)}/link`)
+        .set(headers)
+        .expect(200)
+    ).body;
+  const hide = (id: string, hidden: unknown) =>
+    request
+      .put(`${base(id)}/link`)
+      .set(admin)
+      .send({ hidden });
+  const mode = (id: string, value: string) =>
+    request
+      .patch(`/api/projects/${id}`)
+      .set(admin)
+      .send({ finalizeQa: { mode: value, overrideReadiness: true } })
+      .expect(200);
+
+  it('is offered while QA is on without a setup, to those who may start it', async () => {
+    const p = await makeProject(null);
+    addProjectMember(p.id, userId, null);
+    expect(await link(p.id)).toEqual({ mayStart: true, hidden: false, offered: false });
+    await mode(p.id, 'advisory');
+    expect((await link(p.id)).offered).toBe(true);
+    expect(await link(p.id, user)).toEqual({ mayStart: false, hidden: false, offered: false });
+    await mode(p.id, 'off');
+    expect((await link(p.id)).offered).toBe(false);
+  });
+
+  it('is gone once the setup is complete', async () => {
+    const p = await makeProject();
+    await mode(p.id, 'advisory');
+    // The project has a dev server, and may still lack its QA agent.
+    await request.post(`/api/projects/${p.id}/qa/agent`).set(admin).expect(200);
+    await request
+      .patch(`/api/projects/${p.id}`)
+      .set(admin)
+      .send({ browserToolsDefaultEnabled: true })
+      .expect(200);
+    expect((await link(p.id)).offered).toBe(false);
+  });
+
+  it('can be hidden for the project and shown again', async () => {
+    const p = await makeProject(null);
+    await mode(p.id, 'advisory');
+    await hide(p.id, 'yes').expect(400);
+    expect((await hide(p.id, true).expect(200)).body).toMatchObject({
+      hidden: true,
+      offered: false,
+    });
+    expect((await project(p.id)).qaSetupLinkHidden).toBe(true);
+    // Other settings leave it alone.
+    await mode(p.id, 'required');
+    expect((await link(p.id)).hidden).toBe(true);
+    expect((await hide(p.id, false).expect(200)).body).toMatchObject({
+      hidden: false,
+      offered: true,
+    });
+  });
+
+  it('is not offered where QA is recorded as not applying', async () => {
+    const p = await makeProject(null);
+    await mode(p.id, 'advisory');
+    recordQaNotApplicable(
+      { broadcast: () => {} },
+      { projectId: p.id, reason: 'It is a library.', sessionId: null, userId: null },
+    );
+    expect((await link(p.id)).offered).toBe(false);
   });
 });
 

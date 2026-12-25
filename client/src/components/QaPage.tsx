@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ClipboardCheck, List, Plus, Settings, SquareKanban } from 'lucide-react';
+import type { FinalizeQaSettings } from '@shared/utils/finalizeQa';
 import { api, type QaPlanListItemWire, type QaPlanStatus, type QaVerdict } from '../utils/api';
 import { QA_STATUSES, VERDICT_CLASS, VERDICT_LABELS } from '../utils/qaLabels';
 import { LinkChips, type LinkProps } from './QaLinkChips';
@@ -7,6 +8,7 @@ import NewQaPlanDialog from './NewQaPlanDialog';
 import QaEnvironmentsSettings from './QaEnvironmentsSettings';
 import QaPlanDetail from './QaPlanDetail';
 import QaReleaseSweepPanel from './QaReleaseSweepPanel';
+import QaSetupSummary from './QaSetupSummary';
 
 export { QA_STATUSES };
 
@@ -125,6 +127,10 @@ function PlanCard({ plan, onOpenPlan, ...links }: PlanItemProps) {
 export interface QaPageProps extends LinkProps {
   projectId: string;
   projectName?: string;
+  /** The project's `finalizeQa` setting. */
+  finalizeQa?: FinalizeQaSettings | null;
+  /** Opens the settings of QA before push. Without it the line about it is left out. */
+  onOpenSetup?: () => void;
   onOpenSession?: (agentId: string | null, sessionId: string) => void;
   /** Open straight into this plan's detail (from an epic or card QA badge). */
   initialPlanId?: string | null;
@@ -134,6 +140,8 @@ export interface QaPageProps extends LinkProps {
 export default function QaPage({
   projectId,
   projectName,
+  finalizeQa,
+  onOpenSetup,
   onOpenEpic,
   onOpenCard,
   onOpenSession,
@@ -315,6 +323,15 @@ export default function QaPage({
           ))}
         </div>
       </div>
+
+      {onOpenSetup && (
+        <QaSetupSummary
+          key={projectId}
+          projectId={projectId}
+          settings={finalizeQa}
+          onOpenSettings={onOpenSetup}
+        />
+      )}
 
       {creating && (
         <NewQaPlanDialog

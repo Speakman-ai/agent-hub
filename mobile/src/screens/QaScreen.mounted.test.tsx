@@ -39,6 +39,10 @@ vi.mock('../utils/api', () => ({
   api: {
     listQaPlans: vi.fn(async () => ({ plans: [], counts: { new: 0, in_progress: 0, done: 0 } })),
     listQaReleaseSweeps: vi.fn(async () => ({ sweeps: [] })),
+    getQaReadiness: vi.fn(async () => ({ level: null, result: null, running: null })),
+    getFinalizeQaSetup: vi.fn(async () => ({ environment: 'preview', gaps: [] })),
+    getQaSetup: vi.fn(async () => ({ notApplicable: null, turnOn: null })),
+    getQaSetupLink: vi.fn(async () => ({ mayStart: true, hidden: false, offered: false })),
   },
 }));
 
@@ -87,4 +91,18 @@ describe('QaScreen project switch', () => {
     await render(tree, { projectId: 'p1', planId: 'plan-b' });
     expect(openDetail(tree)).toBe('p1:plan-b');
   });
+});
+
+it('says in one line how ready the project is, and opens the settings', async () => {
+  let tree: any;
+  const params = { projectId: 'p1', project: { id: 'p1', finalizeQa: { mode: 'advisory' } } };
+  await act(async () => {
+    tree = TestRenderer.create(<QaScreen route={{ params }} navigation={navigation} />);
+  });
+  const [line] = tree.root.findAll((n: any) => n.props?.testID === 'qa-setup-summary');
+  expect(line.props.accessibilityLabel).toContain(
+    'QA before push: Advisory · Level: Not checked yet · Next: run the readiness check',
+  );
+  line.props.onPress();
+  expect(navigation.navigate).toHaveBeenCalledWith('Runners', params);
 });

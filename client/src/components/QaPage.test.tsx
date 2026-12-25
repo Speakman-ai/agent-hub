@@ -17,6 +17,12 @@ vi.mock('../utils/api', () => ({
     getBoardCards: () => Promise.resolve([]),
     listQaEnvironments: () => Promise.resolve({ environments: [] }),
     listQaReleaseSweeps: (...a: unknown[]) => listQaReleaseSweeps(...a),
+    getQaReadiness: () =>
+      Promise.resolve({ level: null, outOfDate: false, result: null, running: null }),
+    getFinalizeQaSetup: () =>
+      Promise.resolve({ branch: 'main', environment: 'preview', gaps: [], configError: null }),
+    getQaSetup: () => Promise.resolve({ notApplicable: null, turnOn: null }),
+    getQaSetupLink: () => Promise.resolve({ mayStart: true, hidden: false, offered: false }),
   },
 }));
 
@@ -269,6 +275,17 @@ describe('QaPage', () => {
     expect(screen.getByTestId('qa-plan-row-fresh')).toBeInTheDocument();
     expect(screen.queryByTestId('qa-plan-row-old')).toBeNull();
   });
+});
+
+it('says in one line how ready the project is, and opens the settings', async () => {
+  respond();
+  const onOpenSetup = vi.fn();
+  render(<QaPage projectId="proj" finalizeQa={{ mode: 'advisory' }} onOpenSetup={onOpenSetup} />);
+  expect(await screen.findByTestId('qa-setup-summary')).toHaveTextContent(
+    'QA before push: Advisory · Level: Not checked yet · Next: run the readiness check',
+  );
+  fireEvent.click(screen.getByText('Open settings'));
+  expect(onOpenSetup).toHaveBeenCalled();
 });
 
 describe('QaPage new plan', () => {

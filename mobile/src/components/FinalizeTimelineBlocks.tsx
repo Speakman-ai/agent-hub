@@ -16,6 +16,8 @@ import { useNavigation } from '@react-navigation/native';
 import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'react-native';
 import AppIcon from './AppIcon';
 import FinalizeChecksCard from './FinalizeChecksCard';
+import { isQaSetupSkip } from '@shared/utils/qaNextStep';
+import FinalizeQaSetupLink from './FinalizeQaSetupLink';
 import FinalizeQaRound, { QA_TONE_COLOR, QaToneIcon } from './FinalizeQaRound';
 import RepeatedFindingSuggestions from './RepeatedFindingSuggestions';
 import { colors } from '../theme/colors';
@@ -460,7 +462,7 @@ export function FinalizeCiAbsentBlock({ message }: any) {
 }
 
 /** One finished QA round, with each case to open. */
-export function FinalizeQaRoundBlock({ message }: any) {
+export function FinalizeQaRoundBlock({ message, projectId = null, onOpenSession }: any) {
   const progress = useMemo(
     () => parseFinalizeQaRoundMetadata(message.metadata),
     [message.metadata],
@@ -470,6 +472,9 @@ export function FinalizeQaRoundBlock({ message }: any) {
     return (
       <View style={styles.container}>
         <FinalizeQaRound progress={progress} sessionId={null} />
+        {projectId && isQaSetupSkip(progress.outcome) ? (
+          <FinalizeQaSetupLink projectId={projectId} onOpenSession={onOpenSession} />
+        ) : null}
       </View>
     );
   }
@@ -956,7 +961,13 @@ export function renderTimelineSystemMessage(
     case 'finalize_checks_round':
       return <FinalizeChecksRoundBlock message={message} projectId={projectId} />;
     case 'finalize_qa_round':
-      return <FinalizeQaRoundBlock message={message} />;
+      return (
+        <FinalizeQaRoundBlock
+          message={message}
+          projectId={projectId}
+          onOpenSession={onOpenSession}
+        />
+      );
     case 'finalize_qa_outcome':
       return isFinalizeQaNoteCoveredByRound(message.metadata) ? null : (
         <FinalizeQaNoteBlock message={message} />

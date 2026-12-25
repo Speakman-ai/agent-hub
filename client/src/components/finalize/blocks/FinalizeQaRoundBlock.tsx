@@ -22,8 +22,10 @@ import {
   type FinalizeQaProgress,
   type FinalizeQaTone,
 } from '@shared/utils/finalizeQaProgress';
+import { isQaSetupSkip } from '@shared/utils/qaNextStep';
 import { api } from '../../../utils/api';
 import { relativeTime } from '../../../utils/time';
+import FinalizeQaSetupLink from '../../FinalizeQaSetupLink';
 import { QaScreenshotGallery } from '../../QaRunResults';
 import FinalizeQaBrowserView from '../FinalizeQaBrowserView';
 import FinalizeStepLogModal from '../FinalizeStepLogModal';
@@ -55,7 +57,15 @@ export function QaToneIcon({ tone }: { tone: FinalizeQaTone }) {
 }
 
 /** One QA round recorded in the session timeline. */
-export default function FinalizeQaRoundBlock({ message }: { message: any }) {
+export default function FinalizeQaRoundBlock({
+  message,
+  projectId = null,
+  onOpenSession,
+}: {
+  message: any;
+  projectId?: string | null;
+  onOpenSession?: (agentId: string, sessionId: string) => void;
+}) {
   const progress = useMemo(
     () => parseFinalizeQaRoundMetadata(message.metadata),
     [message.metadata],
@@ -63,8 +73,11 @@ export default function FinalizeQaRoundBlock({ message }: { message: any }) {
   if (!progress) return null;
   if (progress.outcome?.status === 'skipped') {
     return (
-      <div className="mb-4 flex justify-center px-4 text-center">
+      <div className="mb-4 flex flex-col items-center px-4 text-center">
         <FinalizeQaRound progress={progress} sessionId={null} />
+        {projectId && isQaSetupSkip(progress.outcome) ? (
+          <FinalizeQaSetupLink projectId={projectId} onOpenSession={onOpenSession} />
+        ) : null}
       </div>
     );
   }

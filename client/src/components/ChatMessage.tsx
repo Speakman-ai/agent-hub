@@ -421,6 +421,7 @@ function ChatMessage({
   onEditInComposer,
   onInterrupt,
   onOpenPrDetail,
+  onOpenSession,
   onStartFollowUp,
   /** Put text in the composer (Ask agent to fix on an on-demand review finding). */
   onAskAgent,
@@ -481,7 +482,13 @@ function ChatMessage({
       return <FinalizeChecksRoundBlock message={message} projectId={projectId} />;
     }
     if (finalizeKind === 'finalize_qa_round') {
-      return <FinalizeQaRoundBlock message={message} />;
+      return (
+        <FinalizeQaRoundBlock
+          message={message}
+          projectId={projectId}
+          onOpenSession={onOpenSession}
+        />
+      );
     }
     if (isFinalizeQaNoteCoveredByRound(message.metadata)) return null;
     if (finalizeKind === 'finalize_ready_to_push') {

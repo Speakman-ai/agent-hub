@@ -6,6 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
     getFinalizeQaRound: vi.fn(),
     getFinalizeQaEnvironmentLog: vi.fn(),
     fetchFinalizeQaScreenshot: vi.fn(),
+    getQaSetupLink: vi.fn(),
+    setQaSetupLinkHidden: vi.fn(),
+    startQaSetup: vi.fn(),
   },
 }));
 (vi as any).mock('../../../hooks/useFinalizeRun.js', () => ({ useFinalizeRun: vi.fn() }));
@@ -70,9 +73,10 @@ const outcome = (status: string, over: any = {}) => ({
   ...over,
 });
 
-const show = (p: any) =>
+const show = (p: any, props: any = {}) =>
   render(
     <ChatMessage
+      {...props}
       message={{
         id: 'm1',
         session_id: 's1',
@@ -324,5 +328,53 @@ describe('the live QA block', () => {
     expect(JSON.parse(socket.send.mock.calls[0][0]).type).toBe('attach');
     unmount();
     expect(socket.close).toHaveBeenCalled();
+  });
+});
+
+describe('the "Set up QA" link of a skipped round', () => {
+  const skipped = (reasonCode: string) =>
+    progress({ outcome: outcome('skipped', { reasonCode, reason: 'Skipped.' }) });
+  const onOpenSession = vi.fn();
+  const open = async (reasonCode: string, offered = true) => {
+    (api.getQaSetupLink as any).mockResolvedValue({ mayStart: offered, hidden: false, offered });
+    show(skipped(reasonCode), { projectId: 'p1', onOpenSession });
+    await act(async () => {});
+  };
+
+  it('starts the setup session for people who may', async () => {
+    (api.startQaSetup as any).mockResolvedValue({ sessionId: 's9', agentId: 'dev' });
+    await open('no_environment');
+    await act(async () => fireEvent.click(screen.getByText('Set up QA')));
+    expect(api.startQaSetup).toHaveBeenCalledWith('p1');
+    expect(onOpenSession).toHaveBeenCalledWith('dev', 's9');
+  });
+
+  it('is left out where the server does not offer it, and for other skips', async () => {
+    await open('no_environment', false);
+    expect(screen.getByTestId('finalize-qa-skipped')).toBeInTheDocument();
+    expect(screen.queryByText('Set up QA')).toBeNull();
+    (api.getQaSetupLink as any).mockClear();
+    await open('review_only_run');
+    expect(api.getQaSetupLink).not.toHaveBeenCalled();
+    expect(screen.queryByText('Set up QA')).toBeNull();
+  });
+
+  it('is hidden for the project, also in a window where someone else is looking', async () => {
+    await open('no_qa_agent');
+    await act(async () => fireEvent.click(screen.getByText('Hide this link for the project')));
+    expect(api.setQaSetupLinkHidden).toHaveBeenCalledWith('p1', true);
+    expect(screen.queryByText('Set up QA')).toBeNull();
+    const send = () =>
+      act(
+        async () =>
+          void window.dispatchEvent(
+            new CustomEvent('qa_update', { detail: { projectId: 'p1', action: 'setup_updated' } }),
+          ),
+      );
+    await send();
+    expect(screen.getByText('Set up QA')).toBeInTheDocument();
+    (api.getQaSetupLink as any).mockResolvedValue({ mayStart: true, hidden: true, offered: false });
+    await send();
+    expect(screen.queryByText('Set up QA')).toBeNull();
   });
 });
