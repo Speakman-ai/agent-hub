@@ -46,6 +46,7 @@ const PHASE_NAMES: Record<string, string> = {
   rebase: 'rebase',
   review: 'review',
   tasks: 'checks',
+  qa: 'QA',
   dispatching: 'fixing',
   push: 'push',
 };

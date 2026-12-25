@@ -134,11 +134,37 @@ describe('autoMergeReadyPr', () => {
     expect(result.merged).toBe(true);
     expect(merge).not.toHaveBeenCalled();
     expect(calls).toEqual([
-      ['pr', 'view', GITHUB_PR, '--json', 'statusCheckRollup'],
-      ['pr', 'view', GITHUB_PR, '--json', 'statusCheckRollup'],
-      ['pr', 'view', GITHUB_PR, '--json', 'statusCheckRollup'],
-      ['pr', 'view', GITHUB_PR, '--json', 'statusCheckRollup'],
+      ['pr', 'view', GITHUB_PR, '--json', 'headRefOid,statusCheckRollup'],
+      ['pr', 'view', GITHUB_PR, '--json', 'headRefOid,statusCheckRollup'],
+      ['pr', 'view', GITHUB_PR, '--json', 'headRefOid,statusCheckRollup'],
+      ['pr', 'view', GITHUB_PR, '--json', 'headRefOid,statusCheckRollup'],
       ['pr', 'merge', '--squash', GITHUB_PR],
     ]);
+  });
+
+  it('asks the land guard about the live GitHub head, when it applies', async () => {
+    const attempt = async (applies: boolean) => {
+      vi.useFakeTimers();
+      const calls: string[][] = [];
+      const landGuard = vi.fn(() => 'QA failed');
+      const pending = autoMergeReadyPr({
+        prUrl: GITHUB_PR,
+        project: { id: 'gh', gitHost: 'github' } as unknown as Project,
+        nativePr: null,
+        runGh: fakeGh((args) => calls.push(args)),
+        landGuard,
+        guardGithubHead: () => applies,
+      }).then(
+        (r) => r.merged,
+        (e: Error) => e.message,
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.useRealTimers();
+      return { result: await pending, asked: landGuard.mock.calls.length, calls };
+    };
+    const guarded = await attempt(true);
+    expect(guarded).toMatchObject({ result: 'QA failed', asked: 1 });
+    expect(guarded.calls.every((c) => c[1] === 'view')).toBe(true);
+    expect(await attempt(false)).toMatchObject({ result: true, asked: 0 });
   });
 });

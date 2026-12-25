@@ -1312,6 +1312,7 @@ components:
             - rebase
             - review
             - tasks
+            - qa
             - dispatching
             - push
             - null
@@ -1365,6 +1366,10 @@ components:
           type: string
           nullable: true
           description: Raw JSON of what the current phase waits on (`{kind:'waiting_for_machine',machine,since,expiresAt}`, `{kind:'waiting_for_qa_environment',reason,since}`, `{kind:'machine_hold_expired',machine}` or `{kind:'machine_automation_off',machine}`); `null` when nothing. Also sent parsed as `phase_detail` on `finalize_run_phase_changed`.
+        qa_outcome:
+          type: string
+          nullable: true
+          description: Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.
         test_selection:
           type: string
           nullable: true
@@ -2183,6 +2188,7 @@ components:
                 - rebase
                 - review
                 - tasks
+                - qa
                 - dispatching
                 - push
                 - null

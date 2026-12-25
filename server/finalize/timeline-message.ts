@@ -16,6 +16,8 @@ export const FINALIZE_TIMELINE_KINDS = [
   'finalize_checks_round',
   'finalize_flake_recovered',
   'finalize_ready_to_push',
+  // QA failed or could not finish; the clients show it as a plain note.
+  'finalize_qa_outcome',
   'finalize_run_summary',
   'finalize_run_terminal',
   // The reviewer step could not complete for an infra reason (engine timeout /

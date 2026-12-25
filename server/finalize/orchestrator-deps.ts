@@ -28,6 +28,7 @@ import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
 import { postSessionSystemNote } from './desktop-reviewer.js';
 import { createFinalizePhaseDetailReporter } from './machine-wait.js';
+import { beginFinalizeQa } from './qa-phase.js';
 
 // Stub seams (tests only)
 
@@ -153,6 +154,7 @@ export function buildOrchestratorDeps(
       ),
     epicManagerHandlesDispute: (sessionId) =>
       runningEpicManagerForWorker(routeDeps.stmts, sessionId) !== null,
+    beginQa: (ctx) => beginFinalizeQa(routeDeps, ctx),
     waitForBackgroundShells: async ({ sessionId, signal }) =>
       waitForPreFinalizeBackgroundShells(routeDeps, sessionId, { signal }),
   };

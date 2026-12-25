@@ -60,6 +60,7 @@ import {
 import { sessionWorktreeIoFor } from '../session-worktree-io.js';
 import { resolveFinalizeGateBase } from './resolve-base-branch.js';
 import { flakeGateBlocksAutoPush, parseFlakeGate } from './flake-recovery.js';
+import { qaRefusesAutomatedMerge, qaRefusesAutomatedPush, qaRequiredForPr } from './qa-outcome.js';
 import { sessionBlocksFinalize } from '../project-mode-guards.js';
 import { isSessionChatBusy } from '../session-chat-busy.js';
 
@@ -102,6 +103,8 @@ async function autoMergeFinalizedPr(
   if (!routeDeps) return { kind: 'skipped' };
   const deps = routeDeps;
   if (!resolveShouldAutoMerge(override, project.githubWorkflow)) return { kind: 'skipped' };
+  // The settings can change during the up to one hour GitHub's checks take.
+  const currentProject = (): Project => deps.findProject?.(project.id) ?? project;
   try {
     // Resolve the GitHub token lazily — only when the dispatcher actually
     // runs `gh` (the github.com branch). Native Hub PRs merge in-process and
@@ -115,7 +118,10 @@ async function autoMergeFinalizedPr(
       // git awaits: a turn can error, or another session can push a new head.
       // Judge the session that published the exact commit landing, at the
       // last moment.
-      landGuard: (land) => headPushRefusal(deps.stmts, project.id, land?.headSha),
+      landGuard: (land) =>
+        headPushRefusal(deps.stmts, project.id, land?.headSha) ??
+        qaRefusesAutomatedMerge(deps.stmts, currentProject(), land.headSha),
+      guardGithubHead: () => qaRequiredForPr(deps.stmts, currentProject(), prUrl),
       title,
       runGh: async (args) => {
         const token = await resolveOrgOwnerGithubToken(deps.config, project.githubRepo ?? null);
@@ -707,7 +713,7 @@ async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void>
  * - `deferred`: a transient gate (landing lock, turn error, context, run not
  *   parked right now); nothing was pushed and a later pass may succeed.
  * - `blocked`: a standing gate that only a human can clear (automation
- *   level, expiry, flake gate, post-push lock, non-shipping session).
+ *   level, expiry, flake gate, required QA, post-push lock, non-shipping session).
  */
 export type AutoPushReadyOutcome =
   | { kind: 'pushed' }
@@ -886,6 +892,19 @@ async function restartParkedRun(
   return { kind: 'restarted', runId: started.runId };
 }
 
+/** Whether the session's HEAD left the commit this run validated. Unknown is no. */
+async function committedSinceValidated(session: SessionRow, run: FinalizeRunRow): Promise<boolean> {
+  if (!session.worktree_path || !run.validated_head_sha) return false;
+  try {
+    const io = await sessionWorktreeIoFor(session.id, session.worktree_path);
+    const head = await io.git(['rev-parse', 'HEAD'], { timeoutMs: 30_000 });
+    const sha = head.exitCode === 0 ? head.stdout.trim() : '';
+    return sha !== '' && sha !== run.validated_head_sha;
+  } catch {
+    return false;
+  }
+}
+
 async function attemptAutoPush(args: {
   sessionId: string;
   runId: string;
@@ -935,6 +954,21 @@ async function attemptAutoPush(args: {
         ` requires explicit human acknowledgement (manual push)`,
     );
     return { kind: 'blocked', reason: `flake gate ${gate.status} needs a manual push` };
+  }
+
+  // Judged here as well as inside the push, so a held run never takes the
+  // landing lock and is never restarted as stale.
+  const qaRefusal = qaRefusesAutomatedPush(routeDeps.stmts, ctx.project, run);
+  if (qaRefusal) {
+    // New commits make the held result moot: start over on them, as a push
+    // refused for a moved HEAD does, instead of waiting for a person.
+    if (await committedSinceValidated(ctx.session, run)) {
+      return { kind: 'push_failed', error: 'head_sha_moved', stillParked: true };
+    }
+    console.warn(
+      `[finalize-automation] Skipping auto-push session=${args.sessionId} run=${args.runId}: ${qaRefusal}`,
+    );
+    return { kind: 'blocked', reason: qaRefusal };
   }
 
   // Hold the (project, base) landing lock across push AND merge. Under

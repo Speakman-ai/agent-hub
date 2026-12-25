@@ -80,8 +80,13 @@ export async function autoMergeReadyPr(args: {
   nativePr: NativePrMerger | null | undefined;
   runGh: GhRunner;
   method?: MergeMethodFlag;
-  /** Native PRs: re-checked right before the merge lands; a reason refuses it. */
+  /** Native and local merges: re-checked right before the merge lands; a reason refuses it. */
   landGuard?: (land: { headSha: string }) => string | null;
+  /**
+   * GitHub PRs: whether `landGuard` applies, asked after the checks wait. It
+   * then judges the live head and pins the merge to it.
+   */
+  guardGithubHead?: () => boolean;
   /** Commit title for a local merge (no PR carries one). */
   title?: string | null;
 }): Promise<AutoMergeReadyPrResult> {
@@ -138,7 +143,12 @@ export async function autoMergeReadyPr(args: {
     };
   }
 
-  const outcome = await mergeOrEnableGithubAutoMerge(prUrl, runGh, method);
+  const outcome = await mergeOrEnableGithubAutoMerge(prUrl, runGh, method, {
+    headGuard: () => {
+      const { landGuard } = args;
+      return landGuard && args.guardGithubHead?.() ? (headSha) => landGuard({ headSha }) : null;
+    },
+  });
   return {
     source: 'github',
     merged: outcome.merged,

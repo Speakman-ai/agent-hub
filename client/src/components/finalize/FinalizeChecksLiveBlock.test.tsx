@@ -102,4 +102,16 @@ describe('FinalizeChecksLiveBlock', () => {
     const { container } = render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
     expect(container!.firstChild).toBeNull();
   });
+
+  it('goes away once the run moves on to QA', () => {
+    (useFinalizeRun as any).mockReturnValue({
+      run: { id: 'run-1', status: 'running', phase: 'qa' },
+      steps: [{ index: 0, name: 'test', state: 'passed' }],
+      phase: 'qa',
+      status: 'running',
+    });
+
+    const { container } = render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+    expect(container!.firstChild).toBeNull();
+  });
 });

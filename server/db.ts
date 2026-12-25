@@ -1942,6 +1942,14 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN flake_recovered_jobs TEXT');
   }
 
+  // qa_outcome: JSON FinalizeQaOutcome (shared/utils/finalizeQa.ts), the result
+  // of the run's QA stage. NULL when the project had Finalize QA off.
+  try {
+    db.prepare('SELECT qa_outcome FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN qa_outcome TEXT');
+  }
+
   // phase_changed_at: wall-clock of the run's last phase/status transition.
   // The stuck-run reaper's idle clock needs an origin that advances with the
   // run's real progress. `started_at` cannot serve: it is stamped at row
@@ -8557,7 +8565,7 @@ function initDb(dataDir: string): void {
     //     work with NOTHING `running` (a genuinely-executing long step keeps a
     //     `running` row, so we never reap an in-flight step).
     selectRuntimeStuckFinalizeRunCandidates: db.prepare(
-      `SELECT r.id, r.status, r.session_id, r.card_id, r.project_id, r.head_sha, r.started_at,
+      `SELECT r.id, r.status, r.phase, r.session_id, r.card_id, r.project_id, r.head_sha, r.started_at,
               ${stuckRunProgressClockSql('r')} AS last_activity_ms,
               (SELECT COUNT(*) FROM finalize_run_steps s WHERE s.run_id = r.id AND s.state = 'queued')  AS queued_steps,
               (SELECT COUNT(*) FROM finalize_run_steps s WHERE s.run_id = r.id AND s.state = 'running') AS running_steps
@@ -9200,8 +9208,8 @@ function initDb(dataDir: string): void {
     setFinalizeRunPushedHeadSha: db.prepare(
       'UPDATE finalize_runs SET pushed_head_sha = ? WHERE id = ?',
     ),
-    listSessionsByPushedHeadSha: db.prepare(
-      `SELECT DISTINCT session_id FROM finalize_runs
+    listFinalizeRunsByPushedHeadSha: db.prepare(
+      `SELECT * FROM finalize_runs
         WHERE project_id = ? AND pushed_head_sha = ? AND session_id IS NOT NULL`,
     ),
     setFinalizeRunPushedAutomationLevel: db.prepare(

@@ -73,6 +73,7 @@ describe('Finalize status bar text', () => {
     [{ status: 'rebasing', phase: 'rebase' }, '$(sync~spin) Finalize: rebase'],
     [{ status: 'reviewing', phase: 'review' }, '$(sync~spin) Finalize: review'],
     [{ status: 'running', phase: 'tasks' }, '$(sync~spin) Finalize: checks'],
+    [{ status: 'running', phase: 'qa' }, '$(sync~spin) Finalize: QA'],
     [{ status: 'dispatching', phase: 'dispatching' }, '$(sync~spin) Finalize: fixing'],
     [{ status: 'pushing', phase: 'push' }, '$(sync~spin) Finalize: push'],
     // Parked under Push or Auto Merge: it pushes on its own.

@@ -35,7 +35,7 @@ const FINALIZE_RUN_STATUSES = [
   'disputed',
 ] as const;
 
-const FINALIZE_RUN_PHASES = ['rebase', 'review', 'tasks', 'dispatching', 'push'] as const;
+const FINALIZE_RUN_PHASES = ['rebase', 'review', 'tasks', 'qa', 'dispatching', 'push'] as const;
 
 const TRIGGER_SOURCES = ['ui_button', 'agent_block'] as const;
 
@@ -146,6 +146,10 @@ export const FinalizeRunComponent = registerComponent(
       phase_detail: z.string().nullable().optional().openapi({
         description:
           "Raw JSON of what the current phase waits on (`{kind:'waiting_for_machine',machine,since,expiresAt}`, `{kind:'waiting_for_qa_environment',reason,since}`, `{kind:'machine_hold_expired',machine}` or `{kind:'machine_automation_off',machine}`); `null` when nothing. Also sent parsed as `phase_detail` on `finalize_run_phase_changed`.",
+      }),
+      qa_outcome: z.string().nullable().optional().openapi({
+        description:
+          "Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.",
       }),
       test_selection: z.string().nullable().optional().openapi({
         description:

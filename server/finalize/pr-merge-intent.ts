@@ -86,15 +86,16 @@ export function readPrMergeIntent(stmts: IntentStmts, prUrl: string): PrMergeInt
  * no recorded publisher, such as one pushed outside Finalize, is refused.
  */
 export function headPushRefusal(
-  stmts: Pick<Stmts, 'listSessionsByPushedHeadSha' | 'getSession'>,
+  stmts: Pick<Stmts, 'listFinalizeRunsByPushedHeadSha' | 'getSession'>,
   projectId: string,
   headSha: string | undefined,
 ): string | null {
   if (!headSha) return "can't tell which commit is landing; merge it by hand";
-  const owners = (
-    stmts.listSessionsByPushedHeadSha.all(projectId, headSha) as Array<{ session_id: string }>
-  ).map((r) => r.session_id);
-  if (owners.length === 0) {
+  const runs = stmts.listFinalizeRunsByPushedHeadSha.all(projectId, headSha) as Array<{
+    session_id: string;
+  }>;
+  const owners = new Set(runs.map((r) => r.session_id));
+  if (owners.size === 0) {
     return `no Finalize push of ${headSha.slice(0, 12)} is on record; merge it by hand`;
   }
   for (const id of owners) {

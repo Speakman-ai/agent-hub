@@ -12,11 +12,15 @@
  * PR comes back as a 409 and stays armed for the next attempt, so this never
  * force-merges an unready PR. Idempotent — a merged/closed PR (or one whose
  * flag was cleared) is a no-op.
+ *
+ * A head Finalize published without the QA result its project requires is
+ * refused too, and waits for a person's Merge click.
  */
 
 import type { Project, PullRequestRow, Stmts } from '../types.js';
 import type { NativePrService } from './service.js';
 import type { MergeMethod } from './merge.js';
+import { qaRefusesAutomatedMerge } from '../finalize/qa-outcome.js';
 
 /** Sentinel actor recorded as the merger for an unattended auto-merge. */
 export const NATIVE_AUTO_MERGE_ACTOR = 'auto-merge';
@@ -47,6 +51,7 @@ export async function tryAutoMergeArmedNativePr(
     number: args.number,
     mergeMethod: args.mergeMethod ?? 'squash',
     actor: NATIVE_AUTO_MERGE_ACTOR,
+    landGuard: (land) => qaRefusesAutomatedMerge(deps.stmts, args.project, land.headSha),
   });
   if (result.ok) return { merged: true };
   return { merged: false, reason: result.error };

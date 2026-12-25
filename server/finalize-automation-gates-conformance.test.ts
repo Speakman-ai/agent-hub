@@ -17,6 +17,9 @@
  * passing, merge checks starting and finishing, a person arming auto-merge or
  * clicking Merge.
  *
+ * The second property drives the same paths over every stored QA result and
+ * checks `RequiredQaNeverBypassed`.
+ *
  * Reproduce a failure with FC_SEED=<seed> (and FC_PATH=<path>).
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -118,7 +121,7 @@ describe('formal/finalize-automation conformance: session gates', () => {
               async (args: {
                 actor: string;
                 armOnMergeChecks?: boolean;
-                landGuard?: () => string | null;
+                landGuard?: (land: { headSha: string }) => string | null;
               }) => {
                 if (pr.status !== 'open') {
                   return { ok: false as const, status: 409, error: `PR is ${pr.status}` };
@@ -135,7 +138,7 @@ describe('formal/finalize-automation conformance: session gates', () => {
                 if (pr.status !== 'open') {
                   return { ok: false as const, status: 409, error: `PR is ${pr.status}` };
                 }
-                const refused = args.landGuard?.() ?? null;
+                const refused = args.landGuard?.({ headSha: 'h1' }) ?? null;
                 if (refused) return { ok: false as const, status: 409, error: refused };
                 const automated =
                   args.actor === 'finalize-automation' ||
@@ -169,6 +172,7 @@ describe('formal/finalize-automation conformance: session gates', () => {
                       ? [{ ...run, session_id: 's1', pushed_automation_level: 'merge' }]
                       : [],
                 },
+                listFinalizeRunsByPushedHeadSha: { all: () => [{ ...run, session_id: 's1' }] },
                 addMessage: { run: () => undefined },
                 touchSession: { run: () => undefined },
                 getMessageById: { get: () => undefined },
@@ -233,6 +237,112 @@ describe('formal/finalize-automation conformance: session gates', () => {
         ),
         { seed: FC_SEED, path: FC_PATH, numRuns: FC_RUNS, endOnFailure: true },
       );
+    } finally {
+      quiet.mockRestore();
+      quietLog.mockRestore();
+    }
+  }, 30_000);
+});
+
+describe('formal/finalize-automation conformance: required QA', () => {
+  const HEAD = 'h1';
+  const mode = fc.constantFrom('off', 'advisory', 'required');
+  const outcomeArb = fc.option(
+    fc.record({
+      status: fc.constantFrom('passed', 'failed', 'nothing_to_test', 'not_verified', 'skipped'),
+      mode: fc.constantFrom('advisory', 'required'),
+      headSha: fc.constantFrom(HEAD, HEAD, HEAD, 'other'),
+      reasonCode: fc.constantFrom(null, 'no_environment', 'preview_config_unreadable'),
+    }),
+  );
+
+  it('RequiredQaNeverBypassed: automation pushes and merges only what required QA allows', async () => {
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const quietLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    let shipped = 0;
+    try {
+      await fc.assert(
+        fc.asyncProperty(
+          mode,
+          outcomeArb,
+          fc.constantFrom('full', 'checks', 'review'),
+          fc.boolean(),
+          fc.boolean(),
+          async (projectMode, outcome, runMode, siblingAtHead, armed) => {
+            const allowed =
+              (projectMode !== 'required' &&
+                (outcome?.mode !== 'required' || (runMode === 'review' && !siblingAtHead))) ||
+              (outcome !== null &&
+                outcome.headSha === HEAD &&
+                (runMode !== 'review' || siblingAtHead) &&
+                (['passed', 'nothing_to_test'].includes(outcome.status) ||
+                  (outcome.status === 'skipped' && outcome.reasonCode === 'no_environment')));
+            const qa = { qa_outcome: outcome && JSON.stringify(outcome) };
+            const run = {
+              id: 'run1',
+              session_id: 's1',
+              status: 'ready_to_push',
+              flake_recovered_jobs: null,
+              mode: runMode,
+              validated_head_sha: HEAD,
+              pushed_automation_level: 'merge',
+              // A review-only run's QA result is on its session's checks run.
+              ...(runMode === 'review' ? { qa_outcome: null } : qa),
+            };
+            const checksRun = { ...run, ...qa, validated_head_sha: siblingAtHead ? HEAD : 'older' };
+            const pr = { number: PR_NUMBER, head_branch: BRANCH, status: 'open', auto_merge: 0 };
+            const project = { ...PROJECT, finalizeQa: { mode: projectMode } };
+            let landed = false;
+            const merge = async (a: {
+              landGuard?: (land: { headSha: string }) => string | null;
+            }) => {
+              const error = a.landGuard?.({ headSha: HEAD }) ?? null;
+              if (error) return { ok: false as const, status: 409, error };
+              landed = true;
+              return { ok: true as const, mergedSha: 'merged0000' };
+            };
+            setFinalizeAutomationRouteDeps({
+              stmts: {
+                getSession: {
+                  get: () => ({ id: 's1', agent_id: 'a1', finalize_automation: 'merge' }),
+                },
+                getFinalizeRun: { get: () => run },
+                getLatestChecksRunForSession: { get: () => checksRun },
+                getOpenPullRequestByHeadBranch: { get: () => pr },
+                getPullRequestByNumber: { get: () => pr },
+                listPushedFinalizeRunsByPrUrl: { all: () => [run] },
+                listFinalizeRunsByPushedHeadSha: { all: () => [run] },
+                getLastMessage: { get: () => undefined },
+                getKanbanCardBySession: { get: () => undefined },
+                addMessage: { run: () => undefined },
+                touchSession: { run: () => undefined },
+                getMessageById: { get: () => undefined },
+              },
+              findAgent: () => ({ project }),
+              nativePr: { merge },
+              broadcast: () => undefined,
+              config: {},
+            } as unknown as RouteDeps);
+
+            // A person pushed the head; now its checks pass.
+            pr.auto_merge = armed ? 1 : 0;
+            await maybeAutoMergeAfterChecks({ project: project as never, branch: BRANCH });
+            expect(landed).toBe(allowed);
+            if (landed) shipped += 1;
+
+            // Or automation finds the run parked.
+            const { qaRefusesAutomatedPush } = await import('./finalize/qa-outcome.js');
+            const refused = qaRefusesAutomatedPush(
+              { getLatestChecksRunForSession: { get: () => checksRun } } as never,
+              project as never,
+              run as never,
+            );
+            expect(refused === null).toBe(allowed);
+          },
+        ),
+        { seed: FC_SEED, path: FC_PATH, numRuns: 1_000, endOnFailure: true },
+      );
+      expect(shipped).toBeGreaterThan(0);
     } finally {
       quiet.mockRestore();
       quietLog.mockRestore();

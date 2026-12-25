@@ -620,6 +620,7 @@ export function describeRunPhase(status: any, phase?: any, phaseDetail?: unknown
     case 'reviewing':
       return 'reviewing';
     case 'running':
+      if (phase === 'qa') return 'running QA';
       return phase === 'tasks' ? 'running checks' : 'running';
     case 'dispatching':
       return 'awaiting fix';

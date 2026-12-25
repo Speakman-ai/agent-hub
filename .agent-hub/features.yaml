@@ -132,6 +132,7 @@ features:
       - When the review passed over a late finding that is still open, the "Finalize summary" block shows "Open review findings" with a link to the follow-up card, which sits in To Do blocked by the session's card
       - Opening a failed formal-verify step's log shows "Rule broken" with the rule in words and the numbered counterexample steps, with "View raw log" to see the full output
       - When a local session's review cannot start the reviewer's engine on its machine, the Finalize strip shows "Review with another engine" with the engines that can start there; picking one restarts Finalize's review with it
+      - In a project whose `finalizeQa` mode is `advisory` or `required`, the button shows "running QA" after the checks; when QA fails or cannot verify the commit, a note in the chat says why and whether the automatic push is held back
     paths:
       - client/src/components/finalize/**
       - mobile/src/components/FinalizeReviewEngine.tsx
