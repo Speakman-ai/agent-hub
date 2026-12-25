@@ -378,10 +378,11 @@ export function initOrgsDb(): void {
     orgsDb.exec('ALTER TABLE runner_jobs ADD COLUMN spot_interruption_at INTEGER');
   }
 
-  // `kind` + `endpoint` on runner_jobs for long-lived PR environment jobs.
+  // Extra runner_jobs columns for long-lived environment jobs.
   for (const col of [
     { name: 'kind', ddl: "TEXT NOT NULL DEFAULT 'job'" },
     { name: 'endpoint', ddl: 'TEXT' },
+    { name: 'cleanup_confirmed_at', ddl: 'INTEGER' },
   ]) {
     try {
       orgsDb.prepare(`SELECT ${col.name} FROM runner_jobs LIMIT 1`).get();

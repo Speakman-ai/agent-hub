@@ -27,10 +27,10 @@ function projectWorkspace(project: Project): string | null {
   return typeof candidate === 'string' && candidate.trim() ? candidate : null;
 }
 
-async function git(args: string[], cwd?: string): Promise<string> {
+async function git(args: string[], cwd?: string, timeout = 60_000): Promise<string> {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
-    timeout: 60_000,
+    timeout,
     maxBuffer: 2 * 1024 * 1024,
   });
   return stdout.trim();
@@ -104,12 +104,16 @@ export type DeployYamlAtCommit = { kind: 'present'; raw: string } | { kind: 'abs
  * {@link DeploymentCheckoutError}. Callers that treat `absent` as final rely
  * on that split: {@link readDeployYamlAtRef} maps an unknown revision to
  * "no config", which is only safe for read-only display.
+ *
+ * `sourcePath` reads from that worktree instead of the project workspace (an
+ * unpushed session commit exists only there). It is never fetched into.
  */
 export async function readDeployYamlAtCommit(args: {
   project: Project;
   sha: string;
+  sourcePath?: string;
 }): Promise<DeployYamlAtCommit> {
-  const source = projectWorkspace(args.project);
+  const source = args.sourcePath ?? projectWorkspace(args.project);
   if (!source) {
     throw new DeploymentCheckoutError('no_workspace', 'Project has no workspace configured.');
   }
@@ -123,15 +127,17 @@ export async function readDeployYamlAtCommit(args: {
     }
   };
   if (!(await hasCommit())) {
-    try {
-      await git(['-C', source, 'fetch', '--quiet', 'origin']);
-    } catch {
-      /* a failed fetch leaves the commit unknown; reported below */
+    if (!args.sourcePath) {
+      try {
+        await git(['-C', source, 'fetch', '--quiet', 'origin']);
+      } catch {
+        /* a failed fetch leaves the commit unknown; reported below */
+      }
     }
     if (!(await hasCommit())) {
       throw new DeploymentCheckoutError(
         'git_error',
-        `Commit ${args.sha} is not in the project workspace yet.`,
+        `Commit ${args.sha} is not in the ${args.sourcePath ? 'session worktree' : 'project workspace yet'}.`,
       );
     }
   }
@@ -178,11 +184,17 @@ export async function prepareDeploymentCheckout(args: {
   ref: string;
   /** Clone here instead of a fresh temp dir. Must not exist yet. */
   destDir?: string;
+  /**
+   * Clone this worktree instead of the project workspace. Only committed
+   * content comes along, so its uncommitted edits never reach the checkout.
+   */
+  sourcePath?: string;
 }): Promise<{ worktreePath: string; resolvedRef: string }> {
-  const source = projectWorkspace(args.project);
+  const source = args.sourcePath ?? projectWorkspace(args.project);
   if (!source) {
     throw new DeploymentCheckoutError('no_workspace', 'Project has no workspace configured.');
   }
+  const timeout = args.sourcePath ? 180_000 : undefined;
 
   let dest: string;
   if (args.destDir) {
@@ -192,8 +204,8 @@ export async function prepareDeploymentCheckout(args: {
     dest = await mkdtemp(path.join(os.tmpdir(), `agent-hub-deploy-${args.project.id}-`));
   }
   try {
-    await git(['clone', '--quiet', '--no-hardlinks', source, dest]);
-    await git(['checkout', '--quiet', '--detach', args.ref], dest);
+    await git(['clone', '--quiet', '--no-hardlinks', source, dest], undefined, timeout);
+    await git(['checkout', '--quiet', '--detach', args.ref], dest, timeout);
     const resolvedRef = await git(['rev-parse', 'HEAD'], dest);
     if (!resolvedRef) throw new Error('empty rev-parse output');
     return { worktreePath: dest, resolvedRef };

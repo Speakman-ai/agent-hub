@@ -56,6 +56,7 @@ import {
 } from './finalize/terminal-statuses.js';
 import { DEPLOYMENT_SCHEMA } from './deploy/deployment-schema.js';
 import { GITHUB_PR_MERGES_SCHEMA } from './github-pr-merges-schema.js';
+import { FINALIZE_QA_ENVIRONMENTS_SCHEMA } from './finalize/qa-environment-schema.js';
 import {
   CORRECTION_CHECKS_SCHEMA,
   FINDING_CHECK_SUGGESTIONS_SCHEMA,
@@ -4920,6 +4921,7 @@ function initDb(dataDir: string): void {
   db.exec(PR_ENVIRONMENTS_SCHEMA);
   migratePrEnvironmentsSourceCheck(db);
   migratePrEnvironmentsUsageColumns(db);
+  db.exec(FINALIZE_QA_ENVIRONMENTS_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment
   // that carries the environment URL.
   db.exec(PR_ENVIRONMENT_SHARE_SCHEMA);

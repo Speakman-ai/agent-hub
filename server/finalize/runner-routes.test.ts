@@ -10,6 +10,7 @@ import {
   cancelRunnerJob,
   enqueueRunnerJob,
   getRunnerJobStatus,
+  runnerJobCleanupEvidence,
   reapExpiredRunnerLeases,
   reportRunnerJob,
 } from './runner-queue.js';
@@ -238,6 +239,25 @@ describe('runner-routes (HTTP control plane)', () => {
         .send({})
         .expect(204);
       expect(getRunnerJobStatus(live)?.state).toBe('lost');
+    });
+
+    it('records a verified cleanup only when the finishing agent states it', async () => {
+      const token = await register(['environment']);
+      const finish = async (body: object) => {
+        const id = enqEnv();
+        await claim(token);
+        cancelRunnerJob({ jobId: id, now: Date.now() });
+        await request(app)
+          .post(`/api/runners/jobs/${id}/finish`)
+          .set('Authorization', `Bearer ${token}`)
+          .send(body)
+          .expect(204);
+        return runnerJobCleanupEvidence(id);
+      };
+      expect(await finish({})).toMatchObject({ confirmedAt: null });
+      expect(await finish({ cleanupConfirmed: true })).toMatchObject({
+        confirmedAt: expect.any(Number),
+      });
     });
 
     it('an environment that dies after ready is recorded as lost', async () => {

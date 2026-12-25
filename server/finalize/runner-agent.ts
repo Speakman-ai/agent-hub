@@ -75,6 +75,8 @@ export interface AgentTransport {
     jobId: string,
     exitCode: number,
     resourceSummary?: JobResourceSummary | null,
+    /** Environment jobs: container, volume and checkout were verified gone. */
+    opts?: { cleanupConfirmed?: boolean },
   ): Promise<void>;
   /**
    * Extend the job's lease while it's alive (called on a background timer).
@@ -981,14 +983,18 @@ export function httpTransport(hubUrl: string, token: string): AgentTransport & D
         signal: AbortSignal.timeout(BRINGUP_POST_TIMEOUT_MS),
       });
     },
-    async postFinish(jobId, exitCode, resourceSummary) {
+    async postFinish(jobId, exitCode, resourceSummary, opts) {
       // Finish settles any straggler steps Hub-side (channel.onFinish), so it
       // is the second chance for a lost step result — same loud-failure
       // contract as postStepResult.
       const res = await fetch(`${base}/api/runners/jobs/${jobId}/finish`, {
         method: 'POST',
         headers: auth,
-        body: JSON.stringify({ exitCode, resourceSummary: resourceSummary ?? null }),
+        body: JSON.stringify({
+          exitCode,
+          resourceSummary: resourceSummary ?? null,
+          ...(opts?.cleanupConfirmed ? { cleanupConfirmed: true } : {}),
+        }),
         signal: AbortSignal.timeout(CRITICAL_POST_TIMEOUT_MS),
       });
       if (!res.ok) throw new Error(`finish post failed: ${res.status}`);

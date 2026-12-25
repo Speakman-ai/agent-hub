@@ -195,6 +195,26 @@ describe('runEnvironmentBringup', () => {
     expect(diag.quiet).toBeFalsy();
   });
 
+  it('logs container output on a health timeout only when the spec asks for it', async () => {
+    for (const captureContainerLogs of [undefined, true]) {
+      const { exec, calls } = fakeExec({});
+      let t = 0;
+      const res = await runEnvironmentBringup({
+        spec: { ...SPEC, captureContainerLogs },
+        env: {},
+        exec: async (run, o) =>
+          run.startsWith('curl') ? { exitCode: 0, stdout: '000' } : exec(run, o),
+        log: () => {},
+        now: () => (t += 60 * 60_000),
+        sleep: async () => {},
+      });
+      expect(res).toMatchObject({ ok: false });
+      expect(calls.some((c) => c.run.includes('docker compose logs'))).toBe(
+        captureContainerLogs === true,
+      );
+    }
+  });
+
   it('does not run diagnostics when writing the override fails', async () => {
     const { exec, calls } = fakeExec({ fail: 'cat >' });
     await runEnvironmentBringup({ spec: SPEC, env: {}, exec, log: () => {} });

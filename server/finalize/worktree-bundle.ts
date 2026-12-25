@@ -13,7 +13,7 @@
  */
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { createReadStream, createWriteStream } from 'fs';
 import { copyFile, mkdir, rm } from 'fs/promises';
 import { Readable } from 'stream';
@@ -124,7 +124,7 @@ export async function createWorktreeBundle(args: {
   store: BundleStore;
   rev?: string;
 }): Promise<WorktreeRef> {
-  const tmp = path.join(os.tmpdir(), `finalize-bundle-${process.pid}-${Date.now()}.bundle`);
+  const tmp = path.join(os.tmpdir(), `finalize-bundle-${process.pid}-${randomUUID()}.bundle`);
   try {
     // `git bundle create <file> <rev>` captures <rev> plus the history to reach
     // it — the agent reconstructs a real repo via `git clone`. The rev args MUST

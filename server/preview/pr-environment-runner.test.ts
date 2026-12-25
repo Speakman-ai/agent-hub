@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import type { Project } from '../types.js';
-import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
+import { getOrgsDb, initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
 import {
   claimRunnerJob,
   getRunnerJobStatus,
+  markRunnerJobCleanupConfirmed,
+  markRunnerJobSpotInterruption,
   reapExpiredRunnerLeases,
   reportRunnerJob,
   setRunnerEnvironmentEndpoint,
@@ -21,6 +23,7 @@ import type { PrEnvironmentDto } from './pr-environments.js';
 import { isNoSuchContainerError } from '../finalize/runner-agent-environment.js';
 import {
   createLocalEnvironmentRunner,
+  SPOT_RECLAIM_GRACE_MS,
   createRemoteEnvironmentRunner,
   type EnvironmentStartRequest,
   type LocalEnvironmentDocker,
@@ -33,7 +36,7 @@ const request = (key = 'env-1-aaaa'): EnvironmentStartRequest => ({
   key,
   orgId: 'org-1',
   project: PROJECT,
-  prNumber: 5,
+  label: 'pr-5',
   headSha: SHA,
   spec: {
     composeProject: 'pr-5',
@@ -177,6 +180,128 @@ describe('remote environment runner', () => {
     expect(await runner.status(other)).toMatchObject({ state: 'stopped' });
   });
 
+  it('names the queue job after the request label', async () => {
+    const { runner } = make();
+    await runner.start(request());
+    expect(claimRunnerJob({ agentId: 'a1', leaseMs: 60_000, now: 2_000 })).toMatchObject({
+      jobId: 'pr-5',
+      runId: 'prenv-env-1-aaaa',
+    });
+  });
+
+  it('bundles an unpushed commit straight from the source worktree, under the recorded ref', async () => {
+    const prepareCheckout = vi.fn();
+    const createBundle = vi.fn(async (a: { key: string }) => ({
+      key: a.key,
+      sha256: 'abc',
+      sizeBytes: 1,
+    }));
+    const removeDir = vi.fn(async () => {});
+    const runner = createRemoteEnvironmentRunner({
+      store,
+      image: 'runner:img',
+      prepareCheckout,
+      createBundle,
+      removeDir,
+      scale: vi.fn(),
+      now: () => 1_000,
+    });
+    const ref = runner.allocateRef('k');
+    await runner.start({ ...request(), ref, sourcePath: '/ws/session', runnerClass: 'default' });
+    expect(createBundle).toHaveBeenCalledWith(
+      expect.objectContaining({ worktreePath: '/ws/session', rev: SHA }),
+    );
+    expect(prepareCheckout).not.toHaveBeenCalled();
+    // The source is the session's own worktree and must survive.
+    expect(removeDir).not.toHaveBeenCalled();
+    expect(getRunnerJobStatus(ref)).toMatchObject({ state: 'queued', runnerClass: 'default' });
+  });
+
+  it('never enqueues a start that was aborted while bundling', async () => {
+    const abort = new AbortController();
+    const scale = vi.fn();
+    const runner = createRemoteEnvironmentRunner({
+      store,
+      image: 'runner:img',
+      createBundle: async (a) => {
+        abort.abort();
+        return { key: a.key, sha256: 'abc', sizeBytes: 1 };
+      },
+      scale,
+    });
+    const ref = runner.allocateRef('k');
+    await expect(
+      runner.start({ ...request(), ref, sourcePath: '/ws/session', signal: abort.signal }),
+    ).rejects.toThrow(/stopped before it started/);
+    expect(getRunnerJobStatus(ref)).toBeNull();
+    expect(scale).not.toHaveBeenCalled();
+  });
+
+  describe('teardown confirmation', () => {
+    let clock = 0;
+    const managed = () =>
+      createRemoteEnvironmentRunner({
+        store,
+        image: 'runner:img',
+        createBundle: async (a) => ({ key: a.key, sha256: 'abc', sizeBytes: 1 }),
+        scale: vi.fn(),
+        now: () => clock,
+      });
+    const agent = (jobId: string | null, state = 'busy', lastSeen = 2_000) =>
+      getOrgsDb()
+        .prepare(
+          `INSERT OR REPLACE INTO runner_agents
+             (id, org_scope, state, current_job_id, registered_at, last_seen_at)
+           VALUES ('a1', 'shared', ?, ?, 1, ?)`,
+        )
+        .run(state, jobId, lastSeen);
+    const claimed = async () => {
+      clock = 1_000;
+      const runner = managed();
+      const ref = await runner.start({ ...request(), sourcePath: '/ws/s' });
+      claimRunnerJob({ agentId: 'a1', leaseMs: 60_000, now: 2_000 });
+      agent(ref);
+      return { runner, ref };
+    };
+
+    it('is immediate for a job no runner claimed, or that never existed', async () => {
+      const runner = managed();
+      const ref = await runner.start({ ...request(), sourcePath: '/ws/s' });
+      expect(await runner.teardown(ref)).toEqual({ confirmed: true, detail: null });
+      expect(claimRunnerJob({ agentId: 'a1', leaseMs: 1, now: 2_000 })).toBeNull();
+      expect(await runner.teardown('never-enqueued')).toMatchObject({ confirmed: true });
+    });
+
+    it('waits for the runner to confirm; silence or a bare finish confirms nothing', async () => {
+      const { runner, ref } = await claimed();
+      clock = 62_000;
+      expect(await runner.teardown(ref)).toEqual({
+        confirmed: false,
+        detail: 'the runner has not confirmed its teardown (last heard from 60s ago)',
+      });
+      clock = 24 * 60 * 60_000;
+      expect(await runner.teardown(ref)).toMatchObject({ confirmed: false });
+      // Finished and moved on without saying the box is clean.
+      agent(null, 'idle');
+      expect(await runner.teardown(ref)).toMatchObject({ confirmed: false });
+      markRunnerJobCleanupConfirmed(ref, 5_000);
+      expect(await runner.teardown(ref)).toMatchObject({ confirmed: true });
+    });
+
+    it('accepts a reclaimed Spot host once it has gone silent, and a retired agent', async () => {
+      const { runner, ref } = await claimed();
+      markRunnerJobSpotInterruption({ jobId: ref, agentId: 'a1', now: 3_000 });
+      clock = 3_000 + SPOT_RECLAIM_GRACE_MS - 1;
+      expect(await runner.teardown(ref)).toMatchObject({ confirmed: false });
+      clock += 1;
+      expect(await runner.teardown(ref)).toMatchObject({ confirmed: true });
+
+      clock = 3_000;
+      agent(ref, 'dead');
+      expect(await runner.teardown(ref)).toMatchObject({ confirmed: true });
+    });
+  });
+
   it('refuses to start without a worktree store', async () => {
     const runner = createRemoteEnvironmentRunner({ store: null });
     await expect(runner.start(request())).rejects.toThrow(/no worktree store/);
@@ -188,6 +313,7 @@ function fakeDocker(state: {
   ready: boolean;
   inspectErrors?: number;
   killDuring?: string;
+  volume?: boolean;
 }) {
   const execs: string[] = [];
   const docker: LocalEnvironmentDocker & { start: ReturnType<typeof vi.fn> } = {
@@ -217,6 +343,8 @@ function fakeDocker(state: {
       return state.running;
     },
     hasFile: async (_n, f) => f === ENVIRONMENT_READY_MARKER && state.ready,
+    volumeExists: async () => state.volume === true,
+    emptyDirAsRoot: vi.fn(async () => {}),
   };
   return { docker, execs };
 }
@@ -362,6 +490,94 @@ describe('local environment runner', () => {
     expect(execs.filter((r) => r.startsWith('docker compose down'))).toHaveLength(1);
     expect(docker.stopContainer).toHaveBeenCalledTimes(2);
     expect(await runner.status(ref)).toMatchObject({ state: 'stopped' });
+  });
+
+  it('flags a boot failure as infrastructure when docker cannot say how the container is', async () => {
+    const state = { running: null as boolean | null, ready: false, inspectErrors: 0 };
+    const { docker } = fakeDocker(state);
+    docker.execStep = async (_n, run) => {
+      if (!run.startsWith('docker compose up')) return 0;
+      state.inspectErrors = 10;
+      return 1;
+    };
+    const runner = base(docker);
+    const ref = await runner.start(request());
+    await settle(async () => (await runner.status(ref)).state !== 'starting');
+    expect(await runner.status(ref)).toMatchObject({ state: 'failed', infrastructure: true });
+  });
+
+  it('clones the source worktree, and an abort during the clone starts no container', async () => {
+    const { docker } = fakeDocker({ running: null, ready: false });
+    const abort = new AbortController();
+    const prepareCheckout = vi.fn(async () => {
+      abort.abort();
+      return { worktreePath: 'x', resolvedRef: SHA };
+    });
+    const removeDir = vi.fn(async () => {});
+    const runner = createLocalEnvironmentRunner({
+      docker,
+      env: {},
+      root: '/ws/.pr-environments',
+      image: 'runner:img',
+      prepareCheckout,
+      removeDir,
+    });
+    await expect(
+      runner.start({ ...request(), sourcePath: '/ws/session', signal: abort.signal }),
+    ).rejects.toThrow(/stopped before it started/);
+    expect(prepareCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({ sourcePath: '/ws/session', ref: SHA }),
+    );
+    expect(docker.start).not.toHaveBeenCalled();
+    expect(removeDir).toHaveBeenLastCalledWith('/ws/.pr-environments/env-1-aaaa');
+  });
+
+  describe('teardown confirmation', () => {
+    const setup = (state: Parameters<typeof fakeDocker>[0], dir = { exists: true }) => {
+      const { docker } = fakeDocker(state);
+      const removeDir = vi.fn(async () => {
+        dir.exists = false;
+      });
+      const runner = createLocalEnvironmentRunner({
+        docker,
+        env: {},
+        root: '/ws/.pr-environments',
+        image: 'runner:img',
+        removeDir,
+        dirExists: async () => dir.exists,
+      });
+      return { docker, runner, removeDir };
+    };
+
+    it('needs the container, the volume and the checkout gone, and repeats safely', async () => {
+      const state = { running: true as boolean | null, ready: true, volume: true };
+      const { docker, runner } = setup(state);
+      docker.stopContainer = vi.fn(async () => {});
+      expect(await runner.teardown('env-1')).toEqual({
+        confirmed: false,
+        detail: 'still present: container prenv-env-1, volume prenv-env-1-graph',
+      });
+      state.running = null;
+      expect(await runner.teardown('env-1')).toMatchObject({ confirmed: false });
+      state.volume = false;
+      expect(await runner.teardown('env-1')).toEqual({ confirmed: true, detail: null });
+      expect(await runner.teardown('env-1')).toEqual({ confirmed: true, detail: null });
+    });
+
+    it('does not confirm when docker cannot be asked', async () => {
+      const { runner } = setup({ running: null, ready: false, inspectErrors: 1 });
+      await expect(runner.teardown('env-1')).rejects.toThrow(/Docker daemon/);
+    });
+
+    it('empties a checkout holding root-owned files through a container', async () => {
+      const { docker, runner, removeDir } = setup({ running: null, ready: false });
+      removeDir.mockRejectedValueOnce(new Error('EACCES'));
+      expect(await runner.teardown('env-1')).toMatchObject({ confirmed: true });
+      expect(docker.emptyDirAsRoot).toHaveBeenCalledWith(
+        '/ws/.pr-environments/env-1',
+        'runner:img',
+      );
+    });
   });
 
   describe('a docker error is not a lost environment', () => {

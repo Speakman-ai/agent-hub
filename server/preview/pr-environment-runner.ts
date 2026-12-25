@@ -1,5 +1,5 @@
 /**
- * Where a PR environment's compose stack runs.
+ * Where a PR or Finalize QA environment's compose stack runs.
  *
  *   - remote: an `environment` job on the runner fleet queue. The agent boots
  *     and holds the stack; the queue row (state + endpoint) is the durable
@@ -9,16 +9,30 @@
  *     read back from docker after a restart.
  *
  * Both are addressed by an opaque `ref` stored as the row's `runner_ref`.
+ *
+ * `stop` asks for a stack to go away. `teardown` also says whether it is gone:
+ *
+ *   - local: docker reports no such container and no such graph volume, and
+ *     the checkout directory does not exist.
+ *   - remote: the Hub cannot look at the runner box. Confirmed means the
+ *     claiming agent checked that all three are gone and said so
+ *     (`spec.verifyTeardown`; it keeps the job and retries until they are), no
+ *     runner ever received the job, or the host itself is gone (a reclaimed
+ *     Spot instance gone silent, or an agent retired as dead). An agent that
+ *     stops answering, or finishes without that statement, confirms nothing.
  */
 import { execFile } from 'child_process';
-import { rm } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { lstat, rm } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
 import type { Project } from '../types.js';
 import {
+  CAPTURED_CONTAINER_LOG_TAIL,
   ENVIRONMENT_GATEWAY_PORT,
   ENVIRONMENT_LABEL,
   ENVIRONMENT_READY_MARKER,
+  buildEnvironmentDiagnosticsCommand,
   buildEnvironmentTeardownCommand,
   environmentComposeEnv,
   environmentContainerName,
@@ -38,9 +52,11 @@ import {
   enqueueRunnerJob,
   getRunnerJobStatus,
   readRunnerJobLogs,
+  runnerJobCleanupEvidence,
 } from '../finalize/runner-queue.js';
 import { reconcileFleetCapacity } from '../finalize/runner-fleet-scaler.js';
 import { resolveEnvironmentRunnerClass, resolveRunsOnImage } from '../finalize/runner-images.js';
+import { resolveHostMountPath, sanitizeVolumeName } from '../finalize/runner-exec-args.js';
 import type { RunnerJobWireSpec } from '../finalize/runner-backend-remote.js';
 import {
   createWorktreeBundle,
@@ -73,6 +89,11 @@ export interface EnvironmentRunnerStatus {
   state: EnvironmentRunnerState;
   upstream: EnvironmentUpstream | null;
   detail: string | null;
+  /**
+   * Set on a `failed` whose cause is known not to be the app: docker did not
+   * answer, or the host could not publish the port.
+   */
+  infrastructure?: boolean;
 }
 
 export interface EnvironmentStartRequest {
@@ -80,11 +101,23 @@ export interface EnvironmentStartRequest {
   key: string;
   orgId: string;
   project: Project;
-  prNumber: number;
+  /** Names the queue job, e.g. `pr-12`. */
+  label: string;
   headSha: string;
   spec: RunnerEnvironmentSpec;
   /** Resolved preview secrets. */
   env: Record<string, string>;
+  /**
+   * Take the commit from this worktree instead of the project workspace, for a
+   * commit that has not been pushed. Its uncommitted edits are never included.
+   */
+  sourcePath?: string;
+  /** Ref from `allocateRef`, for callers that record it before anything exists. */
+  ref?: string;
+  /** Fleet queue class; defaults to the PR environment class. */
+  runnerClass?: string;
+  /** Aborting before the stack exists makes `start` clean up and reject. */
+  signal?: AbortSignal;
 }
 
 export interface EnvironmentRunner {
@@ -96,6 +129,36 @@ export interface EnvironmentRunner {
   stop(ref: string): Promise<void>;
   /** New log lines after `cursor`. */
   readLogs(ref: string, cursor: number): Promise<{ lines: string[]; cursor: number }>;
+}
+
+export interface EnvironmentTeardownResult {
+  /** Container, volume and checkout are gone (see the module comment). */
+  confirmed: boolean;
+  /** What is still there, when not confirmed. */
+  detail: string | null;
+}
+
+/** A runner for callers that own the environment's record and its cleanup. */
+export interface ManagedEnvironmentRunner extends EnvironmentRunner {
+  /** The ref `start` will use for `key`, so it can be recorded first. */
+  allocateRef(key: string): string;
+  /**
+   * Recent output of the stack's containers. Empty on the fleet, where the
+   * agent adds it to the environment log itself before it tears down.
+   */
+  captureContainerLogs(ref: string): Promise<string[]>;
+  /**
+   * Stop and check. Idempotent, and valid for a ref that was never started.
+   * Throws when the answer could not be obtained.
+   */
+  teardown(ref: string): Promise<EnvironmentTeardownResult>;
+}
+
+/** Silence after a Spot interruption notice that proves the host is gone (EC2 allows two minutes). */
+export const SPOT_RECLAIM_GRACE_MS = 5 * 60_000;
+
+function assertNotAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new Error('The environment was stopped before it started.');
 }
 
 function splitLines(chunks: string[]): string[] {
@@ -120,7 +183,7 @@ export interface RemoteEnvironmentRunnerDeps {
 
 export function createRemoteEnvironmentRunner(
   deps: RemoteEnvironmentRunnerDeps,
-): EnvironmentRunner {
+): ManagedEnvironmentRunner {
   const prepareCheckout = deps.prepareCheckout ?? prepareDeploymentCheckout;
   const createBundle = deps.createBundle ?? createWorktreeBundle;
   const removeDir = deps.removeDir ?? ((dir) => rm(dir, { recursive: true, force: true }));
@@ -133,15 +196,18 @@ export function createRemoteEnvironmentRunner(
       const store = deps.store;
       if (!store) {
         throw new Error(
-          'The runner fleet has no worktree store (set FINALIZE_WORKTREE_BUCKET or FINALIZE_RUNNER_BUNDLE_DIR), so a PR environment cannot ship its code.',
+          'The runner fleet has no worktree store (set FINALIZE_WORKTREE_BUCKET or FINALIZE_RUNNER_BUNDLE_DIR), so an environment cannot ship its code.',
         );
       }
       const runId = `prenv-${req.key}`;
-      const checkout = await prepareCheckout({ project: req.project, ref: req.headSha });
+      // A bundle only carries commits, so a session worktree can be read as is.
+      const checkout = req.sourcePath
+        ? null
+        : await prepareCheckout({ project: req.project, ref: req.headSha });
       let worktreeRef: WorktreeRef;
       try {
         const base = await createBundle({
-          worktreePath: checkout.worktreePath,
+          worktreePath: checkout?.worktreePath ?? req.sourcePath!,
           key: worktreeBundleKey(req.orgId, runId, req.headSha),
           store,
           rev: req.headSha,
@@ -149,14 +215,15 @@ export function createRemoteEnvironmentRunner(
         const getUrl = store.presignGet ? await store.presignGet(base.key) : null;
         worktreeRef = getUrl ? { ...base, getUrl } : base;
       } finally {
-        await removeDir(checkout.worktreePath).catch(() => {});
+        if (checkout) await removeDir(checkout.worktreePath).catch(() => {});
       }
+      assertNotAborted(req.signal);
       const image = deps.image ?? resolveRunsOnImage(ENVIRONMENT_RUNS_ON) ?? '';
       const wire: RunnerJobWireSpec = {
         orgId: req.orgId,
         projectId: req.project.id,
         runId,
-        jobId: `pr-${req.prNumber}`,
+        jobId: req.label,
         matrixKey: 'environment',
         image,
         runsOn: ENVIRONMENT_RUNS_ON,
@@ -172,13 +239,14 @@ export function createRemoteEnvironmentRunner(
         headSha: req.headSha,
       };
       const ref = enqueueRunnerJob({
+        id: req.ref,
         orgId: req.orgId || 'default',
         projectId: req.project.id,
         runId,
         jobId: wire.jobId,
         matrixKey: wire.matrixKey,
         image,
-        runnerClass: resolveEnvironmentRunnerClass(),
+        runnerClass: req.runnerClass ?? resolveEnvironmentRunnerClass(),
         kind: 'environment',
         specJson: JSON.stringify(wire),
         now: now(),
@@ -218,6 +286,27 @@ export function createRemoteEnvironmentRunner(
         cursor: frames[frames.length - 1].seq,
       };
     },
+    allocateRef: () => randomUUID(),
+    captureContainerLogs: async () => [],
+    async teardown(ref) {
+      if (cancelRunnerJob({ jobId: ref, detail: 'environment stopped', now: now() })) scale();
+      const job = runnerJobCleanupEvidence(ref);
+      if (!job?.claimedBy || job.confirmedAt !== null || job.agentState === 'dead') {
+        return { confirmed: true, detail: null };
+      }
+      const lastSeen = job.agentLastSeenAt ?? 0;
+      if (
+        job.spotInterruptionAt !== null &&
+        now() - Math.max(lastSeen, job.spotInterruptionAt) >= SPOT_RECLAIM_GRACE_MS
+      ) {
+        return { confirmed: true, detail: null };
+      }
+      const seconds = Math.max(0, Math.round((now() - lastSeen) / 1000));
+      return {
+        confirmed: false,
+        detail: `the runner has not confirmed its teardown (last heard from ${seconds}s ago)`,
+      };
+    },
   };
 }
 
@@ -227,7 +316,14 @@ export interface LocalEnvironmentDocker extends EnvironmentDocker {
   start(opts: JobContainerOptions): Promise<void>;
   /** True when `file` exists inside the container. Throws when docker could not be asked. */
   hasFile(name: string, file: string): Promise<boolean>;
+  /**
+   * Empty a checkout as root. A stack's own containers can write root-owned
+   * files into it, which the Hub's user cannot delete.
+   */
+  emptyDirAsRoot(dir: string, image: string): Promise<void>;
 }
+
+const EMPTY_DIR_TIMEOUT_MS = 5 * 60_000;
 
 export function realLocalEnvironmentDocker(): LocalEnvironmentDocker {
   const base = realEnvironmentDockerOps();
@@ -245,6 +341,26 @@ export function realLocalEnvironmentDocker(): LocalEnvironmentDocker {
         throw err;
       }
     },
+    async emptyDirAsRoot(dir, image) {
+      await execFileAsync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--network=none',
+          '--user=0',
+          '--entrypoint=find',
+          '-v',
+          `${resolveHostMountPath(dir)}:/target`,
+          image,
+          '/target',
+          '-mindepth',
+          '1',
+          '-delete',
+        ],
+        { timeout: EMPTY_DIR_TIMEOUT_MS },
+      );
+    },
   };
 }
 
@@ -257,6 +373,8 @@ export interface LocalEnvironmentRunnerDeps {
   docker?: LocalEnvironmentDocker;
   prepareCheckout?: typeof prepareDeploymentCheckout;
   removeDir?: (dir: string) => Promise<void>;
+  /** Whether a path still exists. Throws when that could not be determined. */
+  dirExists?: (dir: string) => Promise<boolean>;
   root?: string;
   image?: string;
   env?: NodeJS.ProcessEnv;
@@ -276,13 +394,25 @@ interface LocalRecord {
 
 const LOCAL_LOG_KEEP = 500;
 
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await lstat(p);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
 export function createLocalEnvironmentRunner(
   deps: LocalEnvironmentRunnerDeps = {},
-): EnvironmentRunner {
+): ManagedEnvironmentRunner {
   const docker = deps.docker ?? realLocalEnvironmentDocker();
   const prepareCheckout = deps.prepareCheckout ?? prepareDeploymentCheckout;
   const removeDir = deps.removeDir ?? ((dir) => rm(dir, { recursive: true, force: true }));
+  const dirExists = deps.dirExists ?? pathExists;
   const root = deps.root ?? localEnvironmentRoot();
+  const image = () => deps.image ?? resolveRunsOnImage(ENVIRONMENT_RUNS_ON) ?? '';
   const env = deps.env ?? process.env;
   // Loopback unless the Hub reaches containers through a docker-host gateway.
   const gatewayHost = env.AGENT_HUB_PREVIEW_HEALTH_HOST?.trim() || '127.0.0.1';
@@ -323,7 +453,16 @@ export function createLocalEnvironmentRunner(
         return;
       }
       append(rec, `!! ${result.error}`);
-      rec.status = { state: 'failed', upstream: null, detail: result.error };
+      const dockerAnswers = await docker.isRunning(name).then(
+        () => true,
+        () => false,
+      );
+      rec.status = {
+        state: 'failed',
+        upstream: null,
+        detail: result.error,
+        ...(dockerAnswers ? {} : { infrastructure: true }),
+      };
       return;
     }
     const port = await docker.hostPort(name, ENVIRONMENT_GATEWAY_PORT);
@@ -351,7 +490,7 @@ export function createLocalEnvironmentRunner(
   return {
     kind: 'local',
     async start(req) {
-      const ref = req.key;
+      const ref = req.ref ?? req.key;
       const dir = dirFor(ref);
       await removeDir(dir).catch(() => {});
       const rec: LocalRecord = {
@@ -363,12 +502,18 @@ export function createLocalEnvironmentRunner(
       records.set(ref, rec);
       specs.set(ref, req.spec);
       append(rec, `==> checking out ${req.headSha.slice(0, 12)}`);
-      await prepareCheckout({ project: req.project, ref: req.headSha, destDir: dir });
-      append(rec, '==> starting environment container');
       try {
+        await prepareCheckout({
+          project: req.project,
+          ref: req.headSha,
+          destDir: dir,
+          ...(req.sourcePath ? { sourcePath: req.sourcePath } : {}),
+        });
+        assertNotAborted(req.signal);
+        append(rec, '==> starting environment container');
         await docker.start({
           containerName: environmentContainerName(ref),
-          image: deps.image ?? resolveRunsOnImage(ENVIRONMENT_RUNS_ON) ?? '',
+          image: image(),
           worktreePath: dir,
           composeProjectName: req.spec.composeProject,
           env: req.env,
@@ -380,12 +525,13 @@ export function createLocalEnvironmentRunner(
       } catch (err) {
         await removeDir(dir).catch(() => {});
         records.delete(ref);
+        specs.delete(ref);
         throw err;
       }
       void bringUp(ref, req, rec).catch((err: unknown) => {
         const detail = err instanceof Error ? err.message : String(err);
         append(rec, `!! ${detail}`);
-        rec.status = { state: 'failed', upstream: null, detail };
+        rec.status = { state: 'failed', upstream: null, detail, infrastructure: true };
       });
       return ref;
     },
@@ -449,6 +595,43 @@ export function createLocalEnvironmentRunner(
       if (cursor >= end) return { lines: [], cursor };
       const from = Math.max(cursor, rec.logBase) - rec.logBase;
       return { lines: rec.logs.slice(from), cursor: end };
+    },
+    allocateRef: (key) => key,
+    async captureContainerLogs(ref) {
+      const name = environmentContainerName(ref);
+      if ((await docker.isRunning(name)) !== true) return [];
+      const spec = specs.get(ref);
+      const chunks: string[] = [];
+      const exec = createEnvironmentExec(docker, name, (_p, _s, data) => chunks.push(data));
+      await exec(buildEnvironmentDiagnosticsCommand(CAPTURED_CONTAINER_LOG_TAIL), {
+        // After a Hub restart the spec is unknown; the container still carries
+        // the compose project name, which is all `ps` and `logs` need.
+        env: spec ? environmentComposeEnv(spec) : {},
+        phase: 0,
+        deadlineMs: 60_000,
+      });
+      return splitLines(chunks);
+    },
+    async teardown(ref) {
+      const name = environmentContainerName(ref);
+      const dir = dirFor(ref);
+      records.get(ref)?.abort.abort();
+      await stopContainer(ref, specs.get(ref) ?? null);
+      const left: string[] = [];
+      if ((await docker.isRunning(name)) !== null) left.push(`container ${name}`);
+      const volume = sanitizeVolumeName(name);
+      if (await docker.volumeExists(volume)) left.push(`volume ${volume}`);
+      try {
+        await removeDir(dir);
+      } catch {
+        await docker.emptyDirAsRoot(dir, image());
+        await removeDir(dir);
+      }
+      if (await dirExists(dir)) left.push(`checkout ${dir}`);
+      if (left.length) return { confirmed: false, detail: `still present: ${left.join(', ')}` };
+      records.delete(ref);
+      specs.delete(ref);
+      return { confirmed: true, detail: null };
     },
   };
 }

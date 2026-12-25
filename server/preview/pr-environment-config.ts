@@ -17,6 +17,8 @@ export type PreviewConfigProbe = 'present' | 'absent' | 'unresolved';
 export async function probePreviewConfigAtSha(
   project: Project,
   headSha: string,
+  /** Read the commit from this worktree (an unpushed session commit). */
+  sourcePath?: string,
 ): Promise<PreviewConfigProbe> {
   let stored;
   try {
@@ -27,7 +29,7 @@ export async function probePreviewConfigAtSha(
   if (stored) return stored.preview !== null ? 'present' : 'absent';
   let raw: string | null;
   try {
-    const at = await readDeployYamlAtCommit({ project, sha: headSha });
+    const at = await readDeployYamlAtCommit({ project, sha: headSha, sourcePath });
     raw = at.kind === 'present' ? at.raw : null;
   } catch {
     return 'unresolved';

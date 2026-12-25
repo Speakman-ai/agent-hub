@@ -71,6 +71,7 @@ function harness(opts: { healthy?: boolean; onExec?: (run: string) => number | u
     hostPort: vi.fn(async () => 32801),
     isRunning: async () => containerRunning,
     stopContainer: vi.fn(async () => {}),
+    volumeExists: vi.fn(async () => false),
   };
   return {
     transport,
@@ -140,6 +141,93 @@ describe('runAgentEnvironment', () => {
     expect(h.execs.some((r) => r.startsWith('docker compose down -v'))).toBe(true);
     expect(h.docker.stopContainer).toHaveBeenCalledWith('prenv-prenv-env1-abc');
     expect(h.transport.postFinish).toHaveBeenCalledWith('job-1', 0, null);
+  });
+
+  it('sends container output before removing the stack, only when the spec asks for it', async () => {
+    for (const captureContainerLogs of [undefined, true]) {
+      const h = harness();
+      const exec = h.docker.execStep;
+      h.docker.execStep = async (name, cmd, env, onLog, signal) => {
+        if (cmd.includes('docker compose logs')) onLog('stdout', 'web | GET / 200\n');
+        return exec(name, cmd, env, onLog, signal);
+      };
+      const done = run(h, {
+        spec: { ...SPEC, environment: { ...SPEC.environment!, captureContainerLogs } },
+      });
+      await waitFor(() => h.reports.length > 0);
+      h.stop();
+      await done;
+      const logs = h.execs.findIndex((r) => r.includes('docker compose logs'));
+      const down = h.execs.findIndex((r) => r.startsWith('docker compose down'));
+      const sent = JSON.stringify(vi.mocked(h.transport.postLogs).mock.calls);
+      expect(sent.includes('web | GET / 200')).toBe(captureContainerLogs === true);
+      if (captureContainerLogs) expect(logs).toBeLessThan(down);
+      else expect(logs).toBe(-1);
+      expect(down).toBeGreaterThan(-1);
+    }
+  });
+
+  describe('verified teardown', () => {
+    const VERIFIED = { ...SPEC, environment: { ...SPEC.environment!, verifyTeardown: true } };
+
+    it('holds the job, retrying, until container, volume and checkout are gone', async () => {
+      const h = harness();
+      let checkoutStuck = true;
+      let volume = true;
+      h.docker.volumeExists = vi.fn(async () => volume);
+      const clear = vi.fn(async () => {
+        if (checkoutStuck) throw new Error('rm: cannot remove');
+      });
+      let first = true;
+      const done = run(h, {
+        spec: VERIFIED,
+        cleanupRetryMs: 1,
+        clearJobWorktreeDest: async () => {
+          // The wipe before materialize works; only the teardown one is stuck.
+          if (first) first = false;
+          else await clear();
+        },
+      });
+      await waitFor(() => h.reports.length > 0);
+      h.stop();
+      const stops = () => vi.mocked(h.docker.stopContainer).mock.calls.length;
+
+      // Docker says it stopped, but the container is still there.
+      await waitFor(() => stops() >= 4);
+      expect(h.docker.volumeExists).not.toHaveBeenCalled();
+      h.setContainerRunning(null);
+      await waitFor(() => vi.mocked(h.docker.volumeExists).mock.calls.length >= 2);
+      expect(clear).not.toHaveBeenCalled();
+      volume = false;
+      await waitFor(() => clear.mock.calls.length >= 1);
+      expect(h.transport.postFinish).not.toHaveBeenCalled();
+      // Still in touch with the Hub meanwhile.
+      const beats = h.heartbeats.length;
+      await waitFor(() => h.heartbeats.length > beats);
+
+      checkoutStuck = false;
+      await done;
+      expect(h.transport.postFinish).toHaveBeenCalledTimes(1);
+      expect(h.transport.postFinish).toHaveBeenCalledWith('job-1', 0, null, {
+        cleanupConfirmed: true,
+      });
+      expect(JSON.stringify(vi.mocked(h.transport.postLogs).mock.calls)).toContain(
+        'the container still exists',
+      );
+    });
+
+    it('also removes what a failed start left, and resends an undelivered finish', async () => {
+      const h = harness();
+      h.docker.startContainer = vi.fn(async () => {
+        throw new Error('inner dockerd not ready');
+      });
+      h.docker.stopContainer = vi.fn(async () => h.setContainerRunning(null));
+      vi.mocked(h.transport.postFinish).mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await expect(run(h, { spec: VERIFIED, cleanupRetryMs: 1 })).rejects.toThrow(/dockerd/);
+      expect(h.docker.stopContainer).toHaveBeenCalled();
+      expect(h.transport.postFinish).toHaveBeenCalledTimes(2);
+      expect(h.reports[0]).toMatchObject({ status: 'lost' });
+    });
   });
 
   it('keeps a real agent process alive and heartbeating after the ready report', async () => {

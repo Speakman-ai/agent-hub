@@ -210,6 +210,43 @@ export function cancelRunnerJob(args: { jobId: string; detail?: string; now: num
   return res.changes === 1;
 }
 
+/**
+ * What is known about whether an environment job left anything on its runner,
+ * or null for a job that does not exist. `claimedBy` null means it never
+ * reached one.
+ */
+export interface RunnerJobCleanupEvidence {
+  claimedBy: string | null;
+  /** The agent checked that container, volume and checkout are gone. */
+  confirmedAt: number | null;
+  spotInterruptionAt: number | null;
+  agentState: string | null;
+  agentLastSeenAt: number | null;
+}
+
+export function runnerJobCleanupEvidence(jobId: string): RunnerJobCleanupEvidence | null {
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT j.claimed_by AS claimedBy, j.cleanup_confirmed_at AS confirmedAt,
+              j.spot_interruption_at AS spotInterruptionAt,
+              a.state AS agentState, a.last_seen_at AS agentLastSeenAt
+         FROM runner_jobs j LEFT JOIN runner_agents a ON a.id = j.claimed_by
+        WHERE j.id = ?`,
+    )
+    .get(jobId) as RunnerJobCleanupEvidence | undefined;
+  return row ?? null;
+}
+
+/** Record that nothing of an environment job is left on its runner. */
+export function markRunnerJobCleanupConfirmed(jobId: string, now: number): void {
+  getOrgsDb()
+    .prepare(
+      `UPDATE runner_jobs SET cleanup_confirmed_at = ?
+        WHERE id = ? AND kind = 'environment' AND cleanup_confirmed_at IS NULL`,
+    )
+    .run(now, jobId);
+}
+
 /** The newest log frame's text for a job, or null when it has none. */
 export function latestRunnerJobLog(jobId: string): string | null {
   const row = getRunnerJobLogsDb()

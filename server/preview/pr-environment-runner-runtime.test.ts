@@ -119,7 +119,7 @@ describe('runner PR environment runtime', () => {
     await rt.build({ project: PROJECT, env: env(), reporter: r });
     expect(f.started[0]).toMatchObject({
       orgId: 'org-1',
-      prNumber: 12,
+      label: 'pr-12',
       env: { DB_PASSWORD: 'pw' },
       spec: {
         composeProject: 'pr-12',
