@@ -46,7 +46,8 @@ native (Hub-hosted) PR:
 - required Finalize QA (`finalize/qa-phase.ts`, `finalize/qa-outcome.ts`): a run parks with an
   outcome that either lets automation go on or holds it back (`qaHeld`). Auto-push reads it, and so
   does the land guard of every automated merge, for the commit that lands. A person's Push does
-  not, so a held commit can still become the PR head.
+  not, so a held commit can still become the PR head. A run whose required QA still fails after its
+  last fix round does not park: it ends as `RunFails`, like any other failed run.
 
 Concurrently with all of that: the session commits (also from an errored turn's tail), turns end
 clean or errored, a person pushes the branch or Update branch moves the PR head, push CI finishes
@@ -180,7 +181,8 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 - **How a QA outcome comes about.** The model only knows whether it holds automation back. That it
   is stored for the commit that parks, before the run parks, that a pass kept over a rebase needs
   an unchanged branch diff, and that every way out tears the environment down are covered by
-  `server/finalize/qa-phase.test.ts`. `server/finalize-automation-gates-conformance.test.ts` drives
+  `server/finalize/qa-phase.test.ts`. So is the QA fix loop: the run stays active through a fix
+  turn, as it does for review and CI ones, and pushes nothing until it parks. `server/finalize-automation-gates-conformance.test.ts` drives
   the real gates over every stored outcome.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
   The parked-run sweep, the restart limit and the parked notice are liveness aids and are covered

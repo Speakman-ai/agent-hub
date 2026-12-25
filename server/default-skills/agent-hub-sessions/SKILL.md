@@ -31,6 +31,7 @@ scripts/sessions.sh ask-mode <sessionId> true|false
 scripts/sessions.sh send <workerSessionId> "Continue: …"  # epic manager → its worker
 scripts/sessions.sh set-mode <sessionId> manual|review|push|merge|consult  # level picker
 scripts/sessions.sh cancel <sessionId>       # Stop button: stop the running turn
+scripts/finalize.sh qa [dir]                 # this session's Finalize QA results + screenshots
 scripts/finalize.sh readiness <sessionId>    # may Finalize start? (exit 3 if not)
 scripts/finalize.sh start <sessionId> [--mode full|checks|review]  # refuses unless ready
 ```

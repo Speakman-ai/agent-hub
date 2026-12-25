@@ -1369,7 +1369,7 @@ components:
         qa_outcome:
           type: string
           nullable: true
-          description: Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.
+          description: Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,fixRounds,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.
         test_selection:
           type: string
           nullable: true
@@ -1621,6 +1621,149 @@ components:
       required:
         - error
       description: Error envelope for finalize routes.
+    FinalizeQaReportResponse:
+      type: object
+      properties:
+        runId:
+          type: string
+          nullable: true
+        runStatus:
+          type: string
+          nullable: true
+          enum:
+            - queued
+            - rebasing
+            - reviewing
+            - running
+            - dispatching
+            - pushing
+            - ready_to_push
+            - pushed
+            - succeeded
+            - failed
+            - timed_out
+            - infra_error
+            - cancelled
+            - stalled_no_response
+            - disputed
+            - null
+        report:
+          type: object
+          nullable: true
+          properties:
+            outcome:
+              type: object
+              nullable: true
+              additionalProperties:
+                nullable: true
+              description: The QA stage's result, as in `qa_outcome` of the run. `null` when the project has Finalize QA off.
+            qaRunId:
+              type: string
+              nullable: true
+            testedHeadSha:
+              type: string
+              nullable: true
+              description: The commit the cases ran on. While a round is in progress these are the results of the round before it.
+            cases:
+              type: array
+              items:
+                type: object
+                properties:
+                  number:
+                    type: integer
+                  title:
+                    type: string
+                  steps:
+                    type: string
+                  expected:
+                    type: string
+                  verdict:
+                    type: string
+                    nullable: true
+                    enum:
+                      - pass
+                      - fail
+                      - needs_change
+                      - blocked
+                      - null
+                  actual:
+                    type: string
+                  notes:
+                    type: string
+                  evidence:
+                    type: object
+                    nullable: true
+                    properties:
+                      consoleErrors:
+                        type: array
+                        items:
+                          type: string
+                      failedRequests:
+                        type: array
+                        items:
+                          type: string
+                    required:
+                      - consoleErrors
+                      - failedRequests
+                    description: What the browser recorded while the case ran, credentials masked; `null` when it was not recorded.
+                  screenshots:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        filename:
+                          type: string
+                        contentType:
+                          type: string
+                      required:
+                        - id
+                        - filename
+                        - contentType
+                required:
+                  - number
+                  - title
+                  - steps
+                  - expected
+                  - verdict
+                  - actual
+                  - notes
+                  - evidence
+                  - screenshots
+            boot:
+              type: object
+              nullable: true
+              properties:
+                detail:
+                  type: string
+                step:
+                  type: string
+                  nullable: true
+                excerpt:
+                  type: array
+                  items:
+                    type: string
+                tail:
+                  type: array
+                  items:
+                    type: string
+              required:
+                - detail
+                - step
+                - excerpt
+                - tail
+              description: Set when the app did not start, so no case ran.
+          required:
+            - outcome
+            - qaRunId
+            - testedHeadSha
+            - cases
+            - boot
+      required:
+        - runId
+        - runStatus
+        - report
     StartFinalizeRunRequest:
       type: object
       properties:
@@ -29971,6 +30114,73 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LatestFinalizeRunForSessionResponse"
+  /api/sessions/{sessionId}/finalize-qa:
+    get:
+      tags:
+        - Finalize
+      summary: QA results of a session's most recent Finalize run
+      description: Every case with its verdict, evidence and screenshot ids, or why the app did not start. `finalize.sh qa` prints it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: The results; `report` is `null` when the session has no Finalize run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeQaReportResponse"
+        "404":
+          description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeErrorResponse"
+  /api/sessions/{sessionId}/finalize-qa/{qaRunId}/screenshots/{artifactId}:
+    get:
+      tags:
+        - Finalize
+      summary: Download a Finalize QA screenshot
+      description: Serves an image the QA agent attached to a result, only for QA runs that tested one of this session's own Finalize runs.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: qaRunId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: artifactId
+          in: path
+      responses:
+        "200":
+          description: The image.
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Session not found, or not a screenshot of this session's QA runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeErrorResponse"
+        "503":
+          description: The artifact storage is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeErrorResponse"
   /api/projects/{projectId}/cards/{cardId}/finalize:
     post:
       tags:

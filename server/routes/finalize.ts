@@ -116,6 +116,11 @@ import { buildFormalTraceView } from '../formal/finalize-trace.js';
 import { buildFinalizeShipState, startShipStateGithubCheck } from '../finalize/ship-state.js';
 import { resolveOrgOwnerGithubToken } from '../auto-git.js';
 import { getDb } from '../db.js';
+import { findFinalizeQaScreenshot, loadFinalizeQaReport } from '../finalize/qa-fix-findings.js';
+import {
+  ArtifactStoreUnavailableError,
+  getArtifactStoreForLocation,
+} from '../artifacts/artifact-store.js';
 import {
   listEarlierRepliedFindings,
   listFindingReplies,
@@ -368,6 +373,46 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
           review: summarizeFinalizePhase(reviewRun),
         },
       });
+    },
+  );
+
+  // GET /api/sessions/:sessionId/finalize-qa
+  router.get('/api/sessions/:sessionId/finalize-qa', (req: Request, res: Response) => {
+    const sessionId = req.params.sessionId as string;
+    if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as FinalizeRunRow | undefined;
+    if (!run) return res.json({ runId: null, runStatus: null, report: null });
+    const report = loadFinalizeQaReport({ db: getDb(), stmts }, run);
+    return res.json({ runId: run.id, runStatus: run.status, report });
+  });
+
+  // GET /api/sessions/:sessionId/finalize-qa/:qaRunId/screenshots/:artifactId
+  router.get(
+    '/api/sessions/:sessionId/finalize-qa/:qaRunId/screenshots/:artifactId',
+    async (req: Request, res: Response) => {
+      const { sessionId, qaRunId, artifactId } = req.params as Record<string, string>;
+      if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      const row = findFinalizeQaScreenshot({ db: getDb(), stmts }, sessionId, qaRunId, artifactId);
+      // The QA agent uploaded it, so its type is checked before it is served.
+      if (!row || !/^image\/(png|jpeg|webp|gif)$/.test(row.content_type)) {
+        return res.status(404).json({ error: 'Screenshot not found' });
+      }
+      try {
+        const body = await getArtifactStoreForLocation(row, deps.config).getBuffer(row.storage_key);
+        res.setHeader('Content-Type', row.content_type);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.send(body);
+      } catch (err) {
+        if (err instanceof ArtifactStoreUnavailableError) {
+          return res.status(503).json({ error: err.message });
+        }
+        console.error(`[finalize-qa] reading screenshot ${artifactId} failed:`, err);
+        return res.status(500).json({ error: 'Failed to read screenshot' });
+      }
     },
   );
 

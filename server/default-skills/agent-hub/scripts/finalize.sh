@@ -15,6 +15,10 @@
 #                                is the latest). The common case.
 #   output <stepIndex> [runId]   Full log lines for one step. runId defaults
 #                                to the latest run for this session.
+#   qa [dir]                     QA results of the latest run: each case with
+#                                what QA did, expected and saw, or why the app
+#                                did not start. Saves the screenshots to <dir>
+#                                (default: a folder under the temp dir).
 #   raw                          Raw JSON of the latest-run endpoint.
 #   readiness <sessionId>        Whether Finalize may start for that session now,
 #                                with every blocker. Exit 3 when not ready.
@@ -35,6 +39,8 @@
 # Endpoints wrapped:
 #   GET /api/sessions/:sessionId/finalize-runs/latest
 #   GET /api/projects/:projectId/finalize/:runId/steps/:stepIndex/output
+#   GET /api/sessions/:sessionId/finalize-qa
+#   GET /api/sessions/:sessionId/finalize-qa/:qaRunId/screenshots/:artifactId
 #   GET /api/sessions/:sessionId/finalize-readiness
 #   POST /api/projects/:projectId/sessions/:sessionId/finalize
 
@@ -164,6 +170,86 @@ for s in (d.get("steps") or []):
 PY
 }
 
+# Print a QA results JSON file as text, saving screenshots to <dir>.
+# Args: <results.json> <dir>.
+_print_qa() {
+  local results="$1" dir="$2" list
+  list="$(_json_tmp)"
+  trap 'rm -f "$list"' RETURN
+  # File names are made up here, never taken from the results.
+  python3 - "$results" "$dir" "$list" <<'PY'
+import json, os, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+out, downloads = sys.argv[2], []
+if not d.get("runId"):
+    print("No Finalize run for this session yet.")
+    sys.exit(0)
+r = d.get("report") or {}
+o = r.get("outcome")
+if not o:
+    print(f'run {d["runId"]}: this project has no Finalize QA.')
+    sys.exit(0)
+print(f'run {d["runId"]}  status={d.get("runStatus")}  qa={o.get("status")}  commit={(o.get("headSha") or "")[:12]}')
+if o.get("reason"):
+    print(o["reason"])
+print('Lines starting with ">" are quoted from the QA agent, the app or its log.')
+
+def quoted(label, text):
+    lines = text if isinstance(text, list) else (text or "").strip().splitlines()
+    if lines:
+        print(label + ":")
+        for ln in lines:
+            print("> " + ln)
+
+boot = r.get("boot")
+if boot:
+    print("\nThe app did not start, so no case ran.")
+    quoted("Failing step", [boot["step"]] if boot.get("step") else [])
+    quoted("Error", boot.get("detail"))
+    quoted("Likely cause (from the log)", boot.get("excerpt"))
+    quoted("Last lines of the log", boot.get("tail"))
+cases = r.get("cases") or []
+if cases and r.get("testedHeadSha") != o.get("headSha"):
+    print(f'These results are from commit {(r.get("testedHeadSha") or "")[:12]}.')
+EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+for c in cases:
+    title = " ".join((c.get("title") or "").split())
+    verdict = c.get("verdict")
+    print(f'\n=== Case {c["number"]}: {title}: {(verdict or "not tested").replace("_", " ")}')
+    if verdict != "pass":
+        quoted("Steps", c.get("steps"))
+        quoted("Expected", c.get("expected"))
+    quoted("Actual", c.get("actual"))
+    quoted("QA notes", c.get("notes"))
+    if verdict in ("fail", "needs_change"):
+        e = c.get("evidence")
+        if e:
+            quoted("Console errors during this case", e["consoleErrors"] or ["(none)"])
+            quoted("Failed requests during this case", e["failedRequests"] or ["(none)"])
+        else:
+            print("Console errors and failed requests: not recorded")
+    for n, s in enumerate(c.get("screenshots") or [], 1):
+        ext = EXT.get(s.get("contentType"))
+        if ext:
+            path = os.path.join(out, r["qaRunId"][:8], f'case-{c["number"]}-{n}.{ext}')
+            downloads.append(f'{r["qaRunId"]}/screenshots/{s["id"]}\t{path}')
+            print(f"Screenshot: {path}")
+with open(sys.argv[3], "w", encoding="utf-8") as f:
+    f.write("".join(x + "\n" for x in downloads))
+PY
+  local path file
+  while IFS=$'\t' read -r path file; do
+    mkdir -p "$(dirname "$file")"
+    if ! hub_api GET "/api/sessions/$AGENT_HUB_SESSION_ID/finalize-qa/$path" > "$file"; then
+      rm -f "$file"
+      echo "could not download $file" >&2
+    fi
+  done < "$list"
+  rm -f "$list"
+  trap - RETURN
+}
+
 # Session ids go into the URL path; refuse anything that could change it.
 _check_sid() {
   [[ "$1" =~ ^[A-Za-z0-9._:-]+$ ]] || usage_die "invalid session id: $1"
@@ -239,6 +325,17 @@ case "$cmd" in
     _print_step_output "$runid" "$step"
     ;;
 
+  qa)
+    _need_python
+    require_var AGENT_HUB_SESSION_ID
+    # Outside the worktree by default, so the images are never committed.
+    dir="${1:-${TMPDIR:-/tmp}/finalize-qa-$AGENT_HUB_SESSION_ID}"
+    tmp="$(_json_tmp)"
+    trap 'rm -f "$tmp"' EXIT
+    hub_api GET "/api/sessions/$AGENT_HUB_SESSION_ID/finalize-qa" > "$tmp"
+    _print_qa "$tmp" "$dir"
+    ;;
+
   raw)
     _latest_json
     ;;
@@ -296,13 +393,15 @@ usage: finalize.sh <subcommand> [args]
   latest                      latest run for this session + per-step state table
   failed [runId]              full logs for EVERY failed step of the latest run
   output <stepIndex> [runId]  full logs for one step (runId defaults to latest)
+  qa [dir]                    QA results of the latest run; saves the screenshots to
+                              <dir> (default: a folder under the temp dir)
   raw                         raw JSON of the latest-run endpoint
   readiness <sessionId>       may Finalize start for that session? (exit 3 if not)
   start <sessionId> [--mode full|checks|review]
                               start Finalize on that session once it is ready
 
 A spawned agent has no web session strip — this is how you read why a
-Finalize step failed. latest/failed/output/raw read AGENT_HUB_SESSION_ID;
+Finalize step failed. latest/failed/output/qa/raw read AGENT_HUB_SESSION_ID;
 output/failed also require PROJECT_ID. readiness/start take the session id.
 EOF
     ;;

@@ -9,7 +9,7 @@
  * at the route layer (`routes/finalize.test.ts`).
  */
 import { spawn, spawnSync } from 'child_process';
-import { existsSync, statSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'fs';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import os from 'os';
@@ -57,8 +57,9 @@ async function withJsonServer(
   callback: (baseUrl: string) => Promise<void>,
 ) {
   const server = http.createServer((req, res) => {
+    const body = handler(req.url || '');
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify(handler(req.url || '')));
+    res.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
   });
 
   await new Promise<void>((resolve) => {
@@ -148,5 +149,59 @@ describe('finalize.sh API output parsing', () => {
     expect(result?.stderr).toBe('');
     expect(result?.stdout).toContain('end-of-line');
     expect(result?.stdout).toContain('E stderr line');
+  });
+
+  it('prints QA results and saves their screenshots under names of its own', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff, 0x0a]);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'finalize-qa-'));
+    const base = {
+      steps: 'Open it',
+      expected: 'Listed',
+      notes: '',
+      evidence: { consoleErrors: ['boom'], failedRequests: [] },
+    };
+    const report = {
+      outcome: { status: 'failed', headSha: 'a'.repeat(40), reason: '1 of 2 cases failed: Add.' },
+      qaRunId: 'qarun-123456',
+      testedHeadSha: 'a'.repeat(40),
+      boot: null,
+      cases: [
+        {
+          ...base,
+          number: 1,
+          title: 'Add',
+          verdict: 'fail',
+          actual: 'line one\nline two',
+          screenshots: [{ id: 'art-1', filename: '../../evil.png', contentType: 'image/png' }],
+        },
+        { ...base, number: 2, title: 'Move', verdict: 'pass', actual: 'Fine', screenshots: [] },
+      ],
+    };
+    const paths: string[] = [];
+    let result: Awaited<ReturnType<typeof runAsync>> | undefined;
+    await withJsonServer(
+      (p) => {
+        paths.push(p);
+        return p.includes('/screenshots/') ? png : { runId: 'r', runStatus: 'dispatching', report };
+      },
+      async (baseUrl) => {
+        result = await runAsync(['qa', dir], {
+          AGENT_HUB_URL: baseUrl,
+          AGENT_HUB_API_KEY: 'test-key',
+          AGENT_HUB_SESSION_ID: 'session-1',
+        });
+      },
+    );
+    expect(result).toMatchObject({ status: 0, stderr: '' });
+    const file = path.join(dir, 'qarun-12', 'case-1-1.png');
+    expect(paths).toEqual([
+      '/api/sessions/session-1/finalize-qa',
+      '/api/sessions/session-1/finalize-qa/qarun-123456/screenshots/art-1',
+    ]);
+    expect(readFileSync(file)).toEqual(png);
+    expect(result!.stdout).toContain('=== Case 1: Add: fail');
+    expect(result!.stdout).toContain('> line one\n> line two');
+    expect(result!.stdout).toContain('Console errors during this case:\n> boom');
+    expect(result!.stdout).toContain(`Screenshot: ${file}`);
   });
 });

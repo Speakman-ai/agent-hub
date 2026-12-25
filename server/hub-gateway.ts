@@ -875,14 +875,16 @@ export function agentProjectRoute(
   };
 }
 
-const FINALIZE_LATEST_RE = /^\/api\/sessions\/([^/]+)\/finalize-runs\/latest$/;
+/** The session's own Finalize records: its latest run, and QA results with their screenshots. */
+const FINALIZE_SESSION_READ_RE =
+  /^\/api\/sessions\/([^/]+)\/(?:finalize-runs\/latest|finalize-qa(?:\/([^/]+)\/screenshots\/([^/]+))?)$/;
 const FINALIZE_STEP_OUTPUT_RE = /^finalize\/[^/]+\/steps\/\d+\/output$/;
 
 /**
  * Route for `finalize.sh` in a desktop-run session. Its Finalize run lives on
  * the Hub that owns the session (review runs there and only the turns run on
  * this machine), so the local server has no run to report. The session's own
- * latest run, and step output under its linked project, are read from that
+ * latest run and QA results, and step output under its linked project, are read from that
  * Hub. Every other caller, and every other session, stays local.
  */
 export function agentFinalizeReadRoute(
@@ -898,9 +900,10 @@ export function agentFinalizeReadRoute(
     const link = project?.remoteLink;
     return project && link?.hubUrl && link.projectId ? { project, link } : null;
   };
-  const latest = FINALIZE_LATEST_RE.exec(pathname);
-  if (latest) {
-    if (latest[1] !== encodeURIComponent(callerSessionId)) return null;
+  const own = FINALIZE_SESSION_READ_RE.exec(pathname);
+  if (own) {
+    if (own[1] !== encodeURIComponent(callerSessionId)) return null;
+    if (![own[2], own[3]].every((s) => s === undefined || SEGMENT_OK(s))) return null;
     const target = linkedTarget(deps.sessionProjectId?.(callerSessionId));
     return target ? { target, path: pathname } : null;
   }

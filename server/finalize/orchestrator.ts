@@ -105,6 +105,7 @@ import type { FinalizeStepLogStore } from './finalize-log-store.js';
 import {
   dispatchFixMessage,
   dispatchFixWithRecovery,
+  isRecoverableFixTurnFailure,
   resolveMaxFixRedispatches,
   type SpawnFixTurnFn,
 } from './fix-dispatch.js';
@@ -117,6 +118,7 @@ import {
 } from './review-cluster-tracker.js';
 import type {
   CancelSignal,
+  FixDispatchOptions,
   FixDispatchResult,
   FixDispatchTrigger,
   TurnEndSubscriber,
@@ -129,6 +131,7 @@ import {
   type FinalizeQaRoundResult,
   type FinalizeQaStage,
 } from './qa-phase.js';
+import type { QaFixFindings } from './qa-fix-message.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
 import { isInterruptedFinalizeRun } from './terminal-statuses.js';
 import type { CardLifecycle } from './card-lifecycle.js';
@@ -415,6 +418,11 @@ export interface PushAndCreatePrArgs {
    * has no usable token (e.g. no connected GitHub identity).
    */
   sessionId?: string | null;
+  /**
+   * What the PR says about Finalize QA (`qaPrNote`): text, null to drop what an
+   * earlier push said, or undefined to leave it alone.
+   */
+  qaNote?: string | null;
   /** Hub user id stamped on Agent Hub-native PR rows. Set by push-run. */
   authorUserId?: string | null;
   env?: NodeJS.ProcessEnv;
@@ -832,10 +840,12 @@ export async function runFinalize(
   // wall-clock cap (jobs/steps) and must NOT narrow this active-time
   // budget — otherwise a 30-minute hang limit parks the fix-dispatch
   // loop after 30 minutes of agent processing.
-  const budgetSeconds = Math.min(
+  const baseBudgetSeconds = Math.min(
     deps.budgetSeconds ?? FINALIZE_BUDGET_SECONDS,
     FINALIZE_BUDGET_HARD_CEILING_SECONDS,
   );
+  // Raised only by a QA fix round, which starts a new window.
+  let budgetSeconds = baseBudgetSeconds;
   // The kanban-card mirror. Default no-op keeps the existing test deps
   // shape minimal — production injects a real lifecycle bound to
   // (cardId, projectId). See `card-lifecycle.ts`.
@@ -1369,7 +1379,133 @@ export async function runFinalize(
       return null; // turn_ended — re-enter the loop.
     };
 
-    while (loopCount < MAX_FIX_DISPATCH_LOOPS) {
+    // Rounds that ended in a QA fix turn. They have their own cap, so they do
+    // not count toward the limits on review and CI rounds.
+    let qaFixRounds = 0;
+
+    // Every fix turn goes through here. Counted before the await, so one that
+    // is cancelled or throws still counts.
+    const sendFixTurn = async (
+      message: Pick<FixDispatchOptions, 'trigger' | 'bodyOverride' | 'parkOnStall'>,
+    ): Promise<FixDispatchResult> => {
+      countFixDispatch(runId);
+      const result = await dispatchFix(
+        {
+          stmts: deps.stmts,
+          broadcast: deps.broadcast,
+          turnEnd: deps.turnEnd,
+          spawnFixTurn: deps.spawnFixTurn,
+        },
+        {
+          runId,
+          sessionId,
+          projectId: opts.project.id,
+          cardId: opts.card.id,
+          triggerSource: opts.triggerSource,
+          cardTitle: opts.card.title,
+          notifyAfterMs: opts.stallNotifyAfterMs,
+          stallAfterMs: opts.stallAfterMs,
+          signal: opts.signal,
+          ...message,
+        },
+      );
+      // The dispatch bills its entry charge and the turn-end hook the turn.
+      broadcastActiveSeconds(deps, runId);
+      return result;
+    };
+
+    /**
+     * Act on a QA round before the push gate. `retry` re-enters the loop,
+     * `proceed` goes on to the gate with the outcome as it is, `end` is a
+     * terminal.
+     *
+     * In advisory mode only a person can end the run here: whatever becomes of
+     * the fix turn, a commit it did not change is still good to push.
+     */
+    const handleQaResult = async (
+      stage: FinalizeQaStage,
+      round: FinalizeQaRoundResult,
+      validatedHead: string,
+    ): Promise<
+      | { next: 'retry' }
+      | { next: 'proceed'; result: FinalizeQaRoundResult }
+      | { next: 'end'; outcome: OrchestratorOutcome }
+    > => {
+      const plan = stage.planFix(round);
+      if (plan.kind === 'none') return { next: 'proceed', result: round };
+      const advisory = finalizeQa?.mode === 'advisory';
+      if (plan.kind === 'exhausted') {
+        trace('qa_fix', { round: loopCount, decision: 'exhausted' });
+        if (advisory) return { next: 'proceed', result: round };
+        writeQaOutcomeTimeline(deps, sessionId, runId, round);
+        const detail = round.outcome.reason ?? 'QA failed';
+        return { next: 'end', outcome: terminate(deps, runId, 'failed', 'qa_failed', detail, log) };
+      }
+
+      const { result } = plan;
+      qaFixRounds += 1;
+      trace('qa_fix', { round: loopCount, decision: 'dispatch', fixRound: qaFixRounds });
+      let message: Parameters<typeof sendFixTurn>[0] = {
+        trigger: buildFixTrigger(deps, runId, null, null, log, undefined, plan.findings),
+      };
+      for (;;) {
+        let fix: FixDispatchResult | null = null;
+        try {
+          fix = await sendFixTurn({ ...message, parkOnStall: !advisory });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log(`[finalize-orchestrator] QA fix dispatch threw for run=${runId}: ${msg}`);
+          if (!advisory) {
+            const detail = `QA fix dispatch threw: ${msg}`;
+            return {
+              next: 'end',
+              outcome: terminate(deps, runId, 'infra_error', 'container_unavailable', detail, log),
+            };
+          }
+        }
+        trace('qa_fix', {
+          round: loopCount,
+          decision: 'settled',
+          outcome: fix?.outcome ?? 'threw',
+        });
+        if (opts.signal?.aborted) {
+          return { next: 'end', outcome: cancelTerminal(deps, runId, log) };
+        }
+        // Stopping the turn itself is a person's decision too, unlike a turn
+        // that died or never started.
+        const stoppedByPerson =
+          fix?.outcome === 'spawn_failed' && !isRecoverableFixTurnFailure(fix);
+        if (fix && (!advisory || stoppedByPerson)) {
+          const settled = settleFixDispatchOutcome(fix);
+          if (settled) return { next: 'end', outcome: settled };
+        }
+        // Every earlier phase had passed, so what is left of the budget says
+        // nothing about the new commit. The number of QA fix rounds is capped.
+        budgetSeconds = getRunFamilyActiveSeconds(deps.stmts, runId) + baseBudgetSeconds;
+        // A required run without a commit is up to the no-progress guard.
+        if (!advisory) return { next: 'retry' };
+
+        let head: string;
+        try {
+          head = await resolveHead(worktreePath, spawnEnv);
+        } catch {
+          return { next: 'retry' };
+        }
+        if (head !== validatedHead) return { next: 'retry' };
+        const uncommitted =
+          fix?.outcome === 'turn_ended' && noProgressNudgesUsed < maxNoProgressNudges
+            ? await resolveUncommitted(worktreePath, spawnEnv).catch(() => null)
+            : null;
+        if (!uncommitted?.dirty) return { next: 'proceed', result };
+        noProgressNudgesUsed += 1;
+        message = {
+          trigger: {},
+          bodyOverride: buildNoProgressNudgeBody(opts.branch, true, uncommitted.summary, false),
+        };
+      }
+    };
+
+    while (loopCount < MAX_FIX_DISPATCH_LOOPS + qaFixRounds) {
       loopCount += 1;
       const roundJobReuse = pendingJobReuse;
       pendingJobReuse = null;
@@ -1719,34 +1855,16 @@ export async function runFinalize(
               `(${uncommitted.dirty ? 'worktree dirty' : 'worktree clean'}) — nudging session ` +
               `${noProgressNudgesUsed}/${maxNoProgressNudges} for run=${runId}`,
           );
-          countFixDispatch(runId);
           let nudge: FixDispatchResult;
           try {
-            nudge = await dispatchFix(
-              {
-                stmts: deps.stmts,
-                broadcast: deps.broadcast,
-                turnEnd: deps.turnEnd,
-                spawnFixTurn: deps.spawnFixTurn,
-              },
-              {
-                runId,
-                sessionId,
-                projectId: opts.project.id,
-                cardId: opts.card.id,
-                triggerSource: opts.triggerSource,
-                cardTitle: opts.card.title,
-                trigger: {},
-                bodyOverride: buildNoProgressNudgeBody(
-                  opts.branch,
-                  uncommitted.dirty,
-                  uncommitted.summary,
-                ),
-                notifyAfterMs: opts.stallNotifyAfterMs,
-                stallAfterMs: opts.stallAfterMs,
-                signal: opts.signal,
-              },
-            );
+            nudge = await sendFixTurn({
+              trigger: {},
+              bodyOverride: buildNoProgressNudgeBody(
+                opts.branch,
+                uncommitted.dirty,
+                uncommitted.summary,
+              ),
+            });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             return terminate(
@@ -1758,7 +1876,6 @@ export async function runFinalize(
               log,
             );
           }
-          broadcastActiveSeconds(deps, runId);
           const settled = settleFixDispatchOutcome(nudge);
           if (settled) return settled;
           // turn_ended — re-enter the loop. If the session repaired the state,
@@ -1885,36 +2002,18 @@ export async function runFinalize(
             phase: 'dispatching',
             ciConfigInvalid: parseResult.error.code,
           });
-          countFixDispatch(runId);
           let ciFix: FixDispatchResult;
           try {
-            ciFix = await dispatchFix(
-              {
-                stmts: deps.stmts,
-                broadcast: deps.broadcast,
-                turnEnd: deps.turnEnd,
-                spawnFixTurn: deps.spawnFixTurn,
-              },
-              {
-                runId,
-                sessionId,
-                projectId: opts.project.id,
-                cardId: opts.card.id,
-                triggerSource: opts.triggerSource,
-                cardTitle: opts.card.title,
-                trigger: {
-                  ciConfigInvalid: {
-                    file: DEFAULT_CI_CONFIG_RELATIVE_PATH,
-                    code: parseResult.error.code,
-                    message: parseResult.error.message,
-                    ...(parseResult.error.path ? { path: parseResult.error.path } : {}),
-                  },
+            ciFix = await sendFixTurn({
+              trigger: {
+                ciConfigInvalid: {
+                  file: DEFAULT_CI_CONFIG_RELATIVE_PATH,
+                  code: parseResult.error.code,
+                  message: parseResult.error.message,
+                  ...(parseResult.error.path ? { path: parseResult.error.path } : {}),
                 },
-                notifyAfterMs: opts.stallNotifyAfterMs,
-                stallAfterMs: opts.stallAfterMs,
-                signal: opts.signal,
               },
-            );
+            });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             return terminate(
@@ -1926,7 +2025,6 @@ export async function runFinalize(
               log,
             );
           }
-          broadcastActiveSeconds(deps, runId);
           trace('fix_dispatch', { round: loopCount, phase: 'settled', outcome: ciFix.outcome });
           const settledCiFix = settleFixDispatchOutcome(ciFix);
           if (settledCiFix) return settledCiFix;
@@ -2651,6 +2749,14 @@ export async function runFinalize(
           validatedHead: gateOutcome.validatedHeadSha,
         });
 
+        // Before the base-drift gate: the fix re-enters at rebase anyway.
+        if (qa && qaResult) {
+          const step = await handleQaResult(qa, qaResult, gateOutcome.validatedHeadSha);
+          if (step.next === 'end') return step.outcome;
+          if (step.next === 'retry') continue;
+          qaResult = step.result;
+        }
+
         // Base-drift gate
         // HEAD held still, but the base may have moved while review +
         // steps ran. Unrelated base movement is normal and passes; only
@@ -2961,15 +3067,7 @@ export async function runFinalize(
             })),
           });
         }
-        const qaNote = qaResult ? describeFinalizeQaOutcome(qaResult) : null;
-        if (qaResult && qaNote) {
-          writeFinalizeTimelineMessage(orchestratorTimelineDeps(deps), {
-            sessionId,
-            kind: 'finalize_qa_outcome',
-            content: qaNote,
-            payload: { runId, outcome: qaResult.outcome },
-          });
-        }
+        if (qaResult) writeQaOutcomeTimeline(deps, sessionId, runId, qaResult);
         if (fullyValidated) {
           lifecycle.onReadyToPush({ runId });
           writeFinalizeReadyToPushTimeline(orchestratorTimelineDeps(deps), {
@@ -3084,8 +3182,9 @@ export async function runFinalize(
           recurredRounds: escalation.rounds,
         });
       }
-      if (investigateEveryRounds > 0 && loopCount % investigateEveryRounds === 0) {
-        trigger.longRunInvestigation = { rounds: loopCount };
+      const convergenceRounds = loopCount - qaFixRounds;
+      if (investigateEveryRounds > 0 && convergenceRounds % investigateEveryRounds === 0) {
+        trigger.longRunInvestigation = { rounds: convergenceRounds };
         trace('fix_dispatch', { round: loopCount, longRunInvestigation: true });
         log(
           `[finalize-orchestrator] run=${runId} reached round ${loopCount}; ` +
@@ -3129,32 +3228,9 @@ export async function runFinalize(
         reviewerThreads: trigger.reviewerThreads?.length ?? 0,
       });
 
-      // §14: count every fix dispatch the family produces. Incremented
-      // BEFORE the await so cancellation / errors mid-dispatch still
-      // contribute (the work was started, even if it didn't finish).
-      countFixDispatch(runId);
       let fix: FixDispatchResult;
       try {
-        fix = await dispatchFix(
-          {
-            stmts: deps.stmts,
-            broadcast: deps.broadcast,
-            turnEnd: deps.turnEnd,
-            spawnFixTurn: deps.spawnFixTurn,
-          },
-          {
-            runId,
-            sessionId,
-            projectId: opts.project.id,
-            cardId: opts.card.id,
-            triggerSource: opts.triggerSource,
-            cardTitle: opts.card.title,
-            trigger,
-            notifyAfterMs: opts.stallNotifyAfterMs,
-            stallAfterMs: opts.stallAfterMs,
-            signal: opts.signal,
-          },
-        );
+        fix = await sendFixTurn({ trigger });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return terminate(
@@ -3166,13 +3242,6 @@ export async function runFinalize(
           log,
         );
       }
-
-      // Emit active-seconds tick after fix dispatch. The fix-dispatch
-      // helper itself bills the per-dispatch entry charge; the chat.ts
-      // session turn-end hook bills the originating-session turn
-      // duration. Both writes have already landed by the time we're here;
-      // this broadcast surfaces the combined running total.
-      broadcastActiveSeconds(deps, runId);
       trace('fix_dispatch', { round: loopCount, phase: 'settled', outcome: fix.outcome });
       // stalled → mirror the stall onto the card (the "human walked away" branch)
       // and record the §14 24-hour terminal counter; cancel →
@@ -3907,6 +3976,23 @@ function escalateNonConvergentReview(
   );
 }
 
+/** Tell the session about a QA outcome a person should know of. */
+function writeQaOutcomeTimeline(
+  deps: OrchestratorDeps,
+  sessionId: string,
+  runId: string,
+  result: FinalizeQaRoundResult,
+): void {
+  const content = describeFinalizeQaOutcome(result);
+  if (!content) return;
+  writeFinalizeTimelineMessage(orchestratorTimelineDeps(deps), {
+    sessionId,
+    kind: 'finalize_qa_outcome',
+    content,
+    payload: { runId, outcome: result.outcome },
+  });
+}
+
 /**
  * Read the dispute block (if any) from the session agent's reply to a fix
  * dispatch: every assistant message after the dispatch row. Best-effort; a
@@ -4304,7 +4390,10 @@ function buildFixTrigger(
     reviewRequired: true,
     checksRequired: true,
   },
+  qa: QaFixFindings | null = null,
 ): FixDispatchTrigger {
+  // QA only runs once review and CI passed, so their signals say nothing here.
+  if (qa) return { qa };
   const trigger: FixDispatchTrigger = {};
   // Only surface signals from phases this run actually executed. A
   // `checks`-mode run synthesizes an approved verdict (never ran the
@@ -4359,7 +4448,7 @@ function buildFixTrigger(
 }
 
 function isTriggerEmpty(trigger: FixDispatchTrigger): boolean {
-  if (trigger.failedStep) return false;
+  if (trigger.failedStep || trigger.qa) return false;
   if (trigger.reviewerVerdict === 'changes_requested') return false;
   if (trigger.reviewerThreads && trigger.reviewerThreads.length > 0) return false;
   return true;
@@ -4447,13 +4536,20 @@ async function defaultResolveUncommittedChanges(
  *   - clean → the fix produced no commit on this branch (or committed to a
  *     different one); ask it to check and re-create the commit here.
  */
-function buildNoProgressNudgeBody(branch: string, dirty: boolean, summary: string[]): string {
+function buildNoProgressNudgeBody(
+  branch: string,
+  dirty: boolean,
+  summary: string[],
+  /** Whether the run fails without a commit; it does not after an advisory QA round. */
+  runFails = true,
+): string {
   if (dirty) {
     const lines = [
       `Finalize Code Changes: HEAD did not advance on '${branch}' after your last turn, ` +
         `but the worktree has uncommitted changes. Finalize reviews and pushes commits, ` +
-        `not the working tree, so this work will not ship (and the run will fail with ` +
-        `fix_no_progress) until you commit it on the current branch.`,
+        `not the working tree, so this work will not ship` +
+        `${runFails ? ' (and the run will fail with fix_no_progress)' : ''} until you commit it ` +
+        `on the current branch.`,
     ];
     if (summary.length > 0) {
       lines.push('');

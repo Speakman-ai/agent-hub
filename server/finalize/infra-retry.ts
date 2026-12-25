@@ -85,6 +85,8 @@ export const CI_FAILURE_REASONS = [
   // The reviewer upheld findings the session agent disputed. A human rules on
   // it; never auto-retried.
   'review_disputed',
+  // Required QA still failed after its last fix round.
+  'qa_failed',
   'unsafe_base_branch',
   'no_worktree',
   'no_diff_inputs',

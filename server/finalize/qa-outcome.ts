@@ -30,6 +30,23 @@ export function writeFinalizeQaOutcome(
   }
 }
 
+/**
+ * What the pull request says when this commit ships although QA failed on it.
+ * Null when it did not fail, undefined when the run had no QA stage.
+ */
+export function qaPrNote(run: RunWithQa, headSha: string): string | null | undefined {
+  const outcome = parseFinalizeQaOutcome(run.qa_outcome);
+  if (!outcome) return undefined;
+  if (outcome.status !== 'failed' || outcome.headSha !== headSha) return null;
+  const rounds = outcome.fixRounds ?? 0;
+  const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
+  // Case titles are free text: keep them on one line, and from pinging anyone.
+  const reason = (outcome.reason ?? 'No details were recorded.')
+    .replace(/\s+/g, ' ')
+    .replaceAll('@', '@\u200b');
+  return `## QA\nFinalize QA failed on ${headSha.slice(0, 12)}${after}, and the change was pushed with this known.\n\n> ${reason}`;
+}
+
 type QaProject = Pick<Project, 'finalizeQa'>;
 type RunWithQa = Pick<
   FinalizeRunRow,

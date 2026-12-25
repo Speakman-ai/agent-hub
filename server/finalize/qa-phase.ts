@@ -15,14 +15,16 @@
  * Nothing here throws, bills active time or fails the run. Every wait ends: the
  * parts have their own limits, and the ones below cover a part that hangs.
  *
- * A `failed` outcome is reported, not fixed. A fix turn for it belongs in the
- * orchestrator, right after `finishRound`; the outcome names the QA run, the
- * plan and the environment, whose rows hold the evidence.
+ * A `failed` outcome goes back to the session as a fix turn, which the
+ * orchestrator sends right after `finishRound`. `planFix` decides whether there
+ * is one left and what it says. The rounds are counted here, over the Finalize
+ * run and its infra retries, and nowhere else.
  */
 import { closeSessionBrowsers } from '../session-archive-resources.js';
 import { closeBrowserSession } from '../browser.js';
 import { currentDbHandle, withDbHandle } from '../db.js';
 import { previewBrowserSessionId } from '../preview/preview-react.js';
+import { isQaFindingVerdict } from '../qa-findings.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
 import { findProjectQaAgent } from '../qa-authoring.js';
 import { waitForQaRun } from '../qa-environment-runs.js';
@@ -51,6 +53,8 @@ import { qaPassStillCounts } from './qa-carry-over.js';
 import { finalizeQaEnvironments } from './qa-environment-setup.js';
 import { resolveQaEnvironmentLimits } from './qa-environment-slots.js';
 import type { QaEnvironment, QaEnvironmentService } from './qa-environment.js';
+import { loadFinalizeQaReport, type FinalizeQaReport } from './qa-fix-findings.js';
+import type { QaFixFindings } from './qa-fix-message.js';
 import { decideFinalizeQa, resolveFinalizeQaPolicy } from './qa-gate-policy.js';
 import { writeFinalizeQaOutcome } from './qa-outcome.js';
 import {
@@ -133,7 +137,17 @@ export interface FinalizeQaStage {
   finishRound(onWaiting: () => void): Promise<FinalizeQaRoundResult>;
   /** Resolves once the round's teardown has been requested. Safe to repeat. */
   endRound(): Promise<void>;
+  /** What to do about a finished round. `dispatch` counts as a fix round. */
+  planFix(result: FinalizeQaRoundResult): FinalizeQaFixPlan;
 }
+
+export type FinalizeQaFixPlan =
+  /** Nothing failed. */
+  | { kind: 'none' }
+  /** `result` is the round's, now counting this fix round. */
+  | { kind: 'dispatch'; findings: QaFixFindings; result: FinalizeQaRoundResult }
+  /** Failed, and there is no fix round left (or nothing to tell the agent). */
+  | { kind: 'exhausted' };
 
 export interface FinalizeQa {
   mode: Exclude<FinalizeQaMode, 'off'>;
@@ -215,7 +229,7 @@ export function judgeQaResults(input: {
   const { cases, results } = input;
   const total = cases.length;
   const titleOf = new Map(cases.map((c) => [c.id, c.title]));
-  const bad = results.filter((r) => r.verdict === 'fail' || r.verdict === 'needs_change');
+  const bad = results.filter((r) => isQaFindingVerdict(r.verdict));
   if (bad.length > 0) {
     const titles = bad.map((r) => titleOf.get(r.case_id) ?? 'a removed case').join('; ');
     return verdict('failed', 'cases_failed', `${bad.length} of ${total} cases failed: ${titles}.`);
@@ -239,13 +253,16 @@ export function judgeQaResults(input: {
 export function describeFinalizeQaOutcome(result: FinalizeQaRoundResult): string | null {
   const { outcome } = result;
   if (outcome.status !== 'failed' && outcome.status !== 'not_verified') return null;
-  const head =
-    outcome.status === 'failed'
-      ? 'Finalize QA failed.'
-      : 'Finalize QA could not verify this commit.';
-  const tail = result.withholdsAutomation
-    ? 'QA is required, so nothing is pushed or merged automatically. Push it yourself, or run Finalize again.'
-    : 'QA is advisory for this project, so it does not hold back the push.';
+  const failed = outcome.status === 'failed';
+  const rounds = outcome.fixRounds ?? 0;
+  const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
+  const head = failed ? `Finalize QA failed${after}.` : 'Finalize QA could not verify this commit.';
+  const tail = !result.withholdsAutomation
+    ? 'QA is advisory for this project, so it does not hold back the push.' +
+      (failed ? ' The pull request says what failed.' : '')
+    : failed
+      ? 'QA is required, so the run ends here and nothing is pushed. Fix what failed and run Finalize again.'
+      : 'QA is required, so nothing is pushed or merged automatically. Push it yourself, or run Finalize again.';
   return [head, outcome.reason, tail].filter(Boolean).join(' ');
 }
 
@@ -292,6 +309,9 @@ export function beginFinalizeQa(
   const use: FinalizeQaSeams = { ...production(), ...seams };
   /** The newest pass of this Finalize run, its retries included. */
   let lastPass: FinalizeQaOutcome | null = null;
+  /** Cases the newest judged round saw fail; the next round tests them first. */
+  let failingCaseIds: string[] = [];
+  let fixRounds = 0;
 
   return {
     mode,
@@ -320,6 +340,7 @@ export function beginFinalizeQa(
         qaRunId: held?.qaRunId ?? null,
         environmentId: held?.environmentIds.at(-1) ?? null,
         round: at.round,
+        fixRounds,
         recordedAt: Date.now(),
         ...v,
       };
@@ -381,7 +402,15 @@ export function beginFinalizeQa(
         round.done = runRound(round)
           .then((outcome) => {
             round.settled = true;
-            if (outcome.status === 'passed') lastPass = outcome;
+            if (outcome.status === 'passed') {
+              lastPass = outcome;
+              failingCaseIds = [];
+            } else if (outcome.reasonCode === 'cases_failed' && outcome.qaRunId) {
+              failingCaseIds = org.stmts.listQaResultsByRun
+                .all(outcome.qaRunId)
+                .filter((r) => isQaFindingVerdict(r.verdict))
+                .map((r) => r.case_id);
+            }
             // The next round's row must not go back to this one's.
             return current === round
               ? settle(outcome)
@@ -405,6 +434,30 @@ export function beginFinalizeQa(
         const result = await round.done;
         if (current === round) current = null;
         return result;
+      },
+
+      planFix(result) {
+        if (result.outcome.status !== 'failed') return { kind: 'none' };
+        if (fixRounds >= policy.maxFixRounds) return { kind: 'exhausted' };
+        let report: FinalizeQaReport;
+        try {
+          report = loadFinalizeQaReport(org, { id: run.runId, qa_outcome: null }, result.outcome);
+        } catch (err) {
+          // Without the evidence there is nothing to ask the agent for.
+          console.error(`[finalize-qa] run=${run.runId}: reading the results failed:`, err);
+          return { kind: 'exhausted' };
+        }
+        fixRounds += 1;
+        const outcome = { ...result.outcome, fixRounds };
+        return {
+          kind: 'dispatch',
+          findings: {
+            report,
+            fixRound: fixRounds,
+            maxFixRounds: policy.maxFixRounds,
+          },
+          result: settle(outcome),
+        };
       },
     };
 
@@ -744,6 +797,7 @@ export function beginFinalizeQa(
               environmentId: env.id,
               startedBy: ownerUserId,
               ownerUserId,
+              firstCaseIds: failingCaseIds,
               onRunCreated: (created) => {
                 // Nobody would end a run that appears after the round gave up.
                 if (abandoned) withDbHandle(org, () => cancelQaRun(created.id));

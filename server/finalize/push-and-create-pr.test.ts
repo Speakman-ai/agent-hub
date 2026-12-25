@@ -30,6 +30,7 @@ import {
   createPushAndCreatePr,
   __test,
   hookBodyBlock,
+  mergeBodyBlock,
   mergeHookBodyBlock,
 } from './push-and-create-pr.js';
 import type { KanbanCardRow, Project } from '../types.js';
@@ -1130,6 +1131,36 @@ describe('createPushAndCreatePr — project pre-push hook', () => {
       project: { ...mkProject(), prePushHook: { enabled: false, command: 'true' } } as Project,
     });
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('the QA note of a PR body', () => {
+  const args = (qaNote?: string | null) => ({
+    runId: 'run-1',
+    worktreePath: '/tmp/wt',
+    branch: 'feature/x',
+    baseBranch: 'main',
+    headSha: 'a'.repeat(40),
+    card: mkCard(),
+    project: mkProject(),
+    qaNote,
+  });
+
+  it('is part of a new body only when there is one', () => {
+    expect(__test.buildPrDetails(args('## QA\nIt failed.'), [], '').body).toContain(
+      '## QA\nIt failed.',
+    );
+    expect(__test.buildPrDetails(args(null), [], '').body).not.toContain('QA');
+  });
+
+  it('is replaced on later pushes and removed once QA no longer fails', () => {
+    const first = mergeBodyBlock('Summary', 'finalize-qa', 'failed once');
+    expect(first).toContain('failed once');
+    const second = mergeBodyBlock(first, 'finalize-qa', 'failed twice');
+    expect(second).toContain('failed twice');
+    expect(second).not.toContain('failed once');
+    expect(mergeBodyBlock(second, 'finalize-qa', null).trim()).toBe('Summary');
+    expect(mergeBodyBlock('Summary', 'finalize-qa', null)).toBe('Summary');
   });
 });
 

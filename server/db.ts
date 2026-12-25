@@ -68,7 +68,7 @@ import {
   QA_AUTO_RERUN_TRIGGERS,
   QA_ENVIRONMENT_PURPOSES,
   QA_PLAN_KINDS,
-  QA_RESULT_OVERRIDE_COLUMNS,
+  QA_RESULT_ADDED_COLUMNS,
   QA_SCHEMA,
 } from './qa-schema.js';
 import { DEPLOYMENT_ENV_RUNTIME_CONFIG_SCHEMA } from './deploy/deployment-env-config-schema.js';
@@ -5012,8 +5012,8 @@ function initDb(dataDir: string): void {
   } catch (_e) {
     /* column already present */
   }
-  // A person's override of a finished run's verdict.
-  for (const col of QA_RESULT_OVERRIDE_COLUMNS) {
+  // A person's override of a finished run's verdict, and what the browser recorded.
+  for (const col of QA_RESULT_ADDED_COLUMNS) {
     try {
       db.exec(`ALTER TABLE qa_results ADD COLUMN ${col}`);
     } catch (_e) {
