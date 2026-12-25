@@ -53,6 +53,7 @@ import { detectPreviewDefaults } from '../scaffolding/detect-preview-defaults.js
 import { normalizeReplayConfig } from '../replays/replay-config.js';
 import { getOrCreateBoard } from './board.js';
 import { parseTestSelectionPatch } from '../finalize/test-selection-policy.js';
+import { parseFinalizeQaPatch } from '../finalize/qa-gate-policy.js';
 import { createPage } from '../wiki.js';
 import { getEngineAuthStatus } from '../engine-auth-status.js';
 import { userHasEngineCreds, resolveUserCliCredOverride } from '../per-user-cli-spawn.js';
@@ -2241,7 +2242,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
       }
     }
 
-    // testSelection is parsed before any in-place mutation, like `mode`.
+    // testSelection and finalizeQa are parsed before any in-place mutation, like `mode`.
     const hasTestSelection = Object.prototype.hasOwnProperty.call(
       req.body as object,
       'testSelection',
@@ -2251,6 +2252,12 @@ This workspace has no git repo and no PR automation — your job is planning, or
       : null;
     if (pendingTestSelection && !pendingTestSelection.ok) {
       return res.status(400).json({ error: pendingTestSelection.error });
+    }
+    const pendingFinalizeQa = Object.prototype.hasOwnProperty.call(req.body as object, 'finalizeQa')
+      ? parseFinalizeQaPatch((req.body as Record<string, unknown>).finalizeQa)
+      : null;
+    if (pendingFinalizeQa && !pendingFinalizeQa.ok) {
+      return res.status(400).json({ error: pendingFinalizeQa.error });
     }
 
     let pendingWorkInPlace: boolean | null | undefined;
@@ -2609,6 +2616,13 @@ This workspace has no git repo and no PR automation — your job is planning, or
         delete (project as Record<string, unknown>).testSelection;
       } else {
         project.testSelection = { ...(project.testSelection ?? {}), ...pendingTestSelection.value };
+      }
+    }
+    if (pendingFinalizeQa?.ok) {
+      if (pendingFinalizeQa.value === null) {
+        delete (project as Record<string, unknown>).finalizeQa;
+      } else {
+        project.finalizeQa = { ...(project.finalizeQa ?? {}), ...pendingFinalizeQa.value };
       }
     }
     if (Object.prototype.hasOwnProperty.call(req.body as object, 'finalizeRunner')) {

@@ -14,6 +14,7 @@
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { CreateProjectBranchRequestSchema } from '../create-remote-branch.js';
+import { FINALIZE_QA_LIMITS, FINALIZE_QA_MODES } from '../../shared/utils/finalizeQa.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 
 // Component schemas
@@ -75,6 +76,38 @@ const TestSelectionSettingsSchema = registerComponent(
       }),
     })
     .openapi({ description: 'Finalize dynamic test selection setting.' }),
+);
+
+const finalizeQaLimitSchema = (key: keyof typeof FINALIZE_QA_LIMITS, description: string) => {
+  const limit = FINALIZE_QA_LIMITS[key];
+  return z
+    .number()
+    .int()
+    .min(limit.min)
+    .max(limit.max)
+    .optional()
+    .openapi({ description: `${description} Reads as ${limit.default} when unset.` });
+};
+
+const FinalizeQaSettingsSchema = registerComponent(
+  'FinalizeQaSettings',
+  z
+    .object({
+      mode: z.enum(FINALIZE_QA_MODES).optional().openapi({
+        description:
+          '`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes.',
+      }),
+      maxCases: finalizeQaLimitSchema('maxCases', 'Most test cases in one run.'),
+      maxFixRounds: finalizeQaLimitSchema(
+        'maxFixRounds',
+        'Most times failing cases go back to the session for a fix.',
+      ),
+      timeoutMinutes: finalizeQaLimitSchema(
+        'timeoutMinutes',
+        'Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config.',
+      ),
+    })
+    .openapi({ description: 'Finalize QA stage setting.' }),
 );
 
 const BaseDriftSettingsSchema = registerComponent(
@@ -151,6 +184,7 @@ export const ProjectDetailComponent = registerComponent(
       }),
       ciOnPush: CiOnPushSettingsSchema.optional(),
       testSelection: TestSelectionSettingsSchema.optional(),
+      finalizeQa: FinalizeQaSettingsSchema.optional(),
       baseDrift: BaseDriftSettingsSchema.optional(),
       defaultSessionMode: z
         .enum(['manual', 'review', 'push', 'merge', 'consult'])
@@ -898,6 +932,9 @@ export const ProjectUpdateRequestSchema = z
     testSelection: TestSelectionSettingsSchema.nullable().optional().openapi({
       description:
         'Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way.',
+    }),
+    finalizeQa: FinalizeQaSettingsSchema.nullable().optional().openapi({
+      description: 'Merged over the stored value; `null` clears it.',
     }),
     baseDrift: BaseDriftSettingsSchema.nullable().optional().openapi({
       description: 'Merged over the stored value; `null` clears it.',

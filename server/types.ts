@@ -1,5 +1,6 @@
 import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
+import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
 import type { SecretsAllowlistConfig } from '../shared/utils/secretsAllowlist.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import type { Request, Response, NextFunction, Router } from 'express';
@@ -4041,6 +4042,12 @@ export interface Project {
     alwaysRun?: string[];
     fullRunPaths?: string[];
   };
+  /**
+   * QA stage of a Finalize run. Absent or without a `mode` is `off`.
+   * `timeoutMinutes` limits the QA run, not environment boot. See
+   * `server/finalize/qa-gate-policy.ts`.
+   */
+  finalizeQa?: FinalizeQaSettings;
   /**
    * What a new push to a branch does to CI / auto-review work still running
    * (or waiting) for an older head of that same branch. `queue` (default)
