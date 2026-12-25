@@ -1061,7 +1061,14 @@ export function httpTransport(hubUrl: string, token: string): HttpAgentTransport
       });
       if (res.status === 410) return { gone: true };
       if (!res.ok) throw new Error(`environment post failed: ${res.status}`);
-      return { gone: false };
+      if (res.status === 204) return { gone: false };
+      const body = (await res.json().catch(() => ({}))) as { layerCacheSaveUrl?: unknown };
+      return {
+        gone: false,
+        ...(typeof body.layerCacheSaveUrl === 'string'
+          ? { layerCacheSaveUrl: body.layerCacheSaveUrl }
+          : {}),
+      };
     },
     async downloadDesktopHome(jobId, destPath) {
       const res = await fetch(`${base}/api/runners/jobs/${jobId}/desktop-home`, {

@@ -97,6 +97,13 @@ describe('S3CacheStore', () => {
     expect([...url.searchParams.keys()].some((k) => /checksum/i.test(k))).toBe(false);
   });
 
+  it('presigns a replacing PUT without the condition', async () => {
+    const url = new URL(await presignStore().presignReplace('finalize-cache/o/p/~environment/x'));
+    expect(url.pathname).toMatch(/\/finalize-cache\/o\/p\/~environment\/x$/);
+    expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe('host');
+    expect([...url.searchParams.keys()].some((k) => /checksum/i.test(k))).toBe(false);
+  });
+
   it('returns the newest object across list pages', async () => {
     const pages = [
       {

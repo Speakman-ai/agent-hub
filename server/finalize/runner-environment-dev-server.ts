@@ -15,6 +15,9 @@
  * `docker exec`, it would die with the client (a Hub restart, on a Hub-local
  * environment). The wait for health copies new lines into the environment log.
  *
+ * Images these commands build are not in the layer cache: the Hub does not run
+ * the build, so it cannot tell which layers were given a secret.
+ *
  * Part of the runner-agent bundle: no Hub imports.
  */
 import {
@@ -145,6 +148,7 @@ export function buildDevServerPhases(spec: DevServerEnvironmentSpec): Environmen
       name: 'system packages',
       run: `sudo apt-get update -qq\nsudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends -- ${packages}`,
       deadlineMs: APT_DEADLINE_MS,
+      timing: 'build',
     });
   }
   if (spec.buildCommand) {
@@ -152,10 +156,16 @@ export function buildDevServerPhases(spec: DevServerEnvironmentSpec): Environmen
       name: 'build command',
       run: projectCommand(spec, spec.buildCommand),
       deadlineMs,
+      timing: 'build',
     });
   }
   if (spec.seedCommand) {
-    phases.push({ name: 'seed command', run: projectCommand(spec, spec.seedCommand), deadlineMs });
+    phases.push({
+      name: 'seed command',
+      run: projectCommand(spec, spec.seedCommand),
+      deadlineMs,
+      timing: 'data',
+    });
   }
   const wrapper = `sh -c "$1"; echo "$?" > ${APP_EXIT_PATH}`;
   phases.push({
@@ -166,6 +176,7 @@ export function buildDevServerPhases(spec: DevServerEnvironmentSpec): Environmen
       `setsid bash -c ${shellQuote(wrapper)} app ${shellQuote(spec.startCommand)} > ${APP_LOG_PATH} 2>&1 < /dev/null &`,
     ].join('\n'),
     deadlineMs: 60_000,
+    timing: 'start',
   });
   return phases;
 }

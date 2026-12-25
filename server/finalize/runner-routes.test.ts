@@ -37,6 +37,7 @@ import createRunnerRoutes, {
   parseResourceSummary,
   type JobResourcesEvent,
 } from './runner-routes.js';
+import type { EnvironmentBootEvent } from './environment-boot-metrics.js';
 import type { RunnerLease } from './runner-backend.js';
 import { verifyAgentToken } from './runner-auth.js';
 
@@ -186,6 +187,96 @@ describe('runner-routes (HTTP control plane)', () => {
       expect(getRunnerJobStatus(id)).toMatchObject({
         state: 'running',
         endpoint: { host: '10.1.2.3', port: 32790 },
+      });
+    });
+
+    describe('boot report', () => {
+      const boots: EnvironmentBootEvent[] = [];
+      const saveUrl = vi.fn(async (org: string, project: string) => `https://up/${org}/${project}`);
+      beforeEach(() => {
+        boots.length = 0;
+        saveUrl.mockClear();
+        app = express()
+          .use(express.json())
+          .use(
+            createRunnerRoutes({
+              claimWaitMs: 2000,
+              onEnvironmentBoot: (e) => boots.push(e),
+              layerCacheSaveUrl: saveUrl,
+            }),
+          );
+      });
+      const enqueue = (environment: object) =>
+        enqueueRunnerJob({
+          orgId: 'orgA',
+          projectId: 'p1',
+          runId: 'prenv-qa-1',
+          jobId: 'qa-abc',
+          matrixKey: 'environment',
+          image: 'img:latest',
+          specJson: JSON.stringify({ kind: 'environment', environment }),
+          kind: 'environment',
+          now: Date.now() - 5_000,
+        });
+      const report = (token: string, id: string, body: object) =>
+        request(app)
+          .post(`/api/runners/jobs/${id}/environment`)
+          .set('Authorization', `Bearer ${token}`)
+          .send(body);
+      const READY = { status: 'ready', host: '10.1.2.3', port: 32790 };
+
+      it('hands the timings on once, and answers with an upload URL for that project', async () => {
+        const token = await register(['environment']);
+        const id = enqueue({ layerCache: { restoreUrl: null } });
+        await claim(token);
+        const body = {
+          ...READY,
+          // What an agent sends is not trusted to name the project.
+          projectId: 'p2',
+          boot: { layerCache: 'miss', phases: { build: 1200.4, health: -1, bogus: 5 } },
+        };
+        const first = await report(token, id, body);
+        expect(first.status).toBe(200);
+        expect(first.body).toEqual({ layerCacheSaveUrl: 'https://up/orgA/p1' });
+        await report(token, id, body).expect(200);
+        expect(boots).toEqual([
+          {
+            orgId: 'orgA',
+            projectId: 'p1',
+            label: 'qa-abc',
+            backend: 'remote',
+            outcome: 'ready',
+            boot: { layerCache: 'miss', phases: { build: 1200, queue: expect.any(Number) } },
+          },
+        ]);
+        expect(boots[0].boot.phases.queue).toBeGreaterThanOrEqual(5_000);
+      });
+
+      it('records the wait for a runner for an agent that sends no timings', async () => {
+        const token = await register(['environment']);
+        const id = enqueue({});
+        await claim(token);
+        await report(token, id, READY).expect(204);
+        expect(saveUrl).not.toHaveBeenCalled();
+        expect(boots.map((b) => b.boot)).toEqual([
+          { layerCache: 'off', phases: { queue: expect.any(Number) } },
+        ]);
+      });
+
+      it('records a failed boot, and a lost one only with its timings', async () => {
+        const token = await register(['environment']);
+        for (const status of ['failed', 'lost']) {
+          const id = enqueue({});
+          await claim(token);
+          await report(token, id, { status, detail: 'x' }).expect(204);
+          await report(token, id, { status, detail: 'x' }).expect(204);
+        }
+        expect(boots.map((b) => b.outcome)).toEqual(['failed']);
+        const id = enqueue({});
+        await claim(token);
+        const lost = { status: 'lost', detail: 'x', boot: { phases: { checkout: 9 } } };
+        await report(token, id, lost).expect(204);
+        expect(boots[1]).toMatchObject({ outcome: 'lost', boot: { phases: { checkout: 9 } } });
       });
     });
 

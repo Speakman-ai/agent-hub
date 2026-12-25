@@ -126,10 +126,19 @@ export class S3CacheStore implements CacheStore {
       { expiresIn: this.ttl, signableHeaders: new Set(['if-none-match']) },
     );
   }
+
+  /** Unconditional PUT, for an object that is replaced as a whole each time. */
+  presignReplace(objectKey: string): Promise<string> {
+    return getSignedUrl(
+      this.presignClient,
+      new PutObjectCommand({ Bucket: this.bucket, Key: objectKey }),
+      { expiresIn: this.ttl },
+    );
+  }
 }
 
 /** Cache store from `FINALIZE_CACHE_BUCKET`, or null when unset. */
-export function resolveCacheStore(env: NodeJS.ProcessEnv = process.env): CacheStore | null {
+export function resolveCacheStore(env: NodeJS.ProcessEnv = process.env): S3CacheStore | null {
   const bucket = env.FINALIZE_CACHE_BUCKET?.trim();
   if (!bucket) return null;
   return new S3CacheStore({

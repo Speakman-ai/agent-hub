@@ -98,21 +98,30 @@ prepare_job_workspace() {
 # or an ECR pull-through endpoint in prod). This stops every isolated shard from
 # re-pulling base images (node/python/postgres) straight from Docker Hub, which
 # otherwise trips Docker Hub's anonymous pull-rate limit (429). Unset = no mirror.
-configure_registry_mirror() {
-  [ -z "${FINALIZE_REGISTRY_MIRROR:-}" ] && return 0
-  local mirror="${FINALIZE_REGISTRY_MIRROR}"
-  # An http mirror must also be listed as an insecure-registry; https needs nothing.
-  local insecure="[]"
-  case "$mirror" in
-    http://*)
-      local hostport="${mirror#http://}"
-      insecure="[\"${hostport%%/*}\"]"
-      ;;
-  esac
-  echo "[finalize-runner] registry mirror: ${mirror} (insecure=${insecure})"
+# With AGENT_HUB_RUNNER_IMAGE_STORE=containerd, also use the containerd image
+# store, which BuildKit needs to export layer caches. Environments ask for it.
+configure_dockerd() {
+  local store="${1:-}" config="{}"
+  local mirror="${FINALIZE_REGISTRY_MIRROR:-}"
+  if [ -n "$mirror" ]; then
+    # An http mirror must also be listed as an insecure-registry; https needs nothing.
+    local insecure="[]"
+    case "$mirror" in
+      http://*)
+        local hostport="${mirror#http://}"
+        insecure="[\"${hostport%%/*}\"]"
+        ;;
+    esac
+    echo "[finalize-runner] registry mirror: ${mirror} (insecure=${insecure})"
+    config="$(jq --arg mirror "$mirror" --argjson insecure "$insecure" \
+      '. + {"registry-mirrors": [$mirror], "insecure-registries": $insecure}' <<<"$config")"
+  fi
+  if [ "$store" = containerd ]; then
+    config="$(jq '. + {features: {"containerd-snapshotter": true}}' <<<"$config")"
+  fi
+  [ "$config" = "{}" ] && [ ! -e /etc/docker/daemon.json ] && return 0
   sudo mkdir -p /etc/docker
-  printf '{\n  "registry-mirrors": ["%s"],\n  "insecure-registries": %s\n}\n' \
-    "$mirror" "$insecure" | sudo tee /etc/docker/daemon.json >/dev/null
+  printf '%s\n' "$config" | sudo tee /etc/docker/daemon.json >/dev/null
 }
 
 # The shared image-cache volume (/finalize-cache) mounts root-owned; make it
@@ -154,6 +163,17 @@ start_dockerd() {
   # 0644 so the failure `tail` at the end of this function can still read it.
   sudo sh -c ": > ${DOCKERD_LOG} && chmod 0644 ${DOCKERD_LOG}"
 
+  if [ "${AGENT_HUB_RUNNER_IMAGE_STORE:-}" = containerd ]; then
+    start_dockerd_with_driver overlayfs
+    if wait_for_dockerd overlayfs 60; then
+      return 0
+    fi
+    echo "[finalize-runner] containerd image store failed; retrying with overlay2..." >&2
+    sudo pkill dockerd 2>/dev/null || true
+    sleep 1
+    configure_dockerd
+  fi
+
   # A healthy overlay2 daemon is ready in a few seconds; cap the wait at ~30s so
   # a genuinely broken overlay2 falls through to vfs fast instead of burning 60s.
   start_dockerd_with_driver overlay2
@@ -179,7 +199,7 @@ case "${1:-}" in
   daemon)
     align_runner_identity
     prepare_job_workspace
-    configure_registry_mirror
+    configure_dockerd "${AGENT_HUB_RUNNER_IMAGE_STORE:-}"
     prepare_image_cache
     start_dockerd
     exec sleep infinity

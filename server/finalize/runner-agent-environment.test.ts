@@ -34,6 +34,8 @@ const SPEC: RunnerJobWireSpec = {
   },
 };
 
+const BOOT = { layerCache: 'off', phases: expect.any(Object) };
+
 function harness(opts: { healthy?: boolean; onExec?: (run: string) => number | undefined } = {}) {
   const reports: EnvironmentReport[] = [];
   let stopRequested = false;
@@ -124,7 +126,7 @@ describe('runAgentEnvironment', () => {
     const h = harness();
     const done = run(h);
     await waitFor(() => h.reports.length > 0);
-    expect(h.reports[0]).toEqual({ status: 'ready', host: '10.0.3.4', port: 32801 });
+    expect(h.reports[0]).toEqual({ status: 'ready', host: '10.0.3.4', port: 32801, boot: BOOT });
     expect(h.docker.hostPort).toHaveBeenCalledWith(
       'prenv-prenv-env1-abc',
       ENVIRONMENT_GATEWAY_PORT,
@@ -168,6 +170,87 @@ describe('runAgentEnvironment', () => {
     }
   });
 
+  describe('layer cache', () => {
+    const CACHED = {
+      ...SPEC,
+      environment: { ...SPEC.environment!, layerCache: { restoreUrl: 'https://down' } },
+    };
+    /** Answers `ready` with an upload URL. */
+    const withUpload = (h: ReturnType<typeof harness>) => {
+      const post = h.transport.postEnvironment;
+      h.transport.postEnvironment = async (id, report) => ({
+        ...(await post(id, report)),
+        layerCacheSaveUrl: 'https://up',
+      });
+    };
+
+    it('reports the boot phases and saves the layers only once the stack is ready', async () => {
+      const h = harness();
+      withUpload(h);
+      const env: Record<string, string>[] = [];
+      let readyWhenSaved: boolean | null = null;
+      const exec = h.docker.execStep;
+      h.docker.execStep = async (name, cmd, stepEnv, onLog, signal) => {
+        if (cmd.includes('restore') && cmd.includes('AH_LAYER_CACHE_URL')) {
+          onLog('stdout', '[layer cache] restored 5 MiB in 1s\n');
+        }
+        if (cmd.includes('buildx bake')) {
+          readyWhenSaved = h.reports.length === 1;
+          env.push(stepEnv);
+        }
+        return exec(name, cmd, stepEnv, onLog, signal);
+      };
+      const done = run(h, { spec: CACHED });
+      await waitFor(() => env.length > 0);
+      h.stop();
+      await done;
+      expect(readyWhenSaved).toBe(true);
+      expect(env[0]).toMatchObject({
+        SECRET: 'v',
+        AH_LAYER_CACHE_SECRETS: 'SECRET',
+        AH_LAYER_CACHE_URL: 'https://up',
+      });
+      const ready = h.reports[0] as Extract<EnvironmentReport, { status: 'ready' }>;
+      expect(ready.boot).toEqual({
+        layerCache: 'hit',
+        phases: {
+          checkout: expect.any(Number),
+          container: expect.any(Number),
+          cache: expect.any(Number),
+          build: expect.any(Number),
+          start: expect.any(Number),
+          health: expect.any(Number),
+        },
+      });
+    });
+
+    it('does not wait for a save when the stack has to go', async () => {
+      const h = harness();
+      withUpload(h);
+      let aborted = false;
+      const exec = h.docker.execStep;
+      h.docker.execStep = (name, cmd, stepEnv, onLog, signal) =>
+        cmd.includes('buildx bake')
+          ? new Promise(() => signal?.addEventListener('abort', () => (aborted = true)))
+          : exec(name, cmd, stepEnv, onLog, signal);
+      const done = run(h, { spec: CACHED });
+      await waitFor(() => h.reports.length > 0);
+      h.stop();
+      await expect(done).resolves.toEqual({ ready: true, error: null });
+      expect(aborted).toBe(true);
+      expect(h.docker.stopContainer).toHaveBeenCalled();
+    });
+
+    it('saves nothing when the Hub gives no upload URL', async () => {
+      const h = harness();
+      const done = run(h, { spec: CACHED });
+      await waitFor(() => h.reports.length > 0);
+      h.stop();
+      await done;
+      expect(h.execs.some((c) => c.includes('buildx bake'))).toBe(false);
+    });
+  });
+
   it('boots a dev-server spec, and tears it down with its stop command', async () => {
     const h = harness();
     const exec = h.docker.execStep;
@@ -191,7 +274,7 @@ describe('runAgentEnvironment', () => {
       },
     });
     await waitFor(() => h.reports.length > 0);
-    expect(h.reports[0]).toEqual({ status: 'ready', host: '10.0.3.4', port: 32801 });
+    expect(h.reports[0]).toEqual({ status: 'ready', host: '10.0.3.4', port: 32801, boot: BOOT });
     h.setContainerRunning(null);
     h.stop();
     await done;
@@ -303,7 +386,7 @@ describe('runAgentEnvironment', () => {
     expect(h.docker.stopContainer).not.toHaveBeenCalled();
     h.setHubDown(false);
     await waitFor(() => h.reports.length > 0);
-    expect(h.reports[0]).toEqual({ status: 'ready', host: '10.0.3.4', port: 32801 });
+    expect(h.reports[0]).toEqual({ status: 'ready', host: '10.0.3.4', port: 32801, boot: BOOT });
     expect(h.docker.stopContainer).not.toHaveBeenCalled();
     h.stop();
     await expect(done).resolves.toEqual({ ready: true, error: null });
@@ -349,7 +432,7 @@ describe('runAgentEnvironment', () => {
       error: 'the environment container stopped during bring-up',
     });
     expect(h.reports).toEqual([
-      { status: 'lost', detail: 'the environment container stopped during bring-up' },
+      { boot: BOOT, status: 'lost', detail: 'the environment container stopped during bring-up' },
     ]);
   });
 
@@ -359,7 +442,9 @@ describe('runAgentEnvironment', () => {
     const h = harness({ onExec: (run) => (run.startsWith('docker compose up') ? 1 : undefined) });
     const res = await run(h, { checkSpot: async () => true, spotProbeMs: 60_000 });
     expect(res).toEqual({ ready: false, error: SPOT_RECLAIMED_DURING_BRINGUP });
-    expect(h.reports).toEqual([{ status: 'lost', detail: SPOT_RECLAIMED_DURING_BRINGUP }]);
+    expect(h.reports).toEqual([
+      { boot: BOOT, status: 'lost', detail: SPOT_RECLAIMED_DURING_BRINGUP },
+    ]);
     expect(SPOT_RECLAIMED_DURING_BRINGUP).toContain('[spot_reclaimed]');
     expect(h.spotFlags).toContain(true);
   });
@@ -393,7 +478,9 @@ describe('runAgentEnvironment', () => {
       throw new Error('Cannot connect to the Docker daemon');
     };
     await run(h);
-    expect(h.reports).toEqual([{ status: 'failed', detail: '"compose up" failed (exit 1).' }]);
+    expect(h.reports).toEqual([
+      { status: 'failed', detail: '"compose up" failed (exit 1).', boot: BOOT },
+    ]);
   });
 
   it('reports a failed bring-up and tears down', async () => {
@@ -427,7 +514,7 @@ describe('runAgentEnvironment', () => {
         ensureJobWorktreeOwnership: async () => {},
       }),
     ).rejects.toThrow('bundle fetch failed: 403');
-    expect(h.reports).toEqual([{ status: 'lost', detail: 'bundle fetch failed: 403' }]);
+    expect(h.reports).toEqual([{ boot: BOOT, status: 'lost', detail: 'bundle fetch failed: 403' }]);
     expect(order).toEqual(['environment:lost', 'finish']);
     const logged = (h.transport.postLogs as ReturnType<typeof vi.fn>).mock.calls
       .flatMap((c) => c[1] as Array<{ data: string }>)

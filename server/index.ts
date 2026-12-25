@@ -360,6 +360,8 @@ import { runChannelDigestTick } from './hub-chat-digests.js';
 import createReleaseNotificationSettingsRoutes from './routes/release-notification-settings.js';
 import createRunnerRoutes from './finalize/runner-routes.js';
 import { recordJobResourceSummary } from './finalize/metrics.js';
+import { saveEnvironmentBoot } from './finalize/environment-boot-metrics.js';
+import { createEnvironmentLayerCacheStore } from './finalize/environment-layer-cache-store.js';
 import { reconcileFleetCapacity, startFleetScaler } from './finalize/runner-fleet-scaler.js';
 import createInstanceBackupRoutes from './routes/instance-backup.js';
 import createIosBuildRoutes from './routes/ios-builds.js';
@@ -1908,6 +1910,8 @@ app.use((req, _res, next) => {
 // fleet token is configured (FINALIZE_RUNNER_FLEET_TOKEN); /register 404s otherwise.
 app.use(
   createRunnerRoutes({
+    onEnvironmentBoot: saveEnvironmentBoot,
+    layerCacheSaveUrl: createEnvironmentLayerCacheStore().saveUrl,
     // Persist + surface a runner's per-job resource summary (peak mem / CPU).
     onJobResources: ({ projectId, runId, jobName, matrixKey, summary }) => {
       recordJobResourceSummary(
