@@ -4,7 +4,7 @@ import path from 'path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb, initDb } from '../db.js';
+import { getDb, getStmts, initDb } from '../db.js';
 import { startQaRun } from '../qa-status.js';
 import type { Agent, ChatMessage, Project, RouteDeps } from '../types.js';
 import createQaRoutes from './qa.js';
@@ -734,6 +734,40 @@ describe('result screenshots', () => {
       screenshotArtifactIds: ['own'],
       screenshots: [{ id: 'own', filename: 'own.png', contentType: 'image/png' }],
     });
+  });
+
+  it('takes missing test data only from Finalize runs, and only described', async () => {
+    const { planId, caseIds, runId } = await runningRun();
+    const post = (over: object) =>
+      request(app)
+        .post(`${base}/${planId}/runs/${runId}/results`)
+        .send({
+          caseId: caseIds[0],
+          verdict: 'blocked',
+          blockedReason: 'missing_test_data',
+          missingData: ' An overdue invoice ',
+          ...over,
+        });
+    const refused = async (over: object) => {
+      const res = await post(over).expect(400);
+      expect(res.body.code).toBe('invalid_blocked_reason');
+    };
+    await refused({});
+    getStmts().setQaRunFinalizeEnvironment.run('env', 'a'.repeat(40), runId);
+    await refused({ missingData: undefined });
+    await refused({ missingData: '  ' });
+    await refused({ verdict: 'fail' });
+    await refused({ blockedReason: undefined });
+    await post({ blockedReason: 'other' }).expect(400);
+
+    const ok = await post({}).expect(200);
+    expect(ok.body.result).toMatchObject({
+      blockedReason: 'missing_test_data',
+      missingData: 'An overdue invoice',
+    });
+    // Posting again replaces all of it.
+    const again = await post({ blockedReason: undefined, missingData: undefined }).expect(200);
+    expect(again.body.result).toMatchObject({ blockedReason: null, missingData: null });
   });
 
   it('refuses screenshots on a run that has no session', async () => {

@@ -77,6 +77,10 @@ import type { StepRunResult } from './step-runner.js';
 
 const holder = vi.hoisted(() => ({ service: null as unknown, drift: [] as unknown[] }));
 vi.mock('./qa-environment-setup.js', () => ({ finalizeQaEnvironments: () => holder.service }));
+vi.mock('./qa-fix-findings.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./qa-fix-findings.js')>();
+  return { ...actual, loadFinalizeQaReport: vi.fn(actual.loadFinalizeQaReport) };
+});
 vi.mock('../effective-model.js', () => ({
   resolveAgentSpawnEngineAndModel: () => ({ engine: 'claude-code', model: 'sonnet' }),
 }));
@@ -119,6 +123,9 @@ const broadcast = vi.fn();
 const dispatchFix = vi.fn();
 const runGit = vi.fn();
 
+/** The `preview:` settings at the commit; null tests the dev server instead. */
+let preview: { compose: string; steps: Array<{ name: string; run: string }> } | null;
+
 const READY: EnvironmentRunnerStatus = {
   state: 'ready',
   upstream: { host: '10.0.0.4', port: 32111 },
@@ -157,7 +164,10 @@ function environmentService(
   return createQaEnvironmentService({
     store: createQaEnvironmentStore(getDb()),
     runner: () => runner,
-    resolvers: { preview: async () => ({ spec: { steps: [] } as never, env: {} }) },
+    resolvers: {
+      preview: async () => ({ spec: { steps: [] } as never, env: {} }),
+      dev_server: async () => ({ spec: { steps: [] } as never, env: {} }),
+    },
     orgId: 'org',
     slots: createQaEnvironmentSlots({
       live: () => live,
@@ -260,7 +270,7 @@ function finalize(o: Options = {}): Promise<OrchestratorOutcome> {
     emitRunSummary: vi.fn() as never,
     beginQa: (ctx) =>
       beginFinalizeQa(routeDeps, ctx, {
-        readPreviewConfig: async () => ({}) as never,
+        readPreviewConfig: async () => preview as never,
         waitForRun: (id, opts) => waitForQaRun(id, { ...opts, pollMs: 2 }),
         closeBrowser,
         progressIntervalMs: 1,
@@ -380,6 +390,7 @@ beforeEach(() => {
   baseSha = BASE;
   head = HEAD;
   boots = [READY];
+  preview = { compose: 'docker-compose.yml', steps: [] };
   bootLog = [];
   events = [];
   holder.drift = [];
@@ -1157,6 +1168,232 @@ describe('disputed findings', () => {
     qaAgent = (run) => (qaTests().length === 2 ? abort() : answer(run, ['pass', 'fail']));
     expect((await finalize({ signal })).kind).toBe('cancelled');
     await expectNothingLeft();
+  });
+});
+
+describe('missing test data', () => {
+  const commit = () => (head = randomUUID().replaceAll('-', '').padEnd(40, '0'));
+  const NEEDS = 'A card archived last year by another user.';
+  /** What each tested commit has for the second case; the last one repeats. */
+  const second = (...states: Array<'missing' | QaVerdict>) => {
+    let n = -1;
+    qaAgent = (run) => {
+      if (!isRecheck(run)) n += 1;
+      const state = states[Math.min(n, states.length - 1)]!;
+      if (state === 'missing') return report(run);
+      answer(run, ['pass', state]);
+    };
+  };
+  const report = (run: QaRunRow, first: QaVerdict = 'pass', actual = 'The archive is empty.') => {
+    const [one, two] = getStmts().listQaCasesByPlan.all(run.plan_id);
+    const scope = qaRunCaseIds(run);
+    if (scope.includes(one!.id)) recordQaResult(run.id, one!.id, { verdict: first });
+    if (scope.includes(two!.id)) {
+      const blockedReason = 'missing_test_data' as const;
+      const result = { verdict: 'blocked' as const, blockedReason, missingData: NEEDS, actual };
+      recordQaResult(run.id, two!.id, result);
+    }
+    completeQaRunIfCovered(run.id);
+  };
+  const say = (role: string, content: string): string => {
+    const id = randomUUID();
+    getStmts().addMessage.run(id, sessionId, role, content, ...Array(7).fill(null));
+    return id;
+  };
+  /** The session agent's turns; the last one repeats. */
+  const turns = (...list: Array<() => string | void>) => {
+    let n = 0;
+    dispatchFix.mockImplementation(async () => {
+      const messageId = say('user', 'the message');
+      const reply = list[Math.min(n++, list.length - 1)]!();
+      if (reply) say('assistant', reply);
+      return { outcome: 'turn_ended', messageId };
+    });
+  };
+  const seedCommit = () => void commit();
+  const bodies = () => dispatchFix.mock.calls.map(([, o]) => composeDispatchBody(o.trigger));
+  const views = () =>
+    (getStmts().getMessages.all(sessionId) as Array<{ metadata: string | null }>)
+      .map((m) => parseFinalizeQaRoundMetadata(m.metadata))
+      .filter((p): p is FinalizeQaProgress => p !== null)
+      .map(finalizeQaRoundView);
+  const disputed = `<agenthub:qa-dispute>${JSON.stringify({
+    disputes: [{ case: 2, reason: 'Card 17 is archived.' }],
+  })}</agenthub:qa-dispute>`;
+
+  it.each(['required', 'advisory'] as const)(
+    '%s: is asked for, added in a commit, and passes',
+    async (mode) => {
+      preview = { compose: 'dc.yml', steps: [{ name: 'restore', run: './restore.sh' }] };
+      second('missing', 'pass');
+      turns(seedCommit);
+      await finalize({ qa: { mode } });
+
+      expect(bodies()).toHaveLength(1);
+      expect(bodies()[0]).toContain('test data is missing for 1 of 2 QA cases');
+      expect(bodies()[0]).toContain('QA fix round 1 of 3');
+      expect(bodies()[0]).toContain(`> ${NEEDS}`);
+      expect(bodies()[0]).toContain('> restore: ./restore.sh');
+      expect(bodies()[0]).toContain('runs after the restore');
+
+      expect(outcome()).toMatchObject({ status: 'passed', headSha: head, fixRounds: 1 });
+      expect(latest().status).toBe('ready_to_push');
+      expect(automationHook).toHaveBeenCalledTimes(1);
+      // One attempt per commit, and the case without data goes first the next time.
+      expect(qaRuns().map((r) => r.scope)).toEqual(['full', 'full']);
+      const seed = handleChat.mock.calls.at(-1)![1].content;
+      expect(seed.indexOf('Move a card')).toBeLessThan(seed.indexOf('Add a card'));
+      expect(seed).toContain('--blocked-reason missing_test_data');
+
+      const [asked, passed] = views();
+      expect(asked).toMatchObject({
+        headline: 'Test data is missing for 1 of 2 cases',
+        tone: 'warn',
+        reason: expect.stringContaining(NEEDS.replace(/\.$/, '')),
+        consequence: 'Sent to the agent to add the missing test data (fix round 1 of 3).',
+      });
+      expect(asked!.cases[1]!.label).toBe('Not tested: test data is missing');
+      expect(passed!.headline).toBe('All 2 cases passed');
+      await expectNothingLeft();
+    },
+  );
+
+  it.each([
+    ['required', 0],
+    ['advisory', 1],
+  ] as const)('%s: still missing after the last round is not verified', async (mode, pushes) => {
+    second('missing');
+    turns(seedCommit);
+    await finalize({ qa: { mode, maxFixRounds: 2 } });
+    expect(bodies()).toHaveLength(2);
+    expect(latest()).toMatchObject({ status: 'ready_to_push', failure_reason: null });
+    expect(outcome()).toMatchObject({
+      status: 'not_verified',
+      reasonCode: 'missing_test_data',
+      headSha: head,
+      fixRounds: 2,
+    });
+    expect(automationHook).toHaveBeenCalledTimes(pushes);
+    const note = qaPrNote(getStmts(), latest(), head)!;
+    expect(note).toContain('Test data is missing for 1 of 2 cases');
+    expect(note).toContain('after 2 fix rounds');
+    expect(note).toContain('Move a card: Not tested: test data is missing');
+    expect(note).not.toMatch(/failed/i);
+  });
+
+  it.each(['required', 'advisory'] as const)(
+    '%s: a turn that adds nothing does not fail the run',
+    async (mode) => {
+      for (const turn of [
+        async () => ({ outcome: 'turn_ended', messageId: 'm' }),
+        async () => ({ outcome: 'stalled_no_response', messageId: 'm' }),
+        async () => {
+          throw new Error('disk full');
+        },
+      ]) {
+        clearRuns();
+        automationHook.mockClear();
+        second('missing');
+        dispatchFix.mockImplementation(turn);
+        await finalize({ qa: { mode } });
+        expect(latest()).toMatchObject({ status: 'ready_to_push', validated_head_sha: HEAD });
+        expect(outcome()).toMatchObject({ status: 'not_verified', fixRounds: 1 });
+        expect(automationHook).toHaveBeenCalledTimes(mode === 'required' ? 0 : 1);
+      }
+      expect(dispatchFix.mock.calls.every(([, o]) => o.parkOnStall === false)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['required', 'missing', 'ready_to_push', 0],
+    ['advisory', 'missing', 'ready_to_push', 1],
+    ['required', 'fail', 'failed', 0],
+  ] as const)(
+    '%s, %s: results that cannot be read end the run only after a failure',
+    async (mode, state, status, pushes) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(loadFinalizeQaReport).mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
+      second(state);
+      await finalize({ qa: { mode } });
+      expect(dispatchFix).not.toHaveBeenCalled();
+      expect(latest()).toMatchObject({
+        status,
+        failure_reason: status === 'failed' ? 'qa_failed' : null,
+      });
+      expect(outcome()!.status).toBe(state === 'missing' ? 'not_verified' : 'failed');
+      expect(automationHook).toHaveBeenCalledTimes(pushes);
+    },
+  );
+
+  it('goes out with a real failure in one message, and a later failure still counts', async () => {
+    qaAgent = (run) => report(run, 'fail');
+    turns(seedCommit);
+    await finalize({ qa: { mode: 'required', maxFixRounds: 1 } });
+    expect(bodies()).toHaveLength(1);
+    expect(bodies()[0]).toMatch(/1 of 2 QA cases failed, and test data is missing for 1 more/);
+    expect(bodies()[0]).toMatch(/PART 1[^]*Case 1[^]*PART 2[^]*Case 2/);
+    expect(views()[0]!.consequence).toMatch(/fix what failed and add the missing test data/);
+    expect(latest()).toMatchObject({ status: 'failed', failure_reason: 'qa_failed' });
+    expect(outcome()!.cases!.map((c) => c.reasonCode)).toEqual([null, 'missing_test_data']);
+  });
+
+  it('spends no round when only a person can give the project a seed command', async () => {
+    preview = null;
+    project = { ...project, prEnv: { devServer: { startCommand: 'npm start' } } } as never;
+    second('missing');
+    await finalize();
+    expect(dispatchFix).not.toHaveBeenCalled();
+    expect(latest().status).toBe('ready_to_push');
+    expect(automationHook).not.toHaveBeenCalled();
+    expect(outcome()).toMatchObject({ status: 'not_verified', fixRounds: 0 });
+    expect(outcome()!.reason).toContain('only an Admin can set one');
+    expect(views()[0]!.reason).toContain('Set "Seed command"');
+  });
+
+  describe('the agent says the data is there', () => {
+    it('QA finds it: tested again at the same commit', async () => {
+      second('missing', 'pass');
+      turns(() => disputed);
+      const checks = vi.fn(async () => STEPS_OK);
+      await finalize({ checks });
+      expect(checks).toHaveBeenCalledTimes(1);
+      expect(outcome()!.cases![1]).toMatchObject({
+        result: 'withdrawn',
+        dispute: { finding: NEEDS, reason: 'Card 17 is archived.' },
+      });
+      const seed = handleChat.mock.calls.at(-1)![1].content;
+      expect(seed).toContain('could not test this case because test data was missing');
+      expect(seed).toContain('> Card 17 is archived.');
+      expect(automationHook).toHaveBeenCalledTimes(1);
+    });
+
+    it('QA finds it and the app is wrong: an ordinary failure, not an upheld dispute', async () => {
+      second('missing', 'fail', 'pass');
+      turns(() => disputed, seedCommit);
+      await finalize();
+      expect(bodies()).toHaveLength(2);
+      expect(bodies()[1]).toContain('1 of 2 QA cases failed');
+      expect(outcome()!.status).toBe('passed');
+    });
+
+    it.each([
+      ['required', 0],
+      ['advisory', 1],
+    ] as const)('%s, still missing: left to a person, and never ends the run', async (mode, n) => {
+      second('missing');
+      turns(() => disputed);
+      await finalize({ qa: { mode } });
+      expect(bodies()).toHaveLength(1);
+      expect(latest()).toMatchObject({ status: 'ready_to_push', failure_reason: null });
+      expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'missing_test_data' });
+      expect(outcome()!.cases![1]).toMatchObject({
+        reasonCode: 'missing_data_disputed',
+        dispute: { reason: 'Card 17 is archived.', answer: 'The archive is empty.' },
+      });
+      expect(automationHook).toHaveBeenCalledTimes(n);
+    });
   });
 });
 

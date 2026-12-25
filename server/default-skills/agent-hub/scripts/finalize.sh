@@ -227,6 +227,7 @@ for c in cases:
     for k, a in enumerate(c.get("attempts") or [], 1):
         verdict = a.get("verdict")
         print(f'Attempt {k}: {(verdict or "not tested").replace("_", " ")}')
+        quoted("Missing test data", a.get("missingData"))
         quoted("Actual", a.get("actual"))
         quoted("QA notes", a.get("notes"))
         if verdict in ("fail", "needs_change"):

@@ -128,7 +128,7 @@ export function buildFinalizeQaDraftSeed(args: {
     '',
     `1. Write at most **${maxCases}** case(s), most important first; any beyond that are dropped. Prefer cases that prove the acceptance criteria over general smoke tests.`,
     '2. Each case checks one behavior a browser can observe: numbered steps starting from a route such as `/settings` (never a full URL), and an expected result visible on screen.',
-    '3. The environment starts with only its seed data and is destroyed afterwards. Cases may create, change and delete data, and should create what they need.',
+    '3. The environment starts with only its seed data and is destroyed afterwards. Cases may create, change and delete data, and should create what they need. Do not skip a behavior because it needs data a user cannot create, such as history or the result of a background job: name that data in the first step. If the seed lacks it, the agent that wrote the change is asked to add it.',
     '4. When a step signs in, name the test account by its label from Environments. Never write a password or its placeholder into a case.',
     '5. In `covers`, name the acceptance criterion or the changed behavior the case proves.',
     '6. If a browser cannot observe any of this change (internal refactor, tests, docs, build config), say so with a reason instead of inventing a case.',

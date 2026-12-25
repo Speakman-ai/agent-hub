@@ -5632,8 +5632,8 @@ function initDb(dataDir: string): void {
       // required by SQLite's upsert-from-SELECT grammar.
       `INSERT INTO qa_results
          (id, run_id, case_id, verdict, actual, notes, screenshot_artifact_ids, finding_card_id,
-          case_version)
-       SELECT v.*, c.version FROM (SELECT ?, ?, ? AS case_id, ?, ?, ?, ?, ?) v
+          missing_data, case_version)
+       SELECT v.*, c.version FROM (SELECT ?, ?, ? AS case_id, ?, ?, ?, ?, ?, ?) v
          LEFT JOIN qa_cases c ON c.id = v.case_id
         WHERE true
        ON CONFLICT (run_id, case_id) DO UPDATE SET
@@ -5643,6 +5643,7 @@ function initDb(dataDir: string): void {
          notes = excluded.notes,
          screenshot_artifact_ids = excluded.screenshot_artifact_ids,
          finding_card_id = COALESCE(excluded.finding_card_id, qa_results.finding_card_id),
+         missing_data = excluded.missing_data,
          updated_at = datetime('now')`,
     ),
     setQaResultOverride: db.prepare(

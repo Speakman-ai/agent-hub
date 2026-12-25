@@ -186,7 +186,8 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
   commit tests the same commit again inside that active run. When required QA upholds it the run
   ends as `disputed`, which is `RunDisputed`: automation reuses that run for the head, and only a
   click starts another. No ruling exists for it, so it has no other way back. In advisory mode an
-  upheld dispute parks like any QA failure. `server/finalize-automation-gates-conformance.test.ts` drives
+  upheld dispute parks like any QA failure. A round that only lacks test data gets the same kind of
+  fix turn, but never ends the run: it parks with an outcome that holds automation back (`qaHeld`). `server/finalize-automation-gates-conformance.test.ts` drives
   the real gates over every stored outcome.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
   The parked-run sweep, the restart limit and the parked notice are liveness aids and are covered

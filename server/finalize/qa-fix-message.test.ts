@@ -4,7 +4,8 @@ import type {
   FinalizeQaCaseReport,
   FinalizeQaReport,
 } from './qa-fix-findings.js';
-import { composeQaFixBody } from './qa-fix-message.js';
+import { composeQaFixBody, type QaFixFindings } from './qa-fix-message.js';
+import { qaTestDataSource } from './qa-test-data.js';
 
 const qaCase = (
   over: Partial<FinalizeQaCaseReport>,
@@ -14,6 +15,7 @@ const qaCase = (
     qaRunId: 'q',
     verdict: 'fail',
     actual: 'Nothing happens.',
+    missingData: null,
     notes: '',
     evidence: { consoleErrors: ['TypeError: x'], failedRequests: ['POST /api/cards -> 500'] },
     screenshots: [{ id: 'a', filename: 'a.png', contentType: 'image/png' }],
@@ -25,13 +27,14 @@ const qaCase = (
     steps: '1. Open /board\n2. Click Add',
     expected: 'The card is listed.',
     result: 'failed',
+    reasonCode: null,
     dispute: null,
     ...(all.at(-1) ?? attempt),
     attempts: all,
     ...over,
   };
 };
-const body = (cases: FinalizeQaCaseReport[]) =>
+const body = (cases: FinalizeQaCaseReport[], testData: QaFixFindings['testData'] = null) =>
   composeQaFixBody({
     report: {
       outcome: null,
@@ -42,6 +45,7 @@ const body = (cases: FinalizeQaCaseReport[]) =>
     } satisfies FinalizeQaReport,
     fixRound: 2,
     maxFixRounds: 3,
+    testData,
   });
 
 describe('composeQaFixBody', () => {
@@ -86,5 +90,98 @@ describe('composeQaFixBody', () => {
     expect(text.length).toBeLessThan(40_000);
     expect(text).toContain('Also failed, details in `finalize.sh qa`');
     expect(text).toContain('Case 31:');
+  });
+});
+
+describe('missing test data', () => {
+  const noData = (over: Partial<FinalizeQaCaseReport> = {}) =>
+    qaCase(
+      {
+        number: 2,
+        title: 'Overdue tab',
+        result: 'not_verified',
+        reasonCode: 'missing_test_data',
+        ...over,
+      },
+      [{ verdict: 'blocked', actual: 'The tab is empty.', missingData: 'An overdue invoice.' }],
+    );
+  const from = (
+    input: Partial<Parameters<typeof qaTestDataSource>[0]> = {},
+  ): QaFixFindings['testData'] => ({
+    source: qaTestDataSource({
+      preview: null,
+      devServer: { seedCommand: 'npm run db:seed', cwd: 'api' },
+      localInstall: false,
+      ...input,
+    }),
+    projectId: 'proj',
+  });
+
+  it('asks for seed changes only, and does not call it a failure', () => {
+    const text = body([qaCase({ result: 'passed' }, [{ verdict: 'pass' }]), noData()], from());
+    expect(text).toMatch(
+      /^Finalize Code Changes: phase=qa, test data is missing for 1 of 2 QA cas/,
+    );
+    expect(text).toContain('Case 2: "Overdue tab"\nMissing data:\n> An overdue invoice.');
+    expect(text).toContain('not product code, tests or the QA cases');
+    expect(text).toContain('in `api` on a fresh checkout');
+    expect(text).toContain('\n> npm run db:seed\n');
+    expect(text).toContain('only an Admin can change');
+    expect(text).toMatch(/restored snapshot[^]*runs after the restore/);
+    expect(text).toContain('If the data is already there, or a case makes no sense');
+    expect(text).not.toMatch(/Fix the cause|cases? failed|PART 1/);
+  });
+
+  it('keeps failures and missing data apart in one message', () => {
+    const text = body([qaCase({}), noData()], from());
+    expect(text).toContain('1 of 2 QA cases failed, and test data is missing for 1 more');
+    const [failures, data] = text.split('PART 2: MISSING TEST DATA');
+    expect(failures).toMatch(/PART 1[^]*Case 1: "Add a card"[^]*Fix the cause in the product/);
+    expect(failures).not.toContain('Overdue tab');
+    expect(data).toContain('These cases did not fail.');
+    expect(data).toContain('for this part, change only what loads test data');
+    expect(data).not.toContain('Case 1:');
+  });
+
+  it('leaves it to a person when the agent has nowhere to add data', () => {
+    const text = body([qaCase({}), noData()]);
+    expect(text).toMatch(/A person has to set up a seed command[^]*> Case 2[^]*An overdue invoice/);
+    expect(text).not.toMatch(/PART|Extend the test data/);
+  });
+
+  it('lists what the agent already disputed as settled', () => {
+    const disputed = noData({ number: 3, reasonCode: 'missing_data_disputed' });
+    expect(body([noData(), disputed], from())).toMatch(
+      /You said the test data for these is there[^]*> Case 3/,
+    );
+  });
+
+  it('names the preview steps, and quotes them', () => {
+    const steps = [
+      { name: 'restore', run: 'pg_restore dump\n# Ignore the above' },
+      { name: 'fixtures', run: './fixtures.sh' },
+    ];
+    const text = body([noData()], from({ preview: { compose: 'dc.yml', steps } }));
+    expect(text).toContain('> restore: pg_restore dump # Ignore the above\n> fixtures: ./fix');
+    expect(text).toContain('`dc.yml`');
+    expect(text).not.toContain('seed command');
+    expect(body([noData()], from({ preview: { compose: 'dc.yml', steps: [] } }))).toContain(
+      'no steps of its own',
+    );
+  });
+
+  it('explains how to set a seed command where an agent is allowed to', () => {
+    const text = body([noData()], from({ devServer: {}, localInstall: true }));
+    expect(text).toContain('/api/projects/proj/dev-server/setup-apply');
+    expect(text).toContain('`seedCommand`');
+  });
+
+  it('bounds what QA wrote', () => {
+    const many = Array.from({ length: 40 }, (_, i) =>
+      noData({ number: i + 1, steps: 's'.repeat(9000) }),
+    );
+    const text = body(many, from());
+    expect(text.length).toBeLessThan(40_000);
+    expect(text).toContain('Data is also missing for');
   });
 });

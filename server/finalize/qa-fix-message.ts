@@ -1,22 +1,27 @@
 /**
- * The message a session agent gets when Finalize QA failed. Pure.
+ * The message a session agent gets when Finalize QA failed, when QA lacked test
+ * data, or both. Missing data is asked for apart from the failures, because it is
+ * not a fault in the change and is answered with seed changes only. Pure.
  *
  * Case texts, results and log lines come from another agent and from the app,
  * so each of their lines is quoted and their length is bounded. The message is
  * shown as plain text in the clients, so it uses no Markdown beyond that.
  */
-import { QA_DISPUTE_INSTRUCTIONS } from './qa-dispute.js';
+import { qaDisputeInstructions } from './qa-dispute.js';
 import type {
   FinalizeQaAttemptReport,
   FinalizeQaCaseReport,
   FinalizeQaReport,
 } from './qa-fix-findings.js';
+import { describeTestDataSource, type QaTestDataSource } from './qa-test-data.js';
 
 export interface QaFixFindings {
   report: FinalizeQaReport;
   /** 1-based, counted apart from review and CI fix rounds. */
   fixRound: number;
   maxFixRounds: number;
+  /** Set when the agent is asked for the test data that is missing. */
+  testData: { source: QaTestDataSource; projectId: string } | null;
 }
 
 const FIELD_CHARS = 1500;
@@ -69,12 +74,27 @@ function failingCase(c: FinalizeQaCaseReport): string {
   ].join('\n');
 }
 
+function missingDataCase(c: FinalizeQaCaseReport): string {
+  const [attempt] = c.attempts;
+  return [
+    `Case ${c.number}: ${title(c)}`,
+    'Missing data:',
+    ...quoteText(attempt?.missingData ?? ''),
+    ...(attempt?.actual.trim() ? ['What QA saw:', ...quoteText(attempt.actual)] : []),
+    ...(attempt?.notes.trim() ? ['QA notes:', ...quoteText(attempt.notes)] : []),
+    'Steps:',
+    ...quoteText(c.steps),
+    'Expected:',
+    ...quoteText(c.expected),
+  ].join('\n');
+}
+
 /** Cases that need nothing from the agent, one line each. */
 function listed(heading: string, cases: readonly FinalizeQaCaseReport[], why = false): string[] {
   if (cases.length === 0) return [];
   const reason = (c: FinalizeQaCaseReport) =>
     why
-      ? `: ${clip(c.actual.replace(/\s+/g, ' ').trim() || 'no reason given', LOG_LINE_CHARS)}`
+      ? `: ${clip((c.missingData || c.actual).replace(/\s+/g, ' ').trim() || 'no reason given', LOG_LINE_CHARS)}`
       : '';
   return [heading, ...quote(cases.map((c) => `Case ${c.number}: ${title(c)}${reason(c)}`)), ''];
 }
@@ -119,33 +139,78 @@ export function composeQaFixBody(f: QaFixFindings): string {
   const by = (...results: FinalizeQaCaseReport['result'][]) =>
     report.cases.filter((c) => results.includes(c.result));
   const failing = by('failed');
-  const unverified = by('not_verified');
+  const lacking = report.cases.filter((c) => c.reasonCode === 'missing_test_data');
+  const asked = f.testData ? lacking : [];
+  const disputedData = report.cases.filter((c) => c.reasonCode === 'missing_data_disputed');
+  const unverified = by('not_verified').filter(
+    (c) => !lacking.includes(c) && !disputedData.includes(c),
+  );
   const untested = unverified.filter((c) => c.verdict === null);
   const passed = by('passed', 'withdrawn');
+  const both = failing.length > 0 && asked.length > 0;
 
-  const details: string[] = [];
-  const named: FinalizeQaCaseReport[] = [];
   let used = 0;
-  for (const c of failing) {
-    const text = failingCase(c);
-    if (used > 0 && used + text.length > DETAIL_CHARS) named.push(c);
-    else {
-      used += text.length;
-      details.push(text, '');
+  const inFull = (
+    cases: readonly FinalizeQaCaseReport[],
+    render: (c: FinalizeQaCaseReport) => string,
+    rest: string,
+  ): string[] => {
+    const details: string[] = [];
+    const named: FinalizeQaCaseReport[] = [];
+    for (const c of cases) {
+      const text = render(c);
+      if (details.length > 0 && used + text.length > DETAIL_CHARS) named.push(c);
+      else {
+        used += text.length;
+        details.push(text, '');
+      }
     }
-  }
+    return [...details, ...listed(rest, named)];
+  };
+
+  const total = count(report.cases.length, 'QA case');
+  const what = both
+    ? `${failing.length} of ${total} failed, and test data is missing for ${asked.length} more`
+    : asked.length > 0
+      ? `test data is missing for ${asked.length} of ${total}`
+      : `${failing.length} of ${total} failed`;
 
   return [
-    header(`${failing.length} of ${count(report.cases.length, 'QA case')} failed`),
+    header(what),
     '',
-    'Everything before QA passed. A separate QA agent then used the running app in a browser, booted at that commit with its own database. A case counts as failed here only after a second QA session failed it too.',
+    `Everything before QA passed. A separate QA agent then used the running app in a browser, booted at that commit with its own database.${
+      failing.length > 0
+        ? ' A case counts as failed here only after a second QA session failed it too.'
+        : ' It could not test everything, because records it needs do not exist there. That is not a bug in your change.'
+    }`,
     QUOTED_NOTE,
     '',
-    ...details,
-    ...(named.length > 0
+    ...(both ? ['PART 1: FAILED CASES', ''] : []),
+    ...inFull(failing, failingCase, 'Also failed, details in `finalize.sh qa`:'),
+    ...(failing.length > 0
       ? [
-          'Also failed, details in `finalize.sh qa`:',
-          ...quote(named.map((c) => `Case ${c.number}: ${title(c)}`)),
+          'Fix the cause in the product. The cases stay the same, so do not special-case them or change test data just to make a failed case pass.',
+          '',
+        ]
+      : []),
+    ...(both ? ['PART 2: MISSING TEST DATA', ''] : []),
+    ...(asked.length > 0
+      ? [
+          `${both ? 'These cases did not fail. ' : ''}QA could not test ${
+            asked.length === 1 ? 'this case' : 'these cases'
+          }, because the test account cannot create the data in the app:`,
+          '',
+        ]
+      : []),
+    ...inFull(asked, missingDataCase, 'Data is also missing for, details in `finalize.sh qa`:'),
+    ...(f.testData && asked.length > 0
+      ? [
+          `Extend the test data so these records exist when the app starts. This is not a bug report: ${
+            both ? 'for this part, change' : 'change'
+          } only what loads test data, not product code, tests or the QA cases. Keep the records that are there, since other cases use them.`,
+          '',
+          ...describeTestDataSource(f.testData.source, f.testData.projectId),
+          'If you cannot add the data, say why instead. The cases then stay untested and a person sees your reason.',
           '',
         ]
       : []),
@@ -154,6 +219,18 @@ export function composeQaFixBody(f: QaFixFindings): string {
       by('upheld'),
       true,
     ),
+    ...listed(
+      'You said the test data for these is there, and QA still could not test them. That is on record for a person, so leave them unless you now agree:',
+      disputedData,
+      true,
+    ),
+    ...(f.testData
+      ? []
+      : listed(
+          'Not tested because test data is missing. A person has to set up a seed command for the project first, so leave these:',
+          lacking,
+          true,
+        )),
     ...listed(
       'Could not be tested, or failed only once. This is information, not a defect to fix:',
       unverified.filter((c) => c.verdict !== null),
@@ -166,8 +243,8 @@ export function composeQaFixBody(f: QaFixFindings): string {
     ...(passed.length > 0 ? [`Passed: ${count(passed.length, 'case')}.`] : []),
     'Run `finalize.sh qa` to print the results again and save the screenshots to a local folder. Open the files it lists to see what QA saw.',
     '',
-    `Fix the cause in the product. The cases stay the same, so do not special-case them or change test data just to satisfy them. ${RERUN} The cases that failed run first.`,
+    `${RERUN} The ${failing.length === 0 ? 'cases without data' : both ? 'cases above' : 'cases that failed'} run first.`,
     '',
-    QA_DISPUTE_INSTRUCTIONS,
+    qaDisputeInstructions({ failures: failing.length > 0, testData: asked.length > 0 }),
   ].join('\n');
 }

@@ -51,6 +51,7 @@ import {
   qaPlanSignOffBlocker,
   qaRunCaseIds,
   QaStatusError,
+  qaMissingData,
   recordQaResult,
   removeQaCase,
   reorderQaCases,
@@ -157,6 +158,7 @@ export function serializeQaRun(r: QaRunRow) {
 
 export function serializeQaResult(r: QaResultRow, screenshots?: Map<string, QaScreenshot>) {
   const ids = parseQaArtifactIds(r.screenshot_artifact_ids);
+  const missingData = qaMissingData(r);
   return {
     id: r.id,
     runId: r.run_id,
@@ -165,6 +167,8 @@ export function serializeQaResult(r: QaResultRow, screenshots?: Map<string, QaSc
     verdict: r.verdict,
     actual: r.actual,
     notes: r.notes,
+    blockedReason: missingData === null ? null : ('missing_test_data' as const),
+    missingData,
     screenshotArtifactIds: ids,
     screenshots: screenshots
       ? ids.map((id) => screenshots.get(id)).filter((x): x is QaScreenshot => !!x)

@@ -24,8 +24,8 @@
  * round, for all failing cases together, costs less than a fix turn, a review
  * and a CI run over a wrong verdict.
  *
- * A `failed` outcome goes back to the session as a fix turn, which the
- * orchestrator sends right after `finishRound`. `planFix` decides whether there
+ * A `failed` outcome, and one with test data missing, goes back to the session as
+ * a fix turn, which the orchestrator sends right after `finishRound`. `planFix` decides whether there
  * is one left and what it says. The rounds are counted here, over the Finalize
  * run and its infra retries, and nowhere else. The agent can answer a finding
  * with a dispute (`recordDisputes`), which stays with its case until QA decides.
@@ -33,13 +33,15 @@
 import { closeSessionBrowsers } from '../session-archive-resources.js';
 import { closeBrowserSession } from '../browser.js';
 import { currentDbHandle, withDbHandle } from '../db.js';
+import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
 import { previewBrowserSessionId } from '../preview/preview-react.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
 import { findProjectQaAgent } from '../qa-authoring.js';
 import { waitForQaRun } from '../qa-environment-runs.js';
 import { launchQaRun, type QaRunLaunchDeps } from '../qa-run-launch.js';
 import { maybeArchiveQaRunSession } from '../qa-run-session-archive.js';
-import { cancelQaRun, QaStatusError } from '../qa-status.js';
+import { isLocalBundledServer } from '../local-mode.js';
+import { cancelQaRun, qaMissingData, QaStatusError } from '../qa-status.js';
 import type {
   FinalizeRunMode,
   FinalizeRunRow,
@@ -50,6 +52,7 @@ import type {
   SessionRow,
 } from '../types.js';
 import {
+  lacksFinalizeQaTestData,
   parseFinalizeQaOutcome,
   type FinalizeQaCaseOutcome,
   type FinalizeQaEnvironmentSource,
@@ -78,6 +81,12 @@ import {
   prepareFinalizeQaPlan,
   type FinalizeQaPlanDeps,
 } from './qa-plan-source.js';
+import {
+  agentCanAddTestData,
+  qaTestDataSource,
+  testDataSetupForPerson,
+  type QaTestDataSource,
+} from './qa-test-data.js';
 import {
   decideQaFollowUp,
   failedUnconfirmed,
@@ -185,13 +194,13 @@ export interface FinalizeQaStage {
   planFix(result: FinalizeQaRoundResult): FinalizeQaFixPlan;
   /**
    * Take the disputes out of the session agent's reply to the last dispatched
-   * fix turn. Returns how many name a case that turn reported as failed.
+   * fix turn. Returns how many name a case that turn asked something about.
    */
   recordDisputes(reply: string): number;
 }
 
 export type FinalizeQaFixPlan =
-  /** Nothing failed. */
+  /** Nothing failed, and there is nothing to ask the agent for. */
   | { kind: 'none' }
   /** `result` is the round's, now counting this fix round. */
   | { kind: 'dispatch'; findings: QaFixFindings; result: FinalizeQaRoundResult }
@@ -297,7 +306,9 @@ export function describeFinalizeQaOutcome(result: FinalizeQaRoundResult): string
   const failed = outcome.status === 'failed';
   const rounds = outcome.fixRounds ?? 0;
   const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
-  const head = failed ? `Finalize QA failed${after}.` : 'Finalize QA could not verify this commit.';
+  const head = failed
+    ? `Finalize QA failed${after}.`
+    : `Finalize QA could not verify this commit${after}.`;
   const tail = !result.withholdsAutomation
     ? 'QA is advisory for this project, so it does not hold back the push.' +
       (failed ? ' The pull request says what failed.' : '')
@@ -367,7 +378,7 @@ export function beginFinalizeQa(
   const use: FinalizeQaSeams = { ...production(), ...seams };
   /** The newest pass of this Finalize run, its retries included. */
   let lastPass: FinalizeQaOutcome | null = null;
-  /** Cases the newest judged round saw fail; the next round tests them first. */
+  /** Cases the newest judged round saw fail or had no data for; the next round tests them first. */
   let failingCaseIds: string[] = [];
   /** Disputed findings QA has not settled in the agent's favour, by case id. */
   const disputes = new Map<string, QaDispute>();
@@ -394,7 +405,9 @@ export function beginFinalizeQa(
      */
     let environmentsStarted = 0;
     /** What the last dispatched fix turn reported, which is what it can dispute. */
-    let dispatched: { report: FinalizeQaReport; headSha: string } | null = null;
+    let dispatched: { report: FinalizeQaReport; headSha: string; testData: boolean } | null = null;
+    /** Where the newest tested environment gets its data. */
+    let dataSource: QaTestDataSource = { kind: 'no_seed_command', agentMaySet: false };
 
     function outcomeOf(at: FinalizeQaRound, v: Verdict, held?: Held): FinalizeQaOutcome {
       return {
@@ -531,18 +544,23 @@ export function beginFinalizeQa(
           outcome: result.outcome,
           fixRounds,
           maxFixRounds: policy.maxFixRounds,
+          canAddTestData: agentCanAddTestData(dataSource),
         });
         if (next !== 'fix') return { kind: next };
         let report: FinalizeQaReport;
         try {
           report = loadFinalizeQaReport(org, { id: run.runId, qa_outcome: null }, result.outcome);
         } catch (err) {
-          // Without the evidence there is nothing to ask the agent for.
+          // Without the evidence there is nothing to ask the agent for. Only a
+          // failed round may end the run over it.
           console.error(`[finalize-qa] run=${run.runId}: reading the results failed:`, err);
-          return { kind: 'exhausted' };
+          return { kind: result.outcome.status === 'failed' ? 'exhausted' : 'none' };
         }
         fixRounds += 1;
-        dispatched = { report, headSha: result.outcome.testedHeadSha };
+        const testData =
+          agentCanAddTestData(dataSource) &&
+          !!result.outcome.cases?.some((c) => c.reasonCode === 'missing_test_data');
+        dispatched = { report, headSha: result.outcome.testedHeadSha, testData };
         const outcome = { ...result.outcome, fixRounds };
         return {
           kind: 'dispatch',
@@ -550,6 +568,7 @@ export function beginFinalizeQa(
             report,
             fixRound: fixRounds,
             maxFixRounds: policy.maxFixRounds,
+            testData: testData ? { source: dataSource, projectId: ctx.project.id } : null,
           },
           result: settle(outcome),
         };
@@ -557,14 +576,19 @@ export function beginFinalizeQa(
 
       recordDisputes(reply) {
         if (!dispatched) return 0;
-        const { report, headSha } = dispatched;
+        const { report, headSha, testData } = dispatched;
         const raised = detectQaDisputes(reply);
         const cases = (report.outcome?.cases ?? []).filter(
-          (c) => c.result === 'failed' && raised.has(c.number),
+          (c) =>
+            (c.result === 'failed' || (testData && c.reasonCode === 'missing_test_data')) &&
+            raised.has(c.number),
         );
         for (const c of cases) {
+          const reported = report.cases.find((r) => r.number === c.number);
+          const missing = c.result !== 'failed';
           disputes.set(c.caseId, {
-            finding: report.cases.find((r) => r.number === c.number)?.actual ?? '',
+            about: missing ? 'missing_data' : 'failure',
+            finding: (missing ? reported?.missingData : reported?.actual) ?? '',
             reason: raised.get(c.number)!,
             headSha,
           });
@@ -576,7 +600,13 @@ export function beginFinalizeQa(
     /** Remember what the next round needs from this one's cases. */
     function settleCases(cases: readonly FinalizeQaCaseOutcome[]): void {
       failingCaseIds = cases
-        .filter((c) => c.result === 'failed' || c.result === 'upheld' || failedUnconfirmed(c))
+        .filter(
+          (c) =>
+            c.result === 'failed' ||
+            c.result === 'upheld' ||
+            failedUnconfirmed(c) ||
+            lacksFinalizeQaTestData(c),
+        )
         .map((c) => c.caseId);
       for (const c of cases) {
         // Upheld or not decided: it still belongs next to the case.
@@ -695,10 +725,11 @@ export function beginFinalizeQa(
         return notVerified('base_unknown', 'The commit this branch starts from is unknown.');
       }
 
+      const preview = await unlessAborted(previewConfigAt(headSha), signal);
       const decision = decideFinalizeQa({
         project: ctx.project,
         runMode: ctx.runMode,
-        previewConfig: await unlessAborted(previewConfigAt(headSha), signal),
+        previewConfig: preview === null ? 'absent' : preview === 'unresolved' ? preview : 'present',
         qaAgent: findProjectQaAgent(ctx.project),
       });
       if (decision.kind === 'skip') {
@@ -708,6 +739,12 @@ export function beginFinalizeQa(
           ? notVerified(code, message)
           : verdict('skipped', code, message);
       }
+
+      dataSource = qaTestDataSource({
+        preview: preview === 'unresolved' ? null : preview,
+        devServer: ctx.project.prEnv?.devServer,
+        localInstall: isLocalBundledServer(),
+      });
 
       const environments = withDbHandle(org, use.environments);
       held.environments = environments;
@@ -792,12 +829,11 @@ export function beginFinalizeQa(
       }
     }
 
-    async function previewConfigAt(headSha: string): Promise<'present' | 'absent' | 'unresolved'> {
+    async function previewConfigAt(headSha: string): Promise<PreviewConfig | null | 'unresolved'> {
       // Not `probePreviewConfigAtSha`: it reads an invalid deploy.yaml as no
       // preview stack, which would test the dev server, or nothing, instead.
       try {
-        const preview = await use.readPreviewConfig(ctx.project, headSha, run.sourcePath, org);
-        return preview ? 'present' : 'absent';
+        return await use.readPreviewConfig(ctx.project, headSha, run.sourcePath, org);
       } catch (err) {
         console.warn(
           `[finalize-qa] run=${run.runId}: preview settings unreadable: ${errorText(err)}`,
@@ -948,6 +984,7 @@ export function beginFinalizeQa(
             qaRunId: run.qaRunId!,
             verdict: r?.verdict ?? null,
             actual: r?.actual ?? '',
+            missingData: r ? qaMissingData(r) : null,
           });
         }
         return limit.signal.aborted && run.stop
@@ -994,7 +1031,10 @@ export function beginFinalizeQa(
             round.headSha,
           ),
         );
-        return { ...judgeQaRound(judged, stop), cases: judged.map(storedCase) };
+        return {
+          ...judgeQaRound(judged, stop, testDataSetupForPerson(dataSource)),
+          cases: judged.map(storedCase),
+        };
       } finally {
         clearTimeout(timer);
       }
@@ -1065,7 +1105,11 @@ export function beginFinalizeQa(
   }
 }
 
-/** `actual` stays in the QA run's results. */
-function storedCase({ actual: _actual, ...stored }: JudgedQaCase): FinalizeQaCaseOutcome {
+/** The texts stay in the QA run's results. */
+function storedCase({
+  actual: _actual,
+  missingData: _missing,
+  ...stored
+}: JudgedQaCase): FinalizeQaCaseOutcome {
   return stored;
 }

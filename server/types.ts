@@ -2302,6 +2302,8 @@ export interface QaResultRow {
   overridden_at: string | null;
   /** JSON; read it with `parseQaCaseEvidence`. */
   evidence: string | null;
+  /** What test data is missing. Read it with `qaMissingData`. */
+  missing_data: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2411,7 +2413,9 @@ export interface Stmts {
   setQaRunFinalizeEnvironment: Stmt<[string, string, string]>;
   getQaRunBySession: Stmt<[string], QaRunRow>;
   getQaRunPreviewSessionBySession: Stmt<[string], { preview_session_id: string }>;
-  upsertQaResult: Stmt<[string, string, string, QaVerdict, string, string, string, string | null]>;
+  upsertQaResult: Stmt<
+    [string, string, string, QaVerdict, string, string, string, string | null, string | null]
+  >;
   setQaResultOverride: Stmt<
     [
       {

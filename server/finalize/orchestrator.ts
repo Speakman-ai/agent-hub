@@ -1449,7 +1449,9 @@ export async function runFinalize(
      * test per fix round, so the cap on fix rounds bounds it.
      *
      * In advisory mode only a person can end the run here: whatever becomes of
-     * the fix turn, a commit it did not change is still good to push.
+     * the fix turn, a commit it did not change is still good to push. The same
+     * goes for a round where only test data was missing: no fault was found, so
+     * in required mode the commit parks with automation held back.
      */
     const handleQaResult = async (
       stage: FinalizeQaStage,
@@ -1519,6 +1521,7 @@ export async function runFinalize(
               kind: 'fix',
               fixRound: plan.findings.fixRound,
               maxFixRounds: plan.findings.maxFixRounds,
+              ...(plan.findings.testData ? { testData: true } : {}),
             }
           : { kind: plan.kind },
       );
@@ -1537,6 +1540,7 @@ export async function runFinalize(
       }
 
       const { result } = plan;
+      const mayGoOn = advisory || round.outcome.status !== 'failed';
       qaFixRounds += 1;
       trace('qa_fix', { round: loopCount, decision: 'dispatch', fixRound: qaFixRounds });
       let message: Parameters<typeof sendFixTurn>[0] = {
@@ -1546,11 +1550,11 @@ export async function runFinalize(
       for (;;) {
         let fix: FixDispatchResult | null = null;
         try {
-          fix = await sendFixTurn({ ...message, parkOnStall: !advisory });
+          fix = await sendFixTurn({ ...message, parkOnStall: !mayGoOn });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log(`[finalize-orchestrator] QA fix dispatch threw for run=${runId}: ${msg}`);
-          if (!advisory) {
+          if (!mayGoOn) {
             const detail = `QA fix dispatch threw: ${msg}`;
             return {
               next: 'end',
@@ -1570,7 +1574,7 @@ export async function runFinalize(
         // that died or never started.
         const stoppedByPerson =
           fix?.outcome === 'spawn_failed' && !isRecoverableFixTurnFailure(fix);
-        if (fix && (!advisory || stoppedByPerson)) {
+        if (fix && (!mayGoOn || stoppedByPerson)) {
           const settled = settleFixDispatchOutcome(fix);
           if (settled) return { next: 'end', outcome: settled };
         }
@@ -1581,9 +1585,9 @@ export async function runFinalize(
           disputes += stage.recordDisputes(readFixTurnReply(deps, sessionId, fix.messageId, log));
           if (disputes > 0) trace('qa_dispute', { round: loopCount, raised: disputes });
         }
-        // A required run with neither a commit nor a dispute is up to the
+        // A required failure with neither a commit nor a dispute is up to the
         // no-progress guard.
-        if (!advisory && disputes === 0) return { next: 'retry' };
+        if (!mayGoOn && disputes === 0) return { next: 'retry' };
         if (await headMovedFrom(validatedHead)) return { next: 'retry' };
         const uncommitted =
           fix?.outcome === 'turn_ended' && noProgressNudgesUsed < maxNoProgressNudges
@@ -4666,7 +4670,7 @@ function buildNoProgressNudgeBody(
   branch: string,
   dirty: boolean,
   summary: string[],
-  /** Whether the run fails without a commit; it does not after an advisory QA round. */
+  /** Whether the run fails without a commit; it does not after some QA rounds. */
   runFails = true,
 ): string {
   if (dirty) {

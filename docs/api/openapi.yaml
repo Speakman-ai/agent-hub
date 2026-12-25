@@ -1867,6 +1867,10 @@ components:
                       - upheld
                       - not_verified
                     description: What the case came to. A failure counts (`failed`) only after a second attempt failed too; `flaky` passed the second time. `withdrawn` and `upheld` are findings the session agent disputed.
+                  reasonCode:
+                    type: string
+                    nullable: true
+                    description: "Why the case is `not_verified`: `blocked`, `missing_test_data`, `missing_data_disputed`, `not_tested`, `recheck_blocked` or `not_rechecked`. `null` for any other result."
                   dispute:
                     type: object
                     nullable: true
@@ -1893,6 +1897,10 @@ components:
                       - null
                   actual:
                     type: string
+                  missingData:
+                    type: string
+                    nullable: true
+                    description: Which records do not exist, when that is why the case is `blocked`; `null` otherwise.
                   notes:
                     type: string
                   evidence:
@@ -1944,6 +1952,10 @@ components:
                             - null
                         actual:
                           type: string
+                        missingData:
+                          type: string
+                          nullable: true
+                          description: Which records do not exist, when that is why the case is `blocked`; `null` otherwise.
                         notes:
                           type: string
                         evidence:
@@ -1981,6 +1993,7 @@ components:
                         - qaRunId
                         - verdict
                         - actual
+                        - missingData
                         - notes
                         - evidence
                         - screenshots
@@ -1991,9 +2004,11 @@ components:
                   - steps
                   - expected
                   - result
+                  - reasonCode
                   - dispute
                   - verdict
                   - actual
+                  - missingData
                   - notes
                   - evidence
                   - screenshots
@@ -20144,6 +20159,17 @@ components:
           type: string
         notes:
           type: string
+        blockedReason:
+          type: string
+          nullable: true
+          enum:
+            - missing_test_data
+            - null
+          description: Set when the case is `blocked` for a reason Finalize can act on.
+        missingData:
+          type: string
+          nullable: true
+          description: "With `missing_test_data`: which records do not exist."
         screenshotArtifactIds:
           type: array
           items:
@@ -20202,6 +20228,8 @@ components:
         - verdict
         - actual
         - notes
+        - blockedReason
+        - missingData
         - screenshotArtifactIds
         - screenshots
         - findingCardId
@@ -74268,7 +74296,7 @@ paths:
     post:
       tags: *a12
       summary: Record or replace the verdict for one case in a running run
-      description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session.
+      description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.
       parameters:
         - schema:
             type: string
@@ -74305,6 +74333,15 @@ paths:
                   type: string
                 notes:
                   type: string
+                blockedReason:
+                  type: string
+                  enum:
+                    - missing_test_data
+                  description: "Only with verdict `blocked`, and only in runs of Finalize QA. `missing_test_data`: the case needs records that do not exist and that the test account cannot create."
+                missingData:
+                  type: string
+                  maxLength: 2000
+                  description: "Required with `missing_test_data`: which records, in what state, for which user."
                 screenshotArtifactIds:
                   type: array
                   items:

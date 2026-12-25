@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { FinalizeQaCaseResult } from '../../shared/utils/finalizeQa.js';
+import type {
+  FinalizeQaCaseResult,
+  FinalizeQaCaseUnverifiedCode,
+} from '../../shared/utils/finalizeQa.js';
 import type { QaVerdict } from '../types.js';
 import { detectQaDisputes, renderQaDispute, type QaDispute } from './qa-dispute.js';
 import {
@@ -13,11 +16,16 @@ import {
 import { detectReviewDisputeBlock } from './review-dispute.js';
 
 const HEAD = 'a'.repeat(40);
-const dispute: QaDispute = { finding: 'Not sorted.', reason: 'On purpose.', headSha: HEAD };
+const dispute: QaDispute = {
+  about: 'failure',
+  finding: 'Not sorted.',
+  reason: 'On purpose.',
+  headSha: HEAD,
+};
 
 const judge = (
   verdicts: Array<QaVerdict | null>,
-  opts: { dispute?: QaDispute; actual?: string; headSha?: string } = {},
+  opts: { dispute?: QaDispute; actual?: string; headSha?: string; missingData?: string } = {},
 ) =>
   judgeQaCase(
     {
@@ -28,6 +36,7 @@ const judge = (
         qaRunId: `q${i}`,
         verdict,
         actual: opts.actual ?? 'Seen.',
+        missingData: verdict === 'blocked' ? (opts.missingData ?? null) : null,
       })),
       dispute: opts.dispute,
     },
@@ -69,6 +78,38 @@ describe('judgeQaCase', () => {
     expect(upheld.dispute!.answer).toContain('Still unsorted.');
   });
 
+  describe('missing test data', () => {
+    const missingData = 'An archived card.';
+    const about = { ...dispute, about: 'missing_data' as const };
+    const next = 'b'.repeat(40);
+    it.each([
+      ['never disputed', {}, 'missing_test_data'],
+      ['the case was disputed as a failure', { dispute }, 'missing_test_data'],
+      ['disputed at this commit', { dispute: about }, 'missing_data_disputed'],
+      ['disputed at another commit', { dispute: about, headSha: next }, 'missing_test_data'],
+      [
+        'disputed at another commit, and upheld',
+        { dispute: about, headSha: next, actual: '[upholds dispute] Not there.' },
+        'missing_data_disputed',
+      ],
+    ])('%s', (_why, opts, reasonCode) => {
+      expect(judge(['blocked'], { ...opts, missingData })).toMatchObject({
+        result: 'not_verified',
+        reasonCode,
+        missingData,
+      });
+    });
+
+    it('a failure found once the data turned up is a new finding, not an upheld one', () => {
+      expect(judge(['fail', 'fail'], { dispute: about }).result).toBe('failed');
+      expect(judge(['pass'], { dispute: about }).result).toBe('withdrawn');
+    });
+
+    it('says nothing on a second attempt, where the first may have used the data up', () => {
+      expect(judge(['fail', 'blocked'], { missingData }).reasonCode).toBe('recheck_blocked');
+    });
+  });
+
   it('asks for a second attempt after a failure, and only then', () => {
     const needs = (...v: Array<QaVerdict | null>) =>
       qaCaseNeedsRecheck(v.map((verdict) => ({ verdict })));
@@ -101,7 +142,17 @@ const cases = (...results: FinalizeQaCaseResult[]): JudgedQaCase[] =>
     attempts: [],
     dispute: null,
     actual: 'No data.',
+    missingData: null,
   }));
+const lacking = (
+  reasonCode: FinalizeQaCaseUnverifiedCode = 'missing_test_data',
+  title = 'Archive',
+): JudgedQaCase => ({
+  ...cases('not_verified')[0]!,
+  title,
+  reasonCode,
+  missingData: 'An archived card.',
+});
 
 describe('judgeQaRound', () => {
   it.each([
@@ -129,6 +180,24 @@ describe('judgeQaRound', () => {
     expect(judgeQaRound(cases('failed', 'not_verified'), stop).status).toBe('failed');
   });
 
+  it('reports missing test data as that, also next to a failure', () => {
+    const alone = judgeQaRound([...cases('passed', 'not_verified'), lacking()]);
+    expect(alone).toMatchObject({ status: 'not_verified', reasonCode: 'missing_test_data' });
+    expect(alone.reason).toContain('Archive (needs: An archived card).');
+    expect(alone.reason).toContain('not a fault');
+
+    const mixed = judgeQaRound([...cases('failed'), lacking()]);
+    expect(mixed).toMatchObject({ status: 'failed', reasonCode: 'cases_failed' });
+    expect(mixed.reason).toMatch(/^1 of 2 cases failed: Case 1\. Not tested because test data/);
+  });
+
+  it('says what a person must set up, unless the agent already said the data is there', () => {
+    const reason = (c: JudgedQaCase) => judgeQaRound([c], null, 'Set it up.').reason;
+    expect(reason(lacking())).toContain('Set it up.');
+    expect(reason(lacking('missing_data_disputed'))).not.toContain('Set it up.');
+    expect(judgeQaRound(cases('not_verified'), null, 'Set it up.').reason).not.toContain('Set it');
+  });
+
   it('names a blocked case and its reason', () => {
     expect(judgeQaRound(cases('not_verified')).reason).toContain(
       'Could not be tested: Case 1. No data.',
@@ -150,13 +219,43 @@ describe('decideQaFollowUp', () => {
   ] as const)('%s, %j, %i rounds used: %s', (mode, results, fixRounds, expected) => {
     const judged = cases(...results);
     const outcome = { status: judgeQaRound(judged).status, cases: judged };
-    expect(decideQaFollowUp({ mode, outcome, fixRounds, maxFixRounds: 3 })).toBe(expected);
+    expect(
+      decideQaFollowUp({ mode, outcome, fixRounds, maxFixRounds: 3, canAddTestData: true }),
+    ).toBe(expected);
   });
+
+  it.each([
+    ['required', [lacking()], 0, true, 'fix'],
+    ['advisory', [lacking()], 2, true, 'fix'],
+    // Never a failure of its own: the round stays not verified.
+    ['required', [lacking()], 3, true, 'none'],
+    ['advisory', [lacking()], 3, true, 'none'],
+    ['required', [lacking()], 0, false, 'none'],
+    ['required', [lacking('missing_data_disputed')], 0, true, 'none'],
+    ['required', [lacking(), ...cases('failed')], 3, true, 'exhausted'],
+    ['required', [lacking(), ...cases('failed')], 0, false, 'fix'],
+    ['required', [lacking(), ...cases('upheld')], 0, true, 'disputed'],
+    ['advisory', [lacking(), ...cases('upheld')], 0, true, 'fix'],
+  ] as const)(
+    'missing data: %s, %j, %i rounds used, can add: %s, is %s',
+    (mode, judged, fixRounds, canAddTestData, expected) => {
+      const outcome = { status: judgeQaRound(judged).status, cases: [...judged] };
+      expect(decideQaFollowUp({ mode, outcome, fixRounds, maxFixRounds: 3, canAddTestData })).toBe(
+        expected,
+      );
+    },
+  );
 
   it('sends an app that did not start back too', () => {
     const outcome = { status: 'failed' as const };
     const decide = (fixRounds: number) =>
-      decideQaFollowUp({ mode: 'required', outcome, fixRounds, maxFixRounds: 1 });
+      decideQaFollowUp({
+        mode: 'required',
+        outcome,
+        fixRounds,
+        maxFixRounds: 1,
+        canAddTestData: true,
+      });
     expect([decide(0), decide(1)]).toEqual(['fix', 'exhausted']);
   });
 });

@@ -7,7 +7,7 @@ import type { DbHandle } from '../db.js';
 import { parseQaCaseEvidence, type QaCaseEvidence } from '../qa-case-evidence.js';
 import { loadQaProjectPasswords, redactQaSecrets } from '../qa-environments.js';
 import { parseQaArtifactIds, type QaScreenshot } from '../qa-results.js';
-import { qaRunCaseIds } from '../qa-status.js';
+import { qaMissingData, qaRunCaseIds } from '../qa-status.js';
 import {
   parseFinalizeQaOutcome,
   type FinalizeQaCaseOutcome,
@@ -24,6 +24,8 @@ export interface FinalizeQaAttemptReport {
   /** Null when the run ended before the case was tested. */
   verdict: QaVerdict | null;
   actual: string;
+  /** Which records do not exist, when that is why the case is `blocked`. */
+  missingData: string | null;
   notes: string;
   /** Null when the browser was not recorded while the case ran. */
   evidence: QaCaseEvidence | null;
@@ -38,6 +40,7 @@ export interface FinalizeQaCaseReport extends Omit<FinalizeQaAttemptReport, 'qaR
   steps: string;
   expected: string;
   result: FinalizeQaCaseOutcome['result'];
+  reasonCode: FinalizeQaCaseOutcome['reasonCode'];
   dispute: FinalizeQaCaseOutcome['dispute'];
   /** Oldest first; a second one only after a failure. */
   attempts: FinalizeQaAttemptReport[];
@@ -120,6 +123,7 @@ function attemptReport(
     qaRunId: qaRun.id,
     verdict: r?.verdict ?? null,
     actual: r?.actual ?? '',
+    missingData: r ? qaMissingData(r) : null,
     notes: r?.notes ?? '',
     evidence: parseQaCaseEvidence(r?.evidence),
     screenshots: r ? screenshotsOf(org, qaRun, r.screenshot_artifact_ids) : [],
@@ -177,7 +181,7 @@ export function loadFinalizeQaReport(
     const attempts = qaRuns
       .filter((r) => r.scope.has(c.id))
       .map((r) => attemptReport(org, r.qaRun, r.results.get(c.id)));
-    const { result, dispute } =
+    const { result, reasonCode, dispute } =
       judged.get(c.id) ??
       judgeQaCase({ caseId: c.id, number: i + 1, title: c.title, attempts }, first.head_sha ?? '');
     const { qaRunId: _run, ...newest } =
@@ -188,6 +192,7 @@ export function loadFinalizeQaReport(
       steps: c.steps,
       expected: c.expected,
       result,
+      reasonCode,
       dispute,
       ...newest,
       attempts,

@@ -341,6 +341,7 @@ function AttemptDetail({
   return (
     <div className="space-y-2" data-testid="finalize-qa-attempt">
       {heading ? <p className="text-xs font-medium text-slate-300">{heading}</p> : null}
+      <Field label={FINALIZE_QA_TEXT.missingData} text={attempt.missingData ?? ''} />
       <Field label={FINALIZE_QA_TEXT.actual} text={attempt.actual} />
       <Field label={FINALIZE_QA_TEXT.notes} text={attempt.notes} />
       <Field

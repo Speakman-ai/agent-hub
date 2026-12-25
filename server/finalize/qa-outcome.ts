@@ -96,17 +96,17 @@ export function qaPrNote(
     const titles = summary.cases.map((c) => oneLine(c.title)).join('; ');
     return section(`${summary.headline} ${at}${titles ? `: ${titles}` : ''}.`);
   }
+  const rounds = outcome.fixRounds ?? 0;
+  const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
   const reason = oneLine(outcome.reason ?? 'No details were recorded.');
   if (outcome.status !== 'failed') {
     return section(
-      `${summary.headline} ${at}.`,
+      `${summary.headline} ${at}${after}.`,
       '',
       `> ${reason}`,
       ...(cases[0] ? ['', ...cases] : []),
     );
   }
-  const rounds = outcome.fixRounds ?? 0;
-  const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
   const disputes = (outcome.cases ?? []).flatMap((c) =>
     c.result === 'upheld' && c.dispute
       ? [

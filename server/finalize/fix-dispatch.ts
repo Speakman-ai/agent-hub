@@ -216,7 +216,7 @@ export interface FixDispatchTrigger {
    */
   ciConfigInvalid?: { file: string; code: string; message: string; path?: string } | null;
   /**
-   * Set when QA failed. QA runs only after review and CI passed, so nothing
+   * Set when QA failed or lacked test data. QA runs only after review and CI passed, so nothing
    * else is set with it.
    */
   qa?: QaFixFindings | null;
