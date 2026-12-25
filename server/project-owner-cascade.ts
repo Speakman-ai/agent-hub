@@ -74,6 +74,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
     console.warn(`[deleteProjectScopedRows] Failed to purge wiki files for "${project.id}":`, err);
   }
   // qa_plans has no FK to the project; a reused id must not inherit plans.
+  stmts.deleteFinalizeQaPlansByProject.run(project.id);
   stmts.deleteQaPlansByProject.run(project.id);
   stmts.deleteQaEnvironmentsByProject.run(project.id);
   stmts.deleteQaProjectSettingsByProject.run(project.id);

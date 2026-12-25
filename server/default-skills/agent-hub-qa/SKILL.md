@@ -70,6 +70,10 @@ repeats and also accepts a comma-separated list.
 The session opens with the plan id, target URL, goal, and the linked
 epic/card descriptions.
 
+A session that opens with "Draft cases for an unmerged change" is different: there
+is no plan yet and nobody to ask. Answer with the block its first message
+describes and do not call `qa.sh`; the server creates and approves the plan.
+
 1. `qa.sh plan get <planId>` to see what exists.
 2. Propose cases grounded in the acceptance criteria. One behavior per case.
    When the project has a feature map (`.agent-hub/features.yaml`), start from

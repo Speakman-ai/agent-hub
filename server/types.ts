@@ -1,6 +1,7 @@
 import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
 import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
+import type { QaPlanKind } from '../shared/utils/qaPlanKind.js';
 import type { SecretsAllowlistConfig } from '../shared/utils/secretsAllowlist.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import type { Request, Response, NextFunction, Router } from 'express';
@@ -2213,6 +2214,8 @@ export interface QaPlanRow {
   approved_at: string | null;
   approved_by: string | null;
   approval_seq: number;
+  /** 1 = the server gave the current approval, even if `approved_by` names a user. */
+  approved_by_server: 0 | 1;
   signed_off_at: string | null;
   signed_off_by: string | null;
   auto_rerun: 0 | 1;
@@ -2228,8 +2231,8 @@ export interface QaPlanRow {
   created_by: string | null;
   /** QA session where the cases were drafted. Null until one is opened. */
   authoring_session_id: string | null;
-  /** `release_sweep` plans are generated and approved by the server after a deploy. */
-  kind: 'manual' | 'release_sweep';
+  /** Every kind but `manual` is generated and approved by the server. */
+  kind: QaPlanKind;
   created_at: string;
   updated_at: string;
 }
@@ -2242,6 +2245,8 @@ export interface QaCaseRow {
   steps: string;
   expected: string;
   version: number;
+  /** Acceptance criterion or changed behavior a drafted Finalize case proves. */
+  covers: string | null;
   /** Feature-map entry a release-sweep case checks; null on cases people wrote. */
   feature_id: string | null;
   created_at: string;
@@ -2372,8 +2377,9 @@ export interface Stmts {
   deleteQaEnvironmentsByProject: Stmt<[string]>;
   deleteQaProjectSettingsByProject: Stmt<[string]>;
   deleteQaSessionRequestsByProject: Stmt<[string]>;
+  deleteFinalizeQaPlansByProject: Stmt<[string]>;
   setQaPlanStatus: Stmt<[QaPlanStatus, string]>;
-  setQaPlanApproval: Stmt<[string | null, string]>;
+  setQaPlanApproval: Stmt<[string | null, 0 | 1, string]>;
   clearQaPlanApproval: Stmt<[string]>;
   setQaPlanAuthoringSession: Stmt<[string | null, string]>;
   setQaPlanSignOff: Stmt<[string | null, string]>;

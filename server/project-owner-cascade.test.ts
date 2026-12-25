@@ -56,6 +56,7 @@ function makeStmts(
     deleteQaEnvironmentsByProject: noop,
     deleteQaProjectSettingsByProject: noop,
     deleteQaSessionRequestsByProject: noop,
+    deleteFinalizeQaPlansByProject: noop,
     deleteWorkflowsByProject: noop,
     deleteRoomsByProject: noop,
     deleteSessionsByAgent: noop,

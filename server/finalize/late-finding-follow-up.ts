@@ -68,7 +68,7 @@ type Finding = FinalizeReviewFindingRow;
 type LocatedFinding = Finding & { head_sha: string | null };
 
 /** The run and the runs it retried, oldest first: a retry restarts at round 1. */
-function runChain(stmts: Stmts, runId: string): string[] {
+export function runChain(stmts: Stmts, runId: string): string[] {
   const chain: string[] = [];
   let next: string | null = runId;
   while (next && !chain.includes(next) && chain.length < MAX_RUN_CHAIN) {

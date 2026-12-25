@@ -200,7 +200,7 @@ export const REVIEWER_CORPUS_BYTE_LIMIT = 512_000;
  * 325-file session that reported this. Mirrors the 32 MB precedent in
  * `session-changes.ts`, with headroom for reformat-scale diffs.
  */
-const DIFF_SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
+export const DIFF_SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
 
 /**
  * Reviewer's verdict — the same domain as `finalize_runs.reviewer_verdict`.

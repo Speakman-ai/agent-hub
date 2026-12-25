@@ -243,6 +243,7 @@ describe('qa session requests', () => {
     addCase(row.plan_id!);
     await finishQaSessionAuthoring(deps, row.authoring_session_id!, 'turn_ended');
     expect(getStmts().getQaPlan.get(row.plan_id!)!.approved_at).not.toBeNull();
+    expect(getStmts().getQaPlan.get(row.plan_id!)!.approved_by_server).toBe(1);
     expect(getQaSessionRequest(session.id)!.status).toBe('waiting');
     expect(launchQaRun).not.toHaveBeenCalled();
 

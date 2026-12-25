@@ -8,6 +8,7 @@
  * the project's main dev agent, with a worktree like any dev session.
  */
 import { randomUUID } from 'crypto';
+import { QA_FINALIZE_TARGET_LABEL } from '../shared/utils/qaPlanKind.js';
 import { getStmts } from './db.js';
 import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
 import { defaultSessionUseWorktreeFlag } from './project-mode.js';
@@ -59,7 +60,7 @@ export function buildQaTroubleshootSeed(args: {
     '',
     `QA case **${qaCase.title}** (\`${qaCase.id}\`) got verdict **${verdict}** in run #${run.iteration} of QA plan **${plan.title}** (\`${plan.id}\`). Help me troubleshoot it.`,
     '',
-    `- **Target:** ${plan.target_url}`,
+    `- **Target:** ${plan.target_url || QA_FINALIZE_TARGET_LABEL}`,
     `- **Run:** \`${run.id}\``,
   ];
   if (result.case_version !== qaCase.version) {

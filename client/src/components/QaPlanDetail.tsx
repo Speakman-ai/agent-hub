@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { QA_FINALIZE_TARGET_LABEL, qaPlanManagedReason } from '@shared/utils/qaPlanKind';
 import {
   ArrowDown,
   ArrowLeft,
@@ -102,6 +103,8 @@ export function VerdictCell({ latest }: { latest: LatestVerdict }) {
  * run are frozen.
  */
 export function caseListLockReason(detail: Pick<QaPlanDetailWire, 'plan' | 'runs'>): string | null {
+  const managed = qaPlanManagedReason(detail.plan.kind);
+  if (managed) return managed;
   if (detail.plan.status === 'done') return 'Signed off. Start a run to reopen the plan.';
   const latest = detail.runs[0];
   if (latest && (latest.status === 'queued' || latest.status === 'running')) {
@@ -155,7 +158,9 @@ export function rerunButtonStates(detail: Pick<QaPlanDetailWire, 'plan' | 'runs'
 } {
   const latest = detail.runs[0];
   let blocked: string | null = null;
-  if (!detail.plan.approved) blocked = 'Approve the plan before running it';
+  const managed = qaPlanManagedReason(detail.plan.kind);
+  if (managed) blocked = managed;
+  else if (!detail.plan.approved) blocked = 'Approve the plan before running it';
   else if (detail.cases.length === 0) blocked = 'Add at least one case first';
   else if (latest && (latest.status === 'queued' || latest.status === 'running')) {
     blocked = `Run ${latest.iteration} is ${latest.status}`;
@@ -631,6 +636,11 @@ function CaseTable({
                     {c.steps && (
                       <div className="mt-0.5 whitespace-pre-wrap text-xs text-gray-500">
                         {c.steps}
+                      </div>
+                    )}
+                    {c.covers && (
+                      <div data-testid="qa-case-covers" className="mt-1 text-xs text-gray-400">
+                        Covers: {c.covers}
                       </div>
                     )}
                   </td>
@@ -1218,6 +1228,7 @@ export default function QaPlanDetail({
   };
 
   const runActive = detail ? isRunActive(detail) : false;
+  const managed = qaPlanManagedReason(plan?.kind) !== null;
 
   const deletePlan = async () => {
     if (!plan) return;
@@ -1270,7 +1281,7 @@ export default function QaPlanDetail({
           <header className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg font-semibold text-gray-100">{plan.title}</h1>
-              {!editingDetails && (
+              {!editingDetails && !managed && (
                 <button
                   type="button"
                   data-testid="qa-plan-edit-details"
@@ -1312,7 +1323,7 @@ export default function QaPlanDetail({
                 </span>
               )}
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                {plan.status === 'in_progress' && (
+                {plan.status === 'in_progress' && !managed && (
                   <button
                     type="button"
                     data-testid="qa-sign-off"
@@ -1332,16 +1343,18 @@ export default function QaPlanDetail({
                     Sign off
                   </button>
                 )}
-                <button
-                  type="button"
-                  data-testid="qa-open-chat"
-                  disabled={busy}
-                  onClick={() => void openChat()}
-                  className="inline-flex items-center gap-1 rounded-md border border-gray-700 px-2.5 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-60"
-                >
-                  <MessageSquare size={12} />
-                  {plan.authoringSessionId ? 'Open QA chat' : 'Draft cases with QA agent'}
-                </button>
+                {!managed && (
+                  <button
+                    type="button"
+                    data-testid="qa-open-chat"
+                    disabled={busy}
+                    onClick={() => void openChat()}
+                    className="inline-flex items-center gap-1 rounded-md border border-gray-700 px-2.5 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-60"
+                  >
+                    <MessageSquare size={12} />
+                    {plan.authoringSessionId ? 'Open QA chat' : 'Draft cases with QA agent'}
+                  </button>
+                )}
                 {lockReason === null &&
                   (plan.approved ? (
                     <button
@@ -1365,18 +1378,20 @@ export default function QaPlanDetail({
                       Approve
                     </button>
                   ))}
-                <button
-                  type="button"
-                  data-testid="qa-plan-delete"
-                  aria-label="Delete plan"
-                  disabled={busy}
-                  title="Delete this plan"
-                  onClick={() => void deletePlan()}
-                  className="inline-flex items-center gap-1 rounded-md border border-gray-700 px-2.5 py-1 text-xs text-gray-300 hover:border-red-800 hover:text-red-400 disabled:opacity-60"
-                >
-                  <Trash2 size={12} />
-                  Delete
-                </button>
+                {!managed && (
+                  <button
+                    type="button"
+                    data-testid="qa-plan-delete"
+                    aria-label="Delete plan"
+                    disabled={busy}
+                    title="Delete this plan"
+                    onClick={() => void deletePlan()}
+                    className="inline-flex items-center gap-1 rounded-md border border-gray-700 px-2.5 py-1 text-xs text-gray-300 hover:border-red-800 hover:text-red-400 disabled:opacity-60"
+                  >
+                    <Trash2 size={12} />
+                    Delete
+                  </button>
+                )}
               </div>
             </div>
             {editingDetails ? (
@@ -1389,16 +1404,22 @@ export default function QaPlanDetail({
               />
             ) : (
               <>
-                <a
-                  href={plan.targetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="qa-detail-target"
-                  className="inline-flex w-fit max-w-full items-center gap-1 truncate text-sm text-blue-400 hover:text-blue-300"
-                >
-                  <span className="truncate">{plan.targetUrl}</span>
-                  <ExternalLink size={12} className="flex-shrink-0" />
-                </a>
+                {plan.targetUrl ? (
+                  <a
+                    href={plan.targetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="qa-detail-target"
+                    className="inline-flex w-fit max-w-full items-center gap-1 truncate text-sm text-blue-400 hover:text-blue-300"
+                  >
+                    <span className="truncate">{plan.targetUrl}</span>
+                    <ExternalLink size={12} className="flex-shrink-0" />
+                  </a>
+                ) : (
+                  <span data-testid="qa-detail-target" className="text-sm text-gray-400">
+                    {QA_FINALIZE_TARGET_LABEL}
+                  </span>
+                )}
                 <LinkChips
                   epic={detail.links.epic}
                   card={detail.links.card}
@@ -1427,7 +1448,7 @@ export default function QaPlanDetail({
               revokes approval, and an edited case gets a new version.
             </div>
           )}
-          {plan.status === 'in_progress' && (
+          {plan.status === 'in_progress' && !managed && (
             <div data-testid="qa-detail-sign-off-note" className="text-xs text-gray-500">
               {detail.signOffBlocker === null
                 ? 'The latest run passed every case. Validate the target by hand, then sign off to move the plan to Done.'
@@ -1543,12 +1564,14 @@ export default function QaPlanDetail({
                 />
               </div>
             </div>
-            <RerunSettings
-              projectId={projectId}
-              detail={detail}
-              busy={busy}
-              onSave={(patch) => void act(() => api.updateQaPlan(projectId, planId, patch))}
-            />
+            {!managed && (
+              <RerunSettings
+                projectId={projectId}
+                detail={detail}
+                busy={busy}
+                onSave={(patch) => void act(() => api.updateQaPlan(projectId, planId, patch))}
+              />
+            )}
             <RunHistory
               runs={detail.runs}
               cases={detail.cases}

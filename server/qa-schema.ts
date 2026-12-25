@@ -8,6 +8,8 @@
  *   done         latest run all-pass AND a human signed off
  * `approved_at` NULL means draft. `approval_seq` increments on every approval;
  * each run copies it, so a run from before a re-approval cannot back a sign-off.
+ * `approved_by_server` is 1 when the server gave the current approval; such a
+ * plan can still name the user it acted for in `approved_by`.
  * `auto_rerun_trigger` picks what the auto-rerun waits on once every fix is
  * Done: `deployment` waits for a successful deploy to `deploy_environment`;
  * `merge` waits for a pull request merged into `auto_rerun_branch`, then
@@ -20,11 +22,15 @@
  * `kind` is `manual` for plans people write and approve, `release_sweep` for
  * the plan a release sweep generates from the feature map after a deploy (see
  * qa-release-sweep.ts). Sweep plans are approved by the server, hidden from
- * the plan list, and refuse human edits, approval, and sign-off.
+ * the plan list, and refuse human edits, approval, and sign-off. `finalize`
+ * plans check one unmerged change (see finalize/qa-plan-source.ts) and follow
+ * the same rules. Their `target_url` is empty: they only run against the
+ * environment a Finalize run boots.
  *
  * qa_cases: the ordered case list. `version` bumps when an approved case is
  * edited, which also clears plan approval. `feature_id` is the feature-map
- * entry a release-sweep case checks; NULL on cases people wrote.
+ * entry a release-sweep case checks; NULL on cases people wrote. `covers` names
+ * the acceptance criterion or changed behavior a drafted Finalize case proves.
  *
  * qa_runs: one row per execution. `iteration` is 1-based and unique per plan.
  * `case_ids` is the JSON array of case ids in scope, fixed when the run is
@@ -71,6 +77,14 @@
  * persisted before the run is launched so a restart can reconcile it;
  * `started` launched `run_id`; `failed` holds `error`.
  *
+ * finalize_qa_plans: what Finalize QA tests for one run family (a run and its
+ * infra retries, keyed by the first run's id), so every fix round and retry
+ * gets the same cases. `drafting` has a hidden QA session writing them;
+ * `plan` has `plan_id`; `nothing_to_test` and `failed` hold `reason`.
+ * `diff_fingerprint` identifies the branch's own diff: a "nothing to test"
+ * answer only holds for the diff it was given for. `drafting_session_id` has no
+ * foreign key, because the purge deletes that session and the record stays.
+ *
  * qa_release_sweep_settings: per-project sweep options. `auto_fix` assigns
  * sweep finding cards to the dev agent (off by default); `feature_cap` and
  * `token_budget` bound one sweep run.
@@ -88,11 +102,13 @@
  * must not erase QA history. Timestamps use `datetime('now')` like the kanban
  * tables so deploy/merge comparisons stay in one format.
  */
+import { QA_PLAN_KINDS } from '../shared/utils/qaPlanKind.js';
+
+export { QA_PLAN_KINDS };
+export type { QaPlanKind } from '../shared/utils/qaPlanKind.js';
 export const QA_PLAN_STATUSES = ['new', 'in_progress', 'done'] as const;
-export const QA_PLAN_KINDS = ['manual', 'release_sweep'] as const;
 export const QA_ENVIRONMENT_PURPOSES = ['deployed', 'finalize'] as const;
 export type QaEnvironmentPurpose = (typeof QA_ENVIRONMENT_PURPOSES)[number];
-export type QaPlanKind = (typeof QA_PLAN_KINDS)[number];
 export const QA_RELEASE_SWEEP_STATUSES = ['running', 'finished', 'cancelled', 'failed'] as const;
 export type QaReleaseSweepStatus = (typeof QA_RELEASE_SWEEP_STATUSES)[number];
 export const QA_RUN_SCOPES = ['full', 'failed_only'] as const;
@@ -114,6 +130,11 @@ export const QA_SESSION_REQUEST_STATUSES = [
   'failed',
 ] as const;
 export type QaSessionRequestStatus = (typeof QA_SESSION_REQUEST_STATUSES)[number];
+export const FINALIZE_QA_PLAN_STATUSES = ['drafting', 'plan', 'nothing_to_test', 'failed'] as const;
+export type FinalizeQaPlanStatus = (typeof FINALIZE_QA_PLAN_STATUSES)[number];
+/** Who decided: a copied card plan, the drafting agent, or the docs-and-tests rule. */
+export const FINALIZE_QA_PLAN_SOURCES = ['card_plan', 'agent', 'rule'] as const;
+export type FinalizeQaPlanSource = (typeof FINALIZE_QA_PLAN_SOURCES)[number];
 
 /** Release sweep bounds. A sweep checks at most `feature_cap` features and stops at `token_budget`. */
 export const QA_RELEASE_SWEEP_DEFAULT_FEATURE_CAP = 20;
@@ -146,6 +167,7 @@ export const QA_SCHEMA = `
     approved_at        TEXT,
     approved_by        TEXT,
     approval_seq       INTEGER NOT NULL DEFAULT 0,
+    approved_by_server INTEGER NOT NULL DEFAULT 0 CHECK (approved_by_server IN (0, 1)),
     signed_off_at      TEXT,
     signed_off_by      TEXT,
     auto_rerun         INTEGER NOT NULL DEFAULT 1 CHECK (auto_rerun IN (0, 1)),
@@ -176,6 +198,7 @@ export const QA_SCHEMA = `
     expected   TEXT NOT NULL DEFAULT '',
     version    INTEGER NOT NULL DEFAULT 1,
     feature_id TEXT,
+    covers     TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -263,6 +286,26 @@ export const QA_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_qa_session_requests_project
     ON qa_session_requests(project_id, status);
+
+  CREATE TABLE IF NOT EXISTS finalize_qa_plans (
+    family_run_id       TEXT PRIMARY KEY,
+    project_id          TEXT NOT NULL,
+    session_id          TEXT,
+    status              TEXT NOT NULL
+                        CHECK (status IN (${inList(FINALIZE_QA_PLAN_STATUSES)})),
+    source              TEXT CHECK (source IS NULL OR source IN (${inList(FINALIZE_QA_PLAN_SOURCES)})),
+    plan_id             TEXT REFERENCES qa_plans(id) ON DELETE SET NULL,
+    copied_from_plan_id TEXT,
+    omitted_cases       INTEGER NOT NULL DEFAULT 0,
+    reason              TEXT,
+    head_sha            TEXT NOT NULL,
+    diff_fingerprint    TEXT,
+    drafting_session_id TEXT,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_finalize_qa_plans_drafting
+    ON finalize_qa_plans(created_at) WHERE status = 'drafting';
 
   CREATE TABLE IF NOT EXISTS qa_release_sweep_settings (
     project_id   TEXT PRIMARY KEY,

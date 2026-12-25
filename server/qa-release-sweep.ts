@@ -693,7 +693,7 @@ function createSweepPlan(args: {
       setFeature.run(f.id, caseId);
     });
   })();
-  return approveQaPlan(planId, null);
+  return approveQaPlan(planId, null, { byServer: true });
 }
 
 // ── Budget and end of run ─────────────────────────────────────────────────

@@ -5030,6 +5030,7 @@ function initDb(dataDir: string): void {
     `ALTER TABLE qa_plans ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'
        CHECK (kind IN (${QA_PLAN_KINDS.map((k) => `'${k}'`).join(', ')}))`,
     'ALTER TABLE qa_cases ADD COLUMN feature_id TEXT',
+    'ALTER TABLE qa_cases ADD COLUMN covers TEXT',
   ]) {
     try {
       db.exec(ddl);
@@ -5037,12 +5038,32 @@ function initDb(dataDir: string): void {
       /* column already present */
     }
   }
-  // Installs whose trigger CHECK predates newer trigger values.
+  // Who gave the current approval. Runs once, when the column is added: a first
+  // approval of a generated plan was the server's. "Run QA Tests" plans are
+  // found by the goal text the server wrote as well as by their links, because
+  // the links go away with the drafting session or a repeated request.
+  try {
+    db.exec(
+      'ALTER TABLE qa_plans ADD COLUMN approved_by_server INTEGER NOT NULL DEFAULT 0 CHECK (approved_by_server IN (0, 1))',
+    );
+    db.prepare(
+      `UPDATE qa_plans SET approved_by_server = 1
+        WHERE approval_seq = 1 AND (
+          kind <> 'manual'
+          OR goal LIKE 'Check the work of session "%" on %'
+          OR id IN (SELECT plan_id FROM qa_session_requests WHERE plan_id IS NOT NULL)
+          OR authoring_session_id IN (SELECT id FROM sessions WHERE hidden = 1))`,
+    ).run();
+  } catch (_e) {
+    /* column already present */
+  }
+  // Installs whose CHECKs predate newer trigger values and plan kinds.
   widenInListCheck(db, {
     table: 'qa_plans',
     column: 'auto_rerun_trigger',
     values: QA_AUTO_RERUN_TRIGGERS,
   });
+  widenInListCheck(db, { table: 'qa_plans', column: 'kind', values: QA_PLAN_KINDS });
   try {
     db.exec('ALTER TABLE release_notification_outbox ADD COLUMN next_attempt_at TEXT');
   } catch (_e) {
@@ -5487,10 +5508,10 @@ function initDb(dataDir: string): void {
         ORDER BY created_at DESC, id DESC`,
     ),
     listQaPlansByEpic: db.prepare(
-      'SELECT * FROM qa_plans WHERE epic_id = ? ORDER BY created_at DESC, id DESC',
+      `SELECT * FROM qa_plans WHERE epic_id = ? AND kind = 'manual' ORDER BY created_at DESC, id DESC`,
     ),
     listQaPlansByCard: db.prepare(
-      'SELECT * FROM qa_plans WHERE card_id = ? ORDER BY created_at DESC, id DESC',
+      `SELECT * FROM qa_plans WHERE card_id = ? AND kind = 'manual' ORDER BY created_at DESC, id DESC`,
     ),
     updateQaPlan: db.prepare(
       `UPDATE qa_plans SET title = @title, goal = @goal, target_url = @target_url,
@@ -5509,11 +5530,14 @@ function initDb(dataDir: string): void {
     deleteQaSessionRequestsByProject: db.prepare(
       'DELETE FROM qa_session_requests WHERE project_id = ?',
     ),
+    deleteFinalizeQaPlansByProject: db.prepare(
+      'DELETE FROM finalize_qa_plans WHERE project_id = ?',
+    ),
     setQaPlanStatus: db.prepare(
       "UPDATE qa_plans SET status = ?, updated_at = datetime('now') WHERE id = ?",
     ),
     setQaPlanApproval: db.prepare(
-      `UPDATE qa_plans SET approved_at = datetime('now'), approved_by = ?,
+      `UPDATE qa_plans SET approved_at = datetime('now'), approved_by = ?, approved_by_server = ?,
          approval_seq = approval_seq + 1, updated_at = datetime('now')
        WHERE id = ?`,
     ),

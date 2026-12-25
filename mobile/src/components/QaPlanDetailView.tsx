@@ -43,6 +43,7 @@ import {
 } from '../utils/qa';
 import QaRunResults from './QaRunResults';
 import FeatureMapPicker from './FeatureMapPicker';
+import { QA_FINALIZE_TARGET_LABEL, qaPlanManagedReason } from '@shared/utils/qaPlanKind';
 import { featureToQaCase, type FeatureEntry } from '@shared/utils/featureMap';
 
 export interface QaLinkHandlers {
@@ -306,6 +307,12 @@ function CaseRow({
         <Text style={styles.muted}>Expected: </Text>
         {qaCase.expected || 'None given'}
       </Text>
+      {qaCase.covers ? (
+        <Text style={styles.caseExpected} testID="qa-case-covers">
+          <Text style={styles.muted}>Covers: </Text>
+          {qaCase.covers}
+        </Text>
+      ) : null}
       <Text
         testID="qa-verdict"
         style={[
@@ -729,6 +736,7 @@ export default function QaPlanDetailView({
 
   const lockReason = caseListLockReason(detail);
   const editable = lockReason === null;
+  const managed = qaPlanManagedReason(plan.kind) !== null;
   const runStates = rerunButtonStates(detail);
 
   const confirmApprovalLoss = async () =>
@@ -875,7 +883,7 @@ export default function QaPlanDetailView({
 
       <View style={styles.row}>
         <Text style={styles.planTitle}>{plan.title}</Text>
-        {!editingDetails ? (
+        {!editingDetails && !managed ? (
           <Button
             label="Edit"
             testID="qa-plan-edit-details"
@@ -902,7 +910,7 @@ export default function QaPlanDetailView({
       </View>
 
       <View style={styles.row}>
-        {plan.status === 'in_progress' ? (
+        {plan.status === 'in_progress' && !managed ? (
           <Button
             label="Sign off"
             tone="success"
@@ -911,12 +919,14 @@ export default function QaPlanDetailView({
             onPress={() => void signOff()}
           />
         ) : null}
-        <Button
-          label={plan.authoringSessionId ? 'Open QA chat' : 'Draft cases with QA agent'}
-          testID="qa-open-chat"
-          disabled={busy}
-          onPress={() => void openChat()}
-        />
+        {!managed ? (
+          <Button
+            label={plan.authoringSessionId ? 'Open QA chat' : 'Draft cases with QA agent'}
+            testID="qa-open-chat"
+            disabled={busy}
+            onPress={() => void openChat()}
+          />
+        ) : null}
         {editable ? (
           plan.approved ? (
             <Button
@@ -935,13 +945,15 @@ export default function QaPlanDetailView({
             />
           )
         ) : null}
-        <Button
-          label="Delete"
-          tone="danger"
-          testID="qa-plan-delete"
-          disabled={busy}
-          onPress={() => void deletePlan()}
-        />
+        {!managed ? (
+          <Button
+            label="Delete"
+            tone="danger"
+            testID="qa-plan-delete"
+            disabled={busy}
+            onPress={() => void deletePlan()}
+          />
+        ) : null}
       </View>
 
       {editingDetails ? (
@@ -955,14 +967,20 @@ export default function QaPlanDetailView({
         />
       ) : (
         <>
-          <TouchableOpacity
-            onPress={() => void Linking.openURL(plan.targetUrl).catch(() => undefined)}
-            testID="qa-detail-target"
-          >
-            <Text style={styles.link} numberOfLines={1}>
-              {plan.targetUrl} {'↗'}
+          {plan.targetUrl ? (
+            <TouchableOpacity
+              onPress={() => void Linking.openURL(plan.targetUrl).catch(() => undefined)}
+              testID="qa-detail-target"
+            >
+              <Text style={styles.link} numberOfLines={1}>
+                {plan.targetUrl} {'↗'}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <Text style={styles.muted} testID="qa-detail-target">
+              {QA_FINALIZE_TARGET_LABEL}
             </Text>
-          </TouchableOpacity>
+          )}
           <QaLinkChips
             epic={detail.links.epic}
             card={detail.links.card}
@@ -985,7 +1003,7 @@ export default function QaPlanDetailView({
           approval, and an edited case gets a new version.
         </Text>
       ) : null}
-      {plan.status === 'in_progress' ? (
+      {plan.status === 'in_progress' && !managed ? (
         <Text style={styles.muted} testID="qa-detail-sign-off-note">
           {detail.signOffBlocker === null
             ? 'The latest run passed every case. Validate the target by hand, then sign off to move the plan to Done.'
@@ -1096,12 +1114,14 @@ export default function QaPlanDetailView({
         )}
       </View>
       {!runStates.full.enabled ? <Text style={styles.muted}>{runStates.full.title}</Text> : null}
-      <RerunSettings
-        projectId={projectId}
-        detail={detail}
-        busy={busy}
-        onSave={(patch) => void act(() => api.updateQaPlan(projectId, planId, patch))}
-      />
+      {!managed ? (
+        <RerunSettings
+          projectId={projectId}
+          detail={detail}
+          busy={busy}
+          onSave={(patch) => void act(() => api.updateQaPlan(projectId, planId, patch))}
+        />
+      ) : null}
       {detail.runs.length === 0 ? (
         <Text style={styles.muted} testID="qa-runs-empty">
           No runs yet.{' '}

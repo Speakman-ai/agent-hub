@@ -525,7 +525,7 @@ describe('case changes invalidate sign-off evidence', () => {
     // The helpers refuse approval changes mid-run; this covers a direct write.
     getStmts().clearQaPlanApproval.run(planId);
     expectQaError(() => record(run.id, caseIds[0], 'pass'), 'stale_run', 409);
-    getStmts().setQaPlanApproval.run('u1', planId);
+    getStmts().setQaPlanApproval.run('u1', 0, planId);
     expectQaError(() => record(run.id, caseIds[0], 'pass'), 'stale_run', 409);
   });
 
