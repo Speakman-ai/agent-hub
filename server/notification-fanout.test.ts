@@ -253,6 +253,42 @@ describe('handleBroadcastForNotifications: inbox + live event', () => {
     expect(h.broadcasts).toHaveLength(1);
   });
 
+  it('reports as settled who has it or turned it off, not who it failed for', async () => {
+    const off = { in_app: false, desktop: false, push: false, isDefault: false };
+    const h = harness({
+      tokens: [token('u3-phone', 'u3')],
+      projectUsers: ['u1', 'u2', 'u3', 'u4'],
+      prefs: {
+        u2: { escalation: off },
+        u3: { escalation: { in_app: true, desktop: false, push: true, isDefault: false } },
+      },
+    });
+    const { insert, getPrefs } = h.deps;
+    h.deps.insert = (input) => {
+      if (input.userId === 'u3') throw new Error('database is locked');
+      return insert!(input);
+    };
+    h.deps.getPrefs = (userId, category) => {
+      if (userId === 'u4') throw new Error('database is locked');
+      return getPrefs!(userId, category);
+    };
+    // The row is stored by then.
+    h.deps.countUnread = () => {
+      throw new Error('database is locked');
+    };
+    const ev = { type: 'escalation_created', escalation: { id: 'e1', project_id: 'p1' } };
+    const first = await handleBroadcastForNotifications(ev, h.deps);
+    expect(first.recipients).toEqual(['u1', 'u2', 'u3', 'u4']);
+    expect(first.settled.sort()).toEqual(['u1', 'u2']);
+    // A sender that does not try again still pushes to them.
+    expect(h.sentTo()).toEqual(['u3-phone']);
+    // Already there counts as well.
+    expect((await handleBroadcastForNotifications(ev, h.deps)).settled.sort()).toEqual([
+      'u1',
+      'u2',
+    ]);
+  });
+
   it('skips the inbox when in_app is off but still honors push', async () => {
     const h = harness({
       tokens: [token('u1-phone', 'u1')],
@@ -811,7 +847,7 @@ describe('handleBroadcastForNotifications: Hub Chat', () => {
   it('members chatPushRecipients would not notify get nothing', async () => {
     const h = harness({ tokens, chatUsers: [] });
     const res = await handleBroadcastForNotifications(dm, h.deps);
-    expect(res).toEqual({ recipients: [], inserted: 0, pushed: 0 });
+    expect(res).toEqual({ recipients: [], settled: [], inserted: 0, pushed: 0 });
     expect(h.sentTo()).toEqual([]);
   });
 
@@ -895,7 +931,7 @@ describe('handleBroadcastForNotifications: project access gates every routing ki
       { type: 'card_assigned', projectId: 'p1', cardId: 'c1', assignedUserId: 'u9' },
       h.deps,
     );
-    expect(res).toEqual({ recipients: [], inserted: 0, pushed: 0 });
+    expect(res).toEqual({ recipients: [], settled: [], inserted: 0, pushed: 0 });
     expect(h.broadcasts).toEqual([]);
     expect(h.sentTo()).toEqual([]);
   });

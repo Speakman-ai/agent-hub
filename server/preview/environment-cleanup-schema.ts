@@ -8,6 +8,8 @@
  *
  * `environment_cleanup_alerts` remembers which stuck cleanups admins were told
  * about, one row per environment (see environment-cleanup-alerts.ts).
+ * `settled_users` is a JSON array of the admins who need no other try;
+ * `notified_at` is set once that is all of them.
  */
 export const ENVIRONMENT_CLEANUP_SCHEMA = `
   CREATE TABLE IF NOT EXISTS hub_instance (
@@ -33,6 +35,7 @@ export const ENVIRONMENT_CLEANUP_SCHEMA = `
     org_id      TEXT,
     raised_at   INTEGER NOT NULL,
     notified_at INTEGER,
-    resolved_at INTEGER
+    resolved_at INTEGER,
+    settled_users TEXT
   );
 `;

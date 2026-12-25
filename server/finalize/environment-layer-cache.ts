@@ -125,6 +125,26 @@ docker compose build`;
 }
 
 /**
+ * Exits 0 when two exports hold the same: the same blobs, and the same cache
+ * manifest under each service's tag. A service can be renamed or added without
+ * changing a blob, and a build only imports a tag the index has. The rest of
+ * index.json is ignored: the order is that of the exports finishing. Anything
+ * unreadable makes it exit non-zero. No single quotes, it is passed in them.
+ */
+const SAME_EXPORT_SCRIPT = `
+const fs = require("node:fs");
+const contents = (dir) => {
+  const tags = JSON.parse(fs.readFileSync(dir + "/index.json", "utf8"))
+    .manifests.map((m) => [(m.annotations || {})["org.opencontainers.image.ref.name"], m.digest])
+    .filter(([tag]) => tag);
+  if (!tags.length || !tags.every(([, digest]) => digest)) throw new Error("no usable index");
+  return JSON.stringify([tags.sort(), fs.readdirSync(dir + "/blobs/sha256").sort()]);
+};
+const [a, b] = process.argv.slice(1);
+process.exit(contents(a) === contents(b) ? 0 : 1);
+`;
+
+/**
  * Export the layers of the running stack's images and upload them. They are all
  * still in BuildKit's own cache or in the restored archive, so nothing is
  * rebuilt. Always exits 0.
@@ -161,7 +181,7 @@ fi
 if grep -qE '^#[0-9]+ [0-9]+\\.[0-9]+ ' ${dir}/save.log; then
   ${say('some layers were not in the build cache and were built again')}
 fi
-if [ -f ${dir}/restored ] && cmp -s <(ls ${dir}/new/blobs/sha256) <(ls ${dir}/saved/blobs/sha256); then
+if [ -f ${dir}/restored ] && node -e '${SAME_EXPORT_SCRIPT}' ${dir}/new ${dir}/saved 2>/dev/null; then
   ${say('layers are unchanged')}
   exit 0
 fi

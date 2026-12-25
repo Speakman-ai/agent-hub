@@ -317,13 +317,74 @@ esac`,
       expect(existsSync(path.join(root, 'uploaded'))).toBe(false);
     });
 
-    it('uploads nothing when the layers are the ones it restored', () => {
-      restore();
-      mkdirSync(path.join(dir, 'saved', 'blobs', 'sha256'), { recursive: true });
-      writeFileSync(path.join(dir, 'saved', 'blobs', 'sha256', 'abc'), '');
-      writeFileSync(path.join(dir, 'restored'), '');
-      expect(save().out).toContain('unchanged');
-      expect(existsSync(path.join(root, 'uploaded'))).toBe(false);
+    describe('after a restore', () => {
+      const index = (tags: Array<[string, string]>, created = 'then') =>
+        JSON.stringify({
+          schemaVersion: 2,
+          manifests: tags.map(([tag, digest]) => ({
+            digest,
+            size: 1,
+            annotations: {
+              'org.opencontainers.image.created': created,
+              'org.opencontainers.image.ref.name': tag,
+            },
+          })),
+        });
+      const WEB: [string, string] = ['web', 'sha256:abc'];
+      const API: [string, string] = ['api', 'sha256:def'];
+
+      /** Both exports hold blob `abc`; null leaves an index out. */
+      function saveOver(saved: string | null, exported: string | null, blob = 'abc') {
+        restore();
+        mkdirSync(path.join(dir, 'saved', 'blobs', 'sha256'), { recursive: true });
+        writeFileSync(path.join(dir, 'saved', 'blobs', 'sha256', blob), '');
+        if (saved !== null) writeFileSync(path.join(dir, 'saved', 'index.json'), saved);
+        writeFileSync(path.join(dir, 'restored'), '');
+        const next = path.join(root, 'next-index.json');
+        if (exported !== null) writeFileSync(next, exported);
+        stubDocker(`if [ "$1" = buildx ]; then
+  mkdir -p ${dir}/new/blobs/sha256; echo layer > ${dir}/new/blobs/sha256/abc
+  echo '{}' > ${dir}/new/oci-layout; cp ${next} ${dir}/new/index.json; exit 0
+fi`);
+        const res = save();
+        expect(res.status).toBe(0);
+        return { out: res.out, uploaded: existsSync(path.join(root, 'uploaded')) };
+      }
+
+      it('uploads nothing when the export holds the same, in whatever order', () => {
+        const res = saveOver(index([WEB, API]), index([API, WEB], 'now'));
+        expect(res).toEqual({ out: expect.stringContaining('unchanged'), uploaded: false });
+      });
+
+      it.each<[string, Array<[string, string]>]>([
+        ['was renamed', [['site', WEB[1]]]],
+        ['was added with an identical build', [WEB, ['worker', WEB[1]]]],
+        ['has another manifest', [['web', API[1]]]],
+      ])('uploads the same layers when a service %s', (_what, tags) => {
+        const res = saveOver(index([WEB]), index(tags));
+        expect(res).toEqual({ out: expect.stringMatching(/saved \d+ MiB/), uploaded: true });
+        expect(
+          execFileSync('tar', ['-xOf', path.join(root, 'uploaded'), 'index.json']).toString(),
+        ).toBe(index(tags));
+      });
+
+      it('uploads other layers under the same tags', () => {
+        expect(saveOver(index([WEB]), index([WEB]), 'old').uploaded).toBe(true);
+      });
+
+      it.each<[string, string | null, string]>([
+        ['the saved index is missing', null, index([WEB])],
+        ['the saved index is damaged', '{"manifests": [', index([WEB])],
+        ['neither index names a service', '{"manifests": []}', '{"manifests": []}'],
+      ])('uploads when %s', (_what, saved, exported) => {
+        expect(saveOver(saved, exported).uploaded).toBe(true);
+      });
+
+      it('never replaces the archive with an export that has no index', () => {
+        const res = saveOver(index([WEB]), null);
+        expect(res.out).toContain('not saved');
+        expect(res.uploaded).toBe(false);
+      });
     });
 
     it.each([
