@@ -34,13 +34,14 @@ export function createUseQaSetupOffer({ useCallback, useEffect, useRef, useState
   return function useQaSetupOffer(options: QaSetupOfferOptions) {
     const { projectId } = options;
     const [read, setRead] = useState<{ projectId: string; offer: QaSetupOffer } | null>(null);
-    const [busy, setBusy] = useState(false);
+    const [busyProjects, setBusyProjects] = useState<readonly string[]>([]);
     const [error, setError] = useState<string | null>(null);
     const latestOptions = useRef(options);
     latestOptions.current = options;
-    // Only the newest read may write, and none while a person's choice is being sent.
+    // Only the newest read may write, and none while a person's choice for its
+    // project is being sent.
     const newest = useRef(0);
-    const acting = useRef(false);
+    const acting = useRef(new Map<string, { droppedRead: boolean }>());
 
     const load = useCallback(async (id: string) => {
       const mine = ++newest.current;
@@ -50,13 +51,20 @@ export function createUseQaSetupOffer({ useCallback, useEffect, useRef, useState
       } catch {
         // Shown as no offer.
       }
-      if (newest.current !== mine || acting.current) return;
+      if (newest.current !== mine) return;
+      const action = acting.current.get(id);
+      if (action) {
+        action.droppedRead = true;
+        return;
+      }
       setRead({ projectId: id, offer });
       if (!offer) latestOptions.current.onNothing?.();
     }, []);
 
     useEffect(() => {
       setError(null);
+      // Coming back to a project asks again instead of showing its last answer.
+      setRead(null);
       if (!projectId) return;
       void load(projectId);
       const unsubscribe = latestOptions.current.subscribe((changed) => {
@@ -69,25 +77,34 @@ export function createUseQaSetupOffer({ useCallback, useEffect, useRef, useState
     }, [projectId, load]);
 
     const act = async (work: (id: string) => Promise<() => void>) => {
-      if (!projectId || acting.current) return;
-      acting.current = true;
-      setBusy(true);
+      if (!projectId || acting.current.has(projectId)) return;
+      const action = { droppedRead: false };
+      acting.current.set(projectId, action);
+      setBusyProjects((ids) => [...ids, projectId]);
       setError(null);
+      // The person may have moved to another project, which this must not touch.
+      const shown = () => latestOptions.current.projectId === projectId;
       try {
         const done = await work(projectId);
+        if (!shown()) return;
+        // A read still under way may have been answered before the choice.
+        newest.current += 1;
         setRead({ projectId, offer: null });
         done();
       } catch (e) {
+        acting.current.delete(projectId);
+        if (!shown()) return;
         setError(e instanceof Error ? e.message : String(e));
+        if (action.droppedRead) void load(projectId);
       } finally {
-        acting.current = false;
-        setBusy(false);
+        acting.current.delete(projectId);
+        setBusyProjects((ids) => ids.filter((id) => id !== projectId));
       }
     };
 
     return {
       offer: read && read.projectId === projectId ? read.offer : null,
-      busy,
+      busy: !!projectId && busyProjects.includes(projectId),
       error,
       start: () =>
         act(async (id) => {

@@ -1,6 +1,11 @@
 // @ts-nocheck
 import { describe, it, expect } from 'vitest';
-import { selectSessionToActivate, deepLinkFetchId, upsertSessionRow } from './sessionSelection';
+import {
+  selectSessionToActivate,
+  pendingSessionFor,
+  deepLinkFetchId,
+  upsertSessionRow,
+} from './sessionSelection';
 // Regression tests for the handoff "Open session" race:
 //   handleOpenHandoffSession sets `activeAgentId` + `activeSessionId`
 //   optimistically, but the agent-change sessions-load effect would
@@ -43,6 +48,14 @@ describe('selectSessionToActivate', () => {
   it('skips null entries in the sessions list gracefully', () => {
     const noisy = [null, middle, oldest];
     expect(selectSessionToActivate(noisy, 'middle')).toBe(middle);
+  });
+});
+describe('pendingSessionFor', () => {
+  it('applies only to the agent it was requested for, or to any when that is unknown', () => {
+    expect(pendingSessionFor({ sessionId: 's', agentId: 'a' }, 'a')).toBe('s');
+    expect(pendingSessionFor({ sessionId: 's', agentId: 'a' }, 'b')).toBeNull();
+    expect(pendingSessionFor({ sessionId: 's', agentId: null }, 'b')).toBe('s');
+    expect(pendingSessionFor(null, 'a')).toBeNull();
   });
 });
 // Dashboard admin click-through: tapping a session you don't own must open it

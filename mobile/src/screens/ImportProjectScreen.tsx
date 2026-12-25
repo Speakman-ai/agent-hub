@@ -85,8 +85,7 @@ export default function ImportProjectScreen({ navigation }: any) {
     projectImportEvents,
     refreshProjects,
     refreshAgents,
-    setActiveAgentId,
-    setActiveSessionId,
+    handleOpenHandoffSession,
   } = useApp();
   const [draft, setDraft] = useState<ImportWizardDraft>(initialImportDraft);
   const [nameEdited, setNameEdited] = useState(false);
@@ -533,8 +532,7 @@ export default function ImportProjectScreen({ navigation }: any) {
           <QaSetupOffer
             projectId={createdProject.id}
             onOpenSession={({ sessionId, agentId }) => {
-              setActiveAgentId(agentId);
-              setActiveSessionId(sessionId);
+              handleOpenHandoffSession(agentId, sessionId);
               navigation.navigate('Chat');
             }}
             onNothing={() => openCreatedProject(createdProject)}

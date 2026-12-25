@@ -182,7 +182,6 @@ export default function ChatScreen({
     handleDelegationCancel,
     handleEventsLoaded,
     activeSessionId,
-    setActiveSessionId,
     changesReady,
     dismissChangesReady,
     projects,
@@ -1012,10 +1011,9 @@ export default function ChatScreen({
           <>
             <QaSetupOffer
               projectId={hubSession ? null : activeProject?.id}
-              onOpenSession={({ sessionId, agentId }) => {
-                setActiveAgentId(agentId);
-                setActiveSessionId(sessionId);
-              }}
+              onOpenSession={({ sessionId, agentId }) =>
+                handleOpenHandoffSession(agentId, sessionId)
+              }
             />
             <SessionPollerBanner sessionId={activeSessionId ?? null} />
             {/* Messages */}

@@ -36,6 +36,23 @@ export function selectSessionToActivate(sessions: any, targetSessionId: any) {
   return sessions[0];
 }
 
+/** A session to open once its agent's session list has loaded. */
+export interface PendingSession {
+  sessionId: string;
+  /** Null when the session's agent is not known. */
+  agentId: string | null;
+}
+
+/**
+ * The session requested for this agent. Opening a session on the agent that is
+ * already active loads no list, so its request can still be waiting when the
+ * person moves to another agent, where it must not apply.
+ */
+export function pendingSessionFor(pending: PendingSession | null, agentId: string): string | null {
+  if (!pending || (pending.agentId && pending.agentId !== agentId)) return null;
+  return pending.sessionId;
+}
+
 /**
  * Decide whether a deep-linked target should be fetched by id.
  *

@@ -19,7 +19,7 @@ const testState = vi.hoisted(() => ({
     refreshProjects: vi.fn(),
     refreshAgents: vi.fn(),
     setActiveAgentId: vi.fn(),
-    setActiveSessionId: vi.fn(),
+    handleOpenHandoffSession: vi.fn(),
   },
   api: {
     analyzeProject: vi.fn(),
@@ -237,7 +237,7 @@ describe('ImportProjectScreen after the project was created', () => {
     expect(navigation.navigate).not.toHaveBeenCalled();
     const start = renderer.root.findByProps({ accessibilityLabel: 'Set up QA' });
     await act(async () => start.props.onPress());
-    expect(testState.app.setActiveSessionId).toHaveBeenCalledWith('s1');
+    expect(testState.app.handleOpenHandoffSession).toHaveBeenCalledWith('shop-dev', 's1');
     expect(navigation.navigate).toHaveBeenCalledWith('Chat');
   });
 

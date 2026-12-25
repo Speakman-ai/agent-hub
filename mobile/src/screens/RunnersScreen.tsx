@@ -56,7 +56,7 @@ const SETUP_SCREENS: Record<FinalizeQaSetupPage, string> = {
 };
 export default function RunnersScreen({ route, navigation }: any) {
   const { projectId, project: routeProject } = route.params || {};
-  const { setActiveAgentId, setActiveSessionId } = useApp();
+  const { handleOpenHandoffSession, setActiveSessionId } = useApp();
   const [project, setProject] = useState<any>(routeProject);
   const [ciTests, setCiTests] = useState<any[] | null>(null);
   const [runs, setRuns] = useState<any[]>([]);
@@ -131,8 +131,8 @@ export default function RunnersScreen({ route, navigation }: any) {
   const openSetupPage = (page: FinalizeQaSetupPage) =>
     navigation.navigate(SETUP_SCREENS[page], { projectId, project });
   const openSession = ({ sessionId, agentId }: { sessionId: string; agentId?: string }) => {
-    if (agentId) setActiveAgentId(agentId);
-    setActiveSessionId(sessionId);
+    if (agentId) handleOpenHandoffSession(agentId, sessionId);
+    else setActiveSessionId(sessionId);
     navigation.navigate('Chat');
   };
   const openDetail = async (run: any) => {
