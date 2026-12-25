@@ -855,6 +855,7 @@ describe('useFinalizeRun — helpers', () => {
 
   it('describeRunPhase distinguishes running-checks from generic running', () => {
     expect(describeRunPhase('running', 'tasks')).toBe('running checks');
+    expect(describeRunPhase('running', 'qa')).toBe('running QA');
     expect(describeRunPhase('running', 'rebase')).toBe('running');
     expect(describeRunPhase('dispatching')).toBe('awaiting fix');
     expect(describeRunPhase('stalled_no_response')).toBe('stalled');

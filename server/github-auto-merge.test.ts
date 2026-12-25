@@ -77,8 +77,8 @@ describe('mergeOrEnableGithubAutoMerge', () => {
 
     expect(outcome.merged).toBe(true);
     expect(calls).toEqual([
-      ['pr', 'view', PR, '--json', 'statusCheckRollup'],
-      ['pr', 'view', PR, '--json', 'statusCheckRollup'],
+      ['pr', 'view', PR, '--json', 'headRefOid,statusCheckRollup'],
+      ['pr', 'view', PR, '--json', 'headRefOid,statusCheckRollup'],
       ['pr', 'merge', '--squash', PR],
     ]);
   });
@@ -150,7 +150,7 @@ describe('mergeOrEnableGithubAutoMerge', () => {
       note: `merged ${PR} (--squash; GitHub checks not configured)`,
     });
     expect(calls).toEqual([
-      ['pr', 'view', PR, '--json', 'statusCheckRollup'],
+      ['pr', 'view', PR, '--json', 'headRefOid,statusCheckRollup'],
       ['pr', 'merge', '--squash', PR],
     ]);
   });
@@ -171,7 +171,7 @@ describe('mergeOrEnableGithubAutoMerge', () => {
     expect(outcome.merged).toBe(false);
     expect(outcome.autoEnabled).toBe(true);
     expect(calls).toEqual([
-      ['pr', 'view', PR, '--json', 'statusCheckRollup'],
+      ['pr', 'view', PR, '--json', 'headRefOid,statusCheckRollup'],
       ['pr', 'merge', '--squash', PR],
       ['pr', 'merge', '--auto', '--squash', PR],
     ]);
@@ -203,5 +203,66 @@ describe('mergeOrEnableGithubAutoMerge', () => {
       ['pr', 'merge', '--merge', PR],
       ['pr', 'merge', '--auto', '--merge', PR],
     ]);
+  });
+
+  describe('with a head guard', () => {
+    const PINNED = (sha: string) => [
+      'api',
+      '--method',
+      'PUT',
+      '--hostname',
+      'github.com',
+      'repos/acme/repo/pulls/42/merge',
+      '-f',
+      `sha=${sha}`,
+      '-f',
+      'merge_method=squash',
+    ];
+    /** `heads` answers each checks read in turn; the last one repeats. */
+    function gh(heads: string[], merge: () => void = () => {}) {
+      const writes: string[][] = [];
+      let reads = 0;
+      const runGh: GhRunner = async (args) => {
+        if (args[1] === 'view') {
+          const headRefOid = heads[Math.min(reads++, heads.length - 1)];
+          const pending = reads === 1 && { status: 'IN_PROGRESS', conclusion: null };
+          const statusCheckRollup = [{ ...PASSING_CHECK, ...pending }];
+          return { stdout: JSON.stringify({ headRefOid, statusCheckRollup }), stderr: '' };
+        }
+        writes.push(args);
+        merge();
+        return { stdout: '{}', stderr: '' };
+      };
+      return { runGh, writes };
+    }
+    const guard = () => (sha: string) => (sha === 'good' ? null : `QA failed for ${sha}`);
+
+    it('merges exactly the commit the guard accepted', async () => {
+      const { runGh, writes } = gh(['good']);
+      const out = await mergeOrEnableGithubAutoMerge(PR, runGh, '--squash', {
+        ...FAST_WAIT,
+        headGuard: guard,
+      });
+      expect(out).toMatchObject({ merged: true, autoEnabled: false });
+      expect(writes).toEqual([PINNED('good')]);
+    });
+
+    it('judges the head that replaced the first one during the checks wait', async () => {
+      const { runGh, writes } = gh(['good', 'newer']);
+      await expect(
+        mergeOrEnableGithubAutoMerge(PR, runGh, '--squash', { ...FAST_WAIT, headGuard: guard }),
+      ).rejects.toThrow('QA failed for newer');
+      expect(writes).toEqual([]);
+    });
+
+    it('never falls back to native auto-merge when the pinned merge is refused', async () => {
+      const { runGh, writes } = gh(['good'], () => {
+        throw new Error('HTTP 409: Head branch was modified');
+      });
+      await expect(
+        mergeOrEnableGithubAutoMerge(PR, runGh, '--squash', { ...FAST_WAIT, headGuard: guard }),
+      ).rejects.toThrow('409');
+      expect(writes).toEqual([PINNED('good')]);
+    });
   });
 });

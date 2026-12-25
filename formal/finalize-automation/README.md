@@ -43,6 +43,11 @@ native (Hub-hosted) PR:
   resolve session's turns error and clear on their own (`rErr`); the hook judges the turn error
   of whichever session pushed the live head.
 
+- required Finalize QA (`finalize/qa-phase.ts`, `finalize/qa-outcome.ts`): a run parks with an
+  outcome that either lets automation go on or holds it back (`qaHeld`). Auto-push reads it, and so
+  does the land guard of every automated merge, for the commit that lands. A person's Push does
+  not, so a held commit can still become the PR head.
+
 Concurrently with all of that: the session commits (also from an errored turn's tail), turns end
 clean or errored, a person pushes the branch or Update branch moves the PR head, push CI finishes
 for any head in any order and fires the checks-passed hook, and a person arms auto-merge.
@@ -62,10 +67,11 @@ of runs that are no longer active, so its effect on a live run is an infra failu
 | `ReapedRunNeverStrandsCard`        | A card In Progress whose runs are all finished (none active or parked) always has a comment saying how the last one ended                                                                                         |
 | `NoAutoPushPastDispute`            | Automation never pushes a head whose review ended in an upheld dispute. Only a person's re-run of that head, which the model tracks, may lead to a push                                                           |
 | `NoAutoPushOfReapedRun`            | Automation never pushes a run the stuck-run reaper ended, even after that run's own orchestrator wakes up and tries to park it                                                                                    |
+| `RequiredQaNeverBypassed`          | When a project requires Finalize QA, automation never pushes a run whose QA outcome holds it back, and never merges a commit that only such runs published. A person's Push and Merge clicks are not automation   |
 | `MergeIntentPreserved`             | An automated merge an Auto Merge PR is owed is never dropped: not by a resolve push, and not by a Hub restart while it is queued, in flight, or waiting on the PR head's checks. It still passes every gate above |
 
-`NoMergeWithFailedOrPendingChecks`, `NoMergeAfterErroredTurn`, `NoAutoPushPastDispute` and
-`NoAutoPushOfReapedRun` are checked at the moment the merge or push happens, through history flags, because the board state
+`NoMergeWithFailedOrPendingChecks`, `NoMergeAfterErroredTurn`, `NoAutoPushPastDispute`,
+`NoAutoPushOfReapedRun` and `RequiredQaNeverBypassed` are checked at the moment the merge or push happens, through history flags, because the board state
 can change legally afterwards.
 
 ### Exceptions the code intends
@@ -74,6 +80,8 @@ can change legally afterwards.
   turn-error page: "Manual Finalize routes do NOT consult the flag"). A Merge click, a Push
   click, and a PR a person armed are not automated merges for `NoMergeAfterErroredTurn`. They
   still go through branch protection, so `NoMergeWithFailedOrPendingChecks` applies to them.
+- **A PR a person armed counts as automation for `RequiredQaNeverBypassed`.** Arming is not a look
+  at the QA result, and it also covers commits pushed later. The person's Merge click still works.
 - **A person's re-run after a dispute.** A dispute stops the run "and a human decides"; clicking
   Finalize again is that decision. Runs carry who started them, and infra retries and boot
   re-triggers inherit it.
@@ -105,6 +113,9 @@ three models, takes about 80 s with `FORMAL_TLC_WORKERS=2`.
 | ------------------------------------------ | -------------------------------------------------------- | ---------------------------------- | --------------- | ----- | --------- |
 | `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 834,568         | 20    | 13 s      |
 | `FinalizeAutomation.resolve.cfg`           | Auto-resolve on; 1 commit, 2 runs, 1 restart, no infra   | pass                               | 276,644         | 21    | 5 s       |
+| `FinalizeAutomation.qa.cfg`                | Required QA; 2 commits, 2 runs, 1 restart, no infra      | pass                               | 196,328         | 18    | 4 s       |
+| `no-qa-push-gate.expect-fail`              | Mutation: auto-push ignores the QA outcome               | `RequiredQaNeverBypassed`          | 66              | 4     | < 1 s     |
+| `no-qa-land-guard.expect-fail`             | Mutation: automated merges ignore the QA outcome         | `RequiredQaNeverBypassed`          | 2,111           | 7     | < 1 s     |
 | `restart-drops-merge.expect-fail`          | `BootRecoversMerge = FALSE`: before the fix              | `MergeIntentPreserved`             | 79              | 5     | < 1 s     |
 | `restart-strands-checks.expect-fail`       | `BootRerunsChecks = FALSE`: before the fix               | `MergeIntentPreserved`             | 410             | 7     | < 1 s     |
 | `resolve-drops-intent.expect-fail`         | `ResolveKeepsIntent = FALSE`: before the fix             | `MergeIntentPreserved`             | 1,081           | 8     | < 1 s     |
@@ -135,7 +146,8 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
 `BootNotifiesCard`,
 `RestartMidMerge`, `MergeIntent`, `ReapIsTerminal`, `ResolveKeepsIntent`,
 `HookGuardsHeadSession`, `BootRecoversMerge`, `BootRerunsChecks`, and the `AutoResolve` scope switch) and mutations (`ChecksGate`, `TurnErrorGate`, `AutoStartReusesTerminal`,
-`RestartInheritsStarter`).
+`RestartInheritsStarter`, `QaPushGate`, `QaLandGuard`). `QaRequired` is a scope switch: it is on only in
+`FinalizeAutomation.qa.cfg`, where infra retries are off to keep the state space small.
 
 ### What the model leaves out
 
@@ -148,7 +160,8 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
   before `git update-ref`; a turn that errors while that one git process runs still merges.
   Closing that needs the session's chat to wait on the merge, which it does not.
 - **GitHub-hosted PRs.** `gh pr merge` and GitHub's own auto-merge enforce branch protection on
-  GitHub's side; only native PRs are modeled.
+  GitHub's side; only native PRs are modeled. With required QA the GitHub merge asks the same
+  land guard about the live head and is pinned to it (`github-auto-merge.ts`), with tests of its own.
 - **The landing lock and base drift.** Base-drift merge checks are folded into "checks pending"
   for the head: a merge blocked on them looks the same to every invariant here.
 - **Auto-resolve together with infra retries.** With every feature on, the state space ran
@@ -164,6 +177,11 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
   re-run the same way but is not modelled: no merge waits on it.
 - **The resolve session's runs.** Abstracted to one validated head `R`: its review, checks,
   disputes and infra retries are the same code as the original session's and are covered there.
+- **How a QA outcome comes about.** The model only knows whether it holds automation back. That it
+  is stored for the commit that parks, before the run parks, that a pass kept over a rebase needs
+  an unchanged branch diff, and that every way out tears the environment down are covered by
+  `server/finalize/qa-phase.test.ts`. `server/finalize-automation-gates-conformance.test.ts` drives
+  the real gates over every stored outcome.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
   The parked-run sweep, the restart limit and the parked notice are liveness aids and are covered
   by `server/finalize/automation-runner-parked-run.test.ts`.

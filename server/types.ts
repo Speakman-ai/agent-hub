@@ -1883,6 +1883,12 @@ export interface FinalizeRunRow {
    */
   flake_recovered_jobs: string | null;
   /**
+   * JSON `FinalizeQaOutcome` (`shared/utils/finalizeQa.ts`) of the QA stage.
+   * NULL when the project had Finalize QA off. In required mode it decides
+   * whether automation may push or merge (see `finalize/qa-outcome.ts`).
+   */
+  qa_outcome?: string | null;
+  /**
    * JSON {@link import('./finalize/default-branch-health.js').InheritedFailures}
    * when the run's only failures were instances already failing on the default
    * branch at its base. NULL otherwise (absent on rows read before the column).
@@ -1968,7 +1974,7 @@ export type FinalizeRunStatus =
   | 'disputed';
 
 /** Phase codes — UI surfaces these; some collapse onto the same status. */
-export type FinalizeRunPhase = 'rebase' | 'review' | 'tasks' | 'dispatching' | 'push';
+export type FinalizeRunPhase = 'rebase' | 'review' | 'tasks' | 'qa' | 'dispatching' | 'push';
 
 /**
  * Per-step CI task state persisted for the checks panel. `not_selected` is a
@@ -3352,8 +3358,8 @@ export interface Stmts {
   listPushedFinalizeRunsByPrUrl: Stmt;
   /** Params: (sha, run_id). */
   setFinalizeRunPushedHeadSha: Stmt;
-  /** Sessions whose runs published a commit. Params: (project_id, sha). */
-  listSessionsByPushedHeadSha: Stmt;
+  /** Runs with a session that published a commit. Params: (project_id, sha). */
+  listFinalizeRunsByPushedHeadSha: Stmt;
   /** Also assigns the next pushed_seq. Params: (level, run_id). */
   setFinalizeRunPushedAutomationLevel: Stmt;
   upsertFinalizeRunStep: Stmt;

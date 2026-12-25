@@ -29,6 +29,7 @@
  * crashing) are surfaced by the orchestrator's I/O layer, not here.
  */
 
+import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import type { ReviewerVerdict } from './reviewer-dispatch.js';
 
 // Public types
@@ -194,4 +195,68 @@ export function isPushGatePass(
   outcome: PushGateOutcome,
 ): outcome is { kind: 'pass'; validatedHeadSha: string } {
   return outcome.kind === 'pass';
+}
+
+export type QaGateOutcome =
+  | { kind: 'pass' }
+  | {
+      kind: 'refuse';
+      refusalCode: 'qa_missing' | 'qa_other_commit' | 'qa_failed' | 'qa_not_verified';
+      /** Completes "automation withheld: ...". */
+      detail: string;
+    };
+
+/** Skip codes that say QA could not be decided, not that the setup rules it out. */
+const UNDECIDED_SKIPS: ReadonlySet<string> = new Set([
+  'preview_config_unreadable',
+  // The run had no checks phase; its checks run holds the QA result.
+  'review_only_run',
+]);
+
+/**
+ * Whether automation may ship `headSha` as far as Finalize QA is concerned.
+ * Anything short of a stored result for exactly that commit refuses. A pass
+ * kept over a rebase was stored for the new commit when the stage kept it.
+ *
+ * Not part of {@link evaluatePushGate}: a person's push never consults it.
+ */
+export function evaluateQaPushGate(input: {
+  required: boolean;
+  outcome: FinalizeQaOutcome | null;
+  headSha: string;
+}): QaGateOutcome {
+  const { outcome, headSha } = input;
+  if (!input.required) return { kind: 'pass' };
+  if (!outcome) {
+    return {
+      kind: 'refuse',
+      refusalCode: 'qa_missing',
+      detail: 'QA is required and this commit has no QA result',
+    };
+  }
+  if (outcome.headSha !== headSha) {
+    return {
+      kind: 'refuse',
+      refusalCode: 'qa_other_commit',
+      detail: `the QA result is for ${outcome.headSha.slice(0, 12)}, not ${headSha.slice(0, 12)}`,
+    };
+  }
+  const why = outcome.reason ? `: ${outcome.reason.replace(/\.$/, '')}` : '';
+  switch (outcome.status) {
+    case 'passed':
+    case 'nothing_to_test':
+      return { kind: 'pass' };
+    case 'skipped':
+      if (outcome.reasonCode && !UNDECIDED_SKIPS.has(outcome.reasonCode)) return { kind: 'pass' };
+      break;
+    case 'failed':
+      return { kind: 'refuse', refusalCode: 'qa_failed', detail: `QA failed${why}` };
+    case 'not_verified':
+      break;
+  }
+  return {
+    kind: 'refuse',
+    refusalCode: 'qa_not_verified',
+    detail: `QA could not verify this commit${why}`,
+  };
 }

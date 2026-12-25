@@ -21,7 +21,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { evaluatePushGate, isPushGatePass } from './push-gate.js';
+import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import { evaluatePushGate, evaluateQaPushGate, isPushGatePass } from './push-gate.js';
 import type { PushGateInputs } from './push-gate.js';
 
 const baseInputs: PushGateInputs = {
@@ -311,5 +312,51 @@ describe('evaluatePushGate — purity', () => {
     const c = evaluatePushGate(inputs);
     expect(a).toEqual(b);
     expect(b).toEqual(c);
+  });
+});
+
+describe('evaluateQaPushGate', () => {
+  const outcome = (over: Partial<FinalizeQaOutcome> = {}): FinalizeQaOutcome => ({
+    status: 'passed',
+    mode: 'required',
+    headSha: 'h1',
+    testedHeadSha: 'h1',
+    testedBaseSha: 'b',
+    reasonCode: null,
+    reason: null,
+    planId: null,
+    qaRunId: null,
+    environmentId: null,
+    round: 1,
+    recordedAt: 1,
+    ...over,
+  });
+  const gate = (o: FinalizeQaOutcome | null, required = true, headSha = 'h1') => {
+    const g = evaluateQaPushGate({ required, outcome: o, headSha });
+    return g.kind === 'pass' ? 'pass' : g.refusalCode;
+  };
+
+  it.each([
+    ['a pass', outcome(), 'pass'],
+    ['nothing to test', outcome({ status: 'nothing_to_test' }), 'pass'],
+    ['a configuration skip', outcome({ status: 'skipped', reasonCode: 'no_qa_agent' }), 'pass'],
+    ['a skip without a reason', outcome({ status: 'skipped' }), 'qa_not_verified'],
+    [
+      'unreadable preview settings',
+      outcome({ status: 'skipped', reasonCode: 'preview_config_unreadable' }),
+      'qa_not_verified',
+    ],
+    [
+      'a run without a checks phase',
+      outcome({ status: 'skipped', reasonCode: 'review_only_run' }),
+      'qa_not_verified',
+    ],
+    ['a failure', outcome({ status: 'failed' }), 'qa_failed'],
+    ['not verified', outcome({ status: 'not_verified' }), 'qa_not_verified'],
+    ['no result', null, 'qa_missing'],
+    ['a pass for another commit', outcome({ headSha: 'h0' }), 'qa_other_commit'],
+  ])('%s', (_name, o, expected) => {
+    expect(gate(o)).toBe(expected);
+    expect(gate(o, false)).toBe('pass');
   });
 });

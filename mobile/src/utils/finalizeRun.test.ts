@@ -115,6 +115,9 @@ describe('describeRunPhase', () => {
     it('returns "running checks" when phase === "tasks"', () => {
       expect(describeRunPhase('running', 'tasks')).toBe('running checks');
     });
+    it('names the QA phase', () => {
+      expect(describeRunPhase('running', 'qa')).toBe('running QA');
+    });
     it('returns "running" when phase is any other value', () => {
       expect(describeRunPhase('running', null)).toBe('running');
       expect(describeRunPhase('running', undefined)).toBe('running');

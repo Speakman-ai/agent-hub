@@ -20,7 +20,8 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   const inFlight = isFinalizeInFlight(status);
   // Active checks phase: status is `running` and we're in (or have rows for)
   // the tasks phase.
-  const inChecksPhase = status === 'running' && (phase === 'tasks' || steps.length > 0);
+  const inChecksPhase =
+    status === 'running' && phase !== 'qa' && (phase === 'tasks' || steps.length > 0);
   // `awaitingChecksFix` (from the hook) is true only while a fix is being
   // dispatched for a *failed checks round* — i.e. the run entered
   // `dispatching` from the `tasks` phase. Without this the box would vanish

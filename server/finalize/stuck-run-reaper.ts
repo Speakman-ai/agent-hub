@@ -25,12 +25,14 @@
  *     legitimately slow 15-min e2e shard);
  *   - a run with no `queued` steps has no stranded work → never touched (covers
  *     between-phase gaps and the done-but-pushing tail);
+ *   - a registered run in its QA stage is waiting on an environment and an
+ *     agent, both with their own limits (`qa-phase.ts`) → never touched;
  *   - an UNREGISTERED run (no live orchestrator in this single-process Hub) is
  *     reaped once idle past the short `orphanIdleMs`;
  *   - a still-REGISTERED run is only reaped past the much larger `hungIdleMs`
  *     backstop, so a run merely waiting on fleet capacity is never reaped.
  */
-import type { BroadcastFn, FinalizeRunStatus, Stmts } from '../types.js';
+import type { BroadcastFn, FinalizeRunPhase, FinalizeRunStatus, Stmts } from '../types.js';
 import type { InterruptedFinalizeRun } from './boot-retrigger.js';
 import { isFinalizeRunLive, abortFinalizeRunInProcess } from './run-abort-registry.js';
 
@@ -59,6 +61,7 @@ export const REAPABLE_RUN_STATUS = 'running';
 export interface RuntimeStuckRunCandidate {
   id: string;
   status: FinalizeRunStatus;
+  phase?: FinalizeRunPhase | null;
   session_id: string | null;
   card_id: string | null;
   project_id: string | null;
@@ -121,12 +124,15 @@ export function classifyRuntimeStuckRun(
   if (c.running_steps > 0) return null;
   // No stranded work — not a stall (between phases, or finishing/pushing).
   if (c.queued_steps <= 0) return null;
+  const live = opts.isLive(c.id);
+  // A leftover queued step must not make a long QA stage look hung.
+  if (c.phase === 'qa' && live) return null;
   const idleMs = opts.nowMs - c.last_activity_ms;
   // Clock skew / a row stamped in the future: treat as not-yet-idle.
   if (idleMs < 0) return null;
   // Unregistered → orphaned (short window). Still-registered → hung (high
   // backstop), so a run merely waiting on fleet capacity is never reaped.
-  const reason: StuckRunReason = opts.isLive(c.id) ? 'hung' : 'orphaned';
+  const reason: StuckRunReason = live ? 'hung' : 'orphaned';
   return idleMs >= idleThresholdForReason(reason, opts.config) ? reason : null;
 }
 

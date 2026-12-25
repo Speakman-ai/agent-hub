@@ -40,11 +40,14 @@ CONSTANTS
     HookGuardsHeadSession,     \* the checks-passed retry's land guard reads the head's session at land time
     BootRecoversMerge,         \* boot retries the merge of an Auto Merge PR whose head automation pushed
     BootRerunsChecks,          \* boot re-runs push/PR CI the restart interrupted on the PR head
+    QaRequired,                \* the project requires Finalize QA, so a parked run may be held back
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
     AutoStartReusesTerminal,   \* agent_block kickoff reuses a finished run for the head
-    RestartInheritsStarter     \* a restart of a parked run keeps who started that run
+    RestartInheritsStarter,    \* a restart of a parked run keeps who started that run
+    QaPushGate,                \* auto-push reads the run's stored QA outcome
+    QaLandGuard                \* automated merges read it for the commit that lands
 
 Heads == 1..MaxHead
 \* The resolve session's rebased head: a commit the original session never made.
@@ -87,12 +90,15 @@ VARIABLES
     rErr,        \* the resolve session's last_turn_error is set
     rapc,        \* the resolve session's auto-push: "idle" | "pushed" (merge not yet attempted)
     dropped,     \* history: a resolve push of an Auto Merge PR left no merge to follow it
-    hookSeen     \* PR head when the checks-passed retry bound its land guard
+    hookSeen,    \* PR head when the checks-passed retry bound its land guard
+    qaHeld,      \* runs that parked with a QA outcome that holds automation back
+    qaBypass     \* history: automation pushed or merged what required QA held back
 
 vars == <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
           apc, hook, mpc, mhead, mergeCount, badMerge, errMerge, disputePush,
           col, silent, restarts, intent, zombies, revived, reapPush,
-          stale, rs, rErr, rapc, dropped, hookSeen>>
+          stale, rs, rErr, rapc, dropped, hookSeen, qaHeld, qaBypass>>
+qaVars == <<qaHeld, qaBypass>>
 resolveVars == <<stale, rs, rErr, rapc, dropped, hookSeen>>
 reapVars == <<zombies, revived, reapPush>>
 mergeVars == <<mpc, mhead, mergeCount, badMerge, errMerge, intent>>
@@ -106,6 +112,11 @@ Disputed(h) == \E r \in Used : runs[r].h = h /\ runs[r].st = "disputed"
 \* Which merges the turn-error gate is about: everything but a person's click
 \* and a PR a person armed.
 Automated(a) == a \in {"auto", "hook", "resolve"} \/ (a = "armed" /\ armed = "auto")
+\* A Finalize run published the head, and none that did has a QA outcome that
+\* lets automation go on. A head no run published was never up for QA.
+QaWithheld(h) ==
+    LET published == {r \in Used : runs[r].h = h /\ runs[r].st = "pushed"}
+    IN published # {} /\ published \subseteq qaHeld
 \* The turn error of the session whose push produced the PR head.
 HeadErr == IF prHead = R THEN rErr ELSE turnErr
 \* prAuto for an automated push. Only Restart reads prAuto, so once no restart
@@ -239,6 +250,9 @@ Push(r) ==
 AutoPush ==
     LET r == nRuns IN
     /\ nRuns > 0
+    /\ (QaPushGate => r \notin qaHeld)
+    /\ qaBypass' = (qaBypass \/ r \in qaHeld)
+    /\ UNCHANGED qaHeld
     /\ runs[r].st = "ready"
     /\ (TurnErrorGate => ~turnErr)
     /\ apc = "idle"
@@ -250,7 +264,7 @@ AutoPush ==
     /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, hook, mergeVars, restarts, zombies,
                    revived>>
 
-\* A person clicks Push: overrides the turn-error and flake gates.
+\* A person clicks Push: overrides the turn-error, flake and QA gates.
 HumanPush ==
     LET r == nRuns IN
     /\ nRuns > 0
@@ -397,14 +411,17 @@ Land(a) ==
     /\ mpc[a] = "gated"
     /\ IF branchGone \/ (PinMergeHead /\ prHead # mhead[a])
           \/ (LandRechecksTurnError /\ Guarded(a) /\ LandErr(a, hookSeen))
+          \/ (QaLandGuard /\ a # "human" /\ QaWithheld(prHead))
        THEN /\ mpc' = [mpc EXCEPT ![a] = "idle"]     \* missing_ref / head_moved / refused
-            /\ UNCHANGED <<mergeCount, badMerge, errMerge, intent>>
+            /\ UNCHANGED <<mergeCount, badMerge, errMerge, intent, qaBypass>>
        ELSE /\ mpc' = [mpc EXCEPT ![a] = "landed"]
             /\ mergeCount' = [mergeCount EXCEPT ![prHead] = IF @ < 2 THEN @ + 1 ELSE 2]
             /\ badMerge' = (badMerge \/ ~ChecksOK(prHead))
             /\ errMerge' = (errMerge \/ (Automated(a) /\ HeadErr))
             /\ intent' = IF MergeIntent THEN prHead ELSE intent
-    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
+            \* A PR a person armed counts too: arming is not a look at the result.
+            /\ qaBypass' = (qaBypass \/ (a # "human" /\ QaWithheld(prHead)))
+    /\ UNCHANGED <<qaHeld, head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
                    apc, hook, disputePush, col, silent, restarts>>
     /\ mhead' = [mhead EXCEPT ![a] = 0]
 
@@ -618,6 +635,15 @@ Init ==
     /\ rapc = "idle"
     /\ dropped = FALSE
     /\ hookSeen = 0
+    /\ qaHeld = {}
+    /\ qaBypass = FALSE
+
+\* qa-phase.ts stores the outcome before the run parks. Which one it is does
+\* not matter here, only whether it holds automation back.
+QaJudges ==
+    LET parked == {r \in Used : runs[r].st # "ready" /\ runs'[r].st = "ready"}
+    IN /\ qaHeld' \in IF QaRequired THEN {qaHeld, qaHeld \cup parked} ELSE {qaHeld}
+       /\ UNCHANGED qaBypass
 
 \* Actions that never touch the reaped-orchestrator bookkeeping.
 Other ==
@@ -629,19 +655,19 @@ Other ==
     \/ HumanPush \/ ExternalPush \/ HumanArm
     \/ \E h \in AllHeads : CheckDone(h)
     \/ \E a \in Actors : MergeGate(a)
-    \/ \E a \in Actors : Land(a)
     \/ \E a \in Actors : Settle(a)
     \/ TurnClean \/ TurnError \/ Commit \/ Reconcile
 
 Next ==
-    \/ Other /\ UNCHANGED reapVars /\ UNCHANGED resolveVars
-    \/ (\E r \in Used : Reap(r) \/ ReapedRunWakes(r)) /\ UNCHANGED resolveVars
+    \/ Other /\ UNCHANGED reapVars /\ UNCHANGED resolveVars /\ QaJudges
+    \/ (\E r \in Used : Reap(r) \/ ReapedRunWakes(r)) /\ UNCHANGED resolveVars /\ QaJudges
     \/ AutoPush /\ UNCHANGED resolveVars
-    \/ \E a \in Actors : SessionCheck(a) /\ UNCHANGED reapVars
-    \/ Restart
-    \/ (BaseMoves \/ ResolveStart \/ ResolveTurn) /\ NoSharedChange /\ UNCHANGED reapVars
-    \/ ResolveReady /\ ResolveValidates /\ UNCHANGED reapVars
-    \/ ResolvePush /\ ResolvePushes /\ UNCHANGED reapVars
+    \/ (\E a \in Actors : Land(a)) /\ UNCHANGED reapVars /\ UNCHANGED resolveVars
+    \/ (\E a \in Actors : SessionCheck(a)) /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+    \/ Restart /\ UNCHANGED qaVars
+    \/ (BaseMoves \/ ResolveStart \/ ResolveTurn) /\ NoSharedChange /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+    \/ ResolveReady /\ ResolveValidates /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+    \/ ResolvePush /\ ResolvePushes /\ UNCHANGED reapVars /\ UNCHANGED qaVars
 
 Spec == Init /\ [][Next]_vars
 
@@ -666,6 +692,7 @@ TypeOK ==
     /\ rs \in {"none", "working", "ready", "pushed"}
     /\ rapc \in {"idle", "pushed"}
     /\ zombies \subseteq RunIds /\ revived \subseteq RunIds /\ reapPush \in BOOLEAN
+    /\ qaHeld \subseteq RunIds /\ qaBypass \in BOOLEAN
 
 \* NoMergeWithFailedOrPendingChecks: an automated merge never lands while
 \* checks on the head it merges are failed or still pending.
@@ -694,6 +721,10 @@ NoAutoPushPastDispute == ~disputePush
 \* The reap already re-triggered the head; the reaped run's own orchestrator
 \* waking up later must not park it again for auto-push.
 NoAutoPushOfReapedRun == ~reapPush
+
+\* RequiredQaNeverBypassed: automation never pushes a run whose required QA
+\* held it back, and never merges a commit only such runs published.
+RequiredQaNeverBypassed == ~qaBypass
 
 \* MergeIntentPreserved: an automated merge an Auto Merge PR is owed is
 \* never dropped.

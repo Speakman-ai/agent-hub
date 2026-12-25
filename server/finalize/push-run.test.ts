@@ -1278,6 +1278,44 @@ describe('runFinalizePush base drift', () => {
   });
 });
 
+describe('runFinalizePush and required QA', () => {
+  const qa = (status: string, headSha = 'abc123') =>
+    JSON.stringify({ status, mode: 'required', headSha, reason: 'Two cases failed.' });
+  const push = async (qa_outcome: string | null, automated: boolean) => {
+    const { deps } = makeDeps();
+    const run = { ...baseRun(), validated_head_sha: 'abc123', qa_outcome };
+    deps.stmts.getFinalizeRun = { get: vi.fn(() => run) } as never;
+    (deps.stmts.claimFinalizeRunPush.run as ReturnType<typeof vi.fn>).mockReturnValue({
+      changes: 1,
+    });
+    const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/1' });
+    const outcome = await runFinalizePush({
+      deps: deps as never,
+      project: { ...project, finalizeQa: { mode: 'required' } } as Project,
+      run,
+      card,
+      session,
+      automated,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      pushAndCreatePr,
+    });
+    return { error: outcome.ok ? null : outcome.error, pushed: pushAndCreatePr.mock.calls.length };
+  };
+
+  it.each([
+    ['failed', qa('failed')],
+    ['missing', null],
+    ['for another commit', qa('passed', 'older')],
+  ])('refuses automation, never a person, when the result is %s', async (_why, stored) => {
+    expect(await push(stored, true)).toEqual({ error: 'qa_withheld', pushed: 0 });
+    expect(await push(stored, false)).toEqual({ error: null, pushed: 1 });
+  });
+
+  it('lets automation push a pass for this commit', async () => {
+    expect(await push(qa('passed'), true)).toEqual({ error: null, pushed: 1 });
+  });
+});
+
 describe('runFinalizePush landing lock', () => {
   /** Lock statements whose (project, base) key is already held by another run. */
   function heldLockStmts(holder: string) {

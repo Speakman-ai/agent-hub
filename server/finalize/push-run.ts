@@ -68,6 +68,7 @@ import {
   type GitRunner,
 } from './base-drift.js';
 import { resolveBaseDriftPolicy } from './base-drift-policy.js';
+import { qaRefusesAutomatedPush } from './qa-outcome.js';
 import {
   acquirePushLock,
   PUSH_LOCK_BUSY_ERROR,
@@ -981,6 +982,19 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
         };
       }
       validatedHeadSha = gate.validatedHeadSha;
+    }
+    // Every automated push comes through here, so this is where a result that
+    // changed since the caller looked, or a new caller, is caught.
+    if (args.automated) {
+      const withheld = qaRefusesAutomatedPush(
+        deps.stmts as Stmts,
+        project,
+        (deps.stmts.getFinalizeRun.get(run.id) as FinalizeRunRow | undefined) ?? run,
+        validatedHeadSha,
+      );
+      if (withheld) {
+        return { ok: false, httpStatus: 409, error: 'qa_withheld', message: withheld };
+      }
     }
 
     // The base can move between parking at ready_to_push and this push — that

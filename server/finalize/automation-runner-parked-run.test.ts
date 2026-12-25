@@ -29,6 +29,12 @@ vi.mock('./resolve-base-branch.js', () => ({
   resolveFinalizeBaseBranchForCard: async () => 'main',
   resolveFinalizeGateBase: () => 'main',
 }));
+let worktreeHead = 'validated';
+vi.mock('../session-worktree-io.js', () => ({
+  sessionWorktreeIoFor: async () => ({
+    git: async () => ({ exitCode: 0, stdout: `${worktreeHead}\n`, stderr: '' }),
+  }),
+}));
 const acquirePushLock = vi.fn();
 vi.mock('./push-lock.js', async (importActual) => {
   const actual = await importActual<typeof import('./push-lock.js')>();
@@ -419,5 +425,41 @@ describe('parked-run sweep', () => {
     expect(runFinalizePush).toHaveBeenCalledTimes(1);
     await sweepParkedFinalizeRuns(PARKED_AT + 3 * 60_000 + 61_000);
     expect(runFinalizePush).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a parked run whose required QA did not pass', () => {
+  beforeEach(() => {
+    worktreeHead = 'validated';
+    run = {
+      ...run,
+      validated_head_sha: 'validated',
+      qa_outcome: JSON.stringify({
+        status: 'failed',
+        mode: 'required',
+        headSha: 'validated',
+        reason: '1 of 2 cases failed: Pay.',
+      }),
+    };
+    wire();
+  });
+
+  it('waits for a person, and says why once', async () => {
+    const later = PARKED_AT + NOTICE_AFTER + 60_000;
+    const [swept] = await sweepParkedFinalizeRuns(later);
+    expect(swept).toMatchObject({ outcome: { kind: 'blocked' }, noticed: true });
+    expect(messages.at(-1)!.content).toContain('QA failed: 1 of 2 cases failed: Pay');
+    expect(runFinalizePush).not.toHaveBeenCalled();
+    expect(startFinalizeRunBackground).not.toHaveBeenCalled();
+  });
+
+  it('starts over once the session committed something new', async () => {
+    worktreeHead = 'fixed';
+    startFinalizeRunBackground.mockResolvedValue({ ok: true, runId: 'run-new', status: 'queued' });
+    expect(await autoPushReadyFinalizeRun({ sessionId: session.id, runId: run.id })).toEqual({
+      kind: 'restarted',
+      runId: 'run-new',
+    });
+    expect(runFinalizePush).not.toHaveBeenCalled();
   });
 });

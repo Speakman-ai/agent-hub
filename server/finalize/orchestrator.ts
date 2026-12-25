@@ -12,6 +12,7 @@
  *   §3 phase 3  reviewer         → `./reviewer-dispatch.ts`
  *   §3 phase 4  tasks            → `./step-runner.ts`
  *   §3 phase 5  combined gate    → this file
+ *               QA               → `./qa-phase.ts`
  *   §3 phase 6  fix dispatch     → `./fix-dispatch.ts`
  *   §3 phase 7  push gate        → this file (head_sha invariant)
  *   §3 phase 8  push             → injected `pushAndCreatePr` dep
@@ -121,6 +122,13 @@ import type {
   TurnEndSubscriber,
 } from './fix-dispatch.js';
 import { evaluatePushGate } from './push-gate.js';
+import {
+  describeFinalizeQaOutcome,
+  type FinalizeQa,
+  type FinalizeQaContext,
+  type FinalizeQaRoundResult,
+  type FinalizeQaStage,
+} from './qa-phase.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
 import { isInterruptedFinalizeRun } from './terminal-statuses.js';
 import type { CardLifecycle } from './card-lifecycle.js';
@@ -672,6 +680,11 @@ export interface OrchestratorDeps {
   fileLateFindingFollowUps?: (
     args: FileLateFindingFollowUpsArgs,
   ) => Promise<FinalizeFollowUpCard[]>;
+  /**
+   * The QA stage (`qa-phase.ts`), or null when the project has it off. Called
+   * once, before the run first awaits. Tests that omit it run without QA.
+   */
+  beginQa?: (ctx: FinalizeQaContext) => FinalizeQa | null;
   /** End-of-run summary writer. Tests inject a stub to avoid git + LLM calls. */
   emitRunSummary?: typeof emitFinalizeRunSummary;
   /** Override the active-time budget cap (seconds). Defaults to {@link FINALIZE_BUDGET_SECONDS}. */
@@ -798,6 +811,14 @@ export async function runFinalize(
   opts: OrchestratorOptions,
 ): Promise<OrchestratorOutcome> {
   const log = deps.log ?? ((msg: string) => console.warn(msg));
+  const finalizeQa =
+    deps.beginQa?.({
+      project: opts.project,
+      runMode: opts.mode ?? 'full',
+      cardId: opts.card.id,
+      automated: opts.triggerSource === 'agent_block',
+      signal: opts.signal,
+    }) ?? null;
   // §3 decision trace gate. Default ON — one structured `[finalize-trace]`
   // line per phase transition lands in the same sink as error lines (PM2
   // logs in prod) so an operator debugging a "stuck" / "acting funny" run
@@ -1082,6 +1103,8 @@ export async function runFinalize(
   // runner's own layout check cannot see that. The retry chain runs inside this
   // one call, so the parent's entry is always here when the retry needs it.
   const attemptCiFingerprints = new Map<string, string>();
+  /** The running attempt's QA stage; `driveAttempt` ends it on every way out. */
+  let attemptQa: FinalizeQaStage | null = null;
   const driveAttemptInner = async (
     runId: string,
     retryOfRunId: string | null,
@@ -1185,6 +1208,9 @@ export async function runFinalize(
         log,
       );
     }
+
+    const qa = finalizeQa?.stageFor({ runId, sessionId, sourcePath: worktreePath }) ?? null;
+    attemptQa = qa;
 
     writeFinalizeRunStartedTimeline(orchestratorTimelineDeps(deps), {
       sessionId,
@@ -2163,6 +2189,15 @@ export async function runFinalize(
         );
       }
 
+      // QA's environment takes minutes to boot, so it starts next to the checks.
+      if (!reviewerChangesRequested) {
+        qa?.startRound({
+          round: loopCount,
+          headSha: headValidatedAgainst,
+          baseSha: baseValidatedAgainst,
+        });
+      }
+
       // When the reviewer requests changes, dispatch fixes first — do not
       // burn CI budget on code that is already known not mergeable. CI runs
       // only after a subsequent review pass returns `approved`.
@@ -2524,6 +2559,36 @@ export async function runFinalize(
       });
       if (stepsGreen && reviewerApproved) {
         const stepOutcome = lastStepOutcome!;
+        // QA goes before the gate below, which then judges HEAD and the base
+        // as they are after it. A round that is stale already is not tested:
+        // the gate sends it back to rebase.
+        let qaResult: FinalizeQaRoundResult | null = null;
+        if (qa) {
+          const validated = {
+            worktreePath,
+            headSha: headValidatedAgainst,
+            baseSha: baseValidatedAgainst,
+            baseBranch: opts.baseBranch,
+            env: spawnEnv,
+          };
+          if (await roundIsStale(resolveHead, validated, baseDriftPolicy)) {
+            await qa.endRound();
+          } else {
+            qaResult = await qa.finishRound(() =>
+              setPhase(deps, runId, sessionId, 'qa', 'running', log),
+            );
+          }
+          trace('qa', {
+            round: loopCount,
+            status: qaResult?.outcome.status ?? 'round_stale',
+            reason: qaResult?.outcome.reasonCode,
+            qaRun: qaResult?.outcome.qaRunId,
+            withholds: qaResult?.withholdsAutomation,
+          });
+          if (opts.signal?.aborted) {
+            return cancelTerminal(deps, runId, log);
+          }
+        }
         // Phase 7: push gate (§9)
         // Refusal here is a TOCTOU outcome: HEAD moved BETWEEN the
         // post-rebase snapshot (`headValidatedAgainst`) and right now —
@@ -2783,6 +2848,18 @@ export async function runFinalize(
             log,
           );
         }
+        // Same rule for a required QA result the row does not hold.
+        if (finalizeQa?.mode === 'required' && qaResult?.persisted === false) {
+          return terminate(
+            deps,
+            runId,
+            'infra_error',
+            'container_unavailable',
+            'could not store the result of a required QA stage; failing closed to prevent an ' +
+              'automatic push',
+            log,
+          );
+        }
         const flakeRecovered = gate.jobs;
         const gateBlocksAutomation = gate.status !== 'clean';
         if (gateBlocksAutomation) {
@@ -2884,6 +2961,15 @@ export async function runFinalize(
             })),
           });
         }
+        const qaNote = qaResult ? describeFinalizeQaOutcome(qaResult) : null;
+        if (qaResult && qaNote) {
+          writeFinalizeTimelineMessage(orchestratorTimelineDeps(deps), {
+            sessionId,
+            kind: 'finalize_qa_outcome',
+            content: qaNote,
+            payload: { runId, outcome: qaResult.outcome },
+          });
+        }
         if (fullyValidated) {
           lifecycle.onReadyToPush({ runId });
           writeFinalizeReadyToPushTimeline(orchestratorTimelineDeps(deps), {
@@ -2952,6 +3038,11 @@ export async function runFinalize(
                 (flakeRecovered.length > 0 ? ` [${flakeRecovered.length} job(s)]` : '') +
                 `; withholding push automation — human acknowledgement (manual push) required`,
             );
+          } else if (qa && (qaResult?.withholdsAutomation ?? finalizeQa?.mode === 'required')) {
+            log(
+              `[finalize-orchestrator] run=${runId} reached ready_to_push but required QA is ` +
+                `${qaResult?.outcome.status ?? 'missing'}; withholding push automation`,
+            );
           } else {
             notifyReadyToPushAutomationHook(sessionId, runId);
           }
@@ -2963,6 +3054,9 @@ export async function runFinalize(
         }
         return { kind: 'ready_to_push', runId };
       }
+
+      // A failed round is not tested, and nothing it booted waits for the fix.
+      await qa?.endRound();
 
       // Phase 6: fix dispatch
       // Either steps failed, reviewer requested changes, or both. Build
@@ -3123,7 +3217,8 @@ export async function runFinalize(
     );
   }; // end driveAttempt
 
-  // Every exit path (terminal, cancel, throw) drops the attempt's fleet prewarm.
+  // Every exit path (terminal, cancel, throw) drops the attempt's fleet prewarm
+  // and whatever its QA stage still holds.
   const driveAttempt = async (
     runId: string,
     retryOfRunId: string | null,
@@ -3134,6 +3229,8 @@ export async function runFinalize(
       return await driveAttemptInner(runId, retryOfRunId, initialSessionId, initialWorktreePath);
     } finally {
       releaseFleetPrewarm(runId);
+      await attemptQa?.endRound();
+      attemptQa = null;
     }
   };
 
@@ -3368,6 +3465,37 @@ function encodeTraceValue(value: unknown): string {
 
 function orchestratorTimelineDeps(deps: OrchestratorDeps): TimelineMessageDeps {
   return { stmts: deps.stmts, broadcast: deps.broadcast, log: undefined };
+}
+
+/**
+ * Whether the push gate would send this round back to rebase as things stand:
+ * HEAD moved, or the base did onto files the branch touches. Unknown is no;
+ * the gate itself decides.
+ */
+async function roundIsStale(
+  resolveHead: NonNullable<OrchestratorDeps['resolveHeadSha']>,
+  round: {
+    worktreePath: string;
+    headSha: string;
+    baseSha: string | null;
+    baseBranch: string;
+    env: NodeJS.ProcessEnv;
+  },
+  policy: ReturnType<typeof resolveBaseDriftPolicy>,
+): Promise<boolean> {
+  try {
+    if ((await resolveHead(round.worktreePath, round.env)) !== round.headSha) return true;
+    const drift = await inspectBaseDrift({
+      worktreePath: round.worktreePath,
+      baseBranch: round.baseBranch,
+      validatedBaseSha: round.baseSha,
+      headSha: round.headSha,
+      env: round.env,
+    });
+    return drift.kind === 'stale' && decideBaseDriftAction(drift, policy).kind !== 'proceed';
+  } catch {
+    return false;
+  }
 }
 
 function setPhase(
