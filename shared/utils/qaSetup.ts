@@ -30,6 +30,26 @@ export interface QaSetupState {
   turnOn: QaTurnOn | null;
 }
 
+/** `GET` and `PUT /api/projects/:projectId/qa-setup/link`, for the person who asks. */
+export interface QaSetupLink {
+  /** They may start guided setup. */
+  mayStart: boolean;
+  /** Hidden from session timelines for everyone in the project. */
+  hidden: boolean;
+  /**
+   * Show "Set up QA" where a Finalize run skipped QA: they may start it, it is
+   * not hidden, QA is on and applies, and its setup still misses something.
+   */
+  offered: boolean;
+}
+
+export const QA_SETUP_LINK_TEXT = {
+  start: 'Set up QA',
+  hide: 'Hide this link for the project',
+  hidden: 'The "Set up QA" link is hidden in session timelines.',
+  show: 'Show it again',
+} as const;
+
 /** `qa_update` broadcast action sent when the state above changes. */
 export const QA_SETUP_EVENT_ACTION = 'setup_updated';
 

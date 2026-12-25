@@ -51,6 +51,8 @@ export const SaveQaSetupAccountsRequestSchema = z
   .object({ accounts: z.array(AccountInput).min(1).max(10) })
   .strict();
 
+export const SetQaSetupLinkRequestSchema = z.object({ hidden: z.boolean() }).strict();
+
 const sessionId = z.string().min(1).optional().openapi({
   description: 'The setup session. Defaults to the session that calls.',
 });
@@ -101,6 +103,20 @@ const State = registerComponent(
         }),
     })
     .openapi({ description: 'What guided QA setup recorded for a project.' }),
+);
+
+const Link = registerComponent(
+  'QaSetupLink',
+  z
+    .object({
+      mayStart: z.boolean().openapi({ description: 'The caller is an Admin.' }),
+      hidden: z.boolean().openapi({ description: 'Hidden for everyone in the project.' }),
+      offered: z.boolean().openapi({
+        description:
+          'Show "Set up QA" where a Finalize run skipped QA: the caller may start it, it is not hidden, QA is on and applies, and its setup still misses something.',
+      }),
+    })
+    .openapi({ description: 'The offer to set up QA in session timelines.' }),
 );
 
 const Command = z.object({ command: z.string(), cwd: z.string(), where: z.string() });
@@ -198,6 +214,33 @@ registerPath({
   request: { params },
   responses: {
     200: { description: 'Dismissed.', content: json(Offer) },
+    403: err('Not an Admin.'),
+    404: err('Project not found.'),
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: `${BASE}/link`,
+  tags: TAGS,
+  summary: 'Read whether to offer guided QA setup in session timelines',
+  request: { params },
+  responses: {
+    200: { description: 'For the caller.', content: json(Link) },
+    404: err('Project not found.'),
+  },
+});
+
+registerPath({
+  method: 'put',
+  path: `${BASE}/link`,
+  tags: TAGS,
+  summary: 'Hide or show the offer of guided QA setup in session timelines',
+  description: 'For everyone in the project. Admin.',
+  request: { params, body: { content: json(SetQaSetupLinkRequestSchema), required: true } },
+  responses: {
+    200: { description: 'The new state.', content: json(Link) },
+    400: err('Invalid body.'),
     403: err('Not an Admin.'),
     404: err('Project not found.'),
   },

@@ -23,11 +23,12 @@ import {
   emptyFinalizeQaEnvironment,
   type QaEnvironmentWire,
 } from '@shared/utils/qaEnvironments';
-import { finalizeQaRefusal, type QaReadinessGap } from '@shared/utils/qaReadiness';
+import { useQaSetup } from '@shared/hooks/useQaSetup';
+import { qaSetupView } from '@shared/utils/qaNextStep';
+import { finalizeQaRefusal } from '@shared/utils/qaReadiness';
 import { api } from '../utils/api';
-import FinalizeQaGuidedSetup from './FinalizeQaGuidedSetup';
-import FinalizeQaRefusal from './FinalizeQaRefusal';
-import FinalizeQaSetupStatus from './FinalizeQaSetupStatus';
+import { subscribeQaUpdates } from '../utils/qaUpdates';
+import FinalizeQaReadiness from './FinalizeQaReadiness';
 import { QaEnvironmentEditor } from './QaEnvironmentsSettings';
 
 function errorText(e: unknown): string {
@@ -116,10 +117,8 @@ export default function FinalizeQaSection({
   const storedKey = JSON.stringify(stored);
   const [form, setForm] = useState(stored);
   const [saving, setSaving] = useState(false);
-  /** The mode the server would not turn on, and why. */
-  const [refused, setRefused] = useState<{ mode: FinalizeQaMode; gap: QaReadinessGap } | null>(
-    null,
-  );
+  /** The mode the server would not turn on. */
+  const [refused, setRefused] = useState<FinalizeQaMode | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setForm(JSON.parse(storedKey)), [storedKey]);
@@ -131,15 +130,31 @@ export default function FinalizeQaSection({
     try {
       await api.updateProject(projectId, { finalizeQa: patch });
       await onProjectsChange?.();
-      setRefused(null);
+      if (patch.mode) setRefused(null);
     } catch (e) {
-      const gap = finalizeQaRefusal(e);
-      if (gap && patch.mode) setRefused({ mode: patch.mode, gap });
+      if (finalizeQaRefusal(e) && patch.mode) setRefused(patch.mode);
       else setError(errorText(e));
     } finally {
       setSaving(false);
     }
   };
+
+  const qa = useQaSetup({
+    api,
+    projectId,
+    subscribe: subscribeQaUpdates,
+    refreshKey: `${mode}:${settings?.productionLikeData}`,
+    handlers: {
+      onTurnOn: ({ mode: wanted, override }) =>
+        void save({ mode: wanted, ...(override ? { overrideReadiness: true } : {}) }),
+      onOpenPage,
+      onOpenSession,
+      onAgentsChange,
+      onSetupChange: onProjectsChange,
+    },
+  });
+  const view =
+    qa.data && qaSetupView({ settings, ...qa.data, mayStart: qa.data.link.mayStart, refused });
 
   const saveLimits = () => {
     const { patch, error: invalid } = finalizeQaLimitsPatch(form, settings);
@@ -182,14 +197,6 @@ export default function FinalizeQaSection({
         ))}
       </fieldset>
 
-      {mode === 'off' && (
-        <FinalizeQaGuidedSetup
-          projectId={projectId}
-          onOpenSession={onOpenSession}
-          onProjectsChange={onProjectsChange}
-        />
-      )}
-
       {mode === 'required' && (
         <p className="text-xs text-amber-400/80">{FINALIZE_QA_MERGE_QUEUE_NOTE}</p>
       )}
@@ -200,57 +207,57 @@ export default function FinalizeQaSection({
         </p>
       )}
 
-      {refused && (
-        <FinalizeQaRefusal
-          projectId={projectId}
-          gap={refused.gap}
-          busy={saving}
-          onTurnOn={(override) =>
-            void save({ mode: refused.mode, ...(override ? { overrideReadiness: true } : {}) })
-          }
+      {view ? (
+        <FinalizeQaReadiness
+          view={view}
+          qa={qa}
+          saving={saving}
+          productionLikeData={settings?.productionLikeData === true}
+          onProductionLikeData={(on) => void save({ productionLikeData: on })}
         />
+      ) : (
+        !qa.loadError && <p className="text-xs text-gray-500">Reading the QA setup…</p>
+      )}
+      {qa.loadError && (
+        <p className="text-xs text-red-400" role="alert">
+          The QA setup could not be read. {qa.loadError}{' '}
+          <button type="button" onClick={qa.reload} className="text-blue-400 hover:text-blue-300">
+            Try again
+          </button>
+        </p>
       )}
 
-      {(mode !== 'off' || refused) && (
-        <>
-          <FinalizeQaSetupStatus
-            projectId={projectId}
-            onOpenPage={onOpenPage}
-            onAgentsChange={onAgentsChange}
-          />
-          {mode !== 'off' && (
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {FINALIZE_QA_LIMIT_FIELDS.map(({ key, label, hint, range }) => (
-                  <label key={key} className="block text-xs">
-                    <span className="text-gray-300">{label}</span>
-                    <input
-                      inputMode="numeric"
-                      aria-label={label}
-                      value={form[key]}
-                      disabled={saving}
-                      onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
-                      className="my-1 block w-24 bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-gray-200 disabled:opacity-50"
-                    />
-                    <span className="text-gray-500">
-                      {hint} {range}.
-                    </span>
-                  </label>
-                ))}
-              </div>
-              <button
-                type="button"
-                disabled={saving || !finalizeQaLimitsDirty(form, settings)}
-                onClick={saveLimits}
-                className="px-3 py-1 rounded-lg text-xs bg-emerald-700 hover:bg-emerald-600 text-white disabled:opacity-40"
-              >
-                Save limits
-              </button>
-            </div>
-          )}
-          <FinalizeQaAccounts projectId={projectId} />
-        </>
+      {mode !== 'off' && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {FINALIZE_QA_LIMIT_FIELDS.map(({ key, label, hint, range }) => (
+              <label key={key} className="block text-xs">
+                <span className="text-gray-300">{label}</span>
+                <input
+                  inputMode="numeric"
+                  aria-label={label}
+                  value={form[key]}
+                  disabled={saving}
+                  onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
+                  className="my-1 block w-24 bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-gray-200 disabled:opacity-50"
+                />
+                <span className="text-gray-500">
+                  {hint} {range}.
+                </span>
+              </label>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={saving || !finalizeQaLimitsDirty(form, settings)}
+            onClick={saveLimits}
+            className="px-3 py-1 rounded-lg text-xs bg-emerald-700 hover:bg-emerald-600 text-white disabled:opacity-40"
+          >
+            Save limits
+          </button>
+        </div>
       )}
+      {(mode !== 'off' || view?.showAccounts) && <FinalizeQaAccounts projectId={projectId} />}
     </div>
   );
 }

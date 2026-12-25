@@ -202,6 +202,7 @@ export default function RunnersScreen({ route, navigation }: any) {
             onSave={saveFinalizeQa}
             onOpenPage={openSetupPage}
             onOpenSession={openSession}
+            onSetupChange={() => setFocusCount((n) => n + 1)}
             refreshKey={focusCount}
           />
         ) : null}

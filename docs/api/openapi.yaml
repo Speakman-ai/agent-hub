@@ -20109,6 +20109,23 @@ components:
         - notApplicable
         - turnOn
       description: What guided QA setup recorded for a project.
+    QaSetupLink:
+      type: object
+      properties:
+        mayStart:
+          type: boolean
+          description: The caller is an Admin.
+        hidden:
+          type: boolean
+          description: Hidden for everyone in the project.
+        offered:
+          type: boolean
+          description: 'Show "Set up QA" where a Finalize run skipped QA: the caller may start it, it is not hidden, QA is on and applies, and its setup still misses something.'
+      required:
+        - mayStart
+        - hidden
+        - offered
+      description: The offer to set up QA in session timelines.
     QaSetupDraft:
       type: object
       properties:
@@ -74046,6 +74063,104 @@ paths:
                     description: "`after_merge`: the app was seen running in a session, and setup can start once it is merged."
                 required:
                   - offer
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa-setup/link:
+    get:
+      tags: *a13
+      summary: Read whether to offer guided QA setup in session timelines
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: For the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaSetupLink"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      tags: *a13
+      summary: Hide or show the offer of guided QA setup in session timelines
+      description: For everyone in the project. Admin.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hidden:
+                  type: boolean
+              required:
+                - hidden
+              additionalProperties: false
+      responses:
+        "200":
+          description: The new state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaSetupLink"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
         "403":
           description: Not an Admin.
           content:

@@ -8289,6 +8289,7 @@ function HubApp({
                           agentColor={chatAccentColor}
                           projectId={activeChatProject?.id}
                           hosted={activeChatProject?.gitHost === 'agenthub'}
+                          onOpenSession={focusAgentSession}
                           onOpenPrDetail={handleOpenPrDetail}
                           onStartFollowUp={() => handleStartFollowUpSession(activeSessionId)}
                           onAskAgent={askAgentFromChat}
@@ -9514,6 +9515,8 @@ function HubApp({
                         <QaPage
                           projectId={qaProjectId}
                           projectName={qaProject?.name}
+                          finalizeQa={qaProject?.finalizeQa}
+                          onOpenSetup={() => navigateTo(`runners:${qaProjectId}`)}
                           initialPlanId={qaFocusPlanId}
                           onInitialPlanConsumed={clearQaFocusPlan}
                           onOpenEpic={(epicId: string) => {
@@ -10311,6 +10314,7 @@ function HubApp({
                                               agentColor={chatAccentColor}
                                               projectId={activeChatProject?.id}
                                               hosted={activeChatProject?.gitHost === 'agenthub'}
+                                              onOpenSession={focusAgentSession}
                                               onOpenPrDetail={handleOpenPrDetail}
                                               onStartFollowUp={() =>
                                                 handleStartFollowUpSession(activeSessionId)
@@ -10325,6 +10329,7 @@ function HubApp({
                                             agentColor={chatAccentColor}
                                             projectId={activeChatProject?.id}
                                             hosted={activeChatProject?.gitHost === 'agenthub'}
+                                            onOpenSession={focusAgentSession}
                                             onOpenPrDetail={handleOpenPrDetail}
                                             onStartFollowUp={() =>
                                               handleStartFollowUpSession(activeSessionId)

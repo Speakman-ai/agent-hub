@@ -177,9 +177,6 @@ export function qaReadinessStatusLine(check: QaReadinessCheck): string {
 }
 
 export const QA_READINESS_POLL_MS = 3_000;
-export const QA_READINESS_OVERRIDE_HINT =
-  'Some apps cannot pass every check. If you turn it on anyway, expect runs without a QA result until this is fixed.';
-
 /** The gap in the server's refusal to turn Finalize QA on, or null for any other error. */
 export function finalizeQaRefusal(error: unknown): QaReadinessGap | null {
   const { code, body } = (error ?? {}) as { code?: string; body?: { gap?: QaReadinessGap } };

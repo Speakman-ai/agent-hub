@@ -5,6 +5,8 @@
  *   DELETE /           Forget that. Undoes "does not apply", cancels a turn-on.
  *   GET    /offer      Whether to offer setup, for a newly added project.
  *   DELETE /offer      Do not offer it again.
+ *   GET    /link       Whether to offer this session where a run skipped QA.
+ *   PUT    /link       Hide or show that offer for the whole project.
  *   GET    /draft      What the session would start from. Writes nothing.
  *   POST   /wizard     Start the session.
  *   POST   /accounts   Save test accounts. Passwords are generated here, or come
@@ -15,7 +17,7 @@
  * The environment itself is saved with `dev-server/setup-apply`, which the
  * agent of a session a person started here may use like that of the dev server
  * wizard. Roles are the dev server wizard's too: Admin for everything but the
- * first. Others get no offer.
+ * reads of what is recorded and of the link. Others get no offer.
  */
 import { randomBytes } from 'crypto';
 import { Router, type Request } from 'express';
@@ -29,7 +31,11 @@ import {
   wizardSessionMayApply,
 } from '../dev-server-command-policy.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
-import { defaultBranchCommit, type QaSetupCommit } from '../finalize/qa-setup.js';
+import {
+  defaultBranchCommit,
+  readFinalizeQaSetup,
+  type QaSetupCommit,
+} from '../finalize/qa-setup.js';
 import { buildPrEnvPatchFromWizardApply } from '../preview-setup-apply.js';
 import {
   listRawPreviewSecretRows,
@@ -56,7 +62,12 @@ import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
 import type { Project, RouteDeps, SessionRow } from '../types.js';
 import { finalizeQaMode } from '../../shared/utils/finalizeQa.js';
 import { isQaTestable, qaReadinessGap } from '../../shared/utils/qaReadiness.js';
-import { QA_NOT_APPLICABLE_CODE, qaTurnOnLine } from '../../shared/utils/qaSetup.js';
+import {
+  QA_NOT_APPLICABLE_CODE,
+  QA_SETUP_EVENT_ACTION,
+  qaTurnOnLine,
+  type QaSetupLink,
+} from '../../shared/utils/qaSetup.js';
 import {
   Refusal,
   callingSessionId,
@@ -67,6 +78,7 @@ import {
 import {
   CompleteQaSetupRequestSchema,
   SaveQaSetupAccountsRequestSchema,
+  SetQaSetupLinkRequestSchema,
 } from './qa-setup-wizard.openapi.js';
 
 const BASE = '/api/projects/:projectId/qa-setup';
@@ -171,6 +183,39 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
     handle(async (_req, res, project) => {
       clearQaSetup(deps, project.id);
       return res.json(qaSetupState(project.id));
+    }),
+  );
+
+  async function linkFor(req: Request, project: Project): Promise<QaSetupLink> {
+    const mayStart = hasAtLeastRole((req as AuthenticatedRequest).authRole, 'Admin');
+    const hidden = project.qaSetupLinkHidden === true;
+    const wanted =
+      mayStart &&
+      !hidden &&
+      finalizeQaMode(project.finalizeQa) !== 'off' &&
+      !qaSetupState(project.id).notApplicable;
+    if (!wanted) return { mayStart, hidden, offered: false };
+    const commit = await defaultBranchCommit(project);
+    const { setup } = await readFinalizeQaSetup(project, commit, currentDbHandle());
+    return { mayStart, hidden, offered: setup.gaps.length > 0 };
+  }
+
+  router.get(
+    `${BASE}/link`,
+    handle(async (req, res, project) => res.json(await linkFor(req, project))),
+  );
+
+  router.put(
+    `${BASE}/link`,
+    admin,
+    handle(async (req, res, project) => {
+      const body = SetQaSetupLinkRequestSchema.safeParse(req.body ?? {});
+      if (!body.success) throw new Refusal(400, 'invalid_body', 'hidden must be true or false');
+      if (body.data.hidden) project.qaSetupLinkHidden = true;
+      else delete project.qaSetupLinkHidden;
+      saveProjects();
+      broadcast({ type: 'qa_update', projectId: project.id, action: QA_SETUP_EVENT_ACTION });
+      return res.json(await linkFor(req, project));
     }),
   );
 

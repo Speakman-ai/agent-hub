@@ -4072,6 +4072,11 @@ export interface Project {
    */
   finalizeQa?: FinalizeQaSettings;
   /**
+   * "Set up QA" is not offered in session timelines. Set with
+   * `PUT /api/projects/:projectId/qa-setup/link`.
+   */
+  qaSetupLinkHidden?: boolean;
+  /**
    * What a new push to a branch does to CI / auto-review work still running
    * (or waiting) for an older head of that same branch. `queue` (default)
    * lets the running job finish and runs only the newest pending head after
