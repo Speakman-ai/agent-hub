@@ -1013,6 +1013,30 @@ describe("a session's own commit", () => {
     expect(await state()).toMatchObject({ level: null, result: null, canTurnOn: false });
   });
 
+  it('has the session wait for it only when its own agent started it', async () => {
+    const s = setupSession();
+    const waiting = () => getDb().prepare('SELECT session_id FROM qa_readiness_waiters').all();
+    const post = (agentOf?: string) => {
+      const req = request(app).post(URL).send({ sessionId: s.id });
+      return agentOf ? req.set('X-Agent-Hub-Session-Id', agentOf) : req;
+    };
+    const byPerson = await post().expect(202);
+    expect(byPerson.body.wakesSession).toBe(false);
+    expect((await post('another-session').expect(200)).body.wakesSession).toBe(false);
+    expect(waiting()).toEqual([]);
+    // Joining counts as well.
+    const joined = await post(s.id).expect(200);
+    expect(joined.body).toMatchObject({ joined: true, wakesSession: true });
+    expect(waiting()).toEqual([{ session_id: s.id }]);
+    await waitForQaReadinessCheck(byPerson.body.check.id);
+    // The agent that reads the result itself is not told again.
+    await request(app)
+      .get(`${URL}?sessionId=${s.id}`)
+      .set('X-Agent-Hub-Session-Id', s.id)
+      .expect(200);
+    expect(waiting()).toEqual([]);
+  });
+
   it('counts for the project once its commit is on the default branch', async () => {
     const s = setupSession();
     await check(s.id);

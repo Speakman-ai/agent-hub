@@ -27,6 +27,7 @@ import { finalizeQaRefusal, type QaReadinessGap } from '@shared/utils/qaReadines
 import { api } from '../../utils/api';
 import { colors } from '../../theme/colors';
 import { QaEnvironmentEditor } from '../QaEnvironmentsSettings';
+import FinalizeQaGuidedSetup from './FinalizeQaGuidedSetup';
 import FinalizeQaRefusal from './FinalizeQaRefusal';
 import FinalizeQaSetupStatus from './FinalizeQaSetupStatus';
 
@@ -100,12 +101,14 @@ export default function FinalizeQaSection({
   settings,
   onSave,
   onOpenPage,
+  onOpenSession,
   refreshKey,
 }: {
   projectId: string;
   settings: FinalizeQaSettings | null | undefined;
   onSave: (patch: FinalizeQaPatch) => Promise<unknown>;
   onOpenPage: (page: FinalizeQaSetupPage) => void;
+  onOpenSession: (session: { sessionId: string; agentId?: string }) => void;
   refreshKey?: number;
 }) {
   const mode = finalizeQaMode(settings);
@@ -175,6 +178,14 @@ export default function FinalizeQaSection({
           );
         })}
       </View>
+
+      {mode === 'off' ? (
+        <FinalizeQaGuidedSetup
+          projectId={projectId}
+          refreshKey={refreshKey}
+          onOpenSession={onOpenSession}
+        />
+      ) : null}
 
       {mode === 'required' ? (
         <Text style={styles.warning}>{FINALIZE_QA_MERGE_QUEUE_NOTE}</Text>

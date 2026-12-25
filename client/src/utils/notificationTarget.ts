@@ -99,7 +99,14 @@ export function notificationTarget(n: InboxNotification): NotificationTarget | n
     case 'environment_cleanup':
       return { kind: 'route', route: { view: `settings:${RUNNING_ENVIRONMENTS_TAB}` } };
     case 'qa_attention':
-      return projectId ? { kind: 'route', route: { view: `qa:${projectId}` } } : null;
+      if (!projectId) return null;
+      // A turn-on after setup is about the Finalize settings, not a plan.
+      return {
+        kind: 'route',
+        route: {
+          view: data.type === 'qa_turn_on_result' ? `runners:${projectId}` : `qa:${projectId}`,
+        },
+      };
     default:
       return sessionId ? { kind: 'session', sessionId, agentId: str(data.agentId) } : null;
   }

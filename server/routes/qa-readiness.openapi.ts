@@ -124,6 +124,15 @@ registerPath({
   },
 });
 
+const Started = z.object({
+  check: Check,
+  joined: z.boolean(),
+  wakesSession: z.boolean().openapi({
+    description:
+      "True when the session's own agent started or joined the check: Agent Hub starts its next turn when the check ends.",
+  }),
+});
+
 registerPath({
   method: 'post',
   path: BASE,
@@ -138,11 +147,11 @@ registerPath({
   responses: {
     200: {
       description: 'Joined the running check.',
-      content: json(z.object({ check: Check, joined: z.boolean() })),
+      content: json(Started),
     },
     202: {
       description: 'Started.',
-      content: json(z.object({ check: Check, joined: z.boolean() })),
+      content: json(Started),
     },
     400: err('Invalid body.'),
     404: err('Project or session not found.'),

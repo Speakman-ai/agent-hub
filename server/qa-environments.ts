@@ -334,6 +334,47 @@ export function createQaEnvironment(
   return getQaEnvironment(projectId, id)!;
 }
 
+function hasPassword(account: StoredAccount, password: string): boolean {
+  try {
+    return !!account.password_enc && decryptSecret(account.password_enc) === password;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Add accounts to the `finalize` entry, creating it if needed. One with the same
+ * label is updated and the others stay. A password that is already saved is not
+ * saved again, because that would count as a change (`qaAccountsFingerprint`).
+ */
+export function upsertFinalizeQaAccounts(
+  projectId: string,
+  accounts: ReadonlyArray<{ label: string; username: string; password: string; notes?: string }>,
+): QaEnvironmentView {
+  const current = rows(projectId).find((r) => r.purpose === 'finalize');
+  if (!current) {
+    return createQaEnvironment(projectId, {
+      name: 'Finalize QA',
+      purpose: 'finalize',
+      accounts: [...accounts],
+    });
+  }
+  const label = (a: { label: string }) => a.label.trim().toLowerCase();
+  const stored = parseAccounts(current.accounts);
+  const next: QaEnvironmentAccountInput[] = stored.map((old) => {
+    const now = accounts.find((a) => label(a) === label(old));
+    return {
+      id: old.id,
+      label: old.label,
+      username: now?.username ?? old.username,
+      notes: now?.notes ?? old.notes,
+      ...(now && !hasPassword(old, now.password) ? { password: now.password } : {}),
+    };
+  });
+  next.push(...accounts.filter((a) => !stored.some((old) => label(old) === label(a))));
+  return updateQaEnvironment(projectId, current.id, { accounts: next });
+}
+
 export function updateQaEnvironment(
   projectId: string,
   id: string,

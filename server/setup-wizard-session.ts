@@ -25,6 +25,7 @@ export const SETUP_WIZARD_SESSION_PREFIXES = [
   '[Deploy Setup]',
   '[Logs Setup]',
   '[Infra Setup]',
+  '[QA Setup]',
 ] as const;
 
 /**

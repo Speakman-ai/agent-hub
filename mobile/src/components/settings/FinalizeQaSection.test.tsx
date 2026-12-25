@@ -26,6 +26,9 @@ const api = vi.hoisted(() => ({
   getQaReadiness: vi.fn(),
   startQaReadiness: vi.fn(),
   cancelQaReadiness: vi.fn(),
+  getQaSetup: vi.fn(),
+  clearQaSetup: vi.fn(),
+  startQaSetup: vi.fn(),
 }));
 vi.mock('../../utils/api', () => ({ api }));
 
@@ -42,6 +45,7 @@ function setup(codes: FinalizeQaGapCode[] = []) {
 
 const onSave = vi.fn();
 const onOpenPage = vi.fn();
+const onOpenSession = vi.fn();
 
 function element(settings: object | undefined, refreshKey = 0) {
   return (
@@ -50,6 +54,7 @@ function element(settings: object | undefined, refreshKey = 0) {
       settings={settings}
       onSave={onSave}
       onOpenPage={onOpenPage}
+      onOpenSession={onOpenSession}
       refreshKey={refreshKey}
     />
   );
@@ -74,6 +79,7 @@ beforeEach(() => {
   onSave.mockResolvedValue(undefined);
   api.getFinalizeQaSetup.mockResolvedValue(setup());
   api.listQaEnvironments.mockResolvedValue({ environments: [] });
+  api.getQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
 });
 
 describe('mobile FinalizeQaSection', () => {
@@ -85,6 +91,42 @@ describe('mobile FinalizeQaSection', () => {
     expect(api.getFinalizeQaSetup).not.toHaveBeenCalled();
     await press(r, 'Advisory');
     expect(onSave).toHaveBeenCalledWith({ mode: 'advisory' });
+  });
+
+  it('starts guided setup, and offers it only where QA applies', async () => {
+    api.startQaSetup.mockResolvedValue({ sessionId: 's1', agentId: 'dev' });
+    const r = await show();
+    await press(r, 'Set up QA');
+    expect(onOpenSession).toHaveBeenCalledWith({ sessionId: 's1', agentId: 'dev' });
+
+    api.getQaSetup.mockResolvedValue({
+      notApplicable: { reason: 'It is a library.', at: 1 },
+      turnOn: null,
+    });
+    await act(async () => r.update(element(undefined, 1)));
+    expect(text(r)).toContain('QA does not apply to this project. It is a library.');
+    expect(labelled(r, 'Set up QA')).toHaveLength(0);
+    api.clearQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
+    await press(r, 'It does apply');
+    expect(labelled(r, 'Set up QA')).toHaveLength(1);
+  });
+
+  it('says when QA will turn on, and can cancel that', async () => {
+    const turnOn = {
+      status: 'waiting_for_merge',
+      sessionId: 's1',
+      sessionName: 'Setup',
+      agentId: 'dev',
+      message: null,
+    };
+    api.getQaSetup.mockResolvedValue({ notApplicable: null, turnOn });
+    const r = await show();
+    expect(text(r)).toContain('turns on in advisory mode when the changes of');
+    await press(r, 'Open session');
+    expect(onOpenSession).toHaveBeenCalledWith({ sessionId: 's1', agentId: 'dev' });
+    api.clearQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
+    await press(r, 'Cancel');
+    expect(labelled(r, 'Open session')).toHaveLength(0);
   });
 
   it('explains a refusal, runs the check, and lets a person turn QA on anyway', async () => {

@@ -812,9 +812,9 @@ interface InternalChatMessage extends ChatMessage {
    */
   _ephemeralBashRecovery?: number;
   /**
-   * This turn was dispatched by the background-shell watch loop because work
-   * the session parked with `bg.sh` finished. See
-   * `background-shells/background-shell-watcher.ts`.
+   * This turn was dispatched because work the session waited for ended: a
+   * shell parked with `bg.sh` (`background-shells/background-shell-watcher.ts`)
+   * or a QA readiness check (`qa-readiness-wake.ts`).
    */
   _backgroundShellWake?: boolean;
   /** This turn is a scheduled run of a session poller (`session-pollers/`). */

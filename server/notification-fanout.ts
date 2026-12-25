@@ -34,6 +34,7 @@
  */
 import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js';
 import { QA_ATTENTION_EVENT } from './qa-attention-event.js';
+import { QA_TURN_ON_EVENT } from './qa-turn-on-event.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -891,6 +892,27 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         data: { projectId, planId, runId, reason, type: 'qa_attention' },
         projectId,
         sourceKey: `qa_attention:${runId}:${reason}`,
+        recipients: notify.length ? { kind: 'users', userIds: notify } : { kind: 'project' },
+      };
+    }
+
+    case QA_TURN_ON_EVENT: {
+      const projectId = str(data.projectId);
+      const title = str(data.title);
+      const sourceKey = str(data.sourceKey);
+      if (!projectId || !title || !sourceKey) return null;
+      const notify = Array.isArray(data.notifyUserIds)
+        ? data.notifyUserIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      return {
+        category: 'qa_attention',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title,
+        body: str(data.message) ?? '',
+        data: { projectId, type: QA_TURN_ON_EVENT },
+        projectId,
+        sourceKey,
         recipients: notify.length ? { kind: 'users', userIds: notify } : { kind: 'project' },
       };
     }
