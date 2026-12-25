@@ -25,6 +25,14 @@ describe('buildStarterContextFiles', () => {
     expect(agents).toMatch(/`browser` tool for public sites, the `preview` tool/);
   });
 
+  it('asks for seed data and a feature map entry with each feature', () => {
+    expect(files['AGENTS.md']).toMatch(
+      /each user-facing feature, add the seed data .* feature map/,
+    );
+    // Neither file is there in a new project.
+    expect(files['AGENTS.md']).toContain('when the project has none yet');
+  });
+
   it('mentions QA validation and sign-off in SOUL.md', () => {
     expect(files['SOUL.md']).toContain('QA agent');
     expect(files['SOUL.md']).toContain('human sign-off');

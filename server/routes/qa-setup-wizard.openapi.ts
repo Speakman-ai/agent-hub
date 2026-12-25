@@ -168,6 +168,41 @@ registerPath({
   },
 });
 
+const Offer = z.object({
+  offer: z.enum(['ready', 'after_merge']).nullable().openapi({
+    description:
+      '`after_merge`: the app was seen running in a session, and setup can start once it is merged.',
+  }),
+});
+
+registerPath({
+  method: 'get',
+  path: `${BASE}/offer`,
+  tags: TAGS,
+  summary: 'Read whether to offer QA setup for a newly added project',
+  description:
+    'Null for people who may not start it, for projects without a web interface, and for projects that were not just added. An app without code is offered it once its dev-server preview first became ready. Scans the repository on the first call.',
+  request: { params },
+  responses: {
+    200: { description: 'The offer.', content: json(Offer) },
+    404: err('Project not found.'),
+  },
+});
+
+registerPath({
+  method: 'delete',
+  path: `${BASE}/offer`,
+  tags: TAGS,
+  summary: 'Dismiss the offer of QA setup for good',
+  description: 'Setup can still be started from settings. Admin.',
+  request: { params },
+  responses: {
+    200: { description: 'Dismissed.', content: json(Offer) },
+    403: err('Not an Admin.'),
+    404: err('Project not found.'),
+  },
+});
+
 registerPath({
   method: 'get',
   path: `${BASE}/draft`,

@@ -3,6 +3,8 @@
  *
  *   GET    /           What is recorded: QA does not apply, or a turn-on to come.
  *   DELETE /           Forget that. Undoes "does not apply", cancels a turn-on.
+ *   GET    /offer      Whether to offer setup, for a newly added project.
+ *   DELETE /offer      Do not offer it again.
  *   GET    /draft      What the session would start from. Writes nothing.
  *   POST   /wizard     Start the session.
  *   POST   /accounts   Save test accounts. Passwords are generated here, or come
@@ -13,13 +15,13 @@
  * The environment itself is saved with `dev-server/setup-apply`, which the
  * agent of a session a person started here may use like that of the dev server
  * wizard. Roles are the dev server wizard's too: Admin for everything but the
- * first.
+ * first. Others get no offer.
  */
 import { randomBytes } from 'crypto';
 import { Router, type Request } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { isPersonRequest, type AuthenticatedRequest } from '../auth.js';
-import { currentDbHandle } from '../db.js';
+import { currentDbHandle, withDbHandle, type DbHandle } from '../db.js';
 import { isDevServerConfigured } from '../dev-server-config.js';
 import {
   devServerCommandWriteRefusal,
@@ -37,6 +39,8 @@ import {
 import { QA_ENV_LIMITS, QaEnvironmentError, upsertFinalizeQaAccounts } from '../qa-environments.js';
 import { isOnBranch, loadQaReadiness } from '../qa-readiness.js';
 import { collectQaSetupDraft, qaSetupIsDone, type QaSetupDraft } from '../qa-setup-draft.js';
+import { loadQaSetupOffer } from '../qa-setup-offer.js';
+import { endQaSetupOffer } from '../qa-setup-offer-store.js';
 import {
   clearQaSetup,
   qaSetupState,
@@ -45,7 +49,7 @@ import {
   settleQaTurnOn,
   type QaTurnOnDeps,
 } from '../qa-setup-turn-on.js';
-import { requireRole } from '../roles.js';
+import { hasAtLeastRole, requireRole } from '../roles.js';
 import { pickMainDevAgent } from '../routing.js';
 import { consumeSessionCredentialRequest } from '../session-credential-requests.js';
 import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
@@ -171,6 +175,23 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
   );
 
   router.get(
+    `${BASE}/offer`,
+    handle(async (req, res, project) => {
+      const mayStart = hasAtLeastRole((req as AuthenticatedRequest).authRole, 'Admin');
+      return res.json({ offer: mayStart ? await loadQaSetupOffer(deps, project) : null });
+    }),
+  );
+
+  router.delete(
+    `${BASE}/offer`,
+    admin,
+    handle(async (_req, res, project) => {
+      endQaSetupOffer(deps, project.id);
+      return res.json({ offer: null });
+    }),
+  );
+
+  router.get(
     `${BASE}/draft`,
     admin,
     handle(async (_req, res, project) => {
@@ -223,6 +244,7 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
         .catch((err: unknown) => {
           console.warn(`[qa-setup] starting session ${sessionId} failed:`, (err as Error).message);
         });
+      endQaSetupOffer(deps, project.id);
       return res
         .status(201)
         .json({ sessionId, agentId, draft, session: stmts.getSession.get(sessionId) });
@@ -303,10 +325,10 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
 
   /** When and at which commit setup was shown to work, or a refusal saying what is missing. */
   async function provenAt(
+    org: DbHandle,
     project: Project,
     session: SessionRow,
   ): Promise<{ commit: QaSetupCommit; at: number }> {
-    const org = currentDbHandle();
     const commit = await sessionCommit(session);
     const state = await loadQaReadiness(org, project, { id: session.id, commit });
     const { result } = state;
@@ -340,6 +362,8 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
       if (!body.success) {
         throw new Refusal(400, 'invalid_body', body.error.issues[0]?.message ?? 'Invalid body');
       }
+      // The active org can change while this waits. The answer stays in this one.
+      const org = currentDbHandle();
       const sessionId = body.data.sessionId ?? callingSessionId(req);
       if (!sessionId) throw new Refusal(400, 'invalid_body', 'sessionId is required');
       const session = loadProjectSession(req, project, sessionId);
@@ -358,18 +382,20 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
         message =
           'Recorded. QA setup is not offered for this project again. A person can undo this under "QA before push" on the Finalize CI page.';
       } else {
-        const { commit, at } = await provenAt(project, session);
+        const { commit, at } = await provenAt(org, project, session);
         if (body.data.turnOn && finalizeQaMode(project.finalizeQa) === 'off') {
-          requestQaTurnOn(deps, {
-            projectId: project.id,
-            session,
-            commit,
-            provenAt: at,
-            userId: userId ?? null,
-          });
-          await settleQaTurnOn(deps, project.id);
+          withDbHandle(org, () =>
+            requestQaTurnOn(deps, {
+              projectId: project.id,
+              session,
+              commit,
+              provenAt: at,
+              userId: userId ?? null,
+            }),
+          );
+          await settleQaTurnOn(deps, project.id, {}, org);
         }
-        const { turnOn } = qaSetupState(project.id);
+        const { turnOn } = withDbHandle(org, () => qaSetupState(project.id));
         if (finalizeQaMode(project.finalizeQa) !== 'off') {
           outcome = 'on';
           message = 'QA is on for this project.';
@@ -377,14 +403,14 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
           outcome = turnOn.status;
           message = `${qaTurnOnLine(turnOn)} Agent Hub notifies the person when it is on, or why it is not.`;
         } else {
-          clearQaSetup(deps, project.id);
+          withDbHandle(org, () => clearQaSetup(deps, project.id));
           outcome = 'off';
           message =
             'QA stays off. A person can turn it on under "QA before push" on the Finalize CI page once these changes are merged.';
         }
       }
       if (session.dev_server_wizard_project_id) {
-        stmts.setSessionDevServerWizardProject?.run(null, sessionId);
+        org.stmts.setSessionDevServerWizardProject?.run(null, sessionId);
       }
       return res.json({ outcome, message });
     }),

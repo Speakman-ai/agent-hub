@@ -20,8 +20,12 @@
  *
  * Settling runs after merges and its own checks, every five minutes, and at
  * boot. Nothing it needs is kept in memory.
+ *
+ * It stays in the org it was agreed in. Projects are only loaded for the active
+ * org, so when another one is active nothing is decided, and the sweep goes on
+ * once that org is active again.
  */
-import { getDb, getStmts, currentDbHandle } from './db.js';
+import { getDb, getStmts, currentDbHandle, type DbHandle } from './db.js';
 import { worktreeGitRunner } from './finalize/base-drift.js';
 import { defaultBranchCommit, type QaSetupCommit } from './finalize/qa-setup.js';
 import {
@@ -38,6 +42,7 @@ import {
   sessionMergedAt,
   type QaSessionRunDeps,
 } from './qa-session-runs.js';
+import { endQaSetupOffer } from './qa-setup-offer-store.js';
 import type { QaSetupRow } from './qa-setup-schema.js';
 import { QA_TURN_ON_EVENT } from './qa-turn-on-event.js';
 import type { Project, RouteDeps, SessionRow } from './types.js';
@@ -151,6 +156,7 @@ export function recordQaNotApplicable(
   deps: Broadcast,
   args: { projectId: string; reason: string; sessionId: string | null; userId: string | null },
 ): void {
+  endQaSetupOffer(deps, args.projectId);
   replaceRow(deps, {
     project_id: args.projectId,
     status: 'not_applicable',
@@ -173,6 +179,7 @@ export function clearQaSetup(deps: Broadcast, projectId: string): boolean {
  * Off keeps the record that QA does not apply: both say the same.
  */
 export function qaModeChosen(deps: Broadcast, project: Project): void {
+  if (finalizeQaMode(project.finalizeQa) !== 'off') endQaSetupOffer(deps, project.id);
   const row = readQaSetupRow(project.id);
   if (!row) return;
   if (row.status === 'not_applicable' && finalizeQaMode(project.finalizeQa) === 'off') return;
@@ -290,34 +297,40 @@ const settling = new Map<string, Promise<void>>();
 
 /**
  * Turn QA on if it can be now, or take the next step towards it. One at a time
- * per project; a call during another runs after it. Never rejects.
+ * per project; a call during another runs after it. Never rejects. `org` is the
+ * one the project is in; the active one can be another by the time this runs.
  */
 export function settleQaTurnOn(
   deps: QaTurnOnDeps,
   projectId: string,
   seams: Partial<QaReadinessSeams> = {},
+  org: DbHandle = currentDbHandle(),
 ): Promise<void> {
-  const run = (settling.get(projectId) ?? Promise.resolve())
-    .then(() => settle(deps, projectId, seams))
+  // Another org can have a project with the same id.
+  const key = `${org.db.name}:${projectId}`;
+  const run = (settling.get(key) ?? Promise.resolve())
+    .then(() => settle(deps, org, projectId, seams))
     .catch((err: unknown) => {
       console.error(`[qa-setup] settling the turn-on of ${projectId} failed:`, err);
     });
-  settling.set(projectId, run);
+  settling.set(key, run);
   void run.then(() => {
-    if (settling.get(projectId) === run) settling.delete(projectId);
+    if (settling.get(key) === run) settling.delete(key);
   });
   return run;
 }
 
 async function settle(
   deps: QaTurnOnDeps,
+  org: DbHandle,
   projectId: string,
   seams: Partial<QaReadinessSeams>,
 ): Promise<void> {
+  const isActive = () => getDb() === org.db;
+  if (!isActive()) return;
   const row = readQaSetupRow(projectId);
   if (row?.status !== 'waiting_for_merge' && row?.status !== 'checking') return;
-  const org = currentDbHandle();
-  const project = deps.findProject(projectId);
+  let project = deps.findProject(projectId);
   if (!project) return;
   if (finalizeQaMode(project.finalizeQa) !== 'off') return void clearQaSetup(deps, projectId);
 
@@ -326,13 +339,19 @@ async function settle(
   if (row.status === 'waiting_for_merge') await reconcileSessionMerge(deps, session, project);
   const tip = await currentTip(project);
   const state = await loadQaReadiness(org, project);
+  const onBranch =
+    row.status === 'waiting_for_merge' && !!tip && (await isOnBranch(tip, row.head_sha!));
+
+  // Nothing waits from here on, so everything below is about the same org. A
+  // switch away and back has loaded its projects anew.
+  if (!isActive()) return;
+  project = deps.findProject(projectId);
+  if (!project) return;
 
   if (row.status === 'waiting_for_merge') {
     // The project may pass already, but the person agreed to it for this work.
     const mergedAt = sessionMergedAt(session, project);
-    const landed =
-      (tip && (await isOnBranch(tip, row.head_sha!))) ||
-      (mergedAt !== null && mergedAt >= row.proven_at!);
+    const landed = onBranch || (mergedAt !== null && mergedAt >= row.proven_at!);
     if (!landed) {
       const lost = lostCause(row, project);
       if (lost) fail(deps, project, row, lost);
@@ -371,16 +390,17 @@ async function settle(
   if (!joined) {
     updateRow(deps, row, { status: 'checking', check_id: check.id, attempts: row.attempts + 1 });
   }
-  void waitForQaReadinessCheck(check.id).then(() => settleQaTurnOn(deps, projectId, seams));
+  void waitForQaReadinessCheck(check.id).then(() => settleQaTurnOn(deps, projectId, seams, org));
 }
 
 // --- Triggers ---------------------------------------------------------------
 
 export async function sweepQaTurnOns(deps: QaTurnOnDeps): Promise<void> {
-  const rows = getDb()
+  const org = currentDbHandle();
+  const rows = org.db
     .prepare(`SELECT project_id FROM qa_setup WHERE status IN ('waiting_for_merge', 'checking')`)
     .all() as Array<{ project_id: string }>;
-  for (const row of rows) await settleQaTurnOn(deps, row.project_id);
+  for (const row of rows) await settleQaTurnOn(deps, row.project_id, {}, org);
 }
 
 let turnOnDeps: QaTurnOnDeps | null = null;

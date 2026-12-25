@@ -79,6 +79,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   // One that is still running loses its row, which ends its environment.
   getDb().prepare('DELETE FROM qa_readiness_checks WHERE project_id = ?').run(project.id);
   getDb().prepare('DELETE FROM qa_setup WHERE project_id = ?').run(project.id);
+  getDb().prepare('DELETE FROM qa_setup_offers WHERE project_id = ?').run(project.id);
   stmts.deleteQaEnvironmentsByProject.run(project.id);
   stmts.deleteQaProjectSettingsByProject.run(project.id);
   stmts.deleteQaSessionRequestsByProject.run(project.id);

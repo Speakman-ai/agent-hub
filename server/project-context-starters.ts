@@ -4,6 +4,10 @@
  * afterwards; existing files are never overwritten.
  */
 
+/** Keeps the app testable as it grows. For projects that may have neither file yet. */
+export const TESTABLE_FEATURE_RULE =
+  'With each user-facing feature, add the seed data needed to test it, and an entry in the feature map (`.agent-hub/features.yaml`) that says how to reach it. Create the seed script or the feature map when the project has none yet.';
+
 /** How the seeded QA agent fits next to the dev agents, for AGENTS.md / SOUL.md. */
 function qaAgentSection(projectName: string): string {
   return `## QA agent
@@ -14,6 +18,10 @@ ${projectName} QA (role \`qa\`) is seeded with the project. It drafts QA plans w
 - A failing case becomes a \`qa-finding\` card assigned to the project's dev agent, which opens the fix session.
 - A human approves each plan before it can run, and signs it off once the latest run passes.
 - Autonomous dispatch and background agents never pick the QA agent.
+
+## Testable features
+
+${TESTABLE_FEATURE_RULE}
 `;
 }
 

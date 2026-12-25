@@ -108,6 +108,8 @@ describe('QA schema migration', () => {
       'qa_runs',
       'qa_session_requests',
       'qa_setup',
+      'qa_setup_offers',
+      'qa_setup_previews',
     ]);
 
     const indexedColumns = (table: string) =>

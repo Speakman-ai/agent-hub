@@ -28,6 +28,7 @@ import ThinkingIndicator from '../components/ThinkingIndicator';
 import MessageInput from '../components/MessageInput';
 import SessionApprovalCard from '../components/SessionApprovalCard';
 import ChromeConnectCard from '../components/ChromeConnectCard';
+import QaSetupOffer from '../components/QaSetupOffer';
 import SessionPollerBanner from '../components/SessionPollerBanner';
 import SessionEngineModelSheet from '../components/SessionEngineModelSheet';
 import AgentSwitcher from '../components/AgentSwitcher';
@@ -181,6 +182,7 @@ export default function ChatScreen({
     handleDelegationCancel,
     handleEventsLoaded,
     activeSessionId,
+    setActiveSessionId,
     changesReady,
     dismissChangesReady,
     projects,
@@ -1008,6 +1010,13 @@ export default function ChatScreen({
           }
         >
           <>
+            <QaSetupOffer
+              projectId={hubSession ? null : activeProject?.id}
+              onOpenSession={({ sessionId, agentId }) => {
+                setActiveAgentId(agentId);
+                setActiveSessionId(sessionId);
+              }}
+            />
             <SessionPollerBanner sessionId={activeSessionId ?? null} />
             {/* Messages */}
             <SessionForwardChatProjectContext.Provider value={activeProject?.id ?? null}>

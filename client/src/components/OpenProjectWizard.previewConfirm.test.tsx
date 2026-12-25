@@ -8,6 +8,14 @@ import OpenProjectWizard, { NEW_PROJECT_WIZARD_DRAFT_KEY } from './OpenProjectWi
   getConnectionConfig: () => ({ mode: 'local' }),
 }));
 
+const { getQaSetupOffer, startQaSetup } = vi.hoisted(() => ({
+  getQaSetupOffer: vi.fn(),
+  startQaSetup: vi.fn(),
+}));
+vi.mock('../utils/api', () => ({
+  api: { getQaSetupOffer, startQaSetup, dismissQaSetupOffer: async () => ({ offer: null }) },
+}));
+
 function ok(body: any) {
   return { ok: true, status: 200, json: async () => body };
 }
@@ -65,6 +73,7 @@ describe('OpenProjectWizard — preview-defaults confirmation', () => {
   let fetchMock: any;
 
   beforeEach(() => {
+    getQaSetupOffer.mockReset().mockResolvedValue({ offer: null });
     seedWizardAtReviewStep();
     fetchMock = vi.fn();
     (globalThis as any).fetch = fetchMock;
@@ -211,5 +220,51 @@ describe('OpenProjectWizard — preview-defaults confirmation', () => {
       expect(fetchMock!).toHaveBeenCalledTimes(1);
     });
     expect((fetchMock as any).mock.calls[0][0]).toBe('/api/projects/onboard');
+  });
+
+  describe('after the project was created', () => {
+    const created = async (props: object = {}) => {
+      fetchMock.mockResolvedValue(ok({ id: 'shop', name: 'Shop' }));
+      const calls = { onClose: vi.fn(), onProjectCreated: vi.fn(), onOpenSession: vi.fn() };
+      render(<OpenProjectWizard {...calls} {...props} />);
+      fireEvent.click(screen.getByRole('button', { name: /create project/i }));
+      await screen.findByText('Shop was added.');
+      // The host learns of the project before anything is offered.
+      expect(calls.onProjectCreated).toHaveBeenCalledTimes(1);
+      return calls;
+    };
+
+    it('offers QA setup, and opens its session', async () => {
+      getQaSetupOffer.mockResolvedValue({ offer: 'ready' });
+      startQaSetup.mockResolvedValue({ sessionId: 's1', agentId: 'shop-dev' });
+      const calls = await created();
+      fireEvent.click(await screen.findByRole('button', { name: 'Set up QA' }));
+      await waitFor(() =>
+        expect(calls.onOpenSession).toHaveBeenCalledWith({ sessionId: 's1', agentId: 'shop-dev' }),
+      );
+      expect(startQaSetup).toHaveBeenCalledWith('shop');
+    });
+
+    it.each([
+      ['there is nothing to offer', async () => ({ offer: null })],
+      ['the answer fails', async () => Promise.reject(new Error('x'))],
+    ])('closes by itself when %s', async (_why, answer) => {
+      getQaSetupOffer.mockImplementation(answer);
+      const calls = { onClose: vi.fn(), onProjectCreated: vi.fn() };
+      fetchMock.mockResolvedValue(ok({ id: 'shop', name: 'Shop' }));
+      render(<OpenProjectWizard {...calls} />);
+      fireEvent.click(screen.getByRole('button', { name: /create project/i }));
+      await waitFor(() => expect(calls.onClose).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('button', { name: 'Set up QA' })).toBeNull();
+    });
+
+    it('can be left before the answer is there, and keeps no draft', async () => {
+      getQaSetupOffer.mockReturnValue(new Promise(() => {}));
+      const calls = await created({ layout: 'fullscreen' });
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      expect(calls.onClose).toHaveBeenCalledTimes(2);
+      expect(sessionStorage.getItem(NEW_PROJECT_WIZARD_DRAFT_KEY)).toBeNull();
+    });
   });
 });

@@ -55,6 +55,8 @@ import { getOrCreateBoard } from './board.js';
 import { parseTestSelectionPatch } from '../finalize/test-selection-policy.js';
 import { parseFinalizeQaPatch } from '../finalize/qa-gate-policy.js';
 import { finalizeQaTurnOnGate } from '../qa-readiness-gate.js';
+import { TESTABLE_FEATURE_RULE } from '../project-context-starters.js';
+import { trackQaSetupOffer } from '../qa-setup-offer-store.js';
 import { qaModeChosen } from '../qa-setup-turn-on.js';
 import { createPage } from '../wiki.js';
 import { getEngineAuthStatus } from '../engine-auth-status.js';
@@ -192,7 +194,7 @@ Guidelines for commands:
 
 Guidelines for contextFiles:
 - SOUL.md: capture actual coding style (indentation, naming conventions, patterns observed)
-- AGENTS.md: describe the single dev agent and the kinds of work they own. The flat-agent model means there is no team to coordinate — write this from the perspective of one full-stack developer agent. Include that GitHub shipping goes through Finalize Code Changes (not dev-agent \`gh pr create\`). Also add a short "QA agent" section: Agent Hub seeds a read-only QA agent (role \`qa\`) per project that runs human-approved QA plans against a target URL and files failing cases as \`qa-finding\` cards for the dev agent to fix. It never edits code and is not part of the dev team.
+- AGENTS.md: describe the single dev agent and the kinds of work they own. The flat-agent model means there is no team to coordinate — write this from the perspective of one full-stack developer agent. Include that GitHub shipping goes through Finalize Code Changes (not dev-agent \`gh pr create\`). Also add a short "QA agent" section: Agent Hub seeds a read-only QA agent (role \`qa\`) per project that runs human-approved QA plans against a target URL and files failing cases as \`qa-finding\` cards for the dev agent to fix. It never edits code and is not part of the dev team. Then state this rule for features: "${TESTABLE_FEATURE_RULE}" Name the project's own seed script or feature map only if you found one; do not write as if one exists.
 - TOOLS.md: list actual commands from package.json scripts, Makefile targets, etc.
 - MEMORY.md: note the project structure and key directories
 - All content must be specific to this project, not generic
@@ -4038,6 +4040,8 @@ This workspace has no git repo and no PR automation — your job is planning, or
         message,
       });
     }
+
+    trackQaSetupOffer(project.id, 'added');
 
     // Notify any connected clients so their sidebar picks up the new
     // project without requiring a full page refresh.

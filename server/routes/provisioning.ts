@@ -36,6 +36,7 @@ import { kickoffInitialBuild } from '../provisioning/initial-build.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
 import { resolveTemplateId, isKnownTemplateId } from '../provisioning/stack-defaults.js';
 import { getTemplate } from '../provisioning/templates.js';
+import { trackQaSetupOffer } from '../qa-setup-offer-store.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
@@ -444,6 +445,7 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       });
     }
 
+    trackQaSetupOffer(projectId, 'waiting_for_app');
     broadcast({ type: 'projects_updated', reason: 'provisioning-started' });
 
     const jobId = uuidv4();
