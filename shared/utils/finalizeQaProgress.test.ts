@@ -174,6 +174,27 @@ describe('a finished round', () => {
     expect(JSON.stringify(view)).not.toMatch(/not_verified|recheck_|not_tested/);
   });
 
+  it('reads missing test data as that, not as a failure', () => {
+    const cases = [
+      judged(1, 'passed'),
+      judged(2, 'not_verified', 'missing_test_data'),
+      judged(3, 'not_verified', 'missing_data_disputed'),
+    ];
+    const fix = { kind: 'fix', fixRound: 1, maxFixRounds: 3, testData: true } as const;
+    const view = finalizeQaRoundView(
+      done(
+        { status: 'not_verified', reasonCode: 'missing_test_data', cases },
+        { cases: [1, 2, 3].map((n) => caseOf(n)), followUp: fix },
+      ),
+    );
+    expect(view).toMatchObject({
+      tone: 'warn',
+      headline: 'Test data is missing for 2 of 3 cases',
+      consequence: 'Sent to the agent to add the missing test data (fix round 1 of 3).',
+    });
+    expect(JSON.stringify(view)).not.toMatch(/fail|missing_/i);
+  });
+
   it('tells advisory from required', () => {
     const failed = { status: 'failed' as const, cases: [judged(1, 'failed')] };
     const said = (over: Partial<FinalizeQaProgress>) =>

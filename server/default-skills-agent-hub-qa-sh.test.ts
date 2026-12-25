@@ -130,6 +130,42 @@ describe('qa.sh argument validation', () => {
     [['result', 'post', 'p1', 'r1', '--verdict', 'pass'], /invalid --case/],
     [['result', 'post', 'p1', 'r1', '--case', 'c1', '--verdict', 'ok'], /--verdict must be/],
     [
+      [
+        'result',
+        'post',
+        'p1',
+        'r1',
+        '--case',
+        'c1',
+        '--verdict',
+        'blocked',
+        '--blocked-reason',
+        'missing_test_data',
+      ],
+      /needs --missing-data/,
+    ],
+    [
+      [
+        'result',
+        'post',
+        'p1',
+        'r1',
+        '--case',
+        'c1',
+        '--verdict',
+        'fail',
+        '--blocked-reason',
+        'missing_test_data',
+        '--missing-data',
+        'x',
+      ],
+      /only goes with --verdict blocked/,
+    ],
+    [
+      ['result', 'post', 'p1', 'r1', '--case', 'c1', '--verdict', 'blocked', '--missing-data', 'x'],
+      /needs --blocked-reason/,
+    ],
+    [
       ['result', 'post', 'p1', 'r1', '--case', 'c1', '--verdict', 'pass', '--screenshot', 'a/b'],
       /invalid screenshot/,
     ],
@@ -294,6 +330,30 @@ describe('qa.sh requests', () => {
     expect(await capture(['run', 'finish', 'p1', 'r1'])).toMatchObject({
       method: 'POST',
       url: `${PLANS}/p1/runs/r1/finish`,
+    });
+  });
+
+  it('result post sends what test data is missing', async () => {
+    const args = [
+      'result',
+      'post',
+      'p1',
+      'r1',
+      '--case',
+      'c1',
+      '--verdict',
+      'blocked',
+      '--blocked-reason',
+      'missing_test_data',
+    ];
+    const req = await capture([...args, '--missing-data', '-'], 'An "overdue"\ninvoice');
+    expect(req).toMatchObject({
+      body: {
+        caseId: 'c1',
+        verdict: 'blocked',
+        blockedReason: 'missing_test_data',
+        missingData: 'An "overdue"\ninvoice',
+      },
     });
   });
 

@@ -141,7 +141,17 @@ describe('QA schema migration', () => {
     const run = begin(planId);
     expect(() => record(run.id, caseIds[0], 'maybe' as QaVerdict)).toThrow(/CHECK/);
     expect(() =>
-      getStmts().upsertQaResult.run(randomUUID(), run.id, caseIds[0], 'pass', '', '', 'nope', null),
+      getStmts().upsertQaResult.run(
+        randomUUID(),
+        run.id,
+        caseIds[0],
+        'pass',
+        '',
+        '',
+        'nope',
+        null,
+        null,
+      ),
     ).toThrow(/CHECK/);
   });
 
@@ -194,6 +204,7 @@ describe('QA schema migration', () => {
       '',
       '["a1"]',
       'qcard',
+      'gone',
     );
     getStmts().upsertQaResult.run(
       randomUUID(),
@@ -204,6 +215,7 @@ describe('QA schema migration', () => {
       '',
       '[]',
       null,
+      null,
     );
     const rows = getStmts().listQaResultsByRun.all(run.id);
     expect(rows).toHaveLength(1);
@@ -211,6 +223,7 @@ describe('QA schema migration', () => {
       verdict: 'needs_change',
       actual: 'y',
       finding_card_id: 'qcard',
+      missing_data: null,
     });
 
     db.exec(

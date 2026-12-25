@@ -95,9 +95,14 @@ export type FinalizeQaCaseResult = (typeof FINALIZE_QA_CASE_RESULTS)[number];
  * Why a case is `not_verified`. `blocked`: QA could not carry it out.
  * `not_tested`: QA ended first. `recheck_blocked` and `not_rechecked`: it failed
  * once, and the second attempt could not be carried out or did not happen.
+ * `missing_test_data`: it needs records that do not exist, which is not a fault
+ * in the change. `missing_data_disputed`: the session agent said the data is
+ * there, and QA looked again and still says it is not.
  */
 export type FinalizeQaCaseUnverifiedCode =
   | 'blocked'
+  | 'missing_test_data'
+  | 'missing_data_disputed'
   | 'not_tested'
   | 'recheck_blocked'
   | 'not_rechecked';
@@ -107,6 +112,11 @@ export interface FinalizeQaCaseAttempt {
   qaRunId: string;
   /** Null when the run ended before it reached the case. */
   verdict: 'pass' | 'fail' | 'needs_change' | 'blocked' | null;
+}
+
+/** Whether test data is what kept QA from the case, disputed or not. */
+export function lacksFinalizeQaTestData(c: Pick<FinalizeQaCaseOutcome, 'reasonCode'>): boolean {
+  return c.reasonCode === 'missing_test_data' || c.reasonCode === 'missing_data_disputed';
 }
 
 /** Both sides of a disputed finding, shortened. */

@@ -52,6 +52,8 @@
  * failing verdict. A person can override the verdict of a finished run:
  * `original_verdict` keeps what the agent recorded and `overridden_by` /
  * `overridden_at` say who changed it; all three are NULL when not overridden.
+ * `missing_data` is set when a Finalize case is `blocked` only because records it
+ * needs do not exist, and says which. NULL for every other result.
  * `evidence` is what the browser recorded while the case ran, captured by the
  * server (qa-case-evidence.ts); NULL when nothing was recorded.
  *
@@ -118,6 +120,11 @@ export type QaReleaseSweepStatus = (typeof QA_RELEASE_SWEEP_STATUSES)[number];
 export const QA_RUN_SCOPES = ['full', 'failed_only'] as const;
 export const QA_RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'cancelled'] as const;
 export const QA_VERDICTS = ['pass', 'fail', 'needs_change', 'blocked'] as const;
+/** Why a case is `blocked`, when it is something Finalize can act on. */
+export const QA_BLOCKED_REASONS = ['missing_test_data'] as const;
+export type QaBlockedReason = (typeof QA_BLOCKED_REASONS)[number];
+/** Limit of the description of what is missing. */
+export const QA_MISSING_DATA_MAX = 2000;
 export const QA_AUTO_RERUN_TRIGGERS = ['deployment', 'merge', 'fixes_merged'] as const;
 export type QaAutoRerunTrigger = (typeof QA_AUTO_RERUN_TRIGGERS)[number];
 /** Merge / fixes-merged delay bounds in minutes; 0 means rerun as soon as the trigger fires. */
@@ -153,6 +160,7 @@ export const QA_RESULT_ADDED_COLUMNS = [
   'overridden_by TEXT',
   'overridden_at TEXT',
   'evidence TEXT CHECK (evidence IS NULL OR json_valid(evidence))',
+  'missing_data TEXT',
 ];
 
 const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
@@ -244,6 +252,7 @@ export const QA_SCHEMA = `
     overridden_by           TEXT,
     overridden_at           TEXT,
     evidence                TEXT CHECK (evidence IS NULL OR json_valid(evidence)),
+    missing_data            TEXT,
     created_at              TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at              TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (run_id, case_id)

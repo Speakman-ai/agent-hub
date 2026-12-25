@@ -136,6 +136,7 @@ features:
       - Each QA round leaves its own "QA · round N" block; clicking a case shows its steps, expected and actual result for each try, with screenshots that open full size; "View start log" opens the app's start log, also after it failed to start; a round the CI checks ended reads "QA cancelled"
       - While a QA agent is testing, "Watch live" in the QA block shows its browser, view only; it moves to the second attempt's browser by itself
       - When QA fails, a "Fix round dispatched" block follows with the failing cases and the agent's fix is tested again; when it still fails or QA cannot check the commit, the QA block says whether the push was held back and what to do; a disputed finding shows both sides
+      - When QA lacks test data, the QA block reads "Test data is missing for N of M cases", the case says which data, and the agent is asked to extend the seed; it is never shown as a failed case
       - The "Finalize summary" block and the pull request description list the QA result per case; the Code view's checks popover shows the latest QA round
       - With `finalizeQa` off no QA block appears; when the project's setup rules QA out, one line says why
       - On mobile the running QA round shows after the chat's messages and under the checks on the Changes screen; tapping a case opens its steps, tries and screenshots, "View start log" shows the end of the log in place, and returning from the background shows the current state

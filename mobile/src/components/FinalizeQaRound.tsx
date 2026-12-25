@@ -355,6 +355,7 @@ function AttemptDetail({
   return (
     <View style={styles.attempt} testID="finalize-qa-attempt">
       {heading ? <Text style={styles.attemptHeading}>{heading}</Text> : null}
+      <Field label={FINALIZE_QA_TEXT.missingData} text={attempt.missingData ?? ''} />
       <Field label={FINALIZE_QA_TEXT.actual} text={attempt.actual} />
       <Field label={FINALIZE_QA_TEXT.notes} text={attempt.notes} />
       <Field

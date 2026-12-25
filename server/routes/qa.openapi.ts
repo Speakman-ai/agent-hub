@@ -6,6 +6,8 @@
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import {
+  QA_BLOCKED_REASONS,
+  QA_MISSING_DATA_MAX,
   QA_AUTO_RERUN_DELAY_MAX,
   QA_AUTO_RERUN_DELAY_MIN,
   QA_AUTO_RERUN_TRIGGERS,
@@ -62,6 +64,7 @@ const PlanStatus = z.enum(QA_PLAN_STATUSES);
 const RunScope = z.enum(QA_RUN_SCOPES);
 const RunStatus = z.enum(QA_RUN_STATUSES);
 const Verdict = z.enum(QA_VERDICTS);
+const BlockedReason = z.enum(QA_BLOCKED_REASONS);
 
 export const QaPlanComponent = registerComponent(
   'QaPlan',
@@ -188,6 +191,12 @@ export const QaResultComponent = registerComponent(
     verdict: Verdict,
     actual: z.string(),
     notes: z.string(),
+    blockedReason: BlockedReason.nullable().openapi({
+      description: 'Set when the case is `blocked` for a reason Finalize can act on.',
+    }),
+    missingData: z.string().nullable().openapi({
+      description: 'With `missing_test_data`: which records do not exist.',
+    }),
     screenshotArtifactIds: z.array(z.string()).openapi({
       description:
         "Artifact ids uploaded by the run's session. Ids from any other session are refused (400, code `artifact_not_owned`).",
@@ -304,6 +313,13 @@ export const RecordQaResultRequestSchema = z.object({
   verdict: Verdict,
   actual: z.string().optional(),
   notes: z.string().optional(),
+  blockedReason: BlockedReason.optional().openapi({
+    description:
+      'Only with verdict `blocked`, and only in runs of Finalize QA. `missing_test_data`: the case needs records that do not exist and that the test account cannot create.',
+  }),
+  missingData: z.string().max(QA_MISSING_DATA_MAX).optional().openapi({
+    description: 'Required with `missing_test_data`: which records, in what state, for which user.',
+  }),
   screenshotArtifactIds: z.array(z.string()).optional(),
   findingCardId: z.string().min(1).nullable().optional(),
 });
@@ -660,7 +676,7 @@ registerPath({
   tags: TAGS,
   summary: 'Record or replace the verdict for one case in a running run',
   description:
-    'Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session.',
+    'Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.',
   request: { params: runParams, body: { content: json(RecordQaResultRequestSchema) } },
   responses: {
     200: ok(

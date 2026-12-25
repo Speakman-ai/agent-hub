@@ -427,6 +427,10 @@ registerPath({
 const FinalizeQaAttemptFields = {
   verdict: z.enum(QA_VERDICTS).nullable(),
   actual: z.string(),
+  missingData: z.string().nullable().openapi({
+    description:
+      'Which records do not exist, when that is why the case is `blocked`; `null` otherwise.',
+  }),
   notes: z.string(),
   evidence: z
     .object({
@@ -466,6 +470,10 @@ const FinalizeQaReportResponseSchema = registerComponent(
             result: z.enum(FINALIZE_QA_CASE_RESULTS).openapi({
               description:
                 'What the case came to. A failure counts (`failed`) only after a second attempt failed too; `flaky` passed the second time. `withdrawn` and `upheld` are findings the session agent disputed.',
+            }),
+            reasonCode: z.string().nullable().openapi({
+              description:
+                'Why the case is `not_verified`: `blocked`, `missing_test_data`, `missing_data_disputed`, `not_tested`, `recheck_blocked` or `not_rechecked`. `null` for any other result.',
             }),
             dispute: z
               .object({ finding: z.string(), reason: z.string(), answer: z.string() })

@@ -12,7 +12,7 @@ description: >-
   Playwright specs) or on third-party test managers (TestRail, Zephyr,
   Xray).
 category: platform
-version: 1.1.0
+version: 1.2.0
 keep-coding-instructions: true
 ---
 
@@ -58,10 +58,12 @@ qa.sh run finish <planId> <runId>          # finish early; missing cases make it
 
 qa.sh result post <planId> <runId> --case <caseId> \
   --verdict pass|fail|needs_change|blocked \
-  [--actual A] [--notes N] [--screenshot <artifactId>]... [--finding-card <cardId>]
+  [--actual A] [--notes N] [--screenshot <artifactId>]... [--finding-card <cardId>] \
+  [--blocked-reason missing_test_data --missing-data D]   # Finalize runs only, see 4
 ```
 
-Long text flags (`--steps`, `--expected`, `--actual`, `--notes`, `--goal`)
+Long text flags (`--steps`, `--expected`, `--actual`, `--notes`, `--goal`,
+`--missing-data`)
 take a literal, `@path` to read a file, or `-` to read stdin. `--screenshot`
 repeats and also accepts a comma-separated list.
 
@@ -164,6 +166,32 @@ qa.sh result post "$PLAN" "$RUN" --case "$CASE" --verdict fail \
 `--actual` is what you saw, not what you expected. A case you could not
 reach is `blocked`, never `pass`. Posting again for the same case in the same
 run replaces the earlier result.
+
+### Missing test data
+
+Only for a run whose seed names a **commit under test** (Finalize QA); other
+runs keep plain `blocked`, and the API refuses the reason there (`400`, code
+`invalid_blocked_reason`). When a case needs records that are not there:
+
+1. Try to create them through the app's own screens, if that is a reasonable
+   part of the test.
+2. If a user of the test account cannot create them (history, other users'
+   records, results of background jobs), post `blocked` with the reason and say
+   what is missing: which records, in what state, for which user. A reason
+   without that description is refused.
+
+```bash
+qa.sh result post "$PLAN" "$RUN" --case "$CASE" --verdict blocked \
+  --blocked-reason missing_test_data \
+  --missing-data "An invoice at least 30 days overdue, owned by the test user" \
+  --actual "The Overdue tab is empty and invoices cannot be backdated" \
+  --screenshot "$ART"
+```
+
+Finalize sends it to the agent that wrote the change, which extends the seed,
+and the case runs again. It is not for bugs: a page that should list existing
+records and does not is a `fail`. Login, tool and environment problems are a
+plain `blocked`.
 
 ## 5. Finding cards
 

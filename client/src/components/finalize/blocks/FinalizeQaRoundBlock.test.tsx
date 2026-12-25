@@ -110,6 +110,36 @@ describe('a recorded QA round', () => {
     expect(document.body.textContent).not.toMatch(/not_verified|blocked/);
   });
 
+  it('missing test data: says which, and does not call it a failure', async () => {
+    const wire = { qaRunId: 'q1', verdict: 'blocked', actual: 'Empty.', notes: '' };
+    (api.getFinalizeQaRound as any).mockResolvedValue({
+      report: {
+        cases: [
+          {
+            number: 1,
+            attempts: [
+              { ...wire, missingData: 'An overdue invoice', evidence: null, screenshots: [] },
+            ],
+          },
+        ],
+      },
+    });
+    show(
+      progress({
+        cases: [caseOf(1, attempt('q1', 'blocked'))],
+        outcome: outcome('not_verified', {
+          reasonCode: 'missing_test_data',
+          cases: [judged(1, 'not_verified', { reasonCode: 'missing_test_data' })],
+        }),
+      }),
+    );
+    expect(text('finalize-qa-headline')).toBe('Test data is missing for 1 of 1 case');
+    fireEvent.click(screen.getByText('1. Case 1'));
+    expect(await screen.findByText('Missing test data')).toBeInTheDocument();
+    expect(screen.getByText('An overdue invoice')).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/failed|missing_test_data/i);
+  });
+
   it('failed: opens to what QA saw on each try, and loads images only then', async () => {
     const wire = (qaRunId: string, actual: string) => ({
       qaRunId,

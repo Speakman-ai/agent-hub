@@ -29,7 +29,7 @@
  */
 import { randomUUID } from 'crypto';
 import { getDb, getStmts } from './db.js';
-import type { QaAutoRerunTrigger } from './qa-schema.js';
+import type { QaAutoRerunTrigger, QaBlockedReason } from './qa-schema.js';
 import { qaPlanManagedReason } from '../shared/utils/qaPlanKind.js';
 import type {
   QaCaseRow,
@@ -60,7 +60,8 @@ export type QaStatusErrorCode =
   | 'edit_conflict'
   | 'nothing_to_rerun'
   | 'out_of_scope'
-  | 'artifact_not_owned';
+  | 'artifact_not_owned'
+  | 'invalid_blocked_reason';
 
 export class QaStatusError extends Error {
   readonly code: QaStatusErrorCode;
@@ -77,7 +78,9 @@ export class QaStatusError extends Error {
     this.status =
       code === 'not_found'
         ? 404
-        : code === 'invalid_order' || code === 'artifact_not_owned'
+        : code === 'invalid_order' ||
+            code === 'artifact_not_owned' ||
+            code === 'invalid_blocked_reason'
           ? 400
           : 409;
   }
@@ -565,8 +568,38 @@ export interface QaResultInput {
   verdict: QaVerdict;
   actual?: string;
   notes?: string;
+  /** Only with `blocked`, and only in a run of Finalize QA. */
+  blockedReason?: QaBlockedReason;
+  /** Which records are missing; required with `missing_test_data`. */
+  missingData?: string;
   screenshotArtifactIds?: string[];
   findingCardId?: string | null;
+}
+
+/** What the result says is missing, or null when that is not why it is blocked. */
+export function qaMissingData(r: Pick<QaResultRow, 'verdict' | 'missing_data'>): string | null {
+  return r.verdict === 'blocked' ? r.missing_data : null;
+}
+
+/** The description to store. Throws when the reason and the rest do not fit together. */
+function checkedMissingData(run: QaRunRow, input: QaResultInput): string | null {
+  const missing = input.missingData?.trim() ?? '';
+  const refuse = (message: string): never => {
+    throw new QaStatusError('invalid_blocked_reason', message);
+  };
+  if (!input.blockedReason) {
+    return missing ? refuse('missingData needs blockedReason missing_test_data') : null;
+  }
+  if (input.verdict !== 'blocked') return refuse('blockedReason only goes with verdict blocked');
+  if (!run.finalize_environment_id) {
+    return refuse('missing_test_data is only for QA runs of Finalize; record a plain blocked');
+  }
+  return (
+    missing ||
+    refuse(
+      'missing_test_data needs missingData: which records are missing, in what state, and for which user',
+    )
+  );
 }
 
 /**
@@ -591,6 +624,7 @@ export function recordQaResult(runId: string, caseId: string, input: QaResultInp
     if (!plan.approved_at || run.approval_seq !== plan.approval_seq) {
       throw new QaStatusError('stale_run', 'QA plan changed since this run started');
     }
+    const missingData = checkedMissingData(run, input);
     const screenshots = [...new Set(input.screenshotArtifactIds ?? [])];
     const unowned = unownedQaArtifactIds(screenshots, run.session_id);
     if (unowned.length > 0) {
@@ -609,6 +643,7 @@ export function recordQaResult(runId: string, caseId: string, input: QaResultInp
       input.notes ?? '',
       JSON.stringify(screenshots),
       input.findingCardId ?? null,
+      missingData,
     );
     return s.listQaResultsByRun.all(runId).find((r) => r.case_id === caseId)!;
   })();

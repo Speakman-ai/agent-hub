@@ -18,6 +18,7 @@ import type {
   FinalizeQaMode,
   FinalizeQaOutcome,
 } from './finalizeQa.js';
+import { lacksFinalizeQaTestData } from './finalizeQa.js';
 import { parseFinalizeTimelineMetadata } from './finalizeTimeline.js';
 
 export const FINALIZE_QA_PROGRESS_EVENT = 'finalize_qa_progress';
@@ -60,7 +61,8 @@ export interface FinalizeQaProgressCase {
 /** What the run did with a finished round. */
 export type FinalizeQaFollowUp =
   | { kind: 'none' }
-  | { kind: 'fix'; fixRound: number; maxFixRounds: number }
+  /** `testData`: the agent was also, or only, asked to add test data. */
+  | { kind: 'fix'; fixRound: number; maxFixRounds: number; testData?: boolean }
   /** Failed, with no fix round left. */
   | { kind: 'exhausted' }
   /** The agent and QA disagree, and a person decides. */
@@ -177,6 +179,13 @@ export function describeFinalizeQaCase(
       break;
   }
   switch (c.reasonCode) {
+    case 'missing_test_data':
+      return { tone: 'warn', label: 'Not tested: test data is missing' };
+    case 'missing_data_disputed':
+      return {
+        tone: 'warn',
+        label: 'Not tested: the agent and QA disagree on whether test data is missing',
+      };
     case 'not_tested':
       return { tone: 'warn', label: 'Not tested: QA ended first' };
     case 'not_rechecked':
@@ -376,7 +385,13 @@ export function finalizeQaHeadline(outcome: FinalizeQaOutcome): {
     case 'nothing_to_test':
       return { tone: 'ok', text: 'Nothing to test' };
     case 'not_verified':
-      return { tone: 'warn', text: 'QA could not check this change' };
+      return {
+        tone: 'warn',
+        text:
+          outcome.reasonCode === 'missing_test_data'
+            ? `Test data is missing for ${cases.filter(lacksFinalizeQaTestData).length} of ${plural(cases.length, 'case')}`
+            : 'QA could not check this change',
+      };
     case 'skipped':
       return { tone: 'idle', text: 'QA skipped' };
   }
@@ -399,7 +414,12 @@ function consequenceOf(p: FinalizeQaProgress, outcome: FinalizeQaOutcome): strin
   }
   if (outcome.status !== 'failed' && outcome.status !== 'not_verified') return null;
   if (followUp?.kind === 'fix') {
-    return `Sent to the agent to fix (fix round ${followUp.fixRound} of ${followUp.maxFixRounds}).`;
+    const ask = !followUp.testData
+      ? 'fix'
+      : outcome.status === 'failed'
+        ? 'fix what failed and add the missing test data'
+        : 'add the missing test data';
+    return `Sent to the agent to ${ask} (fix round ${followUp.fixRound} of ${followUp.maxFixRounds}).`;
   }
   // Still being decided.
   if (!followUp) return null;
@@ -516,6 +536,8 @@ export interface FinalizeQaAttemptWire {
   qaRunId: string;
   verdict: FinalizeQaCaseAttempt['verdict'];
   actual: string;
+  /** Which records do not exist, when that is why it could not be checked. */
+  missingData?: string | null;
   notes: string;
   evidence: { consoleErrors: string[]; failedRequests: string[] } | null;
   screenshots: Array<{ id: string; filename: string; contentType: string }>;
@@ -558,6 +580,7 @@ export const FINALIZE_QA_TEXT = {
   steps: 'Steps',
   expected: 'Expected',
   actual: 'Actual',
+  missingData: 'Missing test data',
   notes: 'Notes',
   consoleErrors: 'Console errors',
   failedRequests: 'Failed requests',

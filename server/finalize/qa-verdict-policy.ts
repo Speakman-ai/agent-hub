@@ -14,10 +14,20 @@
  *   | fail        | blocked          | either          | not_verified              |
  *   | fail        | did not happen   | either          | not_verified              |
  *   | blocked     | none needed      | either          | not_verified              |
+ *   | no data     | none needed      | no              | not_verified, ask for it  |
+ *   | no data     | none needed      | yes             | not_verified (below)      |
  *   | not reached | none needed      | either          | not_verified              |
  *
  * "fail" is `fail` or `needs_change`. A second attempt that data left by the
  * first one kept from running is `blocked`: it neither confirms nor clears.
+ *
+ * "no data" is `blocked` with the reason `missing_test_data`. It is never a
+ * failure, but like one it is sent to the session agent, to add the data. Only
+ * a first attempt counts for that: before a second one, the first may have used
+ * the data up. "Disputed before" is about the same kind of report: an agent that
+ * said the data is there has not disputed the failure QA then finds with it.
+ * Disputed and still missing is left to a person (`missing_data_disputed`), by
+ * the rule that makes a disputed failure `upheld`, but does not end the run.
  *
  * A round (`judgeQaRound`) is `failed` with one failed or upheld case, else
  * `not_verified` with one unverified case, else `passed`. A round that failed
@@ -31,6 +41,7 @@ import type {
   FinalizeQaMode,
   FinalizeQaOutcome,
 } from '../../shared/utils/finalizeQa.js';
+import { lacksFinalizeQaTestData } from '../../shared/utils/finalizeQa.js';
 import { upholdsQaDispute, type QaDispute } from './qa-dispute.js';
 
 /** An environment lost to infrastructure is replaced once per round. */
@@ -51,6 +62,8 @@ export interface QaAttempt {
   /** Null when the QA run ended before it reached the case. */
   verdict: QaVerdict | null;
   actual: string;
+  /** Set when it is `blocked` because records it needs do not exist. */
+  missingData: string | null;
 }
 
 export interface QaCaseFacts {
@@ -69,20 +82,22 @@ export function qaCaseNeedsRecheck(attempts: readonly Pick<QaAttempt, 'verdict'>
 }
 
 /**
- * A disputed case that fails again. At the commit the dispute was about, the
+ * QA reports again what the agent disputed. At the commit the dispute was about, the
  * app is the same, so this is the disputed finding. At another commit it can be
  * a new problem in the same case, so QA has to say it upholds the finding;
- * otherwise it is an ordinary failure and gets a fix turn.
+ * otherwise it is an ordinary one and gets a fix turn.
  */
-function isUpheld(facts: QaCaseFacts, headSha: string): boolean {
+function isUpheld(facts: QaCaseFacts, headSha: string, about: QaDispute['about']): boolean {
   const { dispute, attempts } = facts;
-  if (!dispute) return false;
+  if (dispute?.about !== about) return false;
   return dispute.headSha === headSha || attempts.some((a) => upholdsQaDispute(a.actual));
 }
 
 export interface JudgedQaCase extends FinalizeQaCaseOutcome {
   /** What QA wrote about the attempt that settled it. */
   actual: string;
+  /** Which records do not exist, when that is why it is not verified. */
+  missingData: string | null;
 }
 
 const DISPUTE_TEXT_CHARS = 600;
@@ -109,19 +124,24 @@ export function judgeQaCase(facts: QaCaseFacts, headSha: string): JudgedQaCase {
       ? {
           finding: oneLine(dispute.finding, DISPUTE_TEXT_CHARS),
           reason: oneLine(dispute.reason, DISPUTE_TEXT_CHARS),
-          answer: oneLine(last?.actual ?? '', DISPUTE_TEXT_CHARS),
+          answer: oneLine(last?.actual || last?.missingData || '', DISPUTE_TEXT_CHARS),
         }
       : null,
     actual: last?.actual ?? '',
+    missingData: first?.missingData ?? null,
   });
 
   if (first?.verdict === 'pass') return judged(dispute ? 'withdrawn' : 'passed');
   if (!first?.verdict) return judged('not_verified', 'not_tested');
+  if (first.verdict === 'blocked' && first.missingData) {
+    const disputed = isUpheld(facts, headSha, 'missing_data');
+    return judged('not_verified', disputed ? 'missing_data_disputed' : 'missing_test_data');
+  }
   if (first.verdict === 'blocked') return judged('not_verified', 'blocked');
   if (!second?.verdict) return judged('not_verified', 'not_rechecked');
   if (second.verdict === 'pass') return judged('flaky');
   if (second.verdict === 'blocked') return judged('not_verified', 'recheck_blocked');
-  return judged(isUpheld(facts, headSha) ? 'upheld' : 'failed');
+  return judged(isUpheld(facts, headSha, 'failure') ? 'upheld' : 'failed');
 }
 
 /** Failed once, and no second attempt settled it. */
@@ -137,15 +157,35 @@ export interface QaStop {
 
 export type QaRoundVerdict = Pick<FinalizeQaOutcome, 'status' | 'reasonCode' | 'reason'>;
 
+const MISSING_LISTED = 5;
+
+/** Which data is missing, per case, and what a person must do about it, if they must. */
+function describeMissingData(cases: readonly JudgedQaCase[], setup: string | null): string[] {
+  if (cases.length === 0) return [];
+  const more = cases.length - MISSING_LISTED;
+  return [
+    'Not tested because test data is missing, which is not a fault found in the change:',
+    ...cases
+      .slice(0, MISSING_LISTED)
+      .map((c) => `${c.title} (needs: ${oneLine(c.missingData ?? '', 300).replace(/\.$/, '')}).`),
+    ...(more > 0 ? [`And ${more} more.`] : []),
+    ...(setup && cases.some((c) => c.reasonCode === 'missing_test_data') ? [setup] : []),
+  ];
+}
+
 export function judgeQaRound(
   cases: readonly JudgedQaCase[],
   stop: QaStop | null = null,
+  /** What a person must set up before test data can be added, when they must. */
+  dataSetup: string | null = null,
 ): QaRoundVerdict {
   const total = cases.length;
   const by = (...results: FinalizeQaCaseOutcome['result'][]) =>
     cases.filter((c) => results.includes(c.result));
   const titles = (list: readonly JudgedQaCase[]) => list.map((c) => c.title).join('; ');
 
+  const noData = cases.filter(lacksFinalizeQaTestData);
+  const missing = describeMissingData(noData, dataSetup);
   const upheld = by('upheld');
   const bad = by('failed', 'upheld');
   if (bad.length > 0) {
@@ -153,6 +193,7 @@ export function judgeQaRound(
       `${bad.length} of ${total} cases failed: ${titles(bad)}.`,
       upheld.length > 0 &&
         `The agent disputed this, and QA tested it again and upheld it: ${titles(upheld)}.`,
+      ...missing,
     ];
     return {
       status: 'failed',
@@ -173,12 +214,19 @@ export function judgeQaRound(
       `${total - open.length} of ${total} cases could be verified.`,
       unconfirmed.length > 0 &&
         `Failed once, and no second attempt confirmed it: ${titles(unconfirmed)}.`,
+      ...missing,
       blocked.length > 0 && `Could not be tested: ${titles(blocked)}.`,
       why && oneLine(why, 300),
     ];
     return {
       status: 'not_verified',
-      reasonCode: stop?.code ?? (unconfirmed.length > 0 ? 'failure_unconfirmed' : 'cases_blocked'),
+      reasonCode:
+        stop?.code ??
+        (unconfirmed.length > 0
+          ? 'failure_unconfirmed'
+          : noData.length > 0
+            ? 'missing_test_data'
+            : 'cases_blocked'),
       reason: reason.filter(Boolean).join(' '),
     };
   }
@@ -196,8 +244,10 @@ export function judgeQaRound(
 
 /**
  * What a finished round leads to.
- *   `none`      nothing failed.
- *   `fix`       a fix turn for what failed and is not upheld.
+ *   `none`      nothing failed, and there is no missing test data to ask for (any
+ *               more). Data still missing leaves the round `not_verified`.
+ *   `fix`       a fix turn for what failed and is not upheld, and for the test
+ *               data that is missing, if the agent is able to add any.
  *   `disputed`  required mode: the agent and QA disagree, so a person decides.
  *   `exhausted` failed with nothing left to ask the agent. Required mode ends
  *               the run; advisory mode goes on with the failure on record.
@@ -207,12 +257,18 @@ export function decideQaFollowUp(input: {
   outcome: Pick<FinalizeQaOutcome, 'status' | 'cases'>;
   fixRounds: number;
   maxFixRounds: number;
+  /** Whether the project has a place where the agent can add test data. */
+  canAddTestData: boolean;
 }): 'none' | 'fix' | 'disputed' | 'exhausted' {
   const { mode, outcome } = input;
-  if (outcome.status !== 'failed') return 'none';
   const cases = outcome.cases ?? [];
+  const failedRound = outcome.status === 'failed';
+  const asksForData =
+    input.canAddTestData && cases.some((c) => c.reasonCode === 'missing_test_data');
   if (mode === 'required' && cases.some((c) => c.result === 'upheld')) return 'disputed';
   // A failed round without cases is an app that did not start.
-  const fixable = cases.length === 0 || cases.some((c) => c.result === 'failed');
-  return fixable && input.fixRounds < input.maxFixRounds ? 'fix' : 'exhausted';
+  const hasFailures =
+    failedRound && (cases.length === 0 || cases.some((c) => c.result === 'failed'));
+  if ((hasFailures || asksForData) && input.fixRounds < input.maxFixRounds) return 'fix';
+  return failedRound ? 'exhausted' : 'none';
 }

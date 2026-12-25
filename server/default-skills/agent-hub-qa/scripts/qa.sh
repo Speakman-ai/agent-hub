@@ -18,9 +18,11 @@
 #   result post <planId> <runId> --case <caseId> --verdict pass|fail|needs_change|blocked
 #                        [--actual A] [--notes N] [--screenshot <artifactId>]...
 #                        [--finding-card <cardId>]
+#                        [--blocked-reason missing_test_data --missing-data D]
+#                        (Finalize runs, with --verdict blocked)
 #   env list                    (servers under test + test accounts; passwords masked)
 #
-# --steps / --expected / --actual / --notes / --goal accept "@path" to read the
+# --steps / --expected / --actual / --notes / --goal / --missing-data accept "@path" to read the
 # value from a file, or "-" to read it from stdin.
 #
 # Environment: PROJECT_ID (required), AGENT_HUB_URL / API key via ah-api.sh.
@@ -32,7 +34,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/../../agent-hub/scripts/ah-api.sh"
 
 usage() {
-  sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -246,7 +248,7 @@ cmd_result() {
   valid_id "$plan" planId
   valid_id "$run" runId
   shift 2
-  local case_id="" verdict="" shots=() s
+  local case_id="" verdict="" reason="" missing="" shots=() s
   while [[ $# -gt 0 ]]; do
     need_value "$@"
     case "$1" in
@@ -254,6 +256,8 @@ cmd_result() {
       --verdict) verdict="$2" ;;
       --actual) set_text actual "$2" ;;
       --notes) set_text notes "$2" ;;
+      --blocked-reason) reason="$2" ;;
+      --missing-data) missing="$(read_text "$2")" || exit 2 ;;
       --screenshot)
         IFS=',' read -r -a parts <<<"$2"
         for s in ${parts[@]+"${parts[@]}"}; do
@@ -274,6 +278,16 @@ cmd_result() {
   valid_id "$case_id" "--case"
   [[ "$verdict" =~ ^(pass|fail|needs_change|blocked)$ ]] ||
     die "--verdict must be pass, fail, needs_change, or blocked"
+  if [[ -n "$reason" ]]; then
+    [[ "$reason" == missing_test_data ]] || die "--blocked-reason must be missing_test_data"
+    [[ "$verdict" == blocked ]] || die "--blocked-reason only goes with --verdict blocked"
+    [[ "$missing" =~ [^[:space:]] ]] ||
+      die "--blocked-reason missing_test_data needs --missing-data: which records, in what state, for which user"
+    set_str blockedReason "$reason"
+    set_str missingData "$missing"
+  elif [[ -n "$missing" ]]; then
+    die "--missing-data needs --blocked-reason missing_test_data"
+  fi
   set_str caseId "$case_id"
   set_str verdict "$verdict"
   if [[ ${#shots[@]} -gt 0 ]]; then

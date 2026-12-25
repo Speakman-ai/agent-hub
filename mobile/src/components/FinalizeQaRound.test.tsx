@@ -237,6 +237,17 @@ describe('opening a case', () => {
     ...over,
   });
 
+  it('names the test data that is missing', async () => {
+    const attempts = [
+      evidence('q1', { verdict: 'blocked', missingData: 'An overdue invoice', evidence: null }),
+    ];
+    api.getFinalizeQaRound.mockResolvedValue({ report: { cases: [{ number: 1, attempts }] } });
+    const r = show(finished('failed', 'failed'));
+    await press(r, 'finalize-qa-case-toggle');
+    expect(text(r)).toContain('Missing test data');
+    expect(text(r)).toContain('An overdue invoice');
+  });
+
   it('loads what QA saw only then, with authenticated screenshots of each try', async () => {
     api.getFinalizeQaRound.mockResolvedValue({
       report: { cases: [{ number: 1, attempts: [evidence('q1'), evidence('q2')] }] },
