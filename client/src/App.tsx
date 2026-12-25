@@ -46,10 +46,12 @@ import {
   applyNeedsInputEvent,
   sessionStatePatch,
   applyNeedsInputSnapshot,
+  finalizeStatusWithPhase,
   reseedNeedsInputFromSessions,
   reseedFinalizeStatusFromSessions,
   type NeedsInputMap,
 } from '@shared/utils/sessionState';
+import { FINALIZE_QA_PROGRESS_EVENT } from '@shared/utils/finalizeQaProgress';
 import {
   CORRECTION_CHECK_STARTED_EVENT,
   OPEN_SESSION_EVENT,
@@ -202,6 +204,7 @@ import FinalizeAutomationSelect from './components/finalize/FinalizeAutomationSe
 import EpicPlanningToggle from './components/EpicPlanningToggle';
 import SessionQaControl from './components/finalize/SessionQaControl';
 import FinalizeChecksLiveBlock from './components/finalize/FinalizeChecksLiveBlock';
+import FinalizeQaLiveBlock from './components/finalize/FinalizeQaLiveBlock';
 import FinalizeStepLogModal from './components/finalize/FinalizeStepLogModal';
 import ResolveSessionPrBanner from './components/ResolveSessionPrBanner';
 import SessionApprovalBanner from './components/SessionApprovalBanner';
@@ -4193,12 +4196,14 @@ function HubApp({
         case 'finalize_run_active_seconds':
         case 'finalize_run_created':
         case 'finalize_run_completed':
+        case FINALIZE_QA_PROGRESS_EVENT:
           // Live PR checks: CI runs (pr_push / push) broadcast these as
           // jobs progress — refresh the Pulls page so check rows update
           // in real time without a manual refresh.
           if (
             currentViewRef.current === 'pulls' &&
-            data.type !== 'finalize_run_active_seconds' // seconds tick is noise
+            data.type !== 'finalize_run_active_seconds' && // seconds tick is noise
+            data.type !== FINALIZE_QA_PROGRESS_EVENT
           ) {
             setPullsListRefreshNonce((n: any) => n + 1);
           }
@@ -4218,7 +4223,7 @@ function HubApp({
               const incoming =
                 data.status === 'ready_to_push' && data.validated === false
                   ? 'phase_passed'
-                  : data.status;
+                  : finalizeStatusWithPhase(data.status, data.phase);
               if (prev[data.session_id] === incoming) return prev;
               return { ...prev, [data.session_id]: incoming };
             });
@@ -5050,7 +5055,9 @@ function HubApp({
         // survives page refreshes and WebSocket reconnects.
         const finalizeStatuses: Record<string, any> = {};
         for (const s of data) {
-          if (s.finalize_status) finalizeStatuses[s.id] = s.finalize_status;
+          if (s.finalize_status) {
+            finalizeStatuses[s.id] = finalizeStatusWithPhase(s.finalize_status, s.finalize_phase);
+          }
         }
         if (Object.keys(finalizeStatuses).length > 0) {
           setFinalizeStatusBySession((prev: any) => ({ ...prev, ...finalizeStatuses }));
@@ -10321,10 +10328,13 @@ function HubApp({
                                       {activeSessionId &&
                                       activeChatProject?.id &&
                                       !chatProjectIsWorkflow ? (
-                                        <FinalizeChecksLiveBlock
-                                          sessionId={activeSessionId}
-                                          projectId={activeChatProject.id}
-                                        />
+                                        <>
+                                          <FinalizeChecksLiveBlock
+                                            sessionId={activeSessionId}
+                                            projectId={activeChatProject.id}
+                                          />
+                                          <FinalizeQaLiveBlock sessionId={activeSessionId} />
+                                        </>
                                       ) : null}
                                       {activeSessionId &&
                                         (backgroundShellsBySession[activeSessionId]?.length ?? 0) >

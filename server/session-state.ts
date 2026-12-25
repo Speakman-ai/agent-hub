@@ -1,5 +1,8 @@
 import type { Stmts } from './types.js';
-import { lookupFinalizeStatusForSession } from './session-checkpoint-rewind.js';
+import {
+  lookupFinalizePhaseForSession,
+  lookupFinalizeStatusForSession,
+} from './session-checkpoint-rewind.js';
 import { isColumnDone } from './kanban-blockers.js';
 import { computeEpicState } from './epic-state.js';
 import type { KanbanCardRow, KanbanColumnRow, KanbanEpicRow } from './types.js';
@@ -129,6 +132,7 @@ export function gatherSessionStateSignals(stmts: Stmts, sessionId: string): Sess
   return {
     needsInput: computeSessionNeedsInput(stmts, sessionId),
     finalizeStatus: lookupFinalizeStatusForSession(stmts, sessionId),
+    finalizePhase: lookupFinalizePhaseForSession(stmts, sessionId),
     hasActiveTask: lookupHasActiveTask(stmts, sessionId),
     hasRunningWorkers: lookupHasRunningWorkers(stmts, sessionId),
     hasRunningBackgroundShell: lookupHasRunningBackgroundShell(sessionId),

@@ -618,4 +618,23 @@ describe('agent browser WebSocket route: demo recording', () => {
     late.close();
     recorder.resetForTests();
   });
+
+  it('only shows a view-only browser, also to the session owner', async () => {
+    const h = await makeHarness({ viewOnly: () => true });
+    const ws = await connect(h.url);
+    const frames = collectFrames(ws);
+    ws.send(JSON.stringify({ type: 'attach' }));
+    ws.send(JSON.stringify({ type: 'input', input: { kind: 'text', text: 'x' } }));
+    ws.send(JSON.stringify({ type: 'navigate', url: 'https://example.com' }));
+    await vi.waitFor(() =>
+      expect(frames.filter((f) => f.type === 'error')).toEqual([
+        expect.objectContaining({ code: 'view_only' }),
+        expect.objectContaining({ code: 'view_only' }),
+      ]),
+    );
+    expect(h.host.attached).toHaveLength(1);
+    expect(h.host.inputs).toEqual([]);
+    expect(h.host.navigations).toEqual([]);
+    ws.close();
+  });
 });

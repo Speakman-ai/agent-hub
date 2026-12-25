@@ -196,6 +196,58 @@ export function loadFinalizeQaReport(
   return report;
 }
 
+/** The QA run, and the Finalize run of `sessionId` it tested. */
+function qaRunOfSession(
+  org: DbHandle,
+  sessionId: string,
+  qaRunId: string,
+): { qaRun: QaRunRow; run: FinalizeRunRow } | null {
+  const qaRun = org.stmts.getQaRun.get(qaRunId);
+  if (!qaRun?.finalize_environment_id) return null;
+  const run = org.db
+    .prepare(
+      `SELECT f.* FROM finalize_qa_environments e JOIN finalize_runs f ON f.id = e.run_id
+        WHERE e.id = ? AND f.session_id = ?`,
+    )
+    .get(qaRun.finalize_environment_id, sessionId) as FinalizeRunRow | undefined;
+  return run ? { qaRun, run } : null;
+}
+
+/**
+ * The cases of one round with their evidence, by one of its QA runs, also while
+ * it is going. `result` of a case is judged without the disputes, which only
+ * the round's own outcome knows.
+ */
+export function loadFinalizeQaRunReport(
+  org: DbHandle,
+  sessionId: string,
+  qaRunId: string,
+): { run: FinalizeRunRow; report: FinalizeQaReport } | null {
+  const found = qaRunOfSession(org, sessionId, qaRunId);
+  if (!found) return null;
+  const { qaRun, run } = found;
+  const ids = org.db
+    .prepare('SELECT id FROM qa_runs WHERE finalize_environment_id = ? ORDER BY iteration')
+    .all(qaRun.finalize_environment_id) as Array<{ id: string }>;
+  const headSha = qaRun.head_sha ?? run.head_sha;
+  const report = loadFinalizeQaReport(org, run, {
+    status: 'not_verified',
+    mode: 'advisory',
+    headSha,
+    testedHeadSha: headSha,
+    testedBaseSha: null,
+    reasonCode: null,
+    reason: null,
+    planId: qaRun.plan_id,
+    qaRunId: ids[0]!.id,
+    recheckQaRunId: ids[1]?.id ?? null,
+    environmentId: qaRun.finalize_environment_id,
+    round: 0,
+    recordedAt: 0,
+  });
+  return { run, report: { ...report, outcome: null } };
+}
+
 /**
  * The artifact, when it is a screenshot of a QA run that tested one of this
  * session's own Finalize runs. This is the only way a session reads an
@@ -207,14 +259,7 @@ export function findFinalizeQaScreenshot(
   qaRunId: string,
   artifactId: string,
 ): ArtifactRow | null {
-  const qaRun = org.db
-    .prepare(
-      `SELECT q.* FROM qa_runs q
-         JOIN finalize_qa_environments e ON e.id = q.finalize_environment_id
-         JOIN finalize_runs f ON f.id = e.run_id
-        WHERE q.id = ? AND f.session_id = ?`,
-    )
-    .get(qaRunId, sessionId) as QaRunRow | undefined;
+  const qaRun = qaRunOfSession(org, sessionId, qaRunId)?.qaRun;
   if (!qaRun) return null;
   const listed = org.stmts.listQaResultsByRun
     .all(qaRun.id)

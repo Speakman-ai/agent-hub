@@ -7,6 +7,10 @@
 import { randomUUID } from 'crypto';
 import type { FinalizeRunRow, MessageRow, Stmts } from '../types.js';
 import type { BroadcastFn } from '../react-loop-observability.js';
+import {
+  finalizeQaRoundText,
+  type FinalizeQaProgress,
+} from '../../shared/utils/finalizeQaProgress.js';
 
 export const FINALIZE_TIMELINE_KINDS = [
   'finalize_run_started',
@@ -16,7 +20,9 @@ export const FINALIZE_TIMELINE_KINDS = [
   'finalize_checks_round',
   'finalize_flake_recovered',
   'finalize_ready_to_push',
-  // QA failed or could not finish; the clients show it as a plain note.
+  // One finished QA round, as `FinalizeQaProgress`.
+  'finalize_qa_round',
+  // QA failed or could not finish, for clients that do not draw the round.
   'finalize_qa_outcome',
   'finalize_run_summary',
   'finalize_run_terminal',
@@ -421,6 +427,19 @@ export function writeFinalizeChecksRoundTimeline(
       round: args.round,
       steps: args.steps,
     },
+  });
+}
+
+export function writeFinalizeQaRoundTimeline(
+  deps: TimelineMessageDeps,
+  args: { sessionId: string | null | undefined; progress: FinalizeQaProgress },
+): string | null {
+  const { progress } = args;
+  return writeFinalizeTimelineMessage(deps, {
+    sessionId: args.sessionId,
+    kind: 'finalize_qa_round',
+    content: finalizeQaRoundText(progress),
+    payload: { runId: progress.runId, round: progress.round, progress },
   });
 }
 

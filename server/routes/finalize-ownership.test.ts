@@ -89,6 +89,7 @@ describe('GET /api/sessions/:sessionId/finalize-runs/latest ownership gate', () 
       flakeGate: { status: 'clean', reason: null },
       inheritedFailures: null,
       testSelection: null,
+      qa_progress: null,
       phases: { checks: null, review: null },
     });
     expect(stmts.getLatestFinalizeRunForSession.get).toHaveBeenCalledWith('my-own-session');
@@ -126,6 +127,7 @@ describe('GET /api/sessions/:sessionId/finalize-runs/latest ownership gate', () 
       flakeGate: { status: 'clean', reason: null },
       inheritedFailures: null,
       testSelection: null,
+      qa_progress: null,
       phases: { checks: null, review: null },
     });
   });

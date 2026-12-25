@@ -7,6 +7,7 @@ import {
   applyNeedsInputEvent,
   sessionStatePatch,
   applyNeedsInputSnapshot,
+  finalizeStatusWithPhase,
   reseedNeedsInputFromSessions,
   type NeedsInputMap,
 } from '@shared/utils/sessionState';
@@ -1342,7 +1343,7 @@ export function AppProvider({ children }: any) {
               const incoming =
                 data.status === 'ready_to_push' && data.validated === false
                   ? 'phase_passed'
-                  : data.status;
+                  : finalizeStatusWithPhase(data.status, data.phase);
               if (prev[data.session_id] === incoming) return prev;
               return { ...prev, [data.session_id]: incoming };
             });

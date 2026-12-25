@@ -156,6 +156,7 @@ export const SessionComponent = registerComponent(
           'waiting_on_background',
           'polling',
           'running_tests',
+          'running_qa',
           'reviewing',
           'pending_checks',
           'pending_push',

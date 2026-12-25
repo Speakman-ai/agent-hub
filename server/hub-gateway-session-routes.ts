@@ -84,6 +84,7 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'POST /api/sessions/:sessionId/discard-changes': 'hub',
   'GET /api/sessions/:sessionId/finalize-runs/latest': 'hub',
   'GET /api/sessions/:sessionId/finalize-qa': 'hub',
+  'GET /api/sessions/:sessionId/finalize-qa/environments/:environmentId/log': 'hub',
   'GET /api/sessions/:sessionId/finalize-qa/:qaRunId/screenshots/:artifactId': 'hub',
   'GET /api/sessions/:sessionId/finalize-readiness': 'hub',
   'GET /api/sessions/:sessionId/finalize-ship-gate': 'hub',

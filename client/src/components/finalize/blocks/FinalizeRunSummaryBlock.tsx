@@ -9,6 +9,7 @@ import {
   GitCommit,
   ListChecks,
   MessageSquare,
+  MonitorCheck,
   PlayCircle,
 } from 'lucide-react';
 import {
@@ -16,9 +17,11 @@ import {
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
 } from '@shared/utils/finalizeSummaryCopy';
+import { parseFinalizeQaSummary } from '@shared/utils/finalizeQaProgress';
 import { boardCardPath } from '@shared/utils/testSelectionDisplay';
 import { parseFinalizeRunSummaryMetadata } from '../../../utils/finalizeTimeline';
 import { relativeTime } from '../../../utils/time';
+import { QA_TONE_TEXT, QaToneIcon } from './FinalizeQaRoundBlock';
 
 function formatAnchor(finding: any) {
   if (finding.lineStart == null) return 'file-level';
@@ -115,6 +118,7 @@ export default function FinalizeRunSummaryBlock({ message, onStartFollowUp }: an
 
   if (!meta) return null;
 
+  const qa = parseFinalizeQaSummary(meta.qa);
   const approved = meta.finalVerdict === 'approved';
   const followUps = meta.followUps ?? [];
   const canFollowUp = typeof onStartFollowUp === 'function';
@@ -302,6 +306,41 @@ export default function FinalizeRunSummaryBlock({ message, onStartFollowUp }: an
               </div>
             )}
           </Section>
+
+          {qa ? (
+            <Section
+              testId="finalize-summary-qa"
+              icon={MonitorCheck}
+              title="QA"
+              count={qa.headline}
+              highlighted={qa.tone === 'bad' || qa.tone === 'warn'}
+            >
+              {qa.reason ? (
+                <p className="whitespace-pre-wrap break-words">{qa.reason}</p>
+              ) : qa.cases.length === 0 ? (
+                <p>{qa.headline}</p>
+              ) : null}
+              {qa.cases.length ? (
+                <ul className="space-y-1">
+                  {qa.cases.map((c) => (
+                    <li
+                      key={c.number}
+                      data-testid="finalize-summary-qa-case"
+                      className="flex items-start gap-2"
+                    >
+                      <span className="mt-px">
+                        <QaToneIcon tone={c.tone} />
+                      </span>
+                      <span className="flex min-w-0 flex-1 flex-wrap gap-x-3">
+                        <span className="min-w-0 break-words">{c.title}</span>
+                        <span className={`sm:ml-auto ${QA_TONE_TEXT[c.tone]}`}>{c.label}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </Section>
+          ) : null}
 
           <Section
             testId="finalize-summary-manual-testing"

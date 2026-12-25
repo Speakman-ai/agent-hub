@@ -35,12 +35,16 @@ export function orderRunResults(
   return [...ordered, ...orphans];
 }
 
+type LoadScreenshot = (sessionId: string, artifactId: string) => Promise<Blob>;
+
 function ScreenshotThumb({
   sessionId,
   shot,
+  loadBlob,
   onOpen,
 }: {
   sessionId: string;
+  loadBlob: LoadScreenshot;
   shot: QaScreenshotWire;
   onOpen: (contentType: string) => void;
 }) {
@@ -57,7 +61,7 @@ function ScreenshotThumb({
     if (!shouldFetch) return undefined;
     let disposed = false;
     let objectUrl = '';
-    fetchArtifactBlob(sessionId, shot.id)
+    loadBlob(sessionId, shot.id)
       .then((blob) => {
         if (disposed || !blob.type.startsWith('image/')) return;
         objectUrl = URL.createObjectURL(blob);
@@ -71,7 +75,7 @@ function ScreenshotThumb({
       disposed = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [shouldFetch, sessionId, shot.id]);
+  }, [shouldFetch, loadBlob, sessionId, shot.id]);
 
   return (
     <button
@@ -97,9 +101,11 @@ function ScreenshotThumb({
 function ScreenshotViewer({
   sessionId,
   shot,
+  loadBlob,
   onClose,
 }: {
   sessionId: string;
+  loadBlob: LoadScreenshot;
   shot: QaScreenshotWire;
   onClose: () => void;
 }) {
@@ -139,6 +145,7 @@ function ScreenshotViewer({
         <div className="min-h-0 flex-1">
           <SessionArtifactViewer
             sessionId={sessionId}
+            loadBlob={loadBlob}
             artifact={{ id: shot.id, filename: shot.filename, contentType: shot.contentType }}
           />
         </div>
@@ -150,9 +157,12 @@ function ScreenshotViewer({
 export function QaScreenshotGallery({
   sessionId,
   screenshots,
+  loadBlob = fetchArtifactBlob,
 }: {
   sessionId: string | null;
   screenshots: QaScreenshotWire[];
+  /** Stable; for a reader who may not open the artifacts of `sessionId` itself. */
+  loadBlob?: LoadScreenshot;
 }) {
   const [open, setOpen] = useState<QaScreenshotWire | null>(null);
   if (!sessionId || screenshots.length === 0) return null;
@@ -164,11 +174,19 @@ export function QaScreenshotGallery({
             key={shot.id}
             sessionId={sessionId}
             shot={shot}
+            loadBlob={loadBlob}
             onOpen={(contentType) => setOpen({ ...shot, contentType })}
           />
         ))}
       </div>
-      {open && <ScreenshotViewer sessionId={sessionId} shot={open} onClose={() => setOpen(null)} />}
+      {open && (
+        <ScreenshotViewer
+          sessionId={sessionId}
+          shot={open}
+          loadBlob={loadBlob}
+          onClose={() => setOpen(null)}
+        />
+      )}
     </>
   );
 }

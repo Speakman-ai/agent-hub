@@ -6,6 +6,10 @@
  * is linked, this listener takes the upgrade and relays it to the session's
  * Hub as the signed-in user, frames passing through unchanged.
  *
+ * The view-only socket of a Finalize QA run
+ * (`/api/sessions/:id/finalize-qa/browser/ws`) is relayed the same way, also for
+ * a desktop runner's copy of a Hub session: its Finalize runs on the Hub.
+ *
  * A local session, including a desktop runner's copy of a Hub session, keeps
  * the local screencast listener. So does any upgrade carrying an agent
  * credential: the relay calls the Hub as the desktop's signed-in person, and
@@ -17,6 +21,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
 import { parseBrowserScreencastWebSocketSessionId } from './browser-screencast-websocket.js';
+import { parseQaWatchWebSocketSessionId } from './finalize/qa-watch-websocket.js';
 import {
   gatewayTargets,
   HubGatewayError,
@@ -42,6 +47,8 @@ export interface HubBrowserRoute {
 export interface HubGatewayBrowserWsDeps {
   /** Whether the id is a session in the local DB (those stay local). */
   hasLocalSession: (sessionId: string) => boolean;
+  /** Whether a local session is this computer's copy of a Hub session. */
+  isRunnerSession?: (sessionId: string) => boolean;
   /** Whether any project is linked to a Hub through the gateway. */
   hasGateway: () => boolean;
   /** The Hub that owns a session, or null when none does. */
@@ -58,6 +65,7 @@ export interface HubGatewayBrowserWsHandle {
 export function hubGatewayBrowserWsDeps(deps: HubGatewayDeps): HubGatewayBrowserWsDeps {
   return {
     hasLocalSession: deps.hasLocalSession,
+    isRunnerSession: deps.isRunnerSession,
     hasGateway: () => gatewayTargets(deps.getProjects).length > 0,
     resolveSession: async (sessionId) => {
       const route = await resolveRoute(
@@ -93,8 +101,12 @@ export function isAgentUpgrade(request: IncomingMessage): boolean {
   return params.getAll('token').some((t) => t.startsWith('ahub_'));
 }
 
-export function hubBrowserWsUrl(hubUrl: string, sessionPath: string): string {
-  return `${hubUrl.replace(/\/+$/, '').replace(/^http/i, 'ws')}${sessionPath}/browser/ws`;
+export function hubBrowserWsUrl(
+  hubUrl: string,
+  sessionPath: string,
+  socket: 'browser' | 'finalize-qa/browser' = 'browser',
+): string {
+  return `${hubUrl.replace(/\/+$/, '').replace(/^http/i, 'ws')}${sessionPath}/${socket}/ws`;
 }
 
 /** A close code that may be sent on the wire; reserved ones become 1000. */
@@ -122,21 +134,30 @@ export function attachHubGatewayBrowserWs(
 
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     if (isUpgradeClaimed(request)) return;
-    const sessionId = parseBrowserScreencastWebSocketSessionId(request.url);
+    const qaWatched = parseQaWatchWebSocketSessionId(request.url);
+    const sessionId = qaWatched ?? parseBrowserScreencastWebSocketSessionId(request.url);
     if (!sessionId) return;
     if (isAgentUpgrade(request)) return;
     let local: boolean;
     try {
-      local = deps.hasLocalSession(sessionId) || !deps.hasGateway();
+      const own =
+        deps.hasLocalSession(sessionId) && !(qaWatched && deps.isRunnerSession?.(sessionId));
+      local = own || !deps.hasGateway();
     } catch {
       local = true;
     }
     if (local) return;
     claimUpgrade(request);
-    wss.handleUpgrade(request, socket, head, (client) => relay(client, sessionId));
+    wss.handleUpgrade(request, socket, head, (client) =>
+      relay(client, sessionId, qaWatched ? 'finalize-qa/browser' : 'browser'),
+    );
   };
 
-  function relay(client: WebSocket, sessionId: string): void {
+  function relay(
+    client: WebSocket,
+    sessionId: string,
+    socket: 'browser' | 'finalize-qa/browser',
+  ): void {
     const queue: Array<{ data: RawData; isBinary: boolean }> = [];
     let upstream: WebSocket | null = null;
     let clientClosed = false;
@@ -183,7 +204,7 @@ export function attachHubGatewayBrowserWs(
       }
       if (clientClosed) return;
 
-      const up = new WebSocket(hubBrowserWsUrl(route.target.link.hubUrl, route.path), {
+      const up = new WebSocket(hubBrowserWsUrl(route.target.link.hubUrl, route.path, socket), {
         headers: { 'X-API-Key': key },
         handshakeTimeout: handshakeTimeoutMs,
         followRedirects: false,

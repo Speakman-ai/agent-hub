@@ -7,6 +7,7 @@ export const FINALIZE_CHECKS_BACKFILL_MAX_OLDER_PAGES = 3;
 
 const CHECKS_READY_STATUSES = new Set([
   'running',
+  'running_qa',
   'dispatching',
   'pushing',
   'ready_to_push',

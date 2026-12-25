@@ -107,6 +107,18 @@ describe('hub gateway agent-browser socket', () => {
     expect(local.localUpgrades()).toBe(0);
   });
 
+  it("relays the QA watch socket, also for this computer's copy of a Hub session", async () => {
+    const hub = await fakeHub();
+    const local = await localServer({
+      hubUrl: hub.url,
+      hasLocalSession: () => true,
+      isRunnerSession: () => true,
+    });
+    const { frames } = await open(local.port, 'sess-1/finalize-qa');
+    await until(() => frames.length >= 1);
+    expect(hub.seen.map((s) => s.url)).toEqual(['/api/sessions/sess-1/finalize-qa/browser/ws']);
+  });
+
   it('leaves a local session to the local listener', async () => {
     const hub = await fakeHub();
     const local = await localServer({ hubUrl: hub.url, hasLocalSession: () => true });

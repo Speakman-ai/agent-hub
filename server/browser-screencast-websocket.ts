@@ -250,6 +250,8 @@ export interface BrowserScreencastWebSocketDeps {
   chromeConnected?: (sessionId: string) => boolean;
   /** Fires on any Chrome extension connect or disconnect; returns the unsubscribe. */
   subscribeChromeConnections?: (listener: () => void) => () => void;
+  /** A session whose browser people may watch but not touch, e.g. a Finalize QA run's. */
+  viewOnly?: (sessionId: string) => boolean;
   /** Per-session gate: is the generic browser tool enabled for this session's agent? */
   browserToolsEnabled?: (sessionId: string) => boolean;
   feedHost?: BrowserScreencastFeedHost;
@@ -282,13 +284,13 @@ export function parseBrowserScreencastWebSocketSessionId(
   }
 }
 
-function denyUpgrade(socket: Duplex, statusLine: string): void {
+export function denyUpgrade(socket: Duplex, statusLine: string): void {
   if (socket.destroyed) return;
   socket.write(`${statusLine}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
 }
 
-function authOwnerRequest(auth: WsAuthResult): OwnerResolvable {
+export function authOwnerRequest(auth: WsAuthResult): OwnerResolvable {
   return {
     authUserId: auth.userId,
     authOrgId: auth.orgId,
@@ -465,6 +467,10 @@ export function attachBrowserScreencastWebSocket(
       }
       if (!detach) {
         sendError('not_attached', 'Attach the browser before sending input');
+        return;
+      }
+      if (deps.viewOnly?.(sessionId)) {
+        sendError('view_only', 'This browser is running a QA test, so it can only be watched.');
         return;
       }
       if (frame.type === 'record_start') {

@@ -14,6 +14,7 @@ export const SESSION_STATES: readonly SessionState[] = [
   'waiting_on_background',
   'polling',
   'running_tests',
+  'running_qa',
   'reviewing',
   'pending_checks',
   'pending_push',
@@ -26,6 +27,14 @@ export const DEFAULT_SESSION_STATE: SessionState = 'waiting_for_user_input';
 
 export function isSessionState(v: unknown): v is SessionState {
   return typeof v === 'string' && (SESSION_STATES as readonly string[]).includes(v);
+}
+
+/** A running Finalize run in its QA phase, where only one status string is kept. */
+export const FINALIZE_STATUS_RUNNING_QA = 'running_qa';
+
+/** The run's status, told apart by phase while it runs QA. */
+export function finalizeStatusWithPhase(status: string, phase: unknown): string {
+  return status === 'running' && phase === 'qa' ? FINALIZE_STATUS_RUNNING_QA : status;
 }
 
 export function finalizeStatusToState(
@@ -42,6 +51,8 @@ export function finalizeStatusToState(
       return 'pending_push';
     case 'running':
       return 'running_tests';
+    case FINALIZE_STATUS_RUNNING_QA:
+      return 'running_qa';
     case 'reviewing':
       return 'reviewing';
     case 'queued':
@@ -75,7 +86,9 @@ export function resolveSessionState(signals: SessionStateSignals): SessionState 
   // disputed review) shows that above everything else: approvals and sign-ins
   // pause a live turn, which would otherwise read as `working`.
   if (signals?.needsInput) return 'needs_input';
-  const fromFinalize = finalizeStatusToState(signals?.finalizeStatus);
+  const fromFinalize = signals?.finalizeStatus
+    ? finalizeStatusToState(finalizeStatusWithPhase(signals.finalizeStatus, signals.finalizePhase))
+    : null;
   const pushStage = fromFinalize != null && PUSH_STAGE_STATES.includes(fromFinalize);
   const parked = fromFinalize != null && PARKED_STATES.includes(fromFinalize);
   if (fromFinalize && !pushStage && !parked) return fromFinalize;
@@ -132,6 +145,13 @@ export const SESSION_STATE_META: Record<SessionState, SessionStateMeta> = {
   running_tests: {
     label: 'Running tests',
     short: 'Tests',
+    icon: 'FlaskConical',
+    color: 'violet',
+    anim: 'pulse',
+  },
+  running_qa: {
+    label: 'Running QA',
+    short: 'QA',
     icon: 'FlaskConical',
     color: 'violet',
     anim: 'pulse',
@@ -232,7 +252,7 @@ export function isSessionsViewMode(v: unknown): v is SessionsViewMode {
  * Kanban columns for the dashboard's board view. Unlike
  * {@link groupSessionsByState}, every in-flight state gets a column even when
  * empty, so the board layout stays stable as sessions move between states.
- * `needs_input`, `waiting_on_background`, `polling`, `pushed`, `merged` and `epic_complete` only appear when a session is actually
+ * `needs_input`, `waiting_on_background`, `polling`, `running_qa`, `pushed`, `merged` and `epic_complete` only appear when a session is actually
  * in them: blocked sessions are rare, and a pushed session normally resolves to `merged` or
  * back to an active state, so always-empty columns are noise. Renderers collapse empty columns.
  */
@@ -240,6 +260,7 @@ const BOARD_COLUMNS_SHOWN_ONLY_WHEN_POPULATED: readonly SessionState[] = [
   'needs_input',
   'waiting_on_background',
   'polling',
+  'running_qa',
   'pushed',
   'merged',
   'epic_complete',
@@ -371,7 +392,10 @@ export function liveNeedsInputKind(
  */
 export function reseedFinalizeStatusFromSessions(
   prev: Readonly<Record<string, string>>,
-  sessions: ReadonlyArray<{ id?: unknown; finalize_status?: unknown }> | null | undefined,
+  sessions:
+    | ReadonlyArray<{ id?: unknown; finalize_status?: unknown; finalize_phase?: unknown }>
+    | null
+    | undefined,
 ): Record<string, string> {
   if (!Array.isArray(sessions) || sessions.length === 0) return prev;
   let next: Record<string, string> | null = null;
@@ -379,7 +403,9 @@ export function reseedFinalizeStatusFromSessions(
     const sid = typeof s?.id === 'string' ? s.id : null;
     if (!sid) continue;
     const status =
-      typeof s.finalize_status === 'string' && s.finalize_status ? s.finalize_status : null;
+      typeof s.finalize_status === 'string' && s.finalize_status
+        ? finalizeStatusWithPhase(s.finalize_status, s.finalize_phase)
+        : null;
     if (status) {
       if (prev[sid] === status) continue;
       next ??= { ...prev };

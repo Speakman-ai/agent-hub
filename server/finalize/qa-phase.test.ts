@@ -50,7 +50,17 @@ import {
   type OrchestratorDeps,
   type OrchestratorOutcome,
 } from './orchestrator.js';
+import {
+  finalizeQaRoundView,
+  parseFinalizeQaRoundMetadata,
+  type FinalizeQaProgress,
+} from '../../shared/utils/finalizeQaProgress.js';
 import { qaPrNote } from './qa-outcome.js';
+import {
+  isFinalizeQaRunSession,
+  loadFinalizeQaProgress,
+  watchableQaSession,
+} from './qa-progress.js';
 import { createQaEnvironmentSlots } from './qa-environment-slots.js';
 import { createQaEnvironmentStore, type QaEnvironment } from './qa-environment-store.js';
 import { createQaEnvironmentService, type QaEnvironmentService } from './qa-environment.js';
@@ -247,6 +257,7 @@ function finalize(o: Options = {}): Promise<OrchestratorOutcome> {
         readPreviewConfig: async () => ({}) as never,
         waitForRun: (id, opts) => waitForQaRun(id, { ...opts, pollMs: 2 }),
         closeBrowser,
+        progressIntervalMs: 1,
         git: () => async () => {
           throw new Error('no git here');
         },
@@ -1324,5 +1335,132 @@ describe('a pass after the base moved', () => {
     head = 'f'.repeat(40);
     await finalize({ seams });
     expect(outcome()).toMatchObject({ testedHeadSha: head });
+  });
+});
+
+describe('what people see of a round', () => {
+  const blocks = () =>
+    (
+      getDb()
+        .prepare(`SELECT metadata FROM messages WHERE session_id = ? ORDER BY rowid`)
+        .all(sessionId) as { metadata: string | null }[]
+    ).flatMap(({ metadata }) => parseFinalizeQaRoundMetadata(metadata) ?? []);
+  const sentProgress = () =>
+    broadcast.mock.calls
+      .map(([e]) => e)
+      .filter((e) => e.type === 'finalize_qa_progress')
+      .map((e) => e.progress as FinalizeQaProgress);
+  const load = () => loadFinalizeQaProgress(currentDbHandle(), latest());
+  const pause = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+
+  it('sends start-up, drafting and each verdict as it happens, and a reload reads the same', async () => {
+    let release!: () => void;
+    const checks = () => new Promise<StepRunResult>((r) => (release = () => r(STEPS_OK)));
+    const middle: { reload?: FinalizeQaProgress | null; watch?: string | null; qa?: string } = {};
+    qaAgent = async (run) => {
+      const cases = getStmts().listQaCasesByPlan.all(run.plan_id);
+      recordQaResult(run.id, cases[0]!.id, { verdict: 'pass', actual: 'Seen.' });
+      await pause();
+      middle.reload = load();
+      middle.watch = watchableQaSession(currentDbHandle(), sessionId);
+      middle.qa = run.session_id!;
+      answer(run, ['pass', 'pass']);
+    };
+    const running = finalize({ checks });
+    await vi.waitFor(() =>
+      expect(sentProgress().at(-1)).toMatchObject({
+        active: true,
+        waitingForChecks: true,
+        environment: { status: 'ready' },
+        plan: { state: 'ready' },
+      }),
+    );
+    release();
+    await running;
+
+    expect(middle.reload).toMatchObject({ active: true, waitingForChecks: false, watchable: true });
+    expect(middle.reload!.cases.map((c) => c.attempts.map((a) => a.verdict))).toEqual([
+      ['pass'],
+      [null],
+    ]);
+    expect(sentProgress()).toContainEqual(middle.reload);
+    expect(middle.watch).toBe(middle.qa);
+    expect(isFinalizeQaRunSession(currentDbHandle(), middle.qa!)).toBe(true);
+    expect(isFinalizeQaRunSession(currentDbHandle(), sessionId)).toBe(false);
+
+    expect(watchableQaSession(currentDbHandle(), sessionId)).toBeNull();
+    expect(sentProgress().at(-1)).toMatchObject({ active: false, outcome: { status: 'passed' } });
+    expect(blocks()).toHaveLength(1);
+    expect(blocks()[0]).toMatchObject({ round: 1, followUp: { kind: 'none' } });
+    expect(qaPrNote(getStmts(), latest(), head)).toMatch(
+      /^## QA\nAll 2 cases passed on a{12}: Add a card; Move a card\.$/,
+    );
+  });
+
+  it('leaves one block per round, each with its own result', async () => {
+    dispatchFix.mockImplementation(async () => {
+      head = randomUUID().replaceAll('-', '').padEnd(40, '0');
+      return { outcome: 'turn_ended', messageId: 'm' };
+    });
+    qaAgent = rounds(['pass', 'fail'], ['pass', 'pass']);
+    await finalize();
+    expect(
+      blocks().map((b) => [b.round, b.followUp!.kind, finalizeQaRoundView(b).headline]),
+    ).toEqual([
+      [1, 'fix', '1 of 2 cases failed'],
+      [2, 'none', 'All 2 cases passed'],
+    ]);
+    expect(blocks()[0]!.cases[1]!.attempts.map((a) => a.verdict)).toEqual(['fail', 'fail']);
+  });
+
+  it('shows a round the CI checks ended as cancelled', async () => {
+    let n = 0;
+    dispatchFix.mockImplementation(async () => {
+      head = randomUUID().replaceAll('-', '').padEnd(40, '0');
+      return { outcome: 'turn_ended', messageId: 'm' };
+    });
+    await finalize({ checks: async () => (n++ === 0 ? STEPS_RED : STEPS_OK) });
+    const [first, second] = blocks().map(finalizeQaRoundView);
+    expect(first).toMatchObject({ headline: 'QA cancelled', title: 'QA · round 1' });
+    expect(first!.reason).toMatch(/CI checks failed/);
+    expect(second).toMatchObject({ headline: 'All 2 cases passed', title: 'QA · round 2' });
+  });
+
+  it('says a required failure held the push, and does not repeat it as a note', async () => {
+    qaAgent = (run) => answer(run, ['pass', 'fail']);
+    await finalize({ qa: { mode: 'required', maxFixRounds: 0 } });
+    expect(finalizeQaRoundView(blocks()[0]!).consequence).toMatch(/nothing was pushed/);
+    // The panel, which has no message, says the same after the run.
+    expect(finalizeQaRoundView(load()!).consequence).toMatch(/nothing was pushed/);
+    const note = getDb()
+      .prepare(`SELECT metadata FROM messages WHERE metadata LIKE '%"finalize_qa_outcome"%'`)
+      .get() as { metadata: string };
+    expect(JSON.parse(note.metadata).coveredByRound).toBe(true);
+    expect(qaPrNote(getStmts(), latest(), head)).toContain('- Move a card: Failed twice');
+  });
+
+  it('says a skip once, and nothing at all with QA off', async () => {
+    await finalize({ seams: { readPreviewConfig: async () => null } });
+    expect(blocks().map((b) => finalizeQaRoundView(b).quiet)).toEqual([true]);
+    getDb().exec('DELETE FROM messages');
+    clearRuns();
+    broadcast.mockClear();
+    await finalize({ qa: { mode: 'off' } });
+    expect(blocks()).toEqual([]);
+    expect(sentProgress()).toEqual([]);
+    expect(load()).toBeNull();
+  });
+
+  it("keeps the checks run's cases in the summary when the review runs on its own after it", async () => {
+    const emitRunSummary = vi.fn();
+    const deps = { emitRunSummary: emitRunSummary as never };
+    await finalize({ runMode: 'checks', deps });
+    expect(emitRunSummary).not.toHaveBeenCalled();
+    await finalize({ runMode: 'review', deps });
+    expect(outcome()).toMatchObject({ status: 'skipped' });
+    expect(emitRunSummary).toHaveBeenCalledTimes(1);
+    const { qaOutcome } = emitRunSummary.mock.calls[0]![1];
+    expect(qaOutcome).toMatchObject({ status: 'passed', headSha: HEAD });
+    expect(qaOutcome.cases).toHaveLength(2);
   });
 });

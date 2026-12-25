@@ -94,7 +94,7 @@ async function seed() {
         runId,
       );
   outcome({});
-  return { own, qa, runId, qaRunId: run.id, shot, unlisted, outcome };
+  return { own, qa, runId, env, qaRunId: run.id, shot, unlisted, outcome };
 }
 
 describe('GET /api/sessions/:sessionId/finalize-qa', () => {
@@ -145,5 +145,49 @@ describe('GET /api/sessions/:sessionId/finalize-qa/:qaRunId/screenshots/:artifac
     await get(a.own, b.qaRunId, b.shot).expect(404);
     // In the QA session, but not attached to a result.
     await get(a.own, a.qaRunId, a.unlisted).expect(404);
+  });
+});
+
+describe('one round of a session', () => {
+  it('is read by its QA run, only from the session it tested', async () => {
+    const a = await seed();
+    const b = await seed();
+    a.outcome({ qaRunId: 'a newer round' });
+    const res = await request
+      .get(`/api/sessions/${a.own}/finalize-qa?qaRunId=${a.qaRunId}`)
+      .expect(200);
+    expect(res.body.report.cases).toMatchObject([
+      { number: 1, steps: 'Go', attempts: [{ qaRunId: a.qaRunId, actual: 'Not shown' }] },
+    ]);
+    await request.get(`/api/sessions/${b.own}/finalize-qa?qaRunId=${a.qaRunId}`).expect(404);
+  });
+
+  it('comes with the latest run, so a reload keeps it', async () => {
+    const { own, qaRunId, env, outcome } = await seed();
+    outcome({
+      status: 'not_verified',
+      reasonCode: 'in_progress',
+      qaRunId: null,
+      round: 2,
+      recordedAt: 0,
+    });
+    const res = await request.get(`/api/sessions/${own}/finalize-runs/latest`).expect(200);
+    expect(res.body.qa_progress).toMatchObject({
+      round: 2,
+      active: true,
+      outcome: null,
+      qaRunId,
+      environment: { id: env },
+    });
+  });
+
+  it('gives the start log, only to the session it belongs to', async () => {
+    const a = await seed();
+    const b = await seed();
+    createQaEnvironmentStore(getDb()).appendLog(a.env, ['==> Build', '\u001b[31mBoom\u001b[0m']);
+    const url = (own: string) => `/api/sessions/${own}/finalize-qa/environments/${a.env}/log`;
+    const res = await request.get(url(a.own)).expect(200);
+    expect(res.body.lines).toEqual(['==> Build', 'Boom']);
+    await request.get(url(b.own)).expect(404);
   });
 });

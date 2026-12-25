@@ -42,6 +42,7 @@ import { maybeArchiveQaRunSession } from '../qa-run-session-archive.js';
 import { cancelQaRun, QaStatusError } from '../qa-status.js';
 import type {
   FinalizeRunMode,
+  FinalizeRunRow,
   Project,
   QaCaseRow,
   QaPlanRow,
@@ -55,6 +56,10 @@ import {
   type FinalizeQaMode,
   type FinalizeQaOutcome,
 } from '../../shared/utils/finalizeQa.js';
+import type {
+  FinalizeQaFollowUp,
+  FinalizeQaProgress,
+} from '../../shared/utils/finalizeQaProgress.js';
 import { worktreeGitRunner, type GitRunner } from './base-drift.js';
 import type { CancelSignal } from './fix-dispatch.js';
 import { evaluateQaPushGate } from './push-gate.js';
@@ -67,6 +72,7 @@ import { loadFinalizeQaReport, type FinalizeQaReport } from './qa-fix-findings.j
 import type { QaFixFindings } from './qa-fix-message.js';
 import { decideFinalizeQa, resolveFinalizeQaPolicy } from './qa-gate-policy.js';
 import { writeFinalizeQaOutcome } from './qa-outcome.js';
+import { createFinalizeQaProgressPublisher, loadFinalizeQaProgress } from './qa-progress.js';
 import {
   FINALIZE_QA_DRAFT_TIMEOUT_MS,
   prepareFinalizeQaPlan,
@@ -96,6 +102,12 @@ export const PLAN_LIMIT_MS = FINALIZE_QA_DRAFT_TIMEOUT_MS + START_LIMIT_MS;
 /** How far past its own limit an environment may be before the wait gives up on it. */
 const OVERDUE_GRACE_MS = 5 * MINUTE_MS;
 const OVERDUE_CHECK_MS = 30_000;
+/**
+ * How often a running round's stored state is looked at for something new to
+ * send. The runner, the drafting agent and the QA agent each write their own
+ * rows, so one look at the rows covers all of them.
+ */
+const PROGRESS_INTERVAL_MS = 2_000;
 
 const SECOND_ATTEMPT_NOTE = `### Second attempt
 
@@ -114,6 +126,7 @@ export interface FinalizeQaSeams {
   waitForRun: typeof waitForQaRun;
   git: (sourcePath: string) => GitRunner;
   closeBrowser: (registryId: string) => Promise<unknown>;
+  progressIntervalMs: number;
 }
 
 const production = (): FinalizeQaSeams => ({
@@ -124,6 +137,7 @@ const production = (): FinalizeQaSeams => ({
   waitForRun: waitForQaRun,
   git: (sourcePath) => worktreeGitRunner(sourcePath),
   closeBrowser: closeBrowserSession,
+  progressIntervalMs: PROGRESS_INTERVAL_MS,
 });
 
 export interface FinalizeQaContext {
@@ -157,8 +171,16 @@ export interface FinalizeQaStage {
   startRound(round: FinalizeQaRound): void;
   /** `onWaiting` is called once if there is still something to wait for. */
   finishRound(onWaiting: () => void): Promise<FinalizeQaRoundResult>;
-  /** Resolves once the round's teardown has been requested. Safe to repeat. */
-  endRound(): Promise<void>;
+  /**
+   * Resolves once the round's teardown has been requested, with what the round
+   * came to, or null when none was open. Safe to repeat.
+   */
+  endRound(): Promise<FinalizeQaRoundResult | null>;
+  /** The newest round as people see it, for its timeline message. */
+  describeRound(
+    result: FinalizeQaRoundResult,
+    followUp: FinalizeQaFollowUp,
+  ): FinalizeQaProgress | null;
   /** What to do about a finished round. `dispatch` counts as a fix round. */
   planFix(result: FinalizeQaRoundResult): FinalizeQaFixPlan;
   /**
@@ -362,6 +384,10 @@ export function beginFinalizeQa(
     sourcePath: string;
   }): FinalizeQaStage {
     let current: ActiveRound | null = null;
+    let lastRound = 0;
+    /** The newest round tests the commit of the one before it again. */
+    let retest = false;
+    const publish = createFinalizeQaProgressPublisher(org, deps.broadcast, run.runId);
     /**
      * Over all rounds: the service hands back the old, stopped environment for
      * an attempt number it has seen at the same commit.
@@ -400,12 +426,13 @@ export function beginFinalizeQa(
       };
     }
 
-    async function endRound(): Promise<void> {
+    async function endRound(): Promise<FinalizeQaRoundResult | null> {
       const round = current;
-      if (!round) return;
+      if (!round) return null;
       round.abort.abort(new Error('the round ended'));
-      await round.done;
+      const result = await round.done;
       if (current === round) current = null;
+      return result;
     }
 
     return {
@@ -413,6 +440,8 @@ export function beginFinalizeQa(
 
       startRound(at) {
         void endRound();
+        retest = at.round === lastRound;
+        lastRound = at.round;
         const round: ActiveRound = {
           ...at,
           abort: new AbortController(),
@@ -439,6 +468,9 @@ export function beginFinalizeQa(
         // Replaced when the round ends. Until then, and if this process dies,
         // the row says there is no result for this commit.
         settle(outcomeOf(at, notVerified('in_progress', 'QA has not finished.')));
+        publish();
+        const progressTimer = setInterval(publish, use.progressIntervalMs);
+        progressTimer.unref?.();
         const stopListening = ctx.signal?.onAbort(() => round.abort.abort(new Error('stopped')));
         round.done = runRound(round)
           .then((outcome) => {
@@ -450,7 +482,30 @@ export function beginFinalizeQa(
               ? settle(outcome)
               : { outcome, persisted: false, withholdsAutomation: mode === 'required' };
           })
-          .finally(() => stopListening?.());
+          .finally(() => {
+            stopListening?.();
+            clearInterval(progressTimer);
+            publish();
+          });
+      },
+
+      describeRound(result, followUp) {
+        try {
+          const row = org.stmts.getFinalizeRun.get(run.runId) as FinalizeRunRow | undefined;
+          const progress =
+            row &&
+            loadFinalizeQaProgress(org, { ...row, qa_outcome: JSON.stringify(result.outcome) });
+          if (!progress) return null;
+          return {
+            ...progress,
+            followUp,
+            withheld: result.withholdsAutomation,
+            ...(retest ? { retest } : {}),
+          };
+        } catch (err) {
+          console.error(`[finalize-qa] run=${run.runId}: describing the round failed:`, err);
+          return null;
+        }
       },
 
       async finishRound(onWaiting) {

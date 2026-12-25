@@ -43,6 +43,7 @@ export type SessionWireRow = SessionRow & {
    * threaded into `enrichSessionForClient`; otherwise `null`.
    */
   finalize_status: string | null;
+  finalize_phase: string | null;
   /**
    * How many Finalize runs for this session reached `pushed` (a PR was opened
    * or updated).
@@ -148,6 +149,18 @@ export function lookupFinalizeStatusForSession(stmts: Stmts, sessionId: string):
         : `${row.mode}_passed`;
     }
     return row.status;
+  } catch {
+    return null;
+  }
+}
+
+/** The latest run's phase, or null once it is over. Best-effort, as above. */
+export function lookupFinalizePhaseForSession(stmts: Stmts, sessionId: string): string | null {
+  try {
+    const row = stmts.getLatestFinalizeRunForSession.get(sessionId) as
+      | { phase?: string | null; ended_at?: number | null }
+      | undefined;
+    return row?.ended_at ? null : (row?.phase ?? null);
   } catch {
     return null;
   }
@@ -277,6 +290,7 @@ export function enrichSessionForClient(
     checkpoint_rewind_supported: engineSupportsCheckpointRewind(row.engine),
     card_id: stmts ? lookupCardIdForSession(stmts, row.id) : null,
     finalize_status: signals?.finalizeStatus ?? null,
+    finalize_phase: signals?.finalizePhase ?? null,
     finalize_pushed_count: stmts ? lookupFinalizePushedCountForSession(stmts, row.id) : 0,
     state: signals
       ? resolveSessionState(signals)

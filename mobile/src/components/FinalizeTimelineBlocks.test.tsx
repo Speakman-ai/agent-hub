@@ -278,6 +278,35 @@ describe('renderTimelineSystemMessage', () => {
     expect(allText(r)).toContain('rejected');
   });
 
+  it('renders a QA round with each case, and not the note that repeats it', () => {
+    const cases = [{ caseId: 'c1', number: 1, title: 'Move a card', attempts: [] }];
+    const progress = {
+      runId: 'r',
+      round: 2,
+      mode: 'advisory',
+      active: false,
+      environment: null,
+      plan: null,
+      cases,
+      outcome: {
+        status: 'failed',
+        reasonCode: 'cases_failed',
+        cases: [{ ...cases[0], result: 'failed', reasonCode: null, dispute: null }],
+      },
+      followUp: { kind: 'exhausted' },
+      withheld: false,
+    };
+    const r = render(
+      renderTimelineSystemMessage(systemMessage({ kind: 'finalize_qa_round', progress })),
+    );
+    const text = allText(r);
+    expect(text).toContain('QA · round 2 · 1 of 1 case failed');
+    expect(text).toContain('Failed twice');
+    expect(text).toContain('the push was not held back');
+    const note = { kind: 'finalize_qa_outcome', coveredByRound: true };
+    expect(renderTimelineSystemMessage(systemMessage(note, 'Finalize QA failed.'))).toBe(null);
+  });
+
   it('routes every Finalize timeline kind to a block', () => {
     for (const kind of FINALIZE_TIMELINE_KINDS) {
       const routed = renderTimelineSystemMessage(systemMessage({ kind }));

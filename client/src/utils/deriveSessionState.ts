@@ -47,6 +47,7 @@ export function deriveSessionState(session: any, signals: any = {}) {
 
   const derived = resolveSessionState({
     finalizeStatus,
+    finalizePhase: liveFinalize == null ? (session.finalize_phase ?? null) : null,
     hasActiveTask,
     hasRunningWorkers: sessionHasRunningWorkers(session),
     hasRunningBackgroundShell,

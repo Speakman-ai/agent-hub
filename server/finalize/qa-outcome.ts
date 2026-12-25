@@ -9,6 +9,7 @@
  */
 import type Database from 'better-sqlite3';
 import { parseFinalizeQaOutcome, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import { summarizeFinalizeQa } from '../../shared/utils/finalizeQaProgress.js';
 import type { FinalizeRunRow, Project, Stmts } from '../types.js';
 import { evaluateQaPushGate } from './push-gate.js';
 import { resolveFinalizeQaPolicy } from './qa-gate-policy.js';
@@ -52,14 +53,25 @@ function qaBearingRun(
     : null;
 }
 
+/** The QA result for `headSha` that goes with `run`, or null when there is none. */
+export function qaOutcomeForRun(
+  stmts: Pick<Stmts, 'getLatestChecksRunForSession'>,
+  run: RunWithQa,
+  headSha: string,
+): FinalizeQaOutcome | null {
+  const outcome = parseFinalizeQaOutcome(qaBearingRun(stmts, run)?.qa_outcome);
+  return outcome?.headSha === headSha && outcome.reasonCode !== 'in_progress' ? outcome : null;
+}
+
 /** Free text from cases and agents: kept on one line, and from pinging anyone. */
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').replaceAll('@', '@\u200b');
 
 /**
- * What the pull request says when this commit ships although QA failed on it.
- * Null when it did not fail, undefined when no QA stage covers the commit.
- * Reads the same run as the push gate, so a review-only run neither hides nor
- * removes the result of its session's checks run.
+ * What the pull request says about QA on this commit: one line when every case
+ * passed, else a line per case. Null when there is nothing to say (skipped, or
+ * the result is for another commit), undefined when no QA stage covers the
+ * commit. Reads the same run as the push gate, so a review-only run neither
+ * hides nor removes the result of its session's checks run.
  */
 export function qaPrNote(
   stmts: Pick<Stmts, 'getLatestChecksRunForSession'>,
@@ -68,10 +80,33 @@ export function qaPrNote(
 ): string | null | undefined {
   const outcome = parseFinalizeQaOutcome(qaBearingRun(stmts, run)?.qa_outcome);
   if (!outcome) return undefined;
-  if (outcome.status !== 'failed' || outcome.headSha !== headSha) return null;
+  if (outcome.headSha !== headSha || outcome.reasonCode === 'in_progress') return null;
+  const summary = summarizeFinalizeQa(outcome);
+  if (!summary) return null;
+  const at = `on ${headSha.slice(0, 12)}`;
+  const cases = summary.cases.map((c) => `- ${oneLine(c.title)}: ${c.label}`);
+  const section = (...lines: string[]) => ['## QA', ...lines].join('\n');
+
+  if (outcome.status === 'nothing_to_test') {
+    return section(`Nothing to test: ${oneLine(outcome.reason ?? 'no visible change')}`);
+  }
+  if (outcome.status === 'passed') {
+    const plain = (outcome.cases ?? []).every((c) => c.result === 'passed');
+    if (!plain) return section(`${summary.headline} ${at}.`, '', ...cases);
+    const titles = summary.cases.map((c) => oneLine(c.title)).join('; ');
+    return section(`${summary.headline} ${at}${titles ? `: ${titles}` : ''}.`);
+  }
+  const reason = oneLine(outcome.reason ?? 'No details were recorded.');
+  if (outcome.status !== 'failed') {
+    return section(
+      `${summary.headline} ${at}.`,
+      '',
+      `> ${reason}`,
+      ...(cases[0] ? ['', ...cases] : []),
+    );
+  }
   const rounds = outcome.fixRounds ?? 0;
   const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
-  const reason = oneLine(outcome.reason ?? 'No details were recorded.');
   const disputes = (outcome.cases ?? []).flatMap((c) =>
     c.result === 'upheld' && c.dispute
       ? [
@@ -84,13 +119,13 @@ export function qaPrNote(
         ]
       : [],
   );
-  return [
-    '## QA',
-    `Finalize QA failed on ${headSha.slice(0, 12)}${after}, and the change was pushed with this known.`,
+  return section(
+    `Finalize QA failed ${at}${after}, and the change was pushed with this known.`,
     '',
     `> ${reason}`,
+    ...(cases[0] ? ['', ...cases] : []),
     ...disputes,
-  ].join('\n');
+  );
 }
 
 function refusal(

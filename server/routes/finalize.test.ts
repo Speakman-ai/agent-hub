@@ -377,6 +377,7 @@ describe('GET /api/sessions/:sessionId/finalize-runs/latest', () => {
       flakeGate: { status: 'clean', reason: null },
       inheritedFailures: null,
       testSelection: null,
+      qa_progress: null,
       phases: { checks: null, review: null },
     });
   });
@@ -533,6 +534,7 @@ describe('GET /api/sessions/:sessionId/finalize-runs/latest', () => {
       flakeGate: { status: 'clean', reason: null },
       inheritedFailures: null,
       testSelection: null,
+      qa_progress: null,
       phases: { checks: null, review: null },
     });
   });

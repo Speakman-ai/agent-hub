@@ -902,3 +902,54 @@ describe('useFinalizeRun — probe id', () => {
     await waitFor(() => expect(node!.dataset.status).toBe('pushed'));
   });
 });
+
+describe('useFinalizeRun: QA progress', () => {
+  const progress = (over: any = {}) => ({
+    runId: 'run-1',
+    round: 1,
+    mode: 'advisory',
+    active: true,
+    cases: [],
+    ...over,
+  });
+  const live = (p: any) =>
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('finalize_qa_progress', {
+          detail: { run_id: 'run-1', session_id: 's1', progress: p },
+        }),
+      );
+    });
+
+  it('starts from the server on a reload in the middle of QA, then follows the events', async () => {
+    (api.getLatestFinalizeRunForSession as any).mockResolvedValue({
+      run: fakeRun({ status: 'running', phase: 'qa' }),
+      qa_progress: progress(),
+    });
+    const ref: { current: any } = { current: null };
+    render(<HookProbe args={{ sessionId: 's1' }} capture={ref} />);
+    await waitFor(() => expect(ref.current.qaProgress?.active).toBe(true));
+    live(progress({ watchable: true }));
+    expect(ref.current.qaProgress.watchable).toBe(true);
+    live('garbage');
+    expect(ref.current.qaProgress.watchable).toBe(true);
+  });
+
+  it('keeps an event that arrived while an older fetch was out', async () => {
+    const run = fakeRun({ status: 'running', phase: 'qa' });
+    (api.getLatestFinalizeRunForSession as any).mockResolvedValueOnce({ run });
+    const ref: { current: any } = { current: null };
+    render(<HookProbe args={{ sessionId: 's1' }} capture={ref} />);
+    await waitFor(() => expect(ref.current.run?.id).toBe('run-1'));
+    let answer!: (v: any) => void;
+    (api.getLatestFinalizeRunForSession as any).mockReturnValueOnce(
+      new Promise((r) => (answer = r)),
+    );
+    act(() => {
+      window.dispatchEvent(new CustomEvent('agenthub:ws_reconnected'));
+    });
+    live(progress({ round: 2 }));
+    await act(async () => answer({ run, qa_progress: progress({ round: 1 }) }));
+    expect(ref.current.qaProgress.round).toBe(2);
+  });
+});

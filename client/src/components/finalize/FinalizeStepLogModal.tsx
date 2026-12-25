@@ -5,6 +5,10 @@ import { isFormalTraceView, type FormalTraceView as FormalTrace } from '@shared/
 import { api } from '../../utils/api';
 import FormalTraceView from './FormalTraceView';
 
+/**
+ * Log of one CI step, or with `loadLog` of anything else that has lines. Keep
+ * `loadLog` stable; `title` names it.
+ */
 export default function FinalizeStepLogModal({
   open,
   projectId,
@@ -12,6 +16,8 @@ export default function FinalizeStepLogModal({
   stepIndex,
   stepName,
   stepState,
+  title: givenTitle,
+  loadLog,
   onClose,
 }: any) {
   const [lines, setLines] = useState<any[]>([]);
@@ -22,13 +28,15 @@ export default function FinalizeStepLogModal({
   const scrollRef = useRef<any>(null);
 
   const load = useCallback(() => {
-    if (!open || !projectId || !runId || !stepIndex) return undefined;
+    if (!open || (!loadLog && (!projectId || !runId || !stepIndex))) return undefined;
     const controller = new AbortController();
     setLoading(true);
     setLoadError(null);
     setShowRaw(false);
-    api
-      .getFinalizeStepOutput(projectId, runId, stepIndex, { signal: controller.signal })
+    (loadLog
+      ? loadLog()
+      : api.getFinalizeStepOutput(projectId, runId, stepIndex, { signal: controller.signal })
+    )
       .then((data: any) => {
         if (controller.signal.aborted) return;
         setLines(Array.isArray(data?.lines) ? data.lines : []);
@@ -44,7 +52,7 @@ export default function FinalizeStepLogModal({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open, projectId, runId, stepIndex]);
+  }, [open, projectId, runId, stepIndex, loadLog]);
 
   useEffect(() => load(), [load]);
 
@@ -58,7 +66,7 @@ export default function FinalizeStepLogModal({
 
   if (!open) return null;
 
-  const title = stepName ? `${stepName} logs` : `Step ${stepIndex} logs`;
+  const title = givenTitle ?? (stepName ? `${stepName} logs` : `Step ${stepIndex} logs`);
 
   return (
     <div
@@ -121,7 +129,9 @@ export default function FinalizeStepLogModal({
               <FormalTraceView trace={traceView} onShowRawLog={() => setShowRaw(true)} />
             </div>
           ) : lines.length === 0 ? (
-            <p className="text-gray-500">No output captured for this step yet.</p>
+            <p className="text-gray-500">
+              {loadLog ? 'No output yet.' : 'No output captured for this step yet.'}
+            </p>
           ) : (
             lines.map((line: any, i: any) => (
               <div

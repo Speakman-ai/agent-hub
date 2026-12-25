@@ -1559,6 +1559,178 @@ components:
         - breakageId
         - cardId
       description: The run's only failures were instances already failing on the default branch at its base. The run skipped its fix turn and those instances do not block push/merge.
+    FinalizeQaProgress:
+      type: object
+      properties:
+        runId:
+          type: string
+        round:
+          type: integer
+        headSha:
+          type: string
+        mode:
+          type: string
+          enum:
+            - advisory
+            - required
+        active:
+          type: boolean
+          description: The round is still going.
+        waitingForChecks:
+          type: boolean
+          description: The CI checks of the round still run; the tests start after them.
+        environment:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+              enum:
+                - pending
+                - starting
+                - ready
+                - failed
+                - lost
+                - stopped
+            waitingReason:
+              type: string
+              nullable: true
+            detail:
+              type: string
+              nullable: true
+            number:
+              type: integer
+            startedAt:
+              type: number
+              nullable: true
+            readyAt:
+              type: number
+              nullable: true
+          required:
+            - id
+            - status
+            - waitingReason
+            - detail
+            - number
+            - startedAt
+            - readyAt
+        plan:
+          type: object
+          nullable: true
+          properties:
+            state:
+              type: string
+              enum:
+                - drafting
+                - ready
+                - nothing_to_test
+                - failed
+            source:
+              type: string
+              nullable: true
+              enum:
+                - card_plan
+                - agent
+                - rule
+                - null
+            reason:
+              type: string
+              nullable: true
+            omittedCases:
+              type: integer
+          required:
+            - state
+            - source
+            - reason
+            - omittedCases
+        qaRunId:
+          type: string
+          nullable: true
+        recheckQaRunId:
+          type: string
+          nullable: true
+        watchable:
+          type: boolean
+          description: A QA agent is driving a browser now. Watch it, view only, on the WebSocket `/api/sessions/{sessionId}/finalize-qa/browser/ws`.
+        cases:
+          type: array
+          items:
+            type: object
+            properties:
+              caseId:
+                type: string
+              number:
+                type: integer
+              title:
+                type: string
+              steps:
+                type: string
+              expected:
+                type: string
+              attempts:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    qaRunId:
+                      type: string
+                    verdict:
+                      type: string
+                      nullable: true
+                      enum:
+                        - pass
+                        - fail
+                        - needs_change
+                        - blocked
+                        - null
+                  required:
+                    - qaRunId
+                    - verdict
+            required:
+              - caseId
+              - number
+              - title
+              - steps
+              - expected
+              - attempts
+        outcome:
+          type: object
+          nullable: true
+          additionalProperties:
+            nullable: true
+          description: The round's result, as in `qa_outcome` of the run; `null` until it ends.
+        followUp:
+          type: object
+          nullable: true
+          properties:
+            kind:
+              type: string
+          required:
+            - kind
+          additionalProperties:
+            nullable: true
+        withheld:
+          type: boolean
+          description: Required mode, and automation may not push this result.
+      required:
+        - runId
+        - round
+        - headSha
+        - mode
+        - active
+        - waitingForChecks
+        - environment
+        - plan
+        - qaRunId
+        - recheckQaRunId
+        - watchable
+        - cases
+        - outcome
+        - followUp
+        - withheld
+      description: One round of the Finalize QA stage.
     LatestFinalizeRunForSessionResponse:
       type: object
       properties:
@@ -1589,6 +1761,11 @@ components:
             - $ref: "#/components/schemas/FinalizeInheritedFailures"
             - nullable: true
               description: "Set when the latest run passed with inherited default-branch failures (shown as `Tested (inherited failures: N)`); `null` otherwise."
+        qa_progress:
+          allOf:
+            - $ref: "#/components/schemas/FinalizeQaProgress"
+            - nullable: true
+              description: The newest QA round of the run, live or finished; `null` when the project has Finalize QA off. The `finalize_qa_progress` WebSocket event carries the same object as `progress`.
         phases:
           type: object
           properties:
@@ -1611,6 +1788,7 @@ components:
         - stale
         - testSelection
         - inheritedFailures
+        - qa_progress
         - phases
       description: Latest Finalize run for a given session.
     FinalizeErrorResponse:
@@ -3926,6 +4104,7 @@ components:
             - waiting_on_background
             - polling
             - running_tests
+            - running_qa
             - reviewing
             - pending_checks
             - pending_push
@@ -5858,6 +6037,7 @@ components:
                   - waiting_on_background
                   - polling
                   - running_tests
+                  - running_qa
                   - reviewing
                   - pending_checks
                   - pending_push
@@ -22639,6 +22819,9 @@ components:
         finalize_status:
           type: string
           nullable: true
+        finalize_phase:
+          type: string
+          nullable: true
         needs_input:
           type: string
           nullable: true
@@ -22662,6 +22845,7 @@ components:
         - state
         - updated_at
         - finalize_status
+        - finalize_phase
         - needs_input
         - needs_input_at
         - has_active_poller
@@ -30258,6 +30442,13 @@ paths:
           required: true
           name: sessionId
           in: path
+        - schema:
+            type: string
+            description: Read the round this QA run belongs to instead of the latest one, also while it is going. Only QA runs that tested one of this session's own Finalize runs; `outcome` is `null` then.
+          required: false
+          description: Read the round this QA run belongs to instead of the latest one, also while it is going. Only QA runs that tested one of this session's own Finalize runs; `outcome` is `null` then.
+          name: qaRunId
+          in: query
       responses:
         "200":
           description: The results; `report` is `null` when the session has no Finalize run.
@@ -30266,7 +30457,58 @@ paths:
               schema:
                 $ref: "#/components/schemas/FinalizeQaReportResponse"
         "404":
-          description: Session not found.
+          description: Session or QA run not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeErrorResponse"
+  /api/sessions/{sessionId}/finalize-qa/environments/{environmentId}/log:
+    get:
+      tags:
+        - Finalize
+      summary: Start log of a Finalize QA environment
+      description: What the project's build, migrations, seed and start printed while the app was brought up for QA, known passwords removed. Stays readable after the environment is gone.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: environmentId
+          in: path
+      responses:
+        "200":
+          description: The log, oldest line first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - pending
+                      - starting
+                      - ready
+                      - failed
+                      - lost
+                      - stopped
+                  detail:
+                    type: string
+                    nullable: true
+                  lines:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - status
+                  - detail
+                  - lines
+        "404":
+          description: Session not found, or not an environment of this session's Finalize runs.
           content:
             application/json:
               schema:

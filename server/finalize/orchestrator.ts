@@ -131,7 +131,9 @@ import {
   type FinalizeQaRoundResult,
   type FinalizeQaStage,
 } from './qa-phase.js';
+import { qaOutcomeForRun } from './qa-outcome.js';
 import { QA_DISPUTED_REASON } from './qa-dispute.js';
+import type { FinalizeQaFollowUp } from '../../shared/utils/finalizeQaProgress.js';
 import type { QaFixFindings } from './qa-fix-message.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
 import { isInterruptedFinalizeRun } from './terminal-statuses.js';
@@ -175,6 +177,7 @@ import {
   writeFinalizeRunStartedTimeline,
   writeFinalizeRunTerminalTimeline,
   writeFinalizeTimelineMessage,
+  writeFinalizeQaRoundTimeline,
   type TimelineMessageDeps,
 } from './timeline-message.js';
 import { emitFinalizeRunSummary } from './run-summary.js';
@@ -1115,7 +1118,7 @@ export async function runFinalize(
   // one call, so the parent's entry is always here when the retry needs it.
   const attemptCiFingerprints = new Map<string, string>();
   /** The running attempt's QA stage; `driveAttempt` ends it on every way out. */
-  let attemptQa: FinalizeQaStage | null = null;
+  let attemptQa: { end: () => Promise<void> } | null = null;
   const driveAttemptInner = async (
     runId: string,
     retryOfRunId: string | null,
@@ -1221,7 +1224,28 @@ export async function runFinalize(
     }
 
     const qa = finalizeQa?.stageFor({ runId, sessionId, sourcePath: worktreePath }) ?? null;
-    attemptQa = qa;
+    let lastQaFollowUp: FinalizeQaFollowUp['kind'] | null = null;
+    /** Leave the round's block in the session's timeline. */
+    const reportQaRound = (
+      stage: FinalizeQaStage,
+      result: FinalizeQaRoundResult,
+      followUp: FinalizeQaFollowUp,
+    ): void => {
+      // A project's setup does not change within a run, so say it once.
+      if (result.outcome.status === 'skipped' && lastQaFollowUp) return;
+      if (reapedUnderUs(deps, runId, log)) return;
+      const progress = stage.describeRound(result, followUp);
+      if (!progress) return;
+      lastQaFollowUp = followUp.kind;
+      writeFinalizeQaRoundTimeline(orchestratorTimelineDeps(deps), { sessionId, progress });
+    };
+    const cancelQaRound = async (
+      why: Extract<FinalizeQaFollowUp, { kind: 'cancelled' }>['why'],
+    ): Promise<void> => {
+      const result = await qa?.endRound();
+      if (qa && result) reportQaRound(qa, result, { kind: 'cancelled', why });
+    };
+    attemptQa = { end: () => cancelQaRound('stopped') };
 
     writeFinalizeRunStartedTimeline(orchestratorTimelineDeps(deps), {
       sessionId,
@@ -1454,10 +1478,12 @@ export async function runFinalize(
           qaRun: round.outcome.qaRunId,
         });
         if (opts.signal?.aborted) {
+          reportQaRound(stage, round, { kind: 'cancelled', why: 'stopped' });
           return { next: 'end', outcome: cancelTerminal(deps, runId, log) };
         }
         // A commit that landed meanwhile has had neither review nor CI.
         if (await headMovedFrom(headSha)) {
+          reportQaRound(stage, round, { kind: 'superseded' });
           pendingReloopReason = 'head_sha_moved';
           return { next: 'retry' };
         }
@@ -1485,6 +1511,17 @@ export async function runFinalize(
       | { next: 'end'; outcome: OrchestratorOutcome }
     > => {
       const plan = stage.planFix(round);
+      reportQaRound(
+        stage,
+        round,
+        plan.kind === 'dispatch'
+          ? {
+              kind: 'fix',
+              fixRound: plan.findings.fixRound,
+              maxFixRounds: plan.findings.maxFixRounds,
+            }
+          : { kind: plan.kind },
+      );
       if (plan.kind === 'none') return { next: 'proceed', result: round };
       const advisory = finalizeQa?.mode === 'advisory';
       if (plan.kind === 'disputed') {
@@ -1494,7 +1531,7 @@ export async function runFinalize(
       if (plan.kind === 'exhausted') {
         trace('qa_fix', { round: loopCount, decision: 'exhausted' });
         if (advisory) return { next: 'proceed', result: round };
-        writeQaOutcomeTimeline(deps, sessionId, runId, round);
+        writeQaOutcomeTimeline(deps, sessionId, runId, round, true);
         const detail = round.outcome.reason ?? 'QA failed';
         return { next: 'end', outcome: terminate(deps, runId, 'failed', 'qa_failed', detail, log) };
       }
@@ -2728,7 +2765,7 @@ export async function runFinalize(
         };
         if (qa) {
           if (await roundIsStale(resolveHead, validated, baseDriftPolicy)) {
-            await qa.endRound();
+            await cancelQaRound('superseded');
           } else {
             qaResult = await qa.finishRound(() =>
               setPhase(deps, runId, sessionId, 'qa', 'running', log),
@@ -2742,6 +2779,7 @@ export async function runFinalize(
             withholds: qaResult?.withholdsAutomation,
           });
           if (opts.signal?.aborted) {
+            if (qaResult) reportQaRound(qa, qaResult, { kind: 'cancelled', why: 'stopped' });
             return cancelTerminal(deps, runId, log);
           }
         }
@@ -2795,6 +2833,7 @@ export async function runFinalize(
           // Annotate the next round's rebase message so the user sees why a
           // fresh review/checks round appeared: a commit landed under us.
           pendingReloopReason = 'head_sha_moved';
+          if (qa && qaResult) reportQaRound(qa, qaResult, { kind: 'superseded' });
           // We do not bill active-seconds here — the gate is a pure check.
           // The next loop iteration will burn the rebase + review + tasks
           // budget for the new head.
@@ -3125,7 +3164,12 @@ export async function runFinalize(
             })),
           });
         }
-        if (qaResult) writeQaOutcomeTimeline(deps, sessionId, runId, qaResult);
+        if (qaResult) {
+          // After a fix turn that changed nothing, the round's block still says
+          // it was sent to the agent.
+          const covered = lastQaFollowUp !== null && lastQaFollowUp !== 'fix';
+          writeQaOutcomeTimeline(deps, sessionId, runId, qaResult, covered);
+        }
         if (fullyValidated) {
           lifecycle.onReadyToPush({ runId });
           writeFinalizeReadyToPushTimeline(orchestratorTimelineDeps(deps), {
@@ -3154,6 +3198,10 @@ export async function runFinalize(
           // The summary is a convenience — a failure must never unwind a run
           // that already passed every gate.
           try {
+            const row = deps.stmts.getFinalizeRun.get(runId) as FinalizeRunRow | undefined;
+            const summaryQa = row
+              ? qaOutcomeForRun(deps.stmts, row, gateOutcome.validatedHeadSha)
+              : null;
             await (deps.emitRunSummary ?? emitFinalizeRunSummary)(
               {
                 stmts: deps.stmts,
@@ -3170,6 +3218,7 @@ export async function runFinalize(
                 headSha: gateOutcome.validatedHeadSha,
                 card: opts.card,
                 followUpCards,
+                qaOutcome: summaryQa,
                 config: { openaiApiKey: deps.config.openaiApiKey ?? null },
               },
             );
@@ -3212,7 +3261,7 @@ export async function runFinalize(
       }
 
       // A failed round is not tested, and nothing it booted waits for the fix.
-      await qa?.endRound();
+      await cancelQaRound(stepsGreen ? 'superseded' : 'checks_failed');
 
       // Phase 6: fix dispatch
       // Either steps failed, reviewer requested changes, or both. Build
@@ -3353,7 +3402,7 @@ export async function runFinalize(
       return await driveAttemptInner(runId, retryOfRunId, initialSessionId, initialWorktreePath);
     } finally {
       releaseFleetPrewarm(runId);
-      await attemptQa?.endRound();
+      await attemptQa?.end();
       attemptQa = null;
     }
   };
@@ -4037,6 +4086,8 @@ function writeQaOutcomeTimeline(
   sessionId: string,
   runId: string,
   result: FinalizeQaRoundResult,
+  /** The round's block already says this. */
+  coveredByRound: boolean,
 ): void {
   const content = describeFinalizeQaOutcome(result);
   if (!content) return;
@@ -4044,7 +4095,7 @@ function writeQaOutcomeTimeline(
     sessionId,
     kind: 'finalize_qa_outcome',
     content,
-    payload: { runId, outcome: result.outcome },
+    payload: { runId, outcome: result.outcome, coveredByRound },
   });
 }
 
@@ -4099,7 +4150,7 @@ function stopForDisputedQa(
     sessionId,
     kind: 'finalize_qa_outcome',
     content: describeQaDisputeStop(outcome),
-    payload: { runId, outcome },
+    payload: { runId, outcome, coveredByRound: true },
   });
   const detail = outcome.reason ?? 'QA upheld a disputed finding';
   return terminate(deps, runId, REVIEW_DISPUTED_STATUS, QA_DISPUTED_REASON, detail, log);
