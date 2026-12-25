@@ -30,7 +30,10 @@
  * `case_ids` is the JSON array of case ids in scope, fixed when the run is
  * queued; NULL on rows from before scope was recorded. `preview_session_id`
  * is the session whose preview the run drives when the target is a Hub
- * session preview (or a loopback port one serves). `auto_rerun_state` records
+ * session preview (or a loopback port one serves). `finalize_environment_id`
+ * and `head_sha` are set together when the run drives a Finalize QA environment
+ * (`finalize_qa_environments`, not `qa_environments`) and name it and the
+ * commit it was booted at. `auto_rerun_state` records
  * what the auto-rerun trigger already did about this run (see qa-auto-rerun.ts)
  * so each notice or rerun happens once.
  *
@@ -47,6 +50,12 @@
  * is a JSON array of { id, label, username, password_enc, notes }; passwords
  * are AES-GCM blobs from secret-crypto.ts and never leave the server except
  * through the `{{qa-password:<accountId>}}` substitution in QA sessions.
+ *
+ * `purpose` is `deployed` for those servers. A project may have one `finalize`
+ * entry instead describing the disposable environments Finalize QA boots: no
+ * base URL (each environment has its own address) and never the default. Its
+ * accounts are only for runs against those environments, and theirs only for
+ * every other run.
  *
  * `is_default` marks the one environment a session's "Run QA Tests" targets;
  * the store keeps at most one per project.
@@ -81,6 +90,8 @@
  */
 export const QA_PLAN_STATUSES = ['new', 'in_progress', 'done'] as const;
 export const QA_PLAN_KINDS = ['manual', 'release_sweep'] as const;
+export const QA_ENVIRONMENT_PURPOSES = ['deployed', 'finalize'] as const;
+export type QaEnvironmentPurpose = (typeof QA_ENVIRONMENT_PURPOSES)[number];
 export type QaPlanKind = (typeof QA_PLAN_KINDS)[number];
 export const QA_RELEASE_SWEEP_STATUSES = ['running', 'finished', 'cancelled', 'failed'] as const;
 export type QaReleaseSweepStatus = (typeof QA_RELEASE_SWEEP_STATUSES)[number];
@@ -180,6 +191,8 @@ export const QA_SCHEMA = `
     approval_seq INTEGER NOT NULL,
     case_ids    TEXT CHECK (case_ids IS NULL OR json_valid(case_ids)),
     preview_session_id TEXT,
+    finalize_environment_id TEXT,
+    head_sha    TEXT,
     auto_rerun_state TEXT,
     started_by  TEXT,
     started_at  TEXT,
@@ -218,6 +231,8 @@ export const QA_SCHEMA = `
     notes      TEXT NOT NULL DEFAULT '',
     accounts   TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(accounts)),
     is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    purpose    TEXT NOT NULL DEFAULT 'deployed'
+               CHECK (purpose IN (${inList(QA_ENVIRONMENT_PURPOSES)})),
     position   INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))

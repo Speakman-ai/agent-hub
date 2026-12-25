@@ -134,6 +134,17 @@ describe('QaEnvironmentsSettings', () => {
     );
   });
 
+  it('labels the Finalize QA entry and offers neither a URL nor the default switch', async () => {
+    listQaEnvironments.mockResolvedValue({
+      environments: [{ ...savedEnv, baseUrl: '', purpose: 'finalize' }],
+    });
+    render(<QaEnvironmentsSettings projectId="proj" onBack={() => undefined} />);
+    await screen.findByTestId('qa-env-finalize');
+    expect(screen.queryByText('Base URL')).toBeNull();
+    expect(screen.queryByTestId('qa-env-default')).toBeNull();
+    expect(screen.getByLabelText('Account 1 username')).toBeTruthy();
+  });
+
   it('saves the default delay for automated QA', async () => {
     listQaEnvironments.mockResolvedValue({ environments: [] });
     updateQaSettings.mockResolvedValue({ settings: { projectId: 'proj', autoQaDelayMinutes: 20 } });

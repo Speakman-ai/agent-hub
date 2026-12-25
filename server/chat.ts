@@ -318,7 +318,14 @@ import {
 } from './epic-manager.js';
 import { buildSessionForwardGuidance } from './session-forward-prompt.js';
 import { buildQaModePreamble } from './qa-mode-prompt.js';
-import { qaBorrowedPreviewStartRefusal, qaRunPreviewOwnerSessionId } from './qa-run-kickoff.js';
+import { qaBorrowedPreviewStartRefusal } from './qa-run-kickoff.js';
+import {
+  qaEnvironmentGoneMarkdown,
+  qaEnvironmentRunAnswer,
+  qaRunEnvironmentId,
+  resolveSessionPreviewTarget,
+  runEnvironmentPreviewStep,
+} from './qa-run-preview-target.js';
 import { qaStepGuard } from './qa-environments.js';
 import {
   claudeSidebarForkArgs,
@@ -553,7 +560,6 @@ import {
 import {
   runPreviewReActStep,
   type PreviewVerificationDeps,
-  resolvePreviewReactRuntime,
   PREVIEW_REACT_OP_SET,
   previewBrowserSessionId,
   resolvePreviewDriveOrigin,
@@ -7929,6 +7935,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // never returned, a save after a select that missed), so they are
           // skipped. Non-page actions (wiki, web, …) still run.
           let pageStepFailed: string | null = null;
+          // A QA run bound to a Finalize environment is unattended and drives only that.
+          const qaEnvironmentRun = qaRunEnvironmentId(stmts, sessionId) !== null;
           for (let actionIdx = 0; actionIdx < boundedActions.length; actionIdx++) {
             if (haltRemainingActions) {
               const remaining = boundedActions.length - actionIdx;
@@ -7970,6 +7978,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             let actionText = action.text;
             let redactQa = <R>(r: R): R => r;
             try {
+              const envAnswer = qaEnvironmentRun ? qaEnvironmentRunAnswer(action.tool) : null;
+              if (envAnswer) {
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${envAnswer.markdown}`
+                  : envAnswer.markdown;
+                reactObservations.push(`- ${action.tool}: ${envAnswer.hostDetail}.`);
+                hostExit = envAnswer.hostExit;
+                hostDetail = envAnswer.hostDetail;
+                continue;
+              }
+
               if (action.tool === 'skill') {
                 const injection = loadSkillByName({
                   name: action.name!,
@@ -8457,12 +8476,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               if ((action.tool === 'browser' || action.tool === 'preview') && action.inspect) {
                 const kind = action.tool;
                 // Preview reads are pinned to the configured preview origin, the
-                // same one the drive ops use (a QA run reads its host's preview).
+                // same one the drive ops use (a QA run reads the target it drives).
+                const inspectTarget =
+                  kind === 'preview'
+                    ? resolveSessionPreviewTarget({
+                        stmts,
+                        sessionId,
+                        runtimes: [getDevServerRuntime?.()],
+                      })
+                    : null;
+                const targetGone =
+                  inspectTarget?.kind === 'environment' ? await inspectTarget.goneReason() : null;
                 const previewInspectDeps = () => {
-                  const owner = qaRunPreviewOwnerSessionId(stmts, sessionId) ?? sessionId;
+                  if (!inspectTarget) return {};
                   const pin = resolvePreviewDriveOrigin(
-                    resolvePreviewReactRuntime(owner, [getDevServerRuntime?.()]),
-                    owner,
+                    inspectTarget.runtime,
+                    inspectTarget.ownerSessionId,
                   );
                   return pin.ok ? { pinnedOrigin: pin.origin } : {};
                 };
@@ -8473,35 +8502,42 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         hostExit: 2,
                         hostDetail: 'desktop_preview',
                       }
-                    : await runCloudInspectStep(
-                        kind,
-                        sessionId,
-                        kind === 'browser' ? sessionId : previewBrowserSessionId(sessionId),
-                        action.inspect,
-                        kind === 'browser'
-                          ? {
-                              gate: createBrowserDomainGate(
-                                {
-                                  sessionId,
-                                  ownerUserId: session!.owner_user_id ?? null,
-                                  agentId: agent.id,
-                                  agentName: agent.name,
-                                  projectId: project?.id ?? null,
-                                  sessionName: session!.name ?? null,
-                                },
-                                {
-                                  broadcast,
-                                  isCancelled: () => isReactChainCancelRequested(sessionId),
-                                },
-                              ),
-                            }
-                          : previewInspectDeps(),
-                      );
+                    : targetGone
+                      ? {
+                          markdown: qaEnvironmentGoneMarkdown(targetGone),
+                          hostExit: 2,
+                          hostDetail: 'environment_gone',
+                        }
+                      : await runCloudInspectStep(
+                          kind,
+                          sessionId,
+                          kind === 'browser' ? sessionId : previewBrowserSessionId(sessionId),
+                          action.inspect,
+                          kind === 'browser'
+                            ? {
+                                gate: createBrowserDomainGate(
+                                  {
+                                    sessionId,
+                                    ownerUserId: session!.owner_user_id ?? null,
+                                    agentId: agent.id,
+                                    agentName: agent.name,
+                                    projectId: project?.id ?? null,
+                                    sessionName: session!.name ?? null,
+                                  },
+                                  {
+                                    broadcast,
+                                    isCancelled: () => isReactChainCancelRequested(sessionId),
+                                  },
+                                ),
+                              }
+                            : previewInspectDeps(),
+                        );
                 // A QA run's test passwords never reach the transcript, even
                 // from a body or storage value that echoes one.
                 const inspectGuard = qaStepGuard({
                   sessionMode: session!.session_mode,
                   projectId: project?.id,
+                  purpose: qaEnvironmentRun ? 'finalize' : 'deployed',
                   op: action.op,
                   text: undefined,
                 });
@@ -8526,6 +8562,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 const qaGuard = qaStepGuard({
                   sessionMode: session!.session_mode,
                   projectId: project?.id,
+                  purpose: qaEnvironmentRun ? 'finalize' : 'deployed',
                   op: action.op,
                   text: action.text,
                 });
@@ -8679,8 +8716,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   }),
                 );
                 const previewOpStartMs = Date.now();
-                // A QA run session drives the preview of the session hosting its target.
-                const previewOwner = qaRunPreviewOwnerSessionId(stmts, sessionId);
+                const previewTarget = resolveSessionPreviewTarget({
+                  stmts,
+                  sessionId,
+                  runtimes: [getDevServerRuntime?.()],
+                });
                 let p: Awaited<ReturnType<typeof runPreviewReActStep>>;
                 const previewInput = {
                   op: opName,
@@ -8707,30 +8747,38 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   p = desktopPreview
                     ? await desktopPreview
                     : redactQa(
-                        await runPreviewReActStep(sessionId, previewInput, {
-                          verification: previewVerificationDeps(sessionId, agent.id),
-                          runtime: resolvePreviewReactRuntime(previewOwner ?? sessionId, [
-                            getDevServerRuntime?.(),
-                          ]),
-                          launchOpts: browserLaunchOpts,
-                          ...(previewOwner ? { previewOwnerSessionId: previewOwner } : {}),
-                          startPreview: async ({ route, reason }) =>
-                            previewOwner
-                              ? qaBorrowedPreviewStartRefusal(previewOwner)
-                              : startSessionPreview({
-                                  sessionId,
-                                  body: { route, reason },
-                                  broadcast,
-                                  findAgent,
-                                  getDevServerRuntime,
-                                  getSession: (id) =>
-                                    stmts.getSession.get(id) as SessionRow | undefined,
-                                  routing: {
-                                    publicUrl: config.publicUrl,
-                                    subdomainBase: config.previewSubdomainBase,
-                                  },
-                                }),
-                        }),
+                        previewTarget.kind === 'environment'
+                          ? await runEnvironmentPreviewStep(
+                              sessionId,
+                              previewInput,
+                              previewTarget,
+                              {
+                                verification: previewVerificationDeps(sessionId, agent.id),
+                                launchOpts: browserLaunchOpts,
+                              },
+                            )
+                          : await runPreviewReActStep(sessionId, previewInput, {
+                              verification: previewVerificationDeps(sessionId, agent.id),
+                              runtime: previewTarget.runtime,
+                              launchOpts: browserLaunchOpts,
+                              previewOwnerSessionId: previewTarget.ownerSessionId,
+                              startPreview: async ({ route, reason }) =>
+                                previewTarget.borrowed
+                                  ? qaBorrowedPreviewStartRefusal(previewTarget.ownerSessionId)
+                                  : startSessionPreview({
+                                      sessionId,
+                                      body: { route, reason },
+                                      broadcast,
+                                      findAgent,
+                                      getDevServerRuntime,
+                                      getSession: (id) =>
+                                        stmts.getSession.get(id) as SessionRow | undefined,
+                                      routing: {
+                                        publicUrl: config.publicUrl,
+                                        subdomainBase: config.previewSubdomainBase,
+                                      },
+                                    }),
+                            }),
                       );
                 } catch (err: unknown) {
                   if (err instanceof Error) err.message = redactQa(err.message);

@@ -380,6 +380,7 @@ import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
 import createQaRoutes from './routes/qa.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
+import { initQaEnvironmentRuns, reconcileQaEnvironmentRunsOnBoot } from './qa-environment-runs.js';
 import createQaReleaseSweepRoutes from './routes/qa-release-sweeps.js';
 import {
   initReleaseSweeps,
@@ -4891,12 +4892,18 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       },
     });
     initReleaseSweeps(routeDeps);
+    initQaEnvironmentRuns(routeDeps);
     // Catch up on card / deployment events that landed while the server was down.
     if (process.env.NODE_ENV !== 'test') {
       try {
         reconcileReleaseSweepsOnBoot(routeDeps);
       } catch (e) {
         console.error('[qa] release sweep boot reconcile', (e as Error).message);
+      }
+      try {
+        reconcileQaEnvironmentRunsOnBoot(routeDeps);
+      } catch (e) {
+        console.error('[qa] environment run boot reconcile', (e as Error).message);
       }
       void sweepAllQaAutoRerun(routeDeps).catch((e) =>
         console.error('[qa] auto-rerun boot sweep', (e as Error).message),

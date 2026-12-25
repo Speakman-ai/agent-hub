@@ -9,11 +9,17 @@
  * placeholder for the decrypted value inside a `browser` / `preview` `type`
  * action just before the host fills the field (`resolveQaPasswordPlaceholders`).
  * The transcript only ever holds the placeholder.
+ *
+ * Entries with purpose `finalize` hold the accounts of the disposable
+ * environments Finalize QA boots, which run unmerged code and often a restored
+ * snapshot. The two groups never mix: a run against such an environment lists
+ * and can type only `finalize` accounts, every other session only `deployed`
+ * ones.
  */
 import { randomBytes, randomUUID } from 'crypto';
 import { getDb } from './db.js';
 import { decryptSecret, encryptSecret, MASK } from './secret-crypto.js';
-import { QA_SESSION_DELAY_MAX } from './qa-schema.js';
+import { QA_SESSION_DELAY_MAX, type QaEnvironmentPurpose } from './qa-schema.js';
 
 export const QA_ENV_LIMITS = {
   name: 100,
@@ -43,6 +49,7 @@ interface QaEnvironmentRow {
   notes: string;
   accounts: string;
   is_default: number;
+  purpose: QaEnvironmentPurpose;
   position: number;
   created_at: string;
   updated_at: string;
@@ -67,6 +74,8 @@ export interface QaEnvironmentView {
   accounts: QaEnvironmentAccountView[];
   /** The environment a session's "Run QA Tests" targets. At most one per project. */
   isDefault: boolean;
+  /** `finalize`: the disposable environments Finalize QA boots. At most one per project. */
+  purpose: QaEnvironmentPurpose;
   position: number;
   createdAt: string;
   updatedAt: string;
@@ -89,6 +98,8 @@ export interface QaEnvironmentInput {
   accounts?: QaEnvironmentAccountInput[];
   /** true makes this the project default (clearing any other); false clears it. */
   isDefault?: boolean;
+  /** Fixed at creation. Defaults to `deployed`. */
+  purpose?: QaEnvironmentPurpose;
 }
 
 export class QaEnvironmentError extends Error {
@@ -125,6 +136,7 @@ function toView(row: QaEnvironmentRow): QaEnvironmentView {
       notes: a.notes,
     })),
     isDefault: row.is_default === 1,
+    purpose: row.purpose,
     position: row.position,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -143,7 +155,18 @@ function row(projectId: string, id: string): QaEnvironmentRow | undefined {
     .get(projectId, id) as QaEnvironmentRow | undefined;
 }
 
-export function listQaEnvironments(projectId: string): QaEnvironmentView[] {
+/** The environments (and test accounts) a session testing `purpose` targets may use. */
+export function listQaEnvironments(
+  projectId: string,
+  purpose: QaEnvironmentPurpose = 'deployed',
+): QaEnvironmentView[] {
+  return rows(projectId)
+    .filter((r) => r.purpose === purpose)
+    .map(toView);
+}
+
+/** Every entry of either purpose, for the settings screen. */
+export function listAllQaEnvironments(projectId: string): QaEnvironmentView[] {
   return rows(projectId).map(toView);
 }
 
@@ -254,6 +277,16 @@ function assertUniqueName(projectId: string, name: string, exceptId: string | nu
   if (clash) throw new QaEnvironmentError(`An environment named "${name}" already exists`, 409);
 }
 
+/** A `finalize` entry has no address of its own and cannot be a run target. */
+function assertFinalizeFields(baseUrl: string, isDefault: boolean): void {
+  if (baseUrl) {
+    throw new QaEnvironmentError('The Finalize QA environment has no base URL: each run gets one');
+  }
+  if (isDefault) {
+    throw new QaEnvironmentError('The Finalize QA environment cannot be the default');
+  }
+}
+
 export function createQaEnvironment(
   projectId: string,
   input: QaEnvironmentInput,
@@ -270,14 +303,21 @@ export function createQaEnvironment(
   const baseUrl = cleanBaseUrl(input.baseUrl);
   const notes = cleanText(input.notes, 'notes', QA_ENV_LIMITS.notes);
   const accounts = JSON.stringify(mergeAccounts(input.accounts ?? [], []));
+  const purpose = input.purpose ?? 'deployed';
+  if (purpose === 'finalize') {
+    assertFinalizeFields(baseUrl, isDefault);
+    if (existing.some((r) => r.purpose === 'finalize')) {
+      throw new QaEnvironmentError('This project already has a Finalize QA environment', 409);
+    }
+  }
   getDb().transaction(() => {
     getDb()
       .prepare(
         `INSERT INTO qa_environments
-           (id, project_id, name, base_url, notes, accounts, is_default, position)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, project_id, name, base_url, notes, accounts, is_default, position, purpose)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, projectId, name, baseUrl, notes, accounts, isDefault ? 1 : 0, position);
+      .run(id, projectId, name, baseUrl, notes, accounts, isDefault ? 1 : 0, position, purpose);
     if (isDefault) clearOtherDefaults(projectId, id);
   })();
   return getQaEnvironment(projectId, id)!;
@@ -299,6 +339,7 @@ export function updateQaEnvironment(
       ? current.notes
       : cleanText(input.notes, 'notes', QA_ENV_LIMITS.notes);
   const accounts = JSON.stringify(mergeAccounts(input.accounts, parseAccounts(current.accounts)));
+  if (current.purpose === 'finalize') assertFinalizeFields(baseUrl, isDefault === true);
   const nextDefault = isDefault === undefined ? current.is_default : isDefault ? 1 : 0;
   getDb().transaction(() => {
     getDb()
@@ -380,16 +421,19 @@ export type QaPlaceholderResolution =
 
 /**
  * Replace every `{{qa-password:<accountId>}}` in `text` with the stored
- * password of that account in `projectId`. Unknown accounts and accounts with
- * no password are refused rather than typed literally.
+ * password of that account in `projectId`. Unknown accounts, accounts of the
+ * other purpose, and accounts with no password are refused rather than typed
+ * literally.
  */
 export function resolveQaPasswordPlaceholders(
   projectId: string,
   text: string,
+  purpose: QaEnvironmentPurpose = 'deployed',
 ): QaPlaceholderResolution {
   if (!hasQaPasswordPlaceholder(text)) return { ok: true, text, secrets: [] };
   const accounts = new Map<string, StoredAccount>();
   for (const r of rows(projectId)) {
+    if (r.purpose !== purpose) continue;
     for (const a of parseAccounts(r.accounts)) accounts.set(a.id, a);
   }
   const secrets: string[] = [];
@@ -398,7 +442,7 @@ export function resolveQaPasswordPlaceholders(
     if (error) return whole;
     const account = accounts.get(id);
     if (!account) {
-      error = `No QA test account \`${id}\` in this project. Use an account id listed in the run's environments.`;
+      error = `No QA test account \`${id}\` for this run's target. Use an account id listed in the run's environments.`;
       return whole;
     }
     if (!account.password_enc) {
@@ -494,6 +538,8 @@ export function substituteQaTypeText(args: {
   projectId: string | null | undefined;
   op: string | undefined;
   text: string | undefined;
+  /** What the session tests; only accounts of that purpose can be typed. */
+  purpose?: QaEnvironmentPurpose;
 }): QaPlaceholderResolution {
   const text = args.text ?? '';
   if (args.op !== 'type' || !hasQaPasswordPlaceholder(text)) {
@@ -505,7 +551,7 @@ export function substituteQaTypeText(args: {
       error: 'QA password placeholders only work in QA sessions of the project that owns them.',
     };
   }
-  return resolveQaPasswordPlaceholders(args.projectId, text);
+  return resolveQaPasswordPlaceholders(args.projectId, text, args.purpose);
 }
 
 /** Every saved password of a project's QA test accounts, decrypted. */
@@ -561,6 +607,8 @@ export function qaStepGuard(args: {
   projectId: string | null | undefined;
   op: string | undefined;
   text: string | undefined;
+  /** What the session tests; only accounts of that purpose can be typed. */
+  purpose?: QaEnvironmentPurpose;
 }): QaStepGuard {
   const sub = substituteQaTypeText(args);
   if (!sub.ok) return sub;

@@ -36,6 +36,7 @@ function EnvironmentEditor({
   onSaved,
   onDeleted,
   isDefault = false,
+  finalize = false,
   onToggleDefault,
 }: {
   projectId: string;
@@ -43,6 +44,8 @@ function EnvironmentEditor({
   onSaved: (env: QaEnvironmentWire) => void;
   onDeleted: () => void;
   isDefault?: boolean;
+  /** Accounts for Finalize QA's own environments: no URL, never the default. */
+  finalize?: boolean;
   /** Absent for an unsaved environment: it has no id to mark yet. */
   onToggleDefault?: (next: boolean) => Promise<void>;
 }) {
@@ -111,18 +114,27 @@ function EnvironmentEditor({
         value={draft.name}
         onChangeText={(name) => update({ name })}
       />
-      <Text style={styles.label}>Base URL</Text>
-      <TextInput
-        editable={!saving}
-        style={styles.input}
-        placeholder="https://staging.example.com"
-        placeholderTextColor={colors.gray500}
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="url"
-        value={draft.baseUrl}
-        onChangeText={(baseUrl) => update({ baseUrl })}
-      />
+      {finalize ? (
+        <Text style={styles.hint} testID="qa-env-finalize">
+          Used only by Finalize QA, which starts a fresh environment for each run. Other QA runs do
+          not see these accounts.
+        </Text>
+      ) : (
+        <>
+          <Text style={styles.label}>Base URL</Text>
+          <TextInput
+            editable={!saving}
+            style={styles.input}
+            placeholder="https://staging.example.com"
+            placeholderTextColor={colors.gray500}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            value={draft.baseUrl}
+            onChangeText={(baseUrl) => update({ baseUrl })}
+          />
+        </>
+      )}
       <Text style={styles.label}>Server notes</Text>
       <TextInput
         editable={!saving}
@@ -197,29 +209,31 @@ function EnvironmentEditor({
       >
         <Text style={styles.secondaryText}>+ Add account</Text>
       </TouchableOpacity>
-      <View style={styles.defaultRow}>
-        <Switch
-          testID="qa-env-default"
-          accessibilityLabel="Default environment"
-          value={isDefault}
-          disabled={!onToggleDefault || togglingDefault}
-          onValueChange={async (next) => {
-            if (!onToggleDefault) return;
-            setTogglingDefault(true);
-            setError(null);
-            try {
-              await onToggleDefault(next);
-            } catch (e) {
-              setError(errorText(e));
-            } finally {
-              setTogglingDefault(false);
-            }
-          }}
-        />
-        <Text style={styles.defaultText}>
-          Default{onToggleDefault ? '' : ' (create the environment first)'}
-        </Text>
-      </View>
+      {finalize ? null : (
+        <View style={styles.defaultRow}>
+          <Switch
+            testID="qa-env-default"
+            accessibilityLabel="Default environment"
+            value={isDefault}
+            disabled={!onToggleDefault || togglingDefault}
+            onValueChange={async (next) => {
+              if (!onToggleDefault) return;
+              setTogglingDefault(true);
+              setError(null);
+              try {
+                await onToggleDefault(next);
+              } catch (e) {
+                setError(errorText(e));
+              } finally {
+                setTogglingDefault(false);
+              }
+            }}
+          />
+          <Text style={styles.defaultText}>
+            Default{onToggleDefault ? '' : ' (create the environment first)'}
+          </Text>
+        </View>
+      )}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       <View style={styles.actions}>
         <TouchableOpacity
@@ -364,6 +378,7 @@ export default function QaEnvironmentsSettings({ projectId }: { projectId: strin
           projectId={projectId}
           initial={draftFromQaEnvironment(env)}
           isDefault={!!env.isDefault}
+          finalize={env.purpose === 'finalize'}
           onToggleDefault={async (next) => {
             await api.setQaEnvironmentDefault(projectId, env.id, next);
             setSaved((s) =>

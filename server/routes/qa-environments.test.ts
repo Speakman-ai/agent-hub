@@ -4,7 +4,7 @@ import path from 'path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb, initDb } from '../db.js';
+import { getDb, getStmts, initDb } from '../db.js';
 import { __setSecretCryptoKeyFilePathForTests, MASK } from '../secret-crypto.js';
 import type { Project, RouteDeps } from '../types.js';
 import createQaEnvironmentRoutes from './qa-environments.js';
@@ -44,6 +44,35 @@ beforeEach(() => {
 const base = '/api/projects/proj/qa/environments';
 
 describe('QA environment routes', () => {
+  it('shows a QA session only the entries it can use, and everyone else all of them', async () => {
+    await request(app)
+      .post(base)
+      .send({ name: 'Staging', baseUrl: 'https://staging.example.com' })
+      .expect(201);
+    await request(app).post(base).send({ name: 'Finalize', purpose: 'finalize' }).expect(201);
+    await request(app).post(base).send({ name: 'Again', purpose: 'finalize' }).expect(409);
+
+    const s = getStmts();
+    for (const id of ['qa-env-run', 'qa-other']) {
+      s.createSession.run(id, 'proj-qa', id, 'claude-code', 'auto', 0, 0, 1);
+      s.updateSessionMode.run('qa', id);
+    }
+    s.insertQaPlan.run('plan', 'proj', 'P', '', 'https://x', null, null, null, 0, 5, null);
+    s.insertQaRun.run('run', 'plan', 1, 'full', 1, null, '[]');
+    s.setQaRunSession.run('qa-env-run', 'run');
+    s.setQaRunFinalizeEnvironment.run('env-1', 'a'.repeat(40), 'run');
+
+    const names = async (sessionId?: string) => {
+      const req = request(app).get(base);
+      if (sessionId) req.set('x-agent-hub-session-id', sessionId);
+      const res = await req.expect(200);
+      return (res.body.environments as Array<{ name: string }>).map((e) => e.name);
+    };
+    expect(await names('qa-env-run')).toEqual(['Finalize']);
+    expect(await names('qa-other')).toEqual(['Staging']);
+    expect(await names()).toEqual(['Staging', 'Finalize']);
+  });
+
   it('creates, lists masked, updates, and deletes', async () => {
     const created = await request(app)
       .post(base)

@@ -239,6 +239,8 @@ export async function fileQaFindingCards(
   const s = getStmts();
   const run = s.getQaRun.get(runId);
   if (!run || (run.status !== 'passed' && run.status !== 'failed')) return [];
+  // Finalize sends these failures back to the session that made the change.
+  if (run.finalize_environment_id) return [];
   const plan = s.getQaPlan.get(run.plan_id);
   if (!plan) return [];
   const project = deps.findProject(plan.project_id);

@@ -6,6 +6,7 @@ import { getDb, initDb } from './db.js';
 import {
   buildQaEnvironmentsBlock,
   createQaEnvironment,
+  listAllQaEnvironments,
   listQaEnvironments,
   QaEnvironmentError,
   qaPasswordPlaceholder,
@@ -232,5 +233,48 @@ describe('qaStepGuard across steps', () => {
     expect(guard.ok).toBe(true);
     const r = { markdown: 'hunter2-admin' };
     expect(guard.ok && guard.redact(r)).toBe(r);
+  });
+});
+
+describe('Finalize QA accounts', () => {
+  const finalizeEnv = () =>
+    createQaEnvironment('proj', {
+      name: 'Finalize',
+      purpose: 'finalize',
+      accounts: [{ label: 'Admin', username: 'seed', password: 'seed-pw-123' }],
+    });
+
+  it('are kept apart from deployed accounts in both directions', () => {
+    const deployed = staging();
+    const fin = finalizeEnv();
+    expect(listQaEnvironments('proj').map((e) => e.id)).toEqual([deployed.id]);
+    expect(listQaEnvironments('proj', 'finalize').map((e) => e.id)).toEqual([fin.id]);
+    expect(listAllQaEnvironments('proj')).toHaveLength(2);
+
+    const finText = qaPasswordPlaceholder(fin.accounts[0].id);
+    const depText = qaPasswordPlaceholder(deployed.accounts[0].id);
+    expect(resolveQaPasswordPlaceholders('proj', finText, 'finalize')).toMatchObject({
+      ok: true,
+      text: 'seed-pw-123',
+    });
+    expect(resolveQaPasswordPlaceholders('proj', finText).ok).toBe(false);
+    expect(resolveQaPasswordPlaceholders('proj', depText, 'finalize').ok).toBe(false);
+  });
+
+  it('have no URL, no default flag, and one entry per project', () => {
+    const make = (over: object) => () =>
+      createQaEnvironment('proj', { name: 'F', purpose: 'finalize', ...over });
+    expect(make({ baseUrl: 'https://x.example.com' })).toThrow(/no base URL/);
+    expect(make({ isDefault: true })).toThrow(/default/);
+    const fin = finalizeEnv();
+    expect(make({})).toThrow(/already has/);
+    expect(() => updateQaEnvironment('proj', fin.id, { isDefault: true })).toThrow(/default/);
+    expect(() => updateQaEnvironment('proj', fin.id, { baseUrl: 'https://x.example.com' })).toThrow(
+      /no base URL/,
+    );
+    // What the settings screen sends when only the notes change.
+    expect(
+      updateQaEnvironment('proj', fin.id, { name: 'Finalize', baseUrl: '', notes: 'n' }),
+    ).toMatchObject({ purpose: 'finalize', notes: 'n' });
   });
 });

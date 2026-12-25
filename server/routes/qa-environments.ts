@@ -13,12 +13,16 @@ import {
   createQaEnvironment,
   deleteQaEnvironment,
   getQaProjectSettings,
+  listAllQaEnvironments,
   listQaEnvironments,
   QaEnvironmentError,
   updateQaEnvironment,
   updateQaProjectSettings,
 } from '../qa-environments.js';
-import type { RouteDeps } from '../types.js';
+import { getStmts } from '../db.js';
+import { readSessionIdHeader } from '../kanban-caller-session.js';
+import { qaRunEnvironmentId } from '../qa-run-preview-target.js';
+import type { RouteDeps, SessionRow } from '../types.js';
 import {
   CreateQaEnvironmentRequestSchema,
   UpdateQaEnvironmentRequestSchema,
@@ -74,8 +78,21 @@ export default function createQaEnvironmentRoutes(
 
   router.get(
     BASE,
-    handle((_req, res, projectId) => {
-      res.json({ environments: listQaEnvironments(projectId) });
+    handle((req, res, projectId) => {
+      // A QA session sees only the accounts it can use; the settings screen
+      // (and any other caller) sees every entry.
+      const sessionId = readSessionIdHeader(req);
+      const session = sessionId
+        ? (getStmts().getSession.get(sessionId) as SessionRow | undefined)
+        : undefined;
+      const environments =
+        sessionId && session?.session_mode === 'qa'
+          ? listQaEnvironments(
+              projectId,
+              qaRunEnvironmentId(getStmts(), sessionId) ? 'finalize' : 'deployed',
+            )
+          : listAllQaEnvironments(projectId);
+      res.json({ environments });
     }),
   );
 

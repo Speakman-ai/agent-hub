@@ -14,7 +14,9 @@ import { randomUUID } from 'crypto';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { getStmts } from './db.js';
+import { getDb, getStmts } from './db.js';
+import { APPROVAL_REQUESTED_EVENT } from './approval-requests.js';
+import type { PreviewRuntimeForReact } from './preview/preview-react.js';
 import { initOrgsDb, setOrgsDbPathForTests } from './orgs.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ActiveChatProcess } from './active-chat-process.js';
@@ -39,6 +41,25 @@ vi.mock('./preview/preview-react.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./preview/preview-react.js')>()),
   runPreviewReActStep: steps.preview,
 }));
+
+// One ready Finalize QA environment; the service itself is tested elsewhere.
+vi.mock('./finalize/qa-environment-setup.js', () => {
+  const env = {
+    id: 'env-1',
+    status: 'ready',
+    createdAt: 0,
+    readyAt: 0,
+    deadlineAt: Date.now() + 3_600_000,
+  };
+  return {
+    finalizeQaEnvironments: () => ({
+      get: () => env,
+      status: async () => env,
+      upstream: () => ({ host: '10.0.0.4', port: 32111 }),
+      logs: () => [],
+    }),
+  };
+});
 
 const testPrefix = `batch-dispatch-${randomUUID().slice(0, 8)}`;
 const agentId = `${testPrefix}-agent`;
@@ -156,9 +177,10 @@ async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
   }
 }
 
-async function runBatch(actions: unknown[]) {
+async function runBatch(actions: unknown[], prepare?: (sessionId: string) => void) {
   const sessionId = `${testPrefix}-session-${randomUUID().slice(0, 8)}`;
   getStmts().createSession.run(sessionId, agentId, 'Batch', 'claude-code', 'auto', 1, 0, 1);
+  prepare?.(sessionId);
   const reactBlock = `<agenthub:react>${JSON.stringify({ actions })}</agenthub:react>`;
   const captured: Captured = { broadcasts: [], renderCalls: [] };
   const activeProcesses = new Map<string, ActiveChatProcess>();
@@ -217,5 +239,42 @@ describe('chat handler — a failed page step stops the rest of the page batch',
     ]);
     expect(opsOf(steps.browser)).toEqual(['read_page', 'select', 'click']);
     expect((steps.browser.mock.calls[1][1] as { text?: string }).text).toBe('');
+  });
+});
+
+describe('chat handler, a QA run bound to a Finalize environment', () => {
+  it('pins preview to the environment, and neither waits for approval nor opens another browser', async () => {
+    steps.preview.mockImplementation(async (_id: string, input: { op: string }) => ok(input.op));
+    const captured = await runBatch(
+      [
+        { tool: 'approval', op: 'request', action: 'delete', target: 'project 1' },
+        { tool: 'browser', op: 'navigate', url: 'https://staging.example.com' },
+        { tool: 'preview', op: 'start' },
+        { tool: 'preview', op: 'navigate', route: '/' },
+      ],
+      (sessionId) => {
+        const s = getStmts();
+        const id = randomUUID();
+        s.insertQaPlan.run(id, 'p', 'Plan', '', 'https://x', null, null, null, 0, 5, null);
+        s.insertQaRun.run(id, id, 1, 'full', 1, null, '[]');
+        s.setQaRunSession.run(sessionId, id);
+        s.setQaRunFinalizeEnvironment.run('env-1', 'a'.repeat(40), id);
+      },
+    );
+    expect(captured.broadcasts.some((m) => m.type === APPROVAL_REQUESTED_EVENT)).toBe(false);
+    expect(steps.browser).not.toHaveBeenCalled();
+    // `start` is refused before the step runner, which ends the page batch.
+    expect(steps.preview).not.toHaveBeenCalled();
+
+    await runBatch([{ tool: 'preview', op: 'navigate', route: '/' }], (sessionId) => {
+      getDb().prepare('UPDATE qa_runs SET session_id = ?').run(sessionId);
+    });
+    const [, , deps] = steps.preview.mock.calls[0] as [
+      string,
+      unknown,
+      { runtime: PreviewRuntimeForReact; startPreview?: unknown },
+    ];
+    expect(deps.runtime.serverReachableUrlForPort(1)).toBe('http://10.0.0.4:32111');
+    expect(deps.startPreview).toBeUndefined();
   });
 });

@@ -63,6 +63,7 @@ import {
 } from './correction-checks-schema.js';
 import {
   QA_AUTO_RERUN_TRIGGERS,
+  QA_ENVIRONMENT_PURPOSES,
   QA_PLAN_KINDS,
   QA_RESULT_OVERRIDE_COLUMNS,
   QA_SCHEMA,
@@ -4963,6 +4964,14 @@ function initDb(dataDir: string): void {
   } catch (_e) {
     /* column already present */
   }
+  // The Finalize QA environment a run drives, and the commit it was booted at.
+  for (const col of ['finalize_environment_id TEXT', 'head_sha TEXT']) {
+    try {
+      db.exec(`ALTER TABLE qa_runs ADD COLUMN ${col}`);
+    } catch (_e) {
+      /* column already present */
+    }
+  }
   // What the auto-rerun trigger already did about this run.
   try {
     db.exec('ALTER TABLE qa_runs ADD COLUMN auto_rerun_state TEXT');
@@ -4973,6 +4982,15 @@ function initDb(dataDir: string): void {
   try {
     db.exec(
       'ALTER TABLE qa_environments ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))',
+    );
+  } catch (_e) {
+    /* column already present */
+  }
+  // Whether the entry is a deployed server or the disposable Finalize environments.
+  try {
+    db.exec(
+      `ALTER TABLE qa_environments ADD COLUMN purpose TEXT NOT NULL DEFAULT 'deployed'
+         CHECK (purpose IN (${QA_ENVIRONMENT_PURPOSES.map((p) => `'${p}'`).join(', ')}))`,
     );
   } catch (_e) {
     /* column already present */
@@ -5553,6 +5571,9 @@ function initDb(dataDir: string): void {
     ),
     setQaRunSession: db.prepare('UPDATE qa_runs SET session_id = ? WHERE id = ?'),
     setQaRunPreviewSession: db.prepare('UPDATE qa_runs SET preview_session_id = ? WHERE id = ?'),
+    setQaRunFinalizeEnvironment: db.prepare(
+      'UPDATE qa_runs SET finalize_environment_id = ?, head_sha = ? WHERE id = ?',
+    ),
     getQaRunBySession: db.prepare(
       'SELECT * FROM qa_runs WHERE session_id = ? ORDER BY iteration DESC LIMIT 1',
     ),
@@ -10050,6 +10071,34 @@ function getDb(): Database.Database {
 function getStmts(): Stmts {
   if (!stmts) throw new Error('Database not initialized — call initDb() first');
   return stmts;
+}
+
+/** One org's open database with its prepared statements. */
+export interface DbHandle {
+  db: Database.Database;
+  stmts: Stmts;
+}
+
+/** The active org's handle. Stays usable after a switch to another org. */
+export function currentDbHandle(): DbHandle {
+  return { db: getDb(), stmts: getStmts() };
+}
+
+/**
+ * Run `fn` with `handle` as the active database, so work that began in one org
+ * finishes there after a switch. `fn` must be synchronous: anything after an
+ * await sees the active org again.
+ */
+export function withDbHandle<T>(handle: DbHandle, fn: () => T): T {
+  const previous = { db, stmts };
+  db = handle.db;
+  stmts = handle.stmts;
+  try {
+    return fn();
+  } finally {
+    db = previous.db;
+    stmts = previous.stmts;
+  }
 }
 
 initDb(config.dataDir);
