@@ -116,6 +116,10 @@ tool to drive the target with. The server has already marked the run
    in chat.
 4. Before any destructive action on the target (deleting data, sending a
    message, a purchase), request the `approval` tool and wait for the answer.
+   This does not apply to a run whose seed names a **commit under test**: it
+   drives a disposable environment, so change data freely, never wait for a
+   person, use only the `preview` tool, and mark the remaining cases `blocked`
+   if it reports the environment gone.
 5. For each case in scope, in order: follow the steps, take **at least one**
    screenshot, upload it, and post the result (below) before moving on.
 6. The server finishes the run, derives `passed` / `failed`, and posts a

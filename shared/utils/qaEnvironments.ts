@@ -22,6 +22,8 @@ export interface QaEnvironmentWire {
   accounts: QaEnvironmentAccountWire[];
   /** Where a session's "Run QA Tests" runs. At most one per project. */
   isDefault?: boolean;
+  /** `finalize`: accounts for the disposable environments Finalize QA boots; it has no URL. */
+  purpose?: 'deployed' | 'finalize';
   position: number;
   createdAt: string;
   updatedAt: string;

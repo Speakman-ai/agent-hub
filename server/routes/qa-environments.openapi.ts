@@ -4,7 +4,7 @@
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { QA_ENV_LIMITS } from '../qa-environments.js';
-import { QA_SESSION_DELAY_MAX } from '../qa-schema.js';
+import { QA_ENVIRONMENT_PURPOSES, QA_SESSION_DELAY_MAX } from '../qa-schema.js';
 
 const AccountInput = z.object({
   id: z.string().optional().openapi({
@@ -35,7 +35,13 @@ const EnvironmentFields = {
   }),
 };
 
-export const CreateQaEnvironmentRequestSchema = z.object(EnvironmentFields);
+export const CreateQaEnvironmentRequestSchema = z.object({
+  ...EnvironmentFields,
+  purpose: z.enum(QA_ENVIRONMENT_PURPOSES).optional().openapi({
+    description:
+      '`deployed` (default) is a server at `baseUrl`. `finalize` holds the test accounts and notes for the disposable environments Finalize QA boots: at most one per project, with no `baseUrl`, and never the default. Fixed at creation.',
+  }),
+});
 export const UpdateQaEnvironmentRequestSchema = z.object(EnvironmentFields).partial();
 
 const AccountComponent = registerComponent(
@@ -65,13 +71,17 @@ export const QaEnvironmentComponent = registerComponent(
       notes: z.string(),
       accounts: z.array(AccountComponent),
       isDefault: z.boolean(),
+      purpose: z.enum(QA_ENVIRONMENT_PURPOSES).openapi({
+        description:
+          '`finalize` accounts are used only by runs against a Finalize QA environment, `deployed` ones only by every other QA session.',
+      }),
       position: z.number().int(),
       createdAt: z.string(),
       updatedAt: z.string(),
     })
     .openapi({
       description:
-        'A server QA plans test against, with its test accounts. Listed in every QA run and authoring seed.',
+        'A server QA plans test against (or, with purpose `finalize`, the environments Finalize QA boots), with its test accounts.',
     }),
 );
 
@@ -94,13 +104,17 @@ const EnvEnvelope = z.object({ environment: QaEnvironmentComponent });
 const invalid = err('Validation failed.');
 const notFound = err('Project or environment not found.');
 const forbidden = err('Requires the Admin role.');
-const conflict = err('Another environment in this project has that name.');
+const conflict = err(
+  'Another environment in this project has that name, or it already has a `finalize` one.',
+);
 
 registerPath({
   method: 'get',
   path: BASE,
   tags: TAGS,
   summary: "List the project's QA environments",
+  description:
+    'A call from a QA session (`X-Agent-Hub-Session-Id`) returns only the entries that session can use.',
   request: { params: projectParams },
   responses: {
     200: ok(

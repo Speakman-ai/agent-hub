@@ -18,6 +18,10 @@
  *     active preview is bound to, since previews bind ports on the Hub host;
  *   - any other host only when its origin equals an active preview's URL origin.
  * Two or more sessions matching is ambiguous and refused.
+ *
+ * A Finalize QA environment is never matched by URL here. The server names it
+ * when it launches the run (`launchQaRun`'s `environmentId`), and the seed
+ * then ignores the plan's own target URL.
  */
 import { isLoopbackHost } from './loopback-host.js';
 import { buildQaEnvironmentsBlock, type QaEnvironmentView } from './qa-environments.js';
@@ -46,6 +50,11 @@ export type QaTargetResolution =
       route: string;
     }
   | { tool: 'unreachable'; reason: string };
+
+/** How a run reaches its target: by URL, or a Finalize QA environment it is bound to. */
+export type QaRunRouting =
+  | Exclude<QaTargetResolution, { tool: 'unreachable' }>
+  | { tool: 'environment'; headSha: string };
 
 export interface QaTargetContext {
   previewSubdomainBase?: string | null;
@@ -216,29 +225,75 @@ function caseBlock(c: Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected'>, n:
   ].join('\n');
 }
 
-/** The first user turn of a run's QA session. Pure. */
-export function buildQaRunSeed(args: {
+function scopeLine(run: Pick<QaRunRow, 'scope'>, count: number): string {
+  return run.scope === 'failed_only'
+    ? `Scope: **failed_only**. Only the ${count} case(s) below did not pass on their current version last time; the others keep their earlier verdicts.`
+    : `Scope: **full**. All ${count} case(s) below.`;
+}
+
+export interface QaRunSeedArgs {
   project: Pick<Project, 'id' | 'name'>;
   plan: Pick<QaPlanRow, 'id' | 'title' | 'goal' | 'target_url'>;
   run: Pick<QaRunRow, 'id' | 'iteration' | 'scope'>;
   /** In-scope cases, in run order. */
   cases: Array<Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected'>>;
-  routing: Exclude<QaTargetResolution, { tool: 'unreachable' }>;
-  /** The project's QA environments (server notes + test accounts). */
+  routing: QaRunRouting;
+  /** The QA environments whose accounts this run may use (server notes + test accounts). */
   environments?: readonly QaEnvironmentView[];
   /** Extra run-specific instructions, placed before "What to do". */
   note?: string;
-}): string {
+}
+
+const NO_ENVIRONMENT_ACCOUNTS =
+  "No test accounts are defined for this environment. If the app asks for a login, use one the app shows on its own sign-in page or one given in the environment's notes. Accounts of deployed servers do not work here. If you cannot sign in, mark the cases that need it `blocked` and say so.";
+
+function buildEnvironmentRunSeed(args: QaRunSeedArgs, headSha: string): string {
+  const { project, plan, run, cases } = args;
+  const environments = args.environments ?? [];
+  const envBlock = buildQaEnvironmentsBlock(environments, null);
+  const hasAccounts = environments.some((e) => e.accounts.length > 0);
+  return [
+    `[QA run #${run.iteration}] ${plan.title}`,
+    '',
+    `Execute run \`${run.id}\` (iteration ${run.iteration}) of approved QA plan \`${plan.id}\` in project \`${project.id}\`.`,
+    '',
+    `- **Commit under test:** \`${headSha}\`. This is a change that has not been merged or deployed yet.`,
+    '- **Target:** a disposable environment running exactly that commit, with its own database. It is destroyed after this run, so creating, changing and deleting data in it is fine.',
+    `- **Goal:** ${plan.goal.trim() || '_None given._'}`,
+    `- ${scopeLine(run, cases.length)}`,
+    '- **Tool:** the `preview` ReAct tool, which in this session drives that environment and nothing else. Use `navigate` with a route such as `/`, never a full URL. When a case names a full URL, use only its path. `logs` reads the environment log. You cannot start or stop the environment.',
+    '- **If the environment goes away**, `preview` says so. Mark every case without a result `blocked` with the reason it gives. Never test another URL instead: a deployed server does not run this commit.',
+    '',
+    '### Cases',
+    '',
+    cases.map((c, i) => caseBlock(c, i + 1)).join('\n\n'),
+    '',
+    ...(envBlock ? [envBlock, ''] : []),
+    ...(hasAccounts ? [] : ['### Signing in', '', NO_ENVIRONMENT_ACCOUNTS, '']),
+    ...(args.note?.trim() ? [args.note.trim(), ''] : []),
+    '### What to do',
+    '',
+    '1. The run is already **running**; do not call `qa.sh run begin`.',
+    '2. For each case, in order: follow the steps, take at least one screenshot, upload it with `artifacts.sh put`, then post the verdict before moving on:',
+    `   \`qa.sh result post ${plan.id} ${run.id} --case <caseId> --verdict pass|fail|needs_change|blocked --actual "<what you saw>" --screenshot <artifactId>\``,
+    '3. A case you could not reach or execute is `blocked`, never `pass`.',
+    '4. Nobody is watching this session, so never wait for a person: no questions, no `agenthub:credential-request` card, no sign-in handoff. The `approval` tool is not needed for anything done inside the environment.',
+    '5. For a `fail` or `needs_change`, look at `{"tool":"preview","op":"errors"}` and `{"tool":"preview","op":"network","status":"error"}` and put what matters in `--actual`. It goes back to the agent that wrote the change. No finding cards are filed.',
+    '6. The server finishes the run once every case above has a result. Screenshot ids must be artifacts you uploaded in this session; any other id is refused.',
+    '',
+    'Do not edit code, commit, or touch the plan or its cases.',
+  ].join('\n');
+}
+
+/** The first user turn of a run's QA session. Pure. */
+export function buildQaRunSeed(args: QaRunSeedArgs): string {
   const { project, plan, run, cases, routing } = args;
+  if (routing.tool === 'environment') return buildEnvironmentRunSeed(args, routing.headSha);
   const envBlock = buildQaEnvironmentsBlock(args.environments ?? [], plan.target_url);
   const toolLine =
     routing.tool === 'preview'
       ? `Drive the target with the \`preview\` ReAct tool, because ${routing.reason}. The \`browser\` tool's egress policy refuses it. In this session the preview tool drives session \`${routing.previewSessionId}\`'s preview, which serves the target: use \`navigate\` with a route (the target is \`${routing.route}\`), never a full URL. You cannot start or stop that preview; if \`state\` says it is not running, mark the cases \`blocked\` and say the preview was down.`
       : `Drive the target with the \`browser\` ReAct tool, because ${routing.reason} (\`navigate\`, \`click\`, \`type\`, \`screenshot\`, \`read_page\`).`;
-  const scopeLine =
-    run.scope === 'failed_only'
-      ? `Scope: **failed_only**. Only the ${cases.length} case(s) below did not pass on their current version last time; the others keep their earlier verdicts.`
-      : `Scope: **full**. All ${cases.length} case(s) below.`;
   return [
     `[QA run #${run.iteration}] ${plan.title}`,
     '',
@@ -246,7 +301,7 @@ export function buildQaRunSeed(args: {
     '',
     `- **Target URL:** ${plan.target_url}`,
     `- **Goal:** ${plan.goal.trim() || '_None given._'}`,
-    `- ${scopeLine}`,
+    `- ${scopeLine(run, cases.length)}`,
     `- **Tool:** ${toolLine}`,
     '',
     '### Cases',

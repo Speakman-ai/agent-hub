@@ -2260,6 +2260,10 @@ export interface QaRunRow {
   case_ids: string | null;
   /** Session whose preview this run drives, when the target is a session preview. */
   preview_session_id: string | null;
+  /** Finalize QA environment this run drives; set together with `head_sha`. */
+  finalize_environment_id: string | null;
+  /** Commit under test, when the run drives a Finalize QA environment. */
+  head_sha: string | null;
   /** What the auto-rerun trigger already did about this run; NULL = nothing yet. */
   auto_rerun_state: string | null;
   session_id: string | null;
@@ -2390,6 +2394,7 @@ export interface Stmts {
   setQaRunStatus: Stmt<[{ status: QaRunStatus; id: string }]>;
   setQaRunSession: Stmt<[string | null, string]>;
   setQaRunPreviewSession: Stmt<[string | null, string]>;
+  setQaRunFinalizeEnvironment: Stmt<[string, string, string]>;
   getQaRunBySession: Stmt<[string], QaRunRow>;
   getQaRunPreviewSessionBySession: Stmt<[string], { preview_session_id: string }>;
   upsertQaResult: Stmt<[string, string, string, QaVerdict, string, string, string, string | null]>;

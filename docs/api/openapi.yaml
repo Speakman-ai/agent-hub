@@ -19089,6 +19089,12 @@ components:
             $ref: "#/components/schemas/QaEnvironmentAccount"
         isDefault:
           type: boolean
+        purpose:
+          type: string
+          enum:
+            - deployed
+            - finalize
+          description: "`finalize` accounts are used only by runs against a Finalize QA environment, `deployed` ones only by every other QA session."
         position:
           type: integer
         createdAt:
@@ -19103,10 +19109,11 @@ components:
         - notes
         - accounts
         - isDefault
+        - purpose
         - position
         - createdAt
         - updatedAt
-      description: A server QA plans test against, with its test accounts. Listed in every QA run and authoring seed.
+      description: A server QA plans test against (or, with purpose `finalize`, the environments Finalize QA boots), with its test accounts.
     QaProjectSettings:
       type: object
       properties:
@@ -71059,6 +71066,7 @@ paths:
       tags: &a9
         - QA
       summary: List the project's QA environments
+      description: A call from a QA session (`X-Agent-Hub-Session-Id`) returns only the entries that session can use.
       parameters:
         - schema:
             type: string
@@ -71160,6 +71168,12 @@ paths:
                 isDefault:
                   type: boolean
                   description: true makes this the project default (any other default is cleared); false clears it. The default is where a session's "Run QA Tests" runs.
+                purpose:
+                  type: string
+                  enum:
+                    - deployed
+                    - finalize
+                  description: "`deployed` (default) is a server at `baseUrl`. `finalize` holds the test accounts and notes for the disposable environments Finalize QA boots: at most one per project, with no `baseUrl`, and never the default. Fixed at creation."
               required:
                 - name
       responses:
@@ -71250,7 +71264,7 @@ paths:
                 required:
                   - error
         "409":
-          description: Another environment in this project has that name.
+          description: Another environment in this project has that name, or it already has a `finalize` one.
           content:
             application/json:
               schema:
@@ -71424,7 +71438,7 @@ paths:
                 required:
                   - error
         "409":
-          description: Another environment in this project has that name.
+          description: Another environment in this project has that name, or it already has a `finalize` one.
           content:
             application/json:
               schema:

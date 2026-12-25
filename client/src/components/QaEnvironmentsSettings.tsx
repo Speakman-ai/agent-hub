@@ -90,6 +90,7 @@ function EnvironmentEditor({
   onSaved,
   onDeleted,
   isDefault = false,
+  finalize = false,
   onToggleDefault,
 }: {
   projectId: string;
@@ -97,6 +98,8 @@ function EnvironmentEditor({
   onSaved: (env: QaEnvironmentWire) => void;
   onDeleted: () => void;
   isDefault?: boolean;
+  /** Accounts for Finalize QA's own environments: no URL, never the default. */
+  finalize?: boolean;
   /** Absent for an unsaved environment: it has no id to mark yet. */
   onToggleDefault?: (next: boolean) => Promise<void>;
 }) {
@@ -163,15 +166,22 @@ function EnvironmentEditor({
               onChange={(e) => update({ name: e.target.value })}
             />
           </label>
-          <label className="flex flex-col gap-1 text-xs text-gray-400">
-            Base URL
-            <input
-              className={inputClass}
-              placeholder="https://staging.example.com"
-              value={draft.baseUrl}
-              onChange={(e) => update({ baseUrl: e.target.value })}
-            />
-          </label>
+          {finalize ? (
+            <p className="self-end text-xs text-gray-500" data-testid="qa-env-finalize">
+              Used only by Finalize QA, which starts a fresh environment for each run. Other QA runs
+              do not see these accounts.
+            </p>
+          ) : (
+            <label className="flex flex-col gap-1 text-xs text-gray-400">
+              Base URL
+              <input
+                className={inputClass}
+                placeholder="https://staging.example.com"
+                value={draft.baseUrl}
+                onChange={(e) => update({ baseUrl: e.target.value })}
+              />
+            </label>
+          )}
         </div>
         <label className="flex flex-col gap-1 text-xs text-gray-400">
           Server notes
@@ -202,35 +212,37 @@ function EnvironmentEditor({
             Add account
           </button>
         </div>
-        <label
-          className="inline-flex w-fit items-center gap-2 text-xs text-gray-300"
-          title={
-            onToggleDefault
-              ? 'Session "Run QA Tests" runs against the default environment'
-              : 'Create the environment first'
-          }
-        >
-          <input
-            type="checkbox"
-            data-testid="qa-env-default"
-            checked={isDefault}
-            disabled={!onToggleDefault || togglingDefault}
-            onChange={async (e) => {
-              if (!onToggleDefault) return;
-              setTogglingDefault(true);
-              setError(null);
-              try {
-                await onToggleDefault(e.target.checked);
-              } catch (err) {
-                setError(errorText(err));
-              } finally {
-                setTogglingDefault(false);
-              }
-            }}
-            className="h-3.5 w-3.5 accent-blue-500"
-          />
-          Default
-        </label>
+        {!finalize && (
+          <label
+            className="inline-flex w-fit items-center gap-2 text-xs text-gray-300"
+            title={
+              onToggleDefault
+                ? 'Session "Run QA Tests" runs against the default environment'
+                : 'Create the environment first'
+            }
+          >
+            <input
+              type="checkbox"
+              data-testid="qa-env-default"
+              checked={isDefault}
+              disabled={!onToggleDefault || togglingDefault}
+              onChange={async (e) => {
+                if (!onToggleDefault) return;
+                setTogglingDefault(true);
+                setError(null);
+                try {
+                  await onToggleDefault(e.target.checked);
+                } catch (err) {
+                  setError(errorText(err));
+                } finally {
+                  setTogglingDefault(false);
+                }
+              }}
+              className="h-3.5 w-3.5 accent-blue-500"
+            />
+            Default
+          </label>
+        )}
         {error && <div className="text-sm text-red-400">{error}</div>}
         <div className="flex items-center gap-2">
           <button
@@ -413,6 +425,7 @@ export default function QaEnvironmentsSettings({
           projectId={projectId}
           initial={draftFromQaEnvironment(env)}
           isDefault={!!env.isDefault}
+          finalize={env.purpose === 'finalize'}
           onToggleDefault={async (next) => {
             await api.setQaEnvironmentDefault(projectId, env.id, next);
             setSaved((s) =>

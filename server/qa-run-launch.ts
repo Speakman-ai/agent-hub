@@ -10,15 +10,21 @@
  * `run_active`, `nothing_to_rerun`, ...) are thrown as `QaStatusError`.
  */
 import { randomUUID } from 'crypto';
-import { getStmts } from './db.js';
+import { currentDbHandle, getDb, getStmts, withDbHandle } from './db.js';
 import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
 import { findProjectQaAgent } from './qa-authoring.js';
 import { listQaEnvironments } from './qa-environments.js';
-import { buildQaRunSeed, resolveQaTarget } from './qa-run-kickoff.js';
+import { finalizeQaEnvironments } from './finalize/qa-environment-setup.js';
+import {
+  bindQaEnvironmentRun,
+  qaEnvironmentGoneReason,
+  unbindQaEnvironmentRun,
+} from './qa-run-preview-target.js';
+import { buildQaRunSeed, resolveQaTarget, type QaRunRouting } from './qa-run-kickoff.js';
 import { cancelQaRun, markQaRunRunning, qaRunCaseIds, startQaRun } from './qa-status.js';
 import { abandonUnseededSession, kickoffSeededTurn } from './seeded-session-kickoff.js';
 import { setSessionOwner } from './session-ownership.js';
-import type { QaPlanRow, QaRunRow, QaRunScope, RouteDeps, SessionRow } from './types.js';
+import type { Project, QaPlanRow, QaRunRow, QaRunScope, RouteDeps, SessionRow } from './types.js';
 
 export type QaRunLaunchDeps = Pick<
   RouteDeps,
@@ -35,6 +41,8 @@ export type QaRunLaunchResult =
         | 'no_qa_agent'
         | 'chat_unavailable'
         | 'target_unreachable'
+        | 'environment_unavailable'
+        | 'org_changed'
         | 'spawn_failed';
       error: string;
       runId?: string;
@@ -53,6 +61,51 @@ export function isQaRunLaunchInFlight(runId: string): boolean {
   return inFlightLaunches.has(runId);
 }
 
+type Routed = { ok: true; routing: QaRunRouting } | Extract<QaRunLaunchResult, { ok: false }>;
+
+function routeByUrl(deps: QaRunLaunchDeps, plan: QaPlanRow, project: Project): Routed {
+  const s = getStmts();
+  // One decision for tool and preview session. A preview-routed target must
+  // identify exactly one live session of this project; otherwise refuse.
+  const devServer = deps.getDevServerRuntime?.() ?? null;
+  const routing = resolveQaTarget(plan.target_url, {
+    previewSubdomainBase: deps.config?.previewSubdomainBase,
+    hubPublicUrl: deps.config?.publicUrl,
+    activePreviews: devServer?.listActive?.() ?? [],
+    primaryInternalPort: (id) => {
+      const group = devServer?.getActiveBySessionId?.(id);
+      if (!group) return null;
+      return devServer?.getPorts?.(group.id).find((p) => p.primary)?.internalPort ?? null;
+    },
+    isProjectSession: (id) => {
+      const row = s.getSession.get(id) as SessionRow | undefined;
+      return !!row && !row.deleted_at && !!project.agents?.some((a) => a.id === row.agent_id);
+    },
+  });
+  if (routing.tool === 'unreachable') {
+    return { ok: false, status: 409, code: 'target_unreachable', error: routing.reason };
+  }
+  return { ok: true, routing };
+}
+
+async function routeToEnvironment(environmentId: string, projectId: string): Promise<Routed> {
+  const refuse = (error: string): Routed => ({
+    ok: false,
+    status: 409,
+    code: 'environment_unavailable',
+    error,
+  });
+  const service = finalizeQaEnvironments();
+  // Asks the runner, so a stack that died since it became ready is noticed.
+  const env = await service.status(environmentId);
+  if (!env || env.projectId !== projectId) {
+    return refuse(`This project has no Finalize QA environment ${environmentId}.`);
+  }
+  const gone = qaEnvironmentGoneReason(service, env.id);
+  if (gone) return refuse(gone);
+  return { ok: true, routing: { tool: 'environment', headSha: env.headSha } };
+}
+
 export async function launchQaRun(
   deps: QaRunLaunchDeps,
   plan: QaPlanRow,
@@ -62,6 +115,12 @@ export async function launchQaRun(
     ownerUserId: string | null;
     /** Extra instructions for the seed (see `buildQaRunSeed`). */
     seedNote?: string;
+    /**
+     * Test this Finalize QA environment instead of the plan's target URL. Only
+     * for server callers: no route may take it from a request. It must be ready
+     * and belong to the plan's project.
+     */
+    environmentId?: string;
     /**
      * Called synchronously once the run row exists, before its agent is
      * dispatched, so a caller can link the run before any result, turn end,
@@ -92,31 +151,31 @@ export async function launchQaRun(
     };
   }
 
-  const s = getStmts();
-  // One decision for tool and preview session. A preview-routed target must
-  // identify exactly one live session of this project; otherwise refuse.
-  const devServer = deps.getDevServerRuntime?.() ?? null;
-  const routing = resolveQaTarget(plan.target_url, {
-    previewSubdomainBase: deps.config?.previewSubdomainBase,
-    hubPublicUrl: deps.config?.publicUrl,
-    activePreviews: devServer?.listActive?.() ?? [],
-    primaryInternalPort: (id) => {
-      const group = devServer?.getActiveBySessionId?.(id);
-      if (!group) return null;
-      return devServer?.getPorts?.(group.id).find((p) => p.primary)?.internalPort ?? null;
-    },
-    isProjectSession: (id) => {
-      const row = s.getSession.get(id) as SessionRow | undefined;
-      return !!row && !row.deleted_at && !!project.agents?.some((a) => a.id === row.agent_id);
-    },
-  });
-  if (routing.tool === 'unreachable') {
-    return { ok: false, status: 409, code: 'target_unreachable', error: routing.reason };
+  // Everything below belongs to the org the launch began in.
+  const org = currentDbHandle();
+  const s = org.stmts;
+  const routed =
+    opts.environmentId === undefined
+      ? routeByUrl(deps, plan, project)
+      : await routeToEnvironment(opts.environmentId, project.id);
+  if (!routed.ok) return routed;
+  const { routing } = routed;
+  // The chat turn below runs in the active org, so a launch whose org changed
+  // while the runner answered cannot continue. Nothing has been written yet.
+  if (getDb() !== org.db) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'org_changed',
+      error: 'The active organization changed while the QA run was starting.',
+    };
   }
-  const previewSessionId = routing.tool === 'preview' ? routing.previewSessionId : null;
 
   const started = startQaRun(plan.id, { scope: opts.scope, startedBy: opts.startedBy });
-  const run = started.run;
+  if (opts.environmentId !== undefined && routing.tool === 'environment') {
+    s.setQaRunFinalizeEnvironment.run(opts.environmentId, routing.headSha, started.run.id);
+  }
+  const run = s.getQaRun.get(started.run.id)!;
   // Registered synchronously with the run's creation, so no other code ever
   // sees this run without also seeing it in flight.
   inFlightLaunches.add(run.id);
@@ -129,7 +188,10 @@ export async function launchQaRun(
       run,
       cases: s.listQaCasesByPlan.all(plan.id).filter((c) => inScope.has(c.id)),
       routing,
-      environments: listQaEnvironments(project.id),
+      environments: listQaEnvironments(
+        project.id,
+        routing.tool === 'environment' ? 'finalize' : 'deployed',
+      ),
       note: opts.seedNote,
     });
     const sessionId = randomUUID();
@@ -156,7 +218,10 @@ export async function launchQaRun(
       setSessionOwner(sessionId, opts.ownerUserId);
       s.updateSessionMode.run('qa', sessionId);
       s.setQaRunSession.run(sessionId, run.id);
-      if (previewSessionId) s.setQaRunPreviewSession.run(previewSessionId, run.id);
+      if (routing.tool === 'preview') {
+        s.setQaRunPreviewSession.run(routing.previewSessionId, run.id);
+      }
+      if (routing.tool === 'environment') bindQaEnvironmentRun(run.id, sessionId, org);
       markQaRunRunning(run.id);
       await kickoffSeededTurn({
         handleChat: deps.handleChat,
@@ -170,9 +235,10 @@ export async function launchQaRun(
       console.error('[qa] run session failed to start:', e);
       s.setQaRunSession.run(null, run.id);
       abandonUnseededSession(s, sessionId);
+      unbindQaEnvironmentRun(run.id, sessionId);
       const current = s.getQaRun.get(run.id);
       if (current && (current.status === 'queued' || current.status === 'running')) {
-        cancelQaRun(run.id);
+        withDbHandle(org, () => cancelQaRun(run.id));
       }
       deps.broadcast({
         type: 'qa_update',

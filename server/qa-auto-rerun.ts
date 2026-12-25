@@ -90,6 +90,9 @@ export function evaluateQaAutoRerun(planId: string, now = Date.now()): QaAutoRer
   if (!plan.approved_at) return { kind: 'idle', reason: 'plan is not approved' };
   const run = s.getLatestQaRun.get(planId);
   if (!run || run.status !== 'failed') return { kind: 'idle', reason: 'latest run did not fail' };
+  if (run.finalize_environment_id) {
+    return { kind: 'idle', reason: 'Finalize decides what happens after its own runs' };
+  }
   if (run.approval_seq !== plan.approval_seq) {
     return { kind: 'idle', reason: 'plan changed since the latest run' };
   }
