@@ -38,7 +38,13 @@ import {
   type DevtoolsResult,
   type DevtoolsTabInfo,
 } from '../shared/utils/devtoolsTool.js';
-import { DEFAULT_CAPTURE_LIMITS, type CaptureLimits } from '../shared/utils/devtoolsCapture.js';
+import {
+  DEFAULT_CAPTURE_LIMITS,
+  type CaptureBufferName,
+  type CaptureLimits,
+  type CaptureRecord,
+  type NetworkRecord,
+} from '../shared/utils/devtoolsCapture.js';
 import {
   createCaptureRecorder,
   type CaptureRecorder,
@@ -62,12 +68,13 @@ import { validateBrowserNavigationUrl } from './browser-navigation-url.js';
 import { logBrowserToolAudit, redactUrlForBrowserAudit } from './browser-tool-audit.js';
 import { surfaceObservationLines } from './browser-tools.js';
 import {
+  recordRefusal,
   runDevtoolsReActStep,
   type DocumentPolicy,
   type DevtoolsStepOutcome,
   type DevtoolsSurface,
 } from './devtools/devtools-react.js';
-import { localDevtoolsSitePolicy } from './devtools/devtools-site-policy.js';
+import { localDevtoolsSitePolicy, NO_SITE_POLICY } from './devtools/devtools-site-policy.js';
 
 /** Per recorded page. About 2 MB in all; the desktop keeps 32 MB per window. */
 export const CLOUD_CAPTURE_LIMITS: CaptureLimits = Object.freeze({
@@ -600,6 +607,52 @@ export function documentPolicyFor(
     requests: true,
     withheldNote: (n) =>
       `${n} record(s) made on sites this browser may not read (blocked by the human's profile, or local and private addresses) were withheld.`,
+  };
+}
+
+/**
+ * What went wrong on a recorded preview page after record `sinceId`: errors and
+ * failed requests of documents from `origin`, credentials masked. `lastId` and
+ * `pending` are the cursor for the next call. A request keeps the id it got when
+ * it started, so one still going now is only judged by a later call that is
+ * given its id. Null when the browser is not being recorded.
+ */
+export function recordedPreviewProblems(
+  browserId: string,
+  opts: { origin: string; sinceId: number; pending: readonly number[] },
+): {
+  lastId: number;
+  pending: number[];
+  errors: CaptureRecord[];
+  failedRequests: NetworkRecord[];
+} | null {
+  const session = getBrowserSession(browserId);
+  const entry = session && liveEntry(browserId, session);
+  if (!entry) return null;
+  const policy = {
+    ...NO_SITE_POLICY,
+    documents: documentPolicyFor('preview', opts.origin),
+  };
+  const carried = new Set(opts.pending);
+  const read = (buffer: CaptureBufferName): CaptureRecord[] =>
+    (entry.recorder.query(PAGE_TAB_ID, buffer, { noMarkers: true })?.records ?? []).filter(
+      (rec) => (rec.id > opts.sinceId || carried.has(rec.id)) && !recordRefusal(rec, policy),
+    );
+  // Chromium also logs each failed load; the request itself says more.
+  const isError = (r: CaptureRecord) =>
+    r.kind === 'console' &&
+    r.level === 'error' &&
+    !(r.source === 'browser' && r.type === 'network');
+  const failed = (r: NetworkRecord) =>
+    // A request the page gave up on (it navigated away) is not a failure.
+    r.state === 'failed' ? !r.failure?.canceled : (r.status ?? 0) >= 400;
+  const requests = read('network').filter((r) => r.kind === 'network');
+  return {
+    lastId: entry.recorder.latestId(),
+    // An error status is final, even while the body still loads.
+    pending: requests.filter((r) => r.state === 'pending' && !failed(r)).map((r) => r.id),
+    errors: [...read('exceptions'), ...read('console').filter(isError)].sort((a, b) => a.id - b.id),
+    failedRequests: requests.filter(failed),
   };
 }
 

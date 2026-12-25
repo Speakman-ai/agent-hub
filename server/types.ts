@@ -2300,6 +2300,8 @@ export interface QaResultRow {
   original_verdict: QaVerdict | null;
   overridden_by: string | null;
   overridden_at: string | null;
+  /** JSON; read it with `parseQaCaseEvidence`. */
+  evidence: string | null;
   created_at: string;
   updated_at: string;
 }

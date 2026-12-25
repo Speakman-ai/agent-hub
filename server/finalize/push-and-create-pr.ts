@@ -334,6 +334,11 @@ export function buildPrDetails(
     sections.push('```');
   }
 
+  if (args.qaNote) {
+    sections.push('');
+    sections.push(bodyBlock('finalize-qa', args.qaNote));
+  }
+
   const extra = hookAppend?.trim();
   if (extra) {
     sections.push('');
@@ -355,38 +360,47 @@ export function buildPrDetails(
   return { title, body: sections.join('\n') };
 }
 
-const HOOK_BLOCK_START = '<!-- agent-hub:pre-push-hook -->';
-const HOOK_BLOCK_END = '<!-- /agent-hub:pre-push-hook -->';
+type BodyBlockName = 'pre-push-hook' | 'finalize-qa';
 
-/** The pre-push hook's PR body text, between markers that identify it later. */
-export function hookBodyBlock(text: string): string {
-  return `${HOOK_BLOCK_START}\n${text.trim()}\n${HOOK_BLOCK_END}`;
+const blockStart = (name: BodyBlockName) => `<!-- agent-hub:${name} -->`;
+const blockEnd = (name: BodyBlockName) => `<!-- /agent-hub:${name} -->`;
+
+/** Text in a PR body between markers that identify it later. */
+function bodyBlock(name: BodyBlockName, text: string): string {
+  return `${blockStart(name)}\n${text.trim()}\n${blockEnd(name)}`;
 }
 
+/** The pre-push hook's PR body text. */
+export const hookBodyBlock = (text: string): string => bodyBlock('pre-push-hook', text);
+
 /**
- * Put the hook's text into a PR body. The hook owns only the marked block: an
- * existing block is replaced with the latest text, otherwise the block is
- * appended. Text elsewhere in the body (the summary, a person's edits) is
+ * Put a block's text into a PR body. Its writer owns only the marked block: an
+ * existing block is replaced with the latest text, or removed when there is
+ * none (null), otherwise the block is appended. Text elsewhere in the body (the summary, a person's edits) is
  * never compared against, so `Fixes #123` there cannot hide `Fixes #12`.
  * Returns the body unchanged when the block already holds exactly this text.
  */
-export function mergeHookBodyBlock(body: string, text: string): string {
-  const block = hookBodyBlock(text);
-  const start = body.indexOf(HOOK_BLOCK_START);
-  const end = start === -1 ? -1 : body.indexOf(HOOK_BLOCK_END, start);
+export function mergeBodyBlock(body: string, name: BodyBlockName, text: string | null): string {
+  const block = text === null ? '' : bodyBlock(name, text);
+  const start = body.indexOf(blockStart(name));
+  const end = start === -1 ? -1 : body.indexOf(blockEnd(name), start);
   if (start !== -1 && end !== -1) {
-    return body.slice(0, start) + block + body.slice(end + HOOK_BLOCK_END.length);
+    return body.slice(0, start) + block + body.slice(end + blockEnd(name).length);
   }
+  if (!block) return body;
   return body.trim() ? `${body.trimEnd()}\n\n${block}` : block;
 }
 
+export const mergeHookBodyBlock = (body: string, text: string): string =>
+  mergeBodyBlock(body, 'pre-push-hook', text);
+
 /**
- * Add a pre-push hook's PR body text to a PR that already exists. No edit
- * when the hook's block already holds the same text, so retries are no-ops.
+ * Update the marked blocks of a PR that already exists. No edit when they
+ * already hold the same text, so retries are no-ops.
  */
-export async function appendToExistingPrBody(
+export async function updateExistingPrBody(
   prUrl: string,
-  text: string,
+  blocks: Partial<Record<BodyBlockName, string | null>>,
   cwd: string,
   env: NodeJS.ProcessEnv | undefined,
 ): Promise<void> {
@@ -399,7 +413,10 @@ export async function appendToExistingPrBody(
   } catch {
     throw new Error(`gh pr view returned unreadable JSON for ${prUrl}`);
   }
-  const next = mergeHookBodyBlock(body, text);
+  let next = body;
+  for (const [name, text] of Object.entries(blocks)) {
+    next = mergeBodyBlock(next, name as BodyBlockName, text);
+  }
   if (next === body) return;
   await execGit('gh', ['pr', 'edit', prUrl, '--body', next], opts);
 }
@@ -558,8 +575,18 @@ export function createPushAndCreatePr(deps: {
     );
     const existingPrUrl = parsePrListUrl(existingPrStdout);
     if (existingPrUrl) {
-      if (prBodyAppend) {
-        await appendToExistingPrBody(existingPrUrl, prBodyAppend, args.worktreePath, env);
+      const blocks = {
+        ...(prBodyAppend ? { 'pre-push-hook': prBodyAppend } : {}),
+        ...(args.qaNote !== undefined ? { 'finalize-qa': args.qaNote } : {}),
+      };
+      if (Object.keys(blocks).length > 0) {
+        await updateExistingPrBody(existingPrUrl, blocks, args.worktreePath, env).catch(
+          (err: unknown) => {
+            if (prBodyAppend) throw err;
+            // The branch is pushed; a missing QA note does not undo that.
+            console.warn('[finalize-push] could not update the QA note of the PR:', err);
+          },
+        );
       }
       return { prUrl: existingPrUrl, ...renamed };
     }

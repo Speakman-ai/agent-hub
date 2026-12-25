@@ -216,6 +216,17 @@ describe('armStallWatchdog — live mode arms both timers', () => {
 });
 
 describe('armStallWatchdog — cancel clears both timers', () => {
+  it('only ends the wait when the caller goes on without the fix', () => {
+    const stmts = makeStmts();
+    const { deps, broadcast, pending } = makeDeps(stmts);
+    const onStall = vi.fn();
+    armStallWatchdog(deps, baseOpts({ parkOnStall: false }), onStall);
+    pending[1].fn();
+    expect(onStall).toHaveBeenCalledWith('stalled_no_response');
+    expect(stmts.failFinalizeRun.run).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
   it('does not terminate after cancel', () => {
     const stmts = makeStmts();
     const { deps, pending } = makeDeps(stmts);

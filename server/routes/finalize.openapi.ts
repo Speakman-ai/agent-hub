@@ -15,6 +15,7 @@ import {
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
+import { QA_VERDICTS } from '../qa-schema.js';
 import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
 
 const FINALIZE_RUN_STATUSES = [
@@ -149,7 +150,7 @@ export const FinalizeRunComponent = registerComponent(
       }),
       qa_outcome: z.string().nullable().optional().openapi({
         description:
-          "Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.",
+          "Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,fixRounds,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.",
       }),
       test_selection: z.string().nullable().optional().openapi({
         description:
@@ -355,6 +356,97 @@ registerPath({
       description: 'Latest finalize_runs row for the session, or `null`.',
       content: jsonContent(LatestFinalizeRunResponseSchema),
     },
+  },
+});
+
+const FinalizeQaReportResponseSchema = registerComponent(
+  'FinalizeQaReportResponse',
+  z.object({
+    runId: z.string().nullable(),
+    runStatus: z.enum(FINALIZE_RUN_STATUSES).nullable(),
+    report: z
+      .object({
+        outcome: z.record(z.string(), z.unknown()).nullable().openapi({
+          description:
+            "The QA stage's result, as in `qa_outcome` of the run. `null` when the project has Finalize QA off.",
+        }),
+        qaRunId: z.string().nullable(),
+        testedHeadSha: z.string().nullable().openapi({
+          description:
+            'The commit the cases ran on. While a round is in progress these are the results of the round before it.',
+        }),
+        cases: z.array(
+          z.object({
+            number: z.number().int(),
+            title: z.string(),
+            steps: z.string(),
+            expected: z.string(),
+            verdict: z.enum(QA_VERDICTS).nullable(),
+            actual: z.string(),
+            notes: z.string(),
+            evidence: z
+              .object({
+                consoleErrors: z.array(z.string()),
+                failedRequests: z.array(z.string()),
+              })
+              .nullable()
+              .openapi({
+                description:
+                  'What the browser recorded while the case ran, credentials masked; `null` when it was not recorded.',
+              }),
+            screenshots: z.array(
+              z.object({ id: z.string(), filename: z.string(), contentType: z.string() }),
+            ),
+          }),
+        ),
+        boot: z
+          .object({
+            detail: z.string(),
+            step: z.string().nullable(),
+            excerpt: z.array(z.string()),
+            tail: z.array(z.string()),
+          })
+          .nullable()
+          .openapi({ description: 'Set when the app did not start, so no case ran.' }),
+      })
+      .nullable(),
+  }),
+);
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/finalize-qa',
+  tags: ['Finalize'],
+  summary: "QA results of a session's most recent Finalize run",
+  description:
+    'Every case with its verdict, evidence and screenshot ids, or why the app did not start. `finalize.sh qa` prints it.',
+  request: { params: z.object({ sessionId: z.string() }) },
+  responses: {
+    200: {
+      description: 'The results; `report` is `null` when the session has no Finalize run.',
+      content: jsonContent(FinalizeQaReportResponseSchema),
+    },
+    404: errorResponse('Session not found.'),
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/finalize-qa/{qaRunId}/screenshots/{artifactId}',
+  tags: ['Finalize'],
+  summary: 'Download a Finalize QA screenshot',
+  description:
+    "Serves an image the QA agent attached to a result, only for QA runs that tested one of this session's own Finalize runs.",
+  request: {
+    params: z.object({ sessionId: z.string(), qaRunId: z.string(), artifactId: z.string() }),
+  },
+  responses: {
+    200: {
+      description: 'The image.',
+      content: { 'image/*': { schema: z.string().openapi({ format: 'binary' }) } },
+    },
+    404: errorResponse("Session not found, or not a screenshot of this session's QA runs."),
+    503: errorResponse('The artifact storage is unavailable.'),
   },
 });
 

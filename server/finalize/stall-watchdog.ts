@@ -137,6 +137,8 @@ export interface StallWatchdogOptions {
    * notify window so the reminder fires before the run terminates.
    */
   stallAfterMs?: number;
+  /** False: only call `onStall`; do not end the run. Default true. */
+  parkOnStall?: boolean;
 }
 
 /**
@@ -234,7 +236,7 @@ export function armStallWatchdog(
     if (cancelled || stalled) return;
     stalled = true;
     try {
-      writeStallTerminal(deps, opts, newId, now);
+      if (opts.parkOnStall !== false) writeStallTerminal(deps, opts, newId, now);
     } catch (err) {
       log(
         `[finalize-stall-watchdog] writeStallTerminal failed for run=${opts.runId}: ${

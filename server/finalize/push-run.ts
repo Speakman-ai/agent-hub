@@ -68,7 +68,7 @@ import {
   type GitRunner,
 } from './base-drift.js';
 import { resolveBaseDriftPolicy } from './base-drift-policy.js';
-import { qaRefusesAutomatedPush } from './qa-outcome.js';
+import { qaPrNote, qaRefusesAutomatedPush } from './qa-outcome.js';
 import {
   acquirePushLock,
   PUSH_LOCK_BUSY_ERROR,
@@ -551,6 +551,7 @@ async function executePush(args: {
       project,
       sessionId: session.id,
       authorUserId,
+      qaNote: qaPrNote(run, validatedHeadSha),
       onBranchRenamed: async (to) => {
         await recordRenamedPushBranch({ stmts, session, sourcePath, from: pushBranch, to });
       },

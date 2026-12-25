@@ -50,6 +50,8 @@
  * failing verdict. A person can override the verdict of a finished run:
  * `original_verdict` keeps what the agent recorded and `overridden_by` /
  * `overridden_at` say who changed it; all three are NULL when not overridden.
+ * `evidence` is what the browser recorded while the case ran, captured by the
+ * server (qa-case-evidence.ts); NULL when nothing was recorded.
  *
  * qa_environments: project-level servers QA tests against (base URL plus
  * free-form notes about the server) and the test accounts for each. `accounts`
@@ -144,10 +146,11 @@ export const QA_RELEASE_SWEEP_MIN_TOKEN_BUDGET = 50_000;
 export const QA_RELEASE_SWEEP_MAX_TOKEN_BUDGET = 100_000_000;
 
 /** Columns added to qa_results after it first shipped, for the db.ts migration. */
-export const QA_RESULT_OVERRIDE_COLUMNS = [
+export const QA_RESULT_ADDED_COLUMNS = [
   `original_verdict TEXT CHECK (original_verdict IS NULL OR original_verdict IN (${QA_VERDICTS.map((v) => `'${v}'`).join(', ')}))`,
   'overridden_by TEXT',
   'overridden_at TEXT',
+  'evidence TEXT CHECK (evidence IS NULL OR json_valid(evidence))',
 ];
 
 const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
@@ -238,6 +241,7 @@ export const QA_SCHEMA = `
     original_verdict        TEXT CHECK (original_verdict IS NULL OR original_verdict IN (${inList(QA_VERDICTS)})),
     overridden_by           TEXT,
     overridden_at           TEXT,
+    evidence                TEXT CHECK (evidence IS NULL OR json_valid(evidence)),
     created_at              TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at              TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (run_id, case_id)

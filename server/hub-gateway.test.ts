@@ -557,6 +557,27 @@ describe('project routes', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('reads QA results and screenshots from the Hub, bytes untouched', async () => {
+      setDesktopRunnerSystemPrompt(SID, 'SYSTEM');
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
+      fakeHubs({
+        [HUB_A]: {
+          [`GET /api/sessions/${SID}/finalize-qa`]: () => json({ runId: 'run-9', report: null }),
+          [`GET /api/sessions/${SID}/finalize-qa/q1/screenshots/a1`]: () =>
+            new Response(png, { headers: { 'content-type': 'image/png' } }),
+        },
+      });
+      const app = makeApp({ agentCaller: true });
+      const get = (p: string) => request(app).get(p).set('x-agent-hub-session-id', SID);
+      expect((await get(`/api/sessions/${SID}/finalize-qa`)).body).toMatchObject({
+        runId: 'run-9',
+      });
+      const shot = await get(`/api/sessions/${SID}/finalize-qa/q1/screenshots/a1`).buffer(true);
+      expect(shot.body).toEqual(png);
+      const other = await get('/api/sessions/someone-else/finalize-qa/q1/screenshots/a1');
+      expect(other.body).toMatchObject({ local: true });
+    });
+
     it("keeps another session's run, and writes, local", async () => {
       setDesktopRunnerSystemPrompt(SID, 'SYSTEM');
       const app = makeApp({ agentCaller: true });

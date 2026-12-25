@@ -121,6 +121,8 @@ export async function launchQaRun(
      * and belong to the plan's project.
      */
     environmentId?: string;
+    /** Cases the agent is given first, ahead of the others in plan order. */
+    firstCaseIds?: readonly string[];
     /**
      * Called synchronously once the run row exists, before its agent is
      * dispatched, so a caller can link the run before any result, turn end,
@@ -182,11 +184,13 @@ export async function launchQaRun(
   try {
     opts.onRunCreated?.(run);
     const inScope = new Set(qaRunCaseIds(run));
+    const first = new Set(opts.firstCaseIds ?? []);
+    const cases = s.listQaCasesByPlan.all(plan.id).filter((c) => inScope.has(c.id));
     const seed = buildQaRunSeed({
       project,
       plan: started.plan,
       run,
-      cases: s.listQaCasesByPlan.all(plan.id).filter((c) => inScope.has(c.id)),
+      cases: [...cases.filter((c) => first.has(c.id)), ...cases.filter((c) => !first.has(c.id))],
       routing,
       environments: listQaEnvironments(
         project.id,

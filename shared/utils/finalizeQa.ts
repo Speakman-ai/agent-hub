@@ -94,6 +94,8 @@ export interface FinalizeQaOutcome {
   environmentId: string | null;
   /** The run's loop round. */
   round: number;
+  /** QA fix turns sent so far, over the run and its infra retries. */
+  fixRounds?: number;
   /** Epoch ms. */
   recordedAt: number;
 }

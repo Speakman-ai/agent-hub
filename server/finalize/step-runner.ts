@@ -2017,6 +2017,17 @@ class FailureExcerptCollector {
   }
 }
 
+/** The lines around the failures in output that is already complete. */
+export function extractFailureExcerpt(lines: readonly string[], maxLines: number): string[] {
+  const collector = new FailureExcerptCollector(
+    STEP_FAILURE_EXCERPT_CONTEXT_BEFORE,
+    STEP_FAILURE_EXCERPT_CONTEXT_AFTER,
+    maxLines,
+  );
+  for (const line of lines) collector.push(line);
+  return collector.snapshot();
+}
+
 export const __test = {
   BoundedLineTail,
   FailureExcerptCollector,

@@ -10,6 +10,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb, getStmts, initDb } from '../db.js';
+import { evaluateQaAutoRerun } from '../qa-auto-rerun.js';
 import { createQaEnvironmentRunRecovery, waitForQaRun } from '../qa-environment-runs.js';
 import { currentDbHandle } from '../db.js';
 import { launchQaRun } from '../qa-run-launch.js';
@@ -35,12 +36,14 @@ import type {
 } from '../types.js';
 import { parseFinalizeQaOutcome, type FinalizeQaSettings } from '../../shared/utils/finalizeQa.js';
 import { failStuckFinalizeRunsOnBoot } from './boot-recovery.js';
+import { composeDispatchBody } from './fix-dispatch.js';
 import {
   runFinalize,
   setReadyToPushAutomationHook,
   type OrchestratorDeps,
   type OrchestratorOutcome,
 } from './orchestrator.js';
+import { qaPrNote } from './qa-outcome.js';
 import { createQaEnvironmentSlots } from './qa-environment-slots.js';
 import { createQaEnvironmentStore, type QaEnvironment } from './qa-environment-store.js';
 import { createQaEnvironmentService, type QaEnvironmentService } from './qa-environment.js';
@@ -88,6 +91,8 @@ let card: KanbanCardRow;
 /** One entry per environment, by attempt; the last one repeats. */
 let boots: EnvironmentRunnerStatus[];
 let events: string[];
+/** What the environment writes to its log while it boots. */
+let bootLog: string[];
 /** What the QA agent does once it gets the cases. */
 let qaAgent: (run: QaRunRow) => void;
 const automationHook = vi.fn();
@@ -120,7 +125,10 @@ function environmentService(): QaEnvironmentService {
       return req.ref;
     },
     status: async (ref: string) => boots[Math.min(refs.indexOf(ref), boots.length - 1)]!,
-    readLogs: async (_ref: string, cursor: number) => ({ lines: [], cursor }),
+    readLogs: async (_ref: string, cursor: number) => ({
+      lines: bootLog.slice(cursor + 1),
+      cursor: bootLog.length - 1,
+    }),
     captureContainerLogs: async () => [],
     teardown: async () => {
       events.push('teardown');
@@ -249,7 +257,12 @@ const runs = () =>
 const latest = () => runs().at(-1)!;
 const outcome = () => parseFinalizeQaOutcome(latest().qa_outcome);
 const environments = (): QaEnvironment[] =>
-  runs().flatMap((r) => createQaEnvironmentStore(getDb()).listForRun(r.id));
+  runs().flatMap((r) =>
+    // Rows of the same millisecond come back in no particular order.
+    createQaEnvironmentStore(getDb())
+      .listForRun(r.id)
+      .sort((x, y) => x.attempt - y.attempt),
+  );
 const qaRuns = () => getDb().prepare('SELECT * FROM qa_runs').all() as QaRunRow[];
 const qaSessions = () =>
   getDb().prepare(`SELECT * FROM sessions WHERE agent_id = 'proj-qa'`).all() as SessionRow[];
@@ -324,6 +337,7 @@ beforeEach(() => {
   baseSha = BASE;
   head = HEAD;
   boots = [READY];
+  bootLog = [];
   events = [];
   holder.drift = [];
   holder.service = environmentService();
@@ -419,24 +433,39 @@ describe('projects without a QA stage', () => {
   });
 });
 
+const qaNotes = () =>
+  (
+    getDb()
+      .prepare(
+        `SELECT content FROM messages WHERE session_id = ? AND (content LIKE 'Finalize QA%' OR content LIKE '%phase=qa%')`,
+      )
+      .all(sessionId) as { content: string }[]
+  ).map((m) => m.content);
+
 describe('what an outcome does to automation', () => {
   it.each([
-    ['failed', ['pass', 'fail'], 'cases_failed'],
-    ['failed', ['needs_change', 'blocked'], 'cases_failed'],
-    ['not_verified', ['pass', 'blocked'], 'cases_blocked'],
-  ] as const)('%s for %j', async (status, verdicts, reasonCode) => {
+    ['failed', ['pass', 'fail'], 'cases_failed', 'failed', 'nothing is pushed'],
+    ['failed', ['needs_change', 'blocked'], 'cases_failed', 'failed', 'nothing is pushed'],
+    [
+      'not_verified',
+      ['pass', 'blocked'],
+      'cases_blocked',
+      'ready_to_push',
+      'nothing is pushed or merged automatically',
+    ],
+  ] as const)('%s for %j', async (status, verdicts, reasonCode, end, note) => {
     qaAgent = (run) => answer(run, [...verdicts]);
-    expect((await finalize()).kind).toBe('ready_to_push');
+    // No fix rounds: failures are only reported.
+    await finalize({ qa: { mode: 'required', maxFixRounds: 0 } });
+    expect(latest().status).toBe(end);
     expect(outcome()).toMatchObject({ status, reasonCode });
     expect(automationHook).not.toHaveBeenCalled();
-    const notes = getDb()
-      .prepare(`SELECT content FROM messages WHERE session_id = ? AND content LIKE '%QA%'`)
-      .all(sessionId) as { content: string }[];
-    expect(notes[0]!.content).toContain('nothing is pushed or merged automatically');
+    expect(qaNotes()).toEqual([expect.stringContaining(note)]);
 
     // The same result in advisory mode holds nothing back.
     clearRuns();
-    await finalize({ qa: { mode: 'advisory' } });
+    await finalize({ qa: { mode: 'advisory', maxFixRounds: 0 } });
+    expect(dispatchFix).not.toHaveBeenCalled();
     expect(outcome()).toMatchObject({ status, mode: 'advisory' });
     expect(automationHook).toHaveBeenCalledTimes(1);
   });
@@ -555,6 +584,218 @@ describe('the environment', () => {
     });
     expect(automationHook).toHaveBeenCalledTimes(1);
     await expectNothingLeft();
+  });
+});
+
+describe('a failed round goes back to the session', () => {
+  const commit = () => (head = randomUUID().replaceAll('-', '').padEnd(40, '0'));
+  /** What the session agent does with its fix turn; default: commit. */
+  const fixTurns = (...turns: Array<() => unknown>) => {
+    let n = 0;
+    dispatchFix.mockImplementation(async () => {
+      const turn = turns[Math.min(n++, turns.length - 1)] ?? commit;
+      const result = await turn();
+      return typeof result === 'object' && result
+        ? result
+        : { outcome: 'turn_ended', messageId: 'm' };
+    });
+  };
+  const sent = () => dispatchFix.mock.calls.map(([, opts]) => opts);
+  const failing = (run: QaRunRow) => answer(run, ['pass', 'fail']);
+
+  it('fails, is fixed with a commit, passes, and is ready to push', async () => {
+    let endTurn!: (outcome: 'turn_ended') => void;
+    const spawned: string[] = [];
+    let round = 0;
+    qaAgent = (run) => answer(run, round++ === 0 ? ['pass', 'fail'] : ['pass', 'pass']);
+    const cards = () =>
+      (getDb().prepare('SELECT COUNT(*) AS n FROM kanban_cards').get() as { n: number }).n;
+    const before = cards();
+    await finalize({
+      deps: {
+        dispatchFixMessage: undefined,
+        turnEnd: {
+          subscribe: (_id, onEnd) => {
+            endTurn = onEnd;
+            return () => undefined;
+          },
+        },
+        spawnFixTurn: async ({ body }) => {
+          spawned.push(body);
+          expect(latest()).toMatchObject({ status: 'dispatching', phase: 'qa' });
+          expect(environments()[0]!.cleanup).not.toBe('none');
+          commit();
+          setTimeout(() => endTurn('turn_ended'), 0);
+          return { spawned: true };
+        },
+      },
+    });
+
+    expect(latest()).toMatchObject({ status: 'ready_to_push', validated_head_sha: head });
+    expect(outcome()).toMatchObject({ status: 'passed', headSha: head, round: 2, fixRounds: 1 });
+    expect(automationHook).toHaveBeenCalledTimes(1);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]).toContain(`1 of 2 QA cases failed at commit ${HEAD.slice(0, 12)}`);
+    expect(spawned[0]).toContain('QA fix round 1 of 3');
+    expect(spawned[0]).toContain('Case 2: "Move a card" (failed)');
+    expect(spawned[0]).not.toContain('Case 1: "Add a card"');
+    // The session shows the same text.
+    expect(qaNotes()).toEqual([spawned[0]]);
+
+    // The same plan again on the new commit, the failed case first.
+    const [first, second] = qaRuns();
+    expect(second).toMatchObject({ plan_id: first!.plan_id, head_sha: head, scope: 'full' });
+    const seeds = handleChat.mock.calls.map(([, m]) => m.content);
+    expect(seeds).toHaveLength(2);
+    expect(seeds[0]!.indexOf('Add a card')).toBeLessThan(seeds[0]!.indexOf('Move a card'));
+    expect(seeds[1]!.indexOf('Move a card')).toBeLessThan(seeds[1]!.indexOf('Add a card'));
+
+    // Neither finding cards nor a rerun of the plan on its own.
+    expect(cards()).toBe(before);
+    expect(evaluateQaAutoRerun(first!.plan_id)).toMatchObject({ kind: 'idle' });
+    await expectNothingLeft();
+  });
+
+  it.each([
+    ['required', 'failed', 0],
+    ['advisory', 'ready_to_push', 1],
+  ] as const)('%s mode ends %s once the rounds are used up', async (mode, status, pushes) => {
+    fixTurns(commit);
+    qaAgent = failing;
+    await finalize({ qa: { mode, maxFixRounds: 2 } });
+    expect(sent()).toHaveLength(2);
+    expect(qaRuns()).toHaveLength(3);
+    expect(latest().status).toBe(status);
+    if (mode === 'required') expect(latest().failure_reason).toBe('qa_failed');
+    expect(automationHook).toHaveBeenCalledTimes(pushes);
+    expect(outcome()).toMatchObject({ status: 'failed', headSha: head, fixRounds: 2 });
+    expect(qaNotes()).toEqual([
+      expect.stringMatching(/failed after 2 fix rounds\. 1 of 2 cases failed: Move a card\./),
+    ]);
+    const note = qaPrNote(latest(), head);
+    expect(note).toContain('after 2 fix rounds');
+    expect(note).toContain('Move a card');
+    await expectNothingLeft();
+  });
+
+  it('counts the rounds over infrastructure retries', async () => {
+    fixTurns(commit);
+    qaAgent = failing;
+    let checks = 0;
+    await finalize({
+      qa: { mode: 'advisory', maxFixRounds: 2 },
+      checks: async () => {
+        checks += 1;
+        if (checks === 2) throw new Error('runner gone');
+        return STEPS_OK;
+      },
+    });
+    expect(runs()).toHaveLength(2);
+    expect(sent().map((o) => o.trigger.qa.fixRound)).toEqual([1, 2]);
+    expect(latest().status).toBe('ready_to_push');
+  });
+
+  it('sends the failing step and the real error when the app does not start', async () => {
+    boots = [down('failed', '"Migrate" failed (exit 1).'), READY];
+    bootLog = [
+      '==> Build',
+      'Error: from an earlier step',
+      '==> Migrate',
+      'applying 0042_add_owner',
+      "Error: column 'owner' does not exist",
+      ...Array.from({ length: 100 }, (_, i) => `db | checkpoint ${i}`),
+    ];
+    fixTurns(commit);
+    await finalize();
+    expect(latest().status).toBe('ready_to_push');
+    expect(sent()).toHaveLength(1);
+    const body = composeDispatchBody(sent()[0].trigger);
+    expect(body).toContain('the app did not start');
+    expect(body).toContain('no QA case ran');
+    expect(body).toContain('Failing step:\n> Migrate');
+    expect(body.indexOf("> Error: column 'owner' does not exist")).toBeGreaterThan(0);
+    expect(body.indexOf("> Error: column 'owner'")).toBeLessThan(body.indexOf('Last lines'));
+    expect(body).toContain('checkpoint 99');
+    expect(body).not.toContain('from an earlier step');
+  });
+
+  describe('advisory mode never fails the run over the fix turn', () => {
+    const quiet = () => undefined;
+    it.each([
+      ['makes no commit', quiet],
+      ['never starts', () => ({ outcome: 'spawn_failed', messageId: 'm' })],
+      ['stalls', () => ({ outcome: 'stalled_no_response', messageId: 'm' })],
+      [
+        'cannot be sent',
+        () => {
+          throw new Error('disk full');
+        },
+      ],
+    ] as const)('when it %s', async (_why, turn) => {
+      fixTurns(turn);
+      qaAgent = failing;
+      await finalize({ qa: { mode: 'advisory' }, deps: { maxFixRedispatches: 0 } });
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0].parkOnStall).toBe(false);
+      expect(latest()).toMatchObject({ status: 'ready_to_push', validated_head_sha: HEAD });
+      expect(outcome()).toMatchObject({ status: 'failed', fixRounds: 1 });
+      expect(automationHook).toHaveBeenCalledTimes(1);
+      expect(qaRuns()).toHaveLength(1);
+    });
+
+    it('asks once for work the turn left uncommitted', async () => {
+      let round = 0;
+      qaAgent = (run) => answer(run, round++ === 0 ? ['pass', 'fail'] : ['pass', 'pass']);
+      fixTurns(quiet, commit);
+      await finalize({
+        qa: { mode: 'advisory' },
+        deps: { resolveUncommittedChanges: async () => ({ dirty: true, summary: [' M a.ts'] }) },
+      });
+      expect(sent()[1].bodyOverride).toContain('Commit these changes');
+      expect(sent()[1].bodyOverride).not.toContain('fix_no_progress');
+      expect(outcome()).toMatchObject({ status: 'passed', headSha: head, fixRounds: 1 });
+    });
+
+    it('starts a new active-time window for the new commit', async () => {
+      let round = 0;
+      qaAgent = (run) => answer(run, round++ === 0 ? ['pass', 'fail'] : ['pass', 'pass']);
+      fixTurns(() => {
+        getStmts().updateFinalizeRunActiveSeconds.run(5000, latest().id);
+        commit();
+      });
+      await finalize({ qa: { mode: 'advisory' }, deps: { budgetSeconds: 60 } });
+      expect(latest().status).toBe('ready_to_push');
+    });
+  });
+
+  it('leaves a required run without a commit to the no-progress guard', async () => {
+    fixTurns(() => undefined);
+    qaAgent = failing;
+    await finalize();
+    expect(latest()).toMatchObject({ status: 'failed', failure_reason: 'fix_no_progress' });
+  });
+
+  it.each(['required', 'advisory'] as const)('Stop during the fix turn, %s', async (mode) => {
+    const { signal, abort } = createFinalizeRunSignal();
+    fixTurns(() => {
+      abort();
+      return { outcome: 'cancelled', messageId: 'm' };
+    });
+    qaAgent = failing;
+    expect((await finalize({ qa: { mode }, signal })).kind).toBe('cancelled');
+    expect(automationHook).not.toHaveBeenCalled();
+    await expectNothingLeft();
+  });
+
+  it('ends the run when a person stops the fix turn itself', async () => {
+    fixTurns(() => ({
+      outcome: 'spawn_failed',
+      messageId: 'm',
+      terminationReason: 'user_cancel',
+    }));
+    qaAgent = failing;
+    await finalize({ qa: { mode: 'advisory' } });
+    expect(latest()).toMatchObject({ status: 'failed', failure_reason: 'dispatch_failure' });
   });
 });
 

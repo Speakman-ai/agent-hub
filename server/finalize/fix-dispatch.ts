@@ -56,6 +56,7 @@ import type {
   Stmts,
 } from '../types.js';
 import { terminationReasonLabel, type ProcessTerminationReason } from '../process-termination.js';
+import { composeQaFixBody, type QaFixFindings } from './qa-fix-message.js';
 import { formatThreadsForDispatchBody } from './reviewer-dispatch.js';
 import {
   looksLikeRunnerTeardownForHint,
@@ -214,6 +215,11 @@ export interface FixDispatchTrigger {
    * error back as a fix turn instead of ending the run.
    */
   ciConfigInvalid?: { file: string; code: string; message: string; path?: string } | null;
+  /**
+   * Set when QA failed. QA runs only after review and CI passed, so nothing
+   * else is set with it.
+   */
+  qa?: QaFixFindings | null;
 }
 
 /**
@@ -224,7 +230,8 @@ export interface FixDispatchTrigger {
  *     `sessionId`. Orchestrator re-enters rebase.
  *   - `'stalled_no_response'` — live mode only. Watchdog tripped after
  *     the configured stall window. The run is already persisted as
- *     terminal; the orchestrator should NOT re-enter rebase.
+ *     terminal; the orchestrator should NOT re-enter rebase. (Not persisted
+ *     when {@link FixDispatchOptions.parkOnStall} is false.)
  *   - `'cancelled'` — the caller (or a parent abort signal) requested
  *     cancellation. Watchdog timers cleared; no terminal status written
  *     here — the cancel path owns that.
@@ -349,6 +356,11 @@ export interface FixDispatchOptions {
    * through to {@link armStallWatchdog}.
    */
   stallAfterMs?: number;
+  /**
+   * False: a stall only ends the wait and leaves the run going, for a caller
+   * that continues without the fix. Default true: it parks the run.
+   */
+  parkOnStall?: boolean;
   /** Optional cancel signal. Callers wire their own abort logic through. */
   signal?: CancelSignal;
   /**
@@ -426,7 +438,8 @@ export async function dispatchFixMessage(
   // they finish, and only when there's a failure"). Mirrors `rebase.ts`,
   // which already keeps `phase === 'rebase'` on its conflict-fix dispatch.
   const originPhase: FinalizeRunPhase =
-    opts.trigger.failedStep?.phase ?? (opts.trigger.ciConfigInvalid ? 'tasks' : 'review');
+    opts.trigger.failedStep?.phase ??
+    (opts.trigger.qa ? 'qa' : opts.trigger.ciConfigInvalid ? 'tasks' : 'review');
   try {
     stmts.updateFinalizeRunPhase.run(originPhase, 'dispatching', opts.runId);
     broadcast({
@@ -472,6 +485,9 @@ export async function dispatchFixMessage(
     failedStepExitCode: opts.trigger.failedStep?.exitCode ?? null,
     reviewerVerdict: opts.trigger.reviewerVerdict ?? null,
     reviewerThreadCount: opts.trigger.reviewerThreads?.length ?? 0,
+    ...(opts.trigger.qa
+      ? { qaRunId: opts.trigger.qa.report.qaRunId, qaFixRound: opts.trigger.qa.fixRound }
+      : {}),
     dispatchedAt: now(),
   });
 
@@ -605,6 +621,7 @@ export async function dispatchFixMessage(
         cardTitle: opts.cardTitle,
         notifyAfterMs: opts.notifyAfterMs,
         stallAfterMs: opts.stallAfterMs,
+        parkOnStall: opts.parkOnStall,
       },
       () => finish('stalled_no_response'),
     );
@@ -763,6 +780,7 @@ export function composeCiConfigInvalidBody(
 
 export function composeDispatchBody(trigger: FixDispatchTrigger): string {
   if (trigger.ciConfigInvalid) return composeCiConfigInvalidBody(trigger.ciConfigInvalid);
+  if (trigger.qa) return composeQaFixBody(trigger.qa);
   // The full failure set takes precedence when the round had ≥2 reds across
   // parallel jobs; otherwise fall back to the single primary failure so the
   // legacy one-failure output is byte-for-byte unchanged.
