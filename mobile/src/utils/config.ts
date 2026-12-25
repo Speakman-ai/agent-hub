@@ -98,20 +98,19 @@ export function getWsUrl() {
 
 /** Build the authenticated dedicated terminal WebSocket URL for a session. */
 export function getTerminalWsUrl(sessionId: string) {
-  if (!_cachedConfig?.remoteUrl) return '';
-  let wsUrl = `${_cachedConfig.remoteUrl.replace(/\/+$/, '').replace(/^http/, 'ws')}/api/sessions/${encodeURIComponent(sessionId)}/terminal/ws`;
-  const jwt = getJwtToken();
-  if (jwt) {
-    wsUrl += `?token=${encodeURIComponent(jwt)}`;
-  } else if (_cachedConfig.apiKey) {
-    wsUrl += `?apiKey=${encodeURIComponent(_cachedConfig.apiKey)}`;
-  }
-  return jwt ? withPairing(wsUrl) : wsUrl;
+  return sessionWsUrl(sessionId, 'terminal/ws');
 }
 /** Dedicated agent-browser (screencast) WebSocket URL — `/api/sessions/:id/browser/ws`. */
 export function getBrowserWsUrl(sessionId: string) {
+  return sessionWsUrl(sessionId, 'browser/ws');
+}
+/** View-only socket of the QA browser that tests the session's running Finalize run. */
+export function getFinalizeQaWatchWsUrl(sessionId: string) {
+  return sessionWsUrl(sessionId, 'finalize-qa/browser/ws');
+}
+function sessionWsUrl(sessionId: string, socket: string) {
   if (!_cachedConfig?.remoteUrl) return '';
-  let wsUrl = `${_cachedConfig.remoteUrl.replace(/\/+$/, '').replace(/^http/, 'ws')}/api/sessions/${encodeURIComponent(sessionId)}/browser/ws`;
+  let wsUrl = `${_cachedConfig.remoteUrl.replace(/\/+$/, '').replace(/^http/, 'ws')}/api/sessions/${encodeURIComponent(sessionId)}/${socket}`;
   const jwt = getJwtToken();
   if (jwt) {
     wsUrl += `?token=${encodeURIComponent(jwt)}`;

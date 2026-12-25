@@ -41,6 +41,22 @@ function StepIcon({ state }: any) {
 }
 type StepOutput = { lines: string[]; trace: FormalTrace | null } | { error: string };
 
+/** The end of a log, with how much of it is left out. */
+export function RawLogTail({ lines, empty }: { lines: string[]; empty: string }) {
+  return (
+    <View testID="finalize-raw-log-tail">
+      {lines.length > RAW_TAIL_LINES ? (
+        <Text style={styles.stepReason}>
+          Last {RAW_TAIL_LINES} of {lines.length} lines
+        </Text>
+      ) : null}
+      <Text style={styles.rawLog} selectable>
+        {lines.length === 0 ? empty : lines.slice(-RAW_TAIL_LINES).join('\n')}
+      </Text>
+    </View>
+  );
+}
+
 /**
  * A failed step's details: the formal counterexample when the step printed
  * one, otherwise (or on request) the end of the raw log.
@@ -86,11 +102,7 @@ export function FailedStepDetails({
           <Text style={styles.detailLink}>View trace</Text>
         </TouchableOpacity>
       ) : null}
-      <Text style={styles.rawLog}>
-        {output.lines.length === 0
-          ? 'No output captured for this step.'
-          : output.lines.slice(-RAW_TAIL_LINES).join('\n')}
-      </Text>
+      <RawLogTail lines={output.lines} empty="No output captured for this step." />
     </View>
   );
 }

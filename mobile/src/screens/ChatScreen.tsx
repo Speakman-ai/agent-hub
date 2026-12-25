@@ -53,6 +53,7 @@ import { mapRowsFromMessageEventsApi } from '../utils/sessionTailEventsLoad';
 // FinalizeBar — single action row (Summary, View changes, Build, Finalize, Push).
 import SessionActionsMenuSheet from '../components/SessionActionsMenuSheet';
 import FinalizeBar from '../components/FinalizeBar';
+import { FinalizeQaLiveBlock } from '../components/FinalizeQaRound';
 import SessionBranchControl from '../components/SessionBranchControl';
 import { OnDemandReviewAction, onDemandAskAgent } from '../components/OnDemandReview';
 import { SessionMoveAction } from '../components/SessionMoveAction';
@@ -82,6 +83,7 @@ import {
 } from 'lucide-react-native';
 import SessionSideBarSheet from '../components/SessionSideBarSheet';
 import { useFinalizeRunPoll } from '../hooks/useFinalizeRunPoll';
+import { showsLiveFinalizeQa } from '@shared/utils/finalizeQaProgress';
 import { useSessionCommittable } from '../hooks/useSessionCommittable';
 import { isWorkflowProject } from '../utils/project-mode';
 import ResolveSessionPrBanner from '../components/ResolveSessionPrBanner';
@@ -489,6 +491,9 @@ export default function ChatScreen({
   );
   const listData = [
     ...shownMessages.map((msg: any) => ({ type: 'message', key: msg.id, data: msg })),
+    ...(showsLiveFinalizeQa(finalize.qaProgress, finalize.run)
+      ? [{ type: 'finalize-qa-live', key: 'finalize-qa-live' }]
+      : []),
     ...(thinking ? [{ type: 'thinking', key: 'thinking' }] : []),
     ...(streamingContent
       ? [
@@ -661,6 +666,15 @@ export default function ChatScreen({
             )}
           </View>
         );
+      case 'finalize-qa-live':
+        return activeSessionId ? (
+          <FinalizeQaLiveBlock
+            sessionId={activeSessionId}
+            progress={finalize.qaProgress}
+            run={finalize.run}
+            messages={messages}
+          />
+        ) : null;
       case 'delegation':
         return (
           <View style={{ paddingHorizontal: 12 }}>

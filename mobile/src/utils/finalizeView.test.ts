@@ -156,7 +156,12 @@ describe('emptyFinalizeRunState', () => {
     // This is the value useFinalizeRunPoll resets to when sessionId changes —
     // it must carry no run id/status (which would let Stop/Push act on the
     // wrong finalize run) until the first poll for the new session resolves.
-    expect(emptyFinalizeRunState()).toEqual({ run: null, steps: [], phases: null });
+    expect(emptyFinalizeRunState()).toEqual({
+      run: null,
+      steps: [],
+      phases: null,
+      qaProgress: null,
+    });
   });
   it('returns a fresh object each call (no shared mutable state)', () => {
     const a = emptyFinalizeRunState();
@@ -169,7 +174,12 @@ describe('normalizeFinalizeRunResult', () => {
     const run = { id: 'r1', status: 'running' };
     const steps = [{ name: 'build', state: 'passed' }];
     const phases = { checks: {}, review: {} };
-    expect(normalizeFinalizeRunResult({ run, steps, phases })).toEqual({ run, steps, phases });
+    expect(normalizeFinalizeRunResult({ run, steps, phases })).toEqual({
+      run,
+      steps,
+      phases,
+      qaProgress: null,
+    });
   });
   it('collapses missing/garbage fields to the cleared shape', () => {
     expect(normalizeFinalizeRunResult(null)).toEqual(emptyFinalizeRunState());
@@ -179,6 +189,7 @@ describe('normalizeFinalizeRunResult', () => {
       run: null,
       steps: [],
       phases: null,
+      qaProgress: null,
     });
   });
 });

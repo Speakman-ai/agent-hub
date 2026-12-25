@@ -49,6 +49,7 @@ import type {
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
+import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
   QaReleaseSweepSettingsInput,
@@ -305,21 +306,6 @@ export interface QaScreenshotWire {
   id: string;
   filename: string;
   contentType: string;
-}
-
-export interface FinalizeQaAttemptWire {
-  qaRunId: string;
-  verdict: QaVerdict | null;
-  actual: string;
-  notes: string;
-  evidence: { consoleErrors: string[]; failedRequests: string[] } | null;
-  screenshots: QaScreenshotWire[];
-}
-
-export interface FinalizeQaRoundResponse {
-  runId: string | null;
-  runStatus: string | null;
-  report: { cases: Array<{ number: number; attempts: FinalizeQaAttemptWire[] }> } | null;
 }
 
 export interface QaResultWire {

@@ -16,6 +16,11 @@
  * silently re-enable the button mid-run.
  */
 import { describeFinalizePhaseDetail } from '@shared/utils/finalizePhaseDetail';
+import {
+  readFinalizeQaProgress,
+  type FinalizeQaProgress,
+  type FinalizeQaProgressEvent,
+} from '@shared/utils/finalizeQaProgress';
 /** Terminal status codes — see `FinalizeRunStatus` in server/types.ts. */
 const TERMINAL_STATUSES = new Set([
   'pushed',
@@ -133,6 +138,29 @@ export function shouldPollFinalizeFallback({
   if (!lastEvent || lastEvent.sessionId !== sessionId) return true;
   if (typeof lastEvent.bump !== 'number') return true;
   return now - lastEvent.bump >= freshMs;
+}
+/**
+ * What a `finalize_qa_progress` event means for the session on screen:
+ * `apply` it, `ignore` it, or `refetch` because the event alone cannot say.
+ * That is the case for a run this screen does not know (newer or older), and
+ * for a round seen finished that is reported running again: either a late
+ * event, or a second test of the same round after a dispute.
+ */
+export function judgeFinalizeQaEvent(
+  event: FinalizeQaProgressEvent,
+  shown: {
+    sessionId: string;
+    runId: string | null;
+    progress: FinalizeQaProgress | null;
+  },
+): 'apply' | 'refetch' | 'ignore' {
+  const next = readFinalizeQaProgress(event.progress);
+  if (!next || event.session_id !== shown.sessionId) return 'ignore';
+  if (event.run_id !== shown.runId) return 'refetch';
+  const known = shown.progress?.runId === event.run_id ? shown.progress : null;
+  if (!known || next.round > known.round) return 'apply';
+  if (next.round < known.round) return 'ignore';
+  return next.active && !known.active ? 'refetch' : 'apply';
 }
 // Exported for tests so the membership predicates can be asserted
 // against the canonical sets rather than re-derived in the spec.

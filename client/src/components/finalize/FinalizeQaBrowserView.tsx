@@ -5,6 +5,7 @@ import {
   parseBrowserPaneFrameMime,
   type BrowserPaneFrame,
 } from '@shared/utils/browserPaneInput';
+import { FINALIZE_QA_TEXT } from '@shared/utils/finalizeQaProgress';
 import { getFinalizeQaWatchWsUrl } from '../../utils/connection';
 
 const RECONNECT_MS = 3_000;
@@ -71,7 +72,7 @@ export default function FinalizeQaBrowserView({
       {frame ? (
         <img
           src={browserPaneFrameSrc(frame)}
-          alt="What the QA agent sees right now"
+          alt={FINALIZE_QA_TEXT.watchFrame}
           className="block w-full"
           draggable={false}
           data-testid="finalize-qa-watch-frame"
@@ -79,12 +80,12 @@ export default function FinalizeQaBrowserView({
       ) : (
         <div className="flex aspect-[16/10] items-center justify-center gap-2 px-4 text-center text-xs text-slate-500">
           <Loader2 size={14} className="shrink-0 animate-spin" />
-          Waiting for the QA agent to open a page
+          {FINALIZE_QA_TEXT.watchWaiting}
         </div>
       )}
       <figcaption className="flex items-center gap-2 border-t border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-500">
         <span className="min-w-0 flex-1 truncate font-mono">{path ?? ''}</span>
-        <span className="shrink-0">View only</span>
+        <span className="shrink-0">{FINALIZE_QA_TEXT.viewOnly}</span>
       </figcaption>
     </figure>
   );

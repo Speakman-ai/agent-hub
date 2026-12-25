@@ -16,6 +16,7 @@ import { useNavigation } from '@react-navigation/native';
 import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'react-native';
 import AppIcon from './AppIcon';
 import FinalizeChecksCard from './FinalizeChecksCard';
+import FinalizeQaRound, { QA_TONE_COLOR, QaToneIcon } from './FinalizeQaRound';
 import RepeatedFindingSuggestions from './RepeatedFindingSuggestions';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
@@ -40,10 +41,9 @@ import {
   finalizeRanOnLabel,
 } from '@shared/utils/finalizeTimeline';
 import {
-  finalizeQaRoundView,
   isFinalizeQaNoteCoveredByRound,
   parseFinalizeQaRoundMetadata,
-  type FinalizeQaTone,
+  parseFinalizeQaSummary,
 } from '@shared/utils/finalizeQaProgress';
 import { parseTurnChangeSummaryMetadata } from '@shared/utils/turnChangeSummary';
 import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
@@ -459,44 +459,23 @@ export function FinalizeCiAbsentBlock({ message }: any) {
   );
 }
 
-const QA_TONES: Record<FinalizeQaTone, Tone> = {
-  ok: 'emerald',
-  bad: 'red',
-  warn: 'amber',
-  active: 'indigo',
-  idle: 'slate',
-};
-
-/** One finished QA round: its result, each case's, and what became of the push. */
+/** One finished QA round, with each case to open. */
 export function FinalizeQaRoundBlock({ message }: any) {
-  const progress = parseFinalizeQaRoundMetadata(message.metadata);
+  const progress = useMemo(
+    () => parseFinalizeQaRoundMetadata(message.metadata),
+    [message.metadata],
+  );
   if (!progress) return <FinalizeQaNoteBlock message={message} />;
-  const view = finalizeQaRoundView(progress);
-  const app = view.stages.find((s) => s.key === 'app' && s.tone !== 'ok');
+  if (progress.outcome?.status === 'skipped') {
+    return (
+      <View style={styles.container}>
+        <FinalizeQaRound progress={progress} sessionId={null} />
+      </View>
+    );
+  }
   return (
     <Card tone="slate" testID="finalize-qa-round-block" createdAt={message.created_at}>
-      <HeaderRow
-        icon="flask-outline"
-        iconColor={TONES[QA_TONES[view.tone]].text}
-        title={`${view.title} · ${view.headline}`}
-        titleColor={TONES[QA_TONES[view.tone]].text}
-      />
-      {[view.reason, app?.text, app?.detail].filter(Boolean).map((text) => (
-        <Text key={text} style={styles.sub} selectable>
-          {text}
-        </Text>
-      ))}
-      {view.cases.map((c) => (
-        <Text key={c.caseId} style={styles.body} selectable testID="finalize-qa-case">
-          {`${c.number}. ${c.title}: `}
-          <Text style={{ color: TONES[QA_TONES[c.tone]].text }}>{c.label}</Text>
-        </Text>
-      ))}
-      {view.consequence ? (
-        <Text style={styles.sub} selectable>
-          {view.consequence}
-        </Text>
-      ) : null}
+      <FinalizeQaRound progress={progress} sessionId={message.session_id ?? null} />
     </Card>
   );
 }
@@ -671,6 +650,7 @@ export function FinalizeRunSummaryBlock({ message }: any) {
   if (!meta) return null;
   const roundsWithFindings = meta.reviewRounds.filter((r: any) => r.findings.length > 0);
   const followUps = meta.followUps ?? [];
+  const qa = parseFinalizeQaSummary(meta.qa);
   const diffParts: React.ReactNode[] = [];
   if (meta.filesChanged != null) {
     diffParts.push(
@@ -820,6 +800,31 @@ export function FinalizeRunSummaryBlock({ message }: any) {
           ))
         )}
       </Section>
+
+      {qa ? (
+        <Section
+          icon="scan-eye"
+          title="QA"
+          count={qa.headline}
+          highlighted={qa.tone === 'bad' || qa.tone === 'warn'}
+          testID="finalize-summary-qa"
+        >
+          {qa.reason || qa.cases.length === 0 ? (
+            <Text style={styles.body} selectable>
+              {qa.reason ?? qa.headline}
+            </Text>
+          ) : null}
+          {qa.cases.map((c) => (
+            <View key={c.number} style={styles.listRow} testID="finalize-summary-qa-case">
+              <QaToneIcon tone={c.tone} />
+              <View style={styles.qaCase}>
+                <Text style={styles.body}>{c.title}</Text>
+                <Text style={[styles.body, { color: QA_TONE_COLOR[c.tone] }]}>{c.label}</Text>
+              </View>
+            </View>
+          ))}
+        </Section>
+      ) : null}
 
       <Section
         icon="flask-outline"
@@ -1030,7 +1035,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   sectionTitle: { fontSize: 12, fontWeight: '500', color: colors.gray200, flexShrink: 1 },
-  sectionCount: { marginLeft: 'auto', fontSize: 10, color: colors.gray500 },
+  sectionCount: { marginLeft: 'auto', fontSize: 10, color: colors.gray500, flexShrink: 1 },
   sectionBody: {
     borderTopWidth: 1,
     borderTopColor: colors.gray700,
@@ -1050,6 +1055,7 @@ const styles = StyleSheet.create({
   },
   anchor: { fontFamily: MONO, fontSize: 10, color: colors.gray500, marginBottom: 2 },
   listRow: { flexDirection: 'row', gap: 6, marginBottom: 4 },
+  qaCase: { flex: 1, minWidth: 0 },
   bullet: { fontSize: 12, color: colors.gray500, lineHeight: 17 },
   diffRow: { flexDirection: 'row', gap: 8, marginBottom: 6 },
   roundGroup: { marginBottom: 8 },

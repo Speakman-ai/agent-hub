@@ -28,6 +28,7 @@ import { createFocusScroller, type FocusScroller } from '../utils/focusScroll';
 import { focusStep, type FocusRequest } from '../utils/focusRequest';
 import { useFinalizeRunPoll } from '../hooks/useFinalizeRunPoll';
 import FinalizeChecksCard from '../components/FinalizeChecksCard';
+import FinalizeQaRound from '../components/FinalizeQaRound';
 import SyntaxTokens from '../components/SyntaxTokens';
 import { useHighlightedBlocks } from '../utils/codeHighlight';
 import { applyDiffHighlight, diffHighlightPlan, languageForPath } from '@shared/codeLanguage';
@@ -278,7 +279,7 @@ export default function SessionChangesScreen({ navigation, route }: any) {
   }).current;
   const wtHint = worktreeStatusLine(worktree);
   const hasChanges = files.length > 0;
-  // CI + review cards. Finalize controls (build dropdown / Finalize / Push) live
+  // CI, QA and review cards. Finalize controls (build dropdown / Finalize / Push) live
   // on the chat TopBar via FinalizeBar — not duplicated here.
   const finalizeCards = projectId ? (
     <>
@@ -288,6 +289,11 @@ export default function SessionChangesScreen({ navigation, route }: any) {
         projectId={projectId}
         runId={finalize.run?.id ?? null}
       />
+      {finalize.qaProgress ? (
+        <View style={styles.qaCard} testID="changes-finalize-qa">
+          <FinalizeQaRound progress={finalize.qaProgress} sessionId={sessionId} />
+        </View>
+      ) : null}
       <ReviewerThreadsCard
         projectId={projectId}
         runId={finalize.run?.id}
@@ -454,6 +460,15 @@ export default function SessionChangesScreen({ navigation, route }: any) {
   );
 }
 const styles = StyleSheet.create({
+  qaCard: {
+    backgroundColor: colors.gray900,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.gray800,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 10,
+  },
   container: {
     flex: 1,
     backgroundColor: colors.gray950,

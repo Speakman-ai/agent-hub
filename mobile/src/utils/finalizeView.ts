@@ -2,6 +2,7 @@
  * Mobile Finalize UI on the Changes screen. Mirrors FinalizeButton,
  * FinalizeChecksRoundBlock, and ReviewerThreadsPanel.
  */
+import { readFinalizeQaProgress } from '@shared/utils/finalizeQaProgress';
 import { isFinalizeBlocked } from './finalizeRun';
 /**
  * Summarize a finalize run's CI steps into a single pass/fail headline.
@@ -146,10 +147,10 @@ export function isFreshGeneration(capturedGen: any, currentGen: any) {
  * the new session resolves. Centralised here so the reset path and the
  * "no data" path produce an identical shape that tests can pin.
  *
- * @returns {{ run: null, steps: Array<never>, phases: null }}
+ * @returns {{ run: null, steps: Array<never>, phases: null, qaProgress: null }}
  */
 export function emptyFinalizeRunState() {
-  return { run: null, steps: [], phases: null };
+  return { run: null, steps: [], phases: null, qaProgress: null };
 }
 /**
  * Normalize a `GET /sessions/:id/finalize-runs/latest` payload into the poll
@@ -164,6 +165,7 @@ export function normalizeFinalizeRunResult(data: any) {
     run: data?.run ?? null,
     steps: Array.isArray(data?.steps) ? data.steps : [],
     phases: data?.phases ?? null,
+    qaProgress: readFinalizeQaProgress(data?.qa_progress),
   };
 }
 /**

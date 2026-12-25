@@ -22,6 +22,7 @@ vi.mock('react-native', () => ({
   View: nativeHost('View'),
 }));
 vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
+vi.mock('./SessionArtifactViewerModal', () => ({ default: nativeHost('ArtifactViewer') }));
 const startCorrectionCheckApi = vi.fn();
 vi.mock('../utils/api', () => ({
   api: {

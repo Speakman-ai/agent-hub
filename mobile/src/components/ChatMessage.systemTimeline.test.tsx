@@ -28,6 +28,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-native-markdown-display', () => ({ default: nativeHost('Markdown') }));
 vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
+vi.mock('./SessionArtifactViewerModal', () => ({ default: nativeHost('ArtifactViewer') }));
 vi.mock('../utils/config', () => ({ getApiBaseUrl: () => 'http://127.0.0.1:3051' }));
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn(), canCopy: () => true }));
 

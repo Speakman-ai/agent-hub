@@ -21,6 +21,7 @@ vi.mock('react-native', () => ({
 const navigate = vi.fn();
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate }) }));
 vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
+vi.mock('./SessionArtifactViewerModal', () => ({ default: nativeHost('ArtifactViewer') }));
 
 const { renderTimelineSystemMessage } = await import('./FinalizeTimelineBlocks');
 const { FINALIZE_TIMELINE_KINDS } = await import('@shared/utils/finalizeTimeline');
@@ -300,11 +301,30 @@ describe('renderTimelineSystemMessage', () => {
       renderTimelineSystemMessage(systemMessage({ kind: 'finalize_qa_round', progress })),
     );
     const text = allText(r);
-    expect(text).toContain('QA · round 2 · 1 of 1 case failed');
+    expect(text).toContain('QA · round 2 1 of 1 case failed');
     expect(text).toContain('Failed twice');
     expect(text).toContain('the push was not held back');
     const note = { kind: 'finalize_qa_outcome', coveredByRound: true };
     expect(renderTimelineSystemMessage(systemMessage(note, 'Finalize QA failed.'))).toBe(null);
+  });
+
+  it('lists the QA result per case in the run summary, and nothing when QA did not run', () => {
+    const summary = { kind: 'finalize_run_summary', runId: 'r' };
+    const qa = {
+      headline: '1 of 2 cases failed',
+      tone: 'bad',
+      reason: null,
+      cases: [
+        { number: 1, title: 'Sign in', tone: 'ok', label: 'Passed' },
+        { number: 2, title: 'Move a card', tone: 'bad', label: 'Failed twice' },
+      ],
+    };
+    const r = render(renderTimelineSystemMessage(systemMessage({ ...summary, qa })));
+    expect(byTestId(r, 'finalize-summary-qa-case')).toHaveLength(2);
+    expect(allText(r)).toContain('1 of 2 cases failed');
+    expect(allText(r)).toContain('Move a card Failed twice');
+    const without = render(renderTimelineSystemMessage(systemMessage(summary)));
+    expect(byTestId(without, 'finalize-summary-qa')).toHaveLength(0);
   });
 
   it('routes every Finalize timeline kind to a block', () => {
