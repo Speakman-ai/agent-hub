@@ -24,6 +24,7 @@ import {
   loadQaAuthoringContext,
 } from '../qa-authoring.js';
 import { captureQaCaseEvidence } from '../qa-case-evidence.js';
+import { noteReadinessAnswer, readinessAnswerProblem } from '../qa-readiness-answers.js';
 import { launchQaRun } from '../qa-run-launch.js';
 import { listQaEnvironments } from '../qa-environments.js';
 import { maybeArchiveQaRunSession } from '../qa-run-session-archive.js';
@@ -872,9 +873,15 @@ export default function createQaRoutes(deps: RouteDeps): Router {
         return void notFound(res, 'Card');
       }
       const { caseId, ...input } = body;
+      const readinessCase = plan.kind === 'readiness' ? getStmts().getQaCase.get(caseId) : null;
+      if (readinessCase) {
+        const problem = readinessAnswerProblem(readinessCase, input);
+        if (problem) return void res.status(400).json({ error: problem, code: 'invalid_answer' });
+      }
       const result = recordQaResult(run.id, caseId, input);
       // Before the run can finish, which closes its browser.
       captureQaCaseEvidence(run.id, caseId);
+      if (readinessCase) noteReadinessAnswer(run);
       emit(plan.project_id, plan.id, { action: 'result_recorded', runId: run.id, caseId });
       const finished = completeQaRunIfCovered(run.id);
       if (finished) {

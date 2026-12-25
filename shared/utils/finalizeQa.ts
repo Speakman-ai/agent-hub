@@ -31,6 +31,17 @@ export interface FinalizeQaSettings {
   maxCases?: number;
   maxFixRounds?: number;
   timeoutMinutes?: number;
+  /**
+   * The project says its QA environment runs on data like production's: a
+   * restored snapshot, or data generated at that scale.
+   */
+  productionLikeData?: boolean;
+}
+
+/** A `finalizeQa` PATCH body: the fields to change, plus what is not stored. */
+export interface FinalizeQaPatch extends FinalizeQaSettings {
+  /** Turn QA on although the readiness check does not allow it. Only for people. */
+  overrideReadiness?: boolean;
 }
 
 /**

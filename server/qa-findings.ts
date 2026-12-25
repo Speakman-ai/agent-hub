@@ -242,7 +242,7 @@ export async function fileQaFindingCards(
   // Finalize sends these failures back to the session that made the change.
   if (run.finalize_environment_id) return [];
   const plan = s.getQaPlan.get(run.plan_id);
-  if (!plan || plan.kind === 'finalize') return [];
+  if (!plan || plan.kind === 'finalize' || plan.kind === 'readiness') return [];
   const project = deps.findProject(plan.project_id);
   if (!project) return [];
 

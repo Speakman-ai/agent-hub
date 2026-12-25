@@ -385,6 +385,8 @@ import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
 import createQaRoutes from './routes/qa.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
+import { endInterruptedQaReadinessChecks } from './qa-readiness.js';
+import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
 import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
 import createQaReleaseSweepRoutes from './routes/qa-release-sweeps.js';
@@ -3463,6 +3465,7 @@ app.use(createMeRemindersRoutes(routeDeps));
 app.use(createNotificationsRoutes(routeDeps));
 app.use(createQaRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
+app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaReleaseSweepRoutes(routeDeps));
 app.use(createQaSessionRunRoutes(routeDeps));
 app.use(createCorrectionCheckRoutes(routeDeps));
@@ -4978,6 +4981,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       const recoverTick = () => {
         try {
           recoverQaEnvironmentRuns();
+          endInterruptedQaReadinessChecks();
         } catch (e) {
           console.error('[qa] environment run boot reconcile', (e as Error).message);
         }

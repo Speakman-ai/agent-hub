@@ -49,6 +49,7 @@ import type {
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
+import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
 import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
@@ -3591,6 +3592,18 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/finalize/default-branch-health`),
   getFinalizeQaSetup: (projectId: string) =>
     fetchJSON<FinalizeQaSetupWire>(`/projects/${encodeURIComponent(projectId)}/finalize/qa-setup`),
+  getQaReadiness: (projectId: string) =>
+    fetchJSON<QaReadinessState>(`/projects/${encodeURIComponent(projectId)}/qa/readiness`),
+  startQaReadiness: (projectId: string) =>
+    fetchJSON<{ check: QaReadinessCheck; joined: boolean }>(
+      `/projects/${encodeURIComponent(projectId)}/qa/readiness`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  cancelQaReadiness: (projectId: string) =>
+    fetchJSON<{ cancelled: boolean }>(
+      `/projects/${encodeURIComponent(projectId)}/qa/readiness/cancel`,
+      { method: 'POST' },
+    ),
   addQaAgent: (projectId: string) =>
     fetchJSON<{ agentId: string }>(`/projects/${encodeURIComponent(projectId)}/qa/agent`, {
       method: 'POST',

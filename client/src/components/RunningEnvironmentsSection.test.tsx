@@ -23,6 +23,7 @@ const env = (over: Partial<RunningEnvironmentWire> = {}): RunningEnvironmentWire
   kind: 'qa',
   id: 'q1',
   project: { state: 'known', id: 'shop', name: 'Shop' },
+  purpose: 'finalize',
   runId: 'run-12345',
   session: { id: 's1', agentId: 'dev' },
   prNumber: null,

@@ -30,18 +30,15 @@
  * run and its infra retries, and nowhere else. The agent can answer a finding
  * with a dispute (`recordDisputes`), which stays with its case until QA decides.
  */
-import { closeSessionBrowsers } from '../session-archive-resources.js';
 import { closeBrowserSession } from '../browser.js';
 import { currentDbHandle, withDbHandle } from '../db.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
-import { previewBrowserSessionId } from '../preview/preview-react.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
 import { findProjectQaAgent } from '../qa-authoring.js';
 import { waitForQaRun } from '../qa-environment-runs.js';
 import { launchQaRun, type QaRunLaunchDeps } from '../qa-run-launch.js';
-import { maybeArchiveQaRunSession } from '../qa-run-session-archive.js';
 import { isLocalBundledServer } from '../local-mode.js';
-import { cancelQaRun, qaMissingData, QaStatusError } from '../qa-status.js';
+import { qaMissingData } from '../qa-status.js';
 import type {
   FinalizeRunMode,
   FinalizeRunRow,
@@ -68,8 +65,20 @@ import type { CancelSignal } from './fix-dispatch.js';
 import { evaluateQaPushGate } from './push-gate.js';
 import { qaPassStillCounts } from './qa-carry-over.js';
 import { detectQaDisputes, renderQaDispute, type QaDispute } from './qa-dispute.js';
+import {
+  CannotVerify,
+  QA_START_LIMIT_MS,
+  bootQaEnvironment,
+  closeHeldQaRun,
+  errorText,
+  refreshQaEnvironment,
+  runHeldQaRun,
+  stopHeldEnvironments,
+  unlessAborted,
+  within,
+  type HeldQaResources,
+} from './qa-environment-session.js';
 import { finalizeQaEnvironments } from './qa-environment-setup.js';
-import { resolveQaEnvironmentLimits } from './qa-environment-slots.js';
 import type { QaEnvironment, QaEnvironmentService } from './qa-environment.js';
 import { loadFinalizeQaReport, type FinalizeQaReport } from './qa-fix-findings.js';
 import type { QaFixFindings } from './qa-fix-message.js';
@@ -101,16 +110,11 @@ import {
 
 const MINUTE_MS = 60_000;
 
-/** Recording an environment, and starting the QA agent: both take seconds. */
-const START_LIMIT_MS = 10 * MINUTE_MS;
 /**
  * Drafting has its own limit, but only counts it once the drafting turn was
  * accepted, and reading the change comes before that.
  */
-export const PLAN_LIMIT_MS = FINALIZE_QA_DRAFT_TIMEOUT_MS + START_LIMIT_MS;
-/** How far past its own limit an environment may be before the wait gives up on it. */
-const OVERDUE_GRACE_MS = 5 * MINUTE_MS;
-const OVERDUE_CHECK_MS = 30_000;
+export const PLAN_LIMIT_MS = FINALIZE_QA_DRAFT_TIMEOUT_MS + QA_START_LIMIT_MS;
 /**
  * How often a running round's stored state is looked at for something new to
  * send. The runner, the drafting agent and the QA agent each write their own
@@ -236,54 +240,6 @@ const verdict = (
 ): Verdict => ({ status, reasonCode, reason });
 const notVerified = (code: string, reason: string) => verdict('not_verified', code, reason);
 
-/** Ends the round as `not_verified`. */
-class CannotVerify extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
-/**
- * `work`, unless `signal` aborts first; then the signal's reason. `work` itself
- * is left to finish, so it must be something the round's teardown also stops.
- */
-function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    if (signal.aborted) onAbort();
-    else signal.addEventListener('abort', onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
-}
-
-/**
- * What `start` returns, given up on when it takes longer than `ms`. `start`
- * gets a signal that also aborts then, for work that can stop itself.
- */
-async function within<T>(
-  start: (signal: AbortSignal) => Promise<T>,
-  ms: number,
-  signal: AbortSignal,
-  what: string,
-): Promise<T> {
-  const limit = new AbortController();
-  const timer = setTimeout(
-    () => limit.abort(new CannotVerify('timeout', `${what} took too long.`)),
-    ms,
-  );
-  try {
-    const stop = AbortSignal.any([signal, limit.signal]);
-    return await unlessAborted(start(stop), stop);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** Both sides of what QA upheld, for the session message and the pull request. */
 export function describeUpheldDisputes(outcome: Pick<FinalizeQaOutcome, 'cases'>): string[] {
   return (outcome.cases ?? []).flatMap((c) =>
@@ -337,14 +293,10 @@ export function describeQaDisputeStop(outcome: FinalizeQaOutcome): string {
  * What one round has started and must stop, by id. Rows of the Finalize run
  * can belong to its other rounds, so nothing here goes by the run.
  */
-interface Held {
-  environments: QaEnvironmentService | null;
-  environmentIds: string[];
+interface Held extends HeldQaResources {
   /** The newest environment's QA runs; kept once closed, for the record. */
   qaRunId: string | null;
   recheckQaRunId: string | null;
-  /** The one that still needs closing. */
-  openQaRunId: string | null;
   planId: string | null;
 }
 
@@ -638,64 +590,20 @@ export function beginFinalizeQa(
         const cut = signal.aborted;
         closeQaRun(held);
         // Before the abort below, which would record every stop as `cancelled`.
-        stopEnvironments(held, cut ? 'cancelled' : 'qa_finished');
+        stopHeldEnvironments(held, cut ? 'cancelled' : 'qa_finished');
         // Stops the drafting session, a wait nobody needs any more, and an
         // environment whose row was not written yet.
         round.abort.abort(new Error('the round ended'));
       }
     }
 
-    /** Requests the teardown; the environment service confirms and retries it. */
-    function stopEnvironments(held: Held, reason: 'cancelled' | 'qa_finished'): void {
-      const failed = (id: string) => (err: unknown) =>
-        console.error(`[finalize-qa] run=${run.runId}: stopping environment ${id} failed:`, err);
-      for (const id of held.environmentIds) {
-        try {
-          void held.environments?.stop(id, reason).catch(failed(id));
-        } catch (err) {
-          failed(id)(err);
-        }
-      }
-    }
-
-    /** End the QA run if it still goes, stop its agent, archive it and close its browser. */
     function closeQaRun(held: Held): void {
-      const qaRunId = held.openQaRunId;
-      if (!qaRunId) return;
-      held.openQaRunId = null;
-      const attempt = (what: string, fn: () => unknown) => {
-        try {
-          fn();
-        } catch (err) {
-          console.error(`[finalize-qa] ${what} of QA run ${qaRunId} failed:`, err);
-        }
-      };
-      let sessionId: string | null = null;
-      attempt('cancel', () => {
-        const row = org.stmts.getQaRun.get(qaRunId);
-        sessionId = row?.session_id ?? null;
-        if (row?.status !== 'queued' && row?.status !== 'running') return;
-        withDbHandle(org, () => cancelQaRun(qaRunId));
-        deps.broadcast({
-          type: 'qa_update',
-          projectId: ctx.project.id,
-          planId: row.plan_id,
-          action: 'run_cancelled',
-          runId: qaRunId,
-        });
-      });
-      if (!sessionId) return;
-      const id: string = sessionId;
-      attempt('stopping the agent', () => deps.handleCancel?.(id));
-      attempt('archiving the session', () =>
-        maybeArchiveQaRunSession(
-          { stmts: org.stmts, broadcast: deps.broadcast },
-          { sessionId: id },
-        ),
-      );
-      attempt('closing the browser', () => {
-        void closeSessionBrowsers(id, use.closeBrowser);
-        void Promise.resolve(use.closeBrowser(previewBrowserSessionId(id))).catch(() => {});
+      closeHeldQaRun({
+        org,
+        deps,
+        projectId: ctx.project.id,
+        held,
+        closeBrowser: use.closeBrowser,
       });
     }
 
@@ -814,7 +722,7 @@ export function beginFinalizeQa(
         }
         await unlessAborted(round.checksPassed.promise, signal);
         // It may have died, or reached its deadline, while the checks ran.
-        env = await refreshed(environments, env, signal);
+        env = await refreshQaEnvironment(environments, env, signal);
         if (env.status !== 'ready') continue;
 
         const result = await testEnvironment(prepared, env, held, ownerUserId, round, signal);
@@ -823,7 +731,7 @@ export function beginFinalizeQa(
         if (result.status === 'passed') return result;
         // Any other verdict only counts if the environment outlived the test.
         // If not, the top of the loop decides, as for one that never came up.
-        env = await refreshed(environments, env, signal);
+        env = await refreshQaEnvironment(environments, env, signal);
         if (env.status !== 'ready') continue;
         return result;
       }
@@ -879,67 +787,27 @@ export function beginFinalizeQa(
       return newerPlan ? null : pass;
     }
 
-    async function bootEnvironment(
+    function bootEnvironment(
       environments: QaEnvironmentService,
       round: ActiveRound,
       environment: FinalizeQaEnvironmentSource,
       held: Held,
     ): Promise<QaEnvironment> {
-      const { signal } = round.abort;
-      const { id } = await within(
-        () =>
-          environments.start({
-            runId: run.runId,
-            sessionId: run.sessionId,
-            project: ctx.project,
-            environment,
-            sourcePath: run.sourcePath,
-            headSha: round.headSha,
-            attempt: ++environmentsStarted,
-            qaTimeoutMinutes: policy.timeoutMinutes,
-            signal,
-          }),
-        START_LIMIT_MS,
-        signal,
-        'Starting the QA environment',
+      return bootQaEnvironment(
+        environments,
+        {
+          runId: run.runId,
+          sessionId: run.sessionId,
+          project: ctx.project,
+          environment,
+          sourcePath: run.sourcePath,
+          headSha: round.headSha,
+          attempt: ++environmentsStarted,
+          qaTimeoutMinutes: policy.timeoutMinutes,
+        },
+        held,
+        round.abort.signal,
       );
-      held.environmentIds.push(id);
-      // The service ends an environment at its deadline. This is for a wait
-      // that would not notice, such as a runner call that never returns.
-      const overdue = new AbortController();
-      const timer = setInterval(() => {
-        const env = environments.get(id);
-        const until =
-          env && env.waitingReason !== null
-            ? env.createdAt + resolveQaEnvironmentLimits().waitMs
-            : (env?.deadlineAt ?? 0);
-        if (Date.now() > until + OVERDUE_GRACE_MS) {
-          overdue.abort(
-            new CannotVerify('timeout', 'The QA environment was not ready before its deadline.'),
-          );
-        }
-      }, OVERDUE_CHECK_MS);
-      timer.unref?.();
-      try {
-        const stop = AbortSignal.any([signal, overdue.signal]);
-        return await unlessAborted(environments.waitUntilSettled(id, { signal: stop }), stop);
-      } finally {
-        clearInterval(timer);
-      }
-    }
-
-    async function refreshed(
-      environments: QaEnvironmentService,
-      env: QaEnvironment,
-      signal: AbortSignal,
-    ): Promise<QaEnvironment> {
-      const now = await within(
-        () => environments.status(env.id),
-        START_LIMIT_MS,
-        signal,
-        'Reading the state of the QA environment',
-      );
-      return now ?? env;
     }
 
     /** Every case once, then the failing ones again, within the QA time limit. */
@@ -963,15 +831,20 @@ export function beginFinalizeQa(
         caseIds: readonly string[],
         opts: Parameters<typeof launchQaRun>[2],
       ): Promise<QaStop | null> => {
-        const run = await runQa(
-          prepared.plan,
+        const run = await runHeldQaRun({
+          org,
+          deps,
+          use,
+          plan: prepared.plan,
           opts,
           held,
-          AbortSignal.any([signal, limit.signal]),
-          {
-            onStarted: () => (timer ??= setTimeout(() => limit.abort(), minutes * MINUTE_MS)),
+          signal: AbortSignal.any([signal, limit.signal]),
+          onCreated: (created) => {
+            if (opts.scope === 'full') held.qaRunId = created.id;
+            else held.recheckQaRunId = created.id;
           },
-        );
+          onStarted: () => (timer ??= setTimeout(() => limit.abort(), minutes * MINUTE_MS)),
+        });
         signal.throwIfAborted();
         const results = new Map(
           run.qaRunId
@@ -1008,7 +881,7 @@ export function beginFinalizeQa(
         if (!stop && again.length > 0) {
           closeQaRun(held);
           // A machine that died under the test makes working cases fail.
-          const alive = await refreshed(held.environments!, env, signal);
+          const alive = await refreshQaEnvironment(held.environments!, env, signal);
           // If it is gone the caller replaces it and starts over.
           if (judgeQaEnvironment(alive.status, 0) === 'usable') {
             stop = await attempt(again, {
@@ -1037,69 +910,6 @@ export function beginFinalizeQa(
         };
       } finally {
         clearTimeout(timer);
-      }
-    }
-
-    /**
-     * Launch one QA run and wait for it. Ends early with `signal`; the run is
-     * then still open and `closeQaRun` ends it.
-     */
-    async function runQa(
-      plan: QaPlanRow,
-      opts: Parameters<typeof launchQaRun>[2],
-      held: Held,
-      signal: AbortSignal,
-      { onStarted }: { onStarted: () => void },
-    ): Promise<{ qaRunId: string | null; stop: QaStop | null }> {
-      // A chat turn runs in the active organization, so it could not find the
-      // plan or the environment after a switch.
-      if (currentDbHandle().db !== org.db) {
-        const reason = 'The active organization changed before QA could start.';
-        return { qaRunId: null, stop: { code: 'org_changed', reason } };
-      }
-      const interrupted: QaStop = { code: 'interrupted', reason: 'QA was interrupted.' };
-      let abandoned = false;
-      let launched: Awaited<ReturnType<typeof launchQaRun>>;
-      try {
-        launched = await within(
-          () =>
-            use.launch(deps, plan, {
-              ...opts,
-              onRunCreated: (created) => {
-                // Nobody would end a run that appears after the round gave up.
-                if (abandoned) return void withDbHandle(org, () => cancelQaRun(created.id));
-                if (opts.scope === 'full') held.qaRunId = created.id;
-                else held.recheckQaRunId = created.id;
-                held.openQaRunId = created.id;
-              },
-            }),
-          START_LIMIT_MS,
-          signal,
-          'Starting the QA agent',
-        );
-      } catch (err) {
-        abandoned = true;
-        if (signal.aborted) return { qaRunId: null, stop: interrupted };
-        const reason = errorText(err);
-        if (err instanceof QaStatusError) {
-          return { qaRunId: null, stop: { code: 'launch_refused', reason } };
-        }
-        if (err instanceof CannotVerify) return { qaRunId: null, stop: { code: err.code, reason } };
-        throw err;
-      }
-      if (!launched.ok) {
-        return { qaRunId: null, stop: { code: launched.code, reason: launched.error } };
-      }
-      onStarted();
-      const qaRunId = launched.run.id;
-      try {
-        const { run: ended } = await unlessAborted(use.waitForRun(qaRunId, { signal }), signal);
-        const cancelled = ended.status === 'cancelled';
-        const reason = 'The QA run was cancelled.';
-        return { qaRunId, stop: cancelled ? { code: 'run_cancelled', reason } : null };
-      } catch (err) {
-        if (!signal.aborted) throw err;
-        return { qaRunId, stop: interrupted };
       }
     }
   }

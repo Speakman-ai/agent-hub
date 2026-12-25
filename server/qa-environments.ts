@@ -16,7 +16,7 @@
  * and can type only `finalize` accounts, every other session only `deployed`
  * ones.
  */
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { getDb } from './db.js';
 import { decryptSecret, encryptSecret, MASK } from './secret-crypto.js';
 import { QA_SESSION_DELAY_MAX, type QaEnvironmentPurpose } from './qa-schema.js';
@@ -163,6 +163,17 @@ export function listQaEnvironments(
   return rows(projectId)
     .filter((r) => r.purpose === purpose)
     .map(toView);
+}
+
+/**
+ * Changes whenever the accounts or notes for `purpose` do. A password saved
+ * again counts as a change, because its stored form is new.
+ */
+export function qaAccountsFingerprint(projectId: string, purpose: QaEnvironmentPurpose): string {
+  const entries = rows(projectId)
+    .filter((r) => r.purpose === purpose)
+    .map((r) => [r.notes, r.accounts]);
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
 }
 
 /** Every entry of either purpose, for the settings screen. */

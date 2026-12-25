@@ -106,9 +106,20 @@ const FinalizeQaSettingsSchema = registerComponent(
         'timeoutMinutes',
         'Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config.',
       ),
+      productionLikeData: z.boolean().optional().openapi({
+        description:
+          "The project says its QA environment runs on data like production's. Decides between the readiness levels `testable` and `production_like`.",
+      }),
     })
     .openapi({ description: 'Finalize QA stage setting.' }),
 );
+
+const FinalizeQaPatchSchema = FinalizeQaSettingsSchema.extend({
+  overrideReadiness: z.boolean().optional().openapi({
+    description:
+      'Turn QA on although the readiness check does not allow it. Refused (403) for agents. Not stored.',
+  }),
+});
 
 const BaseDriftSettingsSchema = registerComponent(
   'BaseDriftSettings',
@@ -933,8 +944,9 @@ export const ProjectUpdateRequestSchema = z
       description:
         'Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way.',
     }),
-    finalizeQa: FinalizeQaSettingsSchema.nullable().optional().openapi({
-      description: 'Merged over the stored value; `null` clears it.',
+    finalizeQa: FinalizeQaPatchSchema.nullable().optional().openapi({
+      description:
+        'Merged over the stored value; `null` clears it. Turning `mode` on from `off` is rejected with `409` `finalize_qa_not_ready` while the QA readiness check is below `testable`.',
     }),
     baseDrift: BaseDriftSettingsSchema.nullable().optional().openapi({
       description: 'Merged over the stored value; `null` clears it.',

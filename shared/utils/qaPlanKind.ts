@@ -3,7 +3,7 @@
  * The server generates and approves the others, so nobody edits, signs off or
  * reruns them from the plan page.
  */
-export const QA_PLAN_KINDS = ['manual', 'release_sweep', 'finalize'] as const;
+export const QA_PLAN_KINDS = ['manual', 'release_sweep', 'finalize', 'readiness'] as const;
 export type QaPlanKind = (typeof QA_PLAN_KINDS)[number];
 
 /** Why people cannot change this plan, or null for a manual one. */
@@ -13,6 +13,8 @@ export function qaPlanManagedReason(kind: QaPlanKind | null | undefined): string
       return 'Agent Hub generated this plan for a release sweep.';
     case 'finalize':
       return 'Agent Hub generated this plan for a Finalize run.';
+    case 'readiness':
+      return 'Agent Hub generated this plan for a QA readiness check.';
     default:
       return null;
   }

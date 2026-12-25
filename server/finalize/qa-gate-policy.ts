@@ -26,7 +26,7 @@ import {
   type FinalizeQaSkipReason,
 } from '../../shared/utils/finalizeQa.js';
 
-export type FinalizeQaPolicy = Required<FinalizeQaSettings>;
+export type FinalizeQaPolicy = Required<Omit<FinalizeQaSettings, 'productionLikeData'>>;
 
 export function isFinalizeQaMode(value: unknown): value is FinalizeQaMode {
   return typeof value === 'string' && (FINALIZE_QA_MODES as readonly string[]).includes(value);
@@ -106,6 +106,7 @@ export function decideFinalizeQa(input: FinalizeQaDecisionInput): FinalizeQaDeci
 /**
  * Validate a `PATCH /api/projects/:projectId` `finalizeQa` body. `null` clears
  * the setting; an object merges the fields it carries over the stored value.
+ * `overrideReadiness` is for `qa-readiness-gate.ts` and never stored.
  */
 export function parseFinalizeQaPatch(
   raw: unknown,
@@ -133,6 +134,15 @@ export function parseFinalizeQaPatch(
       };
     }
     next[key] = value;
+  }
+  if (body.productionLikeData !== undefined) {
+    if (typeof body.productionLikeData !== 'boolean') {
+      return { ok: false, error: 'finalizeQa.productionLikeData must be true or false' };
+    }
+    next.productionLikeData = body.productionLikeData;
+  }
+  if (body.overrideReadiness !== undefined && typeof body.overrideReadiness !== 'boolean') {
+    return { ok: false, error: 'finalizeQa.overrideReadiness must be true or false' };
   }
   return { ok: true, value: next };
 }

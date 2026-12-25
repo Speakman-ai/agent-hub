@@ -33,6 +33,7 @@ import type {
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
+import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
 import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
@@ -1003,6 +1004,17 @@ export const api = {
   // QA Validation (mirrors client/src/utils/api.ts)
   getFinalizeQaSetup: (projectId: string): Promise<FinalizeQaSetupWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/finalize/qa-setup`),
+  getQaReadiness: (projectId: string): Promise<QaReadinessState> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/readiness`),
+  startQaReadiness: (projectId: string): Promise<{ check: QaReadinessCheck; joined: boolean }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/readiness`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  cancelQaReadiness: (projectId: string): Promise<{ cancelled: boolean }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/readiness/cancel`, {
+      method: 'POST',
+    }),
   addQaAgent: (projectId: string): Promise<{ agentId: string }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/agent`, { method: 'POST' }),
   listQaEnvironments: (projectId: string): Promise<{ environments: QaEnvironmentWire[] }> =>

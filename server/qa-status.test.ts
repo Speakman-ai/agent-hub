@@ -99,6 +99,7 @@ describe('QA schema migration', () => {
       'qa_environments',
       'qa_plans',
       'qa_project_settings',
+      'qa_readiness_checks',
       'qa_release_sweep_settings',
       'qa_release_sweep_targets',
       'qa_release_sweeps',

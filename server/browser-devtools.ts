@@ -656,6 +656,40 @@ export function recordedPreviewProblems(
   };
 }
 
+/**
+ * Every request the preview browser made for documents of `origin`, and its
+ * console errors, oldest first, credentials masked. `readBody` returns the text
+ * of a response while the browser is open, or null. Null when the browser is
+ * not being recorded.
+ */
+export function recordedPreviewTraffic(
+  browserId: string,
+  origin: string,
+): {
+  requests: NetworkRecord[];
+  consoleErrors: string[];
+  readBody: (id: number, maxBytes: number) => Promise<string | null>;
+} | null {
+  const session = getBrowserSession(browserId);
+  const entry = session && liveEntry(browserId, session);
+  if (!entry) return null;
+  const policy = { ...NO_SITE_POLICY, documents: documentPolicyFor('preview', origin) };
+  const read = (buffer: CaptureBufferName): CaptureRecord[] =>
+    (entry.recorder.query(PAGE_TAB_ID, buffer, { noMarkers: true })?.records ?? []).filter(
+      (rec) => !recordRefusal(rec, policy),
+    );
+  return {
+    requests: read('network').filter((r) => r.kind === 'network'),
+    consoleErrors: read('console').flatMap((r) =>
+      r.kind === 'console' && r.level === 'error' ? [r.text] : [],
+    ),
+    readBody: async (id, maxBytes) => {
+      const body = await entry.recorder.getBody(PAGE_TAB_ID, id, { maxBytes });
+      return body.status === 'ok' ? body.body : null;
+    },
+  };
+}
+
 export interface CloudInspectStepDeps {
   /** The session's site policy; the public-web browser passes it, the preview does not. */
   gate?: BrowserDomainGate;

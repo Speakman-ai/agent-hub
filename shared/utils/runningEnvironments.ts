@@ -11,7 +11,7 @@ export const RUNNING_ENVIRONMENTS_TITLE = 'Running environments';
 export const RUNNING_ENVIRONMENTS_TAB = 'running-environments';
 export const RUNNING_ENVIRONMENTS_POLL_MS = 10_000;
 export const RUNNING_ENVIRONMENTS_INTRO =
-  'Copies of your apps that Finalize QA and pull requests started. Each one is removed when it is no longer needed, or when its time limit runs out.';
+  'Copies of your apps that Finalize QA, QA readiness checks and pull requests started. Each one is removed when it is no longer needed, or when its time limit runs out.';
 export const RUNNING_ENVIRONMENTS_EMPTY = 'Nothing is running.';
 export const ENVIRONMENT_SWEEP_TITLE = 'Recent cleanups';
 export const ENVIRONMENT_SWEEP_INTRO =
@@ -29,6 +29,8 @@ export interface RunningEnvironmentWire {
   kind: RunningEnvironmentKind;
   id: string;
   project: EnvironmentProjectRef;
+  /** What a QA environment tests: a Finalize run, or whether the project is ready for QA. */
+  purpose: 'finalize' | 'readiness' | null;
   /** QA: the Finalize run, and the session it belongs to when that can be opened. */
   runId: string | null;
   session: { id: string; agentId: string } | null;
@@ -109,7 +111,7 @@ export interface RunningEnvironmentView {
   key: string;
   kindLabel: string;
   project: string;
-  /** The Finalize run or pull request it was started for. Null when withheld. */
+  /** The Finalize run, readiness check or pull request it was started for. Null when withheld. */
   source: string | null;
   state: string;
   tone: EnvironmentTone;
@@ -176,7 +178,9 @@ export function runningEnvironmentView(
         ? `PR #${env.prNumber}`
         : env.runId !== null
           ? `Finalize run ${env.runId.slice(0, 8)}`
-          : null,
+          : env.purpose === 'readiness'
+            ? 'QA readiness check'
+            : null,
     ...stateOf(env, now),
     where: env.runner ? `${where} (${env.runner})` : where,
     age: `Created ${durationWords(now - env.createdAt)} ago`,
@@ -255,6 +259,14 @@ export function stopEnvironmentConfirm(env: RunningEnvironmentWire): {
       title: 'Retry the cleanup now?',
       message: 'It has already ended. This tries again to remove what is left of it.',
       action: 'Retry cleanup',
+    };
+  }
+  if (env.purpose === 'readiness') {
+    return {
+      title: 'Stop this QA environment?',
+      message:
+        'The readiness check using it ends without a result. The last result stays, and the check can be started again.',
+      action: 'Stop',
     };
   }
   if (env.kind === 'qa') {

@@ -1,6 +1,6 @@
 /**
  * `finalize_qa_environments`: one row per environment booted for a Finalize QA
- * run, keyed by (run, commit, attempt). The row is written, with its deadline
+ * run or a readiness check, keyed by (run, commit, attempt). The row is written, with its deadline
  * and runner ref, before anything is started, so a Hub restart can always find
  * and stop what it describes.
  *
@@ -15,6 +15,9 @@
  * is when it got one, and `deadline_at` counts from there.
  *
  * `ports` is a JSON array of the app's ports, null when it has only one.
+ *
+ * `owner_kind` says what `run_id` names: a Finalize run, or a readiness check
+ * (`qa_readiness_checks`, see qa-readiness.ts).
  *
  * `run_id` has no foreign key on purpose: a row whose run is missing is one the
  * reconciler has to clean up. The row and its `log` stay after cleanup.
@@ -57,6 +60,8 @@ export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
     cleaned_up_at    INTEGER,
     waiting_reason   TEXT,
     launched_at      INTEGER,
+    owner_kind       TEXT NOT NULL DEFAULT 'finalize_run'
+                     CHECK(owner_kind IN ('finalize_run','readiness_check')),
     UNIQUE(run_id, head_sha, attempt)
   );
   CREATE INDEX IF NOT EXISTS idx_finalize_qa_environments_owed
@@ -77,6 +82,11 @@ export function migrateFinalizeQaEnvironmentsColumns(db: Database.Database): voi
   };
   add('ports', 'TEXT');
   add('waiting_reason', 'TEXT');
+  add(
+    'owner_kind',
+    `TEXT NOT NULL DEFAULT 'finalize_run'
+       CHECK(owner_kind IN ('finalize_run','readiness_check'))`,
+  );
   if (add('launched_at', 'INTEGER')) {
     db.exec('UPDATE finalize_qa_environments SET launched_at = created_at');
   }

@@ -128,12 +128,15 @@ function serviceOf(org: DbHandle, orgId: string): QaEnvironmentService {
         },
         orgId,
         slots,
-        onWait: (env, reason) =>
+        onWait: (env, reason) => {
+          // A readiness check reads the reason from the environment's row.
+          if (env.ownerKind !== 'finalize_run') return;
           reportQaEnvironmentWait(
             { stmts: org.stmts, broadcast: (event) => broadcast(event) },
             env.runId,
             reason === null ? null : { reason, since: env.createdAt },
-          ),
+          );
+        },
       }),
     };
     services.set(org.db, entry);

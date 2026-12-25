@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { finalizeQaMode, type FinalizeQaSettings } from '@shared/utils/finalizeQa';
+import {
+  finalizeQaMode,
+  type FinalizeQaMode,
+  type FinalizeQaPatch,
+  type FinalizeQaSettings,
+} from '@shared/utils/finalizeQa';
 import {
   FINALIZE_QA_ACCOUNTS_HINT,
   FINALIZE_QA_INTRO,
@@ -18,9 +23,11 @@ import {
   emptyFinalizeQaEnvironment,
   type QaEnvironmentWire,
 } from '@shared/utils/qaEnvironments';
+import { finalizeQaRefusal, type QaReadinessGap } from '@shared/utils/qaReadiness';
 import { api } from '../../utils/api';
 import { colors } from '../../theme/colors';
 import { QaEnvironmentEditor } from '../QaEnvironmentsSettings';
+import FinalizeQaRefusal from './FinalizeQaRefusal';
 import FinalizeQaSetupStatus from './FinalizeQaSetupStatus';
 
 function errorText(e: unknown): string {
@@ -97,7 +104,7 @@ export default function FinalizeQaSection({
 }: {
   projectId: string;
   settings: FinalizeQaSettings | null | undefined;
-  onSave: (patch: FinalizeQaSettings) => Promise<unknown>;
+  onSave: (patch: FinalizeQaPatch) => Promise<unknown>;
   onOpenPage: (page: FinalizeQaSetupPage) => void;
   refreshKey?: number;
 }) {
@@ -106,19 +113,27 @@ export default function FinalizeQaSection({
   const storedKey = JSON.stringify(stored);
   const [form, setForm] = useState(stored);
   const [saving, setSaving] = useState(false);
+  /** The mode the server would not turn on, and why. */
+  const [refused, setRefused] = useState<{ mode: FinalizeQaMode; gap: QaReadinessGap } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setForm(JSON.parse(storedKey)), [storedKey]);
+  useEffect(() => setRefused(null), [projectId, mode]);
 
   const dirty = finalizeQaLimitsDirty(form, settings);
 
-  const save = async (patch: FinalizeQaSettings) => {
+  const save = async (patch: FinalizeQaPatch) => {
     setSaving(true);
     setError(null);
     try {
       await onSave(patch);
+      setRefused(null);
     } catch (e) {
-      setError(errorText(e));
+      const gap = finalizeQaRefusal(e);
+      if (gap && patch.mode) setRefused({ mode: patch.mode, gap });
+      else setError(errorText(e));
     } finally {
       setSaving(false);
     }
@@ -171,13 +186,26 @@ export default function FinalizeQaSection({
         </Text>
       ) : null}
 
+      {refused ? (
+        <FinalizeQaRefusal
+          projectId={projectId}
+          gap={refused.gap}
+          busy={saving}
+          onTurnOn={(override) =>
+            void save({ mode: refused.mode, ...(override ? { overrideReadiness: true } : {}) })
+          }
+        />
+      ) : null}
+
+      {mode !== 'off' || refused ? (
+        <FinalizeQaSetupStatus
+          projectId={projectId}
+          refreshKey={refreshKey}
+          onOpenPage={onOpenPage}
+        />
+      ) : null}
       {mode !== 'off' ? (
         <>
-          <FinalizeQaSetupStatus
-            projectId={projectId}
-            refreshKey={refreshKey}
-            onOpenPage={onOpenPage}
-          />
           {FINALIZE_QA_LIMIT_FIELDS.map(({ key, label, hint, range }) => (
             <View key={key}>
               <Text style={styles.label}>{label}</Text>
@@ -201,9 +229,9 @@ export default function FinalizeQaSection({
           >
             <Text style={styles.saveText}>Save limits</Text>
           </TouchableOpacity>
-          <FinalizeQaAccounts projectId={projectId} />
         </>
       ) : null}
+      {mode !== 'off' || refused ? <FinalizeQaAccounts projectId={projectId} /> : null}
     </View>
   );
 }

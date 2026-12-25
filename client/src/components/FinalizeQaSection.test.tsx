@@ -9,6 +9,9 @@ const api = vi.hoisted(() => ({
   listQaEnvironments: vi.fn(),
   createQaEnvironment: vi.fn(),
   deleteQaEnvironment: vi.fn(),
+  getQaReadiness: vi.fn(),
+  startQaReadiness: vi.fn(),
+  cancelQaReadiness: vi.fn(),
 }));
 vi.mock('../utils/api', () => ({ api }));
 
@@ -65,6 +68,80 @@ describe('FinalizeQaSection', () => {
     api.updateProject.mockRejectedValue(new Error('not allowed'));
     fireEvent.click(screen.getByLabelText(/^Required/));
     expect(await screen.findByTestId('finalize-qa-error')).toHaveTextContent('not allowed');
+  });
+
+  describe('when the project is not ready', () => {
+    const gap = {
+      check: 'data',
+      message: 'The readiness check failed at "Main screens show data".',
+      nextStep: 'Orders is empty: add orders to the seed.',
+    };
+    const state = (over = {}) => ({
+      level: 'app_runs',
+      outOfDate: false,
+      result: null,
+      running: null,
+      lastAttempt: null,
+      canTurnOn: false,
+      gap,
+      ...over,
+    });
+    const running = { status: 'running', step: 'boot', waitingReason: null };
+    beforeEach(() => {
+      api.updateProject.mockRejectedValueOnce(
+        Object.assign(new Error('409: no'), { code: 'finalize_qa_not_ready', body: { gap } }),
+      );
+      api.getQaReadiness.mockResolvedValue(state());
+    });
+    const refuse = async () => {
+      const view = await show();
+      fireEvent.click(screen.getByLabelText(/^Required/));
+      await screen.findByTestId('finalize-qa-refusal');
+      return view;
+    };
+
+    it('says what is missing, and offers the accounts and setup it may need', async () => {
+      await refuse();
+      const box = screen.getByTestId('finalize-qa-refusal');
+      expect(box).toHaveTextContent('failed at "Main screens show data"');
+      expect(box).toHaveTextContent('Orders is empty: add orders to the seed.');
+      expect(screen.queryByTestId('finalize-qa-error')).toBeNull();
+      expect(screen.getByTestId('finalize-qa-accounts')).toBeInTheDocument();
+      expect(screen.queryByLabelText('Fix rounds')).toBeNull();
+    });
+
+    it('turns the chosen mode on anyway when asked to', async () => {
+      await refuse();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on anyway' }));
+      await waitFor(() => expect(screen.queryByTestId('finalize-qa-refusal')).toBeNull());
+      expect(api.updateProject).toHaveBeenLastCalledWith('p1', {
+        finalizeQa: { mode: 'required', overrideReadiness: true },
+      });
+    });
+
+    it('runs the check, follows it, and then turns QA on without an override', async () => {
+      await refuse();
+      vi.useFakeTimers();
+      try {
+        api.startQaReadiness.mockResolvedValue({});
+        api.getQaReadiness.mockResolvedValue(state({ running }));
+        await act(async () =>
+          fireEvent.click(screen.getByRole('button', { name: 'Run readiness check' })),
+        );
+        expect(screen.getByText('Starting the app.')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Cancel check' })).toBeInTheDocument();
+        api.getQaReadiness.mockResolvedValue(state({ gap: null, canTurnOn: true }));
+        await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      } finally {
+        vi.useRealTimers();
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on QA' }));
+      await waitFor(() =>
+        expect(api.updateProject).toHaveBeenLastCalledWith('p1', {
+          finalizeQa: { mode: 'required' },
+        }),
+      );
+    });
   });
 
   it('saves changed limits only, refuses invalid ones, and keeps edits over a mode change', async () => {
