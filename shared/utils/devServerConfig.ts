@@ -53,6 +53,8 @@ export interface DevServerPortRow {
 export interface DevServerForm {
   /** Optional build step run before startCommand; empty = none. */
   buildCommand: string;
+  /** Optional test-data step, run in Finalize QA environments only; empty = none. */
+  seedCommand: string;
   startCommand: string;
   envRows: DevServerEnvRow[];
   secretRows: DevServerSecretRow[];
@@ -61,7 +63,12 @@ export interface DevServerForm {
   /** Empty = no override (server default). */
   readyTimeoutMs: string;
   cwd: string;
+  /** Saved fields the form has no input for, written back unchanged. */
+  carried?: Record<string, unknown>;
 }
+
+/** Settable through the wizard or the API only, so saving the form must not drop them. */
+const CARRIED_FIELDS = ['stopCommand', 'aptPackages', 'captureRoutes', 'idleTTL'] as const;
 
 export interface DevServerValidationError {
   field: string;
@@ -79,6 +86,7 @@ export interface StoredSecret {
 export function emptyDevServerForm(): DevServerForm {
   return {
     buildCommand: '',
+    seedCommand: '',
     startCommand: DEV_SERVER_DEFAULT_START_COMMAND,
     envRows: [],
     secretRows: [],
@@ -103,6 +111,7 @@ export function devServerFormFromProject(
   const env = ds.env && typeof ds.env === 'object' ? ds.env : {};
   return {
     buildCommand: typeof ds.buildCommand === 'string' ? ds.buildCommand : '',
+    seedCommand: typeof ds.seedCommand === 'string' ? ds.seedCommand : '',
     startCommand:
       typeof ds.startCommand === 'string' && ds.startCommand.trim()
         ? ds.startCommand
@@ -124,6 +133,9 @@ export function devServerFormFromProject(
         ? String(ds.readyTimeoutMs)
         : '',
     cwd: typeof ds.cwd === 'string' ? ds.cwd : '',
+    carried: Object.fromEntries(
+      CARRIED_FIELDS.filter((key) => ds[key] != null).map((key) => [key, ds[key]]),
+    ),
   };
 }
 
@@ -137,6 +149,13 @@ export function validateDevServerForm(form: DevServerForm): DevServerValidationE
     return {
       field: 'buildCommand',
       error: `Build command must be at most ${MAX_START_COMMAND_LEN} characters.`,
+    };
+  }
+
+  if ((form.seedCommand || '').trim().length > MAX_START_COMMAND_LEN) {
+    return {
+      field: 'seedCommand',
+      error: `Seed command must be at most ${MAX_START_COMMAND_LEN} characters.`,
     };
   }
 
@@ -364,6 +383,7 @@ export function buildDevServerConfig(form: DevServerForm): Record<string, unknow
     });
 
   const config: Record<string, unknown> = {
+    ...form.carried,
     startCommand: form.startCommand.trim(),
     env,
     secretKeys,
@@ -372,6 +392,9 @@ export function buildDevServerConfig(form: DevServerForm): Record<string, unknow
 
   const buildCommand = (form.buildCommand || '').trim();
   if (buildCommand) config.buildCommand = buildCommand;
+
+  const seedCommand = (form.seedCommand || '').trim();
+  if (seedCommand) config.seedCommand = seedCommand;
 
   const healthPath = (form.healthPath || '').trim();
   if (healthPath) config.healthPath = healthPath;

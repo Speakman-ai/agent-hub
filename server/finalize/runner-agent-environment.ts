@@ -3,7 +3,8 @@
  *
  * Unlike a Finalize job, nothing is pushed over the Hub's in-process channel:
  * the agent boots the stack itself (materialize → DinD with the gateway port
- * published → compose up → seed steps → health), reports the reachable
+ * published → compose up → seed steps → health,
+ * or the dev-server commands), reports the reachable
  * `host:port`, then holds the stack until a heartbeat comes back 410 (the Hub
  * cancelled the row: stop, rebuild, or the job was declared lost). Heartbeat
  * failures while the Hub is down are ignored, so a Hub restart does not take
@@ -21,10 +22,10 @@ import {
   CAPTURED_CONTAINER_LOG_TAIL,
   ENVIRONMENT_GATEWAY_PORT,
   ENVIRONMENT_LABEL,
-  buildEnvironmentDiagnosticsCommand,
-  buildEnvironmentTeardownCommand,
-  environmentComposeEnv,
   environmentContainerName,
+  environmentDiagnosticsCommand,
+  environmentExecEnv,
+  environmentTeardownCommand,
   parseDockerPortOutput,
   runEnvironmentBringup,
   type EnvironmentExec,
@@ -537,16 +538,16 @@ export async function runAgentEnvironment(args: {
         const capture = createEnvironmentExec(docker, name, (phase, stream, data) => {
           buffer.push({ seq: seq++, stepIndex: phase, stream, data });
         });
-        await capture(buildEnvironmentDiagnosticsCommand(CAPTURED_CONTAINER_LOG_TAIL), {
-          env: { ...spec.env, ...environmentComposeEnv(envSpec) },
+        await capture(environmentDiagnosticsCommand(envSpec, CAPTURED_CONTAINER_LOG_TAIL), {
+          env: { ...spec.env, ...environmentExecEnv(envSpec) },
           phase: 0,
           deadlineMs: 60_000,
         }).catch(() => undefined);
         await flush();
       }
       const exec = createEnvironmentExec(docker, name, () => {});
-      await exec(buildEnvironmentTeardownCommand(), {
-        env: { ...spec.env, ...environmentComposeEnv(envSpec) },
+      await exec(environmentTeardownCommand(envSpec), {
+        env: { ...spec.env, ...environmentExecEnv(envSpec) },
         phase: 0,
         deadlineMs: 120_000,
         quiet: true,

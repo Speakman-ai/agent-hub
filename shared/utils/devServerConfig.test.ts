@@ -38,6 +38,18 @@ describe('devServerFormFromProject', () => {
     expect('buildCommand' in blank).toBe(false);
   });
 
+  it('round-trips a seedCommand, omits a blank one and bounds its length', () => {
+    const form = devServerFormFromProject(
+      { prEnv: { devServer: { startCommand: 'npm run dev', seedCommand: 'npm run seed' } } },
+      [],
+    );
+    expect(buildDevServerConfig(form).seedCommand).toBe('npm run seed');
+    expect(buildDevServerConfig({ ...form, seedCommand: ' ' })).not.toHaveProperty('seedCommand');
+    expect(validateDevServerForm({ ...form, seedCommand: 'x'.repeat(2001) })?.field).toBe(
+      'seedCommand',
+    );
+  });
+
   it('does not carry previewOnPullRequests into the form or payload', () => {
     const form = devServerFormFromProject(
       { prEnv: { devServer: { startCommand: 'npm run dev', previewOnPullRequests: true } } },
@@ -331,12 +343,17 @@ describe('buildSecretsPutPayload', () => {
   });
 });
 
-describe('aptPackages (retired)', () => {
-  it('drops a legacy saved aptPackages list on the next save', () => {
+describe('fields the form has no input for', () => {
+  it('keeps them on the next save', () => {
+    const saved = {
+      stopCommand: 'docker compose down',
+      aptPackages: ['imagemagick'],
+      captureRoutes: ['/home'],
+      idleTTL: 600,
+    };
     const form = devServerFormFromProject({
-      prEnv: { devServer: { startCommand: 'npm run dev', aptPackages: ['imagemagick'] } },
+      prEnv: { devServer: { startCommand: 'npm run dev', ...saved } },
     });
-    expect(form).not.toHaveProperty('aptPackagesText');
-    expect(buildDevServerConfig(form)).not.toHaveProperty('aptPackages');
+    expect(buildDevServerConfig(form)).toMatchObject(saved);
   });
 });

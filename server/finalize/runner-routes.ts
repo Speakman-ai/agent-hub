@@ -52,6 +52,7 @@ import {
 import { MACOS_RUNNER_CLASS } from './runner-images.js';
 import {
   DESKTOP_CAPABILITY,
+  DEV_SERVER_ENVIRONMENT_CAPABILITY,
   ENVIRONMENT_CAPABILITY,
   parseAgentCapabilities,
 } from './runner-fleet-constants.js';
@@ -364,6 +365,8 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
           orgId,
           runnerClass: agent.runnerClass ?? 'default',
           canRunEnvironments: agent.capabilities?.includes(ENVIRONMENT_CAPABILITY) ?? false,
+          canRunDevServerEnvironments:
+            agent.capabilities?.includes(DEV_SERVER_ENVIRONMENT_CAPABILITY) ?? false,
           canRunDesktops: agent.capabilities?.includes(DESKTOP_CAPABILITY) ?? false,
           leaseMs,
           now: Date.now(),

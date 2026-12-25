@@ -204,8 +204,18 @@ describe('parseDevServerConfig — rejections', () => {
 });
 
 describe('parseDevServerConfig — aptPackages', () => {
-  it('still accepts a stored config that lists apt packages, and ignores it', () => {
+  it('accepts any stored value', () => {
     const value = parseOk({ aptPackages: ['imagemagick', 'libpq-dev=16.4-1'] });
     expect(value.startCommand).toBe(DEV_SERVER_DEFAULT_START_COMMAND);
+    expect(parseOk({ aptPackages: 'libpq-dev' }).aptPackages).toBe('libpq-dev');
+  });
+});
+
+describe('parseDevServerConfig — seedCommand', () => {
+  it('is optional, trimmed, non-empty and bounded like the other commands', () => {
+    expect(parseOk({})).not.toHaveProperty('seedCommand');
+    expect(parseOk({ seedCommand: ' npm run seed ' }).seedCommand).toBe('npm run seed');
+    expect(parseErr({ seedCommand: ' ' })).toMatch(/^prEnv\.devServer\.seedCommand/);
+    expect(parseErr({ seedCommand: 'x'.repeat(2001) })).toMatch(/^prEnv\.devServer\.seedCommand/);
   });
 });

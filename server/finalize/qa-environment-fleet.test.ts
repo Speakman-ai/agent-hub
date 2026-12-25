@@ -42,7 +42,7 @@ vi.mock('./runner-backend.js', async (importOriginal) => ({
 
 afterEach(() => vi.unstubAllEnvs());
 
-it('starts the environment on the fleet runner only', async () => {
+it('starts either kind of environment on the fleet runner only', async () => {
   vi.stubEnv('FINALIZE_RUNNER_BACKEND', 'remote');
   const dir = mkdtempSync(path.join(tmpdir(), 'ah-qa-fleet-'));
   setOrgsDbPathForTests(path.join(dir, 'orgs.db'));
@@ -69,4 +69,30 @@ it('starts the environment on the fleet runner only', async () => {
   expect(env.detail).toBeNull();
   expect(createQaEnvironmentStore(getDb()).get(env.id)?.runnerKind).toBe('remote');
   await vi.waitFor(() => expect(started).toEqual(['remote']));
+
+  const devServer = await finalizeQaEnvironments().start({
+    runId: 'run-1',
+    sessionId: null,
+    project: {
+      id: 'p1',
+      cwd: '/nowhere',
+      prEnv: {
+        devServer: {
+          startCommand: 'npm run dev',
+          portMap: [
+            { internalPort: 3000, label: 'web' },
+            { internalPort: 8000, label: 'api' },
+          ],
+        },
+      },
+    } as Project,
+    environment: 'dev_server',
+    sourcePath: '/nowhere',
+    headSha: 'b'.repeat(40),
+    qaTimeoutMinutes: 30,
+  });
+  expect(devServer).toMatchObject({ source: 'dev_server', runnerKind: 'remote', detail: null });
+  expect(devServer.ports.map((p) => p.port)).toEqual([3000, 8000]);
+  expect(env.ports).toEqual([]);
+  await vi.waitFor(() => expect(started).toEqual(['remote', 'remote']));
 });

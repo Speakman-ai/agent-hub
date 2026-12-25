@@ -1,5 +1,5 @@
 /**
- * Where a PR or Finalize QA environment's compose stack runs.
+ * Where a PR or Finalize QA environment runs.
  *
  *   - remote: an `environment` job on the runner fleet queue. The agent boots
  *     and holds the stack; the queue row (state + endpoint) is the durable
@@ -32,10 +32,10 @@ import {
   ENVIRONMENT_GATEWAY_PORT,
   ENVIRONMENT_LABEL,
   ENVIRONMENT_READY_MARKER,
-  buildEnvironmentDiagnosticsCommand,
-  buildEnvironmentTeardownCommand,
-  environmentComposeEnv,
   environmentContainerName,
+  environmentDiagnosticsCommand,
+  environmentExecEnv,
+  environmentTeardownCommand,
   runEnvironmentBringup,
   type RunnerEnvironmentSpec,
 } from '../finalize/runner-environment.js';
@@ -474,8 +474,8 @@ export function createLocalEnvironmentRunner(
     // Unknown (docker error) still attempts `compose down`; it is best-effort.
     if (spec && (await docker.isRunning(name).catch(() => true))) {
       const exec = createEnvironmentExec(docker, name, () => {});
-      await exec(buildEnvironmentTeardownCommand(), {
-        env: environmentComposeEnv(spec),
+      await exec(environmentTeardownCommand(spec), {
+        env: environmentExecEnv(spec),
         phase: 0,
         deadlineMs: 120_000,
         quiet: true,
@@ -600,13 +600,13 @@ export function createLocalEnvironmentRunner(
     async captureContainerLogs(ref) {
       const name = environmentContainerName(ref);
       if ((await docker.isRunning(name)) !== true) return [];
-      const spec = specs.get(ref);
+      const spec = specs.get(ref) ?? null;
       const chunks: string[] = [];
       const exec = createEnvironmentExec(docker, name, (_p, _s, data) => chunks.push(data));
-      await exec(buildEnvironmentDiagnosticsCommand(CAPTURED_CONTAINER_LOG_TAIL), {
+      await exec(environmentDiagnosticsCommand(spec, CAPTURED_CONTAINER_LOG_TAIL), {
         // After a Hub restart the spec is unknown; the container still carries
         // the compose project name, which is all `ps` and `logs` need.
-        env: spec ? environmentComposeEnv(spec) : {},
+        env: spec ? environmentExecEnv(spec) : {},
         phase: 0,
         deadlineMs: 60_000,
       });

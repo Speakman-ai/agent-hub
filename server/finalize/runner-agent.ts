@@ -29,7 +29,11 @@ import {
 } from './job-resource-sampler.js';
 import type { RunnerDirective } from './runner-job-channel.js';
 import type { RunnerJobWireSpec } from './runner-backend-remote.js';
-import { DESKTOP_CAPABILITY, ENVIRONMENT_CAPABILITY } from './runner-fleet-constants.js';
+import {
+  DESKTOP_CAPABILITY,
+  DEV_SERVER_ENVIRONMENT_CAPABILITY,
+  ENVIRONMENT_CAPABILITY,
+} from './runner-fleet-constants.js';
 import {
   realDesktopAgentDocker,
   runAgentDesktop,
@@ -1345,7 +1349,9 @@ export async function runAgentMain(): Promise<void> {
   // enters the env block in the first place.
   scrubAgentProcessEnvSecrets();
   // Only DinD agents can host a PR environment or a desktop (see runJob below).
-  const capabilities = native ? [] : [ENVIRONMENT_CAPABILITY, DESKTOP_CAPABILITY];
+  const capabilities = native
+    ? []
+    : [ENVIRONMENT_CAPABILITY, DEV_SERVER_ENVIRONMENT_CAPABILITY, DESKTOP_CAPABILITY];
   const { token } = await registerAgent(hubUrl, fleetToken, orgScope, runnerClass, capabilities);
   const transport = httpTransport(hubUrl, token);
   // A native (macOS) runner runs steps directly on the host; a default runner

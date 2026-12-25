@@ -261,7 +261,7 @@ function buildEnvironmentRunSeed(args: QaRunSeedArgs, headSha: string): string {
     '- **Target:** a disposable environment running exactly that commit, with its own database. It is destroyed after this run, so creating, changing and deleting data in it is fine.',
     `- **Goal:** ${plan.goal.trim() || '_None given._'}`,
     `- ${scopeLine(run, cases.length)}`,
-    '- **Tool:** the `preview` ReAct tool, which in this session drives that environment and nothing else. Use `navigate` with a route such as `/`, never a full URL. When a case names a full URL, use only its path. `logs` reads the environment log. You cannot start or stop the environment.',
+    '- **Tool:** the `preview` ReAct tool, which in this session drives that environment and nothing else. Use `navigate` with a route such as `/`, never a full URL. When a case names a full URL, use only its path. When `state` lists `ports`, each one opens at its `path`. `logs` reads the environment log. You cannot start or stop the environment.',
     '- **If the environment goes away**, `preview` says so. Mark every case without a result `blocked` with the reason it gives. Never test another URL instead: a deployed server does not run this commit.',
     '',
     '### Cases',

@@ -9,12 +9,16 @@
  *   pending teardown wanted, not confirmed (retried at `cleanup_next_at`)
  *   done    container, volume and checkout confirmed gone, or never created
  *
+ * `ports` is a JSON array of the app's ports, null when it has only one.
+ *
  * `run_id` has no foreign key on purpose: a row whose run is missing is one the
  * reconciler has to clean up. The row and its `log` stay after cleanup.
  * Timestamps are epoch ms.
  *
- * Leaf module (no imports) so `db.ts` can apply it.
+ * Leaf module (no runtime imports) so `db.ts` can apply it.
  */
+import type Database from 'better-sqlite3';
+
 export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS finalize_qa_environments (
     id               TEXT PRIMARY KEY,
@@ -43,6 +47,7 @@ export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
     created_at       INTEGER NOT NULL,
     ready_at         INTEGER,
     settled_at       INTEGER,
+    ports            TEXT,
     cleaned_up_at    INTEGER,
     UNIQUE(run_id, head_sha, attempt)
   );
@@ -51,3 +56,13 @@ export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_finalize_qa_environments_session
     ON finalize_qa_environments(session_id);
 `;
+
+/** Add the `ports` column to databases created before it. Idempotent. */
+export function migrateFinalizeQaEnvironmentsPorts(db: Database.Database): void {
+  const cols = db.prepare('PRAGMA table_info(finalize_qa_environments)').all() as Array<{
+    name: string;
+  }>;
+  if (!cols.some((c) => c.name === 'ports')) {
+    db.exec('ALTER TABLE finalize_qa_environments ADD COLUMN ports TEXT');
+  }
+}

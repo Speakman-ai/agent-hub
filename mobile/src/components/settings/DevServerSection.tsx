@@ -419,6 +419,26 @@ export default function DevServerSection({
         </Text>
       </View>
 
+      {/* Seed command (optional) */}
+      <View style={styles.card}>
+        <Text style={styles.fieldLabel}>Seed command (optional)</Text>
+        <TextInput
+          value={form.seedCommand}
+          onChangeText={(v) => setField('seedCommand', v)}
+          placeholder="docker compose up -d --wait db && npm run db:seed"
+          placeholderTextColor={colors.gray500}
+          style={styles.monoInput}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel="seed command"
+        />
+        <Text style={styles.hint}>
+          Fills the database with test data for QA during Finalize. Runs after the build command and
+          before the start command, on a fresh checkout, so it must start any database it needs.
+          Session previews never run it.
+        </Text>
+      </View>
+
       {/* Start command */}
       <View style={styles.card}>
         <Text style={styles.fieldLabel}>Start command</Text>

@@ -96,6 +96,20 @@ export const devServerConfigSchema = z
       .min(1, 'buildCommand must be a non-empty string')
       .max(MAX_START_COMMAND_LEN)
       .optional(),
+    /**
+     * Optional command that fills the database with test data (and runs
+     * migrations if the app does not). Finalize QA environments only: it runs
+     * to completion after `buildCommand` and before `startCommand`, in a fresh
+     * checkout, so it must start any database it needs. A non-zero exit fails
+     * the environment. Session previews never run it. Gets the same env and
+     * secrets as `startCommand`.
+     */
+    seedCommand: z
+      .string()
+      .trim()
+      .min(1, 'seedCommand must be a non-empty string')
+      .max(MAX_START_COMMAND_LEN)
+      .optional(),
     /** Shell command run via `sh -c` from `cwd` (or the worktree root). */
     startCommand: z
       .string()
@@ -175,9 +189,10 @@ export const devServerConfigSchema = z
      */
     cwd: z.string().trim().min(1).max(MAX_CWD_LEN).optional(),
     /**
-     * Unused: apt packages only ever installed inside per-session containers,
-     * which no longer exist. Still accepted so stored configs keep
-     * validating; nothing reads it.
+     * Ubuntu packages a Finalize QA environment installs before
+     * `buildCommand` (an array of names). Session previews run on the Hub host
+     * and ignore it. Anything is accepted so stored configs keep validating;
+     * unusable entries are reported in the environment log.
      */
     aptPackages: z.unknown().optional(),
     /**

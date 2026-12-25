@@ -21,6 +21,7 @@ import {
   type QaEnvironmentPlanResolver,
   type QaEnvironmentService,
 } from './qa-environment.js';
+import { resolveDevServerQaPlan } from './qa-dev-server-plan.js';
 import { createQaEnvironmentStore } from './qa-environment-store.js';
 import { resolveBundleStore, resolveRunnerBackendKind } from './runner-backend.js';
 
@@ -73,7 +74,7 @@ export function finalizeQaEnvironments(): QaEnvironmentService {
     service = createQaEnvironmentService({
       store: createQaEnvironmentStore(db),
       runner: runnerOf,
-      resolvers: { preview: resolvePreviewQaPlan },
+      resolvers: { preview: resolvePreviewQaPlan, dev_server: resolveDevServerQaPlan },
       orgId: getActiveOrgId,
     });
     services.set(db, service);

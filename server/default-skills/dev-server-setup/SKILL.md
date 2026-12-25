@@ -10,7 +10,7 @@ description: >-
   dev-server/setup-apply. Also checks the app itself is reachable from a remote
   browser (bind address, host allowlist, API base URL, trusted origins). The
   config lives in projects.json; only the reachability fixes touch the repo.
-version: 1.4.0
+version: 1.5.0
 keep-coding-instructions: true
 ---
 
@@ -24,7 +24,7 @@ the user, then POST it to `setup-apply`.
 
 The config itself is stored in the project record (`projects.json`), not in a
 repo file — unlike the preview/rum/finalize wizards, there is nothing for
-Finalize to push. The one exception is step 6: most apps assume the browser runs
+Finalize to push. The one exception is step 7: most apps assume the browser runs
 on the same machine as the server, which is false for a preview, and correcting
 that means editing the repo. Commit those edits on this session's branch.
 
@@ -68,6 +68,8 @@ Key fields:
 | Field            | Contract                                                                                                                                                                                               |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `startCommand`   | Non-empty string, run via `sh -c` from `cwd`/worktree root. Default `npm run dev`. Run backing services first if needed, e.g. `docker compose up -d --wait db && npm run dev`.                         |
+| `buildCommand`   | Optional. Runs to completion before `startCommand` (e.g. `npm ci`, `docker compose build`). A non-zero exit fails the start.                                                                           |
+| `seedCommand`    | Optional. Fills an empty database with test data. Finalize QA environments only: a fresh checkout per commit, after `buildCommand`, before `startCommand`. Must start any database it needs.           |
 | `env`            | Map of **non-secret** `KEY: value`. POSIX key names. Reserved keys rejected: `PORT`, `AGENT_HUB_*`, `NODE_*`, `PATH`, `HOME`.                                                                          |
 | `secretKeys`     | Array of secret **names** only — references into the encrypted project-secrets store. Must be disjoint from `env`. Plaintext never goes here.                                                          |
 | `portMap`        | Up to 16 `{ internalPort, label, primary? }`. Unique ports; exactly one `primary` (auto-promoted to the first if you omit it). Primary keeps `/preview/proxy/`; extras get `/preview/proxy/p/<port>/`. |
@@ -81,9 +83,10 @@ Key fields:
 2. **Start command** — `agenthub:ask` with `startCommandCandidates[].command`. For a monorepo, set `cwd` to the app subdir.
 3. **Port map** — ask for each internal port + short label; mark one primary. Seed defaults from `portGuesses`.
 4. **Health path** — ask (default `draft.healthPathGuess`); optional.
-5. **Env vs secrets** — scan `process.env` / `import.meta.env` usage (`Read`/`grep` the source). For each var, ask whether it is non-secret (→ `env`) or a secret (→ `secretKeys` + a value stored via `secrets.env`). Never echo secret values back.
-6. **Reachability from a remote browser** — work the checklist below and edit the repo where it fails. Skipping this is how a preview goes green and still shows a blank page or an app whose every request fails.
-7. **Persist, then verify** — POST `setup-apply`, boot the preview, and fix until it comes up (see **Verify** below). Do not finish before that.
+5. **Seed command** — if the app has a database and the repo has a command that fills it with test data, set `seedCommand`. Session previews never run it; Finalize QA does, before the app starts, so include what it depends on (`docker compose up -d --wait db && npm run db:seed`).
+6. **Env vs secrets** — scan `process.env` / `import.meta.env` usage (`Read`/`grep` the source). For each var, ask whether it is non-secret (→ `env`) or a secret (→ `secretKeys` + a value stored via `secrets.env`). Never echo secret values back.
+7. **Reachability from a remote browser** — work the checklist below and edit the repo where it fails. Skipping this is how a preview goes green and still shows a blank page or an app whose every request fails.
+8. **Persist, then verify** — POST `setup-apply`, boot the preview, and fix until it comes up (see **Verify** below). Do not finish before that.
 
 ## Reachability from a remote browser
 
@@ -114,6 +117,10 @@ function resolveApiRootUrl(): string {
   return mount ? `${base.origin}${mount[1]}/p/8000` : loopback;
 }
 ```
+
+Match the `<id>` segment as above rather than expecting a UUID: a Finalize QA
+environment serves the same paths under a fixed name. It also refuses a page's
+requests to loopback, so an app that skips this step fails QA.
 
 Staying same-origin is what keeps the preview's auth cookie attached and avoids
 CORS entirely; a separate origin needs both solved.
