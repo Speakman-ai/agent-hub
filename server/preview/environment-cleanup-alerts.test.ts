@@ -11,8 +11,18 @@ import { currentDbHandle, initDb, openDbHandle, type DbHandle } from '../db.js';
 import { createQaEnvironmentStore } from '../finalize/qa-environment-store.js';
 import { cleanupBackoffMs } from '../finalize/qa-environment.js';
 import { createMembership } from '../memberships-store.js';
-import { handleBroadcastForNotifications } from '../notification-fanout.js';
-import { countUnreadNotifications, listNotifications } from '../notifications-store.js';
+import {
+  handleBroadcastForNotifications,
+  resetDesktopOnlyDedupeForTests,
+  type FanoutDeps,
+} from '../notification-fanout.js';
+import {
+  countUnreadNotifications,
+  insertNotification,
+  listNotifications,
+} from '../notifications-store.js';
+import { updateUserNotificationPrefs } from '../notification-prefs-store.js';
+import type { DeviceTokenRowWithPrefs } from '../push.js';
 import type { OrgDatabase } from '../org-databases.js';
 import {
   createOrg,
@@ -34,6 +44,7 @@ let otherOrgId: string;
 let clock: number;
 let orgs: OrgDatabase[];
 let viewers: string[];
+let fanout: FanoutDeps;
 const broadcast = vi.fn();
 
 function user(id: string, orgId: string, role: Role) {
@@ -47,7 +58,7 @@ function user(id: string, orgId: string, role: Role) {
 const check = () =>
   createEnvironmentCleanupAlerts({
     orgs: () => orgs,
-    notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+    notify: (event) => handleBroadcastForNotifications(event, { broadcast, ...fanout }),
     projectViewers: () => viewers,
     projectName: () => 'Shop',
     countUnread: countUnreadNotifications,
@@ -102,6 +113,7 @@ beforeEach(() => {
   user('member', getActiveOrgId(), 'User');
   user('other-admin', otherOrgId, 'Admin');
   viewers = ['owner', 'member'];
+  fanout = {};
   orgs = [
     { orgId: getActiveOrgId(), handle: org, error: null },
     { orgId: otherOrgId, handle: other, error: null },
@@ -315,5 +327,149 @@ describe('the warning', () => {
     await check();
     expect(inbox('owner')).toHaveLength(1);
     expect(inbox('owner')[0]!.body).not.toContain('private path');
+  });
+});
+
+describe('a delivery that fails', () => {
+  let failing: string[];
+  let pushedTo: string[];
+
+  const alert = () =>
+    getOrgsDb().prepare('SELECT * FROM environment_cleanup_alerts').get() as {
+      notified_at: number | null;
+    };
+  const prefs = (userId: string, channels: { in_app: boolean; desktop: boolean; push: boolean }) =>
+    updateUserNotificationPrefs(userId, { environment_cleanup: channels });
+  /** Live events of new notifications, by user. */
+  const announced = () =>
+    broadcast.mock.calls
+      .map(([e]) => e as { type: string; ownerUserId: string })
+      .filter((e) => e.type === 'notification_created')
+      .map((e) => e.ownerUserId);
+  const nextCheck = async () => {
+    clock += MIN;
+    // Kept in memory, so gone after a restart.
+    resetDesktopOnlyDedupeForTests();
+    await check();
+  };
+
+  beforeEach(() => {
+    failing = [];
+    pushedTo = [];
+    fanout = {
+      log: () => {},
+      insert: (input) => {
+        if (failing.includes(input.userId)) throw new Error('disk I/O error');
+        return insertNotification(input);
+      },
+      getAllTokens: () =>
+        ['owner', 'admin'].map(
+          (id) => ({ token: id, user_id: id, enabled_events: null }) as DeviceTokenRowWithPrefs,
+        ),
+      fetchFn: (async (_url: string, init?: RequestInit) => {
+        const sent = JSON.parse(String(init?.body)) as Array<{ to: string }>;
+        pushedTo.push(...sent.map((m) => m.to));
+        return new Response(JSON.stringify({ data: sent.map(() => ({ status: 'ok' })) }));
+      }) as typeof fetch,
+    };
+    stuckQa(org, 'e1', 4);
+    clock += 15 * MIN;
+  });
+
+  it('is tried again when it reached nobody', async () => {
+    failing = ['owner', 'admin'];
+    await check();
+    expect(alert().notified_at).toBeNull();
+    expect(announced()).toEqual([]);
+
+    failing = [];
+    await nextCheck();
+    expect(alert().notified_at).toBe(clock);
+    await nextCheck();
+    expect(announced()).toEqual(['owner', 'admin']);
+  });
+
+  it.each([
+    ['owner', 'admin', /^Cleanup failed/],
+    ['admin', 'owner', /^Shop, aaaaaaa\. .*docker is down$/],
+  ])('is tried again for %s only, across restarts', async (missing, reached, text) => {
+    for (const id of ['owner', 'admin']) prefs(id, { in_app: true, desktop: true, push: true });
+    failing = [missing];
+    await check();
+    await nextCheck();
+    await nextCheck();
+    expect(alert().notified_at).toBeNull();
+    expect(announced()).toEqual([reached]);
+    expect(pushedTo).toEqual([reached]);
+    const before = inbox(reached);
+    expect(before.map((n) => n.body)).toEqual([expect.stringMatching(text)]);
+
+    failing = [];
+    await nextCheck();
+    await nextCheck();
+    expect(alert().notified_at).not.toBeNull();
+    expect(announced()).toEqual([reached, missing]);
+    expect(pushedTo).toEqual([reached, missing]);
+    expect(inbox(reached)).toEqual(before);
+    expect(inbox(missing)).toHaveLength(1);
+    // The retry withholds the project from an admin who cannot see it, too.
+    expect(inbox('admin')[0]!.body).not.toMatch(/Shop|docker is down/);
+  });
+
+  it('does not wait for an admin who turned it off', async () => {
+    prefs('admin', { in_app: false, desktop: false, push: false });
+    await check();
+    expect(alert().notified_at).toBe(clock);
+    expect(inbox('admin')).toEqual([]);
+  });
+
+  it('does not repeat it to an admin who gets it without an inbox row', async () => {
+    prefs('admin', { in_app: false, desktop: true, push: true });
+    failing = ['owner'];
+    await check();
+    await nextCheck();
+    failing = [];
+    await nextCheck();
+    expect(announced()).toEqual(['admin', 'owner']);
+    expect(pushedTo).toEqual(['admin']);
+  });
+
+  it('sends nothing while it cannot be remembered who was told', async () => {
+    prefs('admin', { in_app: false, desktop: true, push: true });
+    failing = ['owner'];
+    await check();
+    getOrgsDb().exec(
+      `UPDATE environment_cleanup_alerts SET settled_users = NULL;
+       CREATE TRIGGER full BEFORE UPDATE ON environment_cleanup_alerts
+       BEGIN SELECT RAISE(ABORT, 'disk is full'); END`,
+    );
+    pushedTo = [];
+    // `log` throws in these tests; the check reports the failure and goes on.
+    await expect(nextCheck()).rejects.toThrow('disk is full');
+    expect(pushedTo).toEqual([]);
+  });
+
+  it('is not tried again once the cleanup is confirmed', async () => {
+    failing = ['admin'];
+    await check();
+    createQaEnvironmentStore(org.db).cleanupDone('e1', clock);
+    failing = [];
+    await nextCheck();
+    await nextCheck();
+    expect(inbox('admin')).toEqual([]);
+    expect(inbox('owner')).toEqual([
+      expect.objectContaining({ title: 'Environment cleanup finished' }),
+    ]);
+    expect(inbox('owner')[0]!.readAt).not.toBeNull();
+  });
+
+  it('keeps warnings of a database from before deliveries were tracked', async () => {
+    await check();
+    getOrgsDb().exec('ALTER TABLE environment_cleanup_alerts DROP COLUMN settled_users');
+    setOrgsDbPathForTests(path.join(dir, 'orgs.db'));
+    initOrgsDb();
+    await nextCheck();
+    expect(announced()).toEqual(['owner', 'admin']);
+    expect(alert()).toHaveProperty('settled_users');
   });
 });

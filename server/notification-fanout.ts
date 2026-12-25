@@ -164,6 +164,11 @@ export interface NotificationIntent {
    * users' own devices.
    */
   deviceScope: 'legacy' | 'recipients';
+  /**
+   * For a sender that sends again to whoever is not in `FanoutResult.settled`:
+   * a user whose inbox write failed gets no push yet, or each try would push.
+   */
+  pushAfterInbox?: boolean;
 }
 
 export interface FanoutDeps extends PushDispatchDeps {
@@ -909,6 +914,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
           orgId,
           userIds: data.adminUserIds.filter((id): id is string => typeof id === 'string'),
         },
+        pushAfterInbox: true,
       };
     }
 
@@ -997,7 +1003,15 @@ export function tokenWantsPush(
 }
 
 export interface FanoutResult {
+  /** Who it was addressed to, whether or not it reached them. */
   recipients: string[];
+  /**
+   * The recipients who need no other try: the notification is in their inbox,
+   * from now or before, or they turned the inbox off for this category. Whoever
+   * is missing had a failed preference read or inbox write. Says nothing about
+   * push.
+   */
+  settled: string[];
   inserted: number;
   pushed: number;
 }
@@ -1006,7 +1020,7 @@ export async function handleBroadcastForNotifications(
   data: BroadcastData,
   deps: FanoutDeps = {},
 ): Promise<FanoutResult> {
-  const empty: FanoutResult = { recipients: [], inserted: 0, pushed: 0 };
+  const empty: FanoutResult = { recipients: [], settled: [], inserted: 0, pushed: 0 };
   if (!data || data.suppressPush === true) return empty;
   const intent = mapBroadcastToNotification(data);
   if (!intent) return empty;
@@ -1052,9 +1066,14 @@ export async function handleBroadcastForNotifications(
   // A user whose prefs can't be read gets nothing: guessing defaults could
   // push to someone who turned this category off.
   const prefsFailed = new Set<string>();
+  const inboxFailed = new Set<string>();
+  const settled = new Set<string>();
   for (const userId of userIds) {
     const category = intent.categoryForUser ? intent.categoryForUser(userId) : intent.category;
-    if (!category) continue;
+    if (!category) {
+      settled.add(userId);
+      continue;
+    }
     categoryByUser.set(userId, category);
     try {
       prefsByUser.set(userId, getPrefs(userId, category));
@@ -1067,6 +1086,7 @@ export async function handleBroadcastForNotifications(
   let inserted = 0;
   for (const [userId, prefs] of prefsByUser) {
     if (!prefs.in_app) {
+      settled.add(userId);
       if (!prefs.desktop || !claimDesktopOnlyNotice(userId, intent.sourceKey)) continue;
       deps.broadcast?.({
         type: NOTIFICATION_CREATED_EVENT,
@@ -1094,6 +1114,7 @@ export async function handleBroadcastForNotifications(
         data: intent.data,
         sourceKey: intent.sourceKey,
       });
+      settled.add(userId);
       if (!created) continue;
       inserted += 1;
       deps.broadcast?.({
@@ -1105,6 +1126,7 @@ export async function handleBroadcastForNotifications(
         unreadCount: countUnread(userId),
       });
     } catch (err) {
+      if (!settled.has(userId)) inboxFailed.add(userId);
       d.log(`[notifications] inbox insert failed for ${userId}: ${(err as Error).message}`);
     }
   }
@@ -1144,6 +1166,7 @@ export async function handleBroadcastForNotifications(
   const tokens = candidates.filter(
     (t) =>
       !(t.user_id && prefsFailed.has(t.user_id)) &&
+      !(intent.pushAfterInbox && t.user_id && inboxFailed.has(t.user_id)) &&
       tokenWantsPush(t, intent, t.user_id ? (prefsByUser.get(t.user_id) ?? null) : null),
   );
   let pushed = 0;
@@ -1168,5 +1191,5 @@ export async function handleBroadcastForNotifications(
     });
     pushed = await sendExpoPush(messages, deps);
   }
-  return { recipients: userIds, inserted, pushed };
+  return { recipients: userIds, settled: [...settled], inserted, pushed };
 }

@@ -359,6 +359,12 @@ export function initOrgsDb(): void {
   // Multi-tenant Finalize runner control-plane queue (shared across orgs).
   orgsDb.exec(RUNNER_QUEUE_SCHEMA);
   orgsDb.exec(ENVIRONMENT_CLEANUP_SCHEMA);
+  // CREATE TABLE IF NOT EXISTS does not add a column to an existing table.
+  try {
+    orgsDb.prepare('SELECT settled_users FROM environment_cleanup_alerts LIMIT 1').get();
+  } catch {
+    orgsDb.exec('ALTER TABLE environment_cleanup_alerts ADD COLUMN settled_users TEXT');
+  }
 
   // The hot-write `runner_job_logs` spool lives in its own DB file (own
   // connection + WAL) so its checkpoints never stall orgs.db requests (spec

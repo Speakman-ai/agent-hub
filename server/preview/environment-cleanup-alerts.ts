@@ -8,8 +8,9 @@
  * `environment_cleanup_alerts` in orgs.db holds one row per environment, keyed by
  * its runner ref, so a record and the sweep failing on the same environment are
  * one warning, and a restart does not repeat it. The row is written before the
- * notification is sent and marked after, so a crash in between sends it late,
- * not never. When the cleanup is no longer owed, the notification is rewritten
+ * notification is sent and marked once every admin has it in their inbox or has
+ * turned the inbox off for it. Until then each check sends it to the admins still
+ * missing, and to nobody else. When the cleanup is no longer owed, the notification is rewritten
  * and marked read. An organization that cannot be read keeps its warnings.
  *
  * Admins of the environment's own organization are told. The project is named
@@ -22,7 +23,7 @@
 import type { OrgDatabase } from '../org-databases.js';
 import { createQaEnvironmentStore } from '../finalize/qa-environment-store.js';
 import { listMembersForOrg } from '../memberships-store.js';
-import { settleNotificationsBySourceKey } from '../notifications-store.js';
+import { listUserIdsBySourceKey, settleNotificationsBySourceKey } from '../notifications-store.js';
 import { getActiveOrgId, getAllOrgs, getOrgsDb } from '../orgs.js';
 import { hasAtLeastRole } from '../roles.js';
 import type { BroadcastFn } from '../types.js';
@@ -41,8 +42,8 @@ const KEEP_RESOLVED_MS = 90 * 24 * 60 * 60_000;
 
 export interface EnvironmentCleanupAlertDeps {
   orgs: () => OrgDatabase[];
-  /** The notification fan-out. Resolves to the users it was addressed to. */
-  notify: (event: Record<string, unknown>) => Promise<{ recipients: string[] }>;
+  /** The notification fan-out. Resolves to the users who need no other try. */
+  notify: (event: Record<string, unknown>) => Promise<{ settled: string[] }>;
   /** Users who may view a project of the active organization. */
   projectViewers: (projectId: string) => string[];
   projectName: (projectId: string) => string;
@@ -72,6 +73,7 @@ interface AlertRow {
   source_key: string;
   org_id: string | null;
   notified_at: number | null;
+  settled_users: string | null;
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -155,12 +157,21 @@ export function createEnvironmentCleanupAlerts(deps: EnvironmentCleanupAlertDeps
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((m: string) => console.warn(`[env-cleanup-alerts] ${m}`));
 
-  async function raise(env: OwedCleanup, sourceKey: string): Promise<void> {
+  /** Tells every admin but those in `before` and those who have it in their inbox. */
+  async function raise(env: OwedCleanup, sourceKey: string, before: string[]): Promise<void> {
     const activeOrg = getActiveOrgId();
     const orgId = env.orgId ?? activeOrg;
     const admins = listMembersForOrg(orgId)
       .filter((m) => hasAtLeastRole(m.role, 'Admin'))
       .map((m) => m.userId);
+    const settled = new Set([...before, ...listUserIdsBySourceKey(sourceKey)]);
+    const save = () =>
+      getOrgsDb()
+        .prepare('UPDATE environment_cleanup_alerts SET settled_users = ? WHERE key = ?')
+        .run(JSON.stringify([...settled]), env.key);
+    // Throws when the database takes no writes. Sending then would push to those
+    // without an inbox row on every check, as nothing could remember it.
+    save();
     const minutes = Math.max(1, Math.round((now() - env.since) / 60_000));
     const tried =
       env.attempts > 0
@@ -189,16 +200,19 @@ export function createEnvironmentCleanupAlerts(deps: EnvironmentCleanupAlertDeps
       title: `A ${env.label} could not be cleaned up`,
     };
     const others = admins.filter((id) => !informed.includes(id));
-    const sent: string[] = [];
-    for (const [adminUserIds, body] of [
+    for (const [group, body] of [
       [informed, `${detailed}${where}`],
       [others, `${tried}.${where}`],
     ] as const) {
+      const adminUserIds = group.filter((id) => !settled.has(id));
       if (!adminUserIds.length) continue;
-      sent.push(...(await deps.notify({ ...event, adminUserIds, body })).recipients);
+      for (const id of (await deps.notify({ ...event, adminUserIds, body })).settled) {
+        settled.add(id);
+      }
+      save();
     }
-    // Nobody could be told: ask again next time.
-    if (!sent.length) return;
+    // The next check tries whoever is missing, or an admin once there is one.
+    if (!admins.length || !admins.every((id) => settled.has(id))) return;
     getOrgsDb()
       .prepare('UPDATE environment_cleanup_alerts SET notified_at = ? WHERE key = ?')
       .run(now(), env.key);
@@ -235,7 +249,8 @@ export function createEnvironmentCleanupAlerts(deps: EnvironmentCleanupAlertDeps
       (
         db
           .prepare(
-            `SELECT key, source_key, org_id, notified_at FROM environment_cleanup_alerts
+            `SELECT key, source_key, org_id, notified_at, settled_users
+               FROM environment_cleanup_alerts
               WHERE resolved_at IS NULL`,
           )
           .all() as AlertRow[]
@@ -261,7 +276,7 @@ export function createEnvironmentCleanupAlerts(deps: EnvironmentCleanupAlertDeps
         ).run(env.key, sourceKey, env.orgId, now());
       }
       try {
-        await raise(env, sourceKey);
+        await raise(env, sourceKey, JSON.parse(alert?.settled_users ?? '[]') as string[]);
       } catch (err) {
         log(`could not notify about ${env.key}: ${message(err)}`);
       }

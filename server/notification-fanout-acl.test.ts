@@ -120,7 +120,7 @@ describe('notification fan-out fails closed', () => {
       };
       const h = harness();
       const res = await handleBroadcastForNotifications(ev, h.deps);
-      expect(res).toEqual({ recipients: [], inserted: 0, pushed: 0 });
+      expect(res).toEqual({ recipients: [], settled: [], inserted: 0, pushed: 0 });
       expect(h.inserted).toEqual([]);
       expect(h.live).toEqual([]);
       expect(h.sent).toEqual([]);

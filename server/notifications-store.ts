@@ -272,6 +272,14 @@ export function settleNotificationsBySourceKey(
   })();
 }
 
+/** Users who have a notification of this event, read or not. */
+export function listUserIdsBySourceKey(sourceKey: string): string[] {
+  return getOrgsDb()
+    .prepare('SELECT user_id FROM notifications WHERE source_key = ?')
+    .pluck()
+    .all(sourceKey) as string[];
+}
+
 /** Unread rows whose source key starts with `prefix`, as `{ id, sourceKey }`. */
 export function listUnreadBySourcePrefix(
   userId: string,
