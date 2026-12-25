@@ -9,6 +9,10 @@
  *   pending teardown wanted, not confirmed (retried at `cleanup_next_at`)
  *   done    container, volume and checkout confirmed gone, or never created
  *
+ * `waiting_reason` is set while the environment waits for a slot (see
+ * qa-environment-slots.ts); nothing has been created for it then. `launched_at`
+ * is when it got one, and `deadline_at` counts from there.
+ *
  * `ports` is a JSON array of the app's ports, null when it has only one.
  *
  * `run_id` has no foreign key on purpose: a row whose run is missing is one the
@@ -49,6 +53,8 @@ export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
     settled_at       INTEGER,
     ports            TEXT,
     cleaned_up_at    INTEGER,
+    waiting_reason   TEXT,
+    launched_at      INTEGER,
     UNIQUE(run_id, head_sha, attempt)
   );
   CREATE INDEX IF NOT EXISTS idx_finalize_qa_environments_owed
@@ -57,12 +63,19 @@ export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
     ON finalize_qa_environments(session_id);
 `;
 
-/** Add the `ports` column to databases created before it. Idempotent. */
-export function migrateFinalizeQaEnvironmentsPorts(db: Database.Database): void {
+/** Add columns to databases created before them. Idempotent. */
+export function migrateFinalizeQaEnvironmentsColumns(db: Database.Database): void {
   const cols = db.prepare('PRAGMA table_info(finalize_qa_environments)').all() as Array<{
     name: string;
   }>;
-  if (!cols.some((c) => c.name === 'ports')) {
-    db.exec('ALTER TABLE finalize_qa_environments ADD COLUMN ports TEXT');
+  const add = (name: string, type: string): boolean => {
+    if (cols.some((c) => c.name === name)) return false;
+    db.exec(`ALTER TABLE finalize_qa_environments ADD COLUMN ${name} ${type}`);
+    return true;
+  };
+  add('ports', 'TEXT');
+  add('waiting_reason', 'TEXT');
+  if (add('launched_at', 'INTEGER')) {
+    db.exec('UPDATE finalize_qa_environments SET launched_at = created_at');
   }
 }

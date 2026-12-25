@@ -20,10 +20,15 @@
  *     runner ever received the job, or the host itself is gone (a reclaimed
  *     Spot instance gone silent, or an agent retired as dead). An agent that
  *     stops answering, or finishes without that statement, confirms nothing.
+ *
+ * Neither depends on the Hub to end a stack: `spec.maxLifetimeMs` is enforced
+ * by the fleet agent and, on both, by the container itself. Local containers,
+ * volumes and checkouts carry the Hub's identity so `environment-reaper.ts` can
+ * remove the ones whose record is gone.
  */
 import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
-import { lstat, rm } from 'fs/promises';
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
 import type { Project } from '../types.js';
@@ -32,6 +37,7 @@ import {
   ENVIRONMENT_GATEWAY_PORT,
   ENVIRONMENT_LABEL,
   ENVIRONMENT_READY_MARKER,
+  containerLifetimeSeconds,
   environmentContainerName,
   environmentDiagnosticsCommand,
   environmentExecEnv,
@@ -46,6 +52,12 @@ import {
   realEnvironmentDockerOps,
   type EnvironmentDocker,
 } from '../finalize/runner-agent-environment.js';
+import {
+  ENVIRONMENT_CREATED_LABEL,
+  ENVIRONMENT_EXPIRES_LABEL,
+  ENVIRONMENT_HUB_LABEL,
+  ENVIRONMENT_ORG_LABEL,
+} from '../finalize/environment-resources.js';
 import { startJobContainer, type JobContainerOptions } from '../finalize/job-container.js';
 import {
   cancelRunnerJob,
@@ -369,7 +381,91 @@ export function localEnvironmentRoot(workspacesRoot: string = WORKSPACES_ROOT): 
   return path.join(workspacesRoot, '.pr-environments');
 }
 
+/** Who a checkout belongs to, kept beside it because a directory has no labels. */
+export interface EnvironmentCheckoutOwner {
+  hub: string;
+  org: string;
+  createdAt: number;
+  /** By when its container has ended itself. */
+  expiresAt: number;
+}
+
+const OWNERS_DIR = '.owners';
+
+const ownerFile = (root: string, ref: string) => path.join(root, OWNERS_DIR, `${ref}.json`);
+
+export interface EnvironmentCheckout {
+  ref: string;
+  /** Null for a directory without an owner file. */
+  owner: EnvironmentCheckoutOwner | null;
+}
+
+function parseOwner(raw: string): EnvironmentCheckoutOwner | null {
+  try {
+    const v = JSON.parse(raw) as Partial<EnvironmentCheckoutOwner>;
+    return typeof v.hub === 'string' &&
+      typeof v.org === 'string' &&
+      typeof v.createdAt === 'number' &&
+      typeof v.expiresAt === 'number'
+      ? { hub: v.hub, org: v.org, createdAt: v.createdAt, expiresAt: v.expiresAt }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Local environment checkouts and owner files under `root`; an owner file whose
+ * directory is gone counts too. Throws when the directory cannot be read.
+ */
+export async function listEnvironmentCheckouts(
+  root: string = localEnvironmentRoot(),
+): Promise<EnvironmentCheckout[]> {
+  const names = async (dir: string): Promise<string[]> => {
+    try {
+      return await readdir(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+  };
+  const refs = new Set((await names(root)).filter((n) => !n.startsWith('.')));
+  for (const file of await names(path.join(root, OWNERS_DIR))) {
+    if (file.endsWith('.json')) refs.add(file.slice(0, -'.json'.length));
+  }
+  return Promise.all(
+    [...refs].map(async (ref) => {
+      try {
+        return { ref, owner: parseOwner(await readFile(ownerFile(root, ref), 'utf8')) };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ref, owner: null };
+        throw err;
+      }
+    }),
+  );
+}
+
+/** Refs whose local start has not returned, or did so a moment ago (then until when). */
+const localStarts = new Map<string, number>();
+/** Time for the caller of `start` to record the ref it got back. */
+const START_SETTLE_MS = 60_000;
+
+/** Whether this process is starting `ref`. Its record may not name the ref yet. */
+export function localEnvironmentStarting(ref: string, now = Date.now()): boolean {
+  const until = localStarts.get(ref);
+  if (until === undefined) return false;
+  if (now < until) return true;
+  localStarts.delete(ref);
+  return false;
+}
+
 export interface LocalEnvironmentRunnerDeps {
+  /**
+   * Identity stamped on everything created, which lets the sweep remove
+   * leftovers. Without it nothing is stamped and nothing is ever swept.
+   */
+  hubId?: () => string;
+  now?: () => number;
   docker?: LocalEnvironmentDocker;
   prepareCheckout?: typeof prepareDeploymentCheckout;
   removeDir?: (dir: string) => Promise<void>;
@@ -421,7 +517,49 @@ export function createLocalEnvironmentRunner(
     (env.AGENT_HUB_PREVIEW_HEALTH_HOST?.trim() ? undefined : '127.0.0.1');
   const records = new Map<string, LocalRecord>();
 
+  const now = deps.now ?? Date.now;
+
   const dirFor = (ref: string) => path.join(root, ref);
+
+  /** Remove a checkout and then its owner file, which must outlive a failure. */
+  async function removeCheckout(ref: string): Promise<void> {
+    await removeDir(dirFor(ref));
+    if (deps.hubId) await rm(ownerFile(root, ref), { force: true });
+  }
+
+  /** For paths that cannot wait: what stays is logged and left to the sweep. */
+  async function tryRemoveCheckout(ref: string): Promise<void> {
+    await removeCheckout(ref).catch((err: unknown) =>
+      console.warn(
+        `[pr-env] could not remove checkout ${dirFor(ref)}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+  }
+
+  /** Label values for what `start` creates, after writing the checkout's owner file. */
+  async function stamp(
+    ref: string,
+    orgId: string,
+    lifetimeSeconds: number,
+  ): Promise<Record<string, string>> {
+    if (!deps.hubId) return {};
+    const createdAt = now();
+    const owner: EnvironmentCheckoutOwner = {
+      hub: deps.hubId(),
+      org: orgId,
+      createdAt,
+      expiresAt: createdAt + lifetimeSeconds * 1000,
+    };
+    const file = ownerFile(root, ref);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(owner));
+    return {
+      [ENVIRONMENT_HUB_LABEL]: owner.hub,
+      [ENVIRONMENT_ORG_LABEL]: owner.org,
+      [ENVIRONMENT_CREATED_LABEL]: String(owner.createdAt),
+      [ENVIRONMENT_EXPIRES_LABEL]: String(owner.expiresAt),
+    };
+  }
 
   function append(rec: LocalRecord, chunk: string): void {
     for (const line of splitLines([chunk])) rec.logs.push(line);
@@ -492,7 +630,8 @@ export function createLocalEnvironmentRunner(
     async start(req) {
       const ref = req.ref ?? req.key;
       const dir = dirFor(ref);
-      await removeDir(dir).catch(() => {});
+      for (const [other, until] of localStarts) if (until <= now()) localStarts.delete(other);
+      localStarts.set(ref, Infinity);
       const rec: LocalRecord = {
         status: { state: 'starting', upstream: null, detail: null },
         logs: [],
@@ -503,6 +642,10 @@ export function createLocalEnvironmentRunner(
       specs.set(ref, req.spec);
       append(rec, `==> checking out ${req.headSha.slice(0, 12)}`);
       try {
+        await tryRemoveCheckout(ref);
+        const maxLifetimeSeconds = containerLifetimeSeconds(req.spec);
+        const owner = await stamp(ref, req.orgId, maxLifetimeSeconds);
+        const labels = { [ENVIRONMENT_LABEL]: ref, ...owner };
         await prepareCheckout({
           project: req.project,
           ref: req.headSha,
@@ -517,16 +660,20 @@ export function createLocalEnvironmentRunner(
           worktreePath: dir,
           composeProjectName: req.spec.composeProject,
           env: req.env,
-          labels: { [ENVIRONMENT_LABEL]: ref },
+          labels,
+          graphVolumeLabels: labels,
+          maxLifetimeSeconds,
           resourceProfile: 'unconstrained',
           baseEnvOnly: true,
           publish: [{ containerPort: ENVIRONMENT_GATEWAY_PORT, hostIp: publishHost }],
         });
       } catch (err) {
-        await removeDir(dir).catch(() => {});
+        await tryRemoveCheckout(ref);
         records.delete(ref);
         specs.delete(ref);
         throw err;
+      } finally {
+        localStarts.set(ref, now() + START_SETTLE_MS);
       }
       void bringUp(ref, req, rec).catch((err: unknown) => {
         const detail = err instanceof Error ? err.message : String(err);
@@ -584,7 +731,7 @@ export function createLocalEnvironmentRunner(
       // The compose project name is only needed for `compose down`; removing
       // the container removes the stack either way.
       await stopContainer(ref, specs.get(ref) ?? null);
-      await removeDir(dirFor(ref)).catch(() => {});
+      await tryRemoveCheckout(ref);
       if (rec) rec.status = { state: 'stopped', upstream: null, detail: null };
       specs.delete(ref);
     },
@@ -622,10 +769,10 @@ export function createLocalEnvironmentRunner(
       const volume = sanitizeVolumeName(name);
       if (await docker.volumeExists(volume)) left.push(`volume ${volume}`);
       try {
-        await removeDir(dir);
+        await removeCheckout(ref);
       } catch {
         await docker.emptyDirAsRoot(dir, image());
-        await removeDir(dir);
+        await removeCheckout(ref);
       }
       if (await dirExists(dir)) left.push(`checkout ${dir}`);
       if (left.length) return { confirmed: false, detail: `still present: ${left.join(', ')}` };

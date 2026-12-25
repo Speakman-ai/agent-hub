@@ -5,9 +5,16 @@
  * are imported by routes and tests that never touch the DB, so they load the
  * store on first use instead.
  */
+import type { DbHandle } from '../db.js';
 import type { DeployConfig } from './deploy-config.js';
 
-export async function loadStoredDeployConfig(projectId: string): Promise<DeployConfig | null> {
+export async function loadStoredDeployConfig(
+  projectId: string,
+  /** Read from this org's database; the active one when omitted. */
+  org?: DbHandle,
+): Promise<DeployConfig | null> {
   const { storedDeployConfig } = await import('./deploy-settings-store.js');
-  return storedDeployConfig(projectId);
+  if (!org) return storedDeployConfig(projectId);
+  const { withDbHandle } = await import('../db.js');
+  return withDbHandle(org, () => storedDeployConfig(projectId));
 }

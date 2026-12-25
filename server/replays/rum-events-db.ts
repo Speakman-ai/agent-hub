@@ -183,6 +183,11 @@ export function getRumEventsDbIfPresent(): Database.Database | null {
   return current;
 }
 
+/** Put back the handle that was current before another org's was opened. */
+export function setCurrentRumEventsDb(db: Database.Database | null): void {
+  current = db;
+}
+
 /** Resolve the on-disk path for `rum.db` given the org data dir (honours override). */
 export function resolveRumEventsDbPath(dir: string): string {
   return pathOverride || path.join(dir, RUM_EVENTS_DB_FILENAME);

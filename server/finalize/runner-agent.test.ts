@@ -7,6 +7,7 @@ import {
   agentIsDraining,
   httpTransport,
   resolveEcsTaskArn,
+  AgentTokenRejectedError,
   runAgentClaimLoop,
   installShutdownSignals,
   AGENT_SHUTDOWN_DETAIL,
@@ -986,7 +987,7 @@ describe('httpTransport.heartbeat', () => {
     expect(JSON.parse(calls[0].init.body as string)).toEqual({});
   });
 
-  it('maps a 410 to gone and anything else to live', async () => {
+  it('maps a 410 to gone, and an error to no answer about the job', async () => {
     let status = 410;
     vi.stubGlobal(
       'fetch',
@@ -997,7 +998,7 @@ describe('httpTransport.heartbeat', () => {
     status = 204;
     await expect(transport.heartbeat('job-1')).resolves.toEqual({ gone: false });
     status = 503;
-    await expect(transport.heartbeat('job-1')).resolves.toEqual({ gone: false });
+    await expect(transport.heartbeat('job-1')).resolves.toEqual({ gone: false, refused: true });
   });
 });
 
@@ -1163,6 +1164,35 @@ describe('runAgentClaimLoop bring-up timeout isolation', () => {
     await staleBringup;
     expect(transport.claim).toHaveBeenCalledTimes(1);
   });
+});
+
+it('registers again when the Hub rejects its token, and prepares before each claim', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const ctl = new AbortController();
+  const order: string[] = [];
+  const { transport } = fakes([], () => 0);
+  let registered = false;
+  transport.claim = vi.fn(async () => {
+    order.push('claim');
+    if (!registered) throw new AgentTokenRejectedError('claim');
+    ctl.abort();
+    return null;
+  });
+  await runAgentClaimLoop({
+    transport,
+    isDraining: async () => false,
+    pauseAfterClaimError: async () => {},
+    beforeClaim: async () => {
+      order.push('sweep');
+      return { ready: true };
+    },
+    reregister: async () => {
+      registered = true;
+    },
+    shutdown: ctl.signal,
+    runJob: async () => {},
+  });
+  expect(order).toEqual(['sweep', 'claim', 'sweep', 'claim']);
 });
 
 describe('runAgentClaimLoop shutdown (SIGTERM)', () => {

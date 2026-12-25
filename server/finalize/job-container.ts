@@ -13,6 +13,7 @@ import { promisify } from 'util';
 import type { SpawnedStep, SpawnStepArgs, SpawnStepFn } from './step-runner.js';
 import {
   RUNNER_USER,
+  buildCreateGraphVolumeArgv,
   buildExecJobStepArgv,
   buildRemoveGraphVolumeArgv,
   buildStartJobContainerArgv,
@@ -60,6 +61,10 @@ async function isInnerDockerReady(containerName: string): Promise<boolean> {
 export async function startJobContainer(opts: JobContainerOptions): Promise<void> {
   const argv = buildStartJobContainerArgv(opts);
   try {
+    if (opts.graphVolumeLabels) {
+      const volume = buildCreateGraphVolumeArgv(opts.containerName, opts.graphVolumeLabels);
+      await execFileAsync(volume[0], volume.slice(1));
+    }
     await execFileAsync(argv[0], argv.slice(1));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -82,13 +87,23 @@ export async function startJobContainer(opts: JobContainerOptions): Promise<void
   );
 }
 
-/** Stop and remove a job-scoped runner (including its named inner graph volume). */
+/** A removal that failed because there is nothing to remove needs no mention. */
+function warnUnlessGone(what: string, err: unknown): void {
+  const stderr = String((err as { stderr?: unknown })?.stderr ?? '').trim();
+  if (/no such (container|volume)/i.test(stderr)) return;
+  console.warn(`[job-container] removing ${what} failed: ${stderr || (err as Error).message}`);
+}
+
+/**
+ * Stop and remove a job-scoped runner (including its named inner graph volume).
+ * A failure is logged, not thrown: callers that must know check afterwards.
+ */
 export async function stopJobContainer(containerName: string): Promise<void> {
   const argv = buildStopJobContainerArgv(containerName);
   try {
     await execFileAsync(argv[0], argv.slice(1));
-  } catch {
-    // Container may already be gone on timeout/kill paths.
+  } catch (err) {
+    warnUnlessGone(`container ${containerName}`, err);
   }
   // `docker rm -v` only removes anonymous volumes; the graph volume is named, so
   // remove it explicitly or it leaks one per job. (The finalize-reaper sweeps any
@@ -96,8 +111,8 @@ export async function stopJobContainer(containerName: string): Promise<void> {
   const volArgv = buildRemoveGraphVolumeArgv(containerName);
   try {
     await execFileAsync(volArgv[0], volArgv.slice(1));
-  } catch {
-    // Volume may be gone, or still attached if the container removal failed.
+  } catch (err) {
+    warnUnlessGone(`the graph volume of ${containerName}`, err);
   }
 }
 

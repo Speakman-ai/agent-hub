@@ -9,6 +9,8 @@ import { createQaEnvironment } from '../qa-environments.js';
 import { addQaCase, approveQaPlan, qaPlanSignOffBlocker } from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { __setSecretCryptoKeyFilePathForTests } from '../secret-crypto.js';
+import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
+import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import type { Agent, ChatMessage, Project, SessionRow } from '../types.js';
 import {
   closeInterruptedFinalizeQaDrafts,
@@ -189,6 +191,8 @@ beforeAll(() => {
   orgA = mkdtempSync(path.join(tmpdir(), 'ah-qa-plan-a-'));
   orgB = mkdtempSync(path.join(tmpdir(), 'ah-qa-plan-b-'));
   __setSecretCryptoKeyFilePathForTests(path.join(orgA, 'key'));
+  setOrgsDbPathForTests(path.join(orgA, 'orgs.db'));
+  initOrgsDb();
 });
 
 beforeEach(() => {
@@ -348,6 +352,43 @@ describe('drafting', () => {
     agentTurn = () => void getStmts().deleteFinalizeQaPlansByProject.run('proj');
     const req = request();
     expect(await prepareFinalizeQaPlan(deps, req)).toMatchObject({ code: 'draft_removed' });
+    expect(family(req.runId)).toBeUndefined();
+  });
+
+  it.each(['resolves', 'rejects'])(
+    'leaves nothing behind when the project is deleted and the Git read then %s',
+    async (outcome) => {
+      let finish!: () => void;
+      const paused = new Promise<void>((resolve, reject) => {
+        finish = () => (outcome === 'resolves' ? resolve() : reject(new Error('bad object')));
+      });
+      runGit.mockImplementationOnce(async () => {
+        await paused;
+        return { stdout: `${BASE}\n`, stderr: '' };
+      });
+      const req = request();
+      const pending = prepareFinalizeQaPlan(deps, req);
+      await until(() => runGit.mock.calls.length === 1);
+      deleteProjectScopedRows(getStmts(), project);
+      finish();
+      expect(await pending).toMatchObject({ kind: 'failed', code: 'draft_removed' });
+      for (const table of ['finalize_qa_plans', 'qa_plans', 'sessions']) {
+        expect(getDb().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+      }
+      expect(handleChat).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves nothing behind when its caller also gives up on the deleted project', async () => {
+    runGit.mockImplementationOnce(() => new Promise(() => {}));
+    const req = request();
+    const ac = new AbortController();
+    const pending = prepareFinalizeQaPlan(deps, { ...req, signal: ac.signal });
+    pending.catch(() => {});
+    await until(() => runGit.mock.calls.length === 1);
+    getStmts().deleteFinalizeQaPlansByProject.run('proj');
+    ac.abort(new Error('cancelled'));
+    await expect(pending).rejects.toThrow('cancelled');
     expect(family(req.runId)).toBeUndefined();
   });
 

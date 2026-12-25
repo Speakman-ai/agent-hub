@@ -3,6 +3,8 @@
  * `FINALIZE_RUNNER_BACKEND=remote`, else DinD on this host.
  * `AGENT_HUB_PR_ENVIRONMENTS=off` leaves it unregistered (rows stay queued).
  */
+import type { DbHandle } from '../db.js';
+import { hubInstanceId } from '../hub-instance-id.js';
 import type { Project } from '../types.js';
 import { parseDeployConfig } from '../deploy/deploy-config.js';
 import { readDeployYamlAtCommit } from '../deploy/deployment-checkout.js';
@@ -35,8 +37,10 @@ export async function readPreviewConfigAtSha(
   project: Project,
   headSha: string,
   sourcePath?: string,
+  /** The org whose saved settings count; the active one when omitted. */
+  org?: DbHandle,
 ): Promise<PreviewConfig | null> {
-  const stored = await loadStoredDeployConfig(project.id);
+  const stored = await loadStoredDeployConfig(project.id, org);
   if (stored) return stored.preview;
   const at = await readDeployYamlAtCommit({ project, sha: headSha, sourcePath });
   return at.kind === 'present' ? parseDeployConfig(at.raw).preview : null;
@@ -47,7 +51,7 @@ export function resolveEnvironmentRunner(
 ): ManagedEnvironmentRunner {
   return resolveRunnerBackendKind(env) === 'remote'
     ? createRemoteEnvironmentRunner({ store: resolveBundleStore() })
-    : createLocalEnvironmentRunner({ env });
+    : createLocalEnvironmentRunner({ env, hubId: hubInstanceId });
 }
 
 export function registerPrEnvironmentRuntime(): RunnerPrEnvironmentRuntime | null {

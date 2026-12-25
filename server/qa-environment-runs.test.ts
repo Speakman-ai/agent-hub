@@ -4,8 +4,9 @@ import { tmpdir } from 'os';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb, getStmts, initDb } from './db.js';
+import { currentDbHandle, getDb, getStmts, initDb, openDbHandle } from './db.js';
 import { createQaEnvironmentService } from './finalize/qa-environment.js';
+import { createQaEnvironmentSlots } from './finalize/qa-environment-slots.js';
 import { createQaEnvironmentStore } from './finalize/qa-environment-store.js';
 import type {
   EnvironmentRunnerStatus,
@@ -16,8 +17,8 @@ import { evaluateQaAutoRerun } from './qa-auto-rerun.js';
 import { createQaEnvironment, listQaEnvironments } from './qa-environments.js';
 import {
   QA_ENVIRONMENT_RUN_IDLE_MS,
+  createQaEnvironmentRunRecovery,
   onQaEnvironmentRunTurnEnd,
-  reconcileQaEnvironmentRunsOnBoot,
   waitForQaRun,
 } from './qa-environment-runs.js';
 import { fileQaFindingCards } from './qa-findings.js';
@@ -27,6 +28,7 @@ import {
   qaEnvironmentRunAnswer,
   resolveSessionPreviewTarget,
   runEnvironmentPreviewStep,
+  unbindQaEnvironmentRun,
   type SessionPreviewTarget,
 } from './qa-run-preview-target.js';
 import { addQaCase, approveQaPlan, finishQaRun, recordQaResult, startQaRun } from './qa-status.js';
@@ -45,6 +47,7 @@ vi.mock('./preview/preview-react.js', async (importOriginal) => {
   return { ...actual, runPreviewReActStep: vi.fn(actual.runPreviewReActStep) };
 });
 
+const thisOrg = () => [{ orgId: 'a', handle: currentDbHandle(), error: null }];
 const SHA = 'c'.repeat(40);
 const ENV = 'env-1';
 const project: Project = {
@@ -94,7 +97,8 @@ beforeEach(() => {
         teardown: async () => ({ confirmed: true, detail: null }),
       }) as unknown as ManagedEnvironmentRunner,
     resolvers: {},
-    orgId: () => 'org',
+    orgId: 'org',
+    slots: createQaEnvironmentSlots({ live: () => [] }),
     log: () => {},
   });
   store.insert({
@@ -108,6 +112,7 @@ beforeEach(() => {
     source: 'preview',
     runnerKind: 'remote',
     runnerRef: 'ref',
+    waitingReason: null,
     createdAt: Date.now(),
     deadlineAt: Date.now() + 3_600_000,
   });
@@ -357,7 +362,9 @@ describe('ending an unattended run', () => {
     const { run } = await launch();
     const url = plan();
     const other = await launchQaRun(deps, url.plan, { startedBy: null, ownerUserId: null });
-    reconcileQaEnvironmentRunsOnBoot(deps);
+    // A new process has no binding for the run.
+    unbindQaEnvironmentRun(run.id, run.session_id);
+    createQaEnvironmentRunRecovery(deps, thisOrg)();
     expect(getStmts().getQaRun.get(run.id)!.status).toBe('failed');
     expect(other.ok && getStmts().getQaRun.get(other.run.id)!.status).toBe('running');
   });
@@ -403,6 +410,40 @@ describe('when the active organization changes', () => {
         expect(results.map((r) => r.verdict)).toEqual(['blocked', 'blocked']);
       }
     });
+  });
+
+  it('after a restart ends the runs of every org, whichever is active', async () => {
+    const own = currentDbHandle();
+    const { run } = await launch();
+    unbindQaEnvironmentRun(run.id, run.session_id);
+    const other = openDbHandle(mkdtempSync(path.join(tmpdir(), 'ah-qa-org-b-')));
+    expect(getDb()).toBe(own.db);
+    const orgs = (error: string | null) => [
+      { orgId: 'b', handle: other, error: null },
+      { orgId: 'broken', handle: null, error: 'disk I/O error' },
+      { orgId: 'a', handle: error ? null : own, error },
+    ];
+    vi.clearAllMocks();
+    let locked: string | null = 'locked';
+    initDb(path.dirname(other.db.name));
+    try {
+      const recover = createQaEnvironmentRunRecovery(deps, () => orgs(locked));
+      recover();
+      expect(own.stmts.getQaRun.get(run.id)!.status).toBe('running');
+      // Read again once the database can be opened.
+      locked = null;
+      recover();
+      expect(own.stmts.getQaRun.get(run.id)!.status).toBe('failed');
+      expect(own.stmts.listQaResultsByRun.all(run.id)).toMatchObject([
+        { verdict: 'blocked', actual: 'Agent Hub restarted before this case was tested.' },
+        { verdict: 'blocked' },
+      ]);
+      expect(getDb()).toBe(other.db);
+      // The active org's clients hear nothing about another org's run.
+      expect(deps.broadcast).not.toHaveBeenCalled();
+    } finally {
+      initDb(path.dirname(own.db.name));
+    }
   });
 
   it('refuses the launch when it changed while the runner answered, writing nothing', async () => {

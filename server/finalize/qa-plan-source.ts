@@ -121,11 +121,21 @@ class DraftFailure extends Error {
   }
 }
 
+/** Whether the family still has the draft `draftingId`; its project's deletion removes it. */
+function holdsDraft(db: Database.Database, familyId: string, draftingId: string): boolean {
+  return readFamily(db, familyId)?.drafting_session_id === draftingId;
+}
+
+const draftRemoved = () =>
+  new DraftFailure('draft_removed', 'The draft was removed while it was being written.');
+
 /** One family's decision in progress in this process. */
 interface Flight {
   outcome: Promise<FinalizeQaPlanOutcome>;
   waiters: number;
   abort: AbortController;
+  /** Names this flight's claim on the family row, once it has one. */
+  draftingId: string | null;
   /** Stops the drafting session, once there is one. */
   stop: (() => void) | null;
 }
@@ -337,7 +347,6 @@ async function draftAnswer(
   const idleMs = req.timing?.idleMs ?? FINALIZE_QA_DRAFT_IDLE_MS;
   const timeoutMs = req.timing?.timeoutMs ?? FINALIZE_QA_DRAFT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
-  const stillOurs = () => readFamily(org.db, familyId)?.drafting_session_id === sessionId;
 
   let ended: { failed: boolean; at: number; message: string | null } | null = null;
   const unsubscribe = finalizeTurnEndSubscriber.subscribe(sessionId, (outcome) => {
@@ -366,12 +375,7 @@ async function draftAnswer(
     let reminded = false;
     for (;;) {
       signal.throwIfAborted();
-      if (!stillOurs()) {
-        throw new DraftFailure(
-          'draft_removed',
-          'The draft was removed while it was being written.',
-        );
-      }
+      if (!holdsDraft(org.db, familyId, sessionId)) throw draftRemoved();
       const end = ended as { failed: boolean; at: number; message: string | null } | null;
       if (end?.failed) {
         throw new DraftFailure('agent_failed', 'The QA agent turn failed before drafting cases.');
@@ -451,14 +455,25 @@ async function decide(
     });
   }
 
+  // The row is the claim that this project still wants a plan: deleting the
+  // project deletes it. Taken before anything is awaited, and checked after.
+  const draftingId = randomUUID();
+  writeFamily(org.db, familyId, req, { status: 'drafting', drafting_session_id: draftingId });
+  flight.draftingId = draftingId;
+  const assertStillWanted = () => {
+    signal.throwIfAborted();
+    if (!holdsDraft(org.db, familyId, draftingId)) throw draftRemoved();
+  };
+
   let change: QaChange;
   try {
     change = await readQaChange({ ...req, runGit: deps.runGit });
   } catch (e) {
+    assertStillWanted();
     const detail = e instanceof Error ? e.message : String(e);
     throw new DraftFailure('change_unreadable', `The change could not be read: ${detail}`);
   }
-  signal.throwIfAborted();
+  assertStillWanted();
 
   const nothing = (reason: string, source: 'rule' | 'agent', draftingSessionId?: string) => {
     writeFamily(org.db, familyId, req, {
@@ -472,7 +487,8 @@ async function decide(
   };
   if (before?.status === 'nothing_to_test' && before.diff_fingerprint === change.fingerprint) {
     const source = before.source === 'rule' ? 'rule' : 'agent';
-    return { kind: 'nothing_to_test', reason: before.reason ?? '', source, reused: true };
+    const kept = nothing(before.reason ?? '', source, before.drafting_session_id ?? undefined);
+    return { ...kept, reused: true };
   }
   const rule = nothingToTestByRule(change);
   if (rule) return nothing(rule, 'rule');
@@ -491,8 +507,6 @@ async function decide(
     );
   }
 
-  const draftingId = randomUUID();
-  writeFamily(org.db, familyId, req, { status: 'drafting', drafting_session_id: draftingId });
   flight.stop = () => {
     deps.handleCancel?.(draftingId);
     archiveDraftingSession(org, deps.broadcast, draftingId);
@@ -547,6 +561,7 @@ function startFlight(
     outcome: Promise.resolve({ kind: 'failed', code: 'unexpected', error: '' }),
     waiters: 0,
     abort: new AbortController(),
+    draftingId: null,
     stop: null,
   };
   map.set(familyId, flight);
@@ -554,6 +569,9 @@ function startFlight(
     .catch((e: unknown): FinalizeQaPlanOutcome => {
       // An abandoned flight already recorded its end, and another may have begun.
       if (flight.abort.signal.aborted) throw e;
+      if (flight.draftingId && !holdsDraft(org.db, familyId, flight.draftingId)) {
+        e = draftRemoved();
+      }
       if (!(e instanceof DraftFailure)) console.error('[qa] preparing a Finalize plan failed:', e);
       const code = e instanceof DraftFailure ? e.code : 'unexpected';
       const error = e instanceof Error ? e.message : String(e);
@@ -588,10 +606,10 @@ function join(
         if (map.get(familyId) === flight) {
           map.delete(familyId);
           flight.abort.abort(signal!.reason);
-          if (flight.stop) {
+          if (flight.draftingId && holdsDraft(org.db, familyId, flight.draftingId)) {
             writeFamily(org.db, familyId, req, { status: 'failed', reason: 'Cancelled.' });
-            flight.stop();
           }
+          flight.stop?.();
         }
       }
       reject(signal!.reason);

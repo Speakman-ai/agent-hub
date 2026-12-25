@@ -15,7 +15,10 @@
  * and held fix turns (`desktop-runner/held-turns.ts`, wired in chat.ts and index.ts).
  */
 import type { BroadcastFn, FinalizeRunRow } from '../types.js';
-import type { FinalizePhaseDetail } from '../../shared/utils/finalizePhaseDetail.js';
+import {
+  parseFinalizePhaseDetail,
+  type FinalizePhaseDetail,
+} from '../../shared/utils/finalizePhaseDetail.js';
 import type { DesktopTurnSource } from '../desktop-runner/turn-policy.js';
 import { FINALIZE_SETTLED_STATUSES } from './terminal-statuses.js';
 
@@ -54,7 +57,9 @@ export function setFinalizeRunPhaseDetail(
     if (!run) return;
     const settled = FINALIZE_SETTLED_STATUSES.includes(run.status);
     // A run that ended has nothing left to wait for; its end reason still lands.
-    if (detail?.kind === 'waiting_for_machine' && settled) return;
+    const waits =
+      detail?.kind === 'waiting_for_machine' || detail?.kind === 'waiting_for_qa_environment';
+    if (waits && settled) return;
     if (!detail && !run.phase_detail) return;
     deps.stmts.updateFinalizeRunPhaseDetail.run(detail ? JSON.stringify(detail) : null, runId);
     // Clients refetch a settled run on its terminal event, which follows.
@@ -72,6 +77,28 @@ export function setFinalizeRunPhaseDetail(
       `[finalize-machine-wait] run=${runId}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+}
+
+/**
+ * Show on a run that its QA environment waits for a slot, or with null that it
+ * no longer does. Clearing leaves a detail some other step wrote alone.
+ */
+export function reportQaEnvironmentWait(
+  deps: FinalizeMachineWaitDeps,
+  runId: string,
+  wait: { reason: string; since: number } | null,
+): void {
+  if (wait) {
+    setFinalizeRunPhaseDetail(deps, runId, {
+      kind: 'waiting_for_qa_environment',
+      reason: wait.reason.replace(/\.$/, ''),
+      since: new Date(wait.since).toISOString(),
+    });
+    return;
+  }
+  const run = deps.stmts.getFinalizeRun.get(runId) as FinalizeRunRow | undefined;
+  if (parseFinalizePhaseDetail(run?.phase_detail)?.kind !== 'waiting_for_qa_environment') return;
+  setFinalizeRunPhaseDetail(deps, runId, null);
 }
 
 export function createFinalizePhaseDetailReporter(

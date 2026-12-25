@@ -22,7 +22,9 @@ export type QaEnvironmentStopReason =
   | 'deadline'
   | 'run_ended'
   | 'run_missing'
-  | 'session_archived';
+  | 'session_archived'
+  /** The process that ran its Finalize run is gone, and nothing resumes one. */
+  | 'hub_restarted';
 
 /** Why an environment has no live owner any more. */
 export type QaEnvironmentOwnerGone = Extract<
@@ -57,6 +59,11 @@ export interface QaEnvironment {
   /** Primary first. Empty when the app has one port. */
   ports: QaEnvironmentPort[];
   stopReason: QaEnvironmentStopReason | null;
+  /** Why it has not been launched yet, as a sentence. Null once it has a slot. */
+  waitingReason: string | null;
+  /** When it got its slot. Null while waiting, and for one that never launched. */
+  launchedAt: number | null;
+  /** Provisional until it is launched: waiting does not use up its time. */
   deadlineAt: number;
   cleanup: 'none' | 'pending' | 'done';
   cleanupAttempts: number;
@@ -80,6 +87,7 @@ export type NewQaEnvironment = Pick<
   | 'source'
   | 'runnerKind'
   | 'runnerRef'
+  | 'waitingReason'
   | 'deadlineAt'
   | 'createdAt'
 > & {
@@ -97,7 +105,8 @@ const COLUMNS = `
   stop_reason AS stopReason, deadline_at AS deadlineAt, cleanup,
   cleanup_attempts AS cleanupAttempts, cleanup_next_at AS cleanupNextAt,
   cleanup_error AS cleanupError, created_at AS createdAt, ready_at AS readyAt,
-  settled_at AS settledAt, ports AS portsJson, cleaned_up_at AS cleanedUpAt`;
+  settled_at AS settledAt, ports AS portsJson, cleaned_up_at AS cleanedUpAt,
+  waiting_reason AS waitingReason, launched_at AS launchedAt`;
 
 type Row = Omit<QaEnvironment, 'upstream' | 'ports'> & {
   portsJson: string | null;
@@ -151,11 +160,11 @@ export function createQaEnvironmentStore(db: Database.Database) {
         `INSERT INTO finalize_qa_environments
            (id, run_id, session_id, project_id, org_id, head_sha, attempt, source, runner_kind,
             runner_ref, status, detail, stop_reason, deadline_at, cleanup, created_at,
-            settled_at, cleaned_up_at, ports)
+            settled_at, cleaned_up_at, ports, waiting_reason, launched_at)
          VALUES
            (@id, @runId, @sessionId, @projectId, @orgId, @headSha, @attempt, @source, @runnerKind,
             @runnerRef, @status, @detail, @stopReason, @deadlineAt, @cleanup, @createdAt,
-            @endedAt, @endedAt, @ports)`,
+            @endedAt, @endedAt, @ports, @waitingReason, NULL)`,
       ).run({
         ...rest,
         ports: ports.length ? JSON.stringify(ports) : null,
@@ -169,6 +178,61 @@ export function createQaEnvironmentStore(db: Database.Database) {
         cleanup: notStarted ? 'done' : 'none',
         endedAt: notStarted ? env.createdAt : null,
       });
+    },
+
+    setWaiting(id: string, reason: string): void {
+      db.prepare(
+        `UPDATE finalize_qa_environments SET waiting_reason = ?
+          WHERE id = ? AND waiting_reason IS NOT NULL AND cleanup = 'none'`,
+      ).run(reason, id);
+    },
+
+    /** Take the slot. False when the environment ended while it waited. */
+    markLaunched(id: string, now: number, deadlineAt: number): boolean {
+      const res = db
+        .prepare(
+          `UPDATE finalize_qa_environments
+              SET waiting_reason = NULL, launched_at = ?, deadline_at = ?
+            WHERE id = ? AND waiting_reason IS NOT NULL AND cleanup = 'none'`,
+        )
+        .run(now, deadlineAt, id);
+      return res.changes === 1;
+    },
+
+    /** End one that was never launched, so there is nothing to tear down. */
+    endWaiting(args: {
+      id: string;
+      status: 'lost' | 'stopped';
+      detail: string | null;
+      reason: QaEnvironmentStopReason;
+      now: number;
+    }): boolean {
+      const res = db
+        .prepare(
+          `UPDATE finalize_qa_environments
+              SET status = @status, detail = @detail, stop_reason = @reason, settled_at = @now,
+                  waiting_reason = NULL, cleanup = 'done', cleaned_up_at = @now
+            WHERE id = @id AND waiting_reason IS NOT NULL AND cleanup = 'none'`,
+        )
+        .run(args);
+      return res.changes === 1;
+    },
+
+    /**
+     * Projects of the environments holding a slot, one entry each. One whose
+     * teardown is not confirmed still counts, until `expiredBefore` passes its
+     * deadline: by then its container has ended itself, and a runner that will
+     * never answer again must not block the project for good.
+     */
+    listSlotHolders(expiredBefore: number): string[] {
+      return (
+        db
+          .prepare(
+            `SELECT project_id AS projectId FROM finalize_qa_environments
+              WHERE cleanup != 'done' AND waiting_reason IS NULL AND deadline_at > ?`,
+          )
+          .all(expiredBefore) as Array<{ projectId: string }>
+      ).map((r) => r.projectId);
     },
 
     markStarting(id: string): void {

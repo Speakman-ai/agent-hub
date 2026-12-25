@@ -36,21 +36,27 @@ import {
   type EnvironmentBringupResult,
   type EnvironmentExec,
   type EnvironmentExecResult,
+  type EnvironmentLimits,
   type EnvironmentPhase,
   type EnvironmentWaitContext,
 } from './runner-environment-common.js';
 
 export {
   DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS,
+  DEFAULT_ENVIRONMENT_MAX_LIFETIME_MS,
   DEFAULT_ENVIRONMENT_PHASE_DEADLINE_MS,
   ENVIRONMENT_GATEWAY_PORT,
+  PR_HUB_CONTACT_TIMEOUT_MS,
+  QA_HUB_CONTACT_TIMEOUT_MS,
   READY_MARKER_FAILED,
+  containerLifetimeSeconds,
   shellQuote,
 } from './runner-environment-common.js';
 export type {
   EnvironmentBringupResult,
   EnvironmentExec,
   EnvironmentExecResult,
+  EnvironmentLimits,
   EnvironmentPhase,
 } from './runner-environment-common.js';
 export type { DevServerEnvironmentSpec } from './runner-environment-dev-server.js';
@@ -76,7 +82,7 @@ const MARKER_ATTEMPTS = 3;
  * queued by, or running on, agents from before dev-server environments carry
  * exactly this shape.
  */
-export interface ComposeEnvironmentSpec {
+export interface ComposeEnvironmentSpec extends EnvironmentLimits {
   kind?: undefined;
   /** Compose project name, `pr-<n>`. */
   composeProject: string;

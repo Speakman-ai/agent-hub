@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { prepareDeploymentCheckout } from '../deploy/deployment-checkout.js';
+import { currentDbHandle } from '../db.js';
 import { probePreviewConfigAtSha } from '../preview/pr-environment-config.js';
 import type { Project } from '../types.js';
 import { QaEnvironmentConfigError } from './qa-environment.js';
@@ -97,7 +98,11 @@ it('fleet: the bundle carries the commit and none of the edits', async () => {
 });
 
 it('reads the preview config at the commit, which the project workspace does not have', async () => {
-  const plan = await resolvePreviewQaPlan({ project, sourcePath: session, headSha: sha });
+  const plan = await resolvePreviewQaPlan(currentDbHandle(), {
+    project,
+    sourcePath: session,
+    headSha: sha,
+  });
   expect(plan).toEqual({
     spec: {
       composeProject: `qa-${sha.slice(0, 12)}`,
@@ -117,7 +122,8 @@ it('reads the preview config at the commit, which the project workspace does not
 });
 
 it('separates a bad config from a commit that cannot be read', async () => {
-  const plan = (headSha: string) => resolvePreviewQaPlan({ project, sourcePath: session, headSha });
+  const plan = (headSha: string) =>
+    resolvePreviewQaPlan(currentDbHandle(), { project, sourcePath: session, headSha });
   const invalid = commit({ '.agent-hub/deploy.yaml': 'version: 1\npreview: {port: nope}\n' });
   await expect(plan(invalid)).rejects.toBeInstanceOf(QaEnvironmentConfigError);
   const secret = commit({

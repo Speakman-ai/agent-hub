@@ -6,7 +6,7 @@ import config from './config.js';
 import { normalizeKanbanTitle } from './kanban-title.js';
 import { ensureProjectTransferTables } from './project-transfer-schema.js';
 import { assertSafeTestDataDir } from './db-safety.js';
-import { registerCheckpointDb } from './db-checkpoint.js';
+import { registerCheckpointDb, unregisterCheckpointDb } from './db-checkpoint.js';
 import {
   VERIFICATION_EVIDENCE_TABLE_SQL,
   migrateVerificationEvidenceResultCheck,
@@ -58,7 +58,7 @@ import { DEPLOYMENT_SCHEMA } from './deploy/deployment-schema.js';
 import { GITHUB_PR_MERGES_SCHEMA } from './github-pr-merges-schema.js';
 import {
   FINALIZE_QA_ENVIRONMENTS_SCHEMA,
-  migrateFinalizeQaEnvironmentsPorts,
+  migrateFinalizeQaEnvironmentsColumns,
 } from './finalize/qa-environment-schema.js';
 import {
   CORRECTION_CHECKS_SCHEMA,
@@ -114,7 +114,12 @@ import { configureDbInstrumentation, instrumentStmts } from './db-instrumentatio
 import { reconcileSchema } from './schema-reconcile.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
-import { initRumEventsDb, migrateLegacyRumEventsFromPrimary } from './replays/rum-events-db.js';
+import {
+  getRumEventsDbIfPresent,
+  initRumEventsDb,
+  migrateLegacyRumEventsFromPrimary,
+  setCurrentRumEventsDb,
+} from './replays/rum-events-db.js';
 import { DEFAULT_TICKETS_AT_ONCE } from '../shared/utils/epicConcurrency.js';
 
 let db: Database.Database | undefined;
@@ -4926,7 +4931,7 @@ function initDb(dataDir: string): void {
   migratePrEnvironmentsSourceCheck(db);
   migratePrEnvironmentsUsageColumns(db);
   db.exec(FINALIZE_QA_ENVIRONMENTS_SCHEMA);
-  migrateFinalizeQaEnvironmentsPorts(db);
+  migrateFinalizeQaEnvironmentsColumns(db);
   // Share links / password for PR environment ingress, and the PR comment
   // that carries the environment URL.
   db.exec(PR_ENVIRONMENT_SHARE_SCHEMA);
@@ -10126,6 +10131,33 @@ export function withDbHandle<T>(handle: DbHandle, fn: () => T): T {
   } finally {
     db = previous.db;
     stmts = previous.stmts;
+  }
+}
+
+/**
+ * The handle of the database in `dataDir`, opened if needed, without making it
+ * the active one.
+ */
+export function openDbHandle(dataDir: string): DbHandle {
+  const cached = dbRegistry.get(dataDir);
+  if (cached) return cached;
+  const previous = { db, stmts };
+  const previousRum = getRumEventsDbIfPresent();
+  try {
+    initDb(dataDir);
+    return currentDbHandle();
+  } catch (err) {
+    // A half-opened file must not stay enrolled for checkpoints; the caller
+    // may try again every minute.
+    if (db && db !== previous.db) {
+      unregisterCheckpointDb(db);
+      db.close();
+    }
+    throw err;
+  } finally {
+    db = previous.db;
+    stmts = previous.stmts;
+    setCurrentRumEventsDb(previousRum);
   }
 }
 

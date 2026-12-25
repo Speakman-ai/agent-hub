@@ -54,6 +54,18 @@ describe('describeFinalizePhaseDetail', () => {
     ).toBe('Automated turns are turned off on Ryans-MBP');
   });
 
+  it('says which limit a QA environment waits on, while the run works', () => {
+    const detail = {
+      kind: 'waiting_for_qa_environment',
+      reason: 'Waiting for a QA environment slot: this project already has 5 of at most 5',
+      since: '2026-12-04T10:00:00.000Z',
+    };
+    expect(parseFinalizePhaseDetail(JSON.stringify(detail))).toEqual(detail);
+    expect(parseFinalizePhaseDetail({ ...detail, reason: '' })).toBeNull();
+    expect(describeFinalizePhaseDetail(detail, 'running')).toBe(detail.reason);
+    expect(describeFinalizePhaseDetail(detail, 'cancelled')).toBeNull();
+  });
+
   it('is null without a detail', () => {
     expect(describeFinalizePhaseDetail(null, 'reviewing')).toBeNull();
   });

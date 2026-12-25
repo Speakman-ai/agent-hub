@@ -28,6 +28,7 @@ import {
   RUNNER_NOT_ANSWERING,
   shellQuote,
   type EnvironmentBringupResult,
+  type EnvironmentLimits,
   type EnvironmentPhase,
   type EnvironmentWaitContext,
 } from './runner-environment-common.js';
@@ -37,7 +38,7 @@ export interface DevServerEnvironmentPort {
   label: string;
 }
 
-export interface DevServerEnvironmentSpec {
+export interface DevServerEnvironmentSpec extends EnvironmentLimits {
   kind: 'dev_server';
   /** Default compose project name in the container. */
   composeProject: string;

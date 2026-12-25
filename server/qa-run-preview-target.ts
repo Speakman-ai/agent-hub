@@ -49,6 +49,11 @@ export function qaEnvironmentRunDb(id: string): DbHandle {
   return runDbs.get(id) ?? currentDbHandle();
 }
 
+/** Whether this process launched the run and has not seen it end. */
+export function isQaEnvironmentRunBound(runId: string): boolean {
+  return runDbs.has(runId);
+}
+
 type EnvironmentReader = Pick<QaEnvironmentService, 'get' | 'status' | 'upstream' | 'logs'>;
 
 /** Why the environment cannot be tested right now, or null when it is ready. */

@@ -192,6 +192,13 @@ export interface JobContainerOptions {
    * this; Finalize and deploy jobs accept no inbound traffic.
    */
   publish?: Array<{ containerPort: number; hostIp?: string }>;
+  /**
+   * The container ends itself after this long, with nobody's help. Only
+   * environment containers set it: they outlive the call that started them.
+   */
+  maxLifetimeSeconds?: number;
+  /** Create the graph volume with these labels before the container does. */
+  graphVolumeLabels?: Record<string, string>;
 }
 
 export interface ExecJobStepOptions {
@@ -256,8 +263,30 @@ export function buildStartJobContainerArgv(opts: JobContainerOptions): string[] 
   });
   pushEnvArgs(args, env);
 
-  args.push(opts.image, '/usr/local/bin/runner-entrypoint.sh', 'daemon');
+  // With an init as PID 1 the kill below always lands: PID 1 itself ignores
+  // signals from inside its container, and some `timeout`s exec the command.
+  if (opts.maxLifetimeSeconds !== undefined) args.push('--init');
+  args.push(opts.image);
+  if (opts.maxLifetimeSeconds !== undefined) {
+    // The image's entrypoint execs commands it does not know.
+    args.push('timeout', '-s', 'KILL', String(Math.max(1, Math.ceil(opts.maxLifetimeSeconds))));
+  }
+  args.push('/usr/local/bin/runner-entrypoint.sh', 'daemon');
   return ['docker', ...args];
+}
+
+/** Build argv that creates the graph volume with labels; `docker run -v` cannot label one. */
+export function buildCreateGraphVolumeArgv(
+  containerName: string,
+  labels: Record<string, string>,
+): string[] {
+  return [
+    'docker',
+    'volume',
+    'create',
+    ...Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]),
+    sanitizeVolumeName(containerName),
+  ];
 }
 
 /** Env var every Finalize step sees: the directory its JUnit XML goes in. */

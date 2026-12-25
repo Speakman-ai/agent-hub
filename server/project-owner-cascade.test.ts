@@ -35,6 +35,7 @@ vi.mock('./deploy/deployment-env-secrets-store.js', () => ({
   deleteAllEnvironmentSecretsForProject: secretStores.deleteAllEnvironmentSecretsForProject,
 }));
 
+import { getDb } from './db.js';
 import { cascadeDeleteUserPrivateProjects } from './project-owner-cascade.js';
 import { resolveProjectSkillsDir } from './project-skill-paths.js';
 import type { Project, Stmts } from './types.js';
@@ -202,6 +203,27 @@ describe('cascadeDeleteUserPrivateProjects', () => {
     } finally {
       consoleErr.mockRestore();
     }
+  });
+
+  it('gives up the claim on the project’s PR environments, so the sweep removes them', () => {
+    const insert = getDb().prepare(
+      `INSERT INTO pr_environments
+         (id, project_id, source, pr_number, head_sha, status, created_at, updated_at)
+       VALUES (?, ?, 'native', 1, 'x', 'ready', 1, 1)`,
+    );
+    insert.run('env-gone', 'cascade-gone');
+    insert.run('env-kept', 'cascade-kept');
+    const projects = [
+      makeProject({ id: 'cascade-gone', visibility: 'private', ownerUserId: 'u1' }),
+    ];
+    cascadeDeleteUserPrivateProjects(
+      { stmts: makeStmts(), getProjects: () => projects, saveProjects: vi.fn() },
+      'u1',
+    );
+    const status = (id: string) =>
+      getDb().prepare('SELECT status FROM pr_environments WHERE id = ?').get(id);
+    expect(status('env-gone')).toEqual({ status: 'stopped' });
+    expect(status('env-kept')).toEqual({ status: 'ready' });
   });
 
   it('does not remove a project when member ACL cleanup fails', () => {

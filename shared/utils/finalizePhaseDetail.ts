@@ -64,6 +64,14 @@ export type FinalizePhaseDetail =
       /** ISO time the wait gives up; null when unknown. */
       expiresAt: string | null;
     }
+  /** Too many QA environments are live; the run's own waits for a slot. */
+  | {
+      kind: 'waiting_for_qa_environment';
+      /** Which limit holds it up, as a sentence without its full stop. */
+      reason: string;
+      /** ISO time the wait started. */
+      since: string;
+    }
   /** The machine did not reconnect before the hold ran out. */
   | { kind: 'machine_hold_expired'; machine: string }
   /** Automated turns are switched off in the desktop app on the machine. */
@@ -112,6 +120,7 @@ export type FinalizePhaseDetail =
 
 const KINDS = new Set([
   'waiting_for_machine',
+  'waiting_for_qa_environment',
   'machine_hold_expired',
   'machine_automation_off',
   'review_engine_unavailable',
@@ -154,6 +163,11 @@ export function parseFinalizePhaseDetail(raw: unknown): FinalizePhaseDetail | nu
   if (typeof r.kind !== 'string' || !KINDS.has(r.kind)) return null;
   if (r.kind === 'review_retry_wait' || r.kind === 'review_model_unavailable') {
     return parseReviewerProviderDetail(r);
+  }
+  if (r.kind === 'waiting_for_qa_environment') {
+    const reason = str(r.reason, 300);
+    const since = str(r.since, 64);
+    return reason && since ? { kind: r.kind, reason, since } : null;
   }
   const machine = str(r.machine, 255);
   if (!machine) return null;
@@ -231,6 +245,8 @@ export function describeFinalizePhaseDetail(raw: unknown, status?: string | null
     case 'waiting_for_machine':
       if (status && SETTLED_STATUSES.has(status)) return null;
       return `Waiting for ${detail.machine} to reconnect`;
+    case 'waiting_for_qa_environment':
+      return status && SETTLED_STATUSES.has(status) ? null : detail.reason;
     case 'machine_hold_expired':
       return `${detail.machine} did not reconnect in time`;
     case 'machine_automation_off':

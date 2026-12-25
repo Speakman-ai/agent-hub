@@ -2,6 +2,9 @@
  * Boots, tracks and removes the isolated environment a Finalize QA run tests:
  * the project's own stack at exactly one commit, in a container of its own.
  *
+ * The number of live environments is limited (qa-environment-slots.ts). One over
+ * the limit stays `pending` with a `waitingReason`, and has created nothing yet.
+ *
  * One environment exists per (run, commit, attempt). Its row is written with a
  * hard deadline and the runner ref before anything starts, and it stays owed a
  * teardown until the runner confirms the container, volume and checkout are
@@ -29,10 +32,12 @@ import type {
   QaEnvironmentStore,
 } from './qa-environment-store.js';
 import {
+  QA_HUB_CONTACT_TIMEOUT_MS,
   environmentBringupLimitMs,
   isInfrastructureBringupError,
   type RunnerEnvironmentSpec,
 } from './runner-environment.js';
+import type { QaEnvironmentSlots } from './qa-environment-slots.js';
 import { DEFAULT_RUNNER_CLASS } from './runner-images.js';
 
 export type {
@@ -112,6 +117,8 @@ export interface QaEnvironmentStartInput {
   attempt?: number;
   /** `finalizeQa.timeoutMinutes`: how long the QA run may use the environment. */
   qaTimeoutMinutes: number;
+  /** Aborting it stops the environment, also while it waits for a slot. */
+  signal?: AbortSignal;
 }
 
 export interface QaEnvironmentServiceDeps {
@@ -120,7 +127,14 @@ export interface QaEnvironmentServiceDeps {
   runner: (kind?: 'local' | 'remote') => ManagedEnvironmentRunner;
   /** Plan resolver per config kind. A kind without one is refused. */
   resolvers: Partial<Record<FinalizeQaEnvironmentSource, QaEnvironmentPlanResolver>>;
-  orgId: () => string;
+  /** The org whose database `store` is. */
+  orgId: string;
+  slots: QaEnvironmentSlots;
+  /**
+   * An environment began to wait for a slot, waits for another reason, or (null)
+   * stopped waiting: launched, ended, or given up.
+   */
+  onWait?: (env: QaEnvironment, reason: string | null) => void;
   now?: () => number;
   pollMs?: number;
   launchSettleMs?: number;
@@ -130,7 +144,8 @@ export interface QaEnvironmentServiceDeps {
 
 export interface QaEnvironmentService {
   /**
-   * Record an environment and start it in the background. Returns the existing
+   * Record an environment and start it in the background, or once it gets a
+   * slot (`waitingReason` says so until then). Returns the existing
    * one when (run, commit, attempt) was already started. A config that cannot
    * boot comes back as `failed`; it does not throw.
    */
@@ -162,21 +177,28 @@ export interface QaEnvironmentService {
 }
 
 /**
- * Upper bound for queueing, every bring-up phase at its own limit, the health
- * wait and the QA run.
+ * How long the machine running the environment lets it live, from when it takes
+ * the job: every bring-up phase at its own limit, the health wait, the QA run
+ * and some slack.
  */
+export function qaEnvironmentMaxLifetimeMs(args: {
+  spec: RunnerEnvironmentSpec;
+  qaTimeoutMinutes: number;
+}): number {
+  return (
+    environmentBringupLimitMs(args.spec) +
+    args.qaTimeoutMinutes * MINUTE_MS +
+    QA_ENVIRONMENT_DEADLINE_SLACK_MS
+  );
+}
+
+/** The Hub's own deadline: the lifetime above after the longest wait for a runner. */
 export function qaEnvironmentDeadline(args: {
   now: number;
   spec: RunnerEnvironmentSpec;
   qaTimeoutMinutes: number;
 }): number {
-  return (
-    args.now +
-    QA_ENVIRONMENT_QUEUE_TIMEOUT_MS +
-    environmentBringupLimitMs(args.spec) +
-    args.qaTimeoutMinutes * MINUTE_MS +
-    QA_ENVIRONMENT_DEADLINE_SLACK_MS
-  );
+  return args.now + QA_ENVIRONMENT_QUEUE_TIMEOUT_MS + qaEnvironmentMaxLifetimeMs(args);
 }
 
 export function cleanupBackoffMs(attempts: number): number {
@@ -218,7 +240,7 @@ async function within<T, F>(work: Promise<T>, ms: number, fallback: F): Promise<
 }
 
 export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEnvironmentService {
-  const { store } = deps;
+  const { store, slots } = deps;
   const now = deps.now ?? Date.now;
   const pollMs = deps.pollMs ?? POLL_MS;
   const launchSettleMs = deps.launchSettleMs ?? LAUNCH_SETTLE_MS;
@@ -228,6 +250,8 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
   /** `runner.start` calls of this process that have not returned. */
   const launches = new Map<string, { abort: AbortController; done: Promise<void> }>();
   const creating = new Map<string, Promise<QaEnvironment>>();
+  /** Created by this process. The Finalize run of any other died with its Hub. */
+  const own = new Set<string>();
   const teardowns = new Map<string, Promise<void>>();
 
   const logLines = (id: string): string[] => store.readLog(id).split('\n').slice(0, -1);
@@ -263,7 +287,14 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
           label: `qa-${env.headSha.slice(0, 12)}`,
           headSha: env.headSha,
           sourcePath: input.sourcePath,
-          spec: plan.spec,
+          spec: {
+            ...plan.spec,
+            maxLifetimeMs: qaEnvironmentMaxLifetimeMs({
+              spec: plan.spec,
+              qaTimeoutMinutes: input.qaTimeoutMinutes,
+            }),
+            hubContactTimeoutMs: QA_HUB_CONTACT_TIMEOUT_MS,
+          },
           env: plan.env,
           // Short-lived and replaceable, so Spot capacity is fine.
           runnerClass: DEFAULT_RUNNER_CLASS,
@@ -279,6 +310,75 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
       if (store.get(env.id)?.cleanup === 'pending') void runTeardown(env.id);
     })();
     launches.set(env.id, { abort, done });
+  }
+
+  /** The reason last passed to `onWait`, per waiting environment. */
+  const shownWaits = new Map<string, string>();
+
+  function showWait(id: string, reason: string | null): void {
+    if ((shownWaits.get(id) ?? null) === reason) return;
+    if (reason === null) shownWaits.delete(id);
+    else shownWaits.set(id, reason);
+    try {
+      deps.onWait?.(mustGet(id), reason);
+    } catch (err) {
+      warn(`could not report that ${id} waits: ${message(err)}`);
+    }
+  }
+
+  /** Launch now or when a slot is free. */
+  function requestSlot(
+    env: QaEnvironment,
+    plan: QaEnvironmentPlan,
+    input: QaEnvironmentStartInput,
+  ) {
+    slots.request({
+      id: env.id,
+      orgId: env.orgId,
+      projectId: env.projectId,
+      wait: (reason) => {
+        store.setWaiting(env.id, reason);
+        showWait(env.id, reason);
+      },
+      admit: () => {
+        const gone = store.ownerGone(env.runId, env.sessionId);
+        if (gone) return void endWaiting(env.id, 'stopped', gone, null);
+        // The slot may have come free after the wait was over.
+        if (expireWait(env)) return;
+        const at = now();
+        const deadlineAt = qaEnvironmentDeadline({
+          now: at,
+          spec: plan.spec,
+          qaTimeoutMinutes: input.qaTimeoutMinutes,
+        });
+        if (!store.markLaunched(env.id, at, deadlineAt)) return;
+        showWait(env.id, null);
+        launch(mustGet(env.id), plan, input);
+      },
+    });
+  }
+
+  /** End one that has waited too long for a slot. False while it may still wait. */
+  function expireWait(env: QaEnvironment): boolean {
+    const { waitMs } = slots.limits();
+    if (now() - env.createdAt < waitMs) return false;
+    const minutes = Math.round(waitMs / MINUTE_MS);
+    const detail = `No QA environment slot was free within ${minutes} minutes.`;
+    endWaiting(env.id, 'lost', 'infrastructure_lost', detail);
+    return true;
+  }
+
+  /** End one that waits for a slot. False when it was launched or ended already. */
+  function endWaiting(
+    id: string,
+    status: 'lost' | 'stopped',
+    reason: QaEnvironmentStopReason,
+    detail: string | null,
+  ): boolean {
+    slots.cancel(id);
+    const ended = store.endWaiting({ id, status, reason, detail, now: now() });
+    if (ended) showWait(id, null);
+    return ended;
   }
 
   /** End a live environment and begin its teardown in the background. */
@@ -341,8 +441,10 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
         confirmed: false,
         detail: 'the teardown did not finish in time',
       });
-      if (result.confirmed) store.cleanupDone(id, now());
-      else retry(result.detail ?? 'not confirmed');
+      if (result.confirmed) {
+        store.cleanupDone(id, now());
+        slots.pump();
+      } else retry(result.detail ?? 'not confirmed');
     } catch (err) {
       retry(message(err));
     }
@@ -353,6 +455,10 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
     // While `start` is in flight the runner does not know the ref yet and
     // would call it lost.
     if (!env || env.cleanup !== 'none' || launches.has(id)) return;
+    if (env.waitingReason !== null) {
+      if (!expireWait(env)) slots.pump();
+      return;
+    }
     let st: EnvironmentRunnerStatus;
     try {
       st = await deps.runner(env.runnerKind).status(env.runnerRef);
@@ -364,7 +470,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
     await saveLogs(env);
     switch (st.state) {
       case 'pending':
-        if (now() - env.createdAt > QA_ENVIRONMENT_QUEUE_TIMEOUT_MS) {
+        if (now() - (env.launchedAt ?? env.createdAt) > QA_ENVIRONMENT_QUEUE_TIMEOUT_MS) {
           const minutes = QA_ENVIRONMENT_QUEUE_TIMEOUT_MS / MINUTE_MS;
           end(id, 'lost', 'infrastructure_lost', `No runner was free within ${minutes} minutes.`);
         }
@@ -424,7 +530,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
       runId: input.runId,
       sessionId: input.sessionId,
       projectId: input.project.id,
-      orgId: deps.orgId(),
+      orgId: deps.orgId,
       headSha: input.headSha,
       attempt,
       source: input.environment,
@@ -432,26 +538,29 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
       runnerRef: runner.allocateRef(`qa-${id}`),
       ports: plan?.ports,
       createdAt,
-      deadlineAt: plan
-        ? qaEnvironmentDeadline({
-            now: createdAt,
-            spec: plan.spec,
-            qaTimeoutMinutes: input.qaTimeoutMinutes,
-          })
-        : createdAt,
+      waitingReason: plan ? 'Waiting for a QA environment slot.' : null,
+      deadlineAt: createdAt,
       notStarted,
     });
-    const env = mustGet(id);
-    if (plan) launch(env, plan, input);
-    return env;
+    own.add(id);
+    if (plan) {
+      requestSlot(mustGet(id), plan, input);
+      const { signal } = input;
+      const onAbort = () => void stop(id, 'cancelled');
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+    }
+    return mustGet(id);
   }
 
   async function stop(
     id: string,
     reason: QaEnvironmentStopReason = 'qa_finished',
   ): Promise<QaEnvironment | null> {
-    store.end({ id, status: 'stopped', reason, detail: null, now: now() });
-    await runTeardown(id);
+    if (!endWaiting(id, 'stopped', reason, null)) {
+      store.end({ id, status: 'stopped', reason, detail: null, now: now() });
+      await runTeardown(id);
+    }
     return store.get(id);
   }
 
@@ -460,10 +569,11 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
       if ((env.cleanupNextAt ?? 0) <= now()) await runTeardown(env.id);
       return;
     }
-    const gone = store.ownerGone(env.runId, env.sessionId);
+    const gone =
+      store.ownerGone(env.runId, env.sessionId) ?? (own.has(env.id) ? null : 'hub_restarted');
     if (gone) {
       await stop(env.id, gone);
-    } else if (now() >= env.deadlineAt) {
+    } else if (env.waitingReason === null && now() >= env.deadlineAt) {
       if (env.status === 'ready') {
         end(env.id, 'stopped', 'deadline', 'The environment reached its deadline.');
       } else {
@@ -485,6 +595,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
         }),
       ),
     );
+    slots.pump();
   }
 
   return {

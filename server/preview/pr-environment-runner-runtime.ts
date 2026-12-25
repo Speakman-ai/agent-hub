@@ -16,7 +16,12 @@
 import { randomUUID } from 'crypto';
 import type { Project } from '../types.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
-import type { ComposeEnvironmentSpec } from '../finalize/runner-environment.js';
+import {
+  DEFAULT_ENVIRONMENT_MAX_LIFETIME_MS,
+  PR_HUB_CONTACT_TIMEOUT_MS,
+  type ComposeEnvironmentSpec,
+} from '../finalize/runner-environment.js';
+import { resolvePrEnvironmentLimits } from './pr-environment-limits.js';
 import type {
   PrEnvironmentDto,
   PrEnvironmentReporter,
@@ -112,6 +117,18 @@ export function previewToComposeSpec(
     healthTimeoutMs: preview.healthTimeoutMinutes * 60_000,
     steps: preview.steps.map((s) => ({ name: s.name, run: s.run })),
   };
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * Hard limit for one build of a PR environment, enforced where it runs. The Hub
+ * stops it at the project's max lifetime, and only a new build extends that, so
+ * a day more is only reached when the Hub did not.
+ */
+export function prEnvironmentMaxLifetimeMs(project: Project): number {
+  const { maxLifetimeDays } = resolvePrEnvironmentLimits(project);
+  return maxLifetimeDays > 0 ? (maxLifetimeDays + 1) * DAY_MS : DEFAULT_ENVIRONMENT_MAX_LIFETIME_MS;
 }
 
 export function createRunnerPrEnvironmentRuntime(
@@ -273,7 +290,11 @@ export function createRunnerPrEnvironmentRuntime(
         reporter.failed(message(err));
         return;
       }
-      const spec = previewToEnvironmentSpec(preview, env.prNumber);
+      const spec = {
+        ...previewToEnvironmentSpec(preview, env.prNumber),
+        maxLifetimeMs: prEnvironmentMaxLifetimeMs(project),
+        hubContactTimeoutMs: PR_HUB_CONTACT_TIMEOUT_MS,
+      };
       reporter.log(
         `Starting on the ${runner.kind} runner (compose project ${spec.composeProject})`,
       );
