@@ -119,6 +119,7 @@ describe('SESSION_STATE_META', () => {
     expect(SESSION_STATE_META.waiting_for_user_input.icon).toBe('MessageCircleQuestion');
     expect(SESSION_STATE_META.working.icon).toBe('Loader2');
     expect(SESSION_STATE_META.running_tests.icon).toBe('FlaskConical');
+    expect(SESSION_STATE_META.running_qa.label).toBe('Running QA');
     expect(SESSION_STATE_META.reviewing.icon).toBe('ScanEye');
     expect(SESSION_STATE_META.pending_checks.icon).toBe('Clock');
     expect(SESSION_STATE_META.pending_push.icon).toBe('ArrowUpCircle');
@@ -517,5 +518,24 @@ describe('running workers', () => {
       state: 'working',
       has_running_workers: true,
     });
+  });
+});
+
+describe('a session whose Finalize run is in QA', () => {
+  it('reads as running QA from the payload, the live map and the server signals alike', () => {
+    expect(resolveSessionState({ finalizeStatus: 'running', finalizePhase: 'qa' })).toBe(
+      'running_qa',
+    );
+    expect(resolveSessionState({ finalizeStatus: 'running', finalizePhase: 'tasks' })).toBe(
+      'running_tests',
+    );
+    // A fix turn after QA still waits on the agent.
+    expect(resolveSessionState({ finalizeStatus: 'dispatching', finalizePhase: 'qa' })).toBe(
+      'pending_checks',
+    );
+    const map = reseedFinalizeStatusFromSessions({}, [
+      { id: 's', finalize_status: 'running', finalize_phase: 'qa' },
+    ]);
+    expect(resolveSessionState({ finalizeStatus: map.s })).toBe('running_qa');
   });
 });

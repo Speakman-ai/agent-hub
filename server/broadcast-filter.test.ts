@@ -445,3 +445,28 @@ describe('bell inbox events', () => {
     });
   }
 });
+
+describe('finalize_qa_progress', () => {
+  const event = { type: 'finalize_qa_progress', run_id: 'r', session_id: 's1', progress: {} };
+  // Two users who both see the project.
+  const deps = makeDeps({
+    resolveProjectId: () => 'p1',
+    findProject: () => makeProject({ visibility: 'shared' }),
+    getSessionOwner: (id) => (id === 's1' ? 'ana' : null),
+  });
+  const seenBy = (userId: string, role: WsVisibilityStamp['role'] = 'User', data = event) =>
+    shouldDeliverBroadcast(data, { userId, role }, deps);
+
+  it('reaches the session owner and org admins, as the REST read does', () => {
+    expect(seenBy('ana')).toBe(true);
+    expect(seenBy('admin', 'Admin')).toBe(true);
+  });
+
+  it('does not reach another user of the same project', () => {
+    expect(seenBy('ben')).toBe(false);
+  });
+
+  it('is dropped when it names no session', () => {
+    expect(seenBy('ana', 'User', { ...event, session_id: null as never })).toBe(false);
+  });
+});

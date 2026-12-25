@@ -17,6 +17,7 @@ export function deriveSessionState(session: any, signals: any = {}) {
   const hasRunningBackgroundShell = session.state === 'waiting_on_background';
   const derived = resolveSessionState({
     finalizeStatus,
+    finalizePhase: liveFinalize == null ? (session.finalize_phase ?? null) : null,
     hasActiveTask,
     hasRunningWorkers: sessionHasRunningWorkers(session),
     hasRunningBackgroundShell,

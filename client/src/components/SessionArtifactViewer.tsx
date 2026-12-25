@@ -104,7 +104,12 @@ export function SessionArtifactViewerBody({
   );
 }
 
-export default function SessionArtifactViewer({ sessionId, artifact }: any) {
+/** `loadBlob` (stable) reads an artifact the caller may not open on `sessionId` itself. */
+export default function SessionArtifactViewer({
+  sessionId,
+  artifact,
+  loadBlob = fetchArtifactBlob,
+}: any) {
   const kind = artifactRenderKind(artifact?.contentType, artifact?.filename);
   const [state, setState] = useState<any>({ loading: true, objectUrl: '', text: '', error: '' });
   const activeObjectUrl = useRef('');
@@ -139,8 +144,8 @@ export default function SessionArtifactViewer({ sessionId, artifact }: any) {
       return () => undefined;
     }
 
-    fetchArtifactBlob(sessionId, artifact.id)
-      .then(async (blob) => {
+    loadBlob(sessionId, artifact.id)
+      .then(async (blob: Blob) => {
         if (kind === 'pdf' || kind === 'image') {
           if (disposed) return;
           nextObjectUrl = URL.createObjectURL(blob);
@@ -176,7 +181,7 @@ export default function SessionArtifactViewer({ sessionId, artifact }: any) {
         activeObjectUrl.current = '';
       }
     };
-  }, [artifact?.contentType, artifact?.filename, artifact?.id, kind, sessionId]);
+  }, [artifact?.contentType, artifact?.filename, artifact?.id, kind, loadBlob, sessionId]);
 
   return (
     <SessionArtifactViewerBody

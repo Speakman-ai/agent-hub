@@ -19,7 +19,7 @@ import { existsSync, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { v4 as uuidv4 } from 'uuid';
-import { stmts, initDb, getDb } from './db.js';
+import { stmts, initDb, getDb, currentDbHandle } from './db.js';
 import { startDbCheckpointScheduler } from './db-checkpoint.js';
 import { reconcileOrphanedTasks, scheduleOrphanResumes } from './orphaned-tasks.js';
 import { createGitSmartHttpRoutes } from './git-host/smart-http.js';
@@ -666,6 +666,8 @@ import { sandboxTerminalLaunch } from './terminal/terminal-sandbox.js';
 import { attachTerminalWebSocket } from './terminal/terminal-websocket.js';
 import { isHostedTerminalEnabled } from './terminal/hosted-terminal.js';
 import { attachBrowserScreencastWebSocket } from './browser-screencast-websocket.js';
+import { attachQaWatchWebSocket } from './finalize/qa-watch-websocket.js';
+import { isFinalizeQaRunSession, watchableQaSession } from './finalize/qa-progress.js';
 import { installCloudCapture } from './browser-devtools.js';
 import { browserDemoRecorder, demoRecordingFilename } from './browser-demo-recorder.js';
 import { saveSessionArtifact } from './artifacts/save-session-artifact.js';
@@ -4055,22 +4057,28 @@ const hubGatewayBrowserWs = LOCAL_MODE
       }),
     )
   : null;
+const liveSessionExists = (sessionId: string): boolean => {
+  try {
+    const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
+    return Boolean(session && !session.deleted_at);
+  } catch {
+    return false;
+  }
+};
+const qaWatchWebSocket = attachQaWatchWebSocket(server, {
+  sessionExists: liveSessionExists,
+  qaSessionOf: (sessionId) => watchableQaSession(currentDbHandle(), sessionId),
+});
 const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
   feedHost: agentPaneFeedHost,
+  viewOnly: (sessionId) => isFinalizeQaRunSession(currentDbHandle(), sessionId),
   // The preview window is on the owner's machine: only the owner may watch or drive it.
   mayAttach: (sessionId, caller) => {
     const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
     if (!desktopRunnerTarget(session)) return true;
     return !caller.viaApiKey && !!caller.userId && caller.userId === getSessionOwner(sessionId);
   },
-  sessionExists: (sessionId) => {
-    try {
-      const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
-      return Boolean(session && !session.deleted_at);
-    } catch {
-      return false;
-    }
-  },
+  sessionExists: liveSessionExists,
   // Use my Chrome instead on the sign-in card follows the session owner's extension.
   chromeConnected: (sessionId) => chromeExtensionRegistry.isConnected(getSessionOwner(sessionId)),
   subscribeChromeConnections: (listener) => {
@@ -4668,6 +4676,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       terminalWebSocket.close();
       desktopRunnerWebSocket.close();
       browserScreencastWebSocket.close();
+      qaWatchWebSocket.close();
       hubGatewayBrowserWs?.close();
       agentPaneFeedHost.dispose();
       desktopScreencastHub.dispose();

@@ -18,6 +18,11 @@ import {
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
 } from '../../shared/utils/finalizeSummaryCopy.js';
+import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import {
+  summarizeFinalizeQa,
+  type FinalizeQaSummary,
+} from '../../shared/utils/finalizeQaProgress.js';
 import { parseFinalizeTimelineMetadata } from './timeline-message.js';
 
 /** Cap on findings kept per round — a 200-finding round is a wall, not a summary. */
@@ -181,6 +186,8 @@ export interface FinalizeRunSummaryPayload {
   totalFindings: number;
   /** Reviewer's final verdict, or null when the run never went through review. */
   finalVerdict: string | null;
+  /** Null when QA did not apply to the run. */
+  qa: FinalizeQaSummary | null;
   /** LLM prose on what the reviewer raised. Empty when unavailable. */
   reviewNotes: string;
   manualTesting: string[];
@@ -209,6 +216,7 @@ export interface BuildRunSummaryPayloadArgs {
     followUps?: string[];
   } | null;
   followUpCards?: readonly FinalizeFollowUpCard[];
+  qaOutcome?: FinalizeQaOutcome | null;
 }
 
 export function buildFinalizeRunSummaryPayload(
@@ -238,6 +246,7 @@ export function buildFinalizeRunSummaryPayload(
     reviewRounds: rounds,
     totalFindings,
     finalVerdict: rounds.length ? (rounds[rounds.length - 1]?.verdict ?? null) : null,
+    qa: summarizeFinalizeQa(args.qaOutcome),
     reviewNotes: args.narrative?.reviewNotes?.trim() ?? '',
     manualTesting: args.narrative?.manualTesting ?? [],
     followUps: args.narrative?.followUps ?? [],
@@ -323,6 +332,14 @@ export function renderFinalizeRunSummaryMarkdown(payload: FinalizeRunSummaryPayl
       }
     }
     out.push(roundLines.join('\n'));
+  }
+
+  if (payload.qa) {
+    out.push('### QA');
+    out.push([payload.qa.headline, payload.qa.reason].filter(Boolean).join(': '));
+    if (payload.qa.cases.length) {
+      out.push(payload.qa.cases.map((c) => `- ${c.number}. ${c.title}: ${c.label}`).join('\n'));
+    }
   }
 
   out.push('### Manual testing');

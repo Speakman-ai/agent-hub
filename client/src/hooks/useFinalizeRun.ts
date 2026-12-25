@@ -1,4 +1,9 @@
 import { describeFinalizePhaseDetail } from '@shared/utils/finalizePhaseDetail';
+import {
+  FINALIZE_QA_PROGRESS_EVENT,
+  readFinalizeQaProgress,
+  type FinalizeQaProgress,
+} from '@shared/utils/finalizeQaProgress';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../utils/api';
 
@@ -83,6 +88,7 @@ function isStaleStepSnapshot(prev: any, row: any) {
  *   - `finalize_run_step_state`    — per-step (queued|running|passed|failed)
  *                                    + duration + exit code, kept in
  *                                    declaration order keyed by `step_index`.
+ *   - `finalize_qa_progress`       — the QA round, whole, each time it moves.
  *   - `finalize_run_active_seconds` — bumps the row's `active_seconds_consumed`.
  *   - `finalize_run_created`       — first sighting of a new run for this
  *                                    session; triggers an initial refetch.
@@ -101,6 +107,7 @@ function isStaleStepSnapshot(prev: any, row: any) {
  *     run:               FinalizeRunRow | null,
  *     steps:             Array<{ index, name, state, exitCode, startedAt, endedAt }>,
  *     phases:            { checks, review } | null,  // per-phase done-state
+ *     qaProgress:        FinalizeQaProgress | null,  // null when QA is off
  *     phase:             FinalizeRunPhase | null,
  *     status:            FinalizeRunStatus | null,
  *     isActive:          boolean,            // phase still in flight
@@ -156,6 +163,10 @@ export function useFinalizeRun({
   // "Run Tests" / "Reviewer" buttons. Populated by the latest-run fetch and
   // kept live by the same phase-change / completed refetches as `run`.
   const [phases, setPhases] = useState<any>(null);
+  const [qaProgress, setQaProgress] = useState<FinalizeQaProgress | null>(null);
+  // Counts live QA events, so a fetch that was already out when one arrived
+  // does not put older progress back.
+  const qaEventsRef = useRef(0);
   const [loadError, setLoadError] = useState<any>(null);
   // Wall-clock tick driver — bumps every second so the consumer re-renders
   // with a fresh `wallSeconds` value. Cheap (one re-render/sec) and only
@@ -175,6 +186,7 @@ export function useFinalizeRun({
         setRun(null);
         return Promise.resolve(null);
       }
+      const qaEventsBefore = qaEventsRef.current;
       return api
         .getLatestFinalizeRunForSession(sessionId, { signal })
         .then((data: any) => {
@@ -207,6 +219,9 @@ export function useFinalizeRun({
             setStepsByIndex((prev: any) => mergeStepsMaps(prev, stepsFromApiRows(data.steps)));
           }
           setPhases(data?.phases ?? null);
+          if (qaEventsRef.current === qaEventsBefore) {
+            setQaProgress(readFinalizeQaProgress(data?.qa_progress));
+          }
           setLoadError(null);
           return nextRun;
         })
@@ -227,6 +242,7 @@ export function useFinalizeRun({
     setLoadError(null);
     setStepsByIndex(new Map());
     setPhases(null);
+    setQaProgress(null);
     lastActivePhaseRef.current = null;
     if (!enabled || !sessionId) {
       setRun(null);
@@ -432,6 +448,15 @@ export function useFinalizeRun({
       });
     };
 
+    const onQaProgress = (event: any) => {
+      const detail = event?.detail || {};
+      if (!matchesRun(detail)) return;
+      const progress = readFinalizeQaProgress(detail.progress);
+      if (!progress) return;
+      qaEventsRef.current += 1;
+      setQaProgress(progress);
+    };
+
     const onActiveSeconds = (event: any) => {
       const detail = event?.detail || {};
       if (!matchesRun(detail)) return;
@@ -493,6 +518,7 @@ export function useFinalizeRun({
 
     window.addEventListener('finalize_run_phase_changed', onPhaseChanged);
     window.addEventListener('finalize_run_step_state', onStepState);
+    window.addEventListener(FINALIZE_QA_PROGRESS_EVENT, onQaProgress);
     window.addEventListener('finalize_run_active_seconds', onActiveSeconds);
     window.addEventListener('finalize_run_created', onCreated);
     window.addEventListener('finalize_run_completed', onCompleted);
@@ -500,6 +526,7 @@ export function useFinalizeRun({
     return () => {
       window.removeEventListener('finalize_run_phase_changed', onPhaseChanged);
       window.removeEventListener('finalize_run_step_state', onStepState);
+      window.removeEventListener(FINALIZE_QA_PROGRESS_EVENT, onQaProgress);
       window.removeEventListener('finalize_run_active_seconds', onActiveSeconds);
       window.removeEventListener('finalize_run_created', onCreated);
       window.removeEventListener('finalize_run_completed', onCompleted);
@@ -549,6 +576,7 @@ export function useFinalizeRun({
     run,
     steps,
     phases,
+    qaProgress: qaProgress && qaProgress.runId === run?.id ? qaProgress : null,
     phase,
     status,
     isActive,

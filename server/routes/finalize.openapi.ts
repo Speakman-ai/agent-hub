@@ -256,6 +256,66 @@ export const InheritedFailuresComponent = registerComponent(
     }),
 );
 
+const FinalizeQaProgressComponent = registerComponent(
+  'FinalizeQaProgress',
+  z
+    .object({
+      runId: z.string(),
+      round: z.number().int(),
+      headSha: z.string(),
+      mode: z.enum(['advisory', 'required']),
+      active: z.boolean().openapi({ description: 'The round is still going.' }),
+      waitingForChecks: z.boolean().openapi({
+        description: 'The CI checks of the round still run; the tests start after them.',
+      }),
+      environment: z
+        .object({
+          id: z.string(),
+          status: z.enum(['pending', 'starting', 'ready', 'failed', 'lost', 'stopped']),
+          waitingReason: z.string().nullable(),
+          detail: z.string().nullable(),
+          number: z.number().int(),
+          startedAt: z.number().nullable(),
+          readyAt: z.number().nullable(),
+        })
+        .nullable(),
+      plan: z
+        .object({
+          state: z.enum(['drafting', 'ready', 'nothing_to_test', 'failed']),
+          source: z.enum(['card_plan', 'agent', 'rule']).nullable(),
+          reason: z.string().nullable(),
+          omittedCases: z.number().int(),
+        })
+        .nullable(),
+      qaRunId: z.string().nullable(),
+      recheckQaRunId: z.string().nullable(),
+      watchable: z.boolean().openapi({
+        description:
+          'A QA agent is driving a browser now. Watch it, view only, on the WebSocket `/api/sessions/{sessionId}/finalize-qa/browser/ws`.',
+      }),
+      cases: z.array(
+        z.object({
+          caseId: z.string(),
+          number: z.number().int(),
+          title: z.string(),
+          steps: z.string(),
+          expected: z.string(),
+          attempts: z.array(
+            z.object({ qaRunId: z.string(), verdict: z.enum(QA_VERDICTS).nullable() }),
+          ),
+        }),
+      ),
+      outcome: z.record(z.string(), z.unknown()).nullable().openapi({
+        description: "The round's result, as in `qa_outcome` of the run; `null` until it ends.",
+      }),
+      followUp: z.object({ kind: z.string() }).passthrough().nullable(),
+      withheld: z.boolean().openapi({
+        description: 'Required mode, and automation may not push this result.',
+      }),
+    })
+    .openapi({ description: 'One round of the Finalize QA stage.' }),
+);
+
 export const LatestFinalizeRunResponseSchema = registerComponent(
   'LatestFinalizeRunForSessionResponse',
   z
@@ -281,6 +341,10 @@ export const LatestFinalizeRunResponseSchema = registerComponent(
       inheritedFailures: InheritedFailuresComponent.nullable().openapi({
         description:
           'Set when the latest run passed with inherited default-branch failures (shown as `Tested (inherited failures: N)`); `null` otherwise.',
+      }),
+      qa_progress: FinalizeQaProgressComponent.nullable().openapi({
+        description:
+          'The newest QA round of the run, live or finished; `null` when the project has Finalize QA off. The `finalize_qa_progress` WebSocket event carries the same object as `progress`.',
       }),
       phases: z
         .object({
@@ -440,13 +504,44 @@ registerPath({
   summary: "QA results of a session's most recent Finalize run",
   description:
     'Every case with its verdict, evidence and screenshot ids, or why the app did not start. `finalize.sh qa` prints it.',
-  request: { params: z.object({ sessionId: z.string() }) },
+  request: {
+    params: z.object({ sessionId: z.string() }),
+    query: z.object({
+      qaRunId: z.string().optional().openapi({
+        description:
+          "Read the round this QA run belongs to instead of the latest one, also while it is going. Only QA runs that tested one of this session's own Finalize runs; `outcome` is `null` then.",
+      }),
+    }),
+  },
   responses: {
     200: {
       description: 'The results; `report` is `null` when the session has no Finalize run.',
       content: jsonContent(FinalizeQaReportResponseSchema),
     },
-    404: errorResponse('Session not found.'),
+    404: errorResponse('Session or QA run not found.'),
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/sessions/{sessionId}/finalize-qa/environments/{environmentId}/log',
+  tags: ['Finalize'],
+  summary: 'Start log of a Finalize QA environment',
+  description:
+    "What the project's build, migrations, seed and start printed while the app was brought up for QA, known passwords removed. Stays readable after the environment is gone.",
+  request: { params: z.object({ sessionId: z.string(), environmentId: z.string() }) },
+  responses: {
+    200: {
+      description: 'The log, oldest line first.',
+      content: jsonContent(
+        z.object({
+          status: z.enum(['pending', 'starting', 'ready', 'failed', 'lost', 'stopped']),
+          detail: z.string().nullable(),
+          lines: z.array(z.string()),
+        }),
+      ),
+    },
+    404: errorResponse("Session not found, or not an environment of this session's Finalize runs."),
   },
 });
 

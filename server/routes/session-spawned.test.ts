@@ -105,6 +105,7 @@ describe('GET /api/sessions/:sessionId/spawned', () => {
         state: 'working',
         updated_at: '2026-11-12 12:00:00',
         finalize_status: null,
+        finalize_phase: null,
         needs_input: null,
         needs_input_at: null,
         last_turn_error: null,

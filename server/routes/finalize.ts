@@ -116,7 +116,12 @@ import { buildFormalTraceView } from '../formal/finalize-trace.js';
 import { buildFinalizeShipState, startShipStateGithubCheck } from '../finalize/ship-state.js';
 import { resolveOrgOwnerGithubToken } from '../auto-git.js';
 import { getDb } from '../db.js';
-import { findFinalizeQaScreenshot, loadFinalizeQaReport } from '../finalize/qa-fix-findings.js';
+import {
+  findFinalizeQaScreenshot,
+  loadFinalizeQaReport,
+  loadFinalizeQaRunReport,
+} from '../finalize/qa-fix-findings.js';
+import { loadFinalizeQaProgress, readFinalizeQaEnvironmentLog } from '../finalize/qa-progress.js';
 import {
   ArtifactStoreUnavailableError,
   getArtifactStoreForLocation,
@@ -368,6 +373,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
         flakeGate: { status: flakeGate.status, reason: flakeGate.reason ?? null },
         inheritedFailures,
         testSelection: parseTestSelection(run?.test_selection),
+        qa_progress: run ? loadFinalizeQaProgress({ db: getDb(), stmts }, run) : null,
         phases: {
           checks: summarizeFinalizePhase(checksRun),
           review: summarizeFinalizePhase(reviewRun),
@@ -382,11 +388,30 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
       return res.status(404).json({ error: 'Session not found' });
     }
+    const { qaRunId } = req.query;
+    if (typeof qaRunId === 'string' && qaRunId) {
+      const found = loadFinalizeQaRunReport({ db: getDb(), stmts }, sessionId, qaRunId);
+      if (!found) return res.status(404).json({ error: 'QA run not found' });
+      return res.json({ runId: found.run.id, runStatus: found.run.status, report: found.report });
+    }
     const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as FinalizeRunRow | undefined;
     if (!run) return res.json({ runId: null, runStatus: null, report: null });
     const report = loadFinalizeQaReport({ db: getDb(), stmts }, run);
     return res.json({ runId: run.id, runStatus: run.status, report });
   });
+
+  // GET /api/sessions/:sessionId/finalize-qa/environments/:environmentId/log
+  router.get(
+    '/api/sessions/:sessionId/finalize-qa/environments/:environmentId/log',
+    (req: Request, res: Response) => {
+      const { sessionId, environmentId } = req.params as Record<string, string>;
+      if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      const log = readFinalizeQaEnvironmentLog({ db: getDb(), stmts }, sessionId, environmentId);
+      return log ? res.json(log) : res.status(404).json({ error: 'QA environment not found' });
+    },
+  );
 
   // GET /api/sessions/:sessionId/finalize-qa/:qaRunId/screenshots/:artifactId
   router.get(

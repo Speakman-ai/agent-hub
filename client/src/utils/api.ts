@@ -303,6 +303,21 @@ export interface QaScreenshotWire {
   contentType: string;
 }
 
+export interface FinalizeQaAttemptWire {
+  qaRunId: string;
+  verdict: QaVerdict | null;
+  actual: string;
+  notes: string;
+  evidence: { consoleErrors: string[]; failedRequests: string[] } | null;
+  screenshots: QaScreenshotWire[];
+}
+
+export interface FinalizeQaRoundResponse {
+  runId: string | null;
+  runStatus: string | null;
+  report: { cases: Array<{ number: number; attempts: FinalizeQaAttemptWire[] }> } | null;
+}
+
 export interface QaResultWire {
   id: string;
   runId: string;
@@ -3061,6 +3076,7 @@ export const api = {
         state: string;
         updated_at: string;
         finalize_status: string | null;
+        finalize_phase?: string | null;
         needs_input: string | null;
         needs_input_at: number | null;
         last_turn_error: string | null;
@@ -3773,6 +3789,28 @@ export const api = {
     fetchJSON(`/projects/${projectId}/finalize/${runId}/steps/${stepIndex}/output`, {
       signal: opts.signal,
     }),
+  /** The round one QA run belongs to: every case with its evidence so far. */
+  getFinalizeQaRound: (sessionId: string, qaRunId: string, opts: { signal?: AbortSignal } = {}) =>
+    fetchJSON<FinalizeQaRoundResponse>(
+      `/sessions/${encodeURIComponent(sessionId)}/finalize-qa?qaRunId=${encodeURIComponent(qaRunId)}`,
+      { signal: opts.signal },
+    ),
+  getFinalizeQaEnvironmentLog: (sessionId: string, environmentId: string) =>
+    fetchJSON<{ status: string; detail: string | null; lines: string[] }>(
+      `/sessions/${encodeURIComponent(sessionId)}/finalize-qa/environments/${encodeURIComponent(environmentId)}/log`,
+    ),
+  fetchFinalizeQaScreenshot: async (
+    sessionId: string,
+    qaRunId: string,
+    artifactId: string,
+  ): Promise<Blob> => {
+    const res = await fetch(
+      `${getApiBase()}/sessions/${encodeURIComponent(sessionId)}/finalize-qa/${encodeURIComponent(qaRunId)}/screenshots/${encodeURIComponent(artifactId)}`,
+      { headers: getAuthHeaders() },
+    );
+    if (!res.ok) throw new Error(`Failed to load the screenshot (${res.status})`);
+    return res.blob();
+  },
   /**
    * Cancel an in-flight Finalize run: flips the row to `cancelled`, trips the
    * orchestrator's CancelSignal (which kills in-flight check steps and tears

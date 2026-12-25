@@ -169,7 +169,16 @@ export function getTerminalWsUrl(sessionId: string) {
  * local-dev / same-origin / remote-server resolution and browser auth.
  */
 export function getBrowserWsUrl(sessionId: string) {
-  const path = `/api/sessions/${encodeURIComponent(sessionId)}/browser/ws`;
+  return sessionWsUrl(sessionId, 'browser/ws');
+}
+
+/** View-only socket of the QA browser that tests the session's running Finalize run. */
+export function getFinalizeQaWatchWsUrl(sessionId: string) {
+  return sessionWsUrl(sessionId, 'finalize-qa/browser/ws');
+}
+
+function sessionWsUrl(sessionId: string, socket: string) {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/${socket}`;
   const config = getConnectionConfig();
   let wsUrl: string;
 

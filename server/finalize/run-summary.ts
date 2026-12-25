@@ -14,6 +14,7 @@
 
 import type { BroadcastFn } from '../react-loop-observability.js';
 import type { MessageRow, Stmts } from '../types.js';
+import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import { collectPrCommits, collectPrDiffStat } from './branch-facts.js';
 import {
   buildFinalizeRunSummaryPayload,
@@ -59,6 +60,8 @@ export interface EmitFinalizeRunSummaryArgs {
   card?: { title?: string | null; description?: string | null } | null;
   /** Cards filed for findings the review waived and nobody fixed. */
   followUpCards?: readonly FinalizeFollowUpCard[];
+  /** The QA result the run ends with; null when it had no QA stage. */
+  qaOutcome?: FinalizeQaOutcome | null;
   config?: FinalizeRunSummaryConfig | null;
   env?: NodeJS.ProcessEnv;
 }
@@ -128,6 +131,7 @@ export async function emitFinalizeRunSummary(
       reviewRounds,
       narrative,
       followUpCards: args.followUpCards,
+      qaOutcome: args.qaOutcome,
     });
 
     const timelineDeps: TimelineMessageDeps = {

@@ -6,6 +6,7 @@ export type SessionState =
   | 'waiting_on_background'
   | 'polling'
   | 'running_tests'
+  | 'running_qa'
   | 'reviewing'
   | 'pending_checks'
   | 'pending_push'
@@ -28,6 +29,8 @@ export interface SessionStateSignals {
   /** Set when the session has stopped to wait on the human; wins over every other signal. */
   needsInput?: NeedsInputKind | null;
   finalizeStatus?: string | null;
+  /** The run's phase, which tells QA apart from the checks while it is `running`. */
+  finalizePhase?: string | null;
   hasActiveTask?: boolean;
   /**
    * A worker this session started (`spawned_from_session_id`, at any depth) has

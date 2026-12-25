@@ -39,6 +39,12 @@ import {
   parseFinalizeTerminalMetadata,
   finalizeRanOnLabel,
 } from '@shared/utils/finalizeTimeline';
+import {
+  finalizeQaRoundView,
+  isFinalizeQaNoteCoveredByRound,
+  parseFinalizeQaRoundMetadata,
+  type FinalizeQaTone,
+} from '@shared/utils/finalizeQaProgress';
 import { parseTurnChangeSummaryMetadata } from '@shared/utils/turnChangeSummary';
 import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
 import { describeFinalizeFailureReason } from '@shared/utils/finalizeFailureReason';
@@ -448,6 +454,58 @@ export function FinalizeCiAbsentBlock({ message }: any) {
       <Text style={styles.subAmber} selectable>
         {content ||
           'No CI config for this project, so Finalize is running review-only with no checks.'}
+      </Text>
+    </Card>
+  );
+}
+
+const QA_TONES: Record<FinalizeQaTone, Tone> = {
+  ok: 'emerald',
+  bad: 'red',
+  warn: 'amber',
+  active: 'indigo',
+  idle: 'slate',
+};
+
+/** One finished QA round: its result, each case's, and what became of the push. */
+export function FinalizeQaRoundBlock({ message }: any) {
+  const progress = parseFinalizeQaRoundMetadata(message.metadata);
+  if (!progress) return <FinalizeQaNoteBlock message={message} />;
+  const view = finalizeQaRoundView(progress);
+  const app = view.stages.find((s) => s.key === 'app' && s.tone !== 'ok');
+  return (
+    <Card tone="slate" testID="finalize-qa-round-block" createdAt={message.created_at}>
+      <HeaderRow
+        icon="flask-outline"
+        iconColor={TONES[QA_TONES[view.tone]].text}
+        title={`${view.title} · ${view.headline}`}
+        titleColor={TONES[QA_TONES[view.tone]].text}
+      />
+      {[view.reason, app?.text, app?.detail].filter(Boolean).map((text) => (
+        <Text key={text} style={styles.sub} selectable>
+          {text}
+        </Text>
+      ))}
+      {view.cases.map((c) => (
+        <Text key={c.caseId} style={styles.body} selectable testID="finalize-qa-case">
+          {`${c.number}. ${c.title}: `}
+          <Text style={{ color: TONES[QA_TONES[c.tone]].text }}>{c.label}</Text>
+        </Text>
+      ))}
+      {view.consequence ? (
+        <Text style={styles.sub} selectable>
+          {view.consequence}
+        </Text>
+      ) : null}
+    </Card>
+  );
+}
+
+function FinalizeQaNoteBlock({ message }: any) {
+  return (
+    <Card tone="slate" testID="finalize-qa-note-block" createdAt={message.created_at}>
+      <Text style={styles.body} selectable>
+        {typeof message.content === 'string' ? message.content : ''}
       </Text>
     </Card>
   );
@@ -892,6 +950,12 @@ export function renderTimelineSystemMessage(
       return <FinalizeCiAbsentBlock message={message} />;
     case 'finalize_checks_round':
       return <FinalizeChecksRoundBlock message={message} projectId={projectId} />;
+    case 'finalize_qa_round':
+      return <FinalizeQaRoundBlock message={message} />;
+    case 'finalize_qa_outcome':
+      return isFinalizeQaNoteCoveredByRound(message.metadata) ? null : (
+        <FinalizeQaNoteBlock message={message} />
+      );
     case 'finalize_ready_to_push':
       return <FinalizeReadyToPushBlock message={message} hosted={hosted} />;
     case 'finalize_run_summary':

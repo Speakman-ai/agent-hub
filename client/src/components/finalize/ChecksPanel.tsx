@@ -17,6 +17,7 @@ import { LocalBranchMergeButton, LocalBranchRefLabel } from './LocalBranchRef';
 import { useFinalizeRun, describeRunPhase, formatDuration } from '../../hooks/useFinalizeRun';
 import ReviewerThreadsPanel from './ReviewerThreadsPanel';
 import FinalizeStepLogModal from './FinalizeStepLogModal';
+import { FinalizeQaRound } from './blocks/FinalizeQaRoundBlock';
 import FinalizeResourceUsage from './FinalizeResourceUsage';
 import { TestSelectionManifest } from './TestSelectionManifest';
 import { notSelectedStepReason } from '../../utils/finalizeStepDisplay';
@@ -56,8 +57,17 @@ export default function ChecksPanel({
   onJumpToSession,
   variant = 'standalone',
 }: any) {
-  const { run, steps, phase, status, isPaused, isTerminal, activeSeconds, wallSeconds } =
-    useFinalizeRun({ sessionId });
+  const {
+    run,
+    steps,
+    qaProgress,
+    phase,
+    status,
+    isPaused,
+    isTerminal,
+    activeSeconds,
+    wallSeconds,
+  } = useFinalizeRun({ sessionId });
   const [logStep, setLogStep] = useState<any>(null);
   const selection = readTestSelection(run);
 
@@ -104,6 +114,11 @@ export default function ChecksPanel({
       {selection ? (
         <div className="border-t border-slate-700/60 px-4 py-1.5">
           <TestSelectionManifest selection={selection} testIdPrefix="finalize-test-selection" />
+        </div>
+      ) : null}
+      {qaProgress ? (
+        <div className="border-t border-slate-700/60 px-4 py-2" data-testid="finalize-panel-qa">
+          <FinalizeQaRound progress={qaProgress} sessionId={sessionId} />
         </div>
       ) : null}
       <FinalizeResourceUsage projectId={projectId ?? run.project_id} runId={run.id} />

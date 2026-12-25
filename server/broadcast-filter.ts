@@ -38,6 +38,8 @@ import {
   CHROME_CONNECT_RESOLVED_EVENT,
 } from '../shared/utils/chromeConnect.js';
 import { HUB_CHAT_EVENT_TYPES } from './hub-chat-events.js';
+import { hasAtLeastRole } from './roles.js';
+import { FINALIZE_QA_PROGRESS_EVENT } from '../shared/utils/finalizeQaProgress.js';
 import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js';
 
 export interface BroadcastFilterDeps {
@@ -116,6 +118,24 @@ const INBOX_EVENT_TYPES = new Set([
   'reminder_update',
 ]);
 const SESSION_READ_SCOPED_EVENT_TYPES = new Set(['session-event', 'session-progress']);
+
+/**
+ * Whether the recipient may read the session over REST: `userCanReadSession`
+ * on the fan-out. Unlike the timeline events above it includes org Admins, who
+ * can open the session and would otherwise see it stand still.
+ */
+function mayReadSession(
+  sessionId: string | null,
+  stamp: WsVisibilityStamp,
+  deps: BroadcastFilterDeps,
+): boolean {
+  if (!sessionId) return false;
+  return (
+    deps.isSharedReadableSession?.(sessionId) === true ||
+    hasAtLeastRole(stamp.role, 'Admin') ||
+    shouldDeliverSessionScopedBroadcast(sessionId, stamp, deps)
+  );
+}
 
 /**
  * Owner check for a session-scoped payload. Exported so the WebSocket connect
@@ -254,6 +274,11 @@ export function shouldDeliverBroadcast(
     if (!sid) return false;
     const shared = deps.isSharedReadableSession?.(sid) === true;
     if (!shared && !shouldDeliverSessionScopedBroadcast(sid, stamp, deps)) return false;
+  }
+
+  // Carries the test cases and what QA and the agent said about them.
+  if (data.type === FINALIZE_QA_PROGRESS_EVENT && !mayReadSession(sessionId, stamp, deps)) {
+    return false;
   }
 
   // 4. Try to resolve the event to a project. Unresolvable events keep

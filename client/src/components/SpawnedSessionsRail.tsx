@@ -32,6 +32,7 @@ export interface SpawnedSessionRow {
   state?: string | null;
   updated_at?: string;
   finalize_status?: string | null;
+  finalize_phase?: string | null;
   needs_input?: string | null;
   needs_input_at?: number | null;
   has_active_poller?: boolean;
@@ -69,6 +70,7 @@ const LIVE_SESSION_STATES = new Set([
   'waiting_on_background',
   'polling',
   'running_tests',
+  'running_qa',
   'reviewing',
   'pending_checks',
   'pending_push',
@@ -158,6 +160,7 @@ function asSpawnedRow(session: any, parentId: string): SpawnedSessionRow | null 
     state: session.state ?? null,
     updated_at: session.updated_at,
     finalize_status: session.finalize_status ?? null,
+    finalize_phase: session.finalize_phase ?? null,
     needs_input: session.needs_input ?? null,
     needs_input_at: session.needs_input_at ?? null,
     last_turn_error: session.last_turn_error ?? null,
