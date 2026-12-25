@@ -116,7 +116,11 @@ import {
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
-import { fetchHubRequest, seedPreviewFixture } from './preview-fixture/seed.js';
+import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
+import {
+  createPreviewFixtureReadiness,
+  previewFixtureEnabled,
+} from './preview-fixture/readiness.js';
 import { setDesignFileHeaders, setUploadHeaders } from './active-content-headers.js';
 import { resolveUploadsDir } from './uploads-dir.js';
 import { migrateLegacyUploads } from './uploads-migration.js';
@@ -1450,7 +1454,15 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   return globalJsonParser(req, res, next);
 });
 
-app.use(createHealthRoute({ allAgents, getProjects, config }));
+const previewFixtureReadiness = createPreviewFixtureReadiness(previewFixtureEnabled());
+app.use(
+  createHealthRoute({
+    allAgents,
+    getProjects,
+    config,
+    previewFixture: previewFixtureReadiness.state,
+  }),
+);
 
 // Interactive API docs (Swagger UI) at /api/docs. Mounted before
 // authMiddleware so self-hosters and unauthenticated visitors can browse
@@ -4659,20 +4671,17 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // Hub gateway (retried until the Hub answers and the project is idle).
     if (LOCAL_MODE) startLegacyLinkMigration({ getProjects, saveProjects, broadcast });
 
-    // Container desktops: registers the backend when selected (or when
-    // container desktops already exist) and re-attaches ones left running.
-    if (process.env.AGENT_HUB_PREVIEW_FIXTURE === '1') {
-      void seedPreviewFixture({
-        request: fetchHubRequest(
-          `http://127.0.0.1:${actualPort}`,
-          (config.apiKey as string | null) ?? undefined,
-        ),
-        cwd: path.resolve(__dirname, '..'),
-      }).then(
-        (r) => console.log(`[preview-fixture] ${r.projectId}: ${r.importStatus}`),
-        (e) => console.error('[preview-fixture]', (e as Error).message),
+    if (previewFixtureEnabled()) {
+      void previewFixtureReadiness.track(
+        previewFixtureRequest({
+          baseUrl: `http://127.0.0.1:${actualPort}`,
+          apiKey: (config.apiKey as string | null) ?? undefined,
+          localMode: LOCAL_MODE,
+        }).then((request) => seedPreviewFixture({ request, cwd: path.resolve(__dirname, '..') })),
       );
     }
+    // Container desktops: registers the backend when selected (or when
+    // container desktops already exist) and re-attaches ones left running.
     void registerContainerDesktopRuntimeOnBoot();
     startDesktopHomeJanitor();
 

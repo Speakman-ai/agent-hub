@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
 import { db } from '../db.js';
+import type { PreviewFixtureState } from '../preview-fixture/readiness.js';
 import type { RouteDeps, EnrichedAgent, AppConfig, Project } from '../types.js';
 import { getLogBuffer } from '../server-log.js';
 import { isLogShippingEnabled } from '../log-shipper.js';
@@ -54,6 +55,8 @@ interface HealthRouteDeps {
   allAgents: () => EnrichedAgent[];
   getProjects: () => Project[];
   config: AppConfig;
+  /** Set on the running Hub; `off` unless it boots with the preview fixture. */
+  previewFixture?: () => PreviewFixtureState;
 }
 
 interface DirectoryEntry {
@@ -63,12 +66,14 @@ interface DirectoryEntry {
 }
 
 export function createHealthRoute(deps: HealthRouteDeps): Router {
-  const { allAgents, getProjects, config } = deps;
+  const { allAgents, getProjects, config, previewFixture } = deps;
   const router = Router();
 
   router.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      status: 'ok',
+    const fixture = previewFixture?.() ?? 'off';
+    const ready = fixture === 'off' || fixture === 'ready';
+    res.status(ready ? 200 : 503).json({
+      status: ready ? 'ok' : `preview fixture ${fixture}`,
       version: serverVersion,
       gitHash: serverGitHash,
       uptime: process.uptime(),

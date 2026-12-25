@@ -25,7 +25,7 @@ export interface HubResponse {
 }
 
 export type HubRequest = (
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT',
   path: string,
   body?: { json: unknown } | { ndjson: string },
 ) => Promise<HubResponse>;
@@ -67,6 +67,8 @@ export function buildFixtureBundle(
   projectId: string,
   agentModels: Record<string, string>,
   now: Date,
+  /** Hub user the sessions belong to; null when there is no login. */
+  ownerUserId: string | null = null,
 ): TransferLine[] {
   const rows: Array<{ type: RowKind; row: Row; column?: string }> = [];
   const agentId = (key: string) => fixtureAgentId(projectId, key);
@@ -164,6 +166,7 @@ export function buildFixtureBundle(
         engine: 'claude-code',
         model: agentModels[session.agent] ?? null,
         use_worktree: 1,
+        owner_user_id: ownerUserId,
         created_at: at(Math.max(...times)),
         updated_at: at(Math.min(...times)),
       },
@@ -286,7 +289,12 @@ export async function seedPreviewFixture(opts: SeedOptions): Promise<SeedResult>
     if (model) agentModels[agent.key] = model;
   }
 
-  const lines = buildFixtureBundle(fixture, projectId, agentModels, now);
+  // People list only the sessions they own, so give them to the caller.
+  const me = await request('GET', '/api/auth/me');
+  const callerId = (me.body as { user?: { id?: unknown } | null } | null)?.user?.id;
+  const ownerUserId = me.status === 200 && typeof callerId === 'string' ? callerId : null;
+
+  const lines = buildFixtureBundle(fixture, projectId, agentModels, now, ownerUserId);
   const res = await request(
     'POST',
     `/api/projects/${encodeURIComponent(projectId)}/transfer/import`,
@@ -298,10 +306,14 @@ export async function seedPreviewFixture(opts: SeedOptions): Promise<SeedResult>
 }
 
 /** A HubRequest over fetch, for the server seeding itself after listen. */
-export function fetchHubRequest(baseUrl: string, apiKey?: string): HubRequest {
+export function fetchHubRequest(
+  baseUrl: string,
+  auth: { apiKey?: string; token?: string } = {},
+): HubRequest {
   return async (method, path, body) => {
     const headers: Record<string, string> = {};
-    if (apiKey) headers['x-api-key'] = apiKey;
+    if (auth.token) headers.authorization = `Bearer ${auth.token}`;
+    else if (auth.apiKey) headers['x-api-key'] = auth.apiKey;
     let payload: string | undefined;
     if (body && 'json' in body) {
       headers['content-type'] = 'application/json';
@@ -320,4 +332,40 @@ export function fetchHubRequest(baseUrl: string, apiKey?: string): HubRequest {
     }
     return { status: res.status, body: parsed };
   };
+}
+
+/**
+ * Seed as the Owner provisioned from `AGENT_HUB_DEFAULT_USERNAME` and
+ * `AGENT_HUB_DEFAULT_PASSWORD` when the Hub has a login, so the fixture's
+ * sessions have an owner who can list them. The global key names no user.
+ *
+ * That Owner also gets a placeholder Claude login: with a login screen the Hub
+ * refuses to start an agent for a user who has none. CLAUDE_BIN is the stand-in
+ * CLI, which ignores it, and only an API key (not this token) is ever sent to
+ * Anthropic by the Hub itself.
+ */
+export async function previewFixtureRequest(opts: {
+  baseUrl: string;
+  apiKey?: string;
+  /** True in single-tenant local mode, where there is no login. */
+  localMode: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<HubRequest> {
+  const env = opts.env ?? process.env;
+  const base = fetchHubRequest(opts.baseUrl, { apiKey: opts.apiKey });
+  const username = env.AGENT_HUB_DEFAULT_USERNAME;
+  const password = env.AGENT_HUB_DEFAULT_PASSWORD;
+  if (opts.localMode || !username || !password) return base;
+  const res = await base('POST', '/api/auth/login', { json: { username, password } });
+  const token = (res.body as { token?: unknown } | null)?.token;
+  if (res.status !== 200 || typeof token !== 'string') {
+    // Not `fail`: its message would carry the response body.
+    throw new Error(`Preview fixture: signing in failed with ${res.status}`);
+  }
+  const request = fetchHubRequest(opts.baseUrl, { token });
+  const auth = await request('PUT', '/api/auth/me/claude-auth', {
+    json: { claudeCodeOAuthToken: 'preview-stand-in' },
+  });
+  if (auth.status !== 200) throw new Error(`Preview fixture: Claude login ${auth.status}`);
+  return request;
 }

@@ -294,7 +294,8 @@ describe('server/Dockerfile — chromedriver for Playwright Chromium', () => {
   });
 
   it('runs the chromedriver install as root, before dropping to the node user', () => {
-    const dockerfile = readFileSync(dockerfilePath, 'utf8');
+    const whole = readFileSync(dockerfilePath, 'utf8');
+    const dockerfile = whole.slice(whole.indexOf('FROM node:22-slim AS runtime'));
     const install = dockerfile.indexOf('install-chromedriver.sh');
     const userNode = dockerfile.indexOf('\nUSER node');
     const copiedServerTree = dockerfile.indexOf(
