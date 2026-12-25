@@ -285,6 +285,8 @@ export function claimRunnerJob(args: {
   orgId?: string | null;
   /** False for agents that did not declare the environment capability. */
   canRunEnvironments?: boolean;
+  /** False for agents that can boot compose environments only. */
+  canRunDevServerEnvironments?: boolean;
   /** False for agents that did not declare the desktop capability. */
   canRunDesktops?: boolean;
   leaseMs: number;
@@ -293,6 +295,11 @@ export function claimRunnerJob(args: {
   const orgFilter = args.orgId ? 'AND org_id = @orgId' : '';
   const kindFilter = [
     args.canRunEnvironments === false ? "AND kind != 'environment'" : '',
+    args.canRunDevServerEnvironments === false
+      ? `AND CASE WHEN kind = 'environment'
+               THEN json_extract(spec_json, '$.environment.kind') IS NOT 'dev_server'
+               ELSE 1 END`
+      : '',
     args.canRunDesktops === false ? "AND kind != 'desktop'" : '',
   ].join(' ');
   const row = getOrgsDb()

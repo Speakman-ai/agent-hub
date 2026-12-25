@@ -24,18 +24,22 @@ import { sleepUnlessAborted } from './abortable-sleep.js';
 import type {
   QaEnvironment,
   QaEnvironmentOwnerGone,
+  QaEnvironmentPort,
   QaEnvironmentStopReason,
   QaEnvironmentStore,
 } from './qa-environment-store.js';
 import {
-  DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS,
-  READY_MARKER_FAILED,
-  buildEnvironmentPhases,
+  environmentBringupLimitMs,
+  isInfrastructureBringupError,
   type RunnerEnvironmentSpec,
 } from './runner-environment.js';
 import { DEFAULT_RUNNER_CLASS } from './runner-images.js';
 
-export type { QaEnvironment, QaEnvironmentStopReason } from './qa-environment-store.js';
+export type {
+  QaEnvironment,
+  QaEnvironmentPort,
+  QaEnvironmentStopReason,
+} from './qa-environment-store.js';
 
 const MINUTE_MS = 60_000;
 
@@ -60,6 +64,8 @@ export interface QaEnvironmentPlan {
   spec: RunnerEnvironmentSpec;
   /** Decrypted environment for the stack. Never stored on the row. */
   env: Record<string, string>;
+  /** Set when the app has more than one port to open. */
+  ports?: QaEnvironmentPort[];
 }
 
 export interface QaEnvironmentPlanRequest {
@@ -164,12 +170,10 @@ export function qaEnvironmentDeadline(args: {
   spec: RunnerEnvironmentSpec;
   qaTimeoutMinutes: number;
 }): number {
-  const phases = buildEnvironmentPhases(args.spec).reduce((sum, p) => sum + p.deadlineMs, 0);
   return (
     args.now +
     QA_ENVIRONMENT_QUEUE_TIMEOUT_MS +
-    phases +
-    (args.spec.healthTimeoutMs ?? DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS) +
+    environmentBringupLimitMs(args.spec) +
     args.qaTimeoutMinutes * MINUTE_MS +
     QA_ENVIRONMENT_DEADLINE_SLACK_MS
   );
@@ -192,7 +196,7 @@ export function isInfrastructureBootFailure(
   st: Pick<EnvironmentRunnerStatus, 'detail' | 'infrastructure'>,
   logLines: readonly string[],
 ): boolean {
-  if (st.infrastructure || st.detail?.startsWith(READY_MARKER_FAILED)) return true;
+  if (st.infrastructure || isInfrastructureBringupError(st.detail)) return true;
   return logLines.slice(-HOST_FAULT_TAIL_LINES).some((l) => HOST_FAULT_RE.test(l));
 }
 
@@ -426,6 +430,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
       source: input.environment,
       runnerKind: runner.kind,
       runnerRef: runner.allocateRef(`qa-${id}`),
+      ports: plan?.ports,
       createdAt,
       deadlineAt: plan
         ? qaEnvironmentDeadline({

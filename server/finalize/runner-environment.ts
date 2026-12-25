@@ -3,7 +3,9 @@
  * backend so both boot a stack the same way.
  *
  * An environment runs in one DinD container (the same runner image Finalize
- * uses). Inside it, the project's compose file is brought up as project
+ * uses). A project's dev-server config is run by runner-environment-dev-server.ts;
+ * the rest of this comment is the compose stack. Inside the container, the
+ * project's compose file is brought up as project
  * `pr-<n>` with a generated override that also publishes the exposed service
  * on a fixed gateway port. The outer container publishes that gateway port on
  * a free host port, which is the upstream the Hub routes to.
@@ -12,8 +14,46 @@
  * the runner-agent bundle.
  */
 
-/** Port inside the DinD container that forwards to the exposed service. */
-export const ENVIRONMENT_GATEWAY_PORT = 18080;
+import {
+  APP_LOG_PATH,
+  buildDevServerDiagnosticsCommand,
+  buildDevServerPhases,
+  buildDevServerTeardownCommand,
+  devServerBootLimitMs,
+  devServerReadyTimeoutMs,
+  waitForDevServer,
+  type DevServerEnvironmentSpec,
+} from './runner-environment-dev-server.js';
+import {
+  DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS,
+  DEFAULT_ENVIRONMENT_PHASE_DEADLINE_MS,
+  ENVIRONMENT_GATEWAY_PORT,
+  GATEWAY_FAILED,
+  HEALTH_POLL_MS,
+  READY_MARKER_FAILED,
+  RUNNER_NOT_ANSWERING,
+  shellQuote,
+  type EnvironmentBringupResult,
+  type EnvironmentExec,
+  type EnvironmentExecResult,
+  type EnvironmentPhase,
+  type EnvironmentWaitContext,
+} from './runner-environment-common.js';
+
+export {
+  DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS,
+  DEFAULT_ENVIRONMENT_PHASE_DEADLINE_MS,
+  ENVIRONMENT_GATEWAY_PORT,
+  READY_MARKER_FAILED,
+  shellQuote,
+} from './runner-environment-common.js';
+export type {
+  EnvironmentBringupResult,
+  EnvironmentExec,
+  EnvironmentExecResult,
+  EnvironmentPhase,
+} from './runner-environment-common.js';
+export type { DevServerEnvironmentSpec } from './runner-environment-dev-server.js';
 
 /** Compose override written inside the container (outside the checkout). */
 export const ENVIRONMENT_OVERRIDE_PATH = '/tmp/agent-hub-prenv.compose.yml';
@@ -28,22 +68,16 @@ export const ENVIRONMENT_READY_MARKER = '/tmp/agent-hub-prenv.ready';
 /** Label on every environment container (value: the environment key). */
 export const ENVIRONMENT_LABEL = 'agent-hub.prenv.key';
 
-/** Per-phase ceiling for `compose up` and each seed step. */
-export const DEFAULT_ENVIRONMENT_PHASE_DEADLINE_MS = 30 * 60_000;
-
-/** How long the exposed service may take to answer its health path. */
-export const DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS = 5 * 60_000;
-
-const HEALTH_POLL_MS = 2_000;
-
-/** Start of the error when a healthy stack could not be marked ready (not an app fault). */
-export const READY_MARKER_FAILED = 'Could not record the environment as ready';
-
 /** Attempts at writing the ready marker before bring-up fails. */
 const MARKER_ATTEMPTS = 3;
 
-/** What an environment job boots. Carried in the runner wire spec. */
-export interface RunnerEnvironmentSpec {
+/**
+ * A compose stack (the `preview:` block). It has no `kind` on the wire: jobs
+ * queued by, or running on, agents from before dev-server environments carry
+ * exactly this shape.
+ */
+export interface ComposeEnvironmentSpec {
+  kind?: undefined;
   /** Compose project name, `pr-<n>`. */
   composeProject: string;
   /** Repo-relative compose file. */
@@ -71,6 +105,9 @@ export interface RunnerEnvironmentSpec {
   verifyTeardown?: boolean;
 }
 
+/** What an environment job boots. Carried in the runner wire spec. */
+export type RunnerEnvironmentSpec = ComposeEnvironmentSpec | DevServerEnvironmentSpec;
+
 /** Container name for an environment key (`<envId>-g<generation>`). */
 export function environmentContainerName(key: string): string {
   const slug = key.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 80);
@@ -78,11 +115,16 @@ export function environmentContainerName(key: string): string {
 }
 
 /** Env every compose command in the container runs with. */
-export function environmentComposeEnv(spec: RunnerEnvironmentSpec): Record<string, string> {
+export function environmentComposeEnv(spec: ComposeEnvironmentSpec): Record<string, string> {
   return {
     COMPOSE_PROJECT_NAME: spec.composeProject,
     COMPOSE_FILE: `${spec.composeFile}:${ENVIRONMENT_OVERRIDE_PATH}`,
   };
+}
+
+/** Env added to every command run in the container, on top of the job env. */
+export function environmentExecEnv(spec: RunnerEnvironmentSpec): Record<string, string> {
+  return spec.kind === 'dev_server' ? {} : environmentComposeEnv(spec);
 }
 
 /**
@@ -90,7 +132,7 @@ export function environmentComposeEnv(spec: RunnerEnvironmentSpec): Record<strin
  * Compose appends `ports` across files, so mappings in the project's own file
  * are kept. Names are JSON-quoted, which is valid YAML.
  */
-export function buildEnvironmentOverrideYaml(spec: RunnerEnvironmentSpec): string {
+export function buildEnvironmentOverrideYaml(spec: ComposeEnvironmentSpec): string {
   return [
     'services:',
     `  ${JSON.stringify(spec.service)}:`,
@@ -102,19 +144,14 @@ export function buildEnvironmentOverrideYaml(spec: RunnerEnvironmentSpec): strin
 
 const HEREDOC_TAG = 'AGENT_HUB_PRENV_EOF';
 
-export interface EnvironmentPhase {
-  name: string;
-  run: string;
-  deadlineMs: number;
-}
-
 /**
- * Ordered bring-up commands: write the override, build images, `compose up`,
- * seed steps. Images build in their own phase so a slow build does not eat the
+ * Ordered bring-up commands. For a compose stack: write the override, build
+ * images, `compose up`, seed steps. Images build in their own phase so a slow build does not eat the
  * `up` deadline, which also has to cover `depends_on: service_healthy` gates
  * (a backend migrating an empty database can hold `up -d` for many minutes).
  */
 export function buildEnvironmentPhases(spec: RunnerEnvironmentSpec): EnvironmentPhase[] {
+  if (spec.kind === 'dev_server') return buildDevServerPhases(spec);
   const deadlineMs = DEFAULT_ENVIRONMENT_PHASE_DEADLINE_MS;
   return [
     {
@@ -136,8 +173,18 @@ export function buildEnvironmentPhases(spec: RunnerEnvironmentSpec): Environment
   ];
 }
 
+/** Longest a bring-up can take: every phase at its own limit, then the wait for health. */
+export function environmentBringupLimitMs(spec: RunnerEnvironmentSpec): number {
+  const phases = buildEnvironmentPhases(spec).reduce((sum, p) => sum + p.deadlineMs, 0);
+  const health =
+    spec.kind === 'dev_server'
+      ? devServerBootLimitMs(spec) + devServerReadyTimeoutMs(spec)
+      : (spec.healthTimeoutMs ?? DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS);
+  return phases + health;
+}
+
 /** Prints the HTTP status of the gateway's health path (`000` when unreachable). */
-export function buildHealthProbeCommand(spec: RunnerEnvironmentSpec): string {
+export function buildHealthProbeCommand(spec: ComposeEnvironmentSpec): string {
   const url = `http://127.0.0.1:${ENVIRONMENT_GATEWAY_PORT}${spec.health}`;
   return `curl -sS -o /dev/null -w '%{http_code}' --max-time 5 ${shellQuote(url)} || true`;
 }
@@ -158,7 +205,7 @@ export function buildEnvironmentDiagnosticsCommand(tail = 40): string {
     .join('; ');
 }
 
-/** Lines per container kept by {@link RunnerEnvironmentSpec.captureContainerLogs}. */
+/** Lines per container kept when a spec sets `captureContainerLogs`. */
 export const CAPTURED_CONTAINER_LOG_TAIL = 200;
 
 /** Stops the stack and removes its volumes. Safe to run when nothing is up. */
@@ -166,12 +213,36 @@ export function buildEnvironmentTeardownCommand(): string {
   return 'docker compose down -v --remove-orphans --timeout 10 || true';
 }
 
-function formatDeadline(ms: number): string {
-  return ms % 60_000 === 0 ? `${ms / 60_000} min` : `${Math.round(ms / 1000)}s`;
+/**
+ * The diagnostics that fit the environment. Without a spec (after a Hub
+ * restart) the container itself says which kind it holds.
+ */
+export function environmentDiagnosticsCommand(
+  spec: RunnerEnvironmentSpec | null,
+  tail?: number,
+): string {
+  if (spec?.kind === 'dev_server') return buildDevServerDiagnosticsCommand(tail);
+  const compose = buildEnvironmentDiagnosticsCommand(tail);
+  if (spec) return compose;
+  return `if [ -f ${APP_LOG_PATH} ]; then ${buildDevServerDiagnosticsCommand(tail)}; else ${compose}; fi`;
 }
 
-export function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
+/** The teardown that fits the environment. Best effort: removing the container is what counts. */
+export function environmentTeardownCommand(spec: RunnerEnvironmentSpec): string {
+  return spec.kind === 'dev_server'
+    ? buildDevServerTeardownCommand(spec)
+    : buildEnvironmentTeardownCommand();
+}
+
+/** A failed bring-up whose message already says the app is not at fault. */
+export function isInfrastructureBringupError(detail: string | null | undefined): boolean {
+  return [READY_MARKER_FAILED, GATEWAY_FAILED, RUNNER_NOT_ANSWERING].some((prefix) =>
+    detail?.startsWith(prefix),
+  );
+}
+
+function formatDeadline(ms: number): string {
+  return ms % 60_000 === 0 ? `${ms / 60_000} min` : `${Math.round(ms / 1000)}s`;
 }
 
 /** Host port from `docker port <container> <port>` output, e.g. `0.0.0.0:49153`. */
@@ -186,35 +257,57 @@ export function parseDockerPortOutput(out: string): number | null {
   return null;
 }
 
-export interface EnvironmentExecResult {
-  exitCode: number | null;
-  /** Captured stdout (the health probe reads the status code from it). */
-  stdout: string;
-  /** The command was killed because it ran past its deadline. */
-  timedOut?: boolean;
+/** Poll the exposed service through the gateway mapping until it is healthy. */
+async function waitForCompose(
+  spec: ComposeEnvironmentSpec,
+  ctx: EnvironmentWaitContext,
+): Promise<EnvironmentBringupResult> {
+  const { env, exec, log, now, sleep, stopped, phase } = ctx;
+  const timeoutMs = spec.healthTimeoutMs ?? DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS;
+  const deadline = now() + timeoutMs;
+  const probe = buildHealthProbeCommand(spec);
+  log(`==> health check ${spec.service}:${spec.port}${spec.health}`);
+  let last = '';
+  for (;;) {
+    if (ctx.signal?.aborted) return stopped();
+    const res = await exec(probe, {
+      env,
+      phase,
+      deadlineMs: 15_000,
+      quiet: true,
+      signal: ctx.signal,
+    });
+    const code = Number.parseInt(res.stdout.trim().slice(-3), 10);
+    if (code >= 200 && code < 400) break;
+    const seen = Number.isFinite(code) && code > 0 ? `HTTP ${code}` : 'no response';
+    if (seen !== last) log(`health: ${seen}`);
+    last = seen;
+    if (now() >= deadline) {
+      if (spec.captureContainerLogs) {
+        await exec(buildEnvironmentDiagnosticsCommand(CAPTURED_CONTAINER_LOG_TAIL), {
+          env,
+          phase,
+          deadlineMs: 60_000,
+          signal: ctx.signal,
+        });
+        if (ctx.signal?.aborted) return stopped();
+      }
+      return {
+        ok: false,
+        error: `${spec.service}:${spec.port}${spec.health} did not become healthy within ${Math.round(
+          timeoutMs / 1000,
+        )}s (last: ${seen}).`,
+      };
+    }
+    await sleep(ctx.pollMs);
+  }
+  return { ok: true };
 }
 
 /**
- * Run one command in the environment container. `phase` is the log stream
- * index; `quiet` commands are not echoed to the environment log.
- */
-export type EnvironmentExec = (
-  run: string,
-  opts: {
-    env: Record<string, string>;
-    phase: number;
-    deadlineMs: number;
-    quiet?: boolean;
-    signal?: AbortSignal;
-  },
-) => Promise<EnvironmentExecResult>;
-
-export type EnvironmentBringupResult = { ok: true } | { ok: false; error: string };
-
-/**
  * Bring the stack up and wait until the exposed service answers its health
- * path with a 2xx/3xx. `env` is the job env (project preview secrets); the
- * compose env is layered on top.
+ * path with a 2xx/3xx (a dev server's other ports must answer too). `env` is
+ * the job env (project preview secrets); the compose env is layered on top.
  */
 export async function runEnvironmentBringup(args: {
   spec: RunnerEnvironmentSpec;
@@ -229,12 +322,13 @@ export async function runEnvironmentBringup(args: {
   const { spec, exec, log } = args;
   const now = args.now ?? Date.now;
   const sleep = args.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const env = { ...args.env, ...environmentComposeEnv(spec) };
+  const env = { ...args.env, ...environmentExecEnv(spec) };
   const stopped = (): EnvironmentBringupResult => ({
     ok: false,
     error: 'Environment was stopped during bring-up.',
   });
 
+  if (spec.kind === 'dev_server') for (const note of spec.notes ?? []) log(`!! ${note}`);
   const phases = buildEnvironmentPhases(spec);
   for (let i = 0; i < phases.length; i++) {
     if (args.signal?.aborted) return stopped();
@@ -248,9 +342,12 @@ export async function runEnvironmentBringup(args: {
     });
     if (args.signal?.aborted) return stopped();
     if (res.exitCode !== 0) {
-      // Every phase after the override touches the stack.
+      if (phase.infrastructure) {
+        return { ok: false, error: `${GATEWAY_FAILED} (exit ${res.exitCode ?? 'killed'}).` };
+      }
+      // Every phase after the first touches the stack.
       if (i > 0) {
-        await exec(buildEnvironmentDiagnosticsCommand(), {
+        await exec(environmentDiagnosticsCommand(spec), {
           env,
           phase: i,
           deadlineMs: 60_000,
@@ -273,44 +370,22 @@ export async function runEnvironmentBringup(args: {
     }
   }
 
-  const timeoutMs = spec.healthTimeoutMs ?? DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS;
-  const deadline = now() + timeoutMs;
-  const probe = buildHealthProbeCommand(spec);
-  log(`==> health check ${spec.service}:${spec.port}${spec.health}`);
-  let last = '';
-  for (;;) {
-    if (args.signal?.aborted) return stopped();
-    const res = await exec(probe, {
-      env,
-      phase: phases.length,
-      deadlineMs: 15_000,
-      quiet: true,
-      signal: args.signal,
-    });
-    const code = Number.parseInt(res.stdout.trim().slice(-3), 10);
-    if (code >= 200 && code < 400) break;
-    const seen = Number.isFinite(code) && code > 0 ? `HTTP ${code}` : 'no response';
-    if (seen !== last) log(`health: ${seen}`);
-    last = seen;
-    if (now() >= deadline) {
-      if (spec.captureContainerLogs) {
-        await exec(buildEnvironmentDiagnosticsCommand(CAPTURED_CONTAINER_LOG_TAIL), {
-          env,
-          phase: phases.length,
-          deadlineMs: 60_000,
-          signal: args.signal,
-        });
-        if (args.signal?.aborted) return stopped();
-      }
-      return {
-        ok: false,
-        error: `${spec.service}:${spec.port}${spec.health} did not become healthy within ${Math.round(
-          timeoutMs / 1000,
-        )}s (last: ${seen}).`,
-      };
-    }
-    await sleep(args.healthPollMs ?? HEALTH_POLL_MS);
-  }
+  const wait: EnvironmentWaitContext = {
+    env,
+    exec,
+    log,
+    now,
+    sleep,
+    stopped,
+    phase: phases.length,
+    signal: args.signal,
+    pollMs: args.healthPollMs ?? HEALTH_POLL_MS,
+  };
+  const healthy =
+    spec.kind === 'dev_server'
+      ? await waitForDevServer(spec, wait)
+      : await waitForCompose(spec, wait);
+  if (!healthy.ok) return healthy;
 
   // The marker is how a Hub-local restart tells this healthy stack from an
   // interrupted bring-up, so ready is only reported once it exists.

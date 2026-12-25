@@ -209,6 +209,8 @@ export interface PreviewReactRow {
   port: number;
   started_at: string;
   last_active_at: string;
+  /** Every port of a multi-port app and the path it is served under. */
+  ports?: ReadonlyArray<{ port: number; label: string; path: string }>;
 }
 
 /**
@@ -699,6 +701,7 @@ async function runPreviewReActStepInner(
       status: row.status,
       url: row.url || null,
       port: row.port || null,
+      ...(row.ports?.length ? { ports: row.ports } : {}),
       startedAt: row.started_at,
       lastActiveAt: row.last_active_at,
       humanViewing: getPreviewViewing(ownerSessionId)?.route ?? null,

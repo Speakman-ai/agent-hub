@@ -392,6 +392,30 @@ features:
       - server/routes/preview-instances.ts
       - server/session-env/**
 
+  - id: dev-server-settings
+    name: Dev server settings
+    aliases: [dev server config, start command, seed command, build command]
+    description: >-
+      How a project's app is started. Session previews use the build and start commands. Finalize QA uses them too,
+      in its own container at the commit under test, when the project has no preview stack in deploy.yaml, and also
+      runs the optional seed command (after the build, before the start command) to fill the database with test data.
+    route: /#/settings
+    steps:
+      - Open the project's settings and choose "Dev server"
+      - Fill in "Seed command" and save, then reload
+    proof:
+      - The seed command is still filled in after the reload
+      - Starting a session preview does not run it
+      - A command over 2000 characters is refused with a message on save
+    paths:
+      - client/src/components/DevServerSection.tsx
+      - mobile/src/components/settings/DevServerSection.tsx
+      - shared/utils/devServerConfig.ts
+      - server/dev-server-config.ts
+      - server/routes/dev-server-wizard*.ts
+      - server/finalize/qa-dev-server-plan.ts
+      - server/finalize/runner-environment-dev-server.ts
+
   - id: session-artifacts
     name: Session artifacts
     aliases: [artifacts, files, downloads]

@@ -93,6 +93,19 @@ describe('runner-queue', () => {
     expect(capable?.id).toBe(env);
   });
 
+  it('an agent that only knows compose environments leaves dev-server ones queued', () => {
+    const job = (jobId: string, environment: object, now: number) =>
+      enq({ kind: 'environment', jobId, now, specJson: JSON.stringify({ environment }) });
+    const devServer = job('qa-1', { kind: 'dev_server' }, 1000);
+    const compose = job('pr-1', { service: 'web' }, 1001);
+    const claim = (canRunDevServerEnvironments: boolean) =>
+      claimRunnerJob({ agentId: 'a', canRunDevServerEnvironments, leaseMs: 1000, now: 2000 });
+    expect(claim(false)?.id).toBe(compose);
+    expect(claim(false)).toBeNull();
+    expect(getRunnerJobStatus(devServer)?.state).toBe('queued');
+    expect(claim(true)?.id).toBe(devServer);
+  });
+
   it('priority outranks enqueue order', () => {
     enq({ jobId: 'low', now: 1000, priority: 0 });
     const hi = enq({ jobId: 'high', now: 1001, priority: 5 });

@@ -256,6 +256,26 @@ describe('the preview tool in an environment run', () => {
     expect((await step(sessionId, 'logs')).markdown).toContain('web | listening');
   });
 
+  it('lists the ports of a multi-port app in state, and only then', async () => {
+    const { sessionId } = await launch();
+    expect((await step(sessionId, 'state')).markdown).not.toContain('"ports"');
+    const ports = [{ port: 8000, label: 'api', path: '/api/sessions/x/preview/proxy/p/8000/' }];
+    getDb()
+      .prepare('UPDATE finalize_qa_environments SET ports = ? WHERE id = ?')
+      .run(JSON.stringify(ports), ENV);
+    expect((await step(sessionId, 'state')).markdown).toContain(ports[0].path);
+  });
+
+  it('keeps the browser it opens off the Hub, except for the environment', async () => {
+    const { sessionId } = await launch();
+    vi.mocked(runPreviewReActStep).mockClear();
+    await step(sessionId, 'state');
+    const { launchOpts } = vi.mocked(runPreviewReActStep).mock.calls[0][2];
+    expect(launchOpts?.hubGuard?.allowedOrigin()).toBe('http://10.0.0.4:32111');
+    await service().stop(ENV);
+    expect(launchOpts?.hubGuard?.allowedOrigin()).toBe('');
+  });
+
   it('reports a stopped environment on every op, and keeps its log readable', async () => {
     const { sessionId } = await launch();
     await service().stop(ENV, 'cancelled');
@@ -423,6 +443,7 @@ it('adds the new columns to a database from before them, keeping its rows', () =
   old.exec(`
     ALTER TABLE qa_runs DROP COLUMN finalize_environment_id;
     ALTER TABLE qa_runs DROP COLUMN head_sha;
+    ALTER TABLE finalize_qa_environments DROP COLUMN ports;
     CREATE TABLE old_envs AS SELECT id, project_id, name, base_url, notes, accounts, is_default,
       position, created_at, updated_at FROM qa_environments;
     DROP TABLE qa_environments;
@@ -434,6 +455,7 @@ it('adds the new columns to a database from before them, keeping its rows', () =
     expect(getDb().prepare('SELECT finalize_environment_id, head_sha FROM qa_runs').all()).toEqual([
       { finalize_environment_id: null, head_sha: null },
     ]);
+    expect(createQaEnvironmentStore(getDb()).get(ENV)?.ports).toEqual([]);
     expect(listQaEnvironments('proj')).toMatchObject([{ name: 'Staging', purpose: 'deployed' }]);
   } finally {
     initDb(current);

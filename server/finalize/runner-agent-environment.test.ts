@@ -167,6 +167,41 @@ describe('runAgentEnvironment', () => {
     }
   });
 
+  it('boots a dev-server spec, and tears it down with its stop command', async () => {
+    const h = harness();
+    const exec = h.docker.execStep;
+    h.docker.execStep = async (name, cmd, env, onLog, signal) => {
+      if (cmd.includes('%{http_code}')) onLog('stdout', '-\n200\n');
+      return exec(name, cmd, env, onLog, signal);
+    };
+    const done = run(h, {
+      spec: {
+        ...SPEC,
+        environment: {
+          kind: 'dev_server',
+          composeProject: 'qa-1',
+          startCommand: 'npm run dev',
+          stopCommand: 'make stop',
+          ports: [{ port: 3000, label: 'web' }],
+          health: '/',
+          captureContainerLogs: true,
+          verifyTeardown: true,
+        },
+      },
+    });
+    await waitFor(() => h.reports.length > 0);
+    expect(h.reports[0]).toEqual({ status: 'ready', host: '10.0.3.4', port: 32801 });
+    h.setContainerRunning(null);
+    h.stop();
+    await done;
+    expect(h.execs.at(-1)).toContain('make stop');
+    expect(h.execs.at(-2)).toContain("echo '==> app output'");
+    expect(h.execs.some((r) => r.includes('docker compose'))).toBe(false);
+    expect(h.transport.postFinish).toHaveBeenCalledWith('job-1', expect.any(Number), null, {
+      cleanupConfirmed: true,
+    });
+  });
+
   describe('verified teardown', () => {
     const VERIFIED = { ...SPEC, environment: { ...SPEC.environment!, verifyTeardown: true } };
 

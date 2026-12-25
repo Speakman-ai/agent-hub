@@ -31,6 +31,7 @@ import {
   getBrowserIdleTimeoutMs,
   getBrowserMaxConcurrentContexts,
 } from './browser-host-policy.js';
+import { startBrowserEgressProxy, type BrowserEgressProxy } from './browser-egress-proxy.js';
 import { installBrowserSessionHardening } from './browser-session-hardening.js';
 import { installContextFetchGuard, type CdpSessionLike } from './browser-context-fetch-guard.js';
 import {
@@ -93,6 +94,11 @@ export interface BrowserSessionOptions {
    * never do, and ids under those prefixes are refused regardless.
    */
   profile?: BrowserProfileKey;
+  /**
+   * Keep pages off this machine's own addresses, except the returned origin
+   * (see browser-egress-proxy.ts). For a browser whose app runs elsewhere.
+   */
+  hubGuard?: { allowedOrigin: () => string };
 }
 
 /**
@@ -507,6 +513,7 @@ type PlaywrightChromium = {
     headless?: boolean;
     executablePath?: string;
     args?: string[];
+    proxy?: { server: string; bypass?: string };
     handleSIGINT?: boolean;
     handleSIGTERM?: boolean;
     handleSIGHUP?: boolean;
@@ -654,12 +661,16 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
     let browser: PlaywrightBrowser | undefined;
     let context: PlaywrightContext | undefined;
     let page: PlaywrightPage | undefined;
+    let egressProxy: BrowserEgressProxy | undefined;
     try {
+      if (opts.hubGuard) egressProxy = await startBrowserEgressProxy(opts.hubGuard.allowedOrigin);
       browser = await chromium.launch({
         headless:
           effectiveOpts.headless ?? DEFAULT_STAGEHAND_OPTIONS.localBrowserLaunchOptions.headless,
         executablePath: effectiveOpts.executablePath,
         args: [...(effectiveOpts.args ?? DEFAULT_CHROMIUM_ARGS)],
+        // Chromium skips a proxy for loopback unless told not to.
+        ...(egressProxy ? { proxy: { server: egressProxy.url, bypass: '<-loopback>' } } : {}),
         // Playwright's own signal handlers kill Chromium before our shutdown
         // hook can save the profile; the hook closes these sessions instead.
         ...(profileBinding
@@ -711,6 +722,7 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
       const msg = initErr instanceof Error ? initErr.message : String(initErr);
       // No context reached the binding, so close() only releases the lease.
       await profileBinding?.close().catch(() => {});
+      egressProxy?.close();
       try {
         await page?.close?.();
       } catch {
@@ -771,6 +783,7 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
         } catch (err) {
           console.warn(`[browser] Failed to close session ${id}: ${String(err)}`);
         }
+        egressProxy?.close();
       },
     };
     sessions.set(id, session);

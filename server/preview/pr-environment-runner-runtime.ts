@@ -16,7 +16,7 @@
 import { randomUUID } from 'crypto';
 import type { Project } from '../types.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
-import type { RunnerEnvironmentSpec } from '../finalize/runner-environment.js';
+import type { ComposeEnvironmentSpec } from '../finalize/runner-environment.js';
 import type {
   PrEnvironmentDto,
   PrEnvironmentReporter,
@@ -94,7 +94,7 @@ function message(err: unknown): string {
 export function previewToEnvironmentSpec(
   preview: PreviewConfig,
   prNumber: number,
-): RunnerEnvironmentSpec {
+): ComposeEnvironmentSpec {
   return previewToComposeSpec(preview, `pr-${prNumber}`);
 }
 
@@ -102,7 +102,7 @@ export function previewToEnvironmentSpec(
 export function previewToComposeSpec(
   preview: PreviewConfig,
   composeProject: string,
-): RunnerEnvironmentSpec {
+): ComposeEnvironmentSpec {
   return {
     composeProject,
     composeFile: preview.compose,

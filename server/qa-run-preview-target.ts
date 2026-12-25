@@ -16,6 +16,7 @@ import type { QaEnvironmentService } from './finalize/qa-environment.js';
 import type { BrowserReActStepOutcome } from './browser-tools.js';
 import { upstreamUrl } from './preview/pr-environment-runner-runtime.js';
 import {
+  resolvePreviewDriveOrigin,
   resolvePreviewReactRuntime,
   runPreviewReActStep,
   type PreviewReActActionInput,
@@ -94,6 +95,7 @@ export function qaEnvironmentPreviewRuntime(
         port: service.upstream(id)?.port ?? 0,
         started_at: readyAt,
         last_active_at: readyAt,
+        ports: env.ports,
       };
     },
     getLogTail: () => service.logs(id),
@@ -201,6 +203,16 @@ export async function runEnvironmentPreviewStep(
   }
   const result = await runPreviewReActStep(sessionId, input, {
     ...deps,
+    // The app is not on this machine, so its pages have no business here.
+    launchOpts: {
+      ...deps.launchOpts,
+      hubGuard: {
+        allowedOrigin: () => {
+          const pin = resolvePreviewDriveOrigin(target.runtime, target.ownerSessionId);
+          return pin.ok ? pin.origin : '';
+        },
+      },
+    },
     runtime: target.runtime,
     previewOwnerSessionId: target.ownerSessionId,
   });
