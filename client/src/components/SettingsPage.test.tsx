@@ -285,6 +285,40 @@ describe('SettingsPage — tab labels', () => {
   });
 });
 
+describe('AgentConfigSection browser tools toggle', () => {
+  it('shows the project default and saves the agent setting', async () => {
+    vi.mocked(api.getModelConfig).mockResolvedValue({
+      engineValidModels: { 'claude-code': [] },
+      engineDefaultModels: {},
+    } as any);
+    vi.mocked(api.updateAgent).mockResolvedValue({ id: 'p1-qa' } as any);
+    const { findByText, findByTestId, getByText } = render(
+      <AgentConfigSection
+        projects={[
+          { id: 'p1', name: 'Acme', cwd: '/tmp', agents: [], browserToolsDefaultEnabled: false },
+        ]}
+        agents={[
+          { id: 'p1-qa', name: 'Acme QA', role: 'qa', engine: 'claude-code', projectId: 'p1' },
+        ]}
+        projectId="p1"
+        onAgentsChange={() => {}}
+      />,
+    );
+    fireEvent.click(await findByText('Acme QA'));
+    const toggle = await findByTestId('agent-browser-tools-toggle');
+    expect(toggle.textContent).toBe('OFF');
+    fireEvent.click(toggle);
+    expect(toggle.textContent).toBe('ON');
+    fireEvent.click(getByText('Save'));
+    await waitFor(() =>
+      expect(api.updateAgent).toHaveBeenCalledWith(
+        'p1-qa',
+        expect.objectContaining({ browserToolsEnabled: true }),
+      ),
+    );
+  });
+});
+
 describe('AgentConfigSection — computer tool toggle', () => {
   it('is off by default and saves computerToolEnabled when switched on', async () => {
     vi.mocked(api.getModelConfig).mockResolvedValue({

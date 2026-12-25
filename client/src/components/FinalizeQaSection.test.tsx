@@ -1,0 +1,178 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { FINALIZE_QA_SKIP_MESSAGES, type FinalizeQaGapCode } from '@shared/utils/finalizeQa';
+
+const api = vi.hoisted(() => ({
+  updateProject: vi.fn(),
+  getFinalizeQaSetup: vi.fn(),
+  addQaAgent: vi.fn(),
+  listQaEnvironments: vi.fn(),
+  createQaEnvironment: vi.fn(),
+  deleteQaEnvironment: vi.fn(),
+}));
+vi.mock('../utils/api', () => ({ api }));
+
+import FinalizeQaSection from './FinalizeQaSection';
+
+function setup(codes: FinalizeQaGapCode[] = [], over = {}) {
+  return {
+    branch: 'main',
+    environment: codes.length ? null : 'dev_server',
+    gaps: codes.map((code) => ({ code, message: FINALIZE_QA_SKIP_MESSAGES[code] })),
+    configError: null,
+    ...over,
+  };
+}
+
+const onProjectsChange = vi.fn();
+const onOpenPage = vi.fn();
+const onAgentsChange = vi.fn();
+
+async function show(settings?: object) {
+  const props = { projectId: 'p1', onProjectsChange, onOpenPage, onAgentsChange };
+  const view = render(<FinalizeQaSection {...props} settings={settings} />);
+  await act(async () => {});
+  return {
+    ...view,
+    update: (next: object) => view.rerender(<FinalizeQaSection {...props} settings={next} />),
+  };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  api.updateProject.mockResolvedValue({ id: 'p1' });
+  api.getFinalizeQaSetup.mockResolvedValue(setup());
+  api.listQaEnvironments.mockResolvedValue({ environments: [] });
+});
+
+describe('FinalizeQaSection', () => {
+  it('is off by default, shows only the modes, and says how it differs from Run QA Tests', async () => {
+    await show();
+    expect(screen.getByLabelText(/^Off/)).toBeChecked();
+    expect(screen.getByText(/"Run QA Tests" on a session is separate/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Advisory \(suggested start\)/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Fix rounds')).toBeNull();
+    expect(screen.queryByTestId('finalize-qa-setup')).toBeNull();
+    expect(api.getFinalizeQaSetup).not.toHaveBeenCalled();
+  });
+
+  it('saves a mode, and shows the server error when that fails', async () => {
+    await show();
+    fireEvent.click(screen.getByLabelText(/^Advisory/));
+    await waitFor(() => expect(onProjectsChange).toHaveBeenCalled());
+    expect(api.updateProject).toHaveBeenCalledWith('p1', { finalizeQa: { mode: 'advisory' } });
+
+    api.updateProject.mockRejectedValue(new Error('not allowed'));
+    fireEvent.click(screen.getByLabelText(/^Required/));
+    expect(await screen.findByTestId('finalize-qa-error')).toHaveTextContent('not allowed');
+  });
+
+  it('saves changed limits only, refuses invalid ones, and keeps edits over a mode change', async () => {
+    const { update } = await show({ mode: 'advisory', maxCases: 12 });
+    const save = screen.getByRole('button', { name: 'Save limits' });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Time limit (minutes)'), { target: { value: '500' } });
+    fireEvent.click(save);
+    expect(screen.getByTestId('finalize-qa-error')).toHaveTextContent('from 1 to 180');
+    expect(api.updateProject).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Time limit (minutes)'), { target: { value: '45' } });
+    update({ mode: 'required', maxCases: 12 });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(api.updateProject).toHaveBeenCalledWith('p1', { finalizeQa: { timeoutMinutes: 45 } }),
+    );
+  });
+
+  it('mentions merge queues only in required mode', async () => {
+    const { update } = await show({ mode: 'advisory' });
+    expect(screen.queryByText(/merge queue/)).toBeNull();
+    update({ mode: 'required' });
+    expect(screen.getByText(/merge queue/)).toBeInTheDocument();
+  });
+
+  it('says what QA will start when nothing is missing', async () => {
+    await show({ mode: 'advisory' });
+    expect(screen.getByTestId('finalize-qa-setup')).toHaveTextContent(
+      'QA can run. It starts the app with the dev server set up in Previews. Checked on main.',
+    );
+  });
+
+  it.each<[FinalizeQaGapCode, Array<[string, string]>]>([
+    [
+      'no_environment',
+      [
+        ['Set up a dev server in Previews', 'previews'],
+        ['Add a preview stack in Deployments', 'deployments'],
+      ],
+    ],
+    ['browser_tools_off', [['Turn on browser tools in Agents', 'agents']]],
+    ['preview_config_unreadable', [['Open Deployments', 'deployments']]],
+  ])('explains %s and links to the page that fixes it', async (code, fixes) => {
+    api.getFinalizeQaSetup.mockResolvedValue(setup([code], { configError: 'port is required' }));
+    await show({ mode: 'required' });
+    const gap = screen.getByTestId(`finalize-qa-gap-${code}`);
+    expect(gap).toHaveTextContent(FINALIZE_QA_SKIP_MESSAGES[code]);
+    // A run that cannot read the config is not skipped: required mode holds its push.
+    expect(screen.getByTestId('finalize-qa-setup')).toHaveTextContent(
+      code === 'preview_config_unreadable' ? 'ends without a QA result' : 'Finalize skips it',
+    );
+    expect(screen.queryByText('port is required') !== null).toBe(
+      code === 'preview_config_unreadable',
+    );
+    for (const [label, page] of fixes) {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(onOpenPage).toHaveBeenLastCalledWith(page);
+    }
+    expect(screen.getByLabelText(/^Off/)).toBeEnabled();
+  });
+
+  it('adds a missing QA agent in place and checks again', async () => {
+    api.getFinalizeQaSetup.mockResolvedValueOnce(setup(['no_qa_agent']));
+    api.addQaAgent.mockResolvedValue({ agentId: 'p1-qa' });
+    await show({ mode: 'advisory' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add QA agent' }));
+    expect(await screen.findByText(/QA can run/)).toBeInTheDocument();
+    expect(api.addQaAgent).toHaveBeenCalledWith('p1');
+    expect(onAgentsChange).toHaveBeenCalled();
+  });
+
+  it('reports a failed check and can repeat it', async () => {
+    api.getFinalizeQaSetup.mockRejectedValueOnce(new Error('offline'));
+    await show({ mode: 'advisory' });
+    expect(screen.getByRole('alert')).toHaveTextContent('offline');
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText(/QA can run/)).toBeInTheDocument();
+  });
+
+  it('creates and deletes the Finalize test accounts, ignoring deployed environments', async () => {
+    const deployed = { id: 'e0', name: 'Staging', accounts: [{}, {}], purpose: 'deployed' };
+    api.listQaEnvironments.mockResolvedValue({ environments: [deployed] });
+    api.createQaEnvironment.mockImplementation(async (_p: string, input: any) => ({
+      environment: {
+        ...input,
+        id: 'e1',
+        accounts: input.accounts.map((a: object) => ({ ...a, id: 'a1', hasPassword: true })),
+      },
+    }));
+    await show({ mode: 'advisory' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fireEvent.change(screen.getByLabelText('Account 1 label'), { target: { value: 'Admin' } });
+    fireEvent.change(screen.getByLabelText('Account 1 password'), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await screen.findByText('Test accounts (optional): 1 saved')).toBeInTheDocument();
+    expect(api.createQaEnvironment).toHaveBeenCalledWith('p1', {
+      purpose: 'finalize',
+      name: 'Finalize QA',
+      baseUrl: '',
+      notes: '',
+      accounts: [{ label: 'Admin', username: '', password: 'pw', notes: '' }],
+    });
+
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    api.deleteQaEnvironment.mockResolvedValue({ ok: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByRole('button', { name: 'Add' })).toBeInTheDocument();
+    expect(api.deleteQaEnvironment).toHaveBeenCalledWith('p1', 'e1');
+  });
+});

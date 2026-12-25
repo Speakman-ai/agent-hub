@@ -30,6 +30,8 @@ export interface QaEnvironmentWire {
 }
 
 export interface QaEnvironmentInput {
+  /** Fixed at creation; the server ignores it on an update. */
+  purpose?: 'finalize';
   name: string;
   baseUrl: string;
   notes: string;
@@ -76,6 +78,8 @@ export interface QaAccountDraft {
 
 export interface QaEnvironmentDraft {
   id?: string;
+  /** Set on a new entry that holds the accounts for Finalize QA. */
+  purpose?: 'finalize';
   name: string;
   baseUrl: string;
   notes: string;
@@ -91,6 +95,11 @@ export function emptyQaAccount(): QaAccountDraft {
 
 export function emptyQaEnvironment(): QaEnvironmentDraft {
   return { name: '', baseUrl: '', notes: '', accounts: [emptyQaAccount()] };
+}
+
+/** A new entry for the app Finalize QA starts. A project has at most one. */
+export function emptyFinalizeQaEnvironment(): QaEnvironmentDraft {
+  return { ...emptyQaEnvironment(), purpose: 'finalize', name: 'Finalize QA' };
 }
 
 export function draftFromQaEnvironment(env: QaEnvironmentWire): QaEnvironmentDraft {
@@ -138,6 +147,7 @@ export function validateQaEnvironmentDraft(d: QaEnvironmentDraft): string | null
  */
 export function qaEnvironmentDraftToInput(d: QaEnvironmentDraft): QaEnvironmentInput {
   return {
+    ...(d.purpose && !d.id ? { purpose: d.purpose } : {}),
     name: d.name.trim(),
     baseUrl: d.baseUrl.trim(),
     notes: d.notes.trim(),

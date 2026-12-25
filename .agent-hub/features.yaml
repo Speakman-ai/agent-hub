@@ -146,6 +146,32 @@ features:
       - server/routes/verification-evidence*.ts
       - shared/utils/verificationEvidenceView.ts
 
+  - id: finalize-qa-settings
+    name: Finalize QA settings
+    aliases: [qa before push, finalize qa, advisory qa, required qa, finalize test accounts]
+    description: >-
+      Turns on the QA stage of Finalize for a project (off, advisory or required), sets its limits and test accounts,
+      and says whether QA can run on the default branch and what is missing.
+    route: /#/runners%3Aagent-hub
+    steps:
+      - In the sidebar, open the Settings group and choose "Finalize CI"
+      - Under "QA before push", choose "Advisory"
+    proof:
+      - Off shows only the three modes; Advisory and Required also show whether QA can run, three limits and "Test accounts (optional)"
+      - The choice and saved limits are still there after a reload; a limit out of range is refused with a message
+      - A project with no preview stack and no dev server shows "QA cannot run yet" with links to Previews and Deployments, and the mode still saves
+      - With "Browser tools" switched off for the QA agent on the Agents page, the section says so and links there
+      - A project whose QA agent was deleted shows "Add QA agent", which adds it again
+      - Required shows a note about GitHub merge queues
+    paths:
+      - client/src/components/FinalizeQa*.tsx
+      - client/src/components/FinalizeSettingsSection.tsx
+      - mobile/src/components/settings/FinalizeQa*.tsx
+      - mobile/src/screens/RunnersScreen.tsx
+      - server/routes/finalize-qa-setup*.ts
+      - shared/utils/finalizeQaSettings.ts
+      - shared/utils/browserTools.ts
+
   - id: top-bar
     name: Top bar (Hub | Chat | Code | Board | Repository, settings) and sidebar project pages
     aliases:

@@ -315,6 +315,7 @@ import RepositoryPage from './components/RepositoryPage';
 import { isHubHostedProject } from './components/github/githubRepoIdentity';
 import ProjectWorkflowsPage from './components/ProjectWorkflowsPage';
 import ProjectWorkflowBuilder from './components/ProjectWorkflowBuilder';
+import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 import FinalizeSettingsSection from './components/FinalizeSettingsSection';
 import ProjectStatsView from './components/ProjectStatsView';
 import DevServerSection from './components/DevServerSection';
@@ -9417,6 +9418,12 @@ function HubApp({
                   <FinalizeSettingsSection
                     projects={runnersScopedProjects}
                     onProjectsChange={refreshProjects}
+                    onAgentsChange={refreshAgents}
+                    onOpenPage={(page: FinalizeQaSetupPage, projectId: string) => {
+                      if (page === 'previews') navigateTo(`devserver:${projectId}`);
+                      else if (page === 'agents') navigateTo(`project-agents:${projectId}`);
+                      else navigateTo('deployments', projectId);
+                    }}
                     onOpenSession={({ sessionId, agentId }: any) =>
                       focusAgentSession(agentId, sessionId)
                     }

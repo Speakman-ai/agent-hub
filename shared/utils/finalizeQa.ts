@@ -179,3 +179,49 @@ export function parseFinalizeQaOutcome(raw: string | null | undefined): Finalize
     return null;
   }
 }
+
+/** Setup problems that keep QA from running whatever the run or the mode. */
+export type FinalizeQaGapCode = Extract<
+  FinalizeQaSkipCode,
+  'preview_config_unreadable' | 'no_environment' | 'no_qa_agent' | 'browser_tools_off'
+>;
+
+export interface FinalizeQaGap {
+  code: FinalizeQaGapCode;
+  message: string;
+}
+
+/**
+ * `GET /api/projects/:projectId/finalize/qa-setup`: could Finalize QA run on
+ * the default branch as it is now? Independent of the saved mode.
+ */
+export interface FinalizeQaSetupWire {
+  /** The branch that was checked. Null when the project has no readable repo. */
+  branch: string | null;
+  /** What QA would boot. Null when nothing is set up, or it is unknown. */
+  environment: FinalizeQaEnvironmentSource | null;
+  /** Everything missing, in the order a run would report it. Empty: QA can run. */
+  gaps: FinalizeQaGap[];
+  /** Why the preview settings could not be read, when their content is the reason. */
+  configError: string | null;
+}
+
+export function isWithinFinalizeQaLimit(key: FinalizeQaLimitKey, value: unknown): value is number {
+  const { min, max } = FINALIZE_QA_LIMITS[key];
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+}
+
+/** A stored limit, or its default when missing or out of range. */
+export function finalizeQaLimit(
+  settings: FinalizeQaSettings | null | undefined,
+  key: FinalizeQaLimitKey,
+): number {
+  const value = settings?.[key];
+  return isWithinFinalizeQaLimit(key, value) ? value : FINALIZE_QA_LIMITS[key].default;
+}
+
+/** The stored mode. Missing or unknown reads as `off`. */
+export function finalizeQaMode(settings: FinalizeQaSettings | null | undefined): FinalizeQaMode {
+  const mode = settings?.mode;
+  return mode && FINALIZE_QA_MODES.includes(mode) ? mode : 'off';
+}

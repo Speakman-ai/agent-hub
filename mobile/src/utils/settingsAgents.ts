@@ -101,6 +101,13 @@ export function buildUpdateAgentPayload(original: any, edit: any) {
       payload.isDev = edit.isDev;
     }
   }
+  // Unset follows the project default, so only an explicit change is sent.
+  if (
+    edit.browserToolsEnabled !== undefined &&
+    edit.browserToolsEnabled !== original.browserToolsEnabled
+  ) {
+    payload.browserToolsEnabled = edit.browserToolsEnabled;
+  }
   // Computer tool: opt-in, so a stored `undefined` reads as off.
   if (
     edit.computerToolEnabled !== undefined &&

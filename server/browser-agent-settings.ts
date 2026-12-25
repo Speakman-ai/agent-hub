@@ -1,4 +1,5 @@
 import type { Agent, Project, SessionRow } from './types.js';
+import { browserToolsOn } from '../shared/utils/browserTools.js';
 import { resolveComputerToolEnabled } from '../shared/utils/computerTool.js';
 import { DEFAULT_TIMEOUT_MS, DEFAULT_VIEWPORT } from './browser.js';
 import type { BrowserSessionOptions } from './browser.js';
@@ -12,13 +13,7 @@ export function effectiveBrowserToolsEnabled(
   agent: Pick<Agent, 'browserToolsEnabled'>,
   project?: Pick<Project, 'browserToolsDefaultEnabled'> | null,
 ): boolean {
-  if (agent.browserToolsEnabled !== undefined) {
-    return agent.browserToolsEnabled;
-  }
-  if (project?.browserToolsDefaultEnabled !== undefined) {
-    return project.browserToolsDefaultEnabled;
-  }
-  return true;
+  return browserToolsOn(agent, project);
 }
 
 /**

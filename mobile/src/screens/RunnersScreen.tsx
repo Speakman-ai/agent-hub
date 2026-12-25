@@ -15,6 +15,7 @@ import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import FinalizeSection from '../components/FinalizeSection';
 import TestSelectionSection from '../components/settings/TestSelectionSection';
 import BaseDriftSection from '../components/settings/BaseDriftSection';
+import FinalizeQaSection from '../components/settings/FinalizeQaSection';
 import DefaultBranchAutoFixSection from '../components/settings/DefaultBranchAutoFixSection';
 import {
   DefaultBranchHealthBanner,
@@ -26,6 +27,8 @@ import {
   readTestSelection,
   selectionChipLabel,
 } from '@shared/utils/testSelectionDisplay';
+import type { FinalizeQaSettings } from '@shared/utils/finalizeQa';
+import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 const STATUS_COLOR: Record<string, any> = {
   success: colors.emerald400,
   failure: colors.red400,
@@ -45,6 +48,11 @@ const TERMINAL_STATUSES = new Set([
   'cancelled',
   'disputed',
 ]);
+const SETUP_SCREENS: Record<FinalizeQaSetupPage, string> = {
+  previews: 'DevServer',
+  deployments: 'Deployments',
+  agents: 'ProjectAgents',
+};
 export default function RunnersScreen({ route, navigation }: any) {
   const { projectId, project: routeProject } = route.params || {};
   const [project, setProject] = useState<any>(routeProject);
@@ -75,6 +83,12 @@ export default function RunnersScreen({ route, navigation }: any) {
     const id = setInterval(loadRuns, 60000);
     return () => clearInterval(id);
   }, [loadRuns]);
+  // This screen stays mounted under the pages that fix a QA setup gap.
+  const [focusCount, setFocusCount] = useState(0);
+  useEffect(
+    () => navigation?.addListener?.('focus', () => setFocusCount((n) => n + 1)),
+    [navigation],
+  );
   // The route param is a snapshot; read the live settings and the job list
   // the test selection picker offers. Failures leave the snapshot in place.
   useEffect(() => {
@@ -108,6 +122,12 @@ export default function RunnersScreen({ route, navigation }: any) {
     const updated = await api.updateProject(projectId, { baseDrift: patch });
     if (updated?.id) setProject(updated);
   };
+  const saveFinalizeQa = async (patch: FinalizeQaSettings) => {
+    const updated = await api.updateProject(projectId, { finalizeQa: patch });
+    if (updated?.id) setProject(updated);
+  };
+  const openSetupPage = (page: FinalizeQaSetupPage) =>
+    navigation.navigate(SETUP_SCREENS[page], { projectId, project });
   const openDetail = async (run: any) => {
     setSelectedRun(run);
     setDetail(null);
@@ -165,6 +185,16 @@ export default function RunnersScreen({ route, navigation }: any) {
             ciOnPushEnabled={project?.ciOnPush?.enabled === true}
             tests={ciTests}
             onSave={saveTestSelection}
+          />
+        ) : null}
+
+        {projectId ? (
+          <FinalizeQaSection
+            projectId={projectId}
+            settings={project?.finalizeQa}
+            onSave={saveFinalizeQa}
+            onOpenPage={openSetupPage}
+            refreshKey={focusCount}
           />
         ) : null}
 
