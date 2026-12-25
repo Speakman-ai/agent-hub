@@ -16,7 +16,13 @@ import { currentDbHandle } from '../db.js';
 import { launchQaRun } from '../qa-run-launch.js';
 import type { QaRunFinishedDeps } from '../qa-run-finished.js';
 import { unbindQaEnvironmentRun } from '../qa-run-preview-target.js';
-import { addQaCase, approveQaPlan, completeQaRunIfCovered, recordQaResult } from '../qa-status.js';
+import {
+  addQaCase,
+  approveQaPlan,
+  completeQaRunIfCovered,
+  qaRunCaseIds,
+  recordQaResult,
+} from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { __setSecretCryptoKeyFilePathForTests } from '../secret-crypto.js';
 import type {
@@ -37,6 +43,7 @@ import type {
 import { parseFinalizeQaOutcome, type FinalizeQaSettings } from '../../shared/utils/finalizeQa.js';
 import { failStuckFinalizeRunsOnBoot } from './boot-recovery.js';
 import { composeDispatchBody } from './fix-dispatch.js';
+import { loadFinalizeQaReport } from './qa-fix-findings.js';
 import {
   runFinalize,
   setReadyToPushAutomationHook,
@@ -50,7 +57,6 @@ import { createQaEnvironmentService, type QaEnvironmentService } from './qa-envi
 import {
   beginFinalizeQa,
   PLAN_LIMIT_MS,
-  judgeQaResults,
   type FinalizeQaDeps,
   type FinalizeQaSeams,
 } from './qa-phase.js';
@@ -163,12 +169,30 @@ const routeDeps = {
   runGit,
 } as unknown as FinalizeQaDeps;
 
-/** Record `verdicts` in case order, as the agent does through the API. */
-function answer(run: QaRunRow, verdicts: QaVerdict[]): void {
+/** A second attempt at the cases that failed. */
+const isRecheck = (run: QaRunRow) => run.scope === 'failed_only';
+
+/**
+ * Record `verdicts` in case order, as the agent does through the API. A second
+ * attempt covers fewer cases; it records the ones in its scope.
+ */
+function answer(run: QaRunRow, verdicts: readonly QaVerdict[], actual = 'Seen.'): void {
   const cases = getStmts().listQaCasesByPlan.all(run.plan_id);
-  verdicts.forEach((v, i) => recordQaResult(run.id, cases[i]!.id, { verdict: v, actual: 'Seen.' }));
+  const scope = qaRunCaseIds(run);
+  verdicts.forEach((verdict, i) => {
+    if (scope.includes(cases[i]!.id)) recordQaResult(run.id, cases[i]!.id, { verdict, actual });
+  });
   completeQaRunIfCovered(run.id);
   events.push('qa_done');
+}
+
+/** One list of verdicts per tested round, the same in both attempts; the last one repeats. */
+function rounds(...lists: QaVerdict[][]): (run: QaRunRow) => void {
+  let n = -1;
+  return (run) => {
+    if (!isRecheck(run)) n += 1;
+    answer(run, lists[Math.min(n, lists.length - 1)]!);
+  };
 }
 
 interface Options {
@@ -264,6 +288,8 @@ const environments = (): QaEnvironment[] =>
       .sort((x, y) => x.attempt - y.attempt),
   );
 const qaRuns = () => getDb().prepare('SELECT * FROM qa_runs').all() as QaRunRow[];
+/** Without the second attempts. */
+const qaTests = () => qaRuns().filter((run) => !isRecheck(run));
 const qaSessions = () =>
   getDb().prepare(`SELECT * FROM sessions WHERE agent_id = 'proj-qa'`).all() as SessionRow[];
 const phases = () =>
@@ -606,8 +632,7 @@ describe('a failed round goes back to the session', () => {
   it('fails, is fixed with a commit, passes, and is ready to push', async () => {
     let endTurn!: (outcome: 'turn_ended') => void;
     const spawned: string[] = [];
-    let round = 0;
-    qaAgent = (run) => answer(run, round++ === 0 ? ['pass', 'fail'] : ['pass', 'pass']);
+    qaAgent = rounds(['pass', 'fail'], ['pass', 'pass']);
     const cards = () =>
       (getDb().prepare('SELECT COUNT(*) AS n FROM kanban_cards').get() as { n: number }).n;
     const before = cards();
@@ -637,15 +662,17 @@ describe('a failed round goes back to the session', () => {
     expect(spawned).toHaveLength(1);
     expect(spawned[0]).toContain(`1 of 2 QA cases failed at commit ${HEAD.slice(0, 12)}`);
     expect(spawned[0]).toContain('QA fix round 1 of 3');
-    expect(spawned[0]).toContain('Case 2: "Move a card" (failed)');
+    expect(spawned[0]).toContain('Case 2: "Move a card"\n');
     expect(spawned[0]).not.toContain('Case 1: "Add a card"');
     // The session shows the same text.
     expect(qaNotes()).toEqual([spawned[0]]);
 
     // The same plan again on the new commit, the failed case first.
-    const [first, second] = qaRuns();
+    const [first, second] = qaTests();
     expect(second).toMatchObject({ plan_id: first!.plan_id, head_sha: head, scope: 'full' });
-    const seeds = handleChat.mock.calls.map(([, m]) => m.content);
+    const seeds = handleChat.mock.calls
+      .map(([, m]) => m.content)
+      .filter((seed) => !seed.includes('### Second attempt'));
     expect(seeds).toHaveLength(2);
     expect(seeds[0]!.indexOf('Add a card')).toBeLessThan(seeds[0]!.indexOf('Move a card'));
     expect(seeds[1]!.indexOf('Move a card')).toBeLessThan(seeds[1]!.indexOf('Add a card'));
@@ -664,7 +691,7 @@ describe('a failed round goes back to the session', () => {
     qaAgent = failing;
     await finalize({ qa: { mode, maxFixRounds: 2 } });
     expect(sent()).toHaveLength(2);
-    expect(qaRuns()).toHaveLength(3);
+    expect(qaTests()).toHaveLength(3);
     expect(latest().status).toBe(status);
     if (mode === 'required') expect(latest().failure_reason).toBe('qa_failed');
     expect(automationHook).toHaveBeenCalledTimes(pushes);
@@ -672,7 +699,7 @@ describe('a failed round goes back to the session', () => {
     expect(qaNotes()).toEqual([
       expect.stringMatching(/failed after 2 fix rounds\. 1 of 2 cases failed: Move a card\./),
     ]);
-    const note = qaPrNote(latest(), head);
+    const note = qaPrNote(getStmts(), latest(), head);
     expect(note).toContain('after 2 fix rounds');
     expect(note).toContain('Move a card');
     await expectNothingLeft();
@@ -740,12 +767,11 @@ describe('a failed round goes back to the session', () => {
       expect(latest()).toMatchObject({ status: 'ready_to_push', validated_head_sha: HEAD });
       expect(outcome()).toMatchObject({ status: 'failed', fixRounds: 1 });
       expect(automationHook).toHaveBeenCalledTimes(1);
-      expect(qaRuns()).toHaveLength(1);
+      expect(qaTests()).toHaveLength(1);
     });
 
     it('asks once for work the turn left uncommitted', async () => {
-      let round = 0;
-      qaAgent = (run) => answer(run, round++ === 0 ? ['pass', 'fail'] : ['pass', 'pass']);
+      qaAgent = rounds(['pass', 'fail'], ['pass', 'pass']);
       fixTurns(quiet, commit);
       await finalize({
         qa: { mode: 'advisory' },
@@ -757,8 +783,7 @@ describe('a failed round goes back to the session', () => {
     });
 
     it('starts a new active-time window for the new commit', async () => {
-      let round = 0;
-      qaAgent = (run) => answer(run, round++ === 0 ? ['pass', 'fail'] : ['pass', 'pass']);
+      qaAgent = rounds(['pass', 'fail'], ['pass', 'pass']);
       fixTurns(() => {
         getStmts().updateFinalizeRunActiveSeconds.run(5000, latest().id);
         commit();
@@ -799,6 +824,260 @@ describe('a failed round goes back to the session', () => {
   });
 });
 
+describe('a failing case is tried again before it counts', () => {
+  it('fail then pass is flaky: shown, not sent back, and does not hold the push', async () => {
+    qaAgent = (run) =>
+      isRecheck(run)
+        ? answer(run, ['pass', 'pass'], 'Worked.')
+        : answer(run, ['pass', 'fail'], 'Broken.');
+    await finalize();
+    expect(dispatchFix).not.toHaveBeenCalled();
+    expect(latest().status).toBe('ready_to_push');
+    expect(automationHook).toHaveBeenCalledTimes(1);
+
+    const [first, second] = qaRuns();
+    expect(outcome()).toMatchObject({
+      status: 'passed',
+      reasonCode: 'flaky',
+      qaRunId: first!.id,
+      recheckQaRunId: second!.id,
+    });
+    expect(outcome()!.cases).toEqual([
+      expect.objectContaining({ number: 1, result: 'passed' }),
+      expect.objectContaining({
+        number: 2,
+        title: 'Move a card',
+        result: 'flaky',
+        attempts: [
+          { qaRunId: first!.id, verdict: 'fail' },
+          { qaRunId: second!.id, verdict: 'pass' },
+        ],
+      }),
+    ]);
+    expect(qaNotes()).toEqual([
+      'Finalize QA passed. Failed once and passed when tried again: Move a card.',
+    ]);
+
+    // Same environment, another session, and only the case that failed. It is
+    // not told the first verdict.
+    expect(environments()).toHaveLength(1);
+    expect(second!.finalize_environment_id).toBe(first!.finalize_environment_id);
+    expect(second!.session_id).not.toBe(first!.session_id);
+    const seed = handleChat.mock.calls[1]![1].content;
+    expect(seed).toContain('Move a card');
+    expect(seed).not.toContain('Add a card');
+    expect(seed).not.toMatch(/Broken|did not pass|failed/);
+    expect(seed).toContain('new names and new records');
+
+    // Nothing of the first attempt is overwritten.
+    const report = loadFinalizeQaReport(currentDbHandle(), latest());
+    expect(report.cases[1]).toMatchObject({
+      result: 'flaky',
+      verdict: 'pass',
+      actual: 'Worked.',
+      attempts: [{ actual: 'Broken.' }, { actual: 'Worked.' }],
+    });
+    await expectNothingLeft();
+  });
+
+  it('a failure with no second verdict does not blame the change', async () => {
+    qaAgent = (run) => answer(run, isRecheck(run) ? ['blocked'] : ['fail', 'pass']);
+    await finalize();
+    expect(dispatchFix).not.toHaveBeenCalled();
+    expect(latest().status).toBe('ready_to_push');
+    expect(automationHook).not.toHaveBeenCalled();
+    expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'failure_unconfirmed' });
+    expect(outcome()!.cases![0]).toMatchObject({ reasonCode: 'recheck_blocked' });
+  });
+
+  it('starts over when the machine dies during the second attempt', async () => {
+    let died = false;
+    qaAgent = (run) => {
+      if (died) return answer(run, ['pass', 'pass']);
+      if (isRecheck(run)) {
+        died = true;
+        boots = [down('lost', 'spot'), READY];
+      }
+      answer(run, ['fail', 'pass']);
+    };
+    await finalize();
+    expect(qaRuns().map((r) => r.scope)).toEqual(['full', 'failed_only', 'full']);
+    expect(outcome()).toMatchObject({ status: 'passed', reasonCode: null, recheckQaRunId: null });
+    await expectNothingLeft();
+  });
+});
+
+describe('disputed findings', () => {
+  const commit = () => (head = randomUUID().replaceAll('-', '').padEnd(40, '0'));
+  const say = (role: string, content: string): string => {
+    const id = randomUUID();
+    getStmts().addMessage.run(id, sessionId, role, content, ...Array(7).fill(null));
+    return id;
+  };
+  const dispute = (n: number, reason = 'Sorted on purpose.') =>
+    `<agenthub:qa-dispute>${JSON.stringify({ disputes: [{ case: n, reason }] })}</agenthub:qa-dispute>`;
+  /** One fix turn per entry; the last one repeats. */
+  const replies = (...turns: Array<{ text?: string; commit?: boolean }>) => {
+    let n = 0;
+    dispatchFix.mockImplementation(async () => {
+      const turn = turns[Math.min(n++, turns.length - 1)]!;
+      const messageId = say('user', 'fix it');
+      if (turn.text) say('assistant', turn.text);
+      if (turn.commit) commit();
+      return { outcome: 'turn_ended', messageId };
+    });
+  };
+  const checks = vi.fn(async () => STEPS_OK);
+  const seedOf = (run: QaRunRow) =>
+    handleChat.mock.calls.find(([, m]) => m.sessionId === run.session_id)![1].content;
+
+  it.each(['required', 'advisory'] as const)('withdrawn, %s: passes', async (mode) => {
+    replies({ text: dispute(2) });
+    qaAgent = (run) =>
+      qaTests().length === 1
+        ? answer(run, ['pass', 'fail'], 'The list is unsorted.')
+        : answer(run, ['pass', 'pass'], 'Right, it is sorted by date.');
+    await finalize({ qa: { mode }, checks });
+
+    expect(outcome()).toMatchObject({ status: 'passed', reasonCode: 'withdrawn', fixRounds: 1 });
+    expect(outcome()!.cases![1]).toMatchObject({
+      result: 'withdrawn',
+      dispute: {
+        finding: 'The list is unsorted.',
+        reason: 'Sorted on purpose.',
+        answer: 'Right, it is sorted by date.',
+      },
+    });
+    expect(automationHook).toHaveBeenCalledTimes(1);
+    // Straight back to QA, on a new environment at the same commit.
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(environments().map((e) => e.headSha)).toEqual([HEAD, HEAD]);
+    expect(outcome()!.round).toBe(1);
+
+    const seed = seedOf(qaTests()[1]!);
+    expect(seed).toContain('> The list is unsorted.');
+    expect(seed).toContain('> Sorted on purpose.');
+    expect(seed.indexOf('Sorted on purpose.')).toBeLessThan(seed.indexOf('Add a card'));
+    await expectNothingLeft();
+  });
+
+  it('upheld, required: ends as disputed with both sides, for a person', async () => {
+    replies({ text: dispute(2) });
+    qaAgent = (run) => answer(run, ['pass', 'fail'], 'Still unsorted.');
+    const result = await finalize();
+    expect(result).toMatchObject({ kind: 'failed', status: 'disputed' });
+    expect(latest()).toMatchObject({ status: 'disputed', failure_reason: 'qa_disputed' });
+    expect(dispatchFix).toHaveBeenCalledTimes(1);
+    expect(automationHook).not.toHaveBeenCalled();
+    expect(outcome()!.cases![1]!.result).toBe('upheld');
+    const [note] = qaNotes();
+    expect(note).toContain('Agent: Sorted on purpose.');
+    expect(note).toContain('QA: Still unsorted.');
+    expect(note).toContain('push anyway');
+    expect(qaNotes()).toHaveLength(1);
+    // The second attempt saw the argument too.
+    expect(seedOf(qaRuns().at(-1)!)).toContain('> Sorted on purpose.');
+    await expectNothingLeft();
+  });
+
+  it('upheld, advisory: goes to the push gate with the disagreement on record', async () => {
+    replies({ text: dispute(2, 'Sorted on purpose, @ana.') });
+    qaAgent = (run) => answer(run, ['pass', 'fail'], 'Still unsorted.');
+    await finalize({ qa: { mode: 'advisory' } });
+    expect(latest().status).toBe('ready_to_push');
+    expect(automationHook).toHaveBeenCalledTimes(1);
+    expect(dispatchFix).toHaveBeenCalledTimes(1);
+    for (const text of [qaNotes()[0], qaPrNote(getStmts(), latest(), head)]) {
+      expect(text).toContain('Agent: Sorted on purpose');
+      expect(text).toContain('QA: Still unsorted.');
+    }
+    expect(qaPrNote(getStmts(), latest(), head)).not.toContain('@ana');
+  });
+
+  it('still expects the findings that are not disputed to be fixed', async () => {
+    replies({ text: dispute(2) }, { commit: true });
+    qaAgent = (run) =>
+      answer(run, head === HEAD ? ['fail', 'fail'] : ['pass', 'fail'], '[upholds dispute] No.');
+    await finalize({ qa: { mode: 'advisory' }, checks });
+    const bodies = dispatchFix.mock.calls.map(([, o]) => composeDispatchBody(o.trigger));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain('1 of 2 QA cases failed');
+    expect(bodies[1]).toMatch(/QA upheld them[^]*> Case 2/);
+    expect(outcome()).toMatchObject({ status: 'failed', headSha: head });
+    expect(outcome()!.cases!.map((c) => c.result)).toEqual(['passed', 'upheld']);
+    expect(latest().status).toBe('ready_to_push');
+  });
+
+  it('a commit next to a dispute takes the normal loop, and QA still sees the argument', async () => {
+    replies({ text: dispute(2), commit: true });
+    qaAgent = rounds(['fail', 'fail'], ['pass', 'pass']);
+    checks.mockClear();
+    await finalize({ checks });
+    expect(checks).toHaveBeenCalledTimes(2);
+    expect(seedOf(qaTests()[1]!)).toContain('> Sorted on purpose.');
+    expect(outcome()!.cases!.map((c) => c.result)).toEqual(['passed', 'withdrawn']);
+  });
+
+  it('a new problem in a disputed case at a new commit is an ordinary failure', async () => {
+    replies({ text: dispute(2), commit: true }, { commit: true });
+    qaAgent = rounds(['pass', 'fail'], ['pass', 'fail'], ['pass', 'pass']);
+    await finalize();
+    expect(dispatchFix).toHaveBeenCalledTimes(2);
+    expect(latest().status).toBe('ready_to_push');
+  });
+
+  it('cannot go on past the fix rounds', async () => {
+    replies({ text: dispute(1) });
+    // The other case keeps failing, and nobody fixes it.
+    qaAgent = (run) => answer(run, ['fail', 'fail']);
+    await finalize({ qa: { mode: 'advisory', maxFixRounds: 2 } });
+    expect(dispatchFix).toHaveBeenCalledTimes(2);
+    expect(latest().status).toBe('ready_to_push');
+  });
+
+  it.each([
+    ['a case that did not fail', dispute(1)],
+    ['nothing', 'I looked at it.'],
+    ['a file, as for a review finding', dispute(2).replaceAll('qa-dispute', 'review-dispute')],
+  ])('a turn that disputes %s and commits nothing gets the no-progress guard', async (_w, text) => {
+    replies({ text });
+    qaAgent = (run) => answer(run, ['pass', 'fail']);
+    await finalize();
+    expect(latest()).toMatchObject({ status: 'failed', failure_reason: 'fix_no_progress' });
+  });
+
+  it('asks for work left uncommitted next to a dispute, then tests the commit', async () => {
+    replies({ text: dispute(2) }, { commit: true });
+    qaAgent = rounds(['fail', 'fail'], ['pass', 'pass']);
+    await finalize({
+      deps: { resolveUncommittedChanges: async () => ({ dirty: true, summary: [' M a.ts'] }) },
+    });
+    expect(dispatchFix.mock.calls[1]![1].bodyOverride).toContain('Commit these changes');
+    expect(outcome()).toMatchObject({ status: 'passed', headSha: head });
+  });
+
+  it('does not ship a commit that lands while the dispute is tested', async () => {
+    replies({ text: dispute(2) });
+    qaAgent = (run) => {
+      if (qaTests().length === 2) commit();
+      answer(run, qaTests().length === 1 ? ['pass', 'fail'] : ['pass', 'pass']);
+    };
+    checks.mockClear();
+    await finalize({ checks });
+    expect(checks.mock.calls.length).toBeGreaterThan(1);
+    expect(latest()).toMatchObject({ status: 'ready_to_push', validated_head_sha: head });
+    expect(outcome()!.headSha).toBe(head);
+  });
+
+  it('Stop while the dispute is tested', async () => {
+    const { signal, abort } = createFinalizeRunSignal();
+    replies({ text: dispute(2) });
+    qaAgent = (run) => (qaTests().length === 2 ? abort() : answer(run, ['pass', 'fail']));
+    expect((await finalize({ signal })).kind).toBe('cancelled');
+    await expectNothingLeft();
+  });
+});
+
 describe('every way out stops what the round started', () => {
   const never = () => new Promise<never>(() => {});
 
@@ -831,13 +1110,31 @@ describe('every way out stops what the round started', () => {
     await expectNothingLeft();
   });
 
-  it('a failure seen before the time limit still counts', async () => {
+  it.each([
+    ['during the first attempt', (run: QaRunRow) => answer(run, ['fail'])],
+    [
+      'before the second attempt answers',
+      (run: QaRunRow) => void (isRecheck(run) || answer(run, ['fail', 'pass'])),
+    ],
+  ])('a failure seen when time runs out %s is not confirmed', async (_when, agent) => {
     const real = globalThis.setTimeout;
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) =>
-      real(fn, ms === 60_000 ? 30 : ms)) as typeof setTimeout);
-    qaAgent = (run) => answer(run, ['fail']);
-    await finalize({ qa: { mode: 'advisory', timeoutMinutes: 1 } });
-    expect(outcome()?.status).toBe('failed');
+      real(fn, ms === 60_000 ? 60 : ms)) as typeof setTimeout);
+    qaAgent = agent;
+    await finalize({ qa: { mode: 'required', timeoutMinutes: 1 } });
+    expect(dispatchFix).not.toHaveBeenCalled();
+    expect(latest().status).toBe('ready_to_push');
+    expect(automationHook).not.toHaveBeenCalled();
+    expect(outcome()).toMatchObject({
+      status: 'not_verified',
+      reasonCode: 'timeout',
+      reason: expect.stringContaining('no second attempt confirmed it: Add a card.'),
+    });
+    expect(outcome()!.cases![0]).toMatchObject({
+      result: 'not_verified',
+      reasonCode: 'not_rechecked',
+    });
+    await expectNothingLeft();
   });
 
   it('Stop while the app boots', async () => {
@@ -1027,18 +1324,5 @@ describe('a pass after the base moved', () => {
     head = 'f'.repeat(40);
     await finalize({ seams });
     expect(outcome()).toMatchObject({ testedHeadSha: head });
-  });
-});
-
-describe('judgeQaResults', () => {
-  const cases = [{ id: '1', title: 'One' }];
-  it('needs a verdict for every case', () => {
-    expect(judgeQaResults({ cases, results: [], runStatus: 'passed' }).status).toBe('not_verified');
-  });
-  it('does not blame the change when a person cancels the QA run', () => {
-    expect(judgeQaResults({ cases, results: [], runStatus: 'cancelled' })).toMatchObject({
-      status: 'not_verified',
-      reasonCode: 'run_cancelled',
-    });
   });
 });

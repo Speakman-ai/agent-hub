@@ -306,8 +306,8 @@ function statusFor(
       };
     case 'disputed':
       return {
-        text: '$(warning) Finalize: review disputed',
-        tooltip: `Agent Hub: Finalize stopped on a disputed review finding${reason}. Click for details in the panel.`,
+        text: `$(warning) Finalize: ${disputedWhat(run)} disputed`,
+        tooltip: `Agent Hub: Finalize stopped on a disputed ${disputedWhat(run)} finding${reason}. Click for details in the panel.`,
         tone: 'warning',
         clickStarts: false,
       };
@@ -384,6 +384,10 @@ export function engineRetryItems(offer: ShipReviewEngine): EngineRetryItem[] {
   ];
 }
 
+function disputedWhat(run: ShipRun): 'QA' | 'review' {
+  return run.failureReason === 'qa_disputed' ? 'QA' : 'review';
+}
+
 /** What to tell the user once a run has finished; null for a cancelled run (the user stopped it). */
 export function finishedNotice(run: ShipRun): FinalizeNotice | null {
   const reason = run.failureReason ? `: ${oneLine(run.failureReason)}` : '.';
@@ -434,7 +438,7 @@ export function finishedNotice(run: ShipRun): FinalizeNotice | null {
     case 'disputed':
       return {
         severity: 'warning',
-        message: `Agent Hub: Finalize stopped on a disputed review finding${reason}`,
+        message: `Agent Hub: Finalize stopped on a disputed ${disputedWhat(run)} finding${reason}`,
         prUrl: null,
       };
     case 'failed':

@@ -424,8 +424,9 @@ function buildFailures(
       column: null,
     });
   }
-  // A run that failed outside any job (rebase, review, push).
-  if (failures.length === 0 && run.failure_reason && run.status !== 'disputed') {
+  // A run that failed outside any job (rebase, review, QA, push). A disputed
+  // review is left out: its findings say why it stopped.
+  if (failures.length === 0 && run.failure_reason && run.failure_reason !== 'review_disputed') {
     const named = run.failed_step_name ? `${run.failed_step_name}: ` : '';
     failures.push({
       jobId: null,

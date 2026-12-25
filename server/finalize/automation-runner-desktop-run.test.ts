@@ -112,6 +112,12 @@ describe('finalize auto-start on desktop-run sessions', () => {
     expect(startDesktop).toHaveBeenCalledTimes(1);
   });
 
+  it('does not wait for a ruling on a disputed QA result, which takes none', async () => {
+    latest = { id: 'r1', status: 'disputed', failure_reason: 'qa_disputed' };
+    await maybeAutoStartFinalizeForSession('s1');
+    expect(startDesktop).toHaveBeenCalledTimes(1);
+  });
+
   it('does not start once the session shipped', async () => {
     latest = { id: 'r1', status: 'pushed' };
     await maybeAutoStartFinalizeForSession('s1');

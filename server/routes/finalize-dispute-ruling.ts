@@ -70,7 +70,7 @@ registerPath({
     404: { description: 'Session not found.', content: json(DisputeRulingError) },
     409: {
       description:
-        'Not the latest disputed run, no recorded disputes, already ruled, or Finalize could not start.',
+        'Not the latest disputed run, no recorded disputes, stopped on a QA result (`qa_dispute`, which takes no ruling), already ruled, or Finalize could not start.',
       content: json(DisputeRulingError),
     },
     500: { description: 'The worker turn could not start.', content: json(DisputeRulingError) },

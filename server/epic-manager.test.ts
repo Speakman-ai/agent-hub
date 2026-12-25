@@ -2109,4 +2109,24 @@ describe('EpicManager disputed reviews', () => {
     expect(msg.content).toContain('/finalize/dispute-ruling');
     expect(msg.content).toContain('agenthub:ask');
   });
+
+  it('tells the manager a disputed QA result is with the person, and offers no ruling', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Payment form', 'In Progress');
+    const workerId = uuidv4();
+    getStmts().createSession.run(workerId, 'dev-1', card.title, 'claude-code', 'm', 1, 0, 1);
+    getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(workerId, card.id);
+    h.manager.noteBroadcast({
+      type: 'finalize_run_completed',
+      session_id: workerId,
+      run_id: 'run-q',
+      status: 'disputed',
+      failure_reason: 'qa_disputed',
+    });
+    await h.runTimers();
+    const msg = h.dispatchChat.mock.calls[0][0] as { content: string };
+    expect(msg.content).toContain('the worker and QA disagree on a finding');
+    expect(msg.content).not.toContain('/finalize/dispute-ruling');
+  });
 });

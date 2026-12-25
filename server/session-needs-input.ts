@@ -8,7 +8,7 @@
  *   - approval:        a turn parked on an approval request
  *   - sign_in:         a turn parked on a browser `request_login` hand-off, or
  *                      on the Connect your Chrome card (chrome `connect`)
- *   - review_disputed: Finalize stopped because the reviewer upheld a finding
+ *   - review_disputed: Finalize stopped because the reviewer or QA upheld a finding
  *                      the agent disputed (unless a running epic's manager
  *                      handles it)
  *
@@ -136,11 +136,14 @@ export function computeSessionNeedsInput(stmts: Stmts, sessionId: string): Needs
     }
 
     const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as
-      | { status?: string }
+      | { status?: string; failure_reason?: string | null }
       | undefined;
     // A running epic's manager rules on its workers' disputes first and asks
-    // the person in its own chat when it cannot.
-    if (run?.status === 'disputed' && !runningEpicManagerForWorker(stmts, sessionId)) {
+    // the person in its own chat when it cannot. It has no ruling for QA.
+    if (
+      run?.status === 'disputed' &&
+      (run.failure_reason === 'qa_disputed' || !runningEpicManagerForWorker(stmts, sessionId))
+    ) {
       return 'review_disputed';
     }
     return null;

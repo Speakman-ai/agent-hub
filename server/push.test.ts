@@ -511,6 +511,18 @@ describe('mapBroadcastToPush', () => {
     });
   });
 
+  it('pushes a disputed QA result', () => {
+    const push = mapBroadcastToPush({
+      type: 'finalize_run_completed',
+      status: 'disputed',
+      failure_reason: 'qa_disputed',
+      session_id: 's4',
+      run_id: 'r4',
+    });
+    expect(push?.event).toBe('awaiting_feedback');
+    expect(push?.payload.title).toMatch(/QA result disputed/);
+  });
+
   it('does NOT push an ordinary finalize failure (only ready_to_push/pushed and the two review-pause reasons)', () => {
     expect(
       mapBroadcastToPush({

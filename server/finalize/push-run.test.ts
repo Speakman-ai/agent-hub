@@ -1314,6 +1314,43 @@ describe('runFinalizePush and required QA', () => {
   it('lets automation push a pass for this commit', async () => {
     expect(await push(qa('passed'), true)).toEqual({ error: null, pushed: 1 });
   });
+
+  // Checks and review as separate runs: the review run is the one pushed, and
+  // its own QA stage was only skipped.
+  it.each([
+    ['names the failure of the checks run', 'abc123', expect.stringContaining('Two cases failed.')],
+    // `null` would remove a note this run knows nothing about.
+    ['leaves the note alone when no checks run covers the commit', 'older', undefined],
+  ])('a pushed review-only run %s', async (_what, checkedSha, note) => {
+    const { deps } = makeDeps();
+    const run = {
+      ...baseRun(),
+      mode: 'review' as const,
+      validated_head_sha: 'abc123',
+      qa_outcome: qa('skipped'),
+    };
+    const checks = {
+      ...baseRun(),
+      id: 'run-checks',
+      mode: 'checks' as const,
+      validated_head_sha: checkedSha,
+      qa_outcome: qa('failed', checkedSha),
+    };
+    deps.stmts.getFinalizeRun = { get: vi.fn(() => run) } as never;
+    deps.stmts.getLatestChecksRunForSession = { get: vi.fn(() => checks) } as never;
+    const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/1' });
+    await runFinalizePush({
+      deps: deps as never,
+      project: { ...project, finalizeQa: { mode: 'advisory' } } as Project,
+      run,
+      card,
+      session,
+      force: true,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      pushAndCreatePr,
+    });
+    expect(pushAndCreatePr.mock.calls[0]![0].qaNote).toEqual(note);
+  });
 });
 
 describe('runFinalizePush landing lock', () => {

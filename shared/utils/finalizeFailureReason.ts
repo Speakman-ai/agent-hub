@@ -32,6 +32,8 @@ const FINALIZE_FAILURE_REASON_DESCRIPTIONS = {
     'Review is not converging: the reviewer kept requesting changes round after round, so the run was handed back for a human to look at the root cause instead of burning the whole time budget.',
   review_disputed:
     'The agent disputed reviewer findings and the reviewer upheld them, so the run stopped for a human to decide. Push anyway if the agent is right, or tell the agent to make the change and run Finalize again.',
+  qa_disputed:
+    'The agent disputed a QA finding and QA upheld it after testing again, so the run stopped for a person to decide. Push anyway if the agent is right, or tell the agent to make the change and run Finalize again.',
   qa_failed:
     'QA is required for this project and its cases still failed after the last fix round. The timeline names them. Fix them and run Finalize again.',
   infra_error:

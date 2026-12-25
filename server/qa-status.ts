@@ -348,10 +348,15 @@ export function removeQaCase(caseId: string): void {
 /**
  * Queue the next run and move the plan to in_progress. Reopening a done plan
  * clears its sign-off. Refused on unapproved plans and while a run is active.
+ * `caseIds` limits a `failed_only` run to these cases of the plan.
  */
 export function startQaRun(
   planId: string,
-  opts: { scope?: QaRunScope; startedBy?: string | null } = {},
+  opts: {
+    scope?: QaRunScope;
+    caseIds?: readonly string[];
+    startedBy?: string | null;
+  } = {},
 ): { plan: QaPlanRow; run: QaRunRow } {
   return getDb().transaction(() => {
     const s = getStmts();
@@ -367,7 +372,9 @@ export function startQaRun(
       );
     }
     const scope = opts.scope ?? 'full';
-    const caseIds = qaRunScopeCaseIds(planId, scope);
+    const caseIds = qaRunScopeCaseIds(planId, scope).filter(
+      (id) => !opts.caseIds || opts.caseIds.includes(id),
+    );
     if (caseIds.length === 0) {
       throw new QaStatusError(
         'nothing_to_rerun',

@@ -64,14 +64,18 @@ function coerceLine(v: unknown): number | null {
 }
 
 /**
- * Pull the first `<agenthub:review-dispute>` block out of `text`. Returns an
- * empty list when there is no block or it does not parse; a malformed block
- * means the agent did not dispute anything, which keeps the normal
- * no-progress rules in force.
+ * The entries of the first `<agenthub:<tag>>` dispute block in `text`. Empty
+ * when there is no block or it does not parse; a malformed block means the
+ * agent did not dispute anything, which keeps the normal no-progress rules in
+ * force. Review and QA disputes use different tags, so neither is ever read as
+ * the other.
  */
-export function detectReviewDisputeBlock(text: string): ReviewDispute[] {
+export function readDisputeItems(
+  text: string,
+  tag: 'review-dispute' | 'qa-dispute',
+): Array<Record<string, unknown>> {
   if (typeof text !== 'string') return [];
-  const match = text.match(/<agenthub:review-dispute>\s*([\s\S]*?)\s*<\/agenthub:review-dispute>/);
+  const match = text.match(new RegExp(`<agenthub:${tag}>\\s*([\\s\\S]*?)\\s*</agenthub:${tag}>`));
   if (!match) return [];
   const raw = match[1] ?? '';
   let parsed: unknown;
@@ -86,10 +90,15 @@ export function detectReviewDisputeBlock(text: string): ReviewDispute[] {
       ? (parsed as Record<string, unknown>).disputes
       : null;
   if (!Array.isArray(list)) return [];
+  return list
+    .slice(0, REVIEW_DISPUTE_HARD_CAP)
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+}
+
+/** The findings disputed in an `<agenthub:review-dispute>` block. */
+export function detectReviewDisputeBlock(text: string): ReviewDispute[] {
   const out: ReviewDispute[] = [];
-  for (const item of list.slice(0, REVIEW_DISPUTE_HARD_CAP)) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const d = item as Record<string, unknown>;
+  for (const d of readDisputeItems(text, 'review-dispute')) {
     const filePath = typeof d.file_path === 'string' ? d.file_path.trim() : '';
     const reason = typeof d.reason === 'string' ? d.reason.trim() : '';
     if (!filePath || !reason) continue;

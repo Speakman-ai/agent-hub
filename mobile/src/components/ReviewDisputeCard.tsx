@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import {
+  disputeBlockTitle,
   formatReviewDisputeLocation,
   type ExtractedReviewDisputeBlock,
 } from '@shared/utils/extractReviewDisputeBlocks';
@@ -10,14 +11,9 @@ import { colors } from '../theme/colors';
 export default function ReviewDisputeCard({ block }: { block: ExtractedReviewDisputeBlock }) {
   const { disputes, raw, partial } = block;
   const count = disputes.length;
-  const title = partial
-    ? 'Disputing review findings…'
-    : count > 0
-      ? `Disputed ${count} review finding${count === 1 ? '' : 's'}`
-      : 'Review dispute';
   return (
     <View style={styles.card} testID="review-dispute-card">
-      <Text style={styles.title}>{title}</Text>
+      <Text style={styles.title}>{disputeBlockTitle(block)}</Text>
       {count > 0 ? (
         disputes.map((d, i) => (
           <View key={i} style={styles.row}>

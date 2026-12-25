@@ -110,6 +110,9 @@ describe('GET /api/sessions/:sessionId/finalize-qa', () => {
           verdict: 'fail',
           actual: 'Not shown',
           screenshots: [{ id: shot }],
+          // One attempt says nothing yet about the change.
+          result: 'not_verified',
+          attempts: [{ qaRunId, verdict: 'fail', screenshots: [{ id: shot }] }],
         },
       ],
     };

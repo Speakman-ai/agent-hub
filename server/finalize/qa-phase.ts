@@ -15,16 +15,25 @@
  * Nothing here throws, bills active time or fails the run. Every wait ends: the
  * parts have their own limits, and the ones below cover a part that hangs.
  *
+ * Testing a commit is one QA run over every case, then a second one, by a fresh
+ * QA session in the same environment, over the cases that failed. What the
+ * attempts come to is `qa-verdict-policy.ts`. Each attempt is its own QA run, so
+ * neither overwrites the other's verdict or evidence. The second session is told
+ * that it is a second attempt but not what the first one saw: a session that
+ * reads its own earlier verdict tends to repeat it. One extra session per failed
+ * round, for all failing cases together, costs less than a fix turn, a review
+ * and a CI run over a wrong verdict.
+ *
  * A `failed` outcome goes back to the session as a fix turn, which the
  * orchestrator sends right after `finishRound`. `planFix` decides whether there
  * is one left and what it says. The rounds are counted here, over the Finalize
- * run and its infra retries, and nowhere else.
+ * run and its infra retries, and nowhere else. The agent can answer a finding
+ * with a dispute (`recordDisputes`), which stays with its case until QA decides.
  */
 import { closeSessionBrowsers } from '../session-archive-resources.js';
 import { closeBrowserSession } from '../browser.js';
 import { currentDbHandle, withDbHandle } from '../db.js';
 import { previewBrowserSessionId } from '../preview/preview-react.js';
-import { isQaFindingVerdict } from '../qa-findings.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
 import { findProjectQaAgent } from '../qa-authoring.js';
 import { waitForQaRun } from '../qa-environment-runs.js';
@@ -36,12 +45,12 @@ import type {
   Project,
   QaCaseRow,
   QaPlanRow,
-  QaResultRow,
   RouteDeps,
   SessionRow,
 } from '../types.js';
 import {
   parseFinalizeQaOutcome,
+  type FinalizeQaCaseOutcome,
   type FinalizeQaEnvironmentSource,
   type FinalizeQaMode,
   type FinalizeQaOutcome,
@@ -50,6 +59,7 @@ import { worktreeGitRunner, type GitRunner } from './base-drift.js';
 import type { CancelSignal } from './fix-dispatch.js';
 import { evaluateQaPushGate } from './push-gate.js';
 import { qaPassStillCounts } from './qa-carry-over.js';
+import { detectQaDisputes, renderQaDispute, type QaDispute } from './qa-dispute.js';
 import { finalizeQaEnvironments } from './qa-environment-setup.js';
 import { resolveQaEnvironmentLimits } from './qa-environment-slots.js';
 import type { QaEnvironment, QaEnvironmentService } from './qa-environment.js';
@@ -62,11 +72,19 @@ import {
   prepareFinalizeQaPlan,
   type FinalizeQaPlanDeps,
 } from './qa-plan-source.js';
+import {
+  decideQaFollowUp,
+  failedUnconfirmed,
+  judgeQaCase,
+  judgeQaEnvironment,
+  judgeQaRound,
+  qaCaseNeedsRecheck,
+  type JudgedQaCase,
+  type QaAttempt,
+  type QaStop,
+} from './qa-verdict-policy.js';
 
 const MINUTE_MS = 60_000;
-
-/** An environment lost to infrastructure is replaced once. */
-const MAX_ENVIRONMENTS = 2;
 
 /** Recording an environment, and starting the QA agent: both take seconds. */
 const START_LIMIT_MS = 10 * MINUTE_MS;
@@ -78,6 +96,10 @@ export const PLAN_LIMIT_MS = FINALIZE_QA_DRAFT_TIMEOUT_MS + START_LIMIT_MS;
 /** How far past its own limit an environment may be before the wait gives up on it. */
 const OVERDUE_GRACE_MS = 5 * MINUTE_MS;
 const OVERDUE_CHECK_MS = 30_000;
+
+const SECOND_ATTEMPT_NOTE = `### Second attempt
+
+Another QA session has already tried these cases in this same environment. Form your own verdict from what you see: do not look up its results. What it did is still in the database, so a record may already exist or a list may be longer than a case expects. Work around that with new names and new records. If something it left makes a case impossible to carry out, mark the case \`blocked\` and say what is in the way.`;
 
 export type FinalizeQaDeps = QaRunLaunchDeps &
   FinalizeQaPlanDeps &
@@ -139,6 +161,11 @@ export interface FinalizeQaStage {
   endRound(): Promise<void>;
   /** What to do about a finished round. `dispatch` counts as a fix round. */
   planFix(result: FinalizeQaRoundResult): FinalizeQaFixPlan;
+  /**
+   * Take the disputes out of the session agent's reply to the last dispatched
+   * fix turn. Returns how many name a case that turn reported as failed.
+   */
+  recordDisputes(reply: string): number;
 }
 
 export type FinalizeQaFixPlan =
@@ -146,7 +173,9 @@ export type FinalizeQaFixPlan =
   | { kind: 'none' }
   /** `result` is the round's, now counting this fix round. */
   | { kind: 'dispatch'; findings: QaFixFindings; result: FinalizeQaRoundResult }
-  /** Failed, and there is no fix round left (or nothing to tell the agent). */
+  /** Required mode: QA upheld what the agent disputed, so a person decides. */
+  | { kind: 'disputed' }
+  /** Failed, and there is no fix round left (or nothing to ask the agent for). */
   | { kind: 'exhausted' };
 
 export interface FinalizeQa {
@@ -159,7 +188,13 @@ type Verdict = Pick<FinalizeQaOutcome, 'status' | 'reasonCode' | 'reason'> &
   Partial<
     Pick<
       FinalizeQaOutcome,
-      'testedHeadSha' | 'testedBaseSha' | 'planId' | 'qaRunId' | 'environmentId'
+      | 'testedHeadSha'
+      | 'testedBaseSha'
+      | 'planId'
+      | 'qaRunId'
+      | 'recheckQaRunId'
+      | 'environmentId'
+      | 'cases'
     >
   >;
 
@@ -218,40 +253,24 @@ async function within<T>(
   }
 }
 
-/** Judge a finished (or timed out, when `timedOut` is set) QA run by its results. */
-export function judgeQaResults(input: {
-  cases: readonly Pick<QaCaseRow, 'id' | 'title'>[];
-  results: readonly Pick<QaResultRow, 'case_id' | 'verdict' | 'actual'>[];
-  runStatus: string;
-  /** Why the run was stopped before it ended, if it was. */
-  timedOut?: string;
-}): Verdict {
-  const { cases, results } = input;
-  const total = cases.length;
-  const titleOf = new Map(cases.map((c) => [c.id, c.title]));
-  const bad = results.filter((r) => isQaFindingVerdict(r.verdict));
-  if (bad.length > 0) {
-    const titles = bad.map((r) => titleOf.get(r.case_id) ?? 'a removed case').join('; ');
-    return verdict('failed', 'cases_failed', `${bad.length} of ${total} cases failed: ${titles}.`);
-  }
-  const passed = results.filter((r) => r.verdict === 'pass').length;
-  if (input.timedOut) {
-    return notVerified('timeout', `${input.timedOut} ${passed} of ${total} cases passed.`);
-  }
-  if (input.runStatus === 'cancelled') {
-    return notVerified('run_cancelled', 'The QA run was cancelled.');
-  }
-  const blocked = results.find((r) => r.verdict === 'blocked');
-  if (input.runStatus === 'passed' && !blocked && total > 0 && passed >= total) {
-    return verdict('passed');
-  }
-  const why = blocked?.actual ? ` ${blocked.actual}` : '';
-  return notVerified('cases_blocked', `Only ${passed} of ${total} cases could be tested.${why}`);
+/** Both sides of what QA upheld, for the session message and the pull request. */
+export function describeUpheldDisputes(outcome: Pick<FinalizeQaOutcome, 'cases'>): string[] {
+  return (outcome.cases ?? []).flatMap((c) =>
+    c.result === 'upheld' && c.dispute
+      ? [
+          `- Case ${c.number}, "${c.title}"\n  Agent: ${c.dispute.reason}\n  QA: ${c.dispute.answer}`,
+        ]
+      : [],
+  );
 }
 
 /** What the session's timeline says about an outcome a person should know of, or null. */
 export function describeFinalizeQaOutcome(result: FinalizeQaRoundResult): string | null {
   const { outcome } = result;
+  if (outcome.status === 'passed') {
+    const worthKnowing = outcome.reasonCode === 'flaky' || outcome.reasonCode === 'withdrawn';
+    return worthKnowing ? `Finalize QA passed. ${outcome.reason ?? ''}`.trim() : null;
+  }
   if (outcome.status !== 'failed' && outcome.status !== 'not_verified') return null;
   const failed = outcome.status === 'failed';
   const rounds = outcome.fixRounds ?? 0;
@@ -263,7 +282,22 @@ export function describeFinalizeQaOutcome(result: FinalizeQaRoundResult): string
     : failed
       ? 'QA is required, so the run ends here and nothing is pushed. Fix what failed and run Finalize again.'
       : 'QA is required, so nothing is pushed or merged automatically. Push it yourself, or run Finalize again.';
-  return [head, outcome.reason, tail].filter(Boolean).join(' ');
+  const disputes = describeUpheldDisputes(outcome);
+  return [
+    [head, outcome.reason, tail].filter(Boolean).join(' '),
+    ...(disputes.length > 0 ? ['', ...disputes] : []),
+  ].join('\n');
+}
+
+/** The session message when a dispute ends the run. */
+export function describeQaDisputeStop(outcome: FinalizeQaOutcome): string {
+  return [
+    'Finalize QA stopped: the agent and QA disagree, so a person needs to decide. QA is required, so nothing is pushed.',
+    '',
+    ...describeUpheldDisputes(outcome),
+    '',
+    'If the agent is right, push anyway. If QA is right, tell the agent to make the change and run Finalize again.',
+  ].join('\n');
 }
 
 /**
@@ -273,9 +307,11 @@ export function describeFinalizeQaOutcome(result: FinalizeQaRoundResult): string
 interface Held {
   environments: QaEnvironmentService | null;
   environmentIds: string[];
-  /** The newest QA run; kept once closed, for the record. */
+  /** The newest environment's QA runs; kept once closed, for the record. */
   qaRunId: string | null;
-  qaRunOpen: boolean;
+  recheckQaRunId: string | null;
+  /** The one that still needs closing. */
+  openQaRunId: string | null;
   planId: string | null;
 }
 
@@ -311,6 +347,8 @@ export function beginFinalizeQa(
   let lastPass: FinalizeQaOutcome | null = null;
   /** Cases the newest judged round saw fail; the next round tests them first. */
   let failingCaseIds: string[] = [];
+  /** Disputed findings QA has not settled in the agent's favour, by case id. */
+  const disputes = new Map<string, QaDispute>();
   let fixRounds = 0;
 
   return {
@@ -329,6 +367,8 @@ export function beginFinalizeQa(
      * an attempt number it has seen at the same commit.
      */
     let environmentsStarted = 0;
+    /** What the last dispatched fix turn reported, which is what it can dispute. */
+    let dispatched: { report: FinalizeQaReport; headSha: string } | null = null;
 
     function outcomeOf(at: FinalizeQaRound, v: Verdict, held?: Held): FinalizeQaOutcome {
       return {
@@ -338,6 +378,7 @@ export function beginFinalizeQa(
         testedBaseSha: at.baseSha,
         planId: held?.planId ?? null,
         qaRunId: held?.qaRunId ?? null,
+        recheckQaRunId: held?.recheckQaRunId ?? null,
         environmentId: held?.environmentIds.at(-1) ?? null,
         round: at.round,
         fixRounds,
@@ -402,15 +443,8 @@ export function beginFinalizeQa(
         round.done = runRound(round)
           .then((outcome) => {
             round.settled = true;
-            if (outcome.status === 'passed') {
-              lastPass = outcome;
-              failingCaseIds = [];
-            } else if (outcome.reasonCode === 'cases_failed' && outcome.qaRunId) {
-              failingCaseIds = org.stmts.listQaResultsByRun
-                .all(outcome.qaRunId)
-                .filter((r) => isQaFindingVerdict(r.verdict))
-                .map((r) => r.case_id);
-            }
+            if (outcome.status === 'passed') lastPass = outcome;
+            if (outcome.cases) settleCases(outcome.cases);
             // The next round's row must not go back to this one's.
             return current === round
               ? settle(outcome)
@@ -437,8 +471,13 @@ export function beginFinalizeQa(
       },
 
       planFix(result) {
-        if (result.outcome.status !== 'failed') return { kind: 'none' };
-        if (fixRounds >= policy.maxFixRounds) return { kind: 'exhausted' };
+        const next = decideQaFollowUp({
+          mode: mode as FinalizeQa['mode'],
+          outcome: result.outcome,
+          fixRounds,
+          maxFixRounds: policy.maxFixRounds,
+        });
+        if (next !== 'fix') return { kind: next };
         let report: FinalizeQaReport;
         try {
           report = loadFinalizeQaReport(org, { id: run.runId, qa_outcome: null }, result.outcome);
@@ -448,6 +487,7 @@ export function beginFinalizeQa(
           return { kind: 'exhausted' };
         }
         fixRounds += 1;
+        dispatched = { report, headSha: result.outcome.testedHeadSha };
         const outcome = { ...result.outcome, fixRounds };
         return {
           kind: 'dispatch',
@@ -459,7 +499,35 @@ export function beginFinalizeQa(
           result: settle(outcome),
         };
       },
+
+      recordDisputes(reply) {
+        if (!dispatched) return 0;
+        const { report, headSha } = dispatched;
+        const raised = detectQaDisputes(reply);
+        const cases = (report.outcome?.cases ?? []).filter(
+          (c) => c.result === 'failed' && raised.has(c.number),
+        );
+        for (const c of cases) {
+          disputes.set(c.caseId, {
+            finding: report.cases.find((r) => r.number === c.number)?.actual ?? '',
+            reason: raised.get(c.number)!,
+            headSha,
+          });
+        }
+        return cases.length;
+      },
     };
+
+    /** Remember what the next round needs from this one's cases. */
+    function settleCases(cases: readonly FinalizeQaCaseOutcome[]): void {
+      failingCaseIds = cases
+        .filter((c) => c.result === 'failed' || c.result === 'upheld' || failedUnconfirmed(c))
+        .map((c) => c.caseId);
+      for (const c of cases) {
+        // Upheld or not decided: it still belongs next to the case.
+        if (c.result !== 'upheld' && c.result !== 'not_verified') disputes.delete(c.caseId);
+      }
+    }
 
     async function runRound(round: ActiveRound): Promise<FinalizeQaOutcome> {
       const { signal } = round.abort;
@@ -467,7 +535,8 @@ export function beginFinalizeQa(
         environments: null,
         environmentIds: [],
         qaRunId: null,
-        qaRunOpen: false,
+        recheckQaRunId: null,
+        openQaRunId: null,
         planId: null,
       };
       try {
@@ -506,9 +575,9 @@ export function beginFinalizeQa(
 
     /** End the QA run if it still goes, stop its agent, archive it and close its browser. */
     function closeQaRun(held: Held): void {
-      const qaRunId = held.qaRunId;
-      if (!qaRunId || !held.qaRunOpen) return;
-      held.qaRunOpen = false;
+      const qaRunId = held.openQaRunId;
+      if (!qaRunId) return;
+      held.openQaRunId = null;
       const attempt = (what: string, fn: () => unknown) => {
         try {
           fn();
@@ -562,7 +631,9 @@ export function beginFinalizeQa(
           testedBaseSha: kept.testedBaseSha,
           planId: kept.planId,
           qaRunId: kept.qaRunId,
+          recheckQaRunId: kept.recheckQaRunId ?? null,
           environmentId: kept.environmentId,
+          ...(kept.cases ? { cases: kept.cases } : {}),
         };
       }
       if (!baseSha) {
@@ -624,20 +695,21 @@ export function beginFinalizeQa(
 
       let env = await booting;
       for (;;) {
-        if (env.status === 'failed') {
+        const usable = judgeQaEnvironment(env.status, booted);
+        if (usable === 'app_failed') {
           return verdict(
             'failed',
             'environment_failed',
             `The app did not start at this commit. ${env.detail ?? ''}`.trim(),
           );
         }
-        if (env.status !== 'ready') {
-          if (booted >= MAX_ENVIRONMENTS) {
-            return notVerified(
-              'environment_lost',
-              `The QA environment was lost ${booted} times. ${env.detail ?? ''}`.trim(),
-            );
-          }
+        if (usable === 'lost') {
+          return notVerified(
+            'environment_lost',
+            `The QA environment was lost ${booted} times. ${env.detail ?? ''}`.trim(),
+          );
+        }
+        if (usable === 'replace') {
           env = await boot();
           continue;
         }
@@ -646,7 +718,7 @@ export function beginFinalizeQa(
         env = await refreshed(environments, env, signal);
         if (env.status !== 'ready') continue;
 
-        const result = await testEnvironment(prepared, env, held, ownerUserId, signal);
+        const result = await testEnvironment(prepared, env, held, ownerUserId, round, signal);
         closeQaRun(held);
         // Every case was seen working, whatever became of the machine since.
         if (result.status === 'passed') return result;
@@ -772,39 +844,131 @@ export function beginFinalizeQa(
       return now ?? env;
     }
 
+    /** Every case once, then the failing ones again, within the QA time limit. */
     async function testEnvironment(
       prepared: { plan: QaPlanRow; cases: QaCaseRow[] },
       env: QaEnvironment,
       held: Held,
       ownerUserId: string | null,
+      round: FinalizeQaRound,
       signal: AbortSignal,
     ): Promise<Verdict> {
+      held.qaRunId = null;
+      held.recheckQaRunId = null;
+      const minutes = policy.timeoutMinutes;
+      const limit = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const attempts = new Map<string, QaAttempt[]>(prepared.cases.map((c) => [c.id, []]));
+
+      /** One QA run over `caseIds`. Null when it ran its course. */
+      const attempt = async (
+        caseIds: readonly string[],
+        opts: Parameters<typeof launchQaRun>[2],
+      ): Promise<QaStop | null> => {
+        const run = await runQa(
+          prepared.plan,
+          opts,
+          held,
+          AbortSignal.any([signal, limit.signal]),
+          {
+            onStarted: () => (timer ??= setTimeout(() => limit.abort(), minutes * MINUTE_MS)),
+          },
+        );
+        signal.throwIfAborted();
+        const results = new Map(
+          run.qaRunId
+            ? org.stmts.listQaResultsByRun.all(run.qaRunId).map((r) => [r.case_id, r])
+            : [],
+        );
+        for (const id of run.qaRunId ? caseIds : []) {
+          const r = results.get(id);
+          attempts.get(id)!.push({
+            qaRunId: run.qaRunId!,
+            verdict: r?.verdict ?? null,
+            actual: r?.actual ?? '',
+          });
+        }
+        return limit.signal.aborted && run.stop
+          ? { code: 'timeout', reason: `QA did not finish within ${minutes} minutes.` }
+          : run.stop;
+      };
+
+      const base = {
+        environmentId: env.id,
+        startedBy: ownerUserId,
+        ownerUserId,
+        caseNotes: new Map([...disputes].map(([id, d]) => [id, renderQaDispute(d)])),
+      };
+      try {
+        let stop = await attempt([...attempts.keys()], {
+          ...base,
+          scope: 'full',
+          firstCaseIds: failingCaseIds,
+        });
+        const again = [...attempts].filter(([, a]) => qaCaseNeedsRecheck(a)).map(([id]) => id);
+        if (!stop && again.length > 0) {
+          closeQaRun(held);
+          // A machine that died under the test makes working cases fail.
+          const alive = await refreshed(held.environments!, env, signal);
+          // If it is gone the caller replaces it and starts over.
+          if (judgeQaEnvironment(alive.status, 0) === 'usable') {
+            stop = await attempt(again, {
+              ...base,
+              scope: 'failed_only',
+              caseIds: again,
+              seedNote: SECOND_ATTEMPT_NOTE,
+            });
+          }
+        }
+        const judged = prepared.cases.map((c, i) =>
+          judgeQaCase(
+            {
+              caseId: c.id,
+              number: i + 1,
+              title: c.title,
+              attempts: attempts.get(c.id)!,
+              dispute: disputes.get(c.id),
+            },
+            round.headSha,
+          ),
+        );
+        return { ...judgeQaRound(judged, stop), cases: judged.map(storedCase) };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    /**
+     * Launch one QA run and wait for it. Ends early with `signal`; the run is
+     * then still open and `closeQaRun` ends it.
+     */
+    async function runQa(
+      plan: QaPlanRow,
+      opts: Parameters<typeof launchQaRun>[2],
+      held: Held,
+      signal: AbortSignal,
+      { onStarted }: { onStarted: () => void },
+    ): Promise<{ qaRunId: string | null; stop: QaStop | null }> {
       // A chat turn runs in the active organization, so it could not find the
       // plan or the environment after a switch.
       if (currentDbHandle().db !== org.db) {
-        throw new CannotVerify(
-          'org_changed',
-          'The active organization changed before QA could start.',
-        );
+        const reason = 'The active organization changed before QA could start.';
+        return { qaRunId: null, stop: { code: 'org_changed', reason } };
       }
+      const interrupted: QaStop = { code: 'interrupted', reason: 'QA was interrupted.' };
       let abandoned = false;
       let launched: Awaited<ReturnType<typeof launchQaRun>>;
       try {
         launched = await within(
           () =>
-            use.launch(deps, prepared.plan, {
-              scope: 'full',
-              environmentId: env.id,
-              startedBy: ownerUserId,
-              ownerUserId,
-              firstCaseIds: failingCaseIds,
+            use.launch(deps, plan, {
+              ...opts,
               onRunCreated: (created) => {
                 // Nobody would end a run that appears after the round gave up.
-                if (abandoned) withDbHandle(org, () => cancelQaRun(created.id));
-                else {
-                  held.qaRunId = created.id;
-                  held.qaRunOpen = true;
-                }
+                if (abandoned) return void withDbHandle(org, () => cancelQaRun(created.id));
+                if (opts.scope === 'full') held.qaRunId = created.id;
+                else held.recheckQaRunId = created.id;
+                held.openQaRunId = created.id;
               },
             }),
           START_LIMIT_MS,
@@ -813,33 +977,33 @@ export function beginFinalizeQa(
         );
       } catch (err) {
         abandoned = true;
-        if (err instanceof QaStatusError) throw new CannotVerify('launch_refused', err.message);
+        if (signal.aborted) return { qaRunId: null, stop: interrupted };
+        const reason = errorText(err);
+        if (err instanceof QaStatusError) {
+          return { qaRunId: null, stop: { code: 'launch_refused', reason } };
+        }
+        if (err instanceof CannotVerify) return { qaRunId: null, stop: { code: err.code, reason } };
         throw err;
       }
-      if (!launched.ok) return notVerified(launched.code, launched.error);
-
-      const limit = new AbortController();
-      const minutes = policy.timeoutMinutes;
-      const timer = setTimeout(() => limit.abort(), minutes * MINUTE_MS);
+      if (!launched.ok) {
+        return { qaRunId: null, stop: { code: launched.code, reason: launched.error } };
+      }
+      onStarted();
       const qaRunId = launched.run.id;
       try {
-        const stop = AbortSignal.any([signal, limit.signal]);
-        const { run: ended, results } = await unlessAborted(
-          use.waitForRun(qaRunId, { signal: stop }),
-          stop,
-        );
-        return judgeQaResults({ cases: prepared.cases, results, runStatus: ended.status });
+        const { run: ended } = await unlessAborted(use.waitForRun(qaRunId, { signal }), signal);
+        const cancelled = ended.status === 'cancelled';
+        const reason = 'The QA run was cancelled.';
+        return { qaRunId, stop: cancelled ? { code: 'run_cancelled', reason } : null };
       } catch (err) {
-        if (signal.aborted || !limit.signal.aborted) throw err;
-        return judgeQaResults({
-          cases: prepared.cases,
-          results: org.stmts.listQaResultsByRun.all(qaRunId),
-          runStatus: 'running',
-          timedOut: `QA did not finish within ${minutes} minutes.`,
-        });
-      } finally {
-        clearTimeout(timer);
+        if (!signal.aborted) throw err;
+        return { qaRunId, stop: interrupted };
       }
     }
   }
+}
+
+/** `actual` stays in the QA run's results. */
+function storedCase({ actual: _actual, ...stored }: JudgedQaCase): FinalizeQaCaseOutcome {
+  return stored;
 }

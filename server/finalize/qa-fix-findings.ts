@@ -7,24 +7,40 @@ import type { DbHandle } from '../db.js';
 import { parseQaCaseEvidence, type QaCaseEvidence } from '../qa-case-evidence.js';
 import { loadQaProjectPasswords, redactQaSecrets } from '../qa-environments.js';
 import { parseQaArtifactIds, type QaScreenshot } from '../qa-results.js';
-import { parseFinalizeQaOutcome, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
-import type { ArtifactRow, FinalizeRunRow, QaRunRow, QaVerdict } from '../types.js';
+import { qaRunCaseIds } from '../qa-status.js';
+import {
+  parseFinalizeQaOutcome,
+  type FinalizeQaCaseOutcome,
+  type FinalizeQaOutcome,
+} from '../../shared/utils/finalizeQa.js';
+import type { ArtifactRow, FinalizeRunRow, QaResultRow, QaRunRow, QaVerdict } from '../types.js';
 import { createQaEnvironmentStore } from './qa-environment-store.js';
+import { judgeQaCase } from './qa-verdict-policy.js';
 import { extractFailureExcerpt } from './step-runner.js';
 
-export interface FinalizeQaCaseReport {
-  /** 1-based position in the plan; the same in every round. */
-  number: number;
-  title: string;
-  steps: string;
-  expected: string;
-  /** Null when the round ended before the case was tested. */
+export interface FinalizeQaAttemptReport {
+  /** The QA run the screenshots belong to. */
+  qaRunId: string;
+  /** Null when the run ended before the case was tested. */
   verdict: QaVerdict | null;
   actual: string;
   notes: string;
   /** Null when the browser was not recorded while the case ran. */
   evidence: QaCaseEvidence | null;
   screenshots: QaScreenshot[];
+}
+
+/** The fields next to `attempts` are those of the newest attempt with a verdict. */
+export interface FinalizeQaCaseReport extends Omit<FinalizeQaAttemptReport, 'qaRunId'> {
+  /** 1-based position in the plan; the same in every round. */
+  number: number;
+  title: string;
+  steps: string;
+  expected: string;
+  result: FinalizeQaCaseOutcome['result'];
+  dispute: FinalizeQaCaseOutcome['dispute'];
+  /** Oldest first; a second one only after a failure. */
+  attempts: FinalizeQaAttemptReport[];
 }
 
 export interface FinalizeQaBootFailure {
@@ -38,7 +54,7 @@ export interface FinalizeQaBootFailure {
 
 export interface FinalizeQaReport {
   outcome: FinalizeQaOutcome | null;
-  /** The QA run the cases are from. Its commit can be older than the outcome's. */
+  /** The QA run of the first attempts. Its commit can be older than the outcome's. */
   qaRunId: string | null;
   testedHeadSha: string | null;
   cases: FinalizeQaCaseReport[];
@@ -68,15 +84,46 @@ export function describeBootFailure(detail: string | null, log: string): Finaliz
   };
 }
 
-/** The newest QA run against one of the Finalize run's environments. */
-function newestQaRun(org: DbHandle, finalizeRunId: string): QaRunRow | undefined {
+/**
+ * The QA runs of the round to report, oldest first. An environment is tested
+ * once: every case, then the failing ones again, so its runs are the attempts.
+ */
+function qaRunsToReport(
+  org: DbHandle,
+  finalizeRunId: string,
+  outcome: FinalizeQaOutcome,
+): QaRunRow[] {
+  const named = [outcome.qaRunId, outcome.recheckQaRunId].flatMap((id) => {
+    const row = id ? org.stmts.getQaRun.get(id) : undefined;
+    return row ? [row] : [];
+  });
+  // While the next round is going its outcome names no QA run yet; what the
+  // agent is fixing is still the one before.
+  if (named.length > 0 || outcome.status !== 'not_verified') return named;
   return org.db
     .prepare(
-      `SELECT q.* FROM qa_runs q
-         JOIN finalize_qa_environments e ON e.id = q.finalize_environment_id
-        WHERE e.run_id = ? ORDER BY q.iteration DESC LIMIT 1`,
+      `SELECT * FROM qa_runs WHERE finalize_environment_id = (
+         SELECT q.finalize_environment_id FROM qa_runs q
+           JOIN finalize_qa_environments e ON e.id = q.finalize_environment_id
+          WHERE e.run_id = ? ORDER BY q.iteration DESC LIMIT 1)
+        ORDER BY iteration`,
     )
-    .get(finalizeRunId) as QaRunRow | undefined;
+    .all(finalizeRunId) as QaRunRow[];
+}
+
+function attemptReport(
+  org: DbHandle,
+  qaRun: QaRunRow,
+  r: QaResultRow | undefined,
+): FinalizeQaAttemptReport {
+  return {
+    qaRunId: qaRun.id,
+    verdict: r?.verdict ?? null,
+    actual: r?.actual ?? '',
+    notes: r?.notes ?? '',
+    evidence: parseQaCaseEvidence(r?.evidence),
+    screenshots: r ? screenshotsOf(org, qaRun, r.screenshot_artifact_ids) : [],
+  };
 }
 
 function screenshotsOf(org: DbHandle, qaRun: QaRunRow, rawIds: string): QaScreenshot[] {
@@ -113,29 +160,37 @@ export function loadFinalizeQaReport(
     return report;
   }
 
-  // While the next round is going its outcome names no QA run yet; what the
-  // agent is fixing is still the one before.
-  const qaRun = outcome.qaRunId
-    ? stmts.getQaRun.get(outcome.qaRunId)
-    : outcome.status === 'not_verified'
-      ? newestQaRun(org, run.id)
-      : undefined;
-  if (!qaRun) return report;
-  report.qaRunId = qaRun.id;
-  report.testedHeadSha = qaRun.head_sha ?? report.testedHeadSha;
-  const results = new Map(stmts.listQaResultsByRun.all(qaRun.id).map((r) => [r.case_id, r]));
-  report.cases = stmts.listQaCasesByPlan.all(qaRun.plan_id).map((c, i) => {
-    const r = results.get(c.id);
+  const qaRuns = qaRunsToReport(org, run.id, outcome).map((qaRun) => ({
+    qaRun,
+    scope: new Set(qaRunCaseIds(qaRun)),
+    results: new Map(stmts.listQaResultsByRun.all(qaRun.id).map((r) => [r.case_id, r])),
+  }));
+  const first = qaRuns[0]?.qaRun;
+  if (!first) return report;
+  report.qaRunId = first.id;
+  report.testedHeadSha = first.head_sha ?? report.testedHeadSha;
+  // Its verdict on each case, unless the outcome is about a newer round.
+  const judged = new Map(
+    outcome.qaRunId === first.id ? outcome.cases?.map((c) => [c.caseId, c]) : [],
+  );
+  report.cases = stmts.listQaCasesByPlan.all(first.plan_id).map((c, i) => {
+    const attempts = qaRuns
+      .filter((r) => r.scope.has(c.id))
+      .map((r) => attemptReport(org, r.qaRun, r.results.get(c.id)));
+    const { result, dispute } =
+      judged.get(c.id) ??
+      judgeQaCase({ caseId: c.id, number: i + 1, title: c.title, attempts }, first.head_sha ?? '');
+    const { qaRunId: _run, ...newest } =
+      attempts.filter((a) => a.verdict !== null).at(-1) ?? attemptReport(org, first, undefined);
     return {
       number: i + 1,
       title: c.title,
       steps: c.steps,
       expected: c.expected,
-      verdict: r?.verdict ?? null,
-      actual: r?.actual ?? '',
-      notes: r?.notes ?? '',
-      evidence: parseQaCaseEvidence(r?.evidence),
-      screenshots: r ? screenshotsOf(org, qaRun, r.screenshot_artifact_ids) : [],
+      result,
+      dispute,
+      ...newest,
+      attempts,
     };
   });
   return report;
