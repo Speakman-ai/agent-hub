@@ -100,12 +100,14 @@ describe('QA schema migration', () => {
       'qa_plans',
       'qa_project_settings',
       'qa_readiness_checks',
+      'qa_readiness_waiters',
       'qa_release_sweep_settings',
       'qa_release_sweep_targets',
       'qa_release_sweeps',
       'qa_results',
       'qa_runs',
       'qa_session_requests',
+      'qa_setup',
     ]);
 
     const indexedColumns = (table: string) =>

@@ -27,6 +27,7 @@ import {
   readTestSelection,
   selectionChipLabel,
 } from '@shared/utils/testSelectionDisplay';
+import { useApp } from '../context/AppContext';
 import type { FinalizeQaPatch } from '@shared/utils/finalizeQa';
 import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 const STATUS_COLOR: Record<string, any> = {
@@ -55,6 +56,7 @@ const SETUP_SCREENS: Record<FinalizeQaSetupPage, string> = {
 };
 export default function RunnersScreen({ route, navigation }: any) {
   const { projectId, project: routeProject } = route.params || {};
+  const { setActiveAgentId, setActiveSessionId } = useApp();
   const [project, setProject] = useState<any>(routeProject);
   const [ciTests, setCiTests] = useState<any[] | null>(null);
   const [runs, setRuns] = useState<any[]>([]);
@@ -109,7 +111,7 @@ export default function RunnersScreen({ route, navigation }: any) {
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, focusCount]);
   const saveTestSelection = async (patch: Record<string, unknown>) => {
     const updated = await api.updateProject(projectId, { testSelection: patch });
     if (updated?.id) setProject(updated);
@@ -128,6 +130,11 @@ export default function RunnersScreen({ route, navigation }: any) {
   };
   const openSetupPage = (page: FinalizeQaSetupPage) =>
     navigation.navigate(SETUP_SCREENS[page], { projectId, project });
+  const openSession = ({ sessionId, agentId }: { sessionId: string; agentId?: string }) => {
+    if (agentId) setActiveAgentId(agentId);
+    setActiveSessionId(sessionId);
+    navigation.navigate('Chat');
+  };
   const openDetail = async (run: any) => {
     setSelectedRun(run);
     setDetail(null);
@@ -194,6 +201,7 @@ export default function RunnersScreen({ route, navigation }: any) {
             settings={project?.finalizeQa}
             onSave={saveFinalizeQa}
             onOpenPage={openSetupPage}
+            onOpenSession={openSession}
             refreshKey={focusCount}
           />
         ) : null}

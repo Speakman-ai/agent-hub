@@ -12,6 +12,9 @@ const api = vi.hoisted(() => ({
   getQaReadiness: vi.fn(),
   startQaReadiness: vi.fn(),
   cancelQaReadiness: vi.fn(),
+  getQaSetup: vi.fn(),
+  clearQaSetup: vi.fn(),
+  startQaSetup: vi.fn(),
 }));
 vi.mock('../utils/api', () => ({ api }));
 
@@ -30,9 +33,10 @@ function setup(codes: FinalizeQaGapCode[] = [], over = {}) {
 const onProjectsChange = vi.fn();
 const onOpenPage = vi.fn();
 const onAgentsChange = vi.fn();
+const onOpenSession = vi.fn();
 
 async function show(settings?: object) {
-  const props = { projectId: 'p1', onProjectsChange, onOpenPage, onAgentsChange };
+  const props = { projectId: 'p1', onProjectsChange, onOpenPage, onAgentsChange, onOpenSession };
   const view = render(<FinalizeQaSection {...props} settings={settings} />);
   await act(async () => {});
   return {
@@ -46,6 +50,7 @@ beforeEach(() => {
   api.updateProject.mockResolvedValue({ id: 'p1' });
   api.getFinalizeQaSetup.mockResolvedValue(setup());
   api.listQaEnvironments.mockResolvedValue({ environments: [] });
+  api.getQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
 });
 
 describe('FinalizeQaSection', () => {
@@ -68,6 +73,68 @@ describe('FinalizeQaSection', () => {
     api.updateProject.mockRejectedValue(new Error('not allowed'));
     fireEvent.click(screen.getByLabelText(/^Required/));
     expect(await screen.findByTestId('finalize-qa-error')).toHaveTextContent('not allowed');
+  });
+
+  describe('guided setup', () => {
+    const turnOn = (over = {}) => ({
+      notApplicable: null,
+      turnOn: {
+        status: 'waiting_for_merge',
+        sessionId: 's1',
+        sessionName: '[QA Setup] Shop',
+        agentId: 'dev',
+        message: null,
+        ...over,
+      },
+    });
+
+    it('starts the session and opens it, and shows why it could not', async () => {
+      await show();
+      api.startQaSetup.mockRejectedValueOnce(new Error('Admin role required'));
+      fireEvent.click(screen.getByText('Set up QA'));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Admin role required');
+      api.startQaSetup.mockResolvedValue({ sessionId: 's1', agentId: 'dev' });
+      fireEvent.click(screen.getByText('Set up QA'));
+      await waitFor(() =>
+        expect(onOpenSession).toHaveBeenCalledWith({ sessionId: 's1', agentId: 'dev' }),
+      );
+    });
+
+    it('is not offered where QA does not apply, until a person says it does', async () => {
+      api.getQaSetup.mockResolvedValue({
+        notApplicable: { reason: 'It is a library.', at: 1 },
+        turnOn: null,
+      });
+      api.clearQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
+      await show();
+      expect(screen.getByText(/does not apply to this project. It is a library/)).toBeVisible();
+      expect(screen.queryByText('Set up QA')).toBeNull();
+      fireEvent.click(screen.getByText('It does apply'));
+      expect(await screen.findByText('Set up QA')).toBeInTheDocument();
+    });
+
+    it('says when QA will turn on, follows changes, and says why it did not', async () => {
+      api.getQaSetup.mockResolvedValue(turnOn());
+      await show();
+      expect(screen.getByRole('status')).toHaveTextContent(/"\[QA Setup\] Shop" are merged/);
+      fireEvent.click(screen.getByText('Open session'));
+      expect(onOpenSession).toHaveBeenCalledWith({ sessionId: 's1', agentId: 'dev' });
+
+      api.getQaSetup.mockResolvedValue(turnOn({ status: 'failed', message: 'Orders is empty.' }));
+      const send = (detail: object) =>
+        act(async () => void window.dispatchEvent(new CustomEvent('qa_update', { detail })));
+      await send({ projectId: 'other', action: 'setup_updated' });
+      expect(onProjectsChange).not.toHaveBeenCalled();
+      await send({ projectId: 'p1', action: 'setup_updated' });
+      expect(onProjectsChange).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('status')).toHaveTextContent('was not turned on. Orders is empty.');
+      expect(screen.getByText('Dismiss')).toBeInTheDocument();
+    });
+
+    it('is gone once QA is on', async () => {
+      await show({ mode: 'advisory' });
+      expect(screen.queryByTestId('finalize-qa-guided-setup')).toBeNull();
+    });
   });
 
   describe('when the project is not ready', () => {

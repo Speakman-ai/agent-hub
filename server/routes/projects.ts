@@ -55,6 +55,7 @@ import { getOrCreateBoard } from './board.js';
 import { parseTestSelectionPatch } from '../finalize/test-selection-policy.js';
 import { parseFinalizeQaPatch } from '../finalize/qa-gate-policy.js';
 import { finalizeQaTurnOnGate } from '../qa-readiness-gate.js';
+import { qaModeChosen } from '../qa-setup-turn-on.js';
 import { createPage } from '../wiki.js';
 import { getEngineAuthStatus } from '../engine-auth-status.js';
 import { userHasEngineCreds, resolveUserCliCredOverride } from '../per-user-cli-spawn.js';
@@ -2624,6 +2625,9 @@ This workspace has no git repo and no PR automation — your job is planning, or
         delete (project as Record<string, unknown>).finalizeQa;
       } else {
         project.finalizeQa = { ...(project.finalizeQa ?? {}), ...pendingFinalizeQa.value };
+      }
+      if (!pendingFinalizeQa.value || pendingFinalizeQa.value.mode) {
+        qaModeChosen({ broadcast }, project);
       }
     }
     if (Object.prototype.hasOwnProperty.call(req.body as object, 'finalizeRunner')) {

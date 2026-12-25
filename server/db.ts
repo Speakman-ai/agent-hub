@@ -114,6 +114,7 @@ import type { Stmts } from './types.js';
 import { configureDbInstrumentation, instrumentStmts } from './db-instrumentation.js';
 import { reconcileSchema } from './schema-reconcile.js';
 import { QA_READINESS_SCHEMA } from './qa-readiness-schema.js';
+import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
 import {
@@ -4944,6 +4945,7 @@ function initDb(dataDir: string): void {
   db.exec(FINALIZE_QA_ENVIRONMENTS_SCHEMA);
   migrateFinalizeQaEnvironmentsColumns(db);
   db.exec(QA_READINESS_SCHEMA);
+  db.exec(QA_SETUP_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment
   // that carries the environment URL.
   db.exec(PR_ENVIRONMENT_SHARE_SCHEMA);

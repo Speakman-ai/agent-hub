@@ -50,6 +50,7 @@ import type {
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
+import type { QaSetupState } from '@shared/utils/qaSetup';
 import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
@@ -3602,6 +3603,19 @@ export const api = {
   cancelQaReadiness: (projectId: string) =>
     fetchJSON<{ cancelled: boolean }>(
       `/projects/${encodeURIComponent(projectId)}/qa/readiness/cancel`,
+      { method: 'POST' },
+    ),
+  // Guided "Set up QA" session.
+  getQaSetup: (projectId: string) =>
+    fetchJSON<QaSetupState>(`/projects/${encodeURIComponent(projectId)}/qa-setup`),
+  // Undo "QA does not apply", or cancel a turn-on that waits for a merge.
+  clearQaSetup: (projectId: string) =>
+    fetchJSON<QaSetupState>(`/projects/${encodeURIComponent(projectId)}/qa-setup`, {
+      method: 'DELETE',
+    }),
+  startQaSetup: (projectId: string) =>
+    fetchJSON<{ sessionId: string; agentId: string }>(
+      `/projects/${encodeURIComponent(projectId)}/qa-setup/wizard`,
       { method: 'POST' },
     ),
   addQaAgent: (projectId: string) =>

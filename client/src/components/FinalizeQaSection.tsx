@@ -25,6 +25,7 @@ import {
 } from '@shared/utils/qaEnvironments';
 import { finalizeQaRefusal, type QaReadinessGap } from '@shared/utils/qaReadiness';
 import { api } from '../utils/api';
+import FinalizeQaGuidedSetup from './FinalizeQaGuidedSetup';
 import FinalizeQaRefusal from './FinalizeQaRefusal';
 import FinalizeQaSetupStatus from './FinalizeQaSetupStatus';
 import { QaEnvironmentEditor } from './QaEnvironmentsSettings';
@@ -101,12 +102,14 @@ export default function FinalizeQaSection({
   onProjectsChange,
   onAgentsChange,
   onOpenPage,
+  onOpenSession,
 }: {
   projectId: string;
   settings: FinalizeQaSettings | null | undefined;
   onProjectsChange?: () => unknown;
   onAgentsChange?: () => void;
   onOpenPage?: (page: FinalizeQaSetupPage) => void;
+  onOpenSession?: (session: { sessionId: string; agentId?: string }) => void;
 }) {
   const mode = finalizeQaMode(settings);
   const stored = finalizeQaLimitsForm(settings);
@@ -178,6 +181,14 @@ export default function FinalizeQaSection({
           </label>
         ))}
       </fieldset>
+
+      {mode === 'off' && (
+        <FinalizeQaGuidedSetup
+          projectId={projectId}
+          onOpenSession={onOpenSession}
+          onProjectsChange={onProjectsChange}
+        />
+      )}
 
       {mode === 'required' && (
         <p className="text-xs text-amber-400/80">{FINALIZE_QA_MERGE_QUEUE_NOTE}</p>

@@ -406,6 +406,30 @@ describe('mapBroadcastToNotification: browser sign-in handoff', () => {
   });
 });
 
+describe('mapBroadcastToNotification: Finalize QA turned on after setup', () => {
+  it('goes to whoever agreed to it, once', () => {
+    const event = {
+      type: 'qa_turn_on_result',
+      projectId: 'p1',
+      title: 'QA is on for Shop',
+      message: 'It is in advisory mode.',
+      sourceKey: 'qa_turn_on:p1:5',
+      notifyUserIds: ['u1'],
+    };
+    expect(mapBroadcastToNotification(event)).toMatchObject({
+      category: 'qa_attention',
+      title: 'QA is on for Shop',
+      body: 'It is in advisory mode.',
+      data: { projectId: 'p1', type: 'qa_turn_on_result' },
+      sourceKey: 'qa_turn_on:p1:5',
+      recipients: { kind: 'users', userIds: ['u1'] },
+    });
+    expect(mapBroadcastToNotification({ ...event, notifyUserIds: [] })).toMatchObject({
+      recipients: { kind: 'project' },
+    });
+  });
+});
+
 describe('mapBroadcastToNotification: approval requests', () => {
   it('notifies the session owner with the approval id for actionable UI', () => {
     const n = mapBroadcastToNotification({

@@ -20060,6 +20060,228 @@ components:
         - createdAt
         - updatedAt
       description: "A session's request to QA its work: armed until merge, then the QA agent drafts a plan from the session, the plan is approved, and it runs on the default QA environment."
+    QaSetupState:
+      type: object
+      properties:
+        notApplicable:
+          type: object
+          nullable: true
+          properties:
+            reason:
+              type: string
+            at:
+              type: integer
+          required:
+            - reason
+            - at
+        turnOn:
+          type: object
+          nullable: true
+          properties:
+            status:
+              type: string
+              enum:
+                - waiting_for_merge
+                - checking
+                - failed
+            sessionId:
+              type: string
+            sessionName:
+              type: string
+              nullable: true
+            agentId:
+              type: string
+              nullable: true
+            message:
+              type: string
+              nullable: true
+            updatedAt:
+              type: integer
+          required:
+            - status
+            - sessionId
+            - sessionName
+            - agentId
+            - message
+            - updatedAt
+          description: QA is to be turned on once the setup session’s work is on the default branch, or could not be. Null once it is on.
+      required:
+        - notApplicable
+        - turnOn
+      description: What guided QA setup recorded for a project.
+    QaSetupDraft:
+      type: object
+      properties:
+        cwd:
+          type: string
+        empty:
+          type: boolean
+        webInterface:
+          type: object
+          properties:
+            found:
+              type: boolean
+              nullable: true
+            signals:
+              type: array
+              items:
+                type: string
+          required:
+            - found
+            - signals
+        databases:
+          type: array
+          items:
+            type: object
+            properties:
+              engine:
+                type: string
+              where:
+                type: string
+            required:
+              - engine
+              - where
+        migrations:
+          type: array
+          items:
+            type: object
+            properties:
+              command:
+                type: string
+              cwd:
+                type: string
+              where:
+                type: string
+            required:
+              - command
+              - cwd
+              - where
+        seedCommands:
+          type: array
+          items:
+            type: object
+            properties:
+              command:
+                type: string
+              cwd:
+                type: string
+              where:
+                type: string
+            required:
+              - command
+              - cwd
+              - where
+        dataSources:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - seed
+                  - factory
+                  - fixture
+              path:
+                type: string
+            required:
+              - kind
+              - path
+        dumps:
+          type: array
+          items:
+            type: string
+        featureMap:
+          type: boolean
+        truncated:
+          type: boolean
+        environment:
+          type: object
+          additionalProperties:
+            nullable: true
+          description: As from `GET /finalize/qa-setup`.
+        preview:
+          type: object
+          nullable: true
+          additionalProperties:
+            nullable: true
+        devServer:
+          type: object
+          nullable: true
+          additionalProperties:
+            nullable: true
+        devServerScan:
+          type: object
+          nullable: true
+          additionalProperties:
+            nullable: true
+          description: The dev server wizard’s draft, when there is nothing to boot yet.
+        accounts:
+          type: array
+          items:
+            type: object
+            properties:
+              label:
+                type: string
+              username:
+                type: string
+              hasPassword:
+                type: boolean
+            required:
+              - label
+              - username
+              - hasPassword
+        readiness:
+          type: object
+          properties:
+            level:
+              type: string
+              nullable: true
+              enum:
+                - none
+                - app_runs
+                - testable
+                - production_like
+                - null
+            outOfDate:
+              type: boolean
+            canTurnOn:
+              type: boolean
+            gap:
+              type: object
+              nullable: true
+              additionalProperties:
+                nullable: true
+          required:
+            - level
+            - outOfDate
+            - canTurnOn
+            - gap
+        qaMode:
+          type: string
+          enum:
+            - off
+            - advisory
+            - required
+      required:
+        - cwd
+        - empty
+        - webInterface
+        - databases
+        - migrations
+        - seedCommands
+        - dataSources
+        - dumps
+        - featureMap
+        - truncated
+        - environment
+        - preview
+        - devServer
+        - devServerScan
+        - accounts
+        - readiness
+        - qaMode
+      description: What the setup session starts from.
     QaErrorResponse:
       type: object
       properties:
@@ -72956,9 +73178,13 @@ paths:
                     $ref: "#/components/schemas/QaReadinessCheck"
                   joined:
                     type: boolean
+                  wakesSession:
+                    type: boolean
+                    description: "True when the session's own agent started or joined the check: Agent Hub starts its next turn when the check ends."
                 required:
                   - check
                   - joined
+                  - wakesSession
         "202":
           description: Started.
           content:
@@ -72970,9 +73196,13 @@ paths:
                     $ref: "#/components/schemas/QaReadinessCheck"
                   joined:
                     type: boolean
+                  wakesSession:
+                    type: boolean
+                    description: "True when the session's own agent started or joined the check: Agent Hub starts its next turn when the check ends."
                 required:
                   - check
                   - joined
+                  - wakesSession
         "400":
           description: Invalid body.
           content:
@@ -73672,9 +73902,504 @@ paths:
                     type: string
                 required:
                   - error
-  /api/projects/{projectId}/qa/plans:
+  /api/projects/{projectId}/qa-setup:
     get:
       tags: &a13
+        - QA
+      summary: Read what guided QA setup recorded for a project
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaSetupState"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    delete:
+      tags: *a13
+      summary: Forget what guided QA setup recorded
+      description: Undoes "QA does not apply", or cancels a turn-on that waits for a merge. Admin.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The state, now empty.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaSetupState"
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa-setup/draft:
+    get:
+      tags: *a13
+      summary: Read what a QA setup session would start from
+      description: Scans the repository and the saved settings. Admin.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The draft.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  draft:
+                    $ref: "#/components/schemas/QaSetupDraft"
+                required:
+                  - draft
+        "400":
+          description: The project has no repository folder.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa-setup/wizard:
+    post:
+      tags: *a13
+      summary: Start the guided QA setup session
+      description: Opens a worktree session with the `qa-setup` skill and the draft in its first message. Admin.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "201":
+          description: Started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                  agentId:
+                    type: string
+                  draft:
+                    $ref: "#/components/schemas/QaSetupDraft"
+                  session:
+                    nullable: true
+                    description: The new `sessions` row.
+                required:
+                  - sessionId
+                  - agentId
+                  - draft
+        "400":
+          description: The project has no repository folder, or no agent that can change code.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: QA is recorded as not applying (`qa_not_applicable`). Undo that first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa-setup/accounts:
+    post:
+      tags: *a13
+      summary: Save test accounts for the QA environment
+      description: Adds or updates logins of the project’s Finalize QA environment. The answer never holds a password. Admin; adding a secret to the dev server follows the rules of its commands.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accounts:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                        description: The role, such as `Admin`. An account with the same label is updated.
+                      username:
+                        type: string
+                        minLength: 1
+                        maxLength: 300
+                      notes:
+                        type: string
+                        maxLength: 2000
+                      passwordSecret:
+                        type: string
+                        pattern: ^QA_[A-Z0-9_]{1,60}$
+                        description: Project secret that holds the password, for the seed to read from its environment. Its value is kept when it has one, and generated otherwise. Also added to the dev server’s `secretKeys`.
+                      password:
+                        type: string
+                        minLength: 1
+                        maxLength: 1000
+                        description: A fixed development password the repository already contains.
+                      passwordFrom:
+                        type: object
+                        properties:
+                          requestId:
+                            type: string
+                            minLength: 1
+                          field:
+                            type: string
+                            minLength: 1
+                        required:
+                          - requestId
+                          - field
+                        additionalProperties: false
+                        description: Take it from what a person entered in an `agenthub:credential-request` card of the calling session.
+                    required:
+                      - label
+                      - username
+                    additionalProperties: false
+                  minItems: 1
+                  maxItems: 10
+              required:
+                - accounts
+              additionalProperties: false
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accounts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        username:
+                          type: string
+                        hasPassword:
+                          type: boolean
+                      required:
+                        - id
+                        - label
+                        - username
+                        - hasPassword
+                  secretNames:
+                    type: array
+                    items:
+                      type: string
+                    description: Secrets that hold the passwords. A `preview:` stack also has to list them under `secrets`.
+                  devServerSecretKeys:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - accounts
+                  - secretNames
+                  - devServerSecretKeys
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or an agent that may not change the dev server.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The credential request has no such value.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa-setup/complete:
+    post:
+      tags: *a13
+      summary: End the guided QA setup session
+      description: "Refused until the readiness check passed at the session’s commit, unless QA does not apply. With `turnOn`, QA is turned on once that commit is on the default branch: at once when it is, else after the merge. Admin; the caller must own the session."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - type: object
+                  properties:
+                    sessionId:
+                      type: string
+                      minLength: 1
+                      description: The setup session. Defaults to the session that calls.
+                    turnOn:
+                      type: boolean
+                      description: Whether the person agreed to turn QA on in advisory mode.
+                  required:
+                    - turnOn
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    sessionId:
+                      type: string
+                      minLength: 1
+                      description: The setup session. Defaults to the session that calls.
+                    notApplicable:
+                      type: string
+                      minLength: 1
+                      maxLength: 500
+                      description: Why QA does not apply, in a sentence for a person.
+                  required:
+                    - notApplicable
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Ended. `message` is for the person.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome:
+                    type: string
+                    enum:
+                      - on
+                      - waiting_for_merge
+                      - checking
+                      - failed
+                      - off
+                      - not_applicable
+                  message:
+                    type: string
+                required:
+                  - outcome
+                  - message
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or session not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The readiness check has not passed at this commit (`qa_not_ready`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/plans:
+    get:
+      tags: &a14
         - QA
       summary: List the project's QA plans
       parameters:
@@ -73733,7 +74458,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     post:
-      tags: *a13
+      tags: *a14
       summary: Create a draft QA plan
       parameters:
         - schema:
@@ -73817,7 +74542,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}:
     get:
-      tags: *a13
+      tags: *a14
       summary: Get a QA plan with cases, latest verdicts, and runs
       parameters:
         - schema:
@@ -73924,7 +74649,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     patch:
-      tags: *a13
+      tags: *a14
       summary: Update a QA plan
       parameters:
         - schema:
@@ -74016,7 +74741,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a13
+      tags: *a14
       summary: Delete a QA plan and its history
       description: A queued or running run is cancelled and its session stopped first.
       parameters:
@@ -74050,7 +74775,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases:
     post:
-      tags: *a13
+      tags: *a14
       summary: Append a case (revokes approval)
       parameters:
         - schema:
@@ -74113,7 +74838,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/{caseId}:
     patch:
-      tags: *a13
+      tags: *a14
       summary: Edit a case (bumps its version, revokes approval)
       parameters:
         - schema:
@@ -74188,7 +74913,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a13
+      tags: *a14
       summary: Remove a case (revokes approval)
       parameters:
         - schema:
@@ -74235,7 +74960,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/reorder:
     post:
-      tags: *a13
+      tags: *a14
       summary: Reorder the case list (keeps approval)
       parameters:
         - schema:
@@ -74295,7 +75020,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/approve:
     post:
-      tags: *a13
+      tags: *a14
       summary: Approve the case list
       parameters:
         - schema:
@@ -74334,7 +75059,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/authoring-session:
     post:
-      tags: *a13
+      tags: *a14
       summary: Open the plan's authoring session with the project's QA agent
       description: "The first call creates a QA-mode session seeded with the plan id, target URL, goal, and the linked epic / card descriptions, and records it on the plan. Later calls return that session while it is live (200, `created: false`)."
       parameters:
@@ -74403,7 +75128,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/revoke-approval:
     post:
-      tags: *a13
+      tags: *a14
       summary: Return the plan to draft
       parameters:
         - schema:
@@ -74442,7 +75167,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/sign-off:
     post:
-      tags: *a13
+      tags: *a14
       summary: "Human sign-off: moves an all-pass plan to done"
       parameters:
         - schema:
@@ -74481,7 +75206,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs:
     post:
-      tags: *a13
+      tags: *a14
       summary: Start a run in a new QA agent session
       description: Queues the run, opens a QA session seeded with the in-scope cases, target URL, and the tool to drive it with (`preview` for loopback, private, or session-preview targets, `browser` otherwise), and marks it running. 409 when unapproved, a run is active, the project has no QA agent (`no_qa_agent`), a preview-routed target is not served by a session preview in this project (`target_unreachable`), or a failed_only run has nothing to rerun (`nothing_to_rerun`). If the session cannot start, the run is cancelled and the route answers 502.
       parameters:
@@ -74560,7 +75285,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
-      tags: *a13
+      tags: *a14
       summary: Get a run with its results
       parameters:
         - schema:
@@ -74603,7 +75328,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/begin:
     post:
-      tags: *a13
+      tags: *a14
       summary: Mark a queued run as running (no-op when already running)
       parameters:
         - schema:
@@ -74647,7 +75372,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
     post:
-      tags: *a13
+      tags: *a14
       summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
@@ -74691,7 +75416,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/cancel:
     post:
-      tags: *a13
+      tags: *a14
       summary: Cancel a queued or running run and stop its session
       parameters:
         - schema:
@@ -74735,7 +75460,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
     post:
-      tags: *a13
+      tags: *a14
       summary: Record or replace the verdict for one case in a running run
       description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.
       parameters:
@@ -74829,7 +75554,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/override:
     post:
-      tags: *a13
+      tags: *a14
       summary: Override the verdict of one result in a finished run
       description: For a person who judges the agent's verdict wrong. The agent's verdict is kept in `override.originalVerdict`; overriding back to it clears the override. The run's passed/failed status is re-derived, so overriding a run's only failure to `pass` makes the run passed. Overriding to `fail` or `needs_change` files a finding card; overriding to `pass` comments on an existing finding card. 409 `run_not_finished` for a queued, running, or cancelled run; 409 `plan_done` on a signed-off plan.
       parameters:
@@ -74903,7 +75628,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/troubleshoot:
     post:
-      tags: *a13
+      tags: *a14
       summary: Open a dev-agent session to troubleshoot one failed or blocked result
       description: Creates a session on the project's main dev agent seeded with the case steps, expected and actual results, QA notes, screenshot artifact ids, the run session to read, and any finding card. Only `fail`, `needs_change`, and `blocked` results qualify. Every call opens a new session.
       parameters:

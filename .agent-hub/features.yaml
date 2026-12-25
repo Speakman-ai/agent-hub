@@ -182,7 +182,7 @@ features:
       - A project that was never checked, or whose check failed, stays Off and shows which check failed and the next step
       - While the check runs its step is shown with "Cancel check"; once it passed the button reads "Turn on QA"
       - Pressing "Turn on anyway" turns the chosen mode on; a project that already has QA on changes modes without a check
-      - Off shows only the three modes; Advisory and Required also show whether QA can run, three limits and "Test accounts (optional)"
+      - Off shows the three modes and "Set up QA"; Advisory and Required also show whether QA can run, three limits and "Test accounts (optional)"
       - The choice and saved limits are still there after a reload; a limit out of range is refused with a message
       - A project with no preview stack and no dev server shows "QA cannot run yet" with links to Previews and Deployments
       - With "Browser tools" switched off for the QA agent on the Agents page, the section says so and links there
@@ -201,6 +201,33 @@ features:
       - shared/utils/finalizeQaSettings.ts
       - shared/utils/qaReadiness.ts
       - shared/utils/browserTools.ts
+
+  - id: guided-qa-setup
+    name: Guided QA setup
+    aliases: [set up qa, qa setup, qa wizard, qa does not apply]
+    description: >-
+      A session in which an agent gets a project ready for Finalize QA: the environment, a seed, test accounts and a
+      passed readiness check. It then offers to turn QA on in advisory mode, which happens when the session's changes
+      are merged. Needs an Admin.
+    route: /#/runners%3Aagent-hub
+    steps:
+      - In the sidebar, open the Settings group and choose "Finalize CI"
+      - Under "QA before push", with QA off, press "Set up QA"
+      - Answer the questions in the session, then ship its changes with Finalize
+    proof:
+      - A session named "[QA Setup] <project>" opens and its agent starts from what the repository scan found
+      - While the readiness check runs the session is idle; its next turn starts with the result when the check ends
+      - After agreeing to turn QA on, the settings say it turns on when the session's changes are merged, with "Open session" and "Cancel"
+      - Once merged, QA is on in advisory mode and a notification says so; if it could not be turned on, the notification and the settings say why
+      - For a project without a web interface the settings say "QA does not apply to this project" with the reason, and "Set up QA" is gone until someone presses "It does apply"
+    paths:
+      - client/src/components/FinalizeQaGuidedSetup.tsx
+      - mobile/src/components/settings/FinalizeQaGuidedSetup.tsx
+      - server/default-skills/qa-setup/**
+      - server/qa-setup-*.ts
+      - server/qa-readiness-wake.ts
+      - server/routes/qa-setup-wizard*.ts
+      - shared/utils/qaSetup.ts
 
   - id: running-environments
     name: Running environments

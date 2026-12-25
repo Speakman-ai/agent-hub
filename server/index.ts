@@ -386,6 +386,13 @@ import createNotificationsRoutes from './routes/notifications.js';
 import createQaRoutes from './routes/qa.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
 import { endInterruptedQaReadinessChecks } from './qa-readiness.js';
+import {
+  reportsEndedReadinessCheck,
+  wakeReadinessWaiters,
+  type QaReadinessWakeDeps,
+} from './qa-readiness-wake.js';
+import { initQaTurnOns, observeBroadcastForQaTurnOn, sweepQaTurnOns } from './qa-setup-turn-on.js';
+import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
 import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
@@ -1282,6 +1289,13 @@ function broadcast(data: Record<string, unknown>): void {
     observeBroadcastForQaSessionRuns(data);
   } catch (err) {
     console.error('[qa] session request observer failed:', (err as Error).message);
+  }
+  // Finalize QA is turned on once the setup someone agreed to has merged.
+  try {
+    observeBroadcastForQaTurnOn(data);
+    if (reportsEndedReadinessCheck(data)) wakeReadinessWaiters(qaReadinessWakeDeps);
+  } catch (err) {
+    console.error('[qa] setup observer failed:', (err as Error).message);
   }
   // Other live sessions in a merged card's epic rebase onto the new base.
   try {
@@ -2309,6 +2323,21 @@ const backgroundShellWatcher = new BackgroundShellWatcher({
       .prepare(`SELECT * FROM background_shells WHERE watch = 1 AND status != 'running'`)
       .all() as BackgroundShellRow[],
 });
+
+// A session whose agent started a QA readiness check goes on when it ends.
+const qaReadinessWakeDeps: QaReadinessWakeDeps = {
+  getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+  isSessionBusy: (sessionId) =>
+    isSessionChatBusy(
+      sessionId,
+      activeProcesses,
+      stmts!.getActiveTask.get(sessionId) as ActiveTaskRow | undefined,
+    ),
+  isSessionFinalizing: (sessionId) => Boolean(stmts!.getActiveFinalizeRunForSession.get(sessionId)),
+  isAwaitingUser: (sessionId) =>
+    isAwaitingUserReply(stmts!.getMessages.all(sessionId) as MessageRow[]),
+  dispatchChat: (msg) => handleChat!(null, msg),
+};
 
 // Session pollers: user-confirmed recurring checks ("every 30 min check dev
 // for new tickets until 9am") that wake one session until their window ends.
@@ -3466,6 +3495,7 @@ app.use(createNotificationsRoutes(routeDeps));
 app.use(createQaRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReadinessRoutes(routeDeps));
+app.use(createQaSetupWizardRoutes(routeDeps));
 app.use(createQaReleaseSweepRoutes(routeDeps));
 app.use(createQaSessionRunRoutes(routeDeps));
 app.use(createCorrectionCheckRoutes(routeDeps));
@@ -4968,6 +4998,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         },
       },
     });
+    initQaTurnOns(routeDeps);
     initReleaseSweeps(routeDeps);
     initQaEnvironmentRuns(routeDeps);
     // Catch up on card / deployment events that landed while the server was down.
@@ -4982,6 +5013,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         try {
           recoverQaEnvironmentRuns();
           endInterruptedQaReadinessChecks();
+          wakeReadinessWaiters(qaReadinessWakeDeps);
         } catch (e) {
           console.error('[qa] environment run boot reconcile', (e as Error).message);
         }
@@ -4989,6 +5021,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       recoverTick();
       // Orgs whose database could not be read at boot are tried again.
       cron.schedule(FINALIZE_REAPER_CRON, recoverTick, { name: 'qa-environment-run-recovery' });
+      void sweepQaTurnOns(routeDeps).catch((e) =>
+        console.error('[qa] turn-on boot sweep', (e as Error).message),
+      );
       void sweepAllQaAutoRerun(routeDeps).catch((e) =>
         console.error('[qa] auto-rerun boot sweep', (e as Error).message),
       );

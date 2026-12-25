@@ -567,7 +567,7 @@ async function runCheck(
 
 // --- Reading the result -----------------------------------------------------
 
-async function isOnBranch(tip: QaSetupCommit, sha: string): Promise<boolean> {
+export async function isOnBranch(tip: QaSetupCommit, sha: string): Promise<boolean> {
   try {
     await worktreeGitRunner(tip.repoPath)(['merge-base', '--is-ancestor', sha, tip.headSha]);
     return true;
@@ -654,6 +654,13 @@ export async function loadQaReadiness(
     canTurnOn: isQaTestable(ownCheck?.level),
     gap: qaReadinessGap(ownCheck),
   };
+}
+
+/** One check, whatever became of it. Null when it does not exist. */
+export function readQaReadinessCheck(org: DbHandle, id: string): QaReadinessCheck | null {
+  endInterrupted(org);
+  const row = readRow(org, id);
+  return row ? viewCheck(org, row) : null;
 }
 
 /** The screenshot's artifact id, when it belongs to a result of this project's check. */

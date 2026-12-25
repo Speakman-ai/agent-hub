@@ -131,6 +131,7 @@ export default function FinalizeSettingsSection({
           onProjectsChange={onProjectsChange}
           onAgentsChange={onAgentsChange}
           onOpenPage={(page) => onOpenPage?.(page, project.id)}
+          onOpenSession={onOpenSession}
         />
       )}
 
