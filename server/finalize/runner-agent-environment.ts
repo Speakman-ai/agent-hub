@@ -14,11 +14,14 @@ import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import { sleepUnlessAborted } from './abortable-sleep.js';
-import { buildExecJobStepArgv } from './runner-exec-args.js';
+import { buildExecJobStepArgv, sanitizeVolumeName } from './runner-exec-args.js';
+import { untilDone } from './until-done.js';
 import { startJobContainer, stopJobContainer } from './job-container.js';
 import {
+  CAPTURED_CONTAINER_LOG_TAIL,
   ENVIRONMENT_GATEWAY_PORT,
   ENVIRONMENT_LABEL,
+  buildEnvironmentDiagnosticsCommand,
   buildEnvironmentTeardownCommand,
   environmentComposeEnv,
   environmentContainerName,
@@ -67,7 +70,11 @@ export interface EnvironmentDocker {
   /** Host port the container's `containerPort` is published on. */
   hostPort(name: string, containerPort: number): Promise<number>;
   stopContainer(name: string): Promise<void>;
+  /** False only when docker confirms there is no such volume. Throws when it could not be asked. */
+  volumeExists(name: string): Promise<boolean>;
 }
+
+const DOCKER_CHECK_TIMEOUT_MS = 30_000;
 
 /**
  * Address the Hub can reach this box on: `FINALIZE_RUNNER_ADVERTISE_HOST`, else
@@ -181,6 +188,18 @@ export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): 
     },
     async stopContainer(name) {
       await stopJobContainer(name);
+    },
+    async volumeExists(name) {
+      try {
+        await execFileAsync('docker', ['volume', 'inspect', name], {
+          timeout: DOCKER_CHECK_TIMEOUT_MS,
+        });
+        return true;
+      } catch (err) {
+        const stderr = String((err as { stderr?: unknown }).stderr ?? '');
+        if (/no such volume/i.test(stderr)) return false;
+        throw err;
+      }
     },
   };
 }
@@ -321,6 +340,8 @@ export async function runAgentEnvironment(args: {
   readyRetryMs?: number;
   /** Delay between container checks after a failed bring-up. */
   containerCheckRetryMs?: number;
+  /** First delay between verified-teardown retries (doubles, capped at a minute). */
+  cleanupRetryMs?: number;
   /** IMDS Spot interruption probe (tests inject; off EC2 it is a fast no-op). */
   checkSpot?: () => Promise<boolean>;
   spotProbeMs?: number;
@@ -392,12 +413,13 @@ export async function runAgentEnvironment(args: {
   };
 
   const name = environmentContainerName(spec.runId);
+  const workspace = path.join(args.workspaceDir, 'repo');
+  const clearWorkspace = args.clearJobWorktreeDest ?? clearWorktreeDestForRematerialize;
   let containerStarted = false;
   let ready = false;
   let error: string | null = null;
   try {
-    const workspace = path.join(args.workspaceDir, 'repo');
-    await (args.clearJobWorktreeDest ?? clearWorktreeDestForRematerialize)(workspace);
+    await clearWorkspace(workspace);
     if (spec.worktreeRef && args.materialize) {
       await args.materialize(spec, workspace);
       await (args.ensureJobWorktreeOwnership ?? chownWorktreeForJobRunner)(workspace);
@@ -507,9 +529,21 @@ export async function runAgentEnvironment(args: {
   } finally {
     clearInterval(flusher);
     await flush();
-    clearInterval(heartbeat);
+    // A verified teardown can take a while; the Hub should see this agent alive.
+    if (!envSpec.verifyTeardown) clearInterval(heartbeat);
     clearInterval(spotProbe);
     if (containerStarted) {
+      if (ready && envSpec.captureContainerLogs) {
+        const capture = createEnvironmentExec(docker, name, (phase, stream, data) => {
+          buffer.push({ seq: seq++, stepIndex: phase, stream, data });
+        });
+        await capture(buildEnvironmentDiagnosticsCommand(CAPTURED_CONTAINER_LOG_TAIL), {
+          env: { ...spec.env, ...environmentComposeEnv(envSpec) },
+          phase: 0,
+          deadlineMs: 60_000,
+        }).catch(() => undefined);
+        await flush();
+      }
       const exec = createEnvironmentExec(docker, name, () => {});
       await exec(buildEnvironmentTeardownCommand(), {
         env: { ...spec.env, ...environmentComposeEnv(envSpec) },
@@ -519,13 +553,53 @@ export async function runAgentEnvironment(args: {
       }).catch(() => undefined);
       await docker.stopContainer(name).catch(() => {});
     }
-    await deliverCritical(
-      `finish (job=${jobId})`,
-      () => transport.postFinish(jobId, ready ? 0 : 1, null),
-      args.delivery,
-    ).catch((err: unknown) =>
-      console.error(`[runner-agent] ${err instanceof Error ? err.message : String(err)}`),
-    );
+    if (envSpec.verifyTeardown) {
+      // Runs even when the start failed: `docker run` may have left a
+      // container behind before it threw.
+      const report = (line: string): void => {
+        log(`!! ${line}`);
+        void flush();
+      };
+      const retryMs = args.cleanupRetryMs ?? 2_000;
+      await untilDone(
+        `removing environment ${name}`,
+        async () => {
+          await docker.stopContainer(name);
+          if ((await docker.isRunning(name)) !== null)
+            throw new Error('the container still exists');
+          if (await docker.volumeExists(sanitizeVolumeName(name))) {
+            throw new Error('the volume still exists');
+          }
+          await clearWorkspace(workspace);
+        },
+        retryMs,
+        60_000,
+        { report },
+      );
+      await untilDone(
+        `finish (job=${jobId})`,
+        async () => {
+          try {
+            await transport.postFinish(jobId, ready ? 0 : 1, null, { cleanupConfirmed: true });
+          } catch (err) {
+            // The Hub no longer knows this job as ours; asking again cannot help.
+            if (/finish post failed: (403|404)\b/.test((err as Error).message)) return;
+            throw err;
+          }
+        },
+        retryMs,
+        60_000,
+      );
+      clearInterval(heartbeat);
+    } else {
+      await deliverCritical(
+        `finish (job=${jobId})`,
+        () => transport.postFinish(jobId, ready ? 0 : 1, null),
+        args.delivery,
+      ).catch((err: unknown) =>
+        console.error(`[runner-agent] ${err instanceof Error ? err.message : String(err)}`),
+      );
+    }
     await protection.set(false).catch(() => {});
   }
   return { ready, error };

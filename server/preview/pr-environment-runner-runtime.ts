@@ -95,8 +95,16 @@ export function previewToEnvironmentSpec(
   preview: PreviewConfig,
   prNumber: number,
 ): RunnerEnvironmentSpec {
+  return previewToComposeSpec(preview, `pr-${prNumber}`);
+}
+
+/** The stack a `preview:` block describes, under the given compose project name. */
+export function previewToComposeSpec(
+  preview: PreviewConfig,
+  composeProject: string,
+): RunnerEnvironmentSpec {
   return {
-    composeProject: `pr-${prNumber}`,
+    composeProject,
     composeFile: preview.compose,
     service: preview.service,
     port: preview.port,
@@ -273,7 +281,7 @@ export function createRunnerPrEnvironmentRuntime(
         key: `${env.id}-${randomUUID().slice(0, 8)}`,
         orgId: deps.orgId(),
         project,
-        prNumber: env.prNumber,
+        label: `pr-${env.prNumber}`,
         headSha: env.headSha,
         spec,
         env: secrets,

@@ -49,6 +49,7 @@ void runAgentEnvironment({
     hostPort: async () => 32801,
     isRunning: async () => true,
     stopContainer: async () => {},
+    volumeExists: async () => false,
   },
   clearJobWorktreeDest: async () => {},
   resolveHost: async () => '10.0.0.1',

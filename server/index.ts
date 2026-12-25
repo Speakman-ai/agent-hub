@@ -308,6 +308,10 @@ import createPerUserMuseAuthRoutes from './routes/per-user-muse-auth.js';
 import createWorkflowRoutes from './routes/workflows.js';
 import { failStuckWorkflowRunsOnBoot } from './workflow-runner.js';
 import { failStuckFinalizeRunsOnBoot } from './finalize/boot-recovery.js';
+import {
+  finalizeQaEnvironments,
+  reconcileFinalizeQaEnvironments,
+} from './finalize/qa-environment-setup.js';
 import { heldFinalizeTurnPhaseDetail } from './finalize/machine-wait.js';
 import { rerunInterruptedCiOnBoot } from './git-host/push-ci-boot-rerun.js';
 import {
@@ -2670,6 +2674,18 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
     { name: 'finalize-source-reaper' },
   );
 
+  // QA environments nobody is waiting on: run ended, deadline passed, runner
+  // lost, or teardown not confirmed yet.
+  cron.schedule(
+    FINALIZE_REAPER_CRON,
+    () => {
+      void reconcileFinalizeQaEnvironments().catch((err) => {
+        console.warn('[qa-env] reconcile tick failed:', (err as Error).message);
+      });
+    },
+    { name: 'finalize-qa-environments' },
+  );
+
   // Runs parked at ready_to_push under a level that pushes: retry a push a
   // missed event left behind, restart Finalize when the base moved under it,
   // and say why a run is still waiting. See finalize/automation-runner.ts.
@@ -2883,6 +2899,15 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   });
 }
 
+/** Not awaited by the archive: a teardown that is not confirmed is retried by the reconcile tick. */
+function stopQaEnvironmentsOfSession(sessionId: string): void {
+  void finalizeQaEnvironments()
+    .stopForSession(sessionId)
+    .catch((err: unknown) => {
+      console.warn(`[qa-env] stop for session ${sessionId} failed:`, (err as Error).message);
+    });
+}
+
 /** Full route wiring; exported so integration tests can `vi.spyOn(routeDeps, 'broadcast')`. */
 export const routeDeps: RouteDeps = {
   stmts: stmts!,
@@ -2956,6 +2981,7 @@ export const routeDeps: RouteDeps = {
   getBackgroundShellRuntime: () => backgroundShellRuntime,
   getBackgroundShellWatcher: () => backgroundShellWatcher,
   disposeSessionEnv: async (sessionId: string) => {
+    stopQaEnvironmentsOfSession(sessionId);
     await sessionEnvManager.dispose(sessionId);
   },
   getSessionWorktreeIo: resolveSessionWorktreeIo,
@@ -4420,7 +4446,10 @@ initHubRelay({
         activeProcesses,
         backgroundShellRuntime,
         backgroundShellWatcher,
-        disposeSessionEnv: (id) => sessionEnvManager.dispose(id),
+        disposeSessionEnv: (id) => {
+          stopQaEnvironmentsOfSession(id);
+          return sessionEnvManager.dispose(id);
+        },
       },
       sessionId,
     ),
@@ -4783,6 +4812,13 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       interruptedFinalizeRuns = failStuckFinalizeRunsOnBoot(stmts!);
     } catch (e) {
       console.error('[finalize] failStuckFinalizeRunsOnBoot', (e as Error).message);
+    }
+    // After the sweep above ended the interrupted runs, so their QA
+    // environments are stopped now rather than on the first tick.
+    if (process.env.NODE_ENV !== 'test') {
+      void reconcileFinalizeQaEnvironments().catch((e) =>
+        console.error('[qa-env] boot reconcile', (e as Error).message),
+      );
     }
     // Re-trigger interrupted runs from scratch so a deploy/crash mid-Finalize is
     // non-destructive. Guarded out of tests (kicks off real git + orchestrators)

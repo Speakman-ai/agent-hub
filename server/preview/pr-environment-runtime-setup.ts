@@ -15,7 +15,7 @@ import { setPrEnvironmentRuntime } from './pr-environments.js';
 import {
   createLocalEnvironmentRunner,
   createRemoteEnvironmentRunner,
-  type EnvironmentRunner,
+  type ManagedEnvironmentRunner,
 } from './pr-environment-runner.js';
 import {
   createRunnerPrEnvironmentRuntime,
@@ -29,18 +29,22 @@ export function prEnvironmentsDisabled(env: NodeJS.ProcessEnv = process.env): bo
 /**
  * The `preview:` block for a PR: from saved Deployments settings when the
  * project has them, else at exactly `headSha`. Null when there is none.
+ * `sourcePath` reads the commit from that worktree (an unpushed session commit).
  */
 export async function readPreviewConfigAtSha(
   project: Project,
   headSha: string,
+  sourcePath?: string,
 ): Promise<PreviewConfig | null> {
   const stored = await loadStoredDeployConfig(project.id);
   if (stored) return stored.preview;
-  const at = await readDeployYamlAtCommit({ project, sha: headSha });
+  const at = await readDeployYamlAtCommit({ project, sha: headSha, sourcePath });
   return at.kind === 'present' ? parseDeployConfig(at.raw).preview : null;
 }
 
-export function resolveEnvironmentRunner(env: NodeJS.ProcessEnv = process.env): EnvironmentRunner {
+export function resolveEnvironmentRunner(
+  env: NodeJS.ProcessEnv = process.env,
+): ManagedEnvironmentRunner {
   return resolveRunnerBackendKind(env) === 'remote'
     ? createRemoteEnvironmentRunner({ store: resolveBundleStore() })
     : createLocalEnvironmentRunner({ env });
@@ -54,7 +58,7 @@ export function registerPrEnvironmentRuntime(): RunnerPrEnvironmentRuntime | nul
   const runner = resolveEnvironmentRunner();
   const runtime = createRunnerPrEnvironmentRuntime({
     runner,
-    readPreviewConfig: readPreviewConfigAtSha,
+    readPreviewConfig: (project, headSha) => readPreviewConfigAtSha(project, headSha),
     resolveSecrets: (preview, projectId) => resolvePreviewSecretEnv(preview, projectId),
     orgId: () => {
       try {

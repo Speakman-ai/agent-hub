@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS runner_jobs (
   detail           TEXT,                     -- terminal reason (infra_error msg, etc.)
   kind             TEXT NOT NULL DEFAULT 'job',  -- 'job' (one Finalize/deploy job) or 'environment' (long-lived PR env)
   endpoint         TEXT,                     -- environment jobs: JSON {host, port} once the stack is healthy
+  cleanup_confirmed_at INTEGER,              -- environment jobs: epoch ms the agent verified nothing is left on its box
   enqueued_at      INTEGER NOT NULL,
   claimed_at       INTEGER,
   ended_at         INTEGER

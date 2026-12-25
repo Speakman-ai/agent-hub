@@ -36,6 +36,9 @@ export const DEFAULT_ENVIRONMENT_HEALTH_TIMEOUT_MS = 5 * 60_000;
 
 const HEALTH_POLL_MS = 2_000;
 
+/** Start of the error when a healthy stack could not be marked ready (not an app fault). */
+export const READY_MARKER_FAILED = 'Could not record the environment as ready';
+
 /** Attempts at writing the ready marker before bring-up fails. */
 const MARKER_ATTEMPTS = 3;
 
@@ -55,6 +58,17 @@ export interface RunnerEnvironmentSpec {
   steps: Array<{ name: string; run: string }>;
   /** From `preview.health_timeout_minutes`; defaults to 5 minutes. */
   healthTimeoutMs?: number;
+  /**
+   * Log each container's output when the health check times out, and again
+   * before a healthy stack is torn down. Off for PR environments.
+   */
+  captureContainerLogs?: boolean;
+  /**
+   * The fleet agent keeps the job until it has checked that the container, its
+   * volume and the checkout are gone, and says so when it finishes. Off for PR
+   * environments.
+   */
+  verifyTeardown?: boolean;
 }
 
 /** Container name for an environment key (`<envId>-g<generation>`). */
@@ -133,16 +147,19 @@ export function buildHealthProbeCommand(spec: RunnerEnvironmentSpec): string {
  * Run after a compose phase fails so the log shows which container held it up,
  * not just docker's "context canceled".
  */
-export function buildEnvironmentDiagnosticsCommand(): string {
+export function buildEnvironmentDiagnosticsCommand(tail = 40): string {
   return [
     "echo '==> container status'",
     'docker compose ps -a',
     "echo '==> recent container logs'",
-    'docker compose logs --no-color --timestamps --tail 40',
+    `docker compose logs --no-color --timestamps --tail ${tail}`,
   ]
     .map((c) => `${c} || true`)
     .join('; ');
 }
+
+/** Lines per container kept by {@link RunnerEnvironmentSpec.captureContainerLogs}. */
+export const CAPTURED_CONTAINER_LOG_TAIL = 200;
 
 /** Stops the stack and removes its volumes. Safe to run when nothing is up. */
 export function buildEnvironmentTeardownCommand(): string {
@@ -276,6 +293,15 @@ export async function runEnvironmentBringup(args: {
     if (seen !== last) log(`health: ${seen}`);
     last = seen;
     if (now() >= deadline) {
+      if (spec.captureContainerLogs) {
+        await exec(buildEnvironmentDiagnosticsCommand(CAPTURED_CONTAINER_LOG_TAIL), {
+          env,
+          phase: phases.length,
+          deadlineMs: 60_000,
+          signal: args.signal,
+        });
+        if (args.signal?.aborted) return stopped();
+      }
       return {
         ok: false,
         error: `${spec.service}:${spec.port}${spec.health} did not become healthy within ${Math.round(
@@ -305,7 +331,7 @@ export async function runEnvironmentBringup(args: {
   if (marked?.exitCode !== 0) {
     return {
       ok: false,
-      error: `Could not record the environment as ready (exit ${marked?.exitCode ?? 'killed'}).`,
+      error: `${READY_MARKER_FAILED} (exit ${marked?.exitCode ?? 'killed'}).`,
     };
   }
   log('==> environment is healthy');

@@ -23,6 +23,7 @@ import {
   probeRunnerJobLoss,
   requeueReturnedRunnerJob,
   markRunnerJobRunning,
+  markRunnerJobCleanupConfirmed,
   markRunnerJobSpotInterruption,
   reportRunnerJob,
   setRunnerEnvironmentEndpoint,
@@ -387,6 +388,8 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
           if (agentGone) {
             const lostDetail = handBackBeforeStart(job.id, agent.agentId);
             if (lostDetail !== null) {
+              // The agent never received it, so it created nothing.
+              markRunnerJobCleanupConfirmed(job.id, Date.now());
               failLostJob(
                 job.id,
                 agent.agentId,
@@ -572,6 +575,9 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     const jobId = req.params.jobId as string;
     if (!authorizeJob(req.agent!, jobId, res)) return;
     getJobChannel(jobId)?.onFinish();
+    if ((req.body as { cleanupConfirmed?: unknown } | undefined)?.cleanupConfirmed === true) {
+      markRunnerJobCleanupConfirmed(jobId, Date.now());
+    }
     // An environment (or desktop) is only torn down after the Hub ends its
     // row. One that finishes while still live went down on its own: record it
     // as lost so the Hub requeues it instead of routing to a dead upstream.

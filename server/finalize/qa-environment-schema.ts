@@ -1,0 +1,53 @@
+/**
+ * `finalize_qa_environments`: one row per environment booted for a Finalize QA
+ * run, keyed by (run, commit, attempt). The row is written, with its deadline
+ * and runner ref, before anything is started, so a Hub restart can always find
+ * and stop what it describes.
+ *
+ * `status` is the outcome QA sees; `cleanup` tracks the resources separately:
+ *   none    nothing has asked for a teardown yet
+ *   pending teardown wanted, not confirmed (retried at `cleanup_next_at`)
+ *   done    container, volume and checkout confirmed gone, or never created
+ *
+ * `run_id` has no foreign key on purpose: a row whose run is missing is one the
+ * reconciler has to clean up. The row and its `log` stay after cleanup.
+ * Timestamps are epoch ms.
+ *
+ * Leaf module (no imports) so `db.ts` can apply it.
+ */
+export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS finalize_qa_environments (
+    id               TEXT PRIMARY KEY,
+    run_id           TEXT NOT NULL,
+    session_id       TEXT,
+    project_id       TEXT NOT NULL,
+    org_id           TEXT NOT NULL,
+    head_sha         TEXT NOT NULL,
+    attempt          INTEGER NOT NULL,
+    source           TEXT NOT NULL,
+    runner_kind      TEXT NOT NULL CHECK(runner_kind IN ('local','remote')),
+    runner_ref       TEXT NOT NULL,
+    status           TEXT NOT NULL
+                     CHECK(status IN ('pending','starting','ready','failed','lost','stopped')),
+    detail           TEXT,
+    upstream_host    TEXT,
+    upstream_port    INTEGER,
+    stop_reason      TEXT,
+    log              TEXT NOT NULL DEFAULT '',
+    log_cursor       INTEGER NOT NULL DEFAULT -1,
+    deadline_at      INTEGER NOT NULL,
+    cleanup          TEXT NOT NULL DEFAULT 'none' CHECK(cleanup IN ('none','pending','done')),
+    cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+    cleanup_next_at  INTEGER,
+    cleanup_error    TEXT,
+    created_at       INTEGER NOT NULL,
+    ready_at         INTEGER,
+    settled_at       INTEGER,
+    cleaned_up_at    INTEGER,
+    UNIQUE(run_id, head_sha, attempt)
+  );
+  CREATE INDEX IF NOT EXISTS idx_finalize_qa_environments_owed
+    ON finalize_qa_environments(created_at) WHERE cleanup != 'done';
+  CREATE INDEX IF NOT EXISTS idx_finalize_qa_environments_session
+    ON finalize_qa_environments(session_id);
+`;
