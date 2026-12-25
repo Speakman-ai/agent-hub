@@ -229,6 +229,29 @@ features:
       - server/routes/qa-setup-wizard*.ts
       - shared/utils/qaSetup.ts
 
+  - id: qa-setup-offer
+    name: QA setup offer for new projects
+    aliases: [offer qa setup, set up qa after import, new project qa]
+    description: >-
+      A project that was just added is offered the guided QA setup once: at the end of the import wizard, and as a strip
+      at the top of its chat until someone decides. An app that is still to be built is offered it when its dev preview
+      first becomes ready. Only Admins see it, and projects that were there before never get it.
+    route: /#/chat
+    steps:
+      - Open the project switcher, choose "Add project", then "Import existing project", and import a git repository of a web app
+      - After "Create Project", press "Set up QA" or "Not now"
+    proof:
+      - The project exists before anything is offered; "Set up QA" opens the "[QA Setup] <project>" session
+      - After "Not now", or once setup was started, neither the wizard nor the project's chat offers it again, also after a reload
+      - Leaving with "Done" keeps it as a strip above the project's chat, on web and mobile
+      - Importing a library, or a folder without code, ends the wizard without an offer; workflow projects and desktop projects that work in their folder have none either
+      - In a project that had no code, the strip appears when a session's preview first becomes ready; until that work is merged it says so and has no "Set up QA" button
+    paths:
+      - client/src/components/QaSetupOffer.tsx
+      - mobile/src/components/QaSetupOffer.tsx
+      - shared/hooks/useQaSetupOffer.ts
+      - server/qa-setup-offer*.ts
+
   - id: running-environments
     name: Running environments
     aliases:

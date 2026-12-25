@@ -392,6 +392,7 @@ import {
   type QaReadinessWakeDeps,
 } from './qa-readiness-wake.js';
 import { initQaTurnOns, observeBroadcastForQaTurnOn, sweepQaTurnOns } from './qa-setup-turn-on.js';
+import { observeBroadcastForQaSetupOffer } from './qa-setup-offer.js';
 import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
@@ -1296,6 +1297,12 @@ function broadcast(data: Record<string, unknown>): void {
     if (reportsEndedReadinessCheck(data)) wakeReadinessWaiters(qaReadinessWakeDeps);
   } catch (err) {
     console.error('[qa] setup observer failed:', (err as Error).message);
+  }
+  // A new app is offered QA setup once its preview first runs.
+  try {
+    observeBroadcastForQaSetupOffer(data, { broadcast, findAgent, config });
+  } catch (err) {
+    console.error('[qa] setup offer observer failed:', (err as Error).message);
   }
   // Other live sessions in a merged card's epic rebase onto the new base.
   try {

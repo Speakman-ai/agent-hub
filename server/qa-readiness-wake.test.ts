@@ -7,6 +7,7 @@ import { getDb, initDb } from './db.js';
 import {
   QA_READINESS_MAX_TRIES,
   QA_READINESS_MAX_UNFINISHED,
+  QA_READINESS_MAX_WAKES,
   reportsEndedReadinessCheck,
   waitForReadiness,
   wakeReadinessWaiters,
@@ -123,6 +124,86 @@ describe('wakeReadinessWaiters', () => {
       wake();
     }
     expect(dispatchChat).not.toHaveBeenCalled();
+  });
+
+  describe('when the message cannot be sent', () => {
+    const waits = () => getDb().prepare('SELECT check_id FROM qa_readiness_waiters').pluck().all();
+    const settled = () => new Promise((resolve) => setImmediate(resolve));
+    beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
+
+    it('keeps the wait, and sends it again on the next look', async () => {
+      const id = check();
+      waitForReadiness('s1', id);
+      dispatchChat.mockRejectedValueOnce(new Error('no engine')).mockResolvedValue(undefined);
+      wake();
+      wake();
+      expect(dispatchChat).toHaveBeenCalledTimes(1);
+      await settled();
+      expect(waits()).toEqual([id]);
+      wake();
+      await settled();
+      expect(dispatchChat).toHaveBeenCalledTimes(2);
+      expect(waits()).toEqual([]);
+      wake();
+      expect(dispatchChat).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [
+        'throws',
+        () => {
+          throw new Error('x');
+        },
+      ],
+      [
+        'is refused',
+        (msg: { _onUserMessagePersisted: (ok: boolean) => void }) =>
+          msg._onUserMessagePersisted(false),
+      ],
+    ])('gives up after enough tries when the dispatch %s', async (_how, dispatch) => {
+      waitForReadiness('s1', check());
+      dispatchChat.mockImplementation(dispatch);
+      for (let i = 0; i < QA_READINESS_MAX_WAKES + 3; i++) {
+        wake();
+        await settled();
+      }
+      expect(dispatchChat).toHaveBeenCalledTimes(QA_READINESS_MAX_WAKES);
+      expect(waits()).toEqual([]);
+    });
+
+    it('leaves a newer wait alone, whatever became of the old one', async () => {
+      for (const outcome of ['resolve', 'reject'] as const) {
+        waitForReadiness('s1', check());
+        let end!: () => void;
+        dispatchChat.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              end = outcome === 'resolve' ? resolve : () => reject(new Error('x'));
+            }),
+        );
+        wake();
+        const newer = check();
+        waitForReadiness('s1', newer);
+        end();
+        await settled();
+        expect(waits()).toEqual([newer]);
+      }
+    });
+
+    it('ends the wait once the message is stored, not when the turn ends', async () => {
+      waitForReadiness('s1', check());
+      let fail!: (err: Error) => void;
+      dispatchChat.mockImplementation((msg) => {
+        msg._onUserMessagePersisted(true);
+        return new Promise((_resolve, reject) => (fail = reject));
+      });
+      wake();
+      expect(waits()).toEqual([]);
+      fail(new Error('the turn failed later'));
+      await settled();
+      wake();
+      expect(dispatchChat).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('says what failed, and tells the agent to stop after enough tries', () => {

@@ -220,6 +220,7 @@ import ProgressPanel, { mergeProgressEvent } from './components/ProgressPanel';
 import ReactLoopObservabilityPanel from './components/ReactLoopObservabilityPanel';
 import OrchestrationTimelinePanel from './components/OrchestrationTimelinePanel';
 import OpenProjectWizard from './components/OpenProjectWizard';
+import QaSetupOffer from './components/QaSetupOffer';
 import { isStartupLandingView, startupView } from './utils/startupNavigation';
 import { useStartupProject } from './hooks/useStartupProject';
 import OpenFolderStartAction from './components/OpenFolderStartAction';
@@ -9249,6 +9250,13 @@ function HubApp({
                 </>
               ) : null}
 
+              {currentView === 'chat' && (
+                <QaSetupOffer
+                  projectId={activeChatProject?.id}
+                  onOpenSession={({ sessionId, agentId }) => focusAgentSession(agentId, sessionId)}
+                />
+              )}
+
               {currentView.startsWith('kanban:') ? (
                 <KanbanBoard
                   projectId={currentView.split(':')[1]}
@@ -11263,10 +11271,10 @@ function HubApp({
             onClose={() => {
               setCurrentView(newProjectWizardReturnRef.current);
             }}
-            onProjectCreated={() => {
-              setCurrentView(newProjectWizardReturnRef.current);
-              refreshAgents();
-            }}
+            onProjectCreated={() => refreshAgents()}
+            onOpenSession={({ sessionId, agentId }: { sessionId: string; agentId: string }) =>
+              focusAgentSession(agentId, sessionId)
+            }
           />
         )}
 

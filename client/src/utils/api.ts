@@ -50,7 +50,7 @@ import type {
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
-import type { QaSetupState } from '@shared/utils/qaSetup';
+import type { QaSetupOffer, QaSetupState } from '@shared/utils/qaSetup';
 import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
@@ -3613,6 +3613,14 @@ export const api = {
     fetchJSON<QaSetupState>(`/projects/${encodeURIComponent(projectId)}/qa-setup`, {
       method: 'DELETE',
     }),
+  // Whether to offer setup, for a project that was just added.
+  getQaSetupOffer: (projectId: string) =>
+    fetchJSON<{ offer: QaSetupOffer }>(`/projects/${encodeURIComponent(projectId)}/qa-setup/offer`),
+  dismissQaSetupOffer: (projectId: string) =>
+    fetchJSON<{ offer: QaSetupOffer }>(
+      `/projects/${encodeURIComponent(projectId)}/qa-setup/offer`,
+      { method: 'DELETE' },
+    ),
   startQaSetup: (projectId: string) =>
     fetchJSON<{ sessionId: string; agentId: string }>(
       `/projects/${encodeURIComponent(projectId)}/qa-setup/wizard`,

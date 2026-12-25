@@ -33,6 +33,20 @@ export interface QaSetupState {
 /** `qa_update` broadcast action sent when the state above changes. */
 export const QA_SETUP_EVENT_ACTION = 'setup_updated';
 
+/**
+ * Whether a newly added project is offered setup now. `after_merge`: its app was
+ * seen running in a session, and setup can start once that is merged.
+ */
+export type QaSetupOffer = 'ready' | 'after_merge' | null;
+
+/** What the offer says: what setup does, and that it can wait. */
+export const QA_SETUP_OFFER_TEXT: Record<NonNullable<QaSetupOffer>, string> = {
+  ready:
+    'An agent can prepare this project so that every change is tested in the running app before it is pushed, now or later under Finalize CI.',
+  after_merge:
+    "Once this app's first changes are merged, an agent can prepare it so that every later change is tested in the running app before it is pushed.",
+};
+
 /** Error code when setup is started for a project QA does not apply to. */
 export const QA_NOT_APPLICABLE_CODE = 'qa_not_applicable';
 

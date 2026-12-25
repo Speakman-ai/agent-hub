@@ -9,7 +9,7 @@
  * merge here. A kanban card's column is never merge evidence: a person can
  * drag a card to Done before anything merged.
  */
-import { getDb } from './db.js';
+import { currentDbHandle, getDb, withDbHandle } from './db.js';
 
 /** Record one observed merge. The first observation's time wins. Never throws. */
 export function recordGithubPrMerge(args: {
@@ -100,6 +100,8 @@ export async function reconcileGithubMergesForBranch(args: {
   const last = lastReconciled.get(key);
   if (last !== undefined && now - last < GITHUB_MERGE_RECONCILE_MS) return 0;
   lastReconciled.set(key, now);
+  // The active org can change while GitHub answers.
+  const org = currentDbHandle();
   try {
     const token = await args.resolveToken(repo);
     if (!token) return 0;
@@ -114,13 +116,14 @@ export async function reconcileGithubMergesForBranch(args: {
     for (const pr of Array.isArray(pulls) ? pulls : []) {
       const mergedAt = pr.merged_at ? Date.parse(pr.merged_at) : NaN;
       if (!pr.html_url || !Number.isFinite(mergedAt)) continue;
-      recordGithubPrMerge({
+      const merge = {
         projectId: args.projectId,
         prUrl: pr.html_url,
         prNumber: pr.number ?? null,
         headRef: pr.head?.ref ?? branch,
         mergedAt,
-      });
+      };
+      withDbHandle(org, () => recordGithubPrMerge(merge));
       recorded += 1;
     }
     return recorded;

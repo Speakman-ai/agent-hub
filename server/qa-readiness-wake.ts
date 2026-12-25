@@ -4,11 +4,12 @@
  * next turn with the result.
  *
  * The wait is a row (`qa_readiness_waiters`), so it survives a restart, which
- * ends the check as well. It ends when the agent is woken or reads the finished
- * check itself. A session that is busy or waits for its person is left alone and
- * looked at again every minute.
+ * ends the check as well. It ends when the message is in the session, or when the
+ * agent reads the finished check itself. A session that is busy or waits for its
+ * person is left alone and looked at again every minute, and so is one whose
+ * message could not be sent.
  */
-import { getDb } from './db.js';
+import { currentDbHandle, getDb, type DbHandle } from './db.js';
 import type { QaReadinessCheckRow } from './qa-readiness-schema.js';
 import type { ChatMessage, SessionRow } from './types.js';
 import {
@@ -24,12 +25,20 @@ export const QA_READINESS_MAX_TRIES = 6;
 /** The same for checks in a row that could not finish. */
 export const QA_READINESS_MAX_UNFINISHED = 3;
 
+/** Attempts to send one result to a session before its wait is given up. */
+export const QA_READINESS_MAX_WAKES = 10;
+
+type WakeMessage = ChatMessage & {
+  _backgroundShellWake: true;
+  _onUserMessagePersisted: (accepted: boolean) => void;
+};
+
 export interface QaReadinessWakeDeps {
   getSession: (id: string) => SessionRow | undefined;
   isSessionBusy: (id: string) => boolean;
   isSessionFinalizing: (id: string) => boolean;
   isAwaitingUser: (id: string) => boolean;
-  dispatchChat: (msg: ChatMessage) => Promise<unknown> | unknown;
+  dispatchChat: (msg: WakeMessage) => Promise<unknown> | unknown;
 }
 
 export function waitForReadiness(sessionId: string, checkId: string): void {
@@ -40,6 +49,67 @@ export function waitForReadiness(sessionId: string, checkId: string): void {
 
 export function stopWaitingForReadiness(sessionId: string): void {
   getDb().prepare('DELETE FROM qa_readiness_waiters WHERE session_id = ?').run(sessionId);
+  sending.delete(sessionId);
+}
+
+/** Attempts to send a check's result, by the session that waits for it. */
+const sending = new Map<string, { checkId: string; tries: number; inFlight: boolean }>();
+
+/** End this wait, but not one for another check that replaced it. */
+function endWait(org: DbHandle, sessionId: string, checkId: string): void {
+  org.db
+    .prepare('DELETE FROM qa_readiness_waiters WHERE session_id = ? AND check_id = ?')
+    .run(sessionId, checkId);
+}
+
+function sendResult(
+  deps: QaReadinessWakeDeps,
+  sessionId: string,
+  agentId: string,
+  checkId: string,
+  content: string,
+): void {
+  const org = currentDbHandle();
+  const before = sending.get(sessionId);
+  const attempt = {
+    checkId,
+    tries: (before?.checkId === checkId ? before.tries : 0) + 1,
+    inFlight: true,
+  };
+  sending.set(sessionId, attempt);
+  // The first word counts: a turn that fails after its message was stored was not lost.
+  const settle = (sent: boolean, err?: unknown) => {
+    if (!attempt.inFlight) return;
+    attempt.inFlight = false;
+    const last = attempt.tries >= QA_READINESS_MAX_WAKES;
+    if (!sent) {
+      console.error(
+        `[qa-readiness] waking session ${sessionId} failed (${attempt.tries} of ${QA_READINESS_MAX_WAKES}):`,
+        err ?? 'the turn was refused',
+      );
+    }
+    if (!sent && !last) return;
+    if (sending.get(sessionId) === attempt) sending.delete(sessionId);
+    endWait(org, sessionId, checkId);
+  };
+  try {
+    // The promise lasts the whole turn, so the stored message ends the wait.
+    Promise.resolve(
+      deps.dispatchChat({
+        type: 'chat',
+        agentId,
+        sessionId,
+        content,
+        _backgroundShellWake: true,
+        _onUserMessagePersisted: (accepted) => settle(accepted),
+      }),
+    ).then(
+      () => settle(true),
+      (err: unknown) => settle(false, err),
+    );
+  } catch (err) {
+    settle(false, err);
+  }
 }
 
 /** The session's own checks that ended, newest first. */
@@ -113,24 +183,10 @@ export function wakeReadinessWaiters(deps: QaReadinessWakeDeps): void {
       continue;
     }
     if (deps.isSessionBusy(waiter) || deps.isAwaitingUser(waiter)) continue;
-    // First, so that a second look during the dispatch does not wake it twice.
-    stopWaitingForReadiness(waiter);
-    const failed = (err: unknown) => {
-      console.error(`[qa-readiness] waking session ${waiter} failed:`, err);
-    };
-    try {
-      void Promise.resolve(
-        deps.dispatchChat({
-          type: 'chat',
-          agentId: session.agent_id,
-          sessionId: waiter,
-          content: readinessWakeMessage(check, waiter, ownChecks(waiter)),
-          _backgroundShellWake: true,
-        } as ChatMessage),
-      ).catch(failed);
-    } catch (err) {
-      failed(err);
-    }
+    const current = sending.get(waiter);
+    if (current?.inFlight && current.checkId === check.id) continue;
+    const content = readinessWakeMessage(check, waiter, ownChecks(waiter));
+    sendResult(deps, waiter, session.agent_id, check.id, content);
   }
 }
 

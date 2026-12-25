@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import QaSetupOffer from '../components/QaSetupOffer';
 import { useApp } from '../context/AppContext';
 import { signInWithGithub } from '../utils/oauthSignIn';
 import { api } from '../utils/api';
@@ -79,7 +80,14 @@ function Button({
 }
 
 export default function ImportProjectScreen({ navigation }: any) {
-  const { modelConfig, projectImportEvents, refreshProjects, refreshAgents } = useApp();
+  const {
+    modelConfig,
+    projectImportEvents,
+    refreshProjects,
+    refreshAgents,
+    setActiveAgentId,
+    setActiveSessionId,
+  } = useApp();
   const [draft, setDraft] = useState<ImportWizardDraft>(initialImportDraft);
   const [nameEdited, setNameEdited] = useState(false);
   const [idEdited, setIdEdited] = useState(false);
@@ -433,13 +441,17 @@ export default function ImportProjectScreen({ navigation }: any) {
     }
   };
 
+  const [createdProject, setCreatedProject] = useState<any>(null);
+  const showCreatedProject = (project: any) => {
+    refreshProjects?.();
+    refreshAgents?.();
+    setCreatedProject(project);
+  };
   const openCreatedProject = useCallback(
     (project: any) => {
-      refreshProjects?.();
-      refreshAgents?.();
       navigation.navigate('Kanban', { projectId: project.id, project });
     },
-    [navigation, refreshAgents, refreshProjects],
+    [navigation],
   );
 
   const createProject = async () => {
@@ -469,7 +481,7 @@ export default function ImportProjectScreen({ navigation }: any) {
           return;
         }
       }
-      openCreatedProject(project);
+      showCreatedProject(project);
     } catch (err: any) {
       setError(err?.message || 'Project creation failed.');
     } finally {
@@ -485,7 +497,7 @@ export default function ImportProjectScreen({ navigation }: any) {
       await api.updateProject(pendingPreviewSave.project.id, pendingPreviewSave.patch);
       const project = pendingPreviewSave.project;
       setPendingPreviewSave(null);
-      openCreatedProject(project);
+      showCreatedProject(project);
     } catch (err: any) {
       setError(err?.message || 'Preview settings could not be saved. Retry again.');
     } finally {
@@ -509,6 +521,33 @@ export default function ImportProjectScreen({ navigation }: any) {
     if (draft.sourceMode === 'local') void analyze();
     else if (cloneReady) void analyze();
   };
+
+  if (createdProject) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+        <View style={[styles.body, styles.created]} testID="import-created">
+          <Text style={styles.createdTitle}>
+            {`${createdProject.name || createdProject.id} was added.`}
+          </Text>
+          {/* Opens the project by itself when there is nothing to offer. */}
+          <QaSetupOffer
+            projectId={createdProject.id}
+            onOpenSession={({ sessionId, agentId }) => {
+              setActiveAgentId(agentId);
+              setActiveSessionId(sessionId);
+              navigation.navigate('Chat');
+            }}
+            onNothing={() => openCreatedProject(createdProject)}
+          />
+          <Button
+            label="Open project"
+            onPress={() => openCreatedProject(createdProject)}
+            testID="import-open-project"
+          />
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
@@ -1114,6 +1153,8 @@ const styles = StyleSheet.create({
   stepPillActive: { borderColor: colors.emerald500, backgroundColor: colors.emerald900_40 },
   stepText: { color: colors.gray400, fontSize: 11 },
   body: { padding: 16, paddingBottom: 30 },
+  created: { gap: 16 },
+  createdTitle: { color: colors.white, fontSize: 17, fontWeight: '600' },
   footer: { padding: 12, borderTopWidth: 1, borderTopColor: colors.gray800, gap: 8 },
   titleBlock: { marginBottom: 18 },
   title: { color: colors.white, fontSize: 22, fontWeight: '700', marginBottom: 6 },

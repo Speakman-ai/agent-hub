@@ -26,7 +26,7 @@ import type supertest from 'supertest';
 import { getRequest } from './helpers.js';
 import { createApiKey } from '../api-keys-store.js';
 import { generateJwtSecret, saveAuthRecord } from '../auth-store.js';
-import { currentDbHandle, getDb, getStmts } from '../db.js';
+import { currentDbHandle, getDb, getStmts, initDb } from '../db.js';
 import { qaSetupFingerprint, readFinalizeQaSetup } from '../finalize/qa-setup.js';
 import { signJwt } from '../jwt.js';
 import { createMembership } from '../memberships-store.js';
@@ -558,6 +558,95 @@ describe('turning QA on after the merge', () => {
       expect(live.finalizeQa).toEqual({ mode: 'advisory' });
     },
   );
+
+  describe('while another organization is active', () => {
+    /** A second org that has a project with the same id. */
+    function otherOrg() {
+      const home = path.dirname(getDb().name);
+      const org = currentDbHandle();
+      const theirs = { ...live, finalizeQa: undefined } as Project;
+      deps.findProject = () => (getDb() === org.db ? live : theirs);
+      const savedIn: string[] = [];
+      deps.saveProjects = () => void savedIn.push(getDb().name);
+      const away = mkdtempSync(path.join(tmpdir(), 'ah-qa-setup-org-'));
+      return {
+        enter: () => initDb(away),
+        // Switching back loads the org's projects anew.
+        leave: () => {
+          initDb(home);
+          live = { ...live };
+        },
+        untouched: () => {
+          expect(theirs.finalizeQa).toBeUndefined();
+          expect(savedIn).toEqual([]);
+          expect(notices()).toEqual([]);
+          isOff();
+        },
+        savedIn,
+        home: org.db.name,
+        row: () => org.db.prepare('SELECT status FROM qa_setup WHERE project_id = ?').get(live.id),
+      };
+    }
+
+    it('decides nothing when the switch comes while it settles, and goes on after it', async () => {
+      const { p, s } = await agreed();
+      git(p.cwd, 'merge', '-q', '--no-edit', s.id);
+      commit(p.cwd, { 'seed.sh': 'echo changed' });
+      await defaultBranchCheck(p, 'finished', 'testable');
+      const other = otherOrg();
+      try {
+        const settled = settle();
+        await Promise.resolve();
+        other.enter();
+        await settled;
+        await settle();
+        other.untouched();
+        // One started now would not be recorded with the turn-on it is for.
+        expect(checks.start).not.toHaveBeenCalled();
+        expect(other.row()).toEqual({ status: 'waiting_for_merge' });
+      } finally {
+        other.leave();
+      }
+      await settle();
+      expect(other.row()).toEqual({ status: 'checking' });
+      await settle();
+      expect(live.finalizeQa).toEqual({ mode: 'advisory' });
+      expect(other.savedIn).toEqual([other.home]);
+      expect(notices()).toHaveLength(1);
+    });
+
+    it('changes the project as it is after a switch away and back', async () => {
+      const { p, s } = await agreed();
+      git(p.cwd, 'merge', '-q', '--no-edit', s.id);
+      const other = otherOrg();
+      const settled = settle();
+      await Promise.resolve();
+      other.enter();
+      other.leave();
+      await settled;
+      expect(live.finalizeQa).toEqual({ mode: 'advisory' });
+    });
+
+    it('keeps the result of a check that ends then', async () => {
+      const { p, s } = await agreed();
+      git(p.cwd, 'merge', '-q', '--no-edit', s.id);
+      commit(p.cwd, { 'seed.sh': 'echo changed' });
+      await defaultBranchCheck(p, 'finished', 'testable');
+      await settle();
+      const other = otherOrg();
+      try {
+        other.enter();
+        checks.done.splice(0).forEach((end) => end());
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        other.untouched();
+        expect(other.row()).toEqual({ status: 'checking' });
+      } finally {
+        other.leave();
+      }
+      await settle();
+      expect(live.finalizeQa).toEqual({ mode: 'advisory' });
+    });
+  });
 
   it('says so when that check fails, and stops', async () => {
     const { p, s } = await agreed();

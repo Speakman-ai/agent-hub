@@ -18,8 +18,17 @@ const testState = vi.hoisted(() => ({
     projectImportEvents: [] as any[],
     refreshProjects: vi.fn(),
     refreshAgents: vi.fn(),
+    setActiveAgentId: vi.fn(),
+    setActiveSessionId: vi.fn(),
   },
-  api: { analyzeProject: vi.fn() },
+  api: {
+    analyzeProject: vi.fn(),
+    getGithubAuthStatus: vi.fn(async () => null),
+    getGithubCliStatus: vi.fn(async () => null),
+    onboardProject: vi.fn(),
+    getQaSetupOffer: vi.fn(),
+    startQaSetup: vi.fn(),
+  },
 }));
 
 vi.mock('react-native', () => ({
@@ -187,5 +196,59 @@ describe('ImportProjectScreen analysis recovery', () => {
     ];
     await rerender(renderer, navigation);
     expect(() => renderer.root.findByProps({ children: 'Analysis ready' })).toThrow();
+  });
+});
+
+describe('ImportProjectScreen after the project was created', () => {
+  const { act } = TestRenderer;
+  async function create(navigation: any, name: string) {
+    testState.api.analyzeProject.mockReset().mockResolvedValue({ analyzeId: name });
+    testState.api.onboardProject.mockReset().mockResolvedValue({ id: 'shop', name: 'Shop' });
+    testState.app.projectImportEvents = [];
+    const renderer = await renderScreen(navigation);
+    changeText(renderer, 'import-path', '/tmp/shop');
+    const tap = (testID: string) =>
+      act(async () => renderer.root.findByProps({ testID }).props.onPress());
+    await tap('import-continue');
+    testState.app.projectImportEvents = [
+      {
+        importEventId: 1,
+        analyzeId: name,
+        type: 'analyze-complete',
+        result: { agents: [{ id: 'shop-dev', name: 'Shop Dev', role: 'dev' }] },
+      },
+    ];
+    await rerender(renderer, navigation);
+    await tap('import-continue');
+    const skip = renderer.root.findAll(
+      (n: any) => n.props.label === 'Skip GitHub' && !!n.props.onPress,
+    )[0];
+    await act(async () => skip.props.onPress());
+    await tap('import-create');
+    expect(testState.api.onboardProject).toHaveBeenCalledTimes(1);
+    return { renderer, tap };
+  }
+
+  it('offers QA setup and opens its session', async () => {
+    const navigation = { goBack: vi.fn(), navigate: vi.fn() };
+    testState.api.getQaSetupOffer.mockResolvedValue({ offer: 'ready' });
+    testState.api.startQaSetup.mockResolvedValue({ sessionId: 's1', agentId: 'shop-dev' });
+    const { renderer } = await create(navigation, 'offer');
+    expect(navigation.navigate).not.toHaveBeenCalled();
+    const start = renderer.root.findByProps({ accessibilityLabel: 'Set up QA' });
+    await act(async () => start.props.onPress());
+    expect(testState.app.setActiveSessionId).toHaveBeenCalledWith('s1');
+    expect(navigation.navigate).toHaveBeenCalledWith('Chat');
+  });
+
+  it('opens the board without a stop when there is nothing to offer', async () => {
+    const navigation = { goBack: vi.fn(), navigate: vi.fn() };
+    testState.api.getQaSetupOffer.mockResolvedValue({ offer: null });
+    await create(navigation, 'nothing');
+    expect(navigation.navigate).toHaveBeenCalledTimes(1);
+    expect(navigation.navigate).toHaveBeenCalledWith(
+      'Kanban',
+      expect.objectContaining({ projectId: 'shop' }),
+    );
   });
 });

@@ -50,8 +50,9 @@ files do not settle it, so look before you decide.
     -d '{"notApplicable":"This is a library without a web interface."}'
   ```
 
-- **`empty`: no code yet.** Say that setup makes sense once there is an app, and
-  stop. Record nothing.
+- **No code yet.** `empty` is about the project folder, which can be behind the
+  default branch, so look in your worktree. If that has no app either, say that
+  setup makes sense once there is one, and stop. Record nothing.
 
 ## 2. Environment
 

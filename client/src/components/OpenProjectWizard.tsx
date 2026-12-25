@@ -4,6 +4,7 @@ import { ArrowLeft } from 'lucide-react';
 import { getApiBase, getAuthHeaders, getConnectionConfig } from '../utils/connection';
 import ServerBrowser from './ServerBrowser';
 import { isOpenFolderAvailable } from '../utils/openFolderProject';
+import QaSetupOffer from './QaSetupOffer';
 import PreviewConfirm, { buildPreviewPatch } from './PreviewConfirm';
 import { palette } from '@shared/designTokens';
 
@@ -143,7 +144,9 @@ function StepIndicator({ currentStep }: any) {
 
 export default function OpenProjectWizard({
   onClose,
+  /** The project exists. The wizard stays open until `onClose`, or opens a session. */
   onProjectCreated,
+  onOpenSession,
   onOpenFolder,
   initialPath = null,
   layout = 'modal',
@@ -212,6 +215,7 @@ export default function OpenProjectWizard({
   const [wikiPages, setWikiPages] = useState<any[]>([]);
   const [activeWikiIndex, setActiveWikiIndex] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState<{ id: string; name: string } | null>(null);
 
   // Preview-defaults confirmation state. `detectedPreview` is populated from
   // the `clone-preview-defaults` WebSocket event broadcast after the server
@@ -704,8 +708,8 @@ export default function OpenProjectWizard({
       } catch {
         /* ignore */
       }
+      setCreated({ id: project.id, name: project.name || project.id });
       onProjectCreated(project);
-      onClose();
     } catch (err: any) {
       setAnalysisError(err.message);
     } finally {
@@ -725,12 +729,13 @@ export default function OpenProjectWizard({
     repoName,
     previewDecision,
     onProjectCreated,
-    onClose,
   ]);
 
   const isFullscreen = layout === 'fullscreen';
 
   const persistDraftSync = useCallback(() => {
+    // The draft became a project.
+    if (created) return;
     try {
       sessionStorage.setItem(
         NEW_PROJECT_WIZARD_DRAFT_KEY,
@@ -771,6 +776,7 @@ export default function OpenProjectWizard({
       /* ignore */
     }
   }, [
+    created,
     step,
     sourceMode,
     path,
@@ -996,10 +1002,30 @@ export default function OpenProjectWizard({
           <h2 className="mb-4 text-lg font-semibold text-white">Import existing project</h2>
         )}
 
-        {!isFullscreen && <StepIndicator currentStep={step} />}
+        {!isFullscreen && !created && <StepIndicator currentStep={step} />}
+
+        {created && (
+          <div className="space-y-4" data-testid="project-created">
+            <p className="text-sm font-medium text-white">{created.name} was added.</p>
+            {/* Closes the wizard by itself when there is nothing to offer. */}
+            <QaSetupOffer
+              projectId={created.id}
+              onOpenSession={onOpenSession}
+              onNothing={onClose}
+              className="rounded-lg border border-gray-700 bg-gray-800/60 p-3"
+            />
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500"
+            >
+              Done
+            </button>
+          </div>
+        )}
 
         {/* Step 1: Select Folder or Clone */}
-        {step === 1 && (
+        {!created && step === 1 && (
           <div className="space-y-4">
             {/* Source mode toggle */}
             <div className="flex gap-1 bg-gray-800 rounded-lg p-1">
@@ -1399,7 +1425,7 @@ export default function OpenProjectWizard({
         )}
 
         {/* Step 2: Analysis */}
-        {step === 2 && (
+        {!created && step === 2 && (
           <div className="space-y-4">
             {/* Terminal output */}
             <div>
@@ -1544,7 +1570,7 @@ export default function OpenProjectWizard({
         )}
 
         {/* Step 3: GitHub Connection */}
-        {step === 3 && (
+        {!created && step === 3 && (
           <div className="space-y-4">
             {ghLoading ? (
               <div className="flex items-center gap-3 py-8 justify-center">
@@ -1794,7 +1820,7 @@ export default function OpenProjectWizard({
         )}
 
         {/* Step 4: Review & Create */}
-        {step === 4 && (
+        {!created && step === 4 && (
           <div className="space-y-4">
             {/* Preview defaults confirmation — only when the server's
                 detect-preview-defaults broadcast returned a recognised stack.
