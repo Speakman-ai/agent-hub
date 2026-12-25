@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -35,6 +36,50 @@ describe('runner entrypoint — dockerd log path', () => {
     // A plain `: > "${DOCKERD_LOG}"` would create it as `runner`, reintroducing
     // the ownership split even on a directory the sysctl does not police.
     expect(readEntrypoint()).toContain('sudo sh -c ": > ${DOCKERD_LOG}');
+  });
+});
+
+describe('runner entrypoint — inner Docker daemon config', () => {
+  /** Runs the script's own function, with `sudo` printing what would be written. */
+  function daemonJson(store: string, mirror = ''): unknown {
+    const fn = /^configure_dockerd\(\) \{[\s\S]*?^\}/m.exec(readEntrypoint())![0];
+    const out = execFileSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `sudo() { [ "$1" != tee ] || cat >&3; }\n${fn}\nconfigure_dockerd "$1" 3>&1 >/dev/null`,
+        'x',
+        store,
+      ],
+      { env: { ...process.env, FINALIZE_REGISTRY_MIRROR: mirror }, encoding: 'utf8' },
+    );
+    return out.trim() ? JSON.parse(out) : null;
+  }
+
+  it('turns on the containerd image store only when asked, beside the mirror', () => {
+    const features = { 'containerd-snapshotter': true };
+    const mirror = {
+      'registry-mirrors': ['http://m:5000'],
+      'insecure-registries': ['m:5000'],
+    };
+    expect(daemonJson('containerd')).toEqual({ features });
+    expect(daemonJson('containerd', 'http://m:5000')).toEqual({ ...mirror, features });
+    expect(daemonJson('', 'http://m:5000')).toEqual(mirror);
+    expect(daemonJson('', 'https://m')).toEqual({
+      'registry-mirrors': ['https://m'],
+      'insecure-registries': [],
+    });
+  });
+
+  it('goes back to overlay2 when the containerd store does not come up', () => {
+    const script = readEntrypoint();
+    const containerd = script.indexOf('start_dockerd_with_driver overlayfs');
+    const reset = script.indexOf('configure_dockerd\n', containerd);
+    expect(containerd).toBeGreaterThan(-1);
+    expect(reset).toBeGreaterThan(containerd);
+    expect(script.indexOf('start_dockerd_with_driver overlay2')).toBeGreaterThan(reset);
   });
 });
 

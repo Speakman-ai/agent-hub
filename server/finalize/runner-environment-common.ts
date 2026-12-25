@@ -3,6 +3,8 @@
  * bundle: no Hub imports.
  */
 
+import type { EnvironmentBootPhase } from './environment-boot.js';
+
 /** Port inside the DinD container that forwards to the app. */
 export const ENVIRONMENT_GATEWAY_PORT = 18080;
 
@@ -67,6 +69,12 @@ export interface EnvironmentPhase {
   name: string;
   run: string;
   deadlineMs: number;
+  /** What its duration counts as. Unset for bookkeeping that takes no time. */
+  timing?: EnvironmentBootPhase;
+  /** Added to the environment for this command only. */
+  env?: Record<string, string>;
+  /** Bring-up goes on when it fails or runs out of time. */
+  optional?: boolean;
   /** The phase runs nothing of the project's, so its failure is not the app's. */
   infrastructure?: boolean;
 }

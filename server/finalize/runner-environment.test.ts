@@ -12,6 +12,7 @@ import {
   type EnvironmentExec,
   type RunnerEnvironmentSpec,
 } from './runner-environment.js';
+import { newEnvironmentBoot } from './environment-boot.js';
 import { buildStartJobContainerArgv } from './runner-exec-args.js';
 
 const SPEC: RunnerEnvironmentSpec = {
@@ -107,6 +108,52 @@ describe('runEnvironmentBringup', () => {
     expect(calls.filter((c) => c.run.startsWith('curl'))).toHaveLength(3);
     expect(calls[calls.length - 1].run).toBe(`touch ${ENVIRONMENT_READY_MARKER}`);
     expect(logs).toContain('health: HTTP 502');
+  });
+
+  it('goes on with a normal boot when saved layers cannot be restored, and times each phase', async () => {
+    let clock = 0;
+    const took: Array<[string, number]> = [
+      ['AH_LAYER_CACHE_URL', 200],
+      ['docker compose build', 5_000],
+      ['docker compose up', 700],
+      ['db:migrate', 30],
+      ['curl', 9],
+    ];
+    const urls: Array<string | undefined> = [];
+    const exec: EnvironmentExec = async (run, o) => {
+      urls.push(o.env.AH_LAYER_CACHE_URL);
+      clock += took.find(([part]) => run.includes(part))?.[1] ?? 0;
+      if (run.includes('AH_LAYER_CACHE_URL')) return { exitCode: null, stdout: '', timedOut: true };
+      return { exitCode: 0, stdout: run.startsWith('curl') ? '200' : '' };
+    };
+    const boot = newEnvironmentBoot();
+    const res = await runEnvironmentBringup({
+      spec: { ...SPEC, layerCache: { restoreUrl: 'https://signed' } },
+      env: {},
+      exec,
+      log: () => {},
+      now: () => clock,
+      boot,
+    });
+    expect(res).toEqual({ ok: true });
+    expect(boot).toEqual({
+      layerCache: 'miss',
+      phases: { cache: 200, build: 5_000, start: 700, data: 30, health: 9 },
+    });
+    // Only the restore step is given the URL.
+    expect(urls.filter(Boolean)).toEqual(['https://signed']);
+  });
+
+  it('keeps the timings of a boot that fails', async () => {
+    const boot = newEnvironmentBoot();
+    await runEnvironmentBringup({
+      spec: SPEC,
+      env: {},
+      exec: fakeExec({ fail: 'compose up' }).exec,
+      log: () => {},
+      boot,
+    });
+    expect(Object.keys(boot.phases)).toEqual(['build', 'start']);
   });
 
   it('does not report ready when the ready marker cannot be written', async () => {

@@ -16,6 +16,8 @@ import {
 } from '../preview/pr-environment-runner.js';
 import { previewToComposeSpec } from '../preview/pr-environment-runner-runtime.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
+import { saveEnvironmentBoot } from './environment-boot-metrics.js';
+import { createEnvironmentLayerCacheStore } from './environment-layer-cache-store.js';
 import {
   QaEnvironmentConfigError,
   createQaEnvironmentService,
@@ -56,6 +58,7 @@ export const resolvePreviewQaPlan = async (
   }
 };
 
+const layerCache = createEnvironmentLayerCacheStore();
 const runners = new Map<'local' | 'remote', ManagedEnvironmentRunner>();
 
 function runnerOf(kind = resolveRunnerBackendKind()): ManagedEnvironmentRunner {
@@ -63,8 +66,12 @@ function runnerOf(kind = resolveRunnerBackendKind()): ManagedEnvironmentRunner {
   if (!runner) {
     runner =
       kind === 'remote'
-        ? createRemoteEnvironmentRunner({ store: resolveBundleStore() })
-        : createLocalEnvironmentRunner({ hubId: hubInstanceId });
+        ? createRemoteEnvironmentRunner({ store: resolveBundleStore(), layerCache })
+        : createLocalEnvironmentRunner({
+            hubId: hubInstanceId,
+            layerCache,
+            onBoot: saveEnvironmentBoot,
+          });
     runners.set(kind, runner);
   }
   return runner;

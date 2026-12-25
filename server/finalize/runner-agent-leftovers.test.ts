@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -132,12 +132,59 @@ describe('prepare', () => {
     quiet();
     const reportCleaned = vi.fn().mockRejectedValueOnce(new Error('503')).mockResolvedValue(null);
     const h = harness({ reportCleaned });
-    h.leftovers.owesReport('job-9');
+    await h.leftovers.owesReport('job-9');
     // The Hub being away says nothing about this workspace.
     expect(await h.leftovers.prepare()).toEqual(READY);
     await h.leftovers.prepare();
     await h.leftovers.prepare();
     expect(reportCleaned.mock.calls).toEqual([[['job-9']], [['job-9']]]);
+  });
+});
+
+describe('an agent that died with only a checkout', () => {
+  /** Killed after it claimed the checkout, before `docker run`. */
+  const deadAgent = async () => {
+    const h = harness();
+    await h.leftovers.claimCheckout('job-1');
+    mkdirSync(path.join(ws, 'repo'));
+  };
+
+  it('has its job reported once the checkout is wiped', async () => {
+    await deadAgent();
+    const wipe = vi.fn().mockRejectedValueOnce(new Error('EBUSY')).mockResolvedValue(undefined);
+    const next = harness({ clearWorkspace: wipe });
+    expect(await next.leftovers.prepare()).toMatchObject({ ready: false });
+    expect(next.state.reports).toEqual([]);
+    expect(await next.leftovers.prepare()).toEqual(READY);
+    expect(next.state.reports).toEqual([['job-1']]);
+    expect(readdirSync(ws)).toEqual(['repo']);
+  });
+
+  it('is still reported by a later agent when the Hub did not take it, even after new work', async () => {
+    quiet();
+    await deadAgent();
+    const second = harness({ reportCleaned: vi.fn().mockRejectedValue(new Error('503')) });
+    expect(await second.leftovers.prepare()).toEqual(READY);
+    expect(existsSync(path.join(ws, 'repo'))).toBe(false);
+    // The second agent takes a job of its own and dies too.
+    await second.leftovers.claimCheckout('job-2');
+
+    const third = harness();
+    await third.leftovers.prepare();
+    expect(third.state.reports).toEqual([['job-1', 'job-2']]);
+    expect(readdirSync(ws)).toEqual([]);
+    const fourth = harness();
+    await fourth.leftovers.prepare();
+    expect(fourth.state.reports).toEqual([]);
+  });
+
+  it('is not held up by an unreadable list of owed reports', async () => {
+    quiet();
+    await deadAgent();
+    writeFileSync(path.join(ws, '.environment-unreported.json'), '{');
+    const next = harness();
+    expect(await next.leftovers.prepare()).toEqual(READY);
+    expect(next.state.reports).toEqual([['job-1']]);
   });
 });
 

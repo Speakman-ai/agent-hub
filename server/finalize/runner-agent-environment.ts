@@ -18,6 +18,9 @@ import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import { sleepUnlessAborted } from './abortable-sleep.js';
+import { newEnvironmentBoot, type EnvironmentBoot } from './environment-boot.js';
+import { saveEnvironmentLayers } from './environment-layer-cache.js';
+import { timePhase } from './job-startup.js';
 import { buildExecJobStepArgv, sanitizeVolumeName } from './runner-exec-args.js';
 import { untilDone } from './until-done.js';
 import { startJobContainer, stopJobContainer } from './job-container.js';
@@ -28,6 +31,7 @@ import {
   ENVIRONMENT_LABEL,
   PR_HUB_CONTACT_TIMEOUT_MS,
   containerLifetimeSeconds,
+  environmentContainerEnv,
   environmentContainerName,
   environmentDiagnosticsCommand,
   environmentExecEnv,
@@ -50,10 +54,10 @@ import {
 const execFileAsync = promisify(execFile);
 
 export type EnvironmentReport =
-  | { status: 'ready'; host: string; port: number }
-  | { status: 'failed'; detail: string }
-  /** The stack died after it was reported ready. */
-  | { status: 'lost'; detail: string };
+  | { status: 'ready'; host: string; port: number; boot?: EnvironmentBoot }
+  | { status: 'failed'; detail: string; boot?: EnvironmentBoot }
+  /** The runner or stack died. `boot` is set when it was never ready. */
+  | { status: 'lost'; detail: string; boot?: EnvironmentBoot };
 
 export interface EnvironmentTransport extends Pick<
   AgentTransport,
@@ -61,9 +65,13 @@ export interface EnvironmentTransport extends Pick<
 > {
   /**
    * Throws on a non-2xx so delivery is retried. `gone` (HTTP 410) means the
-   * row is no longer live: the Hub stopped this environment meanwhile.
+   * row is no longer live: the Hub stopped this environment meanwhile. The
+   * answer to `ready` can carry an upload URL for the layer cache.
    */
-  postEnvironment(jobId: string, report: EnvironmentReport): Promise<{ gone: boolean }>;
+  postEnvironment(
+    jobId: string,
+    report: EnvironmentReport,
+  ): Promise<{ gone: boolean; layerCacheSaveUrl?: string }>;
 }
 
 export interface EnvironmentDocker {
@@ -162,7 +170,10 @@ export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): 
         worktreePath: workspaceMount,
         workspaceMount,
         composeProjectName: spec.composeProjectName,
-        env: spec.env,
+        env: {
+          ...spec.env,
+          ...(spec.environment ? environmentContainerEnv(spec.environment) : {}),
+        },
         labels: { [ENVIRONMENT_LABEL]: spec.runId, ...labels },
         graphVolumeLabels: { [ENVIRONMENT_LABEL]: spec.runId, ...labels },
         maxLifetimeSeconds,
@@ -505,24 +516,32 @@ export async function runAgentEnvironment(args: {
   };
   /** Whether `docker run` was attempted: one that throws can still leave a container. */
   let containerStarted = false;
+  const boot = newEnvironmentBoot();
+  /** Ends a layer cache save, which must never outlast the stack. */
+  const saving = new AbortController();
   let ready = false;
   let error: string | null = null;
   try {
     await args.leftovers?.claimCheckout(jobId);
-    await clearWorkspace(workspace);
-    if (spec.worktreeRef && args.materialize) {
-      await interruptible(args.materialize(spec, workspace));
-      await (args.ensureJobWorktreeOwnership ?? chownWorktreeForJobRunner)(workspace);
-    }
+    const checkOut = async (): Promise<void> => {
+      await clearWorkspace(workspace);
+      if (spec.worktreeRef && args.materialize) {
+        await interruptible(args.materialize(spec, workspace));
+        await (args.ensureJobWorktreeOwnership ?? chownWorktreeForJobRunner)(workspace);
+      }
+    };
+    await timePhase(boot.phases, 'checkout', checkOut, clock);
     if (!stop.signal.aborted) {
       log('==> starting environment container');
       containerStarted = true;
-      await interruptible(
-        docker.startContainer(spec, workspace, name, {
-          labels: args.leftovers?.labels(jobId) ?? {},
-          maxLifetimeSeconds: containerLifetimeSeconds(envSpec, clock() - startedAt),
-        }),
-      );
+      const start = (): Promise<void> =>
+        interruptible(
+          docker.startContainer(spec, workspace, name, {
+            labels: args.leftovers?.labels(jobId) ?? {},
+            maxLifetimeSeconds: containerLifetimeSeconds(envSpec, clock() - startedAt),
+          }),
+        );
+      await timePhase(boot.phases, 'container', start, clock);
     }
 
     const exec = createEnvironmentExec(docker, name, (phase, stream, data) => {
@@ -536,6 +555,7 @@ export async function runAgentEnvironment(args: {
       signal: stop.signal,
       sleep: args.sleep,
       healthPollMs: args.healthPollMs,
+      boot,
     });
     if (stop.signal.aborted) {
       error = selfStop ?? 'stopped';
@@ -561,8 +581,8 @@ export async function runAgentEnvironment(args: {
       log(`!! ${error}`);
       await flush();
       const report: EnvironmentReport = lost
-        ? { status: 'lost', detail: error }
-        : { status: 'failed', detail: error };
+        ? { status: 'lost', detail: error, boot }
+        : { status: 'failed', detail: error, boot };
       await deliverCritical(
         `environment ${report.status} (job=${jobId})`,
         async () => {
@@ -581,16 +601,39 @@ export async function runAgentEnvironment(args: {
       // out of attempts. It ends on delivery, a 410, a stop, or a dead
       // container.
       const liveness = watchContainer(docker, name, stop.signal, args.livenessMs);
+      let saveUrl: string | undefined;
       const outcome = await deliverReady(
-        () => transport.postEnvironment(jobId, { status: 'ready', host, port }),
+        async () => {
+          const answer = await transport.postEnvironment(jobId, {
+            status: 'ready',
+            host,
+            port,
+            boot,
+          });
+          saveUrl = answer.layerCacheSaveUrl;
+          return answer;
+        },
         stop.signal,
         liveness.dead,
         args.readyRetryMs,
       );
       if (outcome === 'delivered') {
         ready = true;
+        if (saveUrl) {
+          // Not awaited: the stack is in use, and may be stopped at any time.
+          void saveEnvironmentLayers({
+            exec,
+            env: { ...spec.env, ...environmentExecEnv(envSpec) },
+            secrets: spec.env,
+            url: saveUrl,
+            phase: 0,
+            log,
+            signal: saving.signal,
+          });
+        }
         await Promise.race([stopped, liveness.dead]);
       }
+      saving.abort();
       liveness.cancel();
       if (outcome === 'gone' || outcome === 'stopped') {
         error = selfStop ?? 'stopped';
@@ -621,12 +664,13 @@ export async function runAgentEnvironment(args: {
     await deliverCritical(
       `environment lost (job=${jobId})`,
       async () => {
-        await transport.postEnvironment(jobId, { status: 'lost', detail: error! });
+        await transport.postEnvironment(jobId, { status: 'lost', detail: error!, boot });
       },
       args.delivery,
     ).catch(() => {});
     throw err;
   } finally {
+    saving.abort();
     clearInterval(flusher);
     await flush();
     // A verified teardown can take a while; the Hub should see this agent alive.

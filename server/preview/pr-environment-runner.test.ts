@@ -110,6 +110,40 @@ describe('remote environment runner', () => {
     });
   });
 
+  it('ships the layer cache and registry mirror, but no cache for a dev server', async () => {
+    const open = vi.fn(async () => ({ restoreUrl: 'https://down' }));
+    const start = async (req: EnvironmentStartRequest) => {
+      await createRemoteEnvironmentRunner({
+        store,
+        image: 'runner:img',
+        prepareCheckout: async () => ({ worktreePath: '/tmp/co', resolvedRef: SHA }),
+        createBundle: async (a) => ({ key: a.key, sha256: 'abc', sizeBytes: 1 }),
+        removeDir: async () => {},
+        scale: () => {},
+        layerCache: { open, saveUrl: async () => null },
+        env: { FINALIZE_REGISTRY_MIRROR: 'http://mirror:5000' },
+      }).start(req);
+      return JSON.parse(claimRunnerJob({ agentId: 'a1', leaseMs: 1, now: 2_000 })!.specJson);
+    };
+    const wire = await start(request());
+    expect(open).toHaveBeenCalledWith('org-1', 'p1');
+    expect(wire.environment.layerCache).toEqual({ restoreUrl: 'https://down' });
+    expect(wire.env).toEqual({ TOKEN: 't', FINALIZE_REGISTRY_MIRROR: 'http://mirror:5000' });
+
+    const devServer = await start({
+      ...request('env-2'),
+      spec: {
+        kind: 'dev_server',
+        composeProject: 'qa-1',
+        startCommand: 'npm start',
+        ports: [{ port: 3000, label: 'web' }],
+        health: '/',
+      },
+    });
+    expect(devServer.environment.layerCache).toBeUndefined();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it('queues on the on-demand class when an on-demand pool is configured', async () => {
     vi.stubEnv('FINALIZE_FLEET_ECS_CLUSTER', 'c');
     vi.stubEnv('FINALIZE_FLEET_ONDEMAND_ECS_SERVICE', 'svc-od');
@@ -390,6 +424,108 @@ describe('local environment runner', () => {
     expect(execs).toContain('docker compose up -d --no-build --remove-orphans');
     const logs = await runner.readLogs(ref, -1);
     expect(logs.lines).toContain('==> environment is healthy');
+  });
+
+  it('reports the boot, and saves its layers in the background until it is stopped', async () => {
+    const { docker, execs } = fakeDocker({ running: null, ready: false });
+    const exec = docker.execStep;
+    let saveAborted = false;
+    docker.execStep = (name, run, env, onLog, signal) => {
+      if (!run.includes('buildx bake')) return exec(name, run, env, onLog, signal);
+      execs.push(`save to ${env.AH_LAYER_CACHE_URL}`);
+      return new Promise((resolve) =>
+        signal?.addEventListener('abort', () => {
+          saveAborted = true;
+          resolve(137);
+        }),
+      );
+    };
+    const onBoot = vi.fn();
+    const runner = createLocalEnvironmentRunner({
+      docker,
+      env: {},
+      root: '/ws/.pr-environments',
+      image: 'runner:img',
+      prepareCheckout: vi.fn(async () => ({ worktreePath: 'x', resolvedRef: SHA })),
+      removeDir: async () => {},
+      dirExists: async () => false,
+      healthPollMs: 1,
+      onBoot,
+      layerCache: {
+        open: async () => ({ restoreUrl: null }),
+        saveUrl: async (org, project) => `https://up/${org}/${project}`,
+      },
+    });
+    const ref = await runner.start(request());
+    expect(docker.start.mock.calls[0][0].env).toEqual({
+      TOKEN: 't',
+      AGENT_HUB_RUNNER_IMAGE_STORE: 'containerd',
+    });
+    await settle(async () => execs.includes('save to https://up/org-1/p1'));
+    expect(await runner.status(ref)).toMatchObject({ state: 'ready' });
+    expect(onBoot.mock.calls).toEqual([
+      [
+        {
+          orgId: 'org-1',
+          projectId: 'p1',
+          label: 'pr-5',
+          backend: 'local',
+          outcome: 'ready',
+          boot: {
+            layerCache: 'miss',
+            phases: expect.objectContaining({
+              checkout: expect.any(Number),
+              container: expect.any(Number),
+              build: expect.any(Number),
+            }),
+          },
+        },
+      ],
+    ]);
+    expect(await runner.teardown(ref)).toEqual({ confirmed: true, detail: null });
+    expect(saveAborted).toBe(true);
+  });
+
+  it.each([
+    ['the checkout', 'failed', ['checkout']],
+    ['the container start', 'failed', ['checkout', 'container']],
+    ['bring-up', 'failed', ['checkout', 'container', 'build', 'start', 'health']],
+    ['the container during bring-up', 'lost', ['checkout', 'container', 'build', 'start']],
+  ])('reports what was measured, once, when %s fails', async (what, outcome, phases) => {
+    const { docker } = fakeDocker({
+      running: null,
+      ready: false,
+      ...(outcome === 'lost' ? { killDuring: 'docker compose up' } : {}),
+    });
+    const boom = async (): Promise<never> => {
+      throw new Error('boom');
+    };
+    if (what === 'the container start') docker.start.mockImplementation(boom);
+    if (what === 'bring-up') docker.hostPort = boom;
+    const onBoot = vi.fn();
+    const runner = createLocalEnvironmentRunner({
+      docker,
+      env: {},
+      root: '/ws/.pr-environments',
+      image: 'runner:img',
+      prepareCheckout:
+        what === 'the checkout' ? boom : async () => ({ worktreePath: 'x', resolvedRef: SHA }),
+      removeDir: async () => {},
+      containerCheckRetryMs: 1,
+      healthPollMs: 1,
+      onBoot,
+    });
+    const started = runner.start(request());
+    if (what === 'the checkout' || what === 'the container start') {
+      await expect(started).rejects.toThrow('boom');
+    } else {
+      const ref = await started;
+      await settle(async () => (await runner.status(ref)).state === outcome);
+    }
+    expect(onBoot).toHaveBeenCalledTimes(1);
+    const event = onBoot.mock.calls[0][0];
+    expect(event.outcome).toBe(outcome);
+    expect(Object.keys(event.boot.phases)).toEqual(phases);
   });
 
   it('after a Hub restart reads a healthy stack back from docker, and an interrupted one as lost', async () => {

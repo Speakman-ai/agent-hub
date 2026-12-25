@@ -14,6 +14,17 @@
  * the runner-agent bundle.
  */
 
+import { newEnvironmentBoot, type EnvironmentBoot } from './environment-boot.js';
+import {
+  CONTAINERD_IMAGE_STORE_ENV,
+  LAYERS_RESTORED,
+  RESTORE_DEADLINE_MS,
+  buildLayerCacheRestoreCommand,
+  buildLayerCachedBuildCommand,
+  layerCacheEnv,
+  type EnvironmentLayerCacheSpec,
+} from './environment-layer-cache.js';
+import { timePhase } from './job-startup.js';
 import {
   APP_LOG_PATH,
   buildDevServerDiagnosticsCommand,
@@ -109,6 +120,8 @@ export interface ComposeEnvironmentSpec extends EnvironmentLimits {
    * environments.
    */
   verifyTeardown?: boolean;
+  /** Reuse image layers of the project's earlier environments. */
+  layerCache?: EnvironmentLayerCacheSpec;
 }
 
 /** What an environment job boots. Carried in the runner wire spec. */
@@ -133,6 +146,11 @@ export function environmentExecEnv(spec: RunnerEnvironmentSpec): Record<string, 
   return spec.kind === 'dev_server' ? {} : environmentComposeEnv(spec);
 }
 
+/** Env the environment's container is started with, on top of the job env. */
+export function environmentContainerEnv(spec: RunnerEnvironmentSpec): Record<string, string> {
+  return spec.kind !== 'dev_server' && spec.layerCache ? CONTAINERD_IMAGE_STORE_ENV : {};
+}
+
 /**
  * Compose override that adds the gateway mapping to the exposed service.
  * Compose appends `ports` across files, so mappings in the project's own file
@@ -151,10 +169,11 @@ export function buildEnvironmentOverrideYaml(spec: ComposeEnvironmentSpec): stri
 const HEREDOC_TAG = 'AGENT_HUB_PRENV_EOF';
 
 /**
- * Ordered bring-up commands. For a compose stack: write the override, build
- * images, `compose up`, seed steps. Images build in their own phase so a slow build does not eat the
- * `up` deadline, which also has to cover `depends_on: service_healthy` gates
- * (a backend migrating an empty database can hold `up -d` for many minutes).
+ * Ordered bring-up commands. For a compose stack: write the override, fetch
+ * saved image layers, build images, `compose up`, seed steps. Images build in
+ * their own phase so a slow build does not eat the `up` deadline, which also has
+ * to cover `depends_on: service_healthy` gates (a backend migrating an empty
+ * database can hold `up -d` for many minutes).
  */
 export function buildEnvironmentPhases(spec: RunnerEnvironmentSpec): EnvironmentPhase[] {
   if (spec.kind === 'dev_server') return buildDevServerPhases(spec);
@@ -165,17 +184,38 @@ export function buildEnvironmentPhases(spec: RunnerEnvironmentSpec): Environment
       run: `cat > ${ENVIRONMENT_OVERRIDE_PATH} <<'${HEREDOC_TAG}'\n${buildEnvironmentOverrideYaml(spec)}${HEREDOC_TAG}`,
       deadlineMs: 60_000,
     },
+    ...(spec.layerCache
+      ? [
+          {
+            name: 'restore image layers',
+            run: buildLayerCacheRestoreCommand(),
+            deadlineMs: RESTORE_DEADLINE_MS,
+            timing: 'cache' as const,
+            env: spec.layerCache.restoreUrl
+              ? { AH_LAYER_CACHE_URL: spec.layerCache.restoreUrl }
+              : {},
+            optional: true,
+          },
+        ]
+      : []),
     {
       name: 'compose build',
-      run: 'docker compose build',
+      run: spec.layerCache ? buildLayerCachedBuildCommand() : 'docker compose build',
       deadlineMs,
+      timing: 'build',
     },
     {
       name: 'compose up',
       run: 'docker compose up -d --no-build --remove-orphans',
       deadlineMs,
+      timing: 'start',
     },
-    ...spec.steps.map((s) => ({ name: s.name, run: s.run, deadlineMs })),
+    ...spec.steps.map((s) => ({
+      name: s.name,
+      run: s.run,
+      deadlineMs,
+      timing: 'data' as const,
+    })),
   ];
 }
 
@@ -324,11 +364,20 @@ export async function runEnvironmentBringup(args: {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   healthPollMs?: number;
+  /** Receives the phase timings, also those of a boot that fails. */
+  boot?: EnvironmentBoot;
 }): Promise<EnvironmentBringupResult> {
   const { spec, exec, log } = args;
+  const boot = args.boot ?? newEnvironmentBoot();
   const now = args.now ?? Date.now;
   const sleep = args.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const env = { ...args.env, ...environmentExecEnv(spec) };
+  const layerCache = spec.kind === 'dev_server' ? undefined : spec.layerCache;
+  const env = {
+    ...args.env,
+    ...environmentExecEnv(spec),
+    ...(layerCache ? layerCacheEnv(args.env) : {}),
+  };
+  if (layerCache) boot.layerCache = 'miss';
   const stopped = (): EnvironmentBringupResult => ({
     ok: false,
     error: 'Environment was stopped during bring-up.',
@@ -340,14 +389,21 @@ export async function runEnvironmentBringup(args: {
     if (args.signal?.aborted) return stopped();
     const phase = phases[i];
     log(`==> ${phase.name}`);
-    const res = await exec(phase.run, {
-      env,
-      phase: i,
-      deadlineMs: phase.deadlineMs,
-      signal: args.signal,
-    });
+    const run = () =>
+      exec(phase.run, {
+        env: phase.env ? { ...env, ...phase.env } : env,
+        phase: i,
+        deadlineMs: phase.deadlineMs,
+        signal: args.signal,
+      });
+    const res = phase.timing ? await timePhase(boot.phases, phase.timing, run, now) : await run();
     if (args.signal?.aborted) return stopped();
+    if (phase.timing === 'cache' && res.stdout.includes(LAYERS_RESTORED)) boot.layerCache = 'hit';
     if (res.exitCode !== 0) {
+      if (phase.optional) {
+        log(`"${phase.name}" did not finish; going on without it`);
+        continue;
+      }
       if (phase.infrastructure) {
         return { ok: false, error: `${GATEWAY_FAILED} (exit ${res.exitCode ?? 'killed'}).` };
       }
@@ -387,10 +443,12 @@ export async function runEnvironmentBringup(args: {
     signal: args.signal,
     pollMs: args.healthPollMs ?? HEALTH_POLL_MS,
   };
-  const healthy =
-    spec.kind === 'dev_server'
-      ? await waitForDevServer(spec, wait)
-      : await waitForCompose(spec, wait);
+  const healthy = await timePhase(
+    boot.phases,
+    'health',
+    () => (spec.kind === 'dev_server' ? waitForDevServer(spec, wait) : waitForCompose(spec, wait)),
+    now,
+  );
   if (!healthy.ok) return healthy;
 
   // The marker is how a Hub-local restart tells this healthy stack from an

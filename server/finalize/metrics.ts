@@ -33,6 +33,7 @@
 import type { Stmts } from '../types.js';
 import type { JobResourceSummary } from './job-resource-sampler.js';
 import type { JobStartupTimings } from './job-startup.js';
+import type { EnvironmentBoot } from './environment-boot.js';
 
 // Metric vocabulary
 
@@ -114,6 +115,16 @@ export const METRIC_NAMES = [
    * sample in `value`. Labels: `{ phase, backend, job_name }`.
    */
   'finalize_job_startup_seconds',
+  /**
+   * Per PR or QA environment: seconds spent in one boot phase (see
+   * environment-boot.ts). A database restore or migration that the app runs in
+   * its own entrypoint is not visible to the runner: it counts as `health`, or
+   * as `start` when another service waits for that container to be healthy. Only
+   * the config's own seed steps count as `data`. Agents from before this metric
+   * report no phases, so only `queue` is recorded for them. Histogram sample in
+   * `value`. Labels: `{ phase, environment, backend, outcome, layer_cache }`.
+   */
+  'finalize_environment_boot_seconds',
 ] as const;
 
 export type MetricName = (typeof METRIC_NAMES)[number];
@@ -142,6 +153,7 @@ const METRIC_KIND: Record<MetricName, MetricKind> = {
   finalize_job_peak_memory_bytes: 'histogram',
   finalize_job_cpu_percent: 'histogram',
   finalize_job_startup_seconds: 'histogram',
+  finalize_environment_boot_seconds: 'histogram',
 };
 
 export function getMetricKind(name: MetricName): MetricKind {
@@ -458,6 +470,34 @@ export function recordJobStartup(
       labels: { phase, backend: args.backend, job_name: args.jobName },
       value: Math.round(ms) / 1000,
       runId: args.runId,
+    });
+  }
+}
+
+/** One `finalize_environment_boot_seconds` row per measured phase. */
+export function recordEnvironmentBoot(
+  deps: MetricsDeps,
+  args: {
+    projectId: string;
+    environment: 'qa' | 'pr';
+    backend: 'local' | 'remote';
+    outcome: 'ready' | 'failed' | 'lost';
+    boot: EnvironmentBoot;
+  },
+): void {
+  for (const [phase, ms] of Object.entries(args.boot.phases)) {
+    if (!Number.isFinite(ms) || ms < 0) continue;
+    recordMetric(deps, {
+      projectId: args.projectId,
+      name: 'finalize_environment_boot_seconds',
+      labels: {
+        phase,
+        environment: args.environment,
+        backend: args.backend,
+        outcome: args.outcome,
+        layer_cache: args.boot.layerCache,
+      },
+      value: Math.round(ms) / 1000,
     });
   }
 }

@@ -93,6 +93,23 @@ Only the headers are bounded; a response that has started can stream for as long
 Without a preview base (a local or dev Hub), the URL is the direct upstream,
 `http://localhost:<port>`.
 
+### Image build cache
+
+On a Hub with a CI cache bucket (`FINALIZE_CACHE_BUCKET`), builds reuse image
+layers from the project's previous environment. The compose file needs no
+change. To get the most from it:
+
+- Copy the lockfiles and install dependencies before `COPY . .`, so a source
+  change does not reinstall them.
+- List `.git` in `.dockerignore`. It differs in every checkout, so layers that
+  contain it are never reused.
+
+A service whose build receives one of the `secrets` below, or mounts a build
+secret or SSH agent, is always built without saving its layers. So is one
+whose context, Dockerfile or additional contexts lie outside the repository or
+are absolute paths. The environment
+log shows what was restored and saved in lines starting with `[layer cache]`.
+
 ### GitHub-hosted projects
 
 Projects whose PRs live on GitHub (`githubRepo` set, not hosted on Agent Hub)

@@ -16,6 +16,7 @@ import {
   recordMergedPrProvenance,
   recordMetric,
   recordJobResourceSummary,
+  recordEnvironmentBoot,
   recordJobStartup,
   recordReviewerVerdict,
   recordRunActiveSeconds,
@@ -104,6 +105,27 @@ describe('recordJobStartup', () => {
         runId: 'r1',
         observedAt: 5,
       },
+    ]);
+  });
+});
+
+describe('recordEnvironmentBoot', () => {
+  it('writes one seconds sample per measured phase', () => {
+    const { stmts, calls } = makeFakeStmts();
+    recordEnvironmentBoot(
+      { stmts, now: () => 5 },
+      {
+        projectId: 'p1',
+        environment: 'qa',
+        backend: 'remote',
+        outcome: 'ready',
+        boot: { layerCache: 'hit', phases: { queue: 41_250, build: 6_000 } },
+      },
+    );
+    const labels = { environment: 'qa', backend: 'remote', outcome: 'ready', layer_cache: 'hit' };
+    expect(calls.map((c) => [c.name, c.labels, c.value])).toEqual([
+      ['finalize_environment_boot_seconds', { ...labels, phase: 'queue' }, 41.25],
+      ['finalize_environment_boot_seconds', { ...labels, phase: 'build' }, 6],
     ]);
   });
 });

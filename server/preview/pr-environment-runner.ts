@@ -40,6 +40,7 @@ import {
   containerLifetimeSeconds,
   environmentContainerName,
   environmentDiagnosticsCommand,
+  environmentContainerEnv,
   environmentExecEnv,
   environmentTeardownCommand,
   runEnvironmentBringup,
@@ -52,6 +53,11 @@ import {
   realEnvironmentDockerOps,
   type EnvironmentDocker,
 } from '../finalize/runner-agent-environment.js';
+import { newEnvironmentBoot, type EnvironmentBoot } from '../finalize/environment-boot.js';
+import type { EnvironmentBootEvent } from '../finalize/environment-boot-metrics.js';
+import { saveEnvironmentLayers } from '../finalize/environment-layer-cache.js';
+import type { EnvironmentLayerCacheStore } from '../finalize/environment-layer-cache-store.js';
+import { timePhase } from '../finalize/job-startup.js';
 import {
   ENVIRONMENT_CREATED_LABEL,
   ENVIRONMENT_EXPIRES_LABEL,
@@ -173,6 +179,22 @@ function assertNotAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new Error('The environment was stopped before it started.');
 }
 
+/** The spec to boot, with the project's layer cache when there is one. */
+async function withLayerCache(
+  req: EnvironmentStartRequest,
+  store: EnvironmentLayerCacheStore | undefined,
+): Promise<RunnerEnvironmentSpec> {
+  if (!store || req.spec.kind === 'dev_server') return req.spec;
+  const layerCache = await store.open(req.orgId, req.project.id);
+  return layerCache ? { ...req.spec, layerCache } : req.spec;
+}
+
+/** Lets the inner Docker pull base images through the Hub's mirror, like CI jobs do. */
+function registryMirrorEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const mirror = env.FINALIZE_REGISTRY_MIRROR?.trim();
+  return mirror ? { FINALIZE_REGISTRY_MIRROR: mirror } : {};
+}
+
 function splitLines(chunks: string[]): string[] {
   return chunks
     .join('')
@@ -191,6 +213,8 @@ export interface RemoteEnvironmentRunnerDeps {
   scale?: () => void;
   now?: () => number;
   image?: string;
+  layerCache?: EnvironmentLayerCacheStore;
+  env?: NodeJS.ProcessEnv;
 }
 
 export function createRemoteEnvironmentRunner(
@@ -230,6 +254,8 @@ export function createRemoteEnvironmentRunner(
         if (checkout) await removeDir(checkout.worktreePath).catch(() => {});
       }
       assertNotAborted(req.signal);
+      const environment = await withLayerCache(req, deps.layerCache);
+      assertNotAborted(req.signal);
       const image = deps.image ?? resolveRunsOnImage(ENVIRONMENT_RUNS_ON) ?? '';
       const wire: RunnerJobWireSpec = {
         orgId: req.orgId,
@@ -240,14 +266,14 @@ export function createRemoteEnvironmentRunner(
         image,
         runsOn: ENVIRONMENT_RUNS_ON,
         composeProjectName: req.spec.composeProject,
-        env: req.env,
+        env: { ...registryMirrorEnv(deps.env ?? process.env), ...req.env },
         // A PR environment is what testers click: run it at full host size,
         // not under the GitHub-parity gate caps.
         resourceProfile: 'unconstrained',
         minimalEnv: true,
         worktreeRef,
         kind: 'environment',
-        environment: req.spec,
+        environment,
         headSha: req.headSha,
       };
       const ref = enqueueRunnerJob({
@@ -478,6 +504,9 @@ export interface LocalEnvironmentRunnerDeps {
   containerCheckRetryMs?: number;
   /** Health-probe / ready-marker retry interval (tests). */
   healthPollMs?: number;
+  layerCache?: EnvironmentLayerCacheStore;
+  /** Called once per environment that came up or failed to. Must not throw. */
+  onBoot?: (event: EnvironmentBootEvent) => void;
 }
 
 interface LocalRecord {
@@ -570,7 +599,13 @@ export function createLocalEnvironmentRunner(
     }
   }
 
-  async function bringUp(ref: string, req: EnvironmentStartRequest, rec: LocalRecord) {
+  async function bringUp(
+    ref: string,
+    req: EnvironmentStartRequest,
+    rec: LocalRecord,
+    boot: EnvironmentBoot,
+    booted: (outcome: EnvironmentBootEvent['outcome']) => void,
+  ) {
     const name = environmentContainerName(ref);
     const exec = createEnvironmentExec(docker, name, (_phase, _stream, data) => append(rec, data));
     const result = await runEnvironmentBringup({
@@ -580,6 +615,7 @@ export function createLocalEnvironmentRunner(
       log: (line) => append(rec, line),
       signal: rec.abort.signal,
       healthPollMs: deps.healthPollMs,
+      boot,
     });
     if (rec.abort.signal.aborted) return;
     if (!result.ok) {
@@ -588,6 +624,7 @@ export function createLocalEnvironmentRunner(
       if (await containerConfirmedDown(docker, name, { delayMs: deps.containerCheckRetryMs })) {
         append(rec, `!! ${CONTAINER_STOPPED_DURING_BRINGUP}`);
         rec.status = { state: 'lost', upstream: null, detail: CONTAINER_STOPPED_DURING_BRINGUP };
+        booted('lost');
         return;
       }
       append(rec, `!! ${result.error}`);
@@ -601,10 +638,24 @@ export function createLocalEnvironmentRunner(
         detail: result.error,
         ...(dockerAnswers ? {} : { infrastructure: true }),
       };
+      booted('failed');
       return;
     }
     const port = await docker.hostPort(name, ENVIRONMENT_GATEWAY_PORT);
     rec.status = { state: 'ready', upstream: { host: gatewayHost, port }, detail: null };
+    booted('ready');
+    if (req.spec.kind === 'dev_server' || !req.spec.layerCache) return;
+    const url = await deps.layerCache?.saveUrl(req.orgId, req.project.id);
+    if (!url || rec.abort.signal.aborted) return;
+    await saveEnvironmentLayers({
+      exec,
+      env: { ...req.env, ...environmentExecEnv(req.spec) },
+      secrets: req.env,
+      url,
+      phase: 0,
+      log: (line) => append(rec, line),
+      signal: rec.abort.signal,
+    });
   }
 
   async function stopContainer(ref: string, spec: RunnerEnvironmentSpec | null): Promise<void> {
@@ -640,34 +691,59 @@ export function createLocalEnvironmentRunner(
       };
       records.set(ref, rec);
       specs.set(ref, req.spec);
+      const boot = newEnvironmentBoot();
+      let reported = false;
+      /** Once per environment, and not for one somebody stopped. */
+      const booted = (outcome: EnvironmentBootEvent['outcome']): void => {
+        if (reported || req.signal?.aborted || rec.abort.signal.aborted) return;
+        reported = true;
+        deps.onBoot?.({
+          orgId: req.orgId,
+          projectId: req.project.id,
+          label: req.label,
+          backend: 'local',
+          outcome,
+          boot,
+        });
+      };
+      let spec = req.spec;
       append(rec, `==> checking out ${req.headSha.slice(0, 12)}`);
       try {
         await tryRemoveCheckout(ref);
         const maxLifetimeSeconds = containerLifetimeSeconds(req.spec);
         const owner = await stamp(ref, req.orgId, maxLifetimeSeconds);
         const labels = { [ENVIRONMENT_LABEL]: ref, ...owner };
-        await prepareCheckout({
-          project: req.project,
-          ref: req.headSha,
-          destDir: dir,
-          ...(req.sourcePath ? { sourcePath: req.sourcePath } : {}),
-        });
+        await timePhase(
+          boot.phases,
+          'checkout',
+          () =>
+            prepareCheckout({
+              project: req.project,
+              ref: req.headSha,
+              destDir: dir,
+              ...(req.sourcePath ? { sourcePath: req.sourcePath } : {}),
+            }),
+          now,
+        );
+        spec = await withLayerCache(req, deps.layerCache);
         assertNotAborted(req.signal);
         append(rec, '==> starting environment container');
-        await docker.start({
+        const container: JobContainerOptions = {
           containerName: environmentContainerName(ref),
           image: image(),
           worktreePath: dir,
-          composeProjectName: req.spec.composeProject,
-          env: req.env,
+          composeProjectName: spec.composeProject,
+          env: { ...registryMirrorEnv(env), ...req.env, ...environmentContainerEnv(spec) },
           labels,
           graphVolumeLabels: labels,
           maxLifetimeSeconds,
           resourceProfile: 'unconstrained',
           baseEnvOnly: true,
           publish: [{ containerPort: ENVIRONMENT_GATEWAY_PORT, hostIp: publishHost }],
-        });
+        };
+        await timePhase(boot.phases, 'container', () => docker.start(container), now);
       } catch (err) {
+        booted('failed');
         await tryRemoveCheckout(ref);
         records.delete(ref);
         specs.delete(ref);
@@ -675,10 +751,11 @@ export function createLocalEnvironmentRunner(
       } finally {
         localStarts.set(ref, now() + START_SETTLE_MS);
       }
-      void bringUp(ref, req, rec).catch((err: unknown) => {
+      void bringUp(ref, { ...req, spec }, rec, boot, booted).catch((err: unknown) => {
         const detail = err instanceof Error ? err.message : String(err);
         append(rec, `!! ${detail}`);
         rec.status = { state: 'failed', upstream: null, detail, infrastructure: true };
+        booted('failed');
       });
       return ref;
     },

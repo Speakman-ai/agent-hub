@@ -8,7 +8,9 @@
  *   POST /api/runners/jobs/:jobId/step-result   report a step's exit code
  *   POST /api/runners/jobs/:jobId/finish        agent torn down
  *   POST /api/runners/environments/cleaned      leftovers of dead agents were removed
- *   POST /api/runners/jobs/:jobId/environment   PR environment ready (host:port), failed, or lost
+ *   POST /api/runners/jobs/:jobId/environment   PR environment ready (host:port), failed, or lost,
+ *                                               with its boot timings; a ready one may get an upload
+ *                                               URL for its image layers back
  *
  * Claim/poll are HTTP long-polls (held server-side, no busy client loop). A
  * job's stream endpoints are accepted ONLY from the agent that claimed it.
@@ -72,6 +74,8 @@ import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import { spotReclaimDetail, spotRequeueOnNoticeEnabled } from './spot-interruption.js';
 import { parseAgentBringupTimings } from './job-startup.js';
+import { newEnvironmentBoot, parseEnvironmentBoot } from './environment-boot.js';
+import type { EnvironmentBootEvent } from './environment-boot-metrics.js';
 
 interface RunnerReq extends Request {
   agent?: AgentTokenPayload;
@@ -99,6 +103,10 @@ export interface RunnerRoutesOptions {
    * — invoked inside a try/catch so it can never fail the finish handshake.
    */
   onJobResources?: (event: JobResourcesEvent) => void;
+  /** Called once per environment that came up or failed to. Must not throw. */
+  onEnvironmentBoot?: (event: EnvironmentBootEvent) => void;
+  /** Upload URL for a project's image layers; null when there is none. Must not reject. */
+  layerCacheSaveUrl?: (orgId: string, projectId: string) => Promise<string | null>;
   /** Where fleet desktops keep their home snapshots. */
   desktopHomeStore?: () => Promise<DesktopHomeStore>;
   /** Scratch space for home transfers. */
@@ -640,6 +648,31 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     res.status(204).end();
   });
 
+  /** Null for a job of another kind. */
+  function environmentJob(jobId: string) {
+    const row = getOrgsDb()
+      .prepare(
+        `SELECT org_id AS orgId, project_id AS projectId, job_id AS label, endpoint,
+                enqueued_at AS enqueuedAt, claimed_at AS claimedAt,
+                state IN ('claimed','running') AS live,
+                json_type(spec_json, '$.environment.layerCache') = 'object' AS layerCache
+           FROM runner_jobs WHERE id = ? AND kind = 'environment'`,
+      )
+      .get(jobId) as
+      | {
+          orgId: string;
+          projectId: string;
+          label: string;
+          endpoint: string | null;
+          enqueuedAt: number;
+          claimedAt: number | null;
+          live: number;
+          layerCache: number | null;
+        }
+      | undefined;
+    return row ?? null;
+  }
+
   // A PR environment job reports its outcome here instead of per-step
   // results: ready with the host:port the Hub routes to, or failed. 410 when
   // the row is no longer live (stopped or rebuilt meanwhile), which tells the
@@ -647,7 +680,7 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
   router.post(
     '/api/runners/jobs/:jobId/environment',
     requireAgent,
-    (req: RunnerReq, res: Response) => {
+    guardAsyncRoute<RunnerReq>('environment report', async (req, res) => {
       const jobId = req.params.jobId as string;
       if (!authorizeJob(req.agent!, jobId, res)) return;
       const body = (req.body ?? {}) as {
@@ -655,8 +688,26 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
         host?: unknown;
         port?: unknown;
         detail?: unknown;
+        boot?: unknown;
       };
       const now = Date.now();
+      const job = environmentJob(jobId);
+      const booted = (outcome: 'ready' | 'failed' | 'lost'): void => {
+        // A repeated report (its answer got lost) finds an endpoint or an ended row.
+        if (!job || job.endpoint || !job.live) return;
+        const boot = parseEnvironmentBoot(body.boot) ?? newEnvironmentBoot();
+        if (job.claimedAt !== null) {
+          boot.phases.queue = Math.max(0, job.claimedAt - job.enqueuedAt);
+        }
+        opts.onEnvironmentBoot?.({
+          orgId: job.orgId,
+          projectId: job.projectId,
+          label: job.label,
+          backend: 'remote',
+          outcome,
+          boot,
+        });
+      };
       if (body.status === 'ready') {
         const host = typeof body.host === 'string' ? body.host.trim() : '';
         const port = typeof body.port === 'number' ? body.port : NaN;
@@ -679,7 +730,13 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
           res.status(410).json({ error: 'environment job is no longer live' });
           return;
         }
-        res.status(204).end();
+        booted('ready');
+        // Signed now rather than when the job was queued, so it has not expired.
+        const saveUrl = job?.layerCache
+          ? await opts.layerCacheSaveUrl?.(job.orgId, job.projectId)
+          : null;
+        if (saveUrl) res.status(200).json({ layerCacheSaveUrl: saveUrl });
+        else res.status(204).end();
         return;
       }
       if (body.status === 'failed' || body.status === 'lost') {
@@ -692,11 +749,13 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
         // `lost` (the stack died after it was ready) makes the Hub requeue it;
         // `failed` (bring-up failed) does not.
         reportRunnerJob({ jobId, state: body.status, detail, now });
+        // Without timings a loss says nothing about the boot.
+        if (body.status === 'failed' || parseEnvironmentBoot(body.boot)) booted(body.status);
         res.status(204).end();
         return;
       }
       res.status(400).json({ error: "status must be 'ready', 'failed' or 'lost'" });
-    },
+    }),
   );
 
   // An agent that is killed cannot confirm its teardown. The next agent on the

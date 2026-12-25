@@ -12,6 +12,8 @@ import { loadStoredDeployConfig } from '../deploy/deploy-settings-lazy.js';
 import { resolvePreviewSecretEnv } from '../deploy/deploy-preview-secrets.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
 import { resolveBundleStore, resolveRunnerBackendKind } from '../finalize/runner-backend.js';
+import { saveEnvironmentBoot } from '../finalize/environment-boot-metrics.js';
+import { createEnvironmentLayerCacheStore } from '../finalize/environment-layer-cache-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { setPrEnvironmentRuntime } from './pr-environments.js';
 import {
@@ -49,9 +51,15 @@ export async function readPreviewConfigAtSha(
 export function resolveEnvironmentRunner(
   env: NodeJS.ProcessEnv = process.env,
 ): ManagedEnvironmentRunner {
+  const layerCache = createEnvironmentLayerCacheStore();
   return resolveRunnerBackendKind(env) === 'remote'
-    ? createRemoteEnvironmentRunner({ store: resolveBundleStore() })
-    : createLocalEnvironmentRunner({ env, hubId: hubInstanceId });
+    ? createRemoteEnvironmentRunner({ store: resolveBundleStore(), layerCache, env })
+    : createLocalEnvironmentRunner({
+        env,
+        hubId: hubInstanceId,
+        layerCache,
+        onBoot: saveEnvironmentBoot,
+      });
 }
 
 export function registerPrEnvironmentRuntime(): RunnerPrEnvironmentRuntime | null {
