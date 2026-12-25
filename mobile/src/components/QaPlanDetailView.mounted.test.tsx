@@ -496,3 +496,34 @@ describe('QaPlanDetailView delete plan', () => {
     runs = [];
   });
 });
+
+describe('QaPlanDetailView for a Finalize plan', () => {
+  it('is read-only, with no link where the target would be', async () => {
+    planOverrides = { kind: 'finalize', targetUrl: '', approved: true, status: 'in_progress' };
+    runs = [];
+    let tree: any;
+    await act(async () => {
+      tree = TestRenderer.create(<QaPlanDetailView projectId="p1" planId="plan-1" />);
+    });
+    await flush();
+    const has = (testID: string) => tree.root.findAllByProps({ testID }).length > 0;
+    expect(tree.root.findAllByProps({ testID: 'qa-detail-target' })[0].props.children).toBe(
+      'Disposable Finalize environment',
+    );
+    expect(has('qa-detail-locked')).toBe(true);
+    for (const id of [
+      'qa-plan-edit-details',
+      'qa-sign-off',
+      'qa-open-chat',
+      'qa-revoke-approval',
+      'qa-plan-delete',
+      'qa-case-add',
+      'qa-case-edit',
+    ]) {
+      expect(has(id)).toBe(false);
+    }
+    expect(tree.root.findByProps({ testID: 'qa-start-run' }).props.disabled).toBe(true);
+    tree.unmount();
+    planOverrides = {};
+  });
+});

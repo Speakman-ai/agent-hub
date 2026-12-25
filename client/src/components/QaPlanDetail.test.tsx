@@ -963,6 +963,35 @@ describe('QaPlanDetail authoring', () => {
   });
 });
 
+describe('QaPlanDetail for a Finalize plan', () => {
+  it('is read-only, with no link where the target would be', async () => {
+    const d = detail({
+      cases: [{ ...qaCase('c1'), covers: 'Users can add a card' }],
+      runs: [run('r1')],
+    });
+    d.plan = { ...d.plan, kind: 'finalize', targetUrl: '' };
+    getQaPlan.mockResolvedValue(d);
+    render(<QaPlanDetail projectId="proj" planId="p1" onBack={() => {}} />);
+    const target = await screen.findByTestId('qa-detail-target');
+    expect(target.tagName).toBe('SPAN');
+    expect(target).toHaveTextContent('Disposable Finalize environment');
+    expect(screen.getByTestId('qa-case-covers')).toHaveTextContent('Users can add a card');
+    expect(screen.getByTestId('qa-detail-locked')).toHaveTextContent('Finalize run');
+    for (const id of [
+      'qa-plan-edit-details',
+      'qa-sign-off',
+      'qa-open-chat',
+      'qa-revoke-approval',
+      'qa-plan-delete',
+      'qa-detail-sign-off-note',
+      'qa-max-iterations',
+    ]) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    expect(rerunButtonStates(d).full).toMatchObject({ enabled: false });
+  });
+});
+
 describe('QaPlanDetail sign-off', () => {
   const renderDetail = (d: QaPlanDetailWire) => {
     getQaPlan.mockResolvedValue(d);

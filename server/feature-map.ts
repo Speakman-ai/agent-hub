@@ -334,7 +334,8 @@ export function featuresForPath(map: FeatureMap, filePath: string): FeatureEntry
 
 export const FEATURES_REACT_OPS = new Set(['lookup', 'list']);
 
-function describeFeature(f: FeatureEntry): string {
+/** One feature as markdown: route, steps, proof and paths. */
+export function describeFeature(f: FeatureEntry): string {
   const lines = [`### ${f.name} (\`${f.id}\`)`];
   if (f.description) lines.push(f.description);
   if (f.aliases.length) lines.push(`Also called: ${f.aliases.join(', ')}`);

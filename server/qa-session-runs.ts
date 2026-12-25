@@ -26,7 +26,6 @@
  */
 import { randomUUID } from 'crypto';
 import { getDb, getStmts } from './db.js';
-import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
 import { subscribeAllTurnEnds } from './finalize/turn-end.js';
 import {
   fetchGithubPrContextForSession,
@@ -43,9 +42,16 @@ import {
 } from './qa-environments.js';
 import { isQaRunLaunchInFlight, launchQaRun, type QaRunLaunchDeps } from './qa-run-launch.js';
 import type { QaSessionRequestStatus } from './qa-schema.js';
+import {
+  clipQaText,
+  loadQaSessionContext,
+  openQaDraftingSession,
+  qaCardRef,
+  type QaSessionCard,
+  type QaSessionContext,
+} from './qa-session-context.js';
 import { approveQaPlan, cancelQaRun, QaStatusError } from './qa-status.js';
-import { abandonUnseededSession, kickoffSeededTurn } from './seeded-session-kickoff.js';
-import { setSessionOwner } from './session-ownership.js';
+import { abandonUnseededSession } from './seeded-session-kickoff.js';
 import type { Project, QaRunRow, SessionRow } from './types.js';
 
 export type QaSessionRunDeps = QaRunLaunchDeps & {
@@ -93,21 +99,12 @@ export class QaSessionRequestError extends Error {
   }
 }
 
-/** Long session texts are cut so the seed stays a reasonable size. */
-export const MAX_SESSION_CONTEXT_CHARS = 4_000;
-
 const OPEN_STATUSES: readonly QaSessionRequestStatus[] = [
   'armed',
   'authoring',
   'waiting',
   'launching',
 ];
-
-function clip(text: string | null | undefined, max = MAX_SESSION_CONTEXT_CHARS): string {
-  const t = (text ?? '').trim();
-  if (t.length <= max) return t;
-  return `${t.slice(0, max).trimEnd()}\n\n[truncated]`;
-}
 
 export function getQaSessionRequest(sessionId: string): QaSessionRequestRow | null {
   return (
@@ -257,12 +254,8 @@ function preflight(project: Project): QaEnvironmentView {
   return env;
 }
 
-interface SessionContext {
-  session: Pick<SessionRow, 'id' | 'name'>;
-  card: { id: string; shortId: number | null; title: string; description: string | null } | null;
+interface SessionContext extends QaSessionContext {
   pr: { number: number; title: string; body: string } | null;
-  task: string | null;
-  outcome: string | null;
 }
 
 /**
@@ -276,12 +269,7 @@ async function loadSessionContext(
 ): Promise<SessionContext> {
   const projectId = project.id;
   const db = getDb();
-  const card =
-    (db
-      .prepare(
-        'SELECT id, short_id AS shortId, title, description FROM kanban_cards WHERE session_id = ? LIMIT 1',
-      )
-      .get(session.id) as SessionContext['card'] | undefined) ?? null;
+  const context = loadQaSessionContext(session);
   let pr: SessionContext['pr'] = null;
   if (session.worktree_branch) {
     try {
@@ -306,16 +294,7 @@ async function loadSessionContext(
       fetchImpl: deps.githubFetch,
     });
   }
-  const message = (role: 'user' | 'assistant', order: 'ASC' | 'DESC') =>
-    (
-      db
-        .prepare(
-          `SELECT content FROM messages WHERE session_id = ? AND role = ?
-            ORDER BY created_at ${order}, rowid ${order} LIMIT 1`,
-        )
-        .get(session.id, role) as { content: string } | undefined
-    )?.content ?? null;
-  return { session, card, pr, task: message('user', 'ASC'), outcome: message('assistant', 'DESC') };
+  return { ...context, pr };
 }
 
 /** The first user turn of the hidden QA session that drafts the cases. Pure. */
@@ -337,12 +316,11 @@ export function buildQaSessionAuthoringSeed(args: {
     'This plan was requested from the session with **Run QA Tests**. Nobody is reading this conversation: do not ask questions. Work out what changed from the context below.',
   ];
   if (context.card) {
-    const ref = context.card.shortId != null ? `#${context.card.shortId}` : context.card.id;
     lines.push(
       '',
-      `### Card ${ref}: ${context.card.title}`,
+      `### Card ${qaCardRef(context.card)}: ${context.card.title}`,
       '',
-      clip(context.card.description) || '_No description._',
+      clipQaText(context.card.description) || '_No description._',
     );
   }
   if (context.pr) {
@@ -350,12 +328,13 @@ export function buildQaSessionAuthoringSeed(args: {
       '',
       `### Pull request #${context.pr.number}: ${context.pr.title}`,
       '',
-      clip(context.pr.body) || '_No description._',
+      clipQaText(context.pr.body) || '_No description._',
     );
   }
-  if (context.task) lines.push('', '### What the session was asked to do', '', clip(context.task));
+  if (context.task)
+    lines.push('', '### What the session was asked to do', '', clipQaText(context.task));
   if (context.outcome) {
-    lines.push('', "### The session's last report", '', clip(context.outcome));
+    lines.push('', "### The session's last report", '', clipQaText(context.outcome));
   }
   const envBlock = buildQaEnvironmentsBlock(args.environments, plan.target_url);
   if (envBlock) lines.push('', envBlock);
@@ -372,7 +351,7 @@ export function buildQaSessionAuthoringSeed(args: {
   return lines.join('\n');
 }
 
-function planTitle(session: SessionRow, card: SessionContext['card']): string {
+function planTitle(session: SessionRow, card: QaSessionCard | null): string {
   const base = card?.title || session.name || 'Session';
   return `QA: ${base}`.slice(0, 200);
 }
@@ -437,38 +416,25 @@ async function startAuthoring(deps: QaSessionRunDeps, sessionId: string): Promis
   });
   emit(deps, row);
   try {
-    const { engine, model } = resolveAgentSpawnEngineAndModel(deps.config, agent, row.requested_by);
-    s.createSession.run(
-      authoringId,
-      agent.id,
-      `[QA plan] ${title}`.slice(0, 100),
-      engine,
-      model,
-      0,
-      0,
-      1,
+    await openQaDraftingSession(
+      { config: deps.config, handleChat: deps.handleChat },
+      {
+        sessionId: authoringId,
+        agent,
+        title,
+        ownerUserId: row.requested_by,
+        onCreated: () => s.setQaPlanAuthoringSession.run(authoringId, planId),
+        content: buildQaSessionAuthoringSeed({
+          project,
+          plan: { id: planId, title, target_url: environment.baseUrl },
+          environment,
+          environments: listQaEnvironments(project.id),
+          context,
+        }),
+      },
     );
-    // Hidden like run sessions: it is read from the plan page, not the sidebar.
-    s.markSessionHidden.run(authoringId);
-    setSessionOwner(authoringId, row.requested_by);
-    s.updateSessionMode.run('qa', authoringId);
-    s.setQaPlanAuthoringSession.run(authoringId, planId);
-    await kickoffSeededTurn({
-      handleChat: deps.handleChat,
-      agentId: agent.id,
-      sessionId: authoringId,
-      content: buildQaSessionAuthoringSeed({
-        project,
-        plan: { id: planId, title, target_url: environment.baseUrl },
-        environment,
-        environments: listQaEnvironments(project.id),
-        context,
-      }),
-    });
   } catch (e) {
     console.error('[qa] session-requested authoring failed to start:', e);
-    s.setQaPlanAuthoringSession.run(null, planId);
-    abandonUnseededSession(s, authoringId);
     if (getQaSessionRequest(sessionId)?.status === 'authoring') {
       update(sessionId, { status: 'failed', error: 'The QA agent session failed to start.' });
       emit(deps, row);
@@ -526,7 +492,7 @@ async function finishAuthoring(
   const cases = getStmts().countQaCasesByPlan.get(planId)?.n ?? 0;
   if (cases === 0) return fail('The QA agent did not draft any cases. Open the plan to add some.');
   try {
-    approveQaPlan(planId, row.requested_by);
+    approveQaPlan(planId, row.requested_by, { byServer: true });
   } catch (e) {
     return fail(`Could not approve the plan: ${e instanceof Error ? e.message : String(e)}`);
   }

@@ -381,6 +381,7 @@ import createNotificationsRoutes from './routes/notifications.js';
 import createQaRoutes from './routes/qa.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
 import { initQaEnvironmentRuns, reconcileQaEnvironmentRunsOnBoot } from './qa-environment-runs.js';
+import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
 import createQaReleaseSweepRoutes from './routes/qa-release-sweeps.js';
 import {
   initReleaseSweeps,
@@ -4750,6 +4751,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     void logBrowserCapabilityAtBoot().catch((e) =>
       console.error('[browser] capability check errored:', (e as Error).message),
     );
+
+    try {
+      closeInterruptedFinalizeQaDrafts(broadcast);
+    } catch (e) {
+      console.error('[qa] closing interrupted Finalize drafts', (e as Error).message);
+    }
 
     const sessionsToResume = reconcileOrphanedTasks({
       stmts: stmts!,

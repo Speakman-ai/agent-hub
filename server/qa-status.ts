@@ -24,11 +24,13 @@
  *
  * Approval is not a status. Any case-list change revokes it and an edit bumps
  * the case version. Sign-off needs current approval, a passed latest run
- * started under that approval, and a pass on every case's current version.
+ * started under that approval, and a pass on every case's current version. Only
+ * `manual` plans are signed off: the others belong to a sweep or Finalize run.
  */
 import { randomUUID } from 'crypto';
 import { getDb, getStmts } from './db.js';
 import type { QaAutoRerunTrigger } from './qa-schema.js';
+import { qaPlanManagedReason } from '../shared/utils/qaPlanKind.js';
 import type {
   QaCaseRow,
   QaLatestVerdictRow,
@@ -135,8 +137,16 @@ function assertPlanEditable(plan: QaPlanRow): void {
   }
 }
 
-/** Lock the case list. Does not change status. Re-approving is a no-op. */
-export function approveQaPlan(planId: string, userId: string | null): QaPlanRow {
+/**
+ * Lock the case list. Does not change status. Re-approving is a no-op. Server
+ * callers pass `byServer`, so the approval is never taken for a person's even
+ * when `userId` says who it was given for.
+ */
+export function approveQaPlan(
+  planId: string,
+  userId: string | null,
+  opts: { byServer?: boolean } = {},
+): QaPlanRow {
   return getDb().transaction(() => {
     const plan = requirePlan(planId);
     assertPlanEditable(plan);
@@ -144,7 +154,7 @@ export function approveQaPlan(planId: string, userId: string | null): QaPlanRow 
     if (getStmts().countQaCasesByPlan.get(planId)!.n === 0) {
       throw new QaStatusError('no_cases', 'Cannot approve a QA plan with no cases');
     }
-    getStmts().setQaPlanApproval.run(userId, planId);
+    getStmts().setQaPlanApproval.run(userId, opts.byServer ? 1 : 0, planId);
     return requirePlan(planId);
   })();
 }
@@ -659,13 +669,16 @@ export function overrideQaResult(
 }
 
 /**
- * Why the plan cannot be signed off, or null when it can. Requires current
+ * Why the plan cannot be signed off, or null when it can. Requires a manual
+ * plan, current
  * approval, a latest run that passed under that approval, and a `pass` on
  * every case's current version.
  */
 export function qaPlanSignOffBlocker(planId: string): string | null {
   const s = getStmts();
   const plan = requirePlan(planId);
+  const managed = qaPlanManagedReason(plan.kind);
+  if (managed) return `${managed} It is not signed off`;
   if (!plan.approved_at) return 'QA plan is not approved';
   const latest = s.getLatestQaRun.get(planId);
   if (!latest) return 'QA plan has no runs';

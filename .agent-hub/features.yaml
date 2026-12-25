@@ -285,6 +285,7 @@ features:
       - client/src/components/NewQaPlanDialog.tsx
       - server/qa-*.ts
       - server/routes/qa*.ts
+      - server/finalize/qa-plan-*.ts
 
   - id: qa-release-sweep
     name: QA release sweep

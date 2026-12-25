@@ -47,7 +47,7 @@ beforeEach(() => {
 const base = '/api/projects/proj/qa/release-sweeps';
 
 /** A sweep plan as the server generates it. */
-function sweepPlan(): string {
+function sweepPlan(kind: 'release_sweep' | 'finalize' = 'release_sweep'): string {
   const s = getStmts();
   const planId = randomUUID();
   s.insertQaPlan.run(
@@ -63,7 +63,7 @@ function sweepPlan(): string {
     1,
     null,
   );
-  getDb().prepare(`UPDATE qa_plans SET kind = 'release_sweep' WHERE id = ?`).run(planId);
+  getDb().prepare('UPDATE qa_plans SET kind = ? WHERE id = ?').run(kind, planId);
   s.insertQaCase.run(randomUUID(), planId, 0, 'Board', '1. Open /board', '- Columns render');
   approveQaPlan(planId, null);
   return planId;
@@ -119,14 +119,14 @@ describe('release sweep settings routes', () => {
   });
 });
 
-describe('sweep plans on the QA plan routes', () => {
-  it('hides sweep plans from the plan list and refuses human approval, edits, and reruns', async () => {
-    const planId = sweepPlan();
+describe.each(['release_sweep', 'finalize'] as const)('%s plans on the QA plan routes', (kind) => {
+  it('are hidden from the plan list and refuse human approval, edits, and reruns', async () => {
+    const planId = sweepPlan(kind);
     const list = await request(app).get('/api/projects/proj/qa/plans').expect(200);
     expect(list.body.plans).toEqual([]);
 
     const detail = await request(app).get(`/api/projects/proj/qa/plans/${planId}`).expect(200);
-    expect(detail.body.plan.kind).toBe('release_sweep');
+    expect(detail.body.plan.kind).toBe(kind);
 
     const plans = `/api/projects/proj/qa/plans/${planId}`;
     for (const [method, url, body] of [
@@ -138,7 +138,7 @@ describe('sweep plans on the QA plan routes', () => {
       ['delete', plans, {}],
     ] as const) {
       const res = await request(app)[method](url).send(body).expect(409);
-      expect(res.body.code).toBe('release_sweep_plan');
+      expect(res.body.code).toBe(`${kind}_plan`);
     }
   });
 });
