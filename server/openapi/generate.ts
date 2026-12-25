@@ -213,6 +213,10 @@ async function main(): Promise<void> {
       { name: 'Wiki', description: 'Per-project wiki with FTS5 + semantic search.' },
       { name: 'Crons', description: 'Project-scoped automated jobs.' },
       { name: 'Jobs', description: 'Host-wide background job queue admin surface.' },
+      {
+        name: 'Environments',
+        description: 'Running QA and pull request environments, for admins.',
+      },
       { name: 'Admin', description: 'Owner-only administrative endpoints.' },
     ],
   });

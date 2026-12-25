@@ -80,6 +80,8 @@ import {
 import type { BroadcastFn } from './types.js';
 import { NO_VIEWER, redactForeignMachines } from './desktop-runner/machine-privacy.js';
 import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
+import { ENVIRONMENT_CLEANUP_STUCK_EVENT } from './preview/environment-cleanup-event.js';
+import { hasAtLeastRole } from './roles.js';
 import { AUTO_MERGE_BLOCKED_EVENT } from './finalize/pr-merge-intent.js';
 
 export const NOTIFICATION_CREATED_EVENT = 'notification_created';
@@ -129,7 +131,12 @@ export type RecipientSpec =
    * project visibility: the event carries nothing beyond what the user wrote
    * or asked an agent to write for them.
    */
-  | { kind: 'self'; userId: string };
+  | { kind: 'self'; userId: string }
+  /**
+   * These Admins and Owners of `orgId`. Authorized by that role instead of by a
+   * project, so the text must hold nothing the listed users may not read.
+   */
+  | { kind: 'org_admins'; orgId: string; userIds: string[] };
 
 export interface NotificationIntent {
   category: NotificationCategoryId;
@@ -883,6 +890,28 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
       };
     }
 
+    case ENVIRONMENT_CLEANUP_STUCK_EVENT: {
+      const orgId = str(data.orgId);
+      const sourceKey = str(data.sourceKey);
+      const title = str(data.title);
+      if (!orgId || !sourceKey || !title || !Array.isArray(data.adminUserIds)) return null;
+      return {
+        category: 'environment_cleanup',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title,
+        body: str(data.body) ?? '',
+        data: { type: 'environment_cleanup' },
+        projectId: null,
+        sourceKey,
+        recipients: {
+          kind: 'org_admins',
+          orgId,
+          userIds: data.adminUserIds.filter((id): id is string => typeof id === 'string'),
+        },
+      };
+    }
+
     default:
       return fromLegacyPush(data);
   }
@@ -916,6 +945,12 @@ export function resolveRecipientUserIds(
     return [...new Set(d.getChatPushUserIds({ ...intent.data, ...data }))];
   }
   if (intent.recipients.kind === 'self') return [intent.recipients.userId];
+  if (intent.recipients.kind === 'org_admins') {
+    const { orgId, userIds } = intent.recipients;
+    return listMembersForOrg(orgId)
+      .filter((m) => hasAtLeastRole(m.role, 'Admin') && userIds.includes(m.userId))
+      .map((m) => m.userId);
+  }
   if (!projectId) return [];
   const viewers = listProjectUserIds(projectId);
   let addressed: string[];
@@ -1000,7 +1035,7 @@ export async function handleBroadcastForNotifications(
   let projectId = intent.projectId;
   let userIds: string[];
   try {
-    if (!projectId && intent.recipients.kind !== 'chat' && intent.recipients.kind !== 'self') {
+    if (!projectId && !['chat', 'self', 'org_admins'].includes(intent.recipients.kind)) {
       projectId = d.resolveProjectId({ type: data.type, ...intent.data });
     }
     userIds = resolveRecipientUserIds(data, intent, projectId, d, listProjectUserIds);

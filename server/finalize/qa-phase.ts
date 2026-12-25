@@ -750,6 +750,13 @@ export function beginFinalizeQa(
 
       let env = await booting;
       for (;;) {
+        // Before the status is judged: a stop on purpose is not a lost machine.
+        if (env.stopReason === 'stopped_by_admin') {
+          return notVerified(
+            'environment_stopped',
+            'An admin stopped the QA environment, so QA could not verify this commit.',
+          );
+        }
         const usable = judgeQaEnvironment(env.status, booted);
         if (usable === 'app_failed') {
           return verdict(

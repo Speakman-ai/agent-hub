@@ -387,6 +387,26 @@ describe('teardown failures', () => {
     expect(c.runtime!.teardown).toHaveBeenCalledTimes(2);
   });
 
+  it('counts failed attempts, from when the teardown was first wanted, until it is confirmed', async () => {
+    const c = setup();
+    const row = () => createPrEnvironmentStore(c.db).get('p1', 'native', 7)!;
+    await c.service.start(project, PR, openAt(SHA_A));
+    expect(row()).toMatchObject({ cleanup_attempts: 0, cleanup_since: null, cleanup_error: null });
+    (c.runtime!.teardown as any).mockRejectedValueOnce(new Error('one'));
+    await c.service.stop(project, PR);
+    const since = row().cleanup_since;
+    expect(since).not.toBeNull();
+    (c.runtime!.teardown as any).mockRejectedValueOnce(new Error('two'));
+    await c.service.stop(project, PR);
+    expect(row()).toMatchObject({
+      cleanup_attempts: 2,
+      cleanup_since: since,
+      cleanup_error: 'two',
+    });
+    await c.service.stop(project, PR);
+    expect(row()).toMatchObject({ cleanup_attempts: 0, cleanup_since: null, cleanup_error: null });
+  });
+
   it('a close retries a teardown that failed on an earlier stop', async () => {
     const c = setup();
     await c.service.start(project, PR, openAt(SHA_A));

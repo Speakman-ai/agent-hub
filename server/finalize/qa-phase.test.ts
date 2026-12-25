@@ -19,6 +19,7 @@ import { unbindQaEnvironmentRun } from '../qa-run-preview-target.js';
 import {
   addQaCase,
   approveQaPlan,
+  cancelQaRun,
   completeQaRunIfCovered,
   qaRunCaseIds,
   recordQaResult,
@@ -130,7 +131,9 @@ const down = (state: 'failed' | 'lost', detail: string): EnvironmentRunnerStatus
 });
 const BOOTING: EnvironmentRunnerStatus = { state: 'starting', upstream: null, detail: null };
 
-function environmentService(): QaEnvironmentService {
+function environmentService(
+  live: Array<{ orgId: string; projectId: string }> = [],
+): QaEnvironmentService {
   const refs: string[] = [];
   const runner = {
     kind: 'remote',
@@ -156,7 +159,10 @@ function environmentService(): QaEnvironmentService {
     runner: () => runner,
     resolvers: { preview: async () => ({ spec: { steps: [] } as never, env: {} }) },
     orgId: 'org',
-    slots: createQaEnvironmentSlots({ live: () => [] }),
+    slots: createQaEnvironmentSlots({
+      live: () => live,
+      limits: () => ({ perProject: 1, perHub: 20, waitMs: 60_000 }),
+    }),
     pollMs: 1,
     launchSettleMs: 5,
     log: () => {},
@@ -579,6 +585,71 @@ describe('the environment', () => {
       qaRunId: qaRuns()[1]!.id,
     });
     await expectNothingLeft();
+  });
+
+  describe('an admin stop is not verified: never a fault, never replaced', () => {
+    const stopFirst = () =>
+      void (holder.service as QaEnvironmentService).stop(environments()[0]!.id, 'stopped_by_admin');
+    const expectStopped = async () => {
+      expect(environments()).toHaveLength(1);
+      expect(outcome()).toMatchObject({
+        status: 'not_verified',
+        reasonCode: 'environment_stopped',
+      });
+      expect(latest().status).toBe('ready_to_push');
+      expect(dispatchFix).not.toHaveBeenCalled();
+      await expectNothingLeft();
+    };
+
+    it('while it waits for a slot', async () => {
+      holder.service = environmentService([{ orgId: 'org', projectId: 'proj' }]);
+      const done = finalize();
+      await vi.waitFor(() => expect(environments()[0]?.waitingReason).toContain('slot'));
+      stopFirst();
+      await done;
+      await expectStopped();
+    });
+
+    it('while the app boots', async () => {
+      boots = [BOOTING];
+      const done = finalize();
+      await vi.waitFor(() => expect(environments()[0]?.status).toBe('starting'));
+      stopFirst();
+      await done;
+      await expectStopped();
+    });
+
+    it('while it is ready and the checks still run', async () => {
+      await finalize({
+        checks: async () => {
+          await vi.waitFor(() => expect(environments()[0]?.status).toBe('ready'));
+          stopFirst();
+          return STEPS_OK;
+        },
+      });
+      expect(qaRuns()).toEqual([]);
+      await expectStopped();
+    });
+
+    it.each(['advisory', 'required'] as const)('under a failing test, %s', async (mode) => {
+      qaAgent = (run) => {
+        stopFirst();
+        answer(run, ['fail', 'fail']);
+      };
+      await finalize({ qa: { mode } });
+      await expectStopped();
+      expect(qaRuns()).toHaveLength(1);
+    });
+
+    it('with its QA run cancelled at the same time', async () => {
+      qaAgent = (run) => {
+        stopFirst();
+        cancelQaRun(run.id);
+      };
+      await finalize();
+      await expectStopped();
+      expect(handleCancel).toHaveBeenCalledWith(qaRuns()[0]!.session_id);
+    });
   });
 
   it('is a new one in every round, each with its own replacement', async () => {

@@ -29,6 +29,11 @@ export const PR_ENVIRONMENTS_SCHEMA = `
     -- JSON {generation, headSha, headBranch, runnerRef, url} of the build the
     -- pending teardown must remove; NULL once the teardown is confirmed.
     cleanup_target TEXT,
+    -- While a teardown is unconfirmed: failed attempts, when it was first
+    -- wanted, and the last error.
+    cleanup_attempts INTEGER NOT NULL DEFAULT 0,
+    cleanup_since INTEGER,
+    cleanup_error TEXT,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL,
     ready_at     INTEGER,
@@ -88,4 +93,22 @@ export function migratePrEnvironmentsUsageColumns(db: Database.Database): void {
     db.exec('ALTER TABLE pr_environments ADD COLUMN last_hit_at INTEGER');
   if (!cols.has('renewed_at')) db.exec('ALTER TABLE pr_environments ADD COLUMN renewed_at INTEGER');
   db.exec('UPDATE pr_environments SET renewed_at = updated_at WHERE renewed_at IS NULL');
+}
+
+/** Add the cleanup progress columns to databases created before them. Idempotent. */
+export function migratePrEnvironmentsCleanupColumns(db: Database.Database): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(pr_environments)').all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  if (!cols.has('cleanup_attempts')) {
+    db.exec('ALTER TABLE pr_environments ADD COLUMN cleanup_attempts INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!cols.has('cleanup_error'))
+    db.exec('ALTER TABLE pr_environments ADD COLUMN cleanup_error TEXT');
+  if (!cols.has('cleanup_since')) {
+    db.exec('ALTER TABLE pr_environments ADD COLUMN cleanup_since INTEGER');
+    db.exec('UPDATE pr_environments SET cleanup_since = updated_at WHERE cleanup_pending = 1');
+  }
 }

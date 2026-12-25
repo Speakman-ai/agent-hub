@@ -27,6 +27,7 @@ import { WORKTREE_PREVIEW_SECRETS_SCHEMA } from './preview/preview-secrets-schem
 import {
   PR_ENVIRONMENTS_SCHEMA,
   migratePrEnvironmentsSourceCheck,
+  migratePrEnvironmentsCleanupColumns,
   migratePrEnvironmentsUsageColumns,
 } from './preview/pr-environments-schema.js';
 import { PR_ENVIRONMENT_SHARE_SCHEMA } from './preview/pr-environment-share.js';
@@ -4938,6 +4939,7 @@ function initDb(dataDir: string): void {
   db.exec(PR_ENVIRONMENTS_SCHEMA);
   migratePrEnvironmentsSourceCheck(db);
   migratePrEnvironmentsUsageColumns(db);
+  migratePrEnvironmentsCleanupColumns(db);
   db.exec(FINALIZE_QA_ENVIRONMENTS_SCHEMA);
   migrateFinalizeQaEnvironmentsColumns(db);
   // Share links / password for PR environment ingress, and the PR comment

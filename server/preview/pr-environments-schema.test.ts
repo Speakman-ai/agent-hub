@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import {
   PR_ENVIRONMENTS_SCHEMA,
+  migratePrEnvironmentsCleanupColumns,
   migratePrEnvironmentsSourceCheck,
 } from './pr-environments-schema.js';
 
@@ -51,5 +52,27 @@ describe('migratePrEnvironmentsSourceCheck', () => {
     db.exec(PR_ENVIRONMENTS_SCHEMA);
     expect(migratePrEnvironmentsSourceCheck(db)).toBe(false);
     expect(migratePrEnvironmentsSourceCheck(db)).toBe(false);
+  });
+});
+
+describe('migratePrEnvironmentsCleanupColumns', () => {
+  it('starts the clock of a teardown that was pending already, once', () => {
+    const db = new Database(':memory:');
+    db.exec(PR_ENVIRONMENTS_SCHEMA);
+    for (const c of ['cleanup_attempts', 'cleanup_since', 'cleanup_error']) {
+      db.exec(`ALTER TABLE pr_environments DROP COLUMN ${c}`);
+    }
+    insert(db, 'owed', 'native', 1);
+    insert(db, 'live', 'native', 2);
+    db.exec("UPDATE pr_environments SET cleanup_pending = 1, updated_at = 50 WHERE id = 'owed'");
+    migratePrEnvironmentsCleanupColumns(db);
+    db.exec('UPDATE pr_environments SET updated_at = 99');
+    migratePrEnvironmentsCleanupColumns(db);
+    expect(
+      db.prepare('SELECT id, cleanup_attempts a, cleanup_since s FROM pr_environments').all(),
+    ).toEqual([
+      { id: 'owed', a: 0, s: 50 },
+      { id: 'live', a: 0, s: null },
+    ]);
   });
 });
