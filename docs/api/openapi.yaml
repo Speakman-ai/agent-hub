@@ -18509,6 +18509,32 @@ components:
           maxItems: 100
           description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
       description: Finalize dynamic test selection setting.
+    FinalizeQaSettings:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - off
+            - advisory
+            - required
+          description: "`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes."
+        maxCases:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: Most test cases in one run. Reads as 8 when unset.
+        maxFixRounds:
+          type: integer
+          minimum: 0
+          maximum: 10
+          description: Most times failing cases go back to the session for a fix. Reads as 3 when unset.
+        timeoutMinutes:
+          type: integer
+          minimum: 1
+          maximum: 180
+          description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
+      description: Finalize QA stage setting.
     BaseDriftSettings:
       type: object
       properties:
@@ -18586,6 +18612,8 @@ components:
           $ref: "#/components/schemas/CiOnPushSettings"
         testSelection:
           $ref: "#/components/schemas/TestSelectionSettings"
+        finalizeQa:
+          $ref: "#/components/schemas/FinalizeQaSettings"
         baseDrift:
           $ref: "#/components/schemas/BaseDriftSettings"
         defaultSessionMode:
@@ -69704,6 +69732,33 @@ paths:
                       maxItems: 100
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
+                finalizeQa:
+                  type: object
+                  nullable: true
+                  properties:
+                    mode:
+                      type: string
+                      enum:
+                        - off
+                        - advisory
+                        - required
+                      description: "`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes."
+                    maxCases:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                      description: Most test cases in one run. Reads as 8 when unset.
+                    maxFixRounds:
+                      type: integer
+                      minimum: 0
+                      maximum: 10
+                      description: Most times failing cases go back to the session for a fix. Reads as 3 when unset.
+                    timeoutMinutes:
+                      type: integer
+                      minimum: 1
+                      maximum: 180
+                      description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
+                  description: Merged over the stored value; `null` clears it.
                 baseDrift:
                   type: object
                   nullable: true
@@ -70410,6 +70465,33 @@ paths:
                       maxItems: 100
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
+                finalizeQa:
+                  type: object
+                  nullable: true
+                  properties:
+                    mode:
+                      type: string
+                      enum:
+                        - off
+                        - advisory
+                        - required
+                      description: "`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes."
+                    maxCases:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                      description: Most test cases in one run. Reads as 8 when unset.
+                    maxFixRounds:
+                      type: integer
+                      minimum: 0
+                      maximum: 10
+                      description: Most times failing cases go back to the session for a fix. Reads as 3 when unset.
+                    timeoutMinutes:
+                      type: integer
+                      minimum: 1
+                      maximum: 180
+                      description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
+                  description: Merged over the stored value; `null` clears it.
                 baseDrift:
                   type: object
                   nullable: true
@@ -70607,6 +70689,33 @@ paths:
                       maxItems: 100
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
+                finalizeQa:
+                  type: object
+                  nullable: true
+                  properties:
+                    mode:
+                      type: string
+                      enum:
+                        - off
+                        - advisory
+                        - required
+                      description: "`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes."
+                    maxCases:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                      description: Most test cases in one run. Reads as 8 when unset.
+                    maxFixRounds:
+                      type: integer
+                      minimum: 0
+                      maximum: 10
+                      description: Most times failing cases go back to the session for a fix. Reads as 3 when unset.
+                    timeoutMinutes:
+                      type: integer
+                      minimum: 1
+                      maximum: 180
+                      description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
+                  description: Merged over the stored value; `null` clears it.
                 baseDrift:
                   type: object
                   nullable: true
