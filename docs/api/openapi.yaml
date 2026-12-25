@@ -16705,6 +16705,51 @@ components:
         - jwtAuthEnabled
         - logShipping
       description: Liveness + runtime info for the server.
+    HealthNotReadyResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - preview fixture seeding
+            - preview fixture failed
+        version:
+          type: string
+        gitHash:
+          type: string
+        uptime:
+          type: number
+        projects:
+          type: integer
+        agents:
+          type: integer
+        authRequired:
+          type: boolean
+        apiKeyAuthEnabled:
+          type: boolean
+        jwtAuthEnabled:
+          type: boolean
+        logShipping:
+          type: object
+          properties:
+            enabled:
+              type: boolean
+              description: True when AHLOG_TOKEN is configured and the server is shipping its own console logs to the Logs module. False means self log-shipping is disabled.
+          required:
+            - enabled
+          description: Self log-shipping status (server/log-shipper.ts). Boolean only — the ingest endpoint and token are never exposed, since /api/health is unauthenticated.
+      required:
+        - status
+        - version
+        - gitHash
+        - uptime
+        - projects
+        - agents
+        - authRequired
+        - apiKeyAuthEnabled
+        - jwtAuthEnabled
+        - logShipping
+      description: Runtime info while the preview fixture is not loaded.
     BrowseResponse:
       type: object
       properties:
@@ -60245,6 +60290,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Same payload while the preview fixture is not loaded. Only a Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` answers this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthNotReadyResponse"
   /api/server-logs:
     get:
       tags:

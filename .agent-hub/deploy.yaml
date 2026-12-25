@@ -33,6 +33,21 @@
 # --non-interactive mode. Set `EXPO_TOKEN` as a project secret before using it;
 # Apple submission credentials must also be configured for the EAS project.
 version: 1
+# What a PR environment boots: the production client and server
+# built from the commit, with the fixture data from server/preview-fixture. Sign
+# in as `admin@example.com` / `password`. No secrets: chat replies come from a
+# stand-in CLI.
+preview:
+  compose: docker-compose.preview.yml
+  service: app
+  port: 3051
+  # 503 until the fixture is loaded.
+  health: /api/health
+  health_timeout_minutes: 5
+  steps:
+    # A failed step prints the container logs; a health timeout does not.
+    - name: wait for fixture data
+      run: docker compose up -d --no-build --wait --wait-timeout 240
 environments:
   production:
     # Ungated: the release workflow dispatches as soon as the deploy is triggered.

@@ -73,7 +73,13 @@ export interface FixtureWikiPage {
 }
 
 export interface PreviewFixture {
-  project: { id: string; name: string; color: string; icon: string };
+  project: {
+    id: string;
+    name: string;
+    color: string;
+    icon: string;
+    commands: { install: string };
+  };
   agents: FixtureAgent[];
   epics: FixtureEpic[];
   cards: FixtureCard[];
@@ -82,7 +88,15 @@ export interface PreviewFixture {
 }
 
 export const PREVIEW_FIXTURE: PreviewFixture = {
-  project: { id: 'agent-hub', name: 'Agent Hub', color: '#6366F1', icon: '🛰️' },
+  project: {
+    id: 'agent-hub',
+    name: 'Agent Hub',
+    color: '#6366F1',
+    icon: '🛰️',
+    // The stand-in agent runs nothing, so opening a session must not start a
+    // full `npm run install:all` in its worktree.
+    commands: { install: 'true' },
+  },
   agents: [
     {
       key: 'dev',

@@ -68,6 +68,48 @@ RUN cd client && VITE_API_PORT="" \
     VITE_RELEASE_BUCKET_BASE="${VITE_RELEASE_BUCKET_BASE}" \
     npm run build
 
+# ─── Preview stage ──────────────────────────────────────────────────────────
+# Booted by docker-compose.preview.yml: the built client and server with fixture
+# data. Leaves out the agent CLIs, Chromium and scanners the runtime image
+# carries, so it builds fast from an empty cache and cannot run a real agent.
+FROM node:22-slim AS preview
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    git \
+    ripgrep \
+ && rm -rf /var/lib/apt/lists/*
+
+# `node` writes the database to /data and git metadata to /app.
+RUN install -d -o node -g node /app /data
+WORKDIR /app
+
+COPY --chown=node:node --from=build /app/node_modules ./node_modules
+COPY --chown=node:node --from=build /app/server ./server
+COPY --chown=node:node --from=build /app/shared ./shared
+COPY --chown=node:node --from=build /app/package.json ./
+COPY --chown=node:node --from=client-build /app/client/dist ./client/dist
+COPY --chown=node:node .gitignore ./
+
+USER node
+# The fixture project points at /app, and sessions branch worktrees from it. The
+# build context has no .git, so give it a history of one commit.
+RUN git config --global user.name 'Agent Hub Preview' \
+ && git config --global user.email 'preview@agent-hub.invalid' \
+ && git init -q -b main \
+ && git add -A \
+ && git commit -q -m 'Preview checkout'
+
+ENV NODE_ENV=production
+ENV AGENT_HUB_DATA_DIR=/data
+ENV AGENT_HUB_HOST=0.0.0.0
+# Otherwise /api/health reports the commit made above as the build.
+ENV AGENT_HUB_GIT_HASH=preview
+
+WORKDIR /app/server
+EXPOSE 3051
+CMD ["node_modules/.bin/tsx", "index.ts"]
+
 # ─── Runtime stage ───────────────────────────────────────────────────────────
 FROM node:22-slim AS runtime
 

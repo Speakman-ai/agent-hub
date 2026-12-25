@@ -1,0 +1,43 @@
+# Preview stack: the built Agent Hub (not the Vite dev server) with fixture data.
+# Booted from the `preview:` block in .agent-hub/deploy.yaml.
+#
+# Several of these can run on one machine, so: no `container_name`, no fixed
+# host ports, no top-level `name`, no `image` on the built service. Agent Hub
+# publishes the port itself. No bind mounts or volumes either: the source is in
+# the image and the database goes away with the container.
+#
+# Values here are literals on purpose. Do not add `${VAR}` pass-throughs or an
+# `env_file`; they are how a real credential would get in.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: preview
+    init: true
+    environment:
+      AGENT_HUB_PORT: '3051'
+      # Preview-only sign-in. AGENT_HUB_MODE=local would skip the login screen,
+      # but it refuses callers that are not on loopback, which is everyone here.
+      # An email, because the app stops other usernames at "Set your email".
+      AGENT_HUB_PREVIEW: '1'
+      AGENT_HUB_DEFAULT_USERNAME: admin@example.com
+      AGENT_HUB_DEFAULT_PASSWORD: password
+      AGENT_HUB_PREVIEW_FIXTURE: '1'
+      CLAUDE_BIN: /app/server/preview-fixture/fake-agent-cli.sh
+      # No Docker socket and no runner fleet in here.
+      AGENT_HUB_DISABLE_DOCKER_FEATURES: '1'
+      AGENT_HUB_PR_ENVIRONMENTS: 'off'
+    expose:
+      - '3051'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3051/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 3s
+      timeout: 5s
+      retries: 60

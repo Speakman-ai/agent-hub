@@ -10,32 +10,45 @@ const ErrorResponse = registerComponent(
   z.object({ error: z.string() }).openapi({ description: 'Error envelope for misc routes.' }),
 );
 
+const healthFields = {
+  version: z.string(),
+  gitHash: z.string(),
+  uptime: z.number(),
+  projects: z.number().int(),
+  agents: z.number().int(),
+  authRequired: z.boolean(),
+  apiKeyAuthEnabled: z.boolean(),
+  jwtAuthEnabled: z.boolean(),
+  logShipping: z
+    .object({
+      enabled: z.boolean().openapi({
+        description:
+          'True when AHLOG_TOKEN is configured and the server is shipping its own console logs to the Logs module. False means self log-shipping is disabled.',
+      }),
+    })
+    .openapi({
+      description:
+        'Self log-shipping status (server/log-shipper.ts). Boolean only — the ingest endpoint and token are never exposed, since /api/health is unauthenticated.',
+    }),
+};
+
 export const HealthResponseComponent = registerComponent(
   'HealthResponse',
   z
-    .object({
-      status: z.literal('ok'),
-      version: z.string(),
-      gitHash: z.string(),
-      uptime: z.number(),
-      projects: z.number().int(),
-      agents: z.number().int(),
-      authRequired: z.boolean(),
-      apiKeyAuthEnabled: z.boolean(),
-      jwtAuthEnabled: z.boolean(),
-      logShipping: z
-        .object({
-          enabled: z.boolean().openapi({
-            description:
-              'True when AHLOG_TOKEN is configured and the server is shipping its own console logs to the Logs module. False means self log-shipping is disabled.',
-          }),
-        })
-        .openapi({
-          description:
-            'Self log-shipping status (server/log-shipper.ts). Boolean only — the ingest endpoint and token are never exposed, since /api/health is unauthenticated.',
-        }),
-    })
+    .object({ status: z.literal('ok'), ...healthFields })
     .openapi({ description: 'Liveness + runtime info for the server.' }),
+);
+
+// Not `HealthResponseComponent.extend(...)`: that emits an allOf which also
+// requires status "ok", so no response could match it.
+export const HealthNotReadyResponseComponent = registerComponent(
+  'HealthNotReadyResponse',
+  z
+    .object({
+      status: z.enum(['preview fixture seeding', 'preview fixture failed']),
+      ...healthFields,
+    })
+    .openapi({ description: 'Runtime info while the preview fixture is not loaded.' }),
 );
 
 const ServerLogEntry = z
@@ -149,6 +162,11 @@ registerPath({
   summary: 'Liveness + runtime info',
   responses: {
     200: { description: 'Health payload.', content: jsonContent(HealthResponseComponent) },
+    503: {
+      description:
+        'Same payload while the preview fixture is not loaded. Only a Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` answers this.',
+      content: jsonContent(HealthNotReadyResponseComponent),
+    },
   },
 });
 
