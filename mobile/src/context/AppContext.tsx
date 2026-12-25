@@ -98,6 +98,8 @@ import { isWorkflowProject } from '../utils/project-mode';
 import { isSessionConsultModeEnabled } from '../utils/sessionDerivedState';
 import {
   selectSessionToActivate,
+  pendingSessionFor,
+  type PendingSession,
   deepLinkFetchId,
   upsertSessionRow,
 } from '../utils/sessionSelection';
@@ -541,9 +543,8 @@ export function AppProvider({ children }: any) {
   activeAgentIdRef.current = activeAgentId;
   // Track when a session was explicitly navigated to (e.g. from a handoff
   // "Open session" tap) so the agent-change sessions-load effect doesn't
-  // clobber it by defaulting to `data[0].id`. Mirror of the web client's
-  // `pendingSessionIdRef` in `client/src/App.jsx:187`.
-  const pendingSessionIdRef = useRef<any>(null);
+  // clobber it by defaulting to `data[0].id`.
+  const pendingSessionRef = useRef<PendingSession | null>(null);
   // Stack navigator bridge — populated by `App.js` via `registerNavigator`
   // once the `NavigationContainer` ref is ready. Used by the notification
   // response listener to open Kanban / Customer Issues from a cold- or warm-start
@@ -1668,12 +1669,15 @@ export function AppProvider({ children }: any) {
       if (!route) return;
       switch (route.kind) {
         case 'chat': {
-          // Stash the target session on `pendingSessionIdRef` before swapping
+          // Stash the target session on `pendingSessionRef` before swapping
           // `activeAgentId` so the sessions-load effect honors it (mirror of
           // `handleOpenHandoffSession`). When `agentId` is unknown (the
           // session wasn't in the loaded list) we still stash the pending id
           // — if the user ever lands on that agent the session will activate.
-          pendingSessionIdRef.current = route.sessionId;
+          pendingSessionRef.current = {
+            sessionId: route.sessionId,
+            agentId: route.agentId || null,
+          };
           if (route.agentId) {
             setActiveAgentId(route.agentId);
           }
@@ -1940,8 +1944,8 @@ export function AppProvider({ children }: any) {
     // cross-agent navigation (e.g. `handleOpenHandoffSession`) can't be
     // clobbered by the default `data[0].id` fallback when the list arrives.
     // Mirror of the web client's logic in `client/src/App.jsx:1277-1304`.
-    const targetSessionId = pendingSessionIdRef.current;
-    pendingSessionIdRef.current = null;
+    const targetSessionId = pendingSessionFor(pendingSessionRef.current, activeAgentId);
+    pendingSessionRef.current = null;
     // Guard against a stale async continuation: if the user switches agents
     // while the sessions list (or the deep-link fetch below) is in flight,
     // the resolved `.then` must not stomp state for the newer agent. Mirror
@@ -2146,14 +2150,14 @@ export function AppProvider({ children }: any) {
     };
   }, [activeSessionId]);
   // Navigate into a handoff's target session (invoked from HandoffCard).
-  // Stash the target on `pendingSessionIdRef` *before* flipping
+  // Stash the target on `pendingSessionRef` *before* flipping
   // `activeAgentId` so the sessions-load effect (which fires on the agent
   // change) honors it instead of clobbering it with `data[0].id`. We still
   // set `activeSessionId` optimistically so the UI swaps immediately; the
   // loader then confirms it once the session list arrives.
   const handleOpenHandoffSession = useCallback((targetAgentId: any, targetSessionId: any) => {
     if (!targetAgentId || !targetSessionId) return;
-    pendingSessionIdRef.current = targetSessionId;
+    pendingSessionRef.current = { sessionId: targetSessionId, agentId: targetAgentId };
     setActiveAgentId(targetAgentId);
     setActiveSessionId(targetSessionId);
   }, []);
@@ -2174,7 +2178,7 @@ export function AppProvider({ children }: any) {
       isCurrent: () => latest() && activeSessionIdRef.current === fromSessionId,
       activate: (stored) => {
         setSessions((prev: any) => upsertSessionRow(prev, stored));
-        pendingSessionIdRef.current = row.id;
+        pendingSessionRef.current = { sessionId: row.id, agentId: row.agent_id };
         setActiveAgentId(row.agent_id);
         setActiveSessionId(row.id);
       },
@@ -2321,7 +2325,7 @@ export function AppProvider({ children }: any) {
       // project's default Finalize automation. Matches the web client.
       const session = await api.createSession(agentId, undefined, options);
       if (agentId !== activeAgentId) {
-        pendingSessionIdRef.current = session.id;
+        pendingSessionRef.current = { sessionId: session.id, agentId };
         setActiveAgentId(agentId);
       }
       setSessions((prev: any) =>

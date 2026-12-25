@@ -297,7 +297,7 @@ export default function TopBar({ onOpenChatChannel }: TopBarProps = {}) {
             return;
           }
           // Reuse the handoff-open path: flips activeAgent + activeSession,
-          // stashing targetSessionId in pendingSessionIdRef so the sessions
+          // stashing targetSessionId in pendingSessionRef so the sessions
           // loader honors it instead of clobbering with data[0].id.
           if (typeof handleOpenHandoffSession === 'function') {
             handleOpenHandoffSession(session.agent_id, session.id);

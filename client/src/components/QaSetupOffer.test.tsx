@@ -99,4 +99,112 @@ describe('QaSetupOffer', () => {
     expect(screen.queryByRole('button', { name: 'Set up QA' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
   });
+
+  describe('while a choice for another project is being sent', () => {
+    let dismissed!: { resolve: () => void; reject: (error: Error) => void };
+    const reads: Record<string, (offer: string | null) => void> = {};
+    const answer = (projectId: string, offer: string | null) =>
+      act(async () => reads[projectId](offer));
+    const offered = () => screen.queryByTestId('qa-setup-offer') !== null;
+
+    /** Dismisses the offer of p1, which stays unanswered, and switches to p2. */
+    async function dismissAndSwitch() {
+      api.dismissQaSetupOffer.mockImplementation(
+        () => new Promise<void>((resolve, reject) => (dismissed = { resolve, reject })),
+      );
+      api.getQaSetupOffer.mockImplementation(
+        (id: string) => new Promise((resolve) => (reads[id] = (offer) => resolve({ offer }))),
+      );
+      const { rerender } = render(show('p1'));
+      await answer('p1', 'ready');
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+      rerender(show('p2'));
+      return rerender;
+    }
+
+    it('shows the offer of the next project when its read finishes first', async () => {
+      await dismissAndSwitch();
+      await answer('p2', 'ready');
+      expect(screen.getByRole('button', { name: 'Set up QA' })).toBeEnabled();
+      await act(async () => dismissed.resolve());
+      expect(offered()).toBe(true);
+      expect(onNothing).not.toHaveBeenCalled();
+    });
+
+    it('shows the offer of the next project when its read finishes last', async () => {
+      await dismissAndSwitch();
+      await act(async () => dismissed.resolve());
+      await answer('p2', 'ready');
+      expect(offered()).toBe(true);
+      expect(onNothing).not.toHaveBeenCalled();
+    });
+
+    it('keeps a failure off the next project, and offers again on the way back', async () => {
+      const rerender = await dismissAndSwitch();
+      await answer('p2', 'ready');
+      await act(async () => dismissed.reject(new Error('offline')));
+      expect(offered()).toBe(true);
+      expect(screen.queryByRole('alert')).toBeNull();
+      rerender(show('p1'));
+      await answer('p1', 'ready');
+      expect(offered()).toBe(true);
+    });
+
+    it.each([true, false])(
+      'hides the dismissed offer on the way back (next project read: %s)',
+      async (nextRead) => {
+        const rerender = await dismissAndSwitch();
+        if (nextRead) await answer('p2', 'ready');
+        rerender(show('p1'));
+        expect(offered()).toBe(false);
+        await answer('p1', 'ready');
+        expect(offered()).toBe(false);
+        await act(async () => dismissed.resolve());
+        expect(offered()).toBe(false);
+        expect(onNothing).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('ignores a read from before the dismissal that answers after it', async () => {
+      const rerender = await dismissAndSwitch();
+      rerender(show('p1'));
+      await act(async () => dismissed.resolve());
+      await answer('p1', 'ready');
+      expect(offered()).toBe(false);
+    });
+
+    it('offers again, with the reason, when it fails after the way back', async () => {
+      const rerender = await dismissAndSwitch();
+      rerender(show('p1'));
+      await answer('p1', 'ready');
+      await act(async () => dismissed.reject(new Error('offline')));
+      await answer('p1', 'ready');
+      expect(screen.getByRole('alert')).toHaveTextContent('offline');
+      expect(screen.getByRole('button', { name: 'Not now' })).toBeEnabled();
+    });
+
+    it('takes a choice for each project separately', async () => {
+      await dismissAndSwitch();
+      await answer('p2', 'ready');
+      const first = dismissed;
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+      expect(api.dismissQaSetupOffer).toHaveBeenLastCalledWith('p2');
+      await act(async () => first.resolve());
+      expect(screen.getByRole('button', { name: 'Not now' })).toBeDisabled();
+      await act(async () => dismissed.resolve());
+      expect(offered()).toBe(false);
+    });
+  });
+
+  it('does not leave the next project for a session started on the previous one', async () => {
+    let started!: (session: object) => void;
+    api.startQaSetup.mockReturnValue(new Promise((resolve) => (started = resolve)));
+    const { rerender } = render(show('p1'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up QA' }));
+    rerender(show('p2'));
+    await settled();
+    await act(async () => started({ sessionId: 's', agentId: 'a' }));
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Set up QA' })).toBeEnabled();
+  });
 });
