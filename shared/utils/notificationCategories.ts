@@ -192,6 +192,13 @@ export const NOTIFICATION_SECTIONS = [
         description: 'A deployment succeeded or failed, or a scheduled one was late or missed',
         defaults: QUIET,
       },
+      {
+        id: 'environment_cleanup',
+        label: 'Environment cleanup problems',
+        description: 'For admins: a QA or PR environment could not be cleaned up',
+        // Its machine ends it at its time limit anyway, so nobody needs waking up.
+        defaults: QUIET,
+      },
     ],
   },
   {

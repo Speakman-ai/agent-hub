@@ -20,6 +20,7 @@ export const SETTINGS_TAB_SCOPES = {
   github: 'hub',
   usage: 'hub',
   jobs: 'hub',
+  'running-environments': 'hub',
   backup: 'hub',
   logs: 'hub',
   orgs: 'computer',

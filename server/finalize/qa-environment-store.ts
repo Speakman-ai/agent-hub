@@ -24,7 +24,9 @@ export type QaEnvironmentStopReason =
   | 'run_missing'
   | 'session_archived'
   /** The process that ran its Finalize run is gone, and nothing resumes one. */
-  | 'hub_restarted';
+  | 'hub_restarted'
+  /** A person stopped it from the running environments page. QA must not replace it. */
+  | 'stopped_by_admin';
 
 /** Why an environment has no live owner any more. */
 export type QaEnvironmentOwnerGone = Extract<
@@ -69,6 +71,8 @@ export interface QaEnvironment {
   cleanupAttempts: number;
   cleanupNextAt: number | null;
   cleanupError: string | null;
+  /** When its teardown was first wanted. */
+  cleanupSince: number | null;
   createdAt: number;
   readyAt: number | null;
   settledAt: number | null;
@@ -104,7 +108,7 @@ const COLUMNS = `
   status, detail, upstream_host AS upstreamHost, upstream_port AS upstreamPort,
   stop_reason AS stopReason, deadline_at AS deadlineAt, cleanup,
   cleanup_attempts AS cleanupAttempts, cleanup_next_at AS cleanupNextAt,
-  cleanup_error AS cleanupError, created_at AS createdAt, ready_at AS readyAt,
+  cleanup_error AS cleanupError, cleanup_since AS cleanupSince, created_at AS createdAt, ready_at AS readyAt,
   settled_at AS settledAt, ports AS portsJson, cleaned_up_at AS cleanedUpAt,
   waiting_reason AS waitingReason, launched_at AS launchedAt`;
 
@@ -264,7 +268,7 @@ export function createQaEnvironmentStore(db: Database.Database) {
           `UPDATE finalize_qa_environments
               SET status = @status, detail = @detail, stop_reason = @reason,
                   settled_at = COALESCE(settled_at, @now),
-                  cleanup = 'pending', cleanup_next_at = @now
+                  cleanup = 'pending', cleanup_next_at = @now, cleanup_since = @now
             WHERE id = @id AND cleanup = 'none'`,
         )
         .run(args);

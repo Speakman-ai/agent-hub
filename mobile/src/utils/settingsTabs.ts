@@ -4,6 +4,10 @@ import {
   settingsTabScope,
   SETTINGS_TAB_SCOPES,
 } from '../../../shared/utils/settingsScopes';
+import {
+  RUNNING_ENVIRONMENTS_TAB,
+  RUNNING_ENVIRONMENTS_TITLE,
+} from '../../../shared/utils/runningEnvironments';
 /**
  * Settings tab list. Mirrors the web Settings page (`SettingsPage.tsx`
  * SETTINGS_TABS). Per-project items (agents, runners, secrets) live under each
@@ -23,6 +27,7 @@ export const SETTINGS_TABS = [
   { id: 'global-api-keys', label: 'Global API Keys' },
   { id: 'usage', label: 'Usage' },
   { id: 'jobs', label: 'Background Jobs' },
+  { id: RUNNING_ENVIRONMENTS_TAB, label: RUNNING_ENVIRONMENTS_TITLE },
   { id: 'backup', label: 'Backup' },
   { id: 'logs', label: 'Logs' },
 ] satisfies Array<{ id: keyof typeof SETTINGS_TAB_SCOPES; label: string }>;

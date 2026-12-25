@@ -247,6 +247,31 @@ export function markNotificationReadBySourceKey(
   return info.changes > 0;
 }
 
+/**
+ * Rewrite every user's row of an event that is over, and mark it read, so an
+ * inbox does not go on claiming a problem that is gone. Returns the rows that
+ * were still unread.
+ */
+export function settleNotificationsBySourceKey(
+  sourceKey: string,
+  text: { title: string; body: string },
+  now: Date = new Date(),
+): Array<{ id: string; userId: string }> {
+  const db = getOrgsDb();
+  return db.transaction(() => {
+    const unread = db
+      .prepare(
+        `SELECT id, user_id AS userId FROM notifications WHERE source_key = ? AND read_at IS NULL`,
+      )
+      .all(sourceKey) as Array<{ id: string; userId: string }>;
+    db.prepare(
+      `UPDATE notifications SET title = ?, body = ?, read_at = COALESCE(read_at, ?)
+        WHERE source_key = ?`,
+    ).run(text.title, text.body, now.toISOString(), sourceKey);
+    return unread;
+  })();
+}
+
 /** Unread rows whose source key starts with `prefix`, as `{ id, sourceKey }`. */
 export function listUnreadBySourcePrefix(
   userId: string,

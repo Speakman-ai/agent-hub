@@ -430,8 +430,10 @@ describe('stopping', () => {
       cleanupAttempts: 1,
       cleanupError: 'volume still present',
       cleanupNextAt: clock + cleanupBackoffMs(0),
+      cleanupSince: clock,
       cleanedUpAt: null,
     });
+    const since = clock;
     const teardowns = () => f.events.filter((e) => e === 'teardown').length;
     await svc.reconcile();
     expect(teardowns()).toBe(1);
@@ -444,6 +446,7 @@ describe('stopping', () => {
       cleanupAttempts: 2,
       cleanupError: 'docker is down',
       cleanupNextAt: clock + cleanupBackoffMs(1),
+      cleanupSince: since,
     });
 
     f.teardownError = null;

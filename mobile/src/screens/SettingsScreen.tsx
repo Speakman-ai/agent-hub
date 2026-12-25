@@ -47,6 +47,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import PushNotificationsSection from '../components/settings/PushNotificationsSection';
 import AccountSection from '../components/settings/AccountSection';
 import JobQueueSection from '../components/settings/JobQueueSection';
+import RunningEnvironmentsSection from '../components/settings/RunningEnvironmentsSection';
+import { RUNNING_ENVIRONMENTS_TAB } from '../../../shared/utils/runningEnvironments';
 import ServerLogsSection from '../components/settings/ServerLogsSection';
 import SmtpSettingsSection from '../components/settings/SmtpSettingsSection';
 import BrowserProfilesSection from '../components/settings/BrowserProfilesSection';
@@ -1689,6 +1691,9 @@ export default function SettingsScreen({ route, navigation }: any) {
           {tab === 'global-api-keys' && isAdminPlus && <GlobalApiKeysSection />}
           {tab === 'usage' && isAdminPlus && <UsageSection />}
           {tab === 'jobs' && isAdminPlus && <JobQueueSection />}
+          {tab === RUNNING_ENVIRONMENTS_TAB && isAdminPlus && (
+            <RunningEnvironmentsSection navigation={navigation} />
+          )}
           {tab === 'backup' && isAdminPlus && <ConfigBackupSection />}
           {tab === 'logs' && isAdminPlus && <ServerLogsSection />}
         </ScrollView>

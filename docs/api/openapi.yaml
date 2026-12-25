@@ -56,6 +56,8 @@ tags:
     description: Project-scoped automated jobs.
   - name: Jobs
     description: Host-wide background job queue admin surface.
+  - name: Environments
+    description: Running QA and pull request environments, for admins.
   - name: Admin
     description: Owner-only administrative endpoints.
 components:
@@ -16301,6 +16303,7 @@ components:
             support_ticket_created: *a3
             infra_alert: *a3
             deploy_outcome: *a3
+            environment_cleanup: *a3
             dm: *a3
             mention: *a3
           description: Category id → channel switches to change. Omitted categories and channels keep their current value.
@@ -16362,6 +16365,7 @@ components:
                     - support_ticket_created
                     - infra_alert
                     - deploy_outcome
+                    - environment_cleanup
                     - dm
                     - mention
             required:
@@ -16397,6 +16401,7 @@ components:
                   - support_ticket_created
                   - infra_alert
                   - deploy_outcome
+                  - environment_cleanup
                   - dm
                   - mention
               section:
@@ -21746,6 +21751,281 @@ components:
         - branch
         - session_id
       description: Instrumentation commit landed on the worktree branch.
+    RunningEnvironment:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - qa
+            - pr
+        id:
+          type: string
+        project:
+          oneOf:
+            - type: object
+              properties:
+                state:
+                  type: string
+                  enum:
+                    - known
+                id:
+                  type: string
+                name:
+                  type: string
+              required:
+                - state
+                - id
+                - name
+            - type: object
+              properties:
+                state:
+                  type: string
+                  enum:
+                    - gone
+                id:
+                  type: string
+              required:
+                - state
+                - id
+            - type: object
+              properties:
+                state:
+                  type: string
+                  enum:
+                    - hidden
+              required:
+                - state
+          description: "`hidden` when the caller has no access to the project, or it was removed; its commit, links and errors are then null."
+        runId:
+          type: string
+          nullable: true
+          description: "QA: the Finalize run."
+        session:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            agentId:
+              type: string
+          required:
+            - id
+            - agentId
+        prNumber:
+          type: integer
+          nullable: true
+        commit:
+          type: string
+          nullable: true
+          description: Short SHA.
+        runsOn:
+          type: string
+          enum:
+            - hub
+            - fleet
+        runner:
+          type: string
+          nullable: true
+          description: The fleet machine that took it.
+        status:
+          type: string
+        waitingReason:
+          type: string
+          nullable: true
+        createdAt:
+          type: number
+          description: Epoch ms, like every time here.
+        deadlineAt:
+          type: number
+          nullable: true
+          description: "When it ends by itself, or when one that waits gives up. Null: no limit."
+        cleanup:
+          type: object
+          nullable: true
+          properties:
+            attempts:
+              type: integer
+              description: Failed attempts so far.
+            since:
+              type: number
+            nextAt:
+              type: number
+              nullable: true
+            error:
+              type: string
+              nullable: true
+            stuck:
+              type: boolean
+              description: Long enough that admins are notified.
+          required:
+            - attempts
+            - since
+            - nextAt
+            - error
+            - stuck
+          description: Set while a wanted teardown is not confirmed.
+        canStop:
+          type: boolean
+      required:
+        - kind
+        - id
+        - project
+        - runId
+        - session
+        - prNumber
+        - commit
+        - runsOn
+        - runner
+        - status
+        - waitingReason
+        - createdAt
+        - deadlineAt
+        - cleanup
+        - canStop
+      description: A QA or PR environment that exists or may still exist.
+    EnvironmentSweepEntry:
+      type: object
+      properties:
+        outcome:
+          type: string
+          enum:
+            - removed
+            - failed
+            - kept
+        kind:
+          type: string
+          enum:
+            - local
+            - runner_job
+        owner:
+          type: object
+          nullable: true
+          properties:
+            kind:
+              type: string
+              nullable: true
+              enum:
+                - qa
+                - pr
+                - null
+            project:
+              oneOf:
+                - type: object
+                  properties:
+                    state:
+                      type: string
+                      enum:
+                        - known
+                    id:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                    - state
+                    - id
+                    - name
+                - type: object
+                  properties:
+                    state:
+                      type: string
+                      enum:
+                        - gone
+                    id:
+                      type: string
+                  required:
+                    - state
+                    - id
+                - type: object
+                  properties:
+                    state:
+                      type: string
+                      enum:
+                        - hidden
+                  required:
+                    - state
+                - nullable: true
+            prNumber:
+              type: integer
+              nullable: true
+            commit:
+              type: string
+              nullable: true
+            ref:
+              type: string
+              nullable: true
+          required:
+            - kind
+            - project
+            - prNumber
+            - commit
+            - ref
+          description: Null when no organization is known for it.
+        reason:
+          type: string
+        error:
+          type: string
+          nullable: true
+        attempts:
+          type: integer
+        at:
+          type: number
+      required:
+        - outcome
+        - kind
+        - owner
+        - reason
+        - error
+        - attempts
+        - at
+      description: What the leftover sweep did with one environment.
+    RunningEnvironments:
+      type: object
+      properties:
+        organization:
+          type: string
+        now:
+          type: number
+        environments:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunningEnvironment"
+        qaSlots:
+          type: object
+          properties:
+            used:
+              type: integer
+            perHub:
+              type: integer
+            perProject:
+              type: integer
+          required:
+            - used
+            - perHub
+            - perProject
+          description: QA environments counted over every organization.
+        sweep:
+          type: object
+          properties:
+            removed24h:
+              type: integer
+            removed7d:
+              type: integer
+            entries:
+              type: array
+              items:
+                $ref: "#/components/schemas/EnvironmentSweepEntry"
+          required:
+            - removed24h
+            - removed7d
+            - entries
+      required:
+        - organization
+        - now
+        - environments
+        - qaSlots
+        - sweep
+      description: The active organization's running environments.
     SecurityFinding:
       type: object
       properties:
@@ -76366,6 +76646,147 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RumWizardErrorResponse"
+  /api/running-environments:
+    get:
+      tags:
+        - Environments
+      summary: List running QA and PR environments (Admin)
+      description: Every environment of the active organization that is waiting, starting, running, or not confirmed removed, and what the leftover sweep did in the last 7 days.
+      responses:
+        "200":
+          description: The environments.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunningEnvironments"
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/running-environments/{kind}/{id}/stop:
+    post:
+      tags:
+        - Environments
+      summary: Stop one running environment (Admin)
+      description: "People only: agent credentials are refused. The teardown goes on in the background. One that has ended already gets its cleanup retried. A QA environment stopped during a Finalize run makes QA `not_verified` (`environment_stopped`) with no replacement."
+      parameters:
+        - schema:
+            type: string
+            enum:
+              - qa
+              - pr
+          required: true
+          name: kind
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: "`stopped` is false when it was gone already."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stopped:
+                    type: boolean
+                required:
+                  - stopped
+        "400":
+          description: Unknown kind.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or an agent credential.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such environment in this organization.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Its project no longer exists, so only its time limit can end it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: It could not be stopped.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/running-environments/stop-all-qa:
+    post:
+      tags:
+        - Environments
+      summary: Stop every QA environment of the organization (Admin)
+      description: "People only: agent credentials are refused. Includes the ones waiting for a slot. PR environments keep running."
+      responses:
+        "200":
+          description: How many were stopped.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stopped:
+                    type: integer
+                required:
+                  - stopped
+        "403":
+          description: Not an Admin, or an agent credential.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/sessions/{sessionId}/script-browser:
     post:
       summary: Start or reuse the session's script browser

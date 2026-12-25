@@ -44,7 +44,7 @@ describe('notification category catalog', () => {
       ],
       board: ['card_assigned_to_you', 'escalation', 'qa_attention'],
       support: ['support_ticket_created'],
-      infra: ['infra_alert', 'deploy_outcome'],
+      infra: ['infra_alert', 'deploy_outcome', 'environment_cleanup'],
       chat: ['dm', 'mention'],
     });
   });

@@ -371,6 +371,9 @@ describe('routeInboxNotification — bell inbox rows', () => {
   });
 
   it('opens infra alerts on the Alerts tab', () => {
+    expect(
+      notificationRouteToNavigation(routeInboxNotification(row('environment_cleanup', {}))),
+    ).toEqual({ screen: 'Settings', params: { tab: 'running-environments' } });
     expect(routeInboxNotification(row('infra_alert', { alertId: 'al1' }))).toEqual({
       kind: 'infra',
       projectId: 'p1',

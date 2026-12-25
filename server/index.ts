@@ -344,6 +344,7 @@ import { defaultOriginFor } from './desktop-runner/finalize-handoff.js';
 import { resolveFinalizeBaseBranchForCard } from './finalize/resolve-base-branch.js';
 import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.js';
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
+import createRunningEnvironmentsRoutes from './routes/running-environments.js';
 import createFinalizeQaSetupRoutes from './routes/finalize-qa-setup.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
 import createFinalizeCiConfigRoutes from './routes/finalize-ci-config.js';
@@ -707,6 +708,10 @@ import {
 } from './preview/preview-runtime-primitives.js';
 import { hubInstanceId } from './hub-instance-id.js';
 import { openOrgDatabases } from './org-databases.js';
+import {
+  ENVIRONMENT_CLEANUP_ALERTS_CRON,
+  createEnvironmentCleanupAlerts,
+} from './preview/environment-cleanup-alerts.js';
 import { ENVIRONMENT_REAPER_CRON, createEnvironmentReaper } from './preview/environment-reaper.js';
 import { createLocalEnvironmentRunner } from './preview/pr-environment-runner.js';
 import { runFinalizeReaper, FINALIZE_REAPER_CRON } from './finalize/finalize-reaper.js';
@@ -723,7 +728,15 @@ import {
 import { initLogsDb } from './logs/logs-db.js';
 import { startLogWriteQueue, flushLogWriteQueue } from './logs/log-write-queue.js';
 import { runLogRetentionReaper, LOG_RETENTION_REAPER_CRON } from './logs/log-retention-reaper.js';
-import { runNotificationsPrune, NOTIFICATIONS_PRUNE_CRON } from './notifications-store.js';
+import {
+  countUnreadNotifications,
+  runNotificationsPrune,
+  NOTIFICATIONS_PRUNE_CRON,
+} from './notifications-store.js';
+import {
+  handleBroadcastForNotifications,
+  listProjectViewerUserIds,
+} from './notification-fanout.js';
 import {
   REMINDERS_TICK_CRON,
   broadcastReminderUpdate,
@@ -2923,6 +2936,16 @@ const environmentReaper = createEnvironmentReaper({
   scale: () => void reconcileFleetCapacity(),
 });
 
+const environmentCleanupAlerts = createEnvironmentCleanupAlerts({
+  orgs: openOrgDatabases,
+  // Not a broadcast: the text is for the addressed admins, not for every client.
+  notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+  projectViewers: (id) => listProjectViewerUserIds(id, findProject),
+  projectName: (id) => findProject(id)?.name || id,
+  countUnread: countUnreadNotifications,
+  broadcast,
+});
+
 /** Remove QA and PR environments that have no live owner. */
 async function sweepEnvironments(): Promise<void> {
   await environmentReaper.sweep().catch((err: unknown) => {
@@ -3348,6 +3371,7 @@ app.use(createPullsNativeRoutes(routeDeps));
 app.use(createSessionHandoffRoutes(routeDeps));
 app.use(createPrEnvironmentShareRoutes(routeDeps));
 app.use(createPrEnvironmentSettingsRoutes(routeDeps));
+app.use(createRunningEnvironmentsRoutes(routeDeps));
 app.use(createPreviewSecretsRoutes(routeDeps));
 app.use(createProjectAwsRoutes(routeDeps));
 app.use(createInfraRoutes(routeDeps));
@@ -4866,6 +4890,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         .then(sweepEnvironments);
       cron.schedule(ENVIRONMENT_REAPER_CRON, () => void sweepEnvironments(), {
         name: 'environment-reaper',
+      });
+      cron.schedule(ENVIRONMENT_CLEANUP_ALERTS_CRON, () => void environmentCleanupAlerts.check(), {
+        name: 'environment-cleanup-alerts',
       });
     }
     // Re-trigger interrupted runs from scratch so a deploy/crash mid-Finalize is

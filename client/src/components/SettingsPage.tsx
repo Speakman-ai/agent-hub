@@ -28,6 +28,11 @@ import { hasRole, isLocalBundledDeployment } from '../utils/auth';
 import AgentAvatar from './AgentAvatar';
 import AccountSection, { OrganizationSection, PluginApiKeysSection } from './AccountSection';
 import JobQueueSection from './JobQueueSection';
+import RunningEnvironmentsSection from './RunningEnvironmentsSection';
+import {
+  RUNNING_ENVIRONMENTS_TAB,
+  RUNNING_ENVIRONMENTS_TITLE,
+} from '@shared/utils/runningEnvironments';
 import NotificationPreferencesSection from './NotificationPreferencesSection';
 import AppearanceSettings from './AppearanceSettings';
 import BrowserProfilesSection from './BrowserProfilesSection';
@@ -112,6 +117,7 @@ import {
   MessageSquare,
   BarChart3,
   Activity,
+  Boxes,
   HardDrive,
   Monitor,
   Cloud,
@@ -4591,6 +4597,8 @@ const SETTINGS_TABS = [
   // Host-wide background job queue admin surface — Admin/Owner-only (gated)
   // in `visibleSettingsTabs` below, same as the other operator tabs).
   { id: 'jobs', iconName: 'Activity', text: 'Background Jobs' },
+  // QA and PR environments of every project, next to the Hub's other machinery.
+  { id: RUNNING_ENVIRONMENTS_TAB, iconName: 'Boxes', text: RUNNING_ENVIRONMENTS_TITLE },
   { id: 'backup', iconName: 'HardDrive', text: 'Backup' },
   { id: 'logs', iconName: 'FileText', text: 'Logs' },
 ] satisfies Array<{
@@ -4611,6 +4619,7 @@ const SETTINGS_ICONS = {
   MessageSquare,
   BarChart3,
   Activity,
+  Boxes,
   HardDrive,
   FileText,
   FolderGit2,
@@ -4938,6 +4947,9 @@ export default function SettingsPage({
 
                   {tab === 'usage' && <UsageSection />}
                   {tab === 'jobs' && isAdminPlus && <JobQueueSection />}
+                  {tab === RUNNING_ENVIRONMENTS_TAB && isAdminPlus && (
+                    <RunningEnvironmentsSection />
+                  )}
                   {tab === 'backup' && (
                     <>
                       <InstanceBackupSection showToast={showToast} />

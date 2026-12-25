@@ -9,10 +9,12 @@
  * @typedef {{ kind: 'hubChat', channelId: string }} HubChatRoute
  * @typedef {{ kind: 'deployments', projectId: string }} DeploymentsRoute
  * @typedef {{ kind: 'reminders' }} RemindersRoute
+ * @typedef {{ kind: 'runningEnvironments' }} RunningEnvironmentsRoute
  * @typedef {{ kind: 'serverAgent' }} ServerAgentRoute
  * @typedef {{ kind: 'channel', channelId: string, messageId: string | null }} ChannelRoute
- * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | RemindersRoute | ServerAgentRoute} Route
+ * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
  */
+import { RUNNING_ENVIRONMENTS_TAB } from '../../../shared/utils/runningEnvironments';
 import type { InboxNotification } from '@shared/utils/notificationInbox';
 /**
  * @param {Record<string, unknown> | null | undefined} data
@@ -150,6 +152,8 @@ export function routeNotificationTap(data: any, ctx: any = {}) {
         typeof data.messageId === 'string' && data.messageId ? data.messageId : null;
       return { kind: 'channel' as const, channelId, messageId };
     }
+    case 'environment_cleanup':
+      return { kind: 'runningEnvironments' as const };
     case 'deploy_outcome': {
       const projectId = typeof data.projectId === 'string' ? data.projectId : null;
       if (!projectId) return null;
@@ -344,6 +348,8 @@ export function notificationRouteToNavigation(route: any) {
       return { screen: 'Hub', params: { tab: 'chat', channelId: route.channelId } };
     case 'deployments':
       return { screen: 'Deployments', params: { projectId: route.projectId } };
+    case 'runningEnvironments':
+      return { screen: 'Settings', params: { tab: RUNNING_ENVIRONMENTS_TAB } };
     case 'reminders':
       return { screen: 'Hub', params: { tab: 'reminders' } };
     case 'serverAgent':

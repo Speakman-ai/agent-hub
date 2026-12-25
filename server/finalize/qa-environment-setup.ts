@@ -99,12 +99,17 @@ export function initFinalizeQaEnvironments(deps: { broadcast: BroadcastFn }): vo
 }
 
 /** One limit for the whole Hub, so shared by every org's service. */
-const slots = createQaEnvironmentSlots({
-  live: () =>
-    [...services.values()].flatMap(({ orgId, store }) =>
-      store.listSlotHolders(Date.now() - SLOT_EXPIRY_MS).map((projectId) => ({ orgId, projectId })),
-    ),
-});
+const liveSlots = () =>
+  [...services.values()].flatMap(({ orgId, store }) =>
+    store.listSlotHolders(Date.now() - SLOT_EXPIRY_MS).map((projectId) => ({ orgId, projectId })),
+  );
+const slots = createQaEnvironmentSlots({ live: liveSlots });
+
+/** Slots taken on this Hub, over every org, and the limits. */
+export function qaEnvironmentSlotUsage(): { used: number; perHub: number; perProject: number } {
+  const { perHub, perProject } = slots.limits();
+  return { used: liveSlots().length, perHub, perProject };
+}
 
 function serviceOf(org: DbHandle, orgId: string): QaEnvironmentService {
   let entry = services.get(org.db);

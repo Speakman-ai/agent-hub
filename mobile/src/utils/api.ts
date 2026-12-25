@@ -1,4 +1,8 @@
 import type {
+  RunningEnvironmentKind,
+  RunningEnvironmentsWire,
+} from '../../../shared/utils/runningEnvironments';
+import type {
   SlackConnectionWire,
   SlackConversationWire,
   SlackDraftWire,
@@ -3027,6 +3031,14 @@ export const api = {
   retryJob: (id: any) =>
     fetchJSON(`/jobs/${id}/retry`, { method: 'POST', body: JSON.stringify({}) }),
   deleteJob: (id: any) => fetchJSON(`/jobs/${id}`, { method: 'DELETE' }),
+
+  // Running QA and PR environments (Admin)
+  getRunningEnvironments: (): Promise<RunningEnvironmentsWire> =>
+    fetchJSON('/running-environments'),
+  stopRunningEnvironment: (kind: RunningEnvironmentKind, id: string) =>
+    fetchJSON(`/running-environments/${kind}/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+  stopAllQaEnvironments: (): Promise<{ stopped: number }> =>
+    fetchJSON('/running-environments/stop-all-qa', { method: 'POST' }),
   getServerLogs: () => fetchJSON('/server-logs'),
   getMe: () => fetchJSON('/auth/me'),
   getUsers: () => fetchJSON('/auth/users'),

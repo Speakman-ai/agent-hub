@@ -178,6 +178,40 @@ features:
       - shared/utils/finalizeQaSettings.ts
       - shared/utils/browserTools.ts
 
+  - id: running-environments
+    name: Running environments
+    aliases:
+      [
+        live environments,
+        qa environments running,
+        stop all qa environments,
+        environment leaks,
+        cleanup failed,
+      ]
+    description: >-
+      Admin page listing every QA and pull request environment of the organization that runs, waits or is not confirmed
+      removed, with stop actions and what the leftover sweep removed lately. Admins get one notification when a cleanup
+      keeps failing. Separate from deployment environments and from the servers QA logs in to.
+    route: /#/settings%3Arunning-environments
+    steps:
+      - Click the Settings gear in the top bar
+      - Under "Hub admin", click "Running environments"
+      - Click "Stop" on one, or "Stop all QA environments", and confirm
+    proof:
+      - With nothing running it says "Nothing is running." and has no "Stop all QA environments" button
+      - Each environment shows QA or PR, its project, a link to its Finalize run or pull request, commit, state, age, time limit and where it runs
+      - Stop asks first and says what will happen; a stopped QA environment reads "Cleaning up", then disappears
+      - A cleanup that keeps failing shows the number of attempts, when it retries and the reason, with "Retry cleanup"
+      - '"Recent cleanups" shows how many leftovers were removed in the last 24 hours and 7 days, and why'
+      - The list updates by itself; people without the Admin role do not see the page
+    paths:
+      - client/src/components/RunningEnvironmentsSection.tsx
+      - mobile/src/components/settings/RunningEnvironmentsSection.tsx
+      - server/routes/running-environments*.ts
+      - server/preview/running-environments.ts
+      - server/preview/environment-cleanup-*.ts
+      - shared/utils/runningEnvironments.ts
+
   - id: top-bar
     name: Top bar (Hub | Chat | Code | Board | Repository, settings) and sidebar project pages
     aliases:

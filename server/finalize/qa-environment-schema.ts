@@ -8,6 +8,7 @@
  *   none    nothing has asked for a teardown yet
  *   pending teardown wanted, not confirmed (retried at `cleanup_next_at`)
  *   done    container, volume and checkout confirmed gone, or never created
+ * `cleanup_since` is when the teardown was first wanted.
  *
  * `waiting_reason` is set while the environment waits for a slot (see
  * qa-environment-slots.ts); nothing has been created for it then. `launched_at`
@@ -48,6 +49,7 @@ export const FINALIZE_QA_ENVIRONMENTS_SCHEMA = `
     cleanup_attempts INTEGER NOT NULL DEFAULT 0,
     cleanup_next_at  INTEGER,
     cleanup_error    TEXT,
+    cleanup_since    INTEGER,
     created_at       INTEGER NOT NULL,
     ready_at         INTEGER,
     settled_at       INTEGER,
@@ -77,5 +79,11 @@ export function migrateFinalizeQaEnvironmentsColumns(db: Database.Database): voi
   add('waiting_reason', 'TEXT');
   if (add('launched_at', 'INTEGER')) {
     db.exec('UPDATE finalize_qa_environments SET launched_at = created_at');
+  }
+  if (add('cleanup_since', 'INTEGER')) {
+    db.exec(
+      `UPDATE finalize_qa_environments SET cleanup_since = COALESCE(settled_at, created_at)
+        WHERE cleanup = 'pending'`,
+    );
   }
 }

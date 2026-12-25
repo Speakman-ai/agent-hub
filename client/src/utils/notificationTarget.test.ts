@@ -61,6 +61,13 @@ describe('notificationTarget', () => {
     ).toEqual({ kind: 'route', route: { view: 'kanban:acme', cardId: 'c9' } });
   });
 
+  it('opens Running environments for a cleanup problem', () => {
+    expect(notificationTarget(row({ category: 'environment_cleanup', data: {} }))).toEqual({
+      kind: 'route',
+      route: { view: 'settings:running-environments' },
+    });
+  });
+
   it('prefers the card over the PR for reviews, and falls back to the PR', () => {
     expect(
       notificationTarget(

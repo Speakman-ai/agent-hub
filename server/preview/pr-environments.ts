@@ -55,6 +55,10 @@ export interface PrEnvironmentRow {
   log_tail: string;
   cleanup_pending: number;
   cleanup_target: string | null;
+  /** Failed teardown attempts since `cleanup_since`; 0 once confirmed. */
+  cleanup_attempts: number;
+  cleanup_since: number | null;
+  cleanup_error: string | null;
   created_at: number;
   updated_at: number;
   ready_at: number | null;
@@ -235,6 +239,8 @@ export interface PrEnvironmentStore {
   ): PrEnvironmentRow;
   appendLog(id: string, lines: string[], now: number): void;
   recordHit(id: string, at: number): void;
+  /** Count a failed teardown attempt while one is pending. */
+  recordCleanupFailure(id: string, error: string): void;
 }
 
 function prepareStatements(db: Database.Database) {
@@ -264,22 +270,27 @@ function prepareStatements(db: Database.Database) {
     INSERT INTO pr_environments
       (id, project_id, source, pr_number, head_sha, head_branch, status, generation, url,
        runner_ref, error, stop_reason, log_tail, cleanup_pending, cleanup_target,
-       created_at, updated_at, ready_at, stopped_at, last_hit_at, renewed_at)
+       cleanup_attempts, cleanup_since, cleanup_error, created_at, updated_at, ready_at, stopped_at, last_hit_at, renewed_at)
     VALUES
       (@id, @project_id, @source, @pr_number, @head_sha, @head_branch, @status, @generation, @url,
        @runner_ref, @error, @stop_reason, @log_tail, @cleanup_pending, @cleanup_target,
-       @created_at, @updated_at, @ready_at, @stopped_at, @last_hit_at, @renewed_at)
+       @cleanup_attempts, @cleanup_since, @cleanup_error, @created_at, @updated_at, @ready_at, @stopped_at, @last_hit_at, @renewed_at)
   `),
     updateStmt: db.prepare(`
     UPDATE pr_environments SET
       head_sha = @head_sha, head_branch = @head_branch, status = @status,
       generation = @generation, url = @url, runner_ref = @runner_ref, error = @error,
       stop_reason = @stop_reason, log_tail = @log_tail, cleanup_pending = @cleanup_pending,
-      cleanup_target = @cleanup_target,
+      cleanup_target = @cleanup_target, cleanup_attempts = @cleanup_attempts,
+      cleanup_since = @cleanup_since, cleanup_error = @cleanup_error,
       updated_at = @updated_at,
       ready_at = @ready_at, stopped_at = @stopped_at, renewed_at = @renewed_at
     WHERE id = @id
   `),
+    cleanupFailureStmt: db.prepare(
+      `UPDATE pr_environments SET cleanup_attempts = cleanup_attempts + 1, cleanup_error = ?
+        WHERE id = ? AND cleanup_pending = 1`,
+    ),
     setLogStmt: db.prepare('UPDATE pr_environments SET log_tail = ?, updated_at = ? WHERE id = ?'),
   };
 }
@@ -318,8 +329,12 @@ export function createPrEnvironmentStore(db: Database.Database): PrEnvironmentSt
     recordHit(id, at) {
       st().setHitStmt.run(at, id);
     },
+    recordCleanupFailure(id, error) {
+      st().cleanupFailureStmt.run(error.slice(0, 2000), id);
+    },
     save(key, prev, next, now, opts) {
       const rebuilt = prev ? next.generation !== prev.generation : true;
+      const stillOwed = next.cleanupPending && prev?.cleanup_pending === 1 ? prev : null;
       const row: PrEnvironmentRow = {
         id: prev?.id ?? uuidv4(),
         project_id: key.projectId,
@@ -338,6 +353,9 @@ export function createPrEnvironmentStore(db: Database.Database): PrEnvironmentSt
         log_tail: rebuilt ? '[]' : (prev?.log_tail ?? '[]'),
         cleanup_pending: next.cleanupPending ? 1 : 0,
         cleanup_target: next.cleanupTarget ? JSON.stringify(next.cleanupTarget) : null,
+        cleanup_attempts: stillOwed?.cleanup_attempts ?? 0,
+        cleanup_since: next.cleanupPending ? (stillOwed?.cleanup_since ?? now) : null,
+        cleanup_error: stillOwed?.cleanup_error ?? null,
         created_at: prev?.created_at ?? now,
         updated_at: now,
         ready_at:
@@ -812,6 +830,7 @@ export function createPrEnvironmentService(deps: PrEnvironmentServiceDeps): PrEn
           `[pr-env] teardown failed for ${project.id} ${target.source}#${target.pr_number}: ${message}`,
         );
         applyById(project, saved.id, { type: 'teardown_failed', error: message });
+        deps.store.recordCleanupFailure(saved.id, message);
         // Retry on its own: the stack may still be running, and nothing else
         // is guaranteed to ask again (stop/close/start/registration).
         scheduleCatchUp(PR_TEARDOWN_RETRY_MS);
