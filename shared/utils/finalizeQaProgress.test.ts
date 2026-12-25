@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { FinalizeQaCaseOutcome, FinalizeQaOutcome } from './finalizeQa.js';
 import {
+  finalizeQaAttemptHeading,
+  finalizeQaAttemptsOf,
   finalizeQaRoundText,
   finalizeQaRoundView,
   isFinalizeQaNoteCoveredByRound,
@@ -209,6 +211,35 @@ describe('a finished round', () => {
     expect(finalizeQaRoundView(p)).toMatchObject({ quiet: true, stages: [] });
     expect(finalizeQaRoundText(p)).toBe('QA · round 1 · QA skipped. This project has no QA agent.');
     expect(summarizeFinalizeQa(p.outcome)).toBeNull();
+  });
+});
+
+describe('what QA saw', () => {
+  const attempt = (qaRunId: string, verdict: 'pass' | 'needs_change' | 'blocked' | null) => ({
+    qaRunId,
+    verdict,
+    actual: '',
+    notes: '',
+    evidence: null,
+    screenshots: [],
+  });
+
+  it('reads the judged tries of one case and names them when there are two', () => {
+    const attempts = [attempt('q1', 'needs_change'), attempt('q2', 'blocked')];
+    const cases = [
+      { number: 1, attempts },
+      { number: 2, attempts: [attempt('q1', 'pass'), attempt('q2', null)] },
+    ];
+    const response = { runId: 'run-1', runStatus: 'running', report: { cases } };
+    const two = finalizeQaAttemptsOf(response, 1);
+    expect([0, 1].map((i) => finalizeQaAttemptHeading(two, i))).toEqual([
+      'First try: failed',
+      'Second try: could not be checked',
+    ]);
+    const one = finalizeQaAttemptsOf(response, 2);
+    expect(one).toHaveLength(1);
+    expect(finalizeQaAttemptHeading(one, 0)).toBeNull();
+    expect(finalizeQaAttemptsOf({ ...response, report: null }, 1)).toEqual([]);
   });
 });
 

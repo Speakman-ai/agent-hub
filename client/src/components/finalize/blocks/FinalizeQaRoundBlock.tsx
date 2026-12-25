@@ -12,13 +12,17 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  FINALIZE_QA_TEXT,
+  finalizeQaAttemptHeading,
+  finalizeQaAttemptsOf,
   finalizeQaRoundView,
   parseFinalizeQaRoundMetadata,
+  type FinalizeQaAttemptWire,
   type FinalizeQaCaseView,
   type FinalizeQaProgress,
   type FinalizeQaTone,
 } from '@shared/utils/finalizeQaProgress';
-import { api, type FinalizeQaAttemptWire } from '../../../utils/api';
+import { api } from '../../../utils/api';
 import { relativeTime } from '../../../utils/time';
 import { QaScreenshotGallery } from '../../QaRunResults';
 import FinalizeQaBrowserView from '../FinalizeQaBrowserView';
@@ -142,7 +146,7 @@ export function FinalizeQaRound({
             data-testid="finalize-qa-watch-toggle"
           >
             {watching ? <EyeOff size={12} aria-hidden /> : <Eye size={12} aria-hidden />}
-            {watching ? 'Stop watching' : 'Watch live'}
+            {watching ? FINALIZE_QA_TEXT.stopWatching : FINALIZE_QA_TEXT.watch}
           </button>
         ) : null}
       </header>
@@ -179,7 +183,7 @@ export function FinalizeQaRound({
                     data-testid="finalize-qa-open-log"
                   >
                     <FileText size={11} className="mr-1 inline align-[-1px]" aria-hidden />
-                    View start log
+                    {FINALIZE_QA_TEXT.openLog}
                   </button>
                 ) : null}
                 {stage.detail ? (
@@ -254,16 +258,16 @@ function CaseRow({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId:
       </button>
       {open ? (
         <div id={bodyId} className="space-y-3 px-3 pb-3 pt-1 sm:pl-9">
-          <Field label="Steps" text={qaCase.steps} />
-          <Field label="Expected" text={qaCase.expected} />
+          <Field label={FINALIZE_QA_TEXT.steps} text={qaCase.steps} />
+          <Field label={FINALIZE_QA_TEXT.expected} text={qaCase.expected} />
           {qaCase.dispute ? (
             <div
               className="space-y-2 rounded border border-amber-800/40 bg-amber-950/20 p-2"
               data-testid="finalize-qa-dispute"
             >
-              <Field label="QA reported" text={qaCase.dispute.finding} />
-              <Field label="The agent disagreed" text={qaCase.dispute.reason} />
-              <Field label="QA, after testing again" text={qaCase.dispute.answer} />
+              <Field label={FINALIZE_QA_TEXT.disputeFinding} text={qaCase.dispute.finding} />
+              <Field label={FINALIZE_QA_TEXT.disputeReason} text={qaCase.dispute.reason} />
+              <Field label={FINALIZE_QA_TEXT.disputeAnswer} text={qaCase.dispute.answer} />
             </div>
           ) : null}
           {sessionId ? <Attempts qaCase={qaCase} sessionId={sessionId} /> : null}
@@ -288,8 +292,7 @@ function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId
       .getFinalizeQaRound(sessionId, qaRunId, { signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return;
-        const found = res.report?.cases.find((c) => c.number === qaCase.number);
-        setAttempts(found?.attempts.filter((a) => a.verdict !== null) ?? []);
+        setAttempts(finalizeQaAttemptsOf(res, qaCase.number));
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
@@ -298,12 +301,12 @@ function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId
   }, [sessionId, qaRunId, qaCase.number, judged.length]);
 
   if (!qaRunId) return null;
-  if (error) return <p className="text-xs text-amber-300">What QA saw could not be loaded.</p>;
+  if (error) return <p className="text-xs text-amber-300">{FINALIZE_QA_TEXT.evidenceFailed}</p>;
   if (!attempts) {
     return (
       <p className="flex items-center gap-2 text-xs text-slate-500">
         <Loader2 size={12} className="animate-spin" aria-hidden />
-        Loading what QA saw
+        {FINALIZE_QA_TEXT.evidenceLoading}
       </p>
     );
   }
@@ -313,20 +316,13 @@ function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId
         <AttemptDetail
           key={attempt.qaRunId}
           attempt={attempt}
-          heading={attempts.length > 1 ? (i === 0 ? 'First try' : 'Second try') : null}
+          heading={finalizeQaAttemptHeading(attempts, i)}
           sessionId={sessionId}
         />
       ))}
     </>
   );
 }
-
-const VERDICT_TEXT = {
-  pass: 'passed',
-  fail: 'failed',
-  needs_change: 'failed',
-  blocked: 'could not be checked',
-} as const;
 
 function AttemptDetail({
   attempt,
@@ -344,15 +340,19 @@ function AttemptDetail({
   );
   return (
     <div className="space-y-2" data-testid="finalize-qa-attempt">
-      {heading ? (
-        <p className="text-xs font-medium text-slate-300">
-          {heading}: {VERDICT_TEXT[attempt.verdict!]}
-        </p>
-      ) : null}
-      <Field label="Actual" text={attempt.actual} />
-      <Field label="Notes" text={attempt.notes} />
-      <Field label="Console errors" text={evidence?.consoleErrors.join('\n') ?? ''} mono />
-      <Field label="Failed requests" text={evidence?.failedRequests.join('\n') ?? ''} mono />
+      {heading ? <p className="text-xs font-medium text-slate-300">{heading}</p> : null}
+      <Field label={FINALIZE_QA_TEXT.actual} text={attempt.actual} />
+      <Field label={FINALIZE_QA_TEXT.notes} text={attempt.notes} />
+      <Field
+        label={FINALIZE_QA_TEXT.consoleErrors}
+        text={evidence?.consoleErrors.join('\n') ?? ''}
+        mono
+      />
+      <Field
+        label={FINALIZE_QA_TEXT.failedRequests}
+        text={evidence?.failedRequests.join('\n') ?? ''}
+        mono
+      />
       <QaScreenshotGallery
         sessionId={sessionId}
         screenshots={attempt.screenshots}

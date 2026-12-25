@@ -48,6 +48,7 @@ vi.mock('../components/VerificationEvidenceCard', () => ({
   SessionVerificationEvidenceCard: host('Evidence'),
 }));
 vi.mock('../components/FinalizeChecksCard', () => ({ default: host('FinalizeChecksCard') }));
+vi.mock('../components/FinalizeQaRound', () => ({ default: host('FinalizeQaRound') }));
 vi.mock('../components/ReviewerThreadsCard', () => ({ default: host('ReviewerThreadsCard') }));
 vi.mock('../hooks/useFinalizeRunPoll', () => ({
   useFinalizeRunPoll: () => ({ steps: [], run: null }),

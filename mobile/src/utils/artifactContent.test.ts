@@ -91,6 +91,16 @@ describe('shareArtifact', () => {
     );
   });
 
+  it('reads a file another route serves, in a copy of its own', async () => {
+    const contentPath = '/sessions/s1/finalize-qa/q1/screenshots/a1';
+    await shareArtifact('s1', { id: 'a1', filename: 'page.png', contentPath }, {}, deps);
+    expect(deps._spies.downloadAsync).toHaveBeenCalledWith(
+      `https://hub.test/api${contentPath}`,
+      'file:///cache/a1-page.png',
+      { headers: { Authorization: 'Bearer tok' } },
+    );
+  });
+
   it('throws on a non-2xx download and does not share', async () => {
     deps.fileSystem.downloadAsync = vi.fn().mockResolvedValue({ status: 404 });
     await expect(shareArtifact('s1', { id: 'a1', filename: 'x' }, {}, deps)).rejects.toThrow(

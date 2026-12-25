@@ -50,8 +50,13 @@ export async function downloadArtifactToCache(
 
   const FileSystem = deps.fileSystem || (await import('expo-file-system/legacy'));
   const cacheDir = deps.cacheDir ?? FileSystem.cacheDirectory ?? '';
-  const target = `${cacheDir}${safeCacheName(artifact?.filename, artifactId)}`;
-  const url = buildArtifactContentUrl(base, sessionId, artifactId, { download });
+  const name = safeCacheName(artifact?.filename, artifactId);
+  // A file served by another route names its path under the API base. Its name
+  // may repeat (the same screenshot on each try), so the id keeps copies apart.
+  const target = `${cacheDir}${artifact.contentPath ? `${artifactId}-${name}` : name}`;
+  const url = artifact.contentPath
+    ? `${base}${artifact.contentPath}`
+    : buildArtifactContentUrl(base, sessionId, artifactId, { download });
   const result = await FileSystem.downloadAsync(url, target, { headers: { ...getAuthHeaders() } });
   const status = result?.status ?? 0;
   if (status < 200 || status >= 300) {

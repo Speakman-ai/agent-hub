@@ -510,3 +510,67 @@ export function parseFinalizeQaSummary(value: unknown): FinalizeQaSummary | null
     ? s
     : null;
 }
+
+/** What QA saw on one try of a case, from `GET /api/sessions/:id/finalize-qa?qaRunId=`. */
+export interface FinalizeQaAttemptWire {
+  qaRunId: string;
+  verdict: FinalizeQaCaseAttempt['verdict'];
+  actual: string;
+  notes: string;
+  evidence: { consoleErrors: string[]; failedRequests: string[] } | null;
+  screenshots: Array<{ id: string; filename: string; contentType: string }>;
+}
+
+export interface FinalizeQaRoundResponse {
+  runId: string | null;
+  runStatus: string | null;
+  report: { cases: Array<{ number: number; attempts: FinalizeQaAttemptWire[] }> } | null;
+}
+
+/** The judged tries of one case, oldest first. */
+export function finalizeQaAttemptsOf(
+  response: FinalizeQaRoundResponse,
+  caseNumber: number,
+): FinalizeQaAttemptWire[] {
+  const found = response.report?.cases.find((c) => c.number === caseNumber);
+  return found?.attempts.filter((a) => a.verdict !== null) ?? [];
+}
+
+const ATTEMPT_VERDICT = {
+  pass: 'passed',
+  fail: 'failed',
+  needs_change: 'failed',
+  blocked: 'could not be checked',
+} as const;
+
+/** Names a try and its verdict. Null for the only one: the case's own label says it. */
+export function finalizeQaAttemptHeading(
+  attempts: ReadonlyArray<Pick<FinalizeQaAttemptWire, 'verdict'>>,
+  index: number,
+): string | null {
+  const verdict = attempts[index]?.verdict;
+  if (attempts.length < 2 || !verdict) return null;
+  return `${index === 0 ? 'First try' : 'Second try'}: ${ATTEMPT_VERDICT[verdict]}`;
+}
+
+/** The fixed words of a round's block. */
+export const FINALIZE_QA_TEXT = {
+  steps: 'Steps',
+  expected: 'Expected',
+  actual: 'Actual',
+  notes: 'Notes',
+  consoleErrors: 'Console errors',
+  failedRequests: 'Failed requests',
+  disputeFinding: 'QA reported',
+  disputeReason: 'The agent disagreed',
+  disputeAnswer: 'QA, after testing again',
+  evidenceLoading: 'Loading what QA saw',
+  evidenceFailed: 'What QA saw could not be loaded.',
+  openLog: 'View start log',
+  emptyLog: 'No output yet.',
+  watch: 'Watch live',
+  stopWatching: 'Stop watching',
+  watchWaiting: 'Waiting for the QA agent to open a page',
+  watchFrame: 'What the QA agent sees right now',
+  viewOnly: 'View only',
+} as const;

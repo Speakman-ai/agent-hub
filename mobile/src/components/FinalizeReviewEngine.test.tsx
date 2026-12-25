@@ -23,6 +23,7 @@ vi.mock('react-native', () => ({
 const startFinalizeRun = vi.fn(async () => ({}));
 const startFinalizeRunForSession = vi.fn(async () => ({}));
 vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
+vi.mock('./SessionArtifactViewerModal', () => ({ default: nativeHost('ArtifactViewer') }));
 vi.mock('../utils/api', () => ({
   api: { startFinalizeRun, startFinalizeRunForSession, startOnDemandReview: vi.fn() },
 }));

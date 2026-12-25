@@ -115,6 +115,11 @@ import {
 import { NOTIFICATION_WS_EVENTS } from '../utils/notificationInboxStore';
 import { APPROVAL_WS_EVENTS } from '@shared/utils/approvals';
 import { approvalEvents } from '../utils/approvalEvents';
+import { finalizeQaEvents } from '../utils/finalizeQaEvents';
+import {
+  FINALIZE_QA_PROGRESS_EVENT,
+  type FinalizeQaProgressEvent,
+} from '@shared/utils/finalizeQaProgress';
 import { chromeConnectEvents } from '../utils/chromeConnectEvents';
 import { CHROME_CONNECT_WS_EVENTS } from '@shared/utils/chromeConnect';
 import {
@@ -673,6 +678,10 @@ export function AppProvider({ children }: any) {
       }
       if (APPROVAL_WS_EVENTS.has(data.type)) {
         approvalEvents.emit(data);
+        return;
+      }
+      if (data.type === FINALIZE_QA_PROGRESS_EVENT) {
+        finalizeQaEvents.emit(data as FinalizeQaProgressEvent);
         return;
       }
       if (CHROME_CONNECT_WS_EVENTS.has(data.type)) {

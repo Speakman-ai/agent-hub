@@ -93,10 +93,13 @@ export const chatSession = {
 export async function loadChatScreen({
   components = {},
   app: appOverrides = {},
+  finalize = {},
 }: {
   /** Exports to replace, keyed by file name under `components/`. */
   components?: Record<string, ModuleExports>;
   app?: Record<string, unknown>;
+  /** Merged over the idle result of `useFinalizeRunPoll`. */
+  finalize?: Record<string, unknown>;
 } = {}) {
   const source = readFileSync(
     join(dirname(fileURLToPath(import.meta.url)), 'ChatScreen.tsx'),
@@ -135,7 +138,9 @@ export async function loadChatScreen({
       phase: null,
       phases: null,
       run: null,
+      qaProgress: null,
       refresh: vi.fn(),
+      ...finalize,
     }),
   }));
   vi.doMock('../hooks/useSessionCommittable', () => ({ useSessionCommittable: () => true }));

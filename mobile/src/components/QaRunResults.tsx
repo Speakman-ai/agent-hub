@@ -16,13 +16,16 @@ import {
 } from '../utils/qa';
 import SessionArtifactViewerModal from './SessionArtifactViewerModal';
 
+/** `contentPath`: where under the API base the image is, when not a session artifact. */
+export type GalleryScreenshot = QaScreenshot & { contentPath?: string };
+
 function ScreenshotThumb({
   sessionId,
   shot,
   onOpen,
 }: {
   sessionId: string;
-  shot: QaScreenshot;
+  shot: GalleryScreenshot;
   onOpen: (contentType: string) => void;
 }) {
   const [failed, setFailed] = useState(false);
@@ -33,7 +36,11 @@ function ScreenshotThumb({
   // too and fall back to the filename tile on error.
   const generic = isGenericArtifactType(shot.contentType);
   const isImage = artifactRenderKind(shot.contentType, shot.filename) === 'image' || generic;
-  const uri = base ? buildArtifactContentUrl(base, sessionId, shot.id) : '';
+  const uri = !base
+    ? ''
+    : shot.contentPath
+      ? `${base}${shot.contentPath}`
+      : buildArtifactContentUrl(base, sessionId, shot.id);
   // The viewer only needs a raster image type to pick its image renderer.
   const openType = generic && loaded ? 'image/png' : shot.contentType;
   return (
@@ -66,9 +73,9 @@ export function QaScreenshotGallery({
   screenshots,
 }: {
   sessionId: string | null;
-  screenshots: QaScreenshot[];
+  screenshots: GalleryScreenshot[];
 }) {
-  const [open, setOpen] = useState<QaScreenshot | null>(null);
+  const [open, setOpen] = useState<GalleryScreenshot | null>(null);
   if (!sessionId || screenshots.length === 0) return null;
   return (
     <>

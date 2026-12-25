@@ -33,6 +33,7 @@ import type {
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
+import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
   QaReleaseSweepSettingsInput,
@@ -2516,6 +2517,18 @@ export const api = {
   getFinalizeStepOutput: (projectId: string, runId: string, stepIndex: number) =>
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/finalize/${encodeURIComponent(runId)}/steps/${stepIndex}/output`,
+    ),
+  /** The round one QA run belongs to: every case with its evidence so far. */
+  getFinalizeQaRound: (sessionId: string, qaRunId: string): Promise<FinalizeQaRoundResponse> =>
+    fetchJSON(
+      `/sessions/${encodeURIComponent(sessionId)}/finalize-qa?qaRunId=${encodeURIComponent(qaRunId)}`,
+    ),
+  getFinalizeQaEnvironmentLog: (
+    sessionId: string,
+    environmentId: string,
+  ): Promise<{ status: string; detail: string | null; lines: string[] }> =>
+    fetchJSON(
+      `/sessions/${encodeURIComponent(sessionId)}/finalize-qa/environments/${encodeURIComponent(environmentId)}/log`,
     ),
   // Finalize Code Changes — `.agent-hub/ci.yaml` setup wizard. Spawns a
   // guided chat session loaded with the `finalize-setup` skill. Returns
