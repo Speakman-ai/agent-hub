@@ -7,7 +7,15 @@ import type {
   ManagedEnvironmentRunner,
 } from '../preview/pr-environment-runner.js';
 import type { Project } from '../types.js';
-import { FINALIZE_QA_ENVIRONMENTS_SCHEMA } from './qa-environment-schema.js';
+import {
+  FINALIZE_QA_ENVIRONMENTS_SCHEMA,
+  migrateFinalizeQaEnvironmentsColumns,
+} from './qa-environment-schema.js';
+import {
+  createQaEnvironmentSlots,
+  resolveQaEnvironmentLimits,
+  type QaEnvironmentLimits,
+} from './qa-environment-slots.js';
 import { createQaEnvironmentStore } from './qa-environment-store.js';
 import {
   QA_ENVIRONMENT_QUEUE_TIMEOUT_MS,
@@ -94,9 +102,11 @@ function fakeRunner(kind: 'local' | 'remote' = 'remote') {
 
 let db: Database.Database;
 let clock: number;
+let limits: QaEnvironmentLimits;
 
 beforeEach(() => {
   clock = 1_000_000;
+  limits = { perProject: 5, perHub: 20, waitMs: 30 * 60_000 };
   db = new Database(':memory:');
   db.exec(FINALIZE_QA_ENVIRONMENTS_SCHEMA);
   db.exec(`
@@ -108,11 +118,16 @@ beforeEach(() => {
 });
 
 function service(f: ReturnType<typeof fakeRunner>, over: Partial<QaEnvironmentServiceDeps> = {}) {
+  const store = createQaEnvironmentStore(db);
   return createQaEnvironmentService({
-    store: createQaEnvironmentStore(db),
+    store,
+    slots: createQaEnvironmentSlots({
+      live: () => store.listSlotHolders(clock).map((projectId) => ({ orgId: 'org-1', projectId })),
+      limits: () => limits,
+    }),
     runner: () => f.runner,
     resolvers: { preview: async () => PLAN },
-    orgId: () => 'org-1',
+    orgId: 'org-1',
     now: () => clock,
     pollMs: 1,
     launchSettleMs: 20,
@@ -514,6 +529,222 @@ describe('reconcile', () => {
     expect(after.events.filter((e) => e === 'teardown')).toHaveLength(2);
     // Torn down where it was started, whatever new environments would use.
     expect(new Set(kinds)).toEqual(new Set(['local']));
+  });
+});
+
+describe('limits on live environments', () => {
+  const start = (svc: ReturnType<typeof service>, attempt: number, over = {}) =>
+    svc.start(input({ attempt, ...over }));
+
+  it('waits its turn over the project limit, says why, and starts with a full deadline', async () => {
+    limits.perProject = 2;
+    const f = fakeRunner();
+    const svc = service(f);
+    const [a, b, c, d] = [
+      await start(svc, 1),
+      await start(svc, 2),
+      await start(svc, 3),
+      await start(svc, 4),
+    ];
+    expect([a, b].map((e) => e.waitingReason)).toEqual([null, null]);
+    for (const e of [c, d]) {
+      expect(e).toMatchObject({
+        status: 'pending',
+        launchedAt: null,
+        waitingReason:
+          'Waiting for a QA environment slot: this project already has 2 of at most 2.',
+      });
+    }
+    expect(f.started).toHaveLength(2);
+
+    clock += 20 * MIN;
+    await svc.stop(a.id);
+    expect(f.started).toHaveLength(3);
+    const lifetime = b.deadlineAt - b.createdAt;
+    expect(svc.get(c.id)).toMatchObject({
+      waitingReason: null,
+      launchedAt: clock,
+      deadlineAt: clock + lifetime,
+    });
+    expect(svc.get(d.id)?.waitingReason).toMatch(/2 of at most 2/);
+  });
+
+  it('counts an environment until its teardown is confirmed, or its time is up', async () => {
+    limits.perProject = 1;
+    const f = fakeRunner();
+    const svc = service(f);
+    const a = await start(svc, 1);
+    f.teardown = { confirmed: false, detail: 'still there' };
+    await svc.stop(a.id);
+    const b = await start(svc, 2);
+    expect(b.waitingReason).not.toBeNull();
+    limits.waitMs = Infinity;
+    clock = a.deadlineAt;
+    await svc.reconcile();
+    expect(svc.get(b.id)).toMatchObject({ waitingReason: null, launchedAt: clock });
+    expect(svc.get(a.id)?.cleanup).toBe('pending');
+  });
+
+  it('reports entering, changing and leaving the queue, each once', async () => {
+    limits = { ...limits, perProject: 1, perHub: 2 };
+    const f = fakeRunner();
+    const waits: Array<[string, string | null]> = [];
+    const svc = service(f, { onWait: (env, reason) => waits.push([env.id, reason]) });
+    const a = await start(svc, 1);
+    const p2 = await start(svc, 1, { headSha: SHA_2, project: { id: 'p2' } as Project });
+    const b = await start(svc, 2);
+    const c = await start(svc, 3);
+    await svc.status(b.id);
+    expect(waits.map(([id, r]) => [id, r?.match(/this project|Agent Hub/)?.[0]])).toEqual([
+      [b.id, 'this project'],
+      [c.id, 'this project'],
+    ]);
+    // The project's own slot frees up, but the Hub as a whole is now full.
+    limits.perHub = 1;
+    waits.length = 0;
+    await svc.stop(a.id);
+    expect(waits).toEqual([
+      [b.id, expect.stringContaining('Agent Hub already has 1 of at most 1')],
+      [c.id, expect.stringContaining('Agent Hub already has 1 of at most 1')],
+    ]);
+    waits.length = 0;
+    await svc.stop(c.id, 'cancelled');
+    await svc.stop(p2.id);
+    expect(waits).toEqual([
+      [c.id, null],
+      [b.id, null],
+    ]);
+  });
+
+  it('has a Hub-wide limit, and one project’s limit does not hold up another', async () => {
+    limits = { ...limits, perProject: 1, perHub: 2 };
+    const f = fakeRunner();
+    const svc = service(f);
+    const other = { project: { id: 'p2' } as Project };
+    await start(svc, 1);
+    const queued = await start(svc, 2);
+    const p2 = await start(svc, 3, other);
+    expect(queued.waitingReason).not.toBeNull();
+    expect(p2.waitingReason).toBeNull();
+    const p3 = await start(svc, 4, { project: { id: 'p3' } as Project });
+    expect(p3.waitingReason).toMatch(/Agent Hub already has 2 of at most 2/);
+  });
+
+  it('gives up as infrastructure when no slot comes free, having created nothing', async () => {
+    limits.perProject = 1;
+    const f = fakeRunner();
+    const svc = service(f);
+    await start(svc, 1);
+    const { id } = await start(svc, 2);
+    const waiting = svc.waitUntilSettled(id);
+    clock += 30 * MIN;
+    expect(await waiting).toMatchObject({
+      status: 'lost',
+      stopReason: 'infrastructure_lost',
+      detail: 'No QA environment slot was free within 30 minutes.',
+      cleanup: 'done',
+    });
+    expect(f.events).not.toContain('teardown');
+  });
+
+  it('does not start one whose wait was over before a slot came free, but does start the next', async () => {
+    limits.perProject = 1;
+    const f = fakeRunner();
+    const svc = service(f);
+    const a = await start(svc, 1);
+    const late = await start(svc, 2);
+    clock += 10 * MIN;
+    const next = await start(svc, 3);
+    clock += 20 * MIN;
+    // Nobody looked at the waiting one since its limit passed.
+    await svc.stop(a.id);
+    expect(svc.get(late.id)).toMatchObject({
+      status: 'lost',
+      stopReason: 'infrastructure_lost',
+      launchedAt: null,
+      cleanup: 'done',
+    });
+    expect(svc.get(next.id)).toMatchObject({ waitingReason: null, launchedAt: clock });
+    expect(f.started.map((r) => r.ref)).toEqual([a.runnerRef, next.runnerRef]);
+  });
+
+  it.each<[string, (svc: ReturnType<typeof service>, id: string, ac: AbortController) => unknown]>([
+    ['a stop', (svc, id) => svc.stop(id, 'cancelled')],
+    ['an abort', (_svc, _id, ac) => ac.abort()],
+  ])('%s while waiting ends it and leaves the queue', async (_name, end) => {
+    limits.perProject = 1;
+    const f = fakeRunner();
+    const svc = service(f);
+    const a = await start(svc, 1);
+    const ac = new AbortController();
+    const { id } = await start(svc, 2, { signal: ac.signal });
+    await end(svc, id, ac);
+    expect(svc.get(id)).toMatchObject({
+      status: 'stopped',
+      stopReason: 'cancelled',
+      cleanup: 'done',
+    });
+    await svc.stop(a.id);
+    expect(f.started).toHaveLength(1);
+  });
+
+  it('does not start one whose run ended while it waited', async () => {
+    limits.perProject = 1;
+    const f = fakeRunner();
+    const svc = service(f);
+    const a = await start(svc, 1);
+    const b = await start(svc, 2);
+    db.exec("UPDATE finalize_runs SET status = 'failed', ended_at = 5");
+    await svc.stop(a.id);
+    expect(svc.get(b.id)).toMatchObject({ stopReason: 'run_ended', cleanup: 'done' });
+    expect(f.started).toHaveLength(1);
+  });
+
+  it('reads its limits from the environment', () => {
+    expect(resolveQaEnvironmentLimits({})).toEqual({ perProject: 5, perHub: 20, waitMs: 30 * MIN });
+    expect(
+      resolveQaEnvironmentLimits({
+        AGENT_HUB_QA_ENV_MAX_PER_PROJECT: '2',
+        AGENT_HUB_QA_ENV_MAX_TOTAL: '0',
+        AGENT_HUB_QA_ENV_SLOT_WAIT_MINUTES: '5',
+      }),
+    ).toEqual({ perProject: 2, perHub: 20, waitMs: 5 * MIN });
+  });
+});
+
+it('gives the machine running it limits that need no Hub', async () => {
+  const f = fakeRunner();
+  const env = await service(f).start(input());
+  const { maxLifetimeMs, hubContactTimeoutMs } = f.started[0]!.spec;
+  // The Hub's deadline is the same time after the longest wait for a runner.
+  expect(maxLifetimeMs).toBe(env.deadlineAt - env.launchedAt! - QA_ENVIRONMENT_QUEUE_TIMEOUT_MS);
+  expect(hubContactTimeoutMs).toBe(10 * MIN);
+});
+
+it('ends what an earlier process started, although its run still looks active', async () => {
+  const before = fakeRunner();
+  const env = await ready(before, service(before));
+  const after = service(fakeRunner());
+  await after.reconcile();
+  expect(after.get(env.id)).toMatchObject({ stopReason: 'hub_restarted', cleanup: 'done' });
+});
+
+it('adds its columns to a database from before them', () => {
+  const old = new Database(':memory:');
+  old.exec(
+    FINALIZE_QA_ENVIRONMENTS_SCHEMA.replace(/^ +(waiting_reason|launched_at|ports) .*$/gm, ''),
+  );
+  old.exec(
+    `INSERT INTO finalize_qa_environments (id, run_id, project_id, org_id, head_sha, attempt,
+       source, runner_kind, runner_ref, status, deadline_at, created_at)
+     VALUES ('e', 'r', 'p', 'o', 'x', 1, 'preview', 'local', 'ref', 'ready', 9, 7)`,
+  );
+  migrateFinalizeQaEnvironmentsColumns(old);
+  migrateFinalizeQaEnvironmentsColumns(old);
+  expect(createQaEnvironmentStore(old).get('e')).toMatchObject({
+    waitingReason: null,
+    launchedAt: 7,
+    ports: [],
   });
 });
 

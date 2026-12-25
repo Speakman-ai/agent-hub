@@ -237,6 +237,30 @@ export function runnerJobCleanupEvidence(jobId: string): RunnerJobCleanupEvidenc
   return row ?? null;
 }
 
+export interface OpenEnvironmentJob {
+  id: string;
+  orgId: string;
+  runId: string;
+  enqueuedAt: number;
+  /** Null until a runner took it. */
+  claimedAt: number | null;
+  /** The limit its spec gives the runner, null when it carries none. */
+  maxLifetimeMs: number | null;
+}
+
+/** Environment jobs that wait for a runner or hold one, in every org. */
+export function listOpenEnvironmentJobs(): OpenEnvironmentJob[] {
+  return getOrgsDb()
+    .prepare(
+      `SELECT id, org_id AS orgId, run_id AS runId, enqueued_at AS enqueuedAt,
+              claimed_at AS claimedAt,
+              json_extract(spec_json, '$.environment.maxLifetimeMs') AS maxLifetimeMs
+         FROM runner_jobs
+        WHERE kind = 'environment' AND state IN ('queued','claimed','running')`,
+    )
+    .all() as OpenEnvironmentJob[];
+}
+
 /** Record that nothing of an environment job is left on its runner. */
 export function markRunnerJobCleanupConfirmed(jobId: string, now: number): void {
   getOrgsDb()

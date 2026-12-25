@@ -145,7 +145,7 @@ export const FinalizeRunComponent = registerComponent(
       pr_url: z.string().nullable(),
       phase_detail: z.string().nullable().optional().openapi({
         description:
-          "Raw JSON of what the current phase waits on (`{kind:'waiting_for_machine',machine,since,expiresAt}`, `{kind:'machine_hold_expired',machine}` or `{kind:'machine_automation_off',machine}`); `null` when nothing. Also sent parsed as `phase_detail` on `finalize_run_phase_changed`.",
+          "Raw JSON of what the current phase waits on (`{kind:'waiting_for_machine',machine,since,expiresAt}`, `{kind:'waiting_for_qa_environment',reason,since}`, `{kind:'machine_hold_expired',machine}` or `{kind:'machine_automation_off',machine}`); `null` when nothing. Also sent parsed as `phase_detail` on `finalize_run_phase_changed`.",
       }),
       test_selection: z.string().nullable().optional().openapi({
         description:

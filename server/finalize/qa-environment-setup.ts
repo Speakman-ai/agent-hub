@@ -4,10 +4,11 @@
  * single instance).
  */
 import type Database from 'better-sqlite3';
-import { getDb } from '../db.js';
+import { currentDbHandle, withDbHandle, type DbHandle } from '../db.js';
 import { DeployConfigError } from '../deploy/deploy-config-error.js';
 import { resolvePreviewSecretEnv } from '../deploy/deploy-preview-secrets.js';
-import { getActiveOrgId } from '../orgs.js';
+import { hubInstanceId } from '../hub-instance-id.js';
+import { openOrgDatabases, orgIdOfHandle } from '../org-databases.js';
 import {
   createLocalEnvironmentRunner,
   createRemoteEnvironmentRunner,
@@ -21,19 +22,24 @@ import {
   type QaEnvironmentPlanResolver,
   type QaEnvironmentService,
 } from './qa-environment.js';
+import type { BroadcastFn } from '../types.js';
+import { reportQaEnvironmentWait } from './machine-wait.js';
 import { resolveDevServerQaPlan } from './qa-dev-server-plan.js';
-import { createQaEnvironmentStore } from './qa-environment-store.js';
+import { createQaEnvironmentSlots } from './qa-environment-slots.js';
+import { createQaEnvironmentStore, type QaEnvironmentStore } from './qa-environment-store.js';
 import { resolveBundleStore, resolveRunnerBackendKind } from './runner-backend.js';
 
-/** Plan from the `preview:` stack: saved Deployments settings, else deploy.yaml at the commit. */
-export const resolvePreviewQaPlan: QaEnvironmentPlanResolver = async ({
-  project,
-  sourcePath,
-  headSha,
-}) => {
+/**
+ * Plan from the `preview:` stack: saved Deployments settings, else deploy.yaml
+ * at the commit. Settings and secrets are `org`'s, whichever org is active.
+ */
+export const resolvePreviewQaPlan = async (
+  org: DbHandle,
+  { project, sourcePath, headSha }: Parameters<QaEnvironmentPlanResolver>[0],
+): ReturnType<QaEnvironmentPlanResolver> => {
   const sha = headSha.slice(0, 12);
   try {
-    const preview = await readPreviewConfigAtSha(project, headSha, sourcePath);
+    const preview = await readPreviewConfigAtSha(project, headSha, sourcePath, org);
     if (!preview) throw new QaEnvironmentConfigError(`No \`preview:\` block at ${sha}.`);
     return {
       spec: {
@@ -41,7 +47,7 @@ export const resolvePreviewQaPlan: QaEnvironmentPlanResolver = async ({
         captureContainerLogs: true,
         verifyTeardown: true,
       },
-      env: resolvePreviewSecretEnv(preview, project.id),
+      env: withDbHandle(org, () => resolvePreviewSecretEnv(preview, project.id)),
     };
   } catch (err) {
     // Invalid YAML and unknown secret names; anything else is not the project's doing.
@@ -58,32 +64,103 @@ function runnerOf(kind = resolveRunnerBackendKind()): ManagedEnvironmentRunner {
     runner =
       kind === 'remote'
         ? createRemoteEnvironmentRunner({ store: resolveBundleStore() })
-        : createLocalEnvironmentRunner();
+        : createLocalEnvironmentRunner({ hubId: hubInstanceId });
     runners.set(kind, runner);
   }
   return runner;
 }
 
-const services = new Map<Database.Database, QaEnvironmentService>();
+/**
+ * How far past its deadline an unconfirmed environment still holds a slot. Its
+ * container ends itself within ten minutes of it.
+ */
+const SLOT_EXPIRY_MS = 15 * 60_000;
 
-/** The active org's service. Hold on to it for the length of a run: the active org can change. */
-export function finalizeQaEnvironments(): QaEnvironmentService {
-  const db = getDb();
-  let service = services.get(db);
-  if (!service) {
-    service = createQaEnvironmentService({
-      store: createQaEnvironmentStore(db),
-      runner: runnerOf,
-      resolvers: { preview: resolvePreviewQaPlan, dev_server: resolveDevServerQaPlan },
-      orgId: getActiveOrgId,
-    });
-    services.set(db, service);
-  }
-  return service;
+interface OrgEnvironments {
+  orgId: string;
+  store: QaEnvironmentStore;
+  service: QaEnvironmentService;
 }
 
-/** Reconcile the active org and every org used since this process started. */
+const services = new Map<Database.Database, OrgEnvironments>();
+
+let broadcast: BroadcastFn = () => {};
+
+/** Where a run's wait for an environment slot is announced. Call once at startup. */
+export function initFinalizeQaEnvironments(deps: { broadcast: BroadcastFn }): void {
+  broadcast = deps.broadcast;
+}
+
+/** One limit for the whole Hub, so shared by every org's service. */
+const slots = createQaEnvironmentSlots({
+  live: () =>
+    [...services.values()].flatMap(({ orgId, store }) =>
+      store.listSlotHolders(Date.now() - SLOT_EXPIRY_MS).map((projectId) => ({ orgId, projectId })),
+    ),
+});
+
+function serviceOf(org: DbHandle, orgId: string): QaEnvironmentService {
+  let entry = services.get(org.db);
+  if (!entry) {
+    const store = createQaEnvironmentStore(org.db);
+    entry = {
+      orgId,
+      store,
+      service: createQaEnvironmentService({
+        store,
+        runner: runnerOf,
+        resolvers: {
+          preview: (req) => resolvePreviewQaPlan(org, req),
+          // Reads its secrets before it first awaits.
+          dev_server: (req) => withDbHandle(org, () => resolveDevServerQaPlan(req)),
+        },
+        orgId,
+        slots,
+        onWait: (env, reason) =>
+          reportQaEnvironmentWait(
+            { stmts: org.stmts, broadcast: (event) => broadcast(event) },
+            env.runId,
+            reason === null ? null : { reason, since: env.createdAt },
+          ),
+      }),
+    };
+    services.set(org.db, entry);
+  }
+  return entry.service;
+}
+
+/**
+ * The service of the current database's org. It stays in that org for good, so
+ * hold on to it for the length of a run: the active org can change.
+ */
+export function finalizeQaEnvironments(): QaEnvironmentService {
+  const org = currentDbHandle();
+  return serviceOf(org, services.get(org.db)?.orgId ?? orgIdOfHandle(org));
+}
+
+/**
+ * Reconcile every org. A process that just started knows nothing yet, so the
+ * databases are the starting point, not what this process has used.
+ */
 export async function reconcileFinalizeQaEnvironments(): Promise<void> {
-  finalizeQaEnvironments();
-  await Promise.all([...services.values()].map((s) => s.reconcile()));
+  const orgs = openOrgDatabases();
+  // All of them first, so the Hub-wide limit counts every org's environments.
+  const all = orgs.flatMap(({ orgId, handle }) => {
+    if (!handle) return [];
+    try {
+      return [{ orgId, service: serviceOf(handle, orgId) }];
+    } catch (err) {
+      console.error(`[qa-env] org ${orgId} was skipped: ${(err as Error).message}`);
+      return [];
+    }
+  });
+  await Promise.all(
+    all.map(({ orgId, service }) =>
+      service
+        .reconcile()
+        .catch((err: unknown) =>
+          console.error(`[qa-env] reconcile of org ${orgId} failed: ${(err as Error).message}`),
+        ),
+    ),
+  );
 }

@@ -7,6 +7,7 @@
  *   POST /api/runners/jobs/:jobId/logs          stream stdout/stderr frames
  *   POST /api/runners/jobs/:jobId/step-result   report a step's exit code
  *   POST /api/runners/jobs/:jobId/finish        agent torn down
+ *   POST /api/runners/environments/cleaned      leftovers of dead agents were removed
  *   POST /api/runners/jobs/:jobId/environment   PR environment ready (host:port), failed, or lost
  *
  * Claim/poll are HTTP long-polls (held server-side, no busy client loop). A
@@ -695,6 +696,41 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
         return;
       }
       res.status(400).json({ error: "status must be 'ready', 'failed' or 'lost'" });
+    },
+  );
+
+  // An agent that is killed cannot confirm its teardown. The next agent on the
+  // host removes what it left and reports the jobs here, under its own id, so
+  // this is not limited to the claiming agent. It only accepts environment jobs
+  // the agent's scope covers, and all it can do is end them.
+  router.post(
+    '/api/runners/environments/cleaned',
+    requireAgent,
+    (req: RunnerReq, res: Response) => {
+      const jobIds = (req.body as { jobIds?: unknown } | undefined)?.jobIds;
+      if (!Array.isArray(jobIds) || jobIds.length > 1000) {
+        res.status(400).json({ error: 'jobIds (array of up to 1000 ids) required' });
+        return;
+      }
+      const { agentId, orgScope } = req.agent!;
+      touchAgent(agentId);
+      const now = Date.now();
+      for (const jobId of jobIds) {
+        if (typeof jobId !== 'string') continue;
+        const row = getOrgsDb()
+          .prepare('SELECT kind, org_id, claimed_by FROM runner_jobs WHERE id = ?')
+          .get(jobId) as { kind: string; org_id: string; claimed_by: string | null } | undefined;
+        if (row?.kind !== 'environment' || !row.claimed_by) continue;
+        if (orgScope !== 'shared' && row.org_id !== orgScope) continue;
+        reportRunnerJob({
+          jobId,
+          state: 'lost',
+          detail: 'the runner agent died; its environment was removed by the next one',
+          now,
+        });
+        markRunnerJobCleanupConfirmed(jobId, now);
+      }
+      res.status(204).end();
     },
   );
 

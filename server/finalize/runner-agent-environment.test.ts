@@ -12,6 +12,7 @@ import {
 } from './runner-agent-environment.js';
 import { ENVIRONMENT_GATEWAY_PORT } from './runner-environment.js';
 import type { RunnerJobWireSpec } from './runner-backend-remote.js';
+import { RunnerBringupTimeoutError } from './runner-agent.js';
 
 const SPEC: RunnerJobWireSpec = {
   orgId: 'o',
@@ -441,6 +442,202 @@ describe('runAgentEnvironment', () => {
     const res = await run(h);
     expect(res).toEqual({ ready: false, error: 'stopped' });
     expect(h.docker.stopContainer).toHaveBeenCalled();
+  });
+});
+
+describe('limits enforced without the Hub', () => {
+  const MIN = 60_000;
+  const limited = (limits: object, verify = true): RunnerJobWireSpec => ({
+    ...SPEC,
+    environment: { ...SPEC.environment!, ...limits, ...(verify ? { verifyTeardown: true } : {}) },
+  });
+  const quiet = () => vi.spyOn(console, 'error').mockImplementation(() => {});
+  /** A real container set, so "gone" means removed and not merely asked for. */
+  function hostOf(h: ReturnType<typeof harness>) {
+    const left = { container: false, checkout: false };
+    h.docker.startContainer = vi.fn(async () => {
+      left.container = left.checkout = true;
+    });
+    h.docker.stopContainer = vi.fn(async () => {
+      left.container = false;
+    });
+    h.docker.isRunning = async () => (left.container ? true : null);
+    h.docker.volumeExists = async () => left.container;
+    const clearJobWorktreeDest = async () => {
+      left.checkout = false;
+    };
+    return { left, clearJobWorktreeDest };
+  }
+
+  it('a Hub that never comes back: the stack goes after the contact limit', async () => {
+    quiet();
+    const h = harness();
+    const { left, clearJobWorktreeDest } = hostOf(h);
+    let clock = 0;
+    const protection = { set: vi.fn(async () => {}) };
+    h.transport.postFinish = vi.fn(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    void run(h, {
+      spec: limited({ hubContactTimeoutMs: 10 * MIN }),
+      monotonicNow: () => clock,
+      clearJobWorktreeDest,
+      cleanupRetryMs: 5,
+      protection,
+    });
+    await waitFor(() => h.reports.length > 0);
+    h.setHubDown(true);
+    const failed = h.heartbeats.length;
+    clock = 9 * MIN;
+    await waitFor(() => h.heartbeats.length > failed + 3);
+    expect(left.container).toBe(true);
+    clock = 20 * MIN;
+    await waitFor(() => !left.container && !left.checkout);
+    // The task may be scaled in although the Hub was never told.
+    await waitFor(() => protection.set.mock.lastCall?.[0 as never] === (false as never));
+    const calls = protection.set.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(protection.set.mock.calls.length).toBe(calls);
+  });
+
+  it('settles the job once the Hub is back, and is then free for other work', async () => {
+    quiet();
+    const h = harness();
+    let clock = 0;
+    let hubBack = false;
+    h.docker.isRunning = async () =>
+      (h.docker.stopContainer as ReturnType<typeof vi.fn>).mock.calls.length ? null : true;
+    h.transport.postFinish = vi.fn(async () => {
+      if (!hubBack) throw new Error('finish post failed: 503');
+    });
+    const done = run(h, {
+      spec: limited({ hubContactTimeoutMs: MIN }),
+      monotonicNow: () => clock,
+      cleanupRetryMs: 5,
+    });
+    await waitFor(() => h.reports.length > 0);
+    h.setHubDown(true);
+    // The heartbeat in flight may still count as contact.
+    await waitFor(() => h.heartbeats.at(-1) === 'error');
+    clock = 2 * MIN;
+    await waitFor(() => (h.transport.postFinish as ReturnType<typeof vi.fn>).mock.calls.length > 2);
+    hubBack = true;
+    h.setHubDown(false);
+    await expect(done).resolves.toMatchObject({
+      error: 'the runner had no answer from the Hub for 1 minutes',
+    });
+    expect(h.transport.postFinish).toHaveBeenLastCalledWith('job-1', expect.any(Number), null, {
+      cleanupConfirmed: true,
+    });
+  });
+
+  it('an error answer is not contact', async () => {
+    quiet();
+    const h = harness();
+    let clock = 0;
+    h.transport.heartbeat = async () => ({ gone: false, refused: true });
+    const done = run(h, {
+      spec: limited({ hubContactTimeoutMs: MIN }, false),
+      monotonicNow: () => clock,
+    });
+    await waitFor(() => h.reports.length > 0);
+    clock = MIN;
+    await expect(done).resolves.toMatchObject({ error: expect.stringContaining('no answer') });
+    expect(h.docker.stopContainer).toHaveBeenCalled();
+  });
+
+  it('ends a stack at its time limit although the Hub answers, and reports the loss', async () => {
+    quiet();
+    const h = harness();
+    const { left, clearJobWorktreeDest } = hostOf(h);
+    let clock = 0;
+    const done = run(h, {
+      spec: limited({ maxLifetimeMs: 120 * MIN }),
+      monotonicNow: () => clock,
+      clearJobWorktreeDest,
+    });
+    await waitFor(() => h.reports.length > 0);
+    clock = 120 * MIN;
+    await done;
+    expect(left).toEqual({ container: false, checkout: false });
+    const detail = 'the environment reached its time limit of 120 minutes';
+    expect(h.reports.at(-1)).toEqual({ status: 'lost', detail });
+    // The container's own limit comes ten minutes later.
+    expect(h.docker.startContainer).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      { labels: {}, maxLifetimeSeconds: 130 * 60 },
+    );
+  });
+
+  it('also during bring-up', async () => {
+    quiet();
+    let clock = 0;
+    const h = harness({
+      onExec: (cmd) => {
+        if (cmd.startsWith('curl')) {
+          clock = 5 * MIN;
+          return 0;
+        }
+        return undefined;
+      },
+    });
+    const res = await run(h, {
+      spec: limited({ maxLifetimeMs: 5 * MIN }, false),
+      monotonicNow: () => clock,
+      sleep: () => new Promise((r) => setTimeout(r, 2)),
+    });
+    expect(res).toMatchObject({ ready: false, error: expect.stringContaining('time limit') });
+    expect(h.docker.stopContainer).toHaveBeenCalled();
+  });
+
+  it('gives up on a step it cannot interrupt, cleans up, and recycles the agent', async () => {
+    quiet();
+    const h = harness();
+    h.docker.startContainer = () => new Promise(() => {});
+    let clock = 0;
+    const done = run(h, {
+      spec: limited({ maxLifetimeMs: MIN }, false),
+      monotonicNow: () => clock,
+      stuckStepGraceMs: 5,
+    });
+    done.catch(() => {});
+    await waitFor(() => h.heartbeats.length > 0);
+    clock = MIN;
+    await expect(done).rejects.toBeInstanceOf(RunnerBringupTimeoutError);
+    expect(h.docker.stopContainer).toHaveBeenCalled();
+  });
+
+  it('removes the container of a start that failed', async () => {
+    const h = harness();
+    h.docker.startContainer = async () => {
+      throw new Error('inner dockerd not ready');
+    };
+    await expect(run(h)).rejects.toThrow('inner dockerd');
+    expect(h.docker.stopContainer).toHaveBeenCalledWith('prenv-prenv-env1-abc');
+  });
+
+  it('hands the confirmation on when its token has expired', async () => {
+    const h = harness();
+    h.docker.isRunning = async () =>
+      (h.docker.stopContainer as ReturnType<typeof vi.fn>).mock.calls.length ? null : true;
+    h.transport.postFinish = vi.fn(async () => {
+      throw new Error('finish post failed: 401');
+    });
+    const leftovers = {
+      labels: () => ({ a: 'b' }),
+      claimCheckout: vi.fn(async () => {}),
+      releaseCheckout: vi.fn(async () => {}),
+      owesReport: vi.fn(),
+    };
+    const done = run(h, { spec: limited({}), leftovers });
+    await waitFor(() => h.reports.length > 0);
+    h.stop();
+    await done;
+    expect(leftovers.claimCheckout).toHaveBeenCalledWith('job-1');
+    expect(leftovers.releaseCheckout).toHaveBeenCalled();
+    expect(leftovers.owesReport).toHaveBeenCalledWith('job-1');
   });
 });
 

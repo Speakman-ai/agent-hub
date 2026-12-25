@@ -310,6 +310,7 @@ import { failStuckWorkflowRunsOnBoot } from './workflow-runner.js';
 import { failStuckFinalizeRunsOnBoot } from './finalize/boot-recovery.js';
 import {
   finalizeQaEnvironments,
+  initFinalizeQaEnvironments,
   reconcileFinalizeQaEnvironments,
 } from './finalize/qa-environment-setup.js';
 import { heldFinalizeTurnPhaseDetail } from './finalize/machine-wait.js';
@@ -359,7 +360,7 @@ import { runChannelDigestTick } from './hub-chat-digests.js';
 import createReleaseNotificationSettingsRoutes from './routes/release-notification-settings.js';
 import createRunnerRoutes from './finalize/runner-routes.js';
 import { recordJobResourceSummary } from './finalize/metrics.js';
-import { startFleetScaler } from './finalize/runner-fleet-scaler.js';
+import { reconcileFleetCapacity, startFleetScaler } from './finalize/runner-fleet-scaler.js';
 import createInstanceBackupRoutes from './routes/instance-backup.js';
 import createIosBuildRoutes from './routes/ios-builds.js';
 import { initIosBuildEngine } from './ios-build-engine.js';
@@ -380,7 +381,7 @@ import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
 import createQaRoutes from './routes/qa.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
-import { initQaEnvironmentRuns, reconcileQaEnvironmentRunsOnBoot } from './qa-environment-runs.js';
+import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
 import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
 import createQaReleaseSweepRoutes from './routes/qa-release-sweeps.js';
 import {
@@ -699,6 +700,10 @@ import {
   PREVIEW_REAPER_CRON,
   parseNonNegativeIntEnv,
 } from './preview/preview-runtime-primitives.js';
+import { hubInstanceId } from './hub-instance-id.js';
+import { openOrgDatabases } from './org-databases.js';
+import { ENVIRONMENT_REAPER_CRON, createEnvironmentReaper } from './preview/environment-reaper.js';
+import { createLocalEnvironmentRunner } from './preview/pr-environment-runner.js';
 import { runFinalizeReaper, FINALIZE_REAPER_CRON } from './finalize/finalize-reaper.js';
 import {
   reapFinalizeSourceCheckouts,
@@ -2901,6 +2906,23 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   });
 }
 
+initFinalizeQaEnvironments({ broadcast });
+
+const environmentReaper = createEnvironmentReaper({
+  hubId: hubInstanceId,
+  orgs: openOrgDatabases,
+  run: resolveDockerAvailability().enabled ? runDockerCommand : null,
+  teardown: (ref) => createLocalEnvironmentRunner({ hubId: hubInstanceId }).teardown(ref),
+  scale: () => void reconcileFleetCapacity(),
+});
+
+/** Remove QA and PR environments that have no live owner. */
+async function sweepEnvironments(): Promise<void> {
+  await environmentReaper.sweep().catch((err: unknown) => {
+    console.warn('[env-reaper] sweep failed:', (err as Error).message);
+  });
+}
+
 /** Not awaited by the archive: a teardown that is not confirmed is retried by the reconcile tick. */
 function stopQaEnvironmentsOfSession(sessionId: string): void {
   void finalizeQaEnvironments()
@@ -4824,9 +4846,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // After the sweep above ended the interrupted runs, so their QA
     // environments are stopped now rather than on the first tick.
     if (process.env.NODE_ENV !== 'test') {
-      void reconcileFinalizeQaEnvironments().catch((e) =>
-        console.error('[qa-env] boot reconcile', (e as Error).message),
-      );
+      void reconcileFinalizeQaEnvironments()
+        .catch((e) => console.error('[qa-env] boot reconcile', (e as Error).message))
+        .then(sweepEnvironments);
+      cron.schedule(ENVIRONMENT_REAPER_CRON, () => void sweepEnvironments(), {
+        name: 'environment-reaper',
+      });
     }
     // Re-trigger interrupted runs from scratch so a deploy/crash mid-Finalize is
     // non-destructive. Guarded out of tests (kicks off real git + orchestrators)
@@ -4907,11 +4932,17 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       } catch (e) {
         console.error('[qa] release sweep boot reconcile', (e as Error).message);
       }
-      try {
-        reconcileQaEnvironmentRunsOnBoot(routeDeps);
-      } catch (e) {
-        console.error('[qa] environment run boot reconcile', (e as Error).message);
-      }
+      const recoverQaEnvironmentRuns = createQaEnvironmentRunRecovery(routeDeps);
+      const recoverTick = () => {
+        try {
+          recoverQaEnvironmentRuns();
+        } catch (e) {
+          console.error('[qa] environment run boot reconcile', (e as Error).message);
+        }
+      };
+      recoverTick();
+      // Orgs whose database could not be read at boot are tried again.
+      cron.schedule(FINALIZE_REAPER_CRON, recoverTick, { name: 'qa-environment-run-recovery' });
       void sweepAllQaAutoRerun(routeDeps).catch((e) =>
         console.error('[qa] auto-rerun boot sweep', (e as Error).message),
       );

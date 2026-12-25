@@ -39,6 +39,12 @@ import {
   runAgentDesktop,
   type DesktopTransport,
 } from './runner-agent-desktop.js';
+import { runDockerCommand } from '../preview/docker-run.js';
+import {
+  createAgentLeftovers,
+  createWorkspaceLock,
+  type AgentPreparation,
+} from './runner-agent-leftovers.js';
 import { LocalDirBundleStore, materializeWorktree, type BundleStore } from './worktree-bundle.js';
 import {
   ecsTaskProtection,
@@ -68,6 +74,8 @@ export type AgentPollResult = RunnerDirective | { type: 'idle' } | { type: 'gone
 
 export interface HeartbeatResult {
   gone: boolean;
+  /** The Hub, or something in front of it, answered with an error. */
+  refused?: boolean;
 }
 
 export interface AgentTransport {
@@ -112,6 +120,14 @@ export interface AgentTransport {
    * Telemetry only: callers ignore failures (an older Hub answers 404).
    */
   postBringup?(jobId: string, timings: AgentBringupTimings): Promise<void>;
+}
+
+/** The Hub does not accept this agent's token (expired, or signed with another secret). */
+export class AgentTokenRejectedError extends Error {
+  constructor(what: string) {
+    super(`${what} failed: 401`);
+    this.name = 'AgentTokenRejectedError';
+  }
 }
 
 export interface AgentDocker {
@@ -933,10 +949,33 @@ export function runExecStepChild(args: {
 /** A desktop home can be large; bound the transfer, not the first byte. */
 const DESKTOP_HOME_TRANSFER_TIMEOUT_MS = 30 * 60_000;
 
-export function httpTransport(hubUrl: string, token: string): AgentTransport & DesktopTransport {
+export type HttpAgentTransport = AgentTransport &
+  DesktopTransport & {
+    /** Use the token of a new registration from now on. */
+    setToken(token: string): void;
+    /** Report environment jobs that left nothing on this host. Throws unless accepted. */
+    postEnvironmentsCleaned(jobIds: string[]): Promise<void>;
+  };
+
+export function httpTransport(hubUrl: string, token: string): HttpAgentTransport {
   const base = hubUrl.replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${token}`, 'content-type': 'application/json' };
   return {
+    setToken(next) {
+      auth.Authorization = `Bearer ${next}`;
+    },
+    async postEnvironmentsCleaned(jobIds) {
+      const res = await fetch(`${base}/api/runners/environments/cleaned`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ jobIds }),
+        signal: AbortSignal.timeout(CRITICAL_POST_TIMEOUT_MS),
+      });
+      // 404: this Hub is older than the route and has no use for the report.
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`environments cleaned post failed: ${res.status}`);
+      }
+    },
     async claim() {
       const res = await fetch(`${base}/api/runners/claim`, {
         method: 'POST',
@@ -944,6 +983,7 @@ export function httpTransport(hubUrl: string, token: string): AgentTransport & D
         body: '{}',
       });
       if (res.status === 204) return null;
+      if (res.status === 401) throw new AgentTokenRejectedError('claim');
       if (!res.ok) throw new Error(`claim failed: ${res.status}`);
       return (await res.json()) as { jobId: string; spec: RunnerJobWireSpec };
     },
@@ -1009,7 +1049,8 @@ export function httpTransport(hubUrl: string, token: string): AgentTransport & D
         headers: auth,
         body: JSON.stringify(spotInterruption ? { spotInterruption: true } : {}),
       });
-      return { gone: res.status === 410 };
+      if (res.status === 410) return { gone: true };
+      return res.ok ? { gone: false } : { gone: false, refused: true };
     },
     async postEnvironment(jobId, report) {
       const res = await fetch(`${base}/api/runners/jobs/${jobId}/environment`, {
@@ -1277,12 +1318,24 @@ export async function runAgentClaimLoop(args: {
   runJob: (job: { jobId: string; spec: RunnerJobWireSpec }) => Promise<unknown>;
   isDraining?: () => Promise<boolean>;
   pauseAfterClaimError?: () => Promise<void>;
+  /**
+   * Runs before every claim, while the agent holds no job. Nothing is claimed
+   * until it reports ready. Must not throw.
+   */
+  beforeClaim?: () => Promise<AgentPreparation>;
+  /** Wait before asking an agent that was not ready again. */
+  pauseUntilReady?: () => Promise<void>;
+  /** Get a new token after the Hub rejected this one. */
+  reregister?: () => Promise<void>;
   /** Aborted when the task is being stopped (SIGTERM from an ECS scale-in or deploy). */
   shutdown?: AbortSignal;
 }): Promise<void> {
   const isDraining = args.isDraining ?? agentIsDraining;
   const pauseAfterClaimError =
     args.pauseAfterClaimError ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 2_000)));
+  const pauseUntilReady =
+    args.pauseUntilReady ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 5_000)));
+  let notReady: string | null = null;
   for (;;) {
     if (args.shutdown?.aborted) {
       console.log('[runner-agent] shutting down; not claiming new work');
@@ -1299,11 +1352,32 @@ export async function runAgentClaimLoop(args: {
       );
       return;
     }
+    const prepared = (await args.beforeClaim?.()) ?? { ready: true };
+    if (!prepared.ready) {
+      if (prepared.reason !== notReady) {
+        console.error(`[runner-agent] not claiming work: ${prepared.reason}`);
+      }
+      notReady = prepared.reason;
+      await pauseUntilReady();
+      continue;
+    }
+    if (notReady) console.log('[runner-agent] workspace is ready; claiming work again');
+    notReady = null;
     let claimed: { jobId: string; spec: RunnerJobWireSpec } | null = null;
     try {
       claimed = await args.transport.claim();
     } catch (err) {
       console.error(`[runner-agent] claim error: ${(err as Error).message}`);
+      if (err instanceof AgentTokenRejectedError && args.reregister) {
+        // Tokens last a day, and a job can hold an agent for longer. Without a
+        // new one this agent could never take work again.
+        await args
+          .reregister()
+          .then(() => console.log('[runner-agent] registered again'))
+          .catch((e: unknown) =>
+            console.error(`[runner-agent] registering again failed: ${(e as Error).message}`),
+          );
+      }
       await pauseAfterClaimError();
       continue;
     }
@@ -1352,7 +1426,8 @@ export async function runAgentMain(): Promise<void> {
   const capabilities = native
     ? []
     : [ENVIRONMENT_CAPABILITY, DEV_SERVER_ENVIRONMENT_CAPABILITY, DESKTOP_CAPABILITY];
-  const { token } = await registerAgent(hubUrl, fleetToken, orgScope, runnerClass, capabilities);
+  const register = () => registerAgent(hubUrl, fleetToken, orgScope, runnerClass, capabilities);
+  const { token } = await register();
   const transport = httpTransport(hubUrl, token);
   // A native (macOS) runner runs steps directly on the host; a default runner
   // uses the Linux DinD container executor.
@@ -1368,12 +1443,24 @@ export async function runAgentMain(): Promise<void> {
     materializeWorktree({ ref: spec.worktreeRef!, store, destPath: dest, rev: spec.headSha });
   const environmentDocker = native ? null : realEnvironmentDockerOps();
   const desktopDocker = native ? null : realDesktopAgentDocker();
+  const leftovers = environmentDocker
+    ? createAgentLeftovers({
+        workspaceDir,
+        lock: createWorkspaceLock(workspaceDir),
+        run: runDockerCommand,
+        docker: environmentDocker,
+        clearWorkspace: (dir) => clearWorktreeDestForRematerialize(dir),
+        reportCleaned: (jobIds) => transport.postEnvironmentsCleaned(jobIds),
+      })
+    : null;
 
   console.log(`[runner-agent] registered; polling ${hubUrl} (scope=${orgScope})`);
   const shutdown = installShutdownSignals();
   await runAgentClaimLoop({
     transport,
     shutdown,
+    ...(leftovers ? { beforeClaim: () => leftovers.prepare() } : {}),
+    reregister: async () => transport.setToken((await register()).token),
     runJob: (job) => {
       // A desktop holds this agent until the Hub stops it.
       if (job.spec.kind === 'desktop') {
@@ -1400,6 +1487,7 @@ export async function runAgentMain(): Promise<void> {
           docker: environmentDocker,
           materialize,
           protection,
+          ...(leftovers ? { leftovers } : {}),
         });
       }
       return runAgentJob({

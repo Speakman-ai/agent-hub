@@ -44,6 +44,31 @@ describe('buildStartJobContainerArgv', () => {
     expect(argv).toContain('daemon');
   });
 
+  it('limits the lifetime of the container only when asked to', () => {
+    const base = {
+      containerName: 'prenv-x',
+      image: 'img',
+      worktreePath: '/tmp/wt',
+      composeProjectName: 'x',
+    };
+    expect(buildStartJobContainerArgv(base).slice(-3)).toEqual([
+      'img',
+      '/usr/local/bin/runner-entrypoint.sh',
+      'daemon',
+    ]);
+    expect(buildStartJobContainerArgv(base)).not.toContain('--init');
+    expect(buildStartJobContainerArgv({ ...base, maxLifetimeSeconds: 90.2 }).slice(-8)).toEqual([
+      '--init',
+      'img',
+      'timeout',
+      '-s',
+      'KILL',
+      '91',
+      '/usr/local/bin/runner-entrypoint.sh',
+      'daemon',
+    ]);
+  });
+
   it('applies GitHub-parity CPU/memory caps from the resolved profile', () => {
     const GiB = 1024 * 1024 * 1024;
     const argv = buildStartJobContainerArgv({

@@ -80,6 +80,14 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   stmts.deleteQaProjectSettingsByProject.run(project.id);
   stmts.deleteQaSessionRequestsByProject.run(project.id);
   stmts.deleteBoardsByProject.run(project.id);
+  // Nothing looks after a deleted project's PR environments, so give up the
+  // claim on them; the environment sweep then removes what is still running.
+  getDb()
+    .prepare(
+      `UPDATE pr_environments SET status = 'stopped', stop_reason = 'manual', updated_at = ?
+        WHERE project_id = ? AND status != 'stopped'`,
+    )
+    .run(Date.now(), project.id);
   // A reused project id must not treat a bundle as already imported.
   deleteProjectTransferImports(getDb(), project.id);
   // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.

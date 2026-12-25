@@ -26,6 +26,7 @@ import {
   migrateGmailImportanceToMultiAccount,
 } from './gmail-importance-schema.js';
 import { AUTH_CREDENTIAL_AUDIT_SCHEMA } from './auth-credential-audit-schema.js';
+import { ENVIRONMENT_CLEANUP_SCHEMA } from './preview/environment-cleanup-schema.js';
 import { RUNNER_QUEUE_SCHEMA } from './finalize/runner-queue-schema.js';
 import {
   initRunnerJobLogsDb,
@@ -357,6 +358,7 @@ export function initOrgsDb(): void {
 
   // Multi-tenant Finalize runner control-plane queue (shared across orgs).
   orgsDb.exec(RUNNER_QUEUE_SCHEMA);
+  orgsDb.exec(ENVIRONMENT_CLEANUP_SCHEMA);
 
   // The hot-write `runner_job_logs` spool lives in its own DB file (own
   // connection + WAL) so its checkpoints never stall orgs.db requests (spec

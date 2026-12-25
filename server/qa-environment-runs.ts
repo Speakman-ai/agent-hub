@@ -11,8 +11,10 @@ import { getDb, getStmts, withDbHandle } from './db.js';
 import { sleepUnlessAborted } from './finalize/abortable-sleep.js';
 import { finalizeQaEnvironments } from './finalize/qa-environment-setup.js';
 import { subscribeAllTurnEnds } from './finalize/turn-end.js';
+import { openOrgDatabases, type OrgDatabase } from './org-databases.js';
 import { afterQaRunFinished, type QaRunFinishedDeps } from './qa-run-finished.js';
 import {
+  isQaEnvironmentRunBound,
   qaEnvironmentGoneReason,
   qaEnvironmentRunDb,
   unbindQaEnvironmentRun,
@@ -127,25 +129,56 @@ export function onQaEnvironmentRunTurnEnd(deps: QaRunFinishedDeps, sessionId: st
   idleTimers.set(run.id, timer);
 }
 
-/**
- * End the environment runs a previous process left open: their agents died
- * with it. Call once at boot, before any run can start.
- */
-export function reconcileQaEnvironmentRunsOnBoot(deps: QaRunFinishedDeps): void {
+/** End the open environment runs of the current database. True when none is left. */
+function endInterruptedRuns(deps: QaRunFinishedDeps): boolean {
   const open = getDb()
     .prepare(
       `SELECT * FROM qa_runs
         WHERE finalize_environment_id IS NOT NULL AND status IN ('queued', 'running')`,
     )
     .all() as QaRunRow[];
+  let ok = true;
   for (const run of open) {
+    if (isQaEnvironmentRunBound(run.id)) continue;
     try {
       if (run.status === 'queued') cancelQaRun(run.id);
       else blockRemainingQaCases(deps, run.id, 'Agent Hub restarted before this case was tested.');
     } catch (e) {
+      ok = false;
       console.error(`[qa] boot reconcile of environment run ${run.id} failed:`, e);
     }
   }
+  return ok;
+}
+
+/**
+ * Returns a function that ends the environment runs a previous process left
+ * open, in every org: their agents died with it. Call it at boot and on a
+ * timer. Each org is done once; one whose database cannot be read is tried
+ * again on the next call. Runs of this process are left alone.
+ */
+export function createQaEnvironmentRunRecovery(
+  deps: QaRunFinishedDeps,
+  orgs: () => OrgDatabase[] = openOrgDatabases,
+): () => void {
+  const done = new Set<string>();
+  return () => {
+    const activeDb = getDb();
+    for (const { orgId, handle, error } of orgs()) {
+      if (done.has(orgId) || error) continue;
+      // Projects and clients belong to the active org; another org's project
+      // can have the same id.
+      const orgDeps: QaRunFinishedDeps =
+        !handle || handle.db === activeDb
+          ? deps
+          : { ...deps, findProject: () => null, broadcast: () => {} };
+      try {
+        if (!handle || withDbHandle(handle, () => endInterruptedRuns(orgDeps))) done.add(orgId);
+      } catch (e) {
+        console.error(`[qa] boot reconcile of environment runs in org ${orgId} failed:`, e);
+      }
+    }
+  };
 }
 
 let unsubscribe: (() => void) | null = null;

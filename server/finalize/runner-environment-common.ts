@@ -23,6 +23,46 @@ export const GATEWAY_FAILED = 'Could not start the environment gateway';
 /** Start of the error when commands can no longer be run in the container (not an app fault). */
 export const RUNNER_NOT_ANSWERING = 'The environment container stopped answering';
 
+/**
+ * What stops an environment when the Hub does not. Both are durations measured
+ * on the machine that runs it, so clock differences cannot matter.
+ */
+export interface EnvironmentLimits {
+  /** From the moment a runner takes the job. */
+  maxLifetimeMs?: number;
+  /** Longest a fleet agent keeps the stack without a successful Hub answer. */
+  hubContactTimeoutMs?: number;
+}
+
+/**
+ * A QA environment is useless once the Hub that ordered it is gone: a restart
+ * ends its run. Longer than the Hub's 5-minute job lease, so a short network
+ * problem ends the same way on both sides.
+ */
+export const QA_HUB_CONTACT_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * A PR environment has to outlive a deploy. The Hub is normally back within
+ * minutes, and the rollout job itself is stopped after 20; this leaves room for
+ * a failed rollout and its retry.
+ */
+export const PR_HUB_CONTACT_TIMEOUT_MS = 60 * 60_000;
+
+/** For jobs that carry no lifetime, and PR environments whose own limit is off. */
+export const DEFAULT_ENVIRONMENT_MAX_LIFETIME_MS = 30 * 24 * 60 * 60_000;
+
+/**
+ * How much later the container's own time limit fires than the one its runner
+ * enforces, so the orderly teardown gets to go first.
+ */
+export const CONTAINER_LIFETIME_MARGIN_MS = 10 * 60_000;
+
+/** Seconds a container started now may live, given how much of the limit is used. */
+export function containerLifetimeSeconds(limits: EnvironmentLimits, usedMs = 0): number {
+  const limit = limits.maxLifetimeMs ?? DEFAULT_ENVIRONMENT_MAX_LIFETIME_MS;
+  return Math.ceil((Math.max(0, limit - usedMs) + CONTAINER_LIFETIME_MARGIN_MS) / 1000);
+}
+
 export interface EnvironmentPhase {
   name: string;
   run: string;

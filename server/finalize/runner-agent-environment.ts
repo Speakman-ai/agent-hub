@@ -6,9 +6,12 @@
  * published → compose up → seed steps → health,
  * or the dev-server commands), reports the reachable
  * `host:port`, then holds the stack until a heartbeat comes back 410 (the Hub
- * cancelled the row: stop, rebuild, or the job was declared lost). Heartbeat
- * failures while the Hub is down are ignored, so a Hub restart does not take
- * the environment with it.
+ * cancelled the row: stop, rebuild, or the job was declared lost).
+ *
+ * The agent also ends the stack by itself, whatever the Hub is doing: when the
+ * job's lifetime is over, and when no Hub answer has come for the spec's
+ * contact limit. The limit is long enough for a Hub restart. Both are measured
+ * on this machine's monotonic clock from the moment the job was taken.
  */
 import { execFile } from 'child_process';
 import os from 'os';
@@ -20,8 +23,11 @@ import { untilDone } from './until-done.js';
 import { startJobContainer, stopJobContainer } from './job-container.js';
 import {
   CAPTURED_CONTAINER_LOG_TAIL,
+  DEFAULT_ENVIRONMENT_MAX_LIFETIME_MS,
   ENVIRONMENT_GATEWAY_PORT,
   ENVIRONMENT_LABEL,
+  PR_HUB_CONTACT_TIMEOUT_MS,
+  containerLifetimeSeconds,
   environmentContainerName,
   environmentDiagnosticsCommand,
   environmentExecEnv,
@@ -32,7 +38,8 @@ import {
 } from './runner-environment.js';
 import type { RunnerJobWireSpec } from './runner-backend-remote.js';
 import type { AgentDocker, AgentLogFrame, AgentTransport } from './runner-agent.js';
-import { deliverCritical, runExecStepChild } from './runner-agent.js';
+import { RunnerBringupTimeoutError, deliverCritical, runExecStepChild } from './runner-agent.js';
+import type { AgentLeftovers } from './runner-agent-leftovers.js';
 import { noopTaskProtection, type TaskProtection } from './ecs-task-protection.js';
 import { checkSpotInterruption, getImdsMetadata, spotReclaimDetail } from './spot-interruption.js';
 import {
@@ -60,7 +67,12 @@ export interface EnvironmentTransport extends Pick<
 }
 
 export interface EnvironmentDocker {
-  startContainer(spec: RunnerJobWireSpec, workspaceMount: string, name: string): Promise<void>;
+  startContainer(
+    spec: RunnerJobWireSpec,
+    workspaceMount: string,
+    name: string,
+    opts: { labels: Record<string, string>; maxLifetimeSeconds: number },
+  ): Promise<void>;
   execStep: AgentDocker['execStep'];
   /**
    * True / false for an existing container, null when docker confirms it
@@ -76,6 +88,8 @@ export interface EnvironmentDocker {
 }
 
 const DOCKER_CHECK_TIMEOUT_MS = 30_000;
+const LOG_FLUSH_TIMEOUT_MS = 15_000;
+const STUCK_STEP_GRACE_MS = 5 * 60_000;
 
 /**
  * Address the Hub can reach this box on: `FINALIZE_RUNNER_ADVERTISE_HOST`, else
@@ -141,7 +155,7 @@ export function isNoSuchContainerError(err: unknown): boolean {
 
 export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): EnvironmentDocker {
   return {
-    async startContainer(spec, workspaceMount, name) {
+    async startContainer(spec, workspaceMount, name, { labels, maxLifetimeSeconds }) {
       await startJobContainer({
         containerName: name,
         image: spec.image,
@@ -149,7 +163,9 @@ export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): 
         workspaceMount,
         composeProjectName: spec.composeProjectName,
         env: spec.env,
-        labels: { [ENVIRONMENT_LABEL]: spec.runId },
+        labels: { [ENVIRONMENT_LABEL]: spec.runId, ...labels },
+        graphVolumeLabels: { [ENVIRONMENT_LABEL]: spec.runId, ...labels },
+        maxLifetimeSeconds,
         resourceProfile: spec.resourceProfile,
         baseEnvOnly: true,
         publish: [
@@ -346,6 +362,12 @@ export async function runAgentEnvironment(args: {
   /** IMDS Spot interruption probe (tests inject; off EC2 it is a fast no-op). */
   checkSpot?: () => Promise<boolean>;
   spotProbeMs?: number;
+  /** Lets a later agent on this host find what this job creates. */
+  leftovers?: Pick<AgentLeftovers, 'labels' | 'claimCheckout' | 'releaseCheckout' | 'owesReport'>;
+  /** Monotonic clock in ms. */
+  monotonicNow?: () => number;
+  /** Longest wait for a step that cannot be interrupted once the stack must go. */
+  stuckStepGraceMs?: number;
 }): Promise<{ ready: boolean; error: string | null }> {
   const { jobId, spec, transport, docker } = args;
   const envSpec = spec.environment;
@@ -364,10 +386,45 @@ export async function runAgentEnvironment(args: {
   // it that reads as an app failure the user has to Retry by hand.
   const checkSpot = args.checkSpot ?? (async () => (await checkSpotInterruption()).pending);
   let spotInterruption = false;
+  const clock = args.monotonicNow ?? (() => performance.now());
+  const startedAt = clock();
+  const maxLifetimeMs = envSpec.maxLifetimeMs ?? DEFAULT_ENVIRONMENT_MAX_LIFETIME_MS;
+  const contactTimeoutMs = envSpec.hubContactTimeoutMs ?? PR_HUB_CONTACT_TIMEOUT_MS;
+  let lastContactAt = startedAt;
+  /** Set when this agent, not the Hub, decided to end the stack. */
+  let selfStop: string | null = null;
+  let selfStopReport: Promise<unknown> = Promise.resolve();
+  /** Everything is gone from this host, so the task may be stopped. */
+  let released = false;
+  const checkLimits = (): void => {
+    if (stop.signal.aborted) return;
+    const minutes = (ms: number): number => Math.round(ms / 60_000);
+    if (clock() - startedAt >= maxLifetimeMs) {
+      selfStop = `the environment reached its time limit of ${minutes(maxLifetimeMs)} minutes`;
+    } else if (clock() - lastContactAt >= contactTimeoutMs) {
+      selfStop = `the runner had no answer from the Hub for ${minutes(contactTimeoutMs)} minutes`;
+    } else return;
+    console.error(`[runner-agent] environment ${jobId}: ${selfStop}; tearing it down`);
+    log(`!! ${selfStop}`);
+    stop.abort();
+    // Beside the teardown, never ahead of it: the Hub may be unreachable.
+    const detail = selfStop;
+    selfStopReport = deliverCritical(
+      `environment lost (job=${jobId})`,
+      async () => {
+        await transport.postEnvironment(jobId, { status: 'lost', detail });
+      },
+      args.delivery,
+    ).catch(() => {});
+  };
   const sendHeartbeat = (): void => {
     void transport
       .heartbeat(jobId, spotInterruption || undefined)
       .then((r) => {
+        // Only an answer about this job counts: a proxy's 502 or an expired
+        // token leaves this agent as alone as no answer does.
+        if (r?.refused) return;
+        lastContactAt = clock();
         if (r && r.gone && !stop.signal.aborted) {
           console.log(`[runner-agent] environment ${jobId} stopped by the Hub`);
           stop.abort();
@@ -376,8 +433,9 @@ export async function runAgentEnvironment(args: {
       .catch(() => {});
   };
   const heartbeat = setInterval(() => {
+    checkLimits();
     sendHeartbeat();
-    void protection.set(true).catch(() => {});
+    if (!released) void protection.set(true).catch(() => {});
   }, args.heartbeatMs ?? 30_000);
   // Left ref'd on purpose: once bring-up's docker children exit, this is the
   // only handle keeping the agent process alive while it holds the stack. If
@@ -405,7 +463,14 @@ export async function runAgentEnvironment(args: {
   const buffer: AgentLogFrame[] = [];
   const flush = async (): Promise<void> => {
     if (!buffer.length) return;
-    await transport.postLogs(jobId, buffer.splice(0)).catch(() => {});
+    // Bounded: a Hub that accepts the connection and never answers must not
+    // hold up a teardown.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      transport.postLogs(jobId, buffer.splice(0)).catch(() => {}),
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, LOG_FLUSH_TIMEOUT_MS))),
+    ]);
+    clearTimeout(timer);
   };
   const flusher = setInterval(() => void flush(), args.logFlushMs ?? 500);
   (flusher as { unref?: () => void }).unref?.();
@@ -416,18 +481,49 @@ export async function runAgentEnvironment(args: {
   const name = environmentContainerName(spec.runId);
   const workspace = path.join(args.workspaceDir, 'repo');
   const clearWorkspace = args.clearJobWorktreeDest ?? clearWorktreeDestForRematerialize;
+  /**
+   * Await a step that ignores the stop signal. Once the stack has to go it gets
+   * a little longer, then this agent gives up on it and restarts itself, since
+   * the step may still be writing to the workspace.
+   */
+  const interruptible = async <T>(step: Promise<T>): Promise<T> => {
+    const graceMs = args.stuckStepGraceMs ?? STUCK_STEP_GRACE_MS;
+    let timer: NodeJS.Timeout | undefined;
+    let settled = false;
+    const stuck = new Promise<never>((_, reject) => {
+      void stopped.then(() => {
+        if (settled) return;
+        timer = setTimeout(() => reject(new RunnerBringupTimeoutError(graceMs)), graceMs);
+      });
+    });
+    try {
+      return await Promise.race([step, stuck]);
+    } finally {
+      settled = true;
+      clearTimeout(timer);
+    }
+  };
+  /** Whether `docker run` was attempted: one that throws can still leave a container. */
   let containerStarted = false;
   let ready = false;
   let error: string | null = null;
   try {
+    await args.leftovers?.claimCheckout(jobId);
     await clearWorkspace(workspace);
     if (spec.worktreeRef && args.materialize) {
-      await args.materialize(spec, workspace);
+      await interruptible(args.materialize(spec, workspace));
       await (args.ensureJobWorktreeOwnership ?? chownWorktreeForJobRunner)(workspace);
     }
-    log('==> starting environment container');
-    await docker.startContainer(spec, workspace, name);
-    containerStarted = true;
+    if (!stop.signal.aborted) {
+      log('==> starting environment container');
+      containerStarted = true;
+      await interruptible(
+        docker.startContainer(spec, workspace, name, {
+          labels: args.leftovers?.labels(jobId) ?? {},
+          maxLifetimeSeconds: containerLifetimeSeconds(envSpec, clock() - startedAt),
+        }),
+      );
+    }
 
     const exec = createEnvironmentExec(docker, name, (phase, stream, data) => {
       buffer.push({ seq: seq++, stepIndex: phase, stream, data });
@@ -442,7 +538,7 @@ export async function runAgentEnvironment(args: {
       healthPollMs: args.healthPollMs,
     });
     if (stop.signal.aborted) {
-      error = 'stopped';
+      error = selfStop ?? 'stopped';
     } else if (!result.ok) {
       // A dead container makes every phase fail; that is a runner loss (the
       // Hub requeues it), not a broken app (terminal until Retry).
@@ -497,7 +593,10 @@ export async function runAgentEnvironment(args: {
       }
       liveness.cancel();
       if (outcome === 'gone' || outcome === 'stopped') {
-        error = 'stopped';
+        error = selfStop ?? 'stopped';
+      } else if (selfStop) {
+        error = selfStop;
+        ready = false;
       } else if (!stop.signal.aborted && liveness.isDead()) {
         error = 'the environment container stopped';
         log(`!! ${error}`);
@@ -572,19 +671,27 @@ export async function runAgentEnvironment(args: {
             throw new Error('the volume still exists');
           }
           await clearWorkspace(workspace);
+          await args.leftovers?.releaseCheckout();
         },
         retryMs,
         60_000,
         { report },
       );
+      // Nothing left to protect; the Hub may be away for a long time yet.
+      released = true;
+      await protection.set(false).catch(() => {});
+      await selfStopReport;
       await untilDone(
         `finish (job=${jobId})`,
         async () => {
           try {
             await transport.postFinish(jobId, ready ? 0 : 1, null, { cleanupConfirmed: true });
           } catch (err) {
+            const status = /finish post failed: (\d+)/.exec((err as Error).message)?.[1];
             // The Hub no longer knows this job as ours; asking again cannot help.
-            if (/finish post failed: (403|404)\b/.test((err as Error).message)) return;
+            if (status === '403' || status === '404') return;
+            // Neither can an expired token, but the agent's next one can.
+            if (status === '401' && args.leftovers) return args.leftovers.owesReport(jobId);
             throw err;
           }
         },
@@ -593,6 +700,7 @@ export async function runAgentEnvironment(args: {
       );
       clearInterval(heartbeat);
     } else {
+      await selfStopReport;
       await deliverCritical(
         `finish (job=${jobId})`,
         () => transport.postFinish(jobId, ready ? 0 : 1, null),

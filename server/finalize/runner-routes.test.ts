@@ -260,6 +260,27 @@ describe('runner-routes (HTTP control plane)', () => {
       });
     });
 
+    it('accepts the cleanup of a dead agent’s environment from the next agent', async () => {
+      const dead = await register(['environment']);
+      const id = enqEnv();
+      await claim(dead);
+      const next = await register(['environment']);
+      const report = (jobIds: unknown) =>
+        request(app)
+          .post('/api/runners/environments/cleaned')
+          .set('Authorization', `Bearer ${next}`)
+          .send({ jobIds });
+      await report('x').expect(400);
+      await report([id, 'unknown']).expect(204);
+      expect(getRunnerJobStatus(id)).toMatchObject({ state: 'lost' });
+      expect(runnerJobCleanupEvidence(id)).toMatchObject({ confirmedAt: expect.any(Number) });
+
+      // A queued one was never on any host, so nobody can have cleaned it.
+      const queued = enqEnv();
+      await report([queued]).expect(204);
+      expect(getRunnerJobStatus(queued)).toMatchObject({ state: 'queued' });
+    });
+
     it('an environment that dies after ready is recorded as lost', async () => {
       const token = await register(['environment']);
       const id = enqEnv();
