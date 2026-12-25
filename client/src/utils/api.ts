@@ -44,6 +44,7 @@ import type {
   QaEnvironmentWire,
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
+import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
   QaReleaseSweepSettingsInput,
@@ -3582,6 +3583,12 @@ export const api = {
     fetchJSON(`/projects/${projectId}/ci-runs/${runId}`),
   getDefaultBranchHealth: (projectId: any) =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/finalize/default-branch-health`),
+  getFinalizeQaSetup: (projectId: string) =>
+    fetchJSON<FinalizeQaSetupWire>(`/projects/${encodeURIComponent(projectId)}/finalize/qa-setup`),
+  addQaAgent: (projectId: string) =>
+    fetchJSON<{ agentId: string }>(`/projects/${encodeURIComponent(projectId)}/qa/agent`, {
+      method: 'POST',
+    }),
   listQaEnvironments: (projectId: string) =>
     fetchJSON<{ environments: QaEnvironmentWire[] }>(
       `/projects/${encodeURIComponent(projectId)}/qa/environments`,

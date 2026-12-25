@@ -147,6 +147,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { palette } from '@shared/designTokens';
+import { BROWSER_TOOLS_HINT, browserToolsOn } from '@shared/utils/browserTools';
 
 /** Grid of Lucide icon chips used as quick-pick agent avatars. */
 function IconPickerGrid({ selected, color = palette.gray500, onSelect }: any) {
@@ -3488,6 +3489,39 @@ export function AgentConfigSection({
                                 ? ' Out-of-band role — never receives autonomous tickets.'
                                 : ' Turn OFF to stop autonomous tickets from routing here.'}
                           </p>
+                        </>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="border-t border-gray-700 pt-3">
+                    {(() => {
+                      const browserOn = browserToolsOn(
+                        edit,
+                        projects.find((p: any) => p.id === agent.projectId),
+                      );
+                      return (
+                        <>
+                          <div className="flex items-center gap-2 mb-1 flex-wrap">
+                            <label className="text-xs text-gray-400 font-medium">
+                              Browser tools
+                            </label>
+                            <button
+                              type="button"
+                              data-testid="agent-browser-tools-toggle"
+                              aria-label="Browser tools"
+                              aria-pressed={browserOn}
+                              onClick={() => setEdit(agent.id, 'browserToolsEnabled', !browserOn)}
+                              className={`text-xs px-2.5 py-1 rounded-md transition-colors ${
+                                browserOn
+                                  ? 'bg-emerald-800/50 text-emerald-400 hover:bg-emerald-800'
+                                  : 'bg-gray-700 text-gray-400 hover:bg-gray-600'
+                              }`}
+                            >
+                              {browserOn ? 'ON' : 'OFF'}
+                            </button>
+                          </div>
+                          <p className="text-xs text-gray-500">{BROWSER_TOOLS_HINT}</p>
                         </>
                       );
                     })()}

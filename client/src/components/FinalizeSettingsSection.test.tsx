@@ -8,6 +8,8 @@ import { api } from '../utils/api';
     startFinalizeWizard: vi.fn(),
     getFinalizeEnvironmentDraft: vi.fn().mockResolvedValue({ draft: null }),
     getProjectSecrets: vi.fn().mockResolvedValue({ secrets: [] }),
+    getFinalizeQaSetup: vi.fn(),
+    listQaEnvironments: vi.fn(),
     getCiRunnerOptions: vi.fn().mockResolvedValue({ spotChoiceAvailable: false, spot: true }),
   },
 }));
@@ -116,5 +118,24 @@ describe('FinalizeSettingsSection', () => {
     expect(screen.queryByText(/session worktree/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/4 hours of active time/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/overwrites the existing file/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the QA settings and says which project a setup link belongs to', async () => {
+    (api.getFinalizeQaSetup as any).mockResolvedValue({
+      branch: 'main',
+      environment: 'preview',
+      gaps: [{ code: 'browser_tools_off', message: 'Browser tools are off.' }],
+      configError: null,
+    });
+    (api.listQaEnvironments as any).mockResolvedValue({ environments: [] });
+    const onOpenPage = vi.fn();
+    render(
+      <FinalizeSettingsSection
+        projects={[{ id: 'demo', name: 'Demo', finalizeQa: { mode: 'advisory' } }]}
+        onOpenPage={onOpenPage}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Turn on browser tools/ }));
+    expect(onOpenPage).toHaveBeenCalledWith('agents', 'demo');
   });
 });

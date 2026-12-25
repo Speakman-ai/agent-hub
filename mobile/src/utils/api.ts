@@ -28,6 +28,7 @@ import type {
   QaEnvironmentWire,
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
+import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
 import type {
   QaReleaseSweepSettingsInput,
@@ -995,6 +996,10 @@ export const api = {
   revertDeploySettings: (projectId: string) =>
     fetchJSON(`/projects/${projectId}/deploy/settings`, { method: 'DELETE' }),
   // QA Validation (mirrors client/src/utils/api.ts)
+  getFinalizeQaSetup: (projectId: string): Promise<FinalizeQaSetupWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/finalize/qa-setup`),
+  addQaAgent: (projectId: string): Promise<{ agentId: string }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/agent`, { method: 'POST' }),
   listQaEnvironments: (projectId: string): Promise<{ environments: QaEnvironmentWire[] }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/environments`),
   createQaEnvironment: (

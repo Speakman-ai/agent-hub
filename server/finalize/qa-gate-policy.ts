@@ -15,8 +15,11 @@ import {
   FINALIZE_QA_LIMITS,
   FINALIZE_QA_MODES,
   FINALIZE_QA_SKIP_MESSAGES,
+  finalizeQaLimit,
+  finalizeQaMode,
+  isWithinFinalizeQaLimit,
   type FinalizeQaEnvironmentSource,
-  type FinalizeQaLimitKey,
+  type FinalizeQaGapCode,
   type FinalizeQaMode,
   type FinalizeQaSettings,
   type FinalizeQaSkipCode,
@@ -29,11 +32,6 @@ export function isFinalizeQaMode(value: unknown): value is FinalizeQaMode {
   return typeof value === 'string' && (FINALIZE_QA_MODES as readonly string[]).includes(value);
 }
 
-function isWithinLimit(key: FinalizeQaLimitKey, value: unknown): value is number {
-  const { min, max } = FINALIZE_QA_LIMITS[key];
-  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
-}
-
 /**
  * Fill defaults. A missing or unknown mode reads as `off`, so saving only the
  * limits never turns QA on. An out-of-range number reads as its default.
@@ -41,25 +39,47 @@ function isWithinLimit(key: FinalizeQaLimitKey, value: unknown): value is number
 export function resolveFinalizeQaPolicy(
   settings: FinalizeQaSettings | null | undefined,
 ): FinalizeQaPolicy {
-  const limit = (key: FinalizeQaLimitKey): number => {
-    const value = settings?.[key];
-    return isWithinLimit(key, value) ? value : FINALIZE_QA_LIMITS[key].default;
-  };
   return {
-    mode: isFinalizeQaMode(settings?.mode) ? settings.mode : 'off',
-    maxCases: limit('maxCases'),
-    maxFixRounds: limit('maxFixRounds'),
-    timeoutMinutes: limit('timeoutMinutes'),
+    mode: finalizeQaMode(settings),
+    maxCases: finalizeQaLimit(settings, 'maxCases'),
+    maxFixRounds: finalizeQaLimit(settings, 'maxFixRounds'),
+    timeoutMinutes: finalizeQaLimit(settings, 'timeoutMinutes'),
   };
 }
 
-export interface FinalizeQaDecisionInput {
-  project: Pick<Project, 'finalizeQa' | 'prEnv' | 'browserToolsDefaultEnabled'>;
-  runMode: FinalizeRunMode;
-  /** Does the commit under test declare a preview stack? */
+export interface FinalizeQaSetupInput {
+  project: Pick<Project, 'prEnv' | 'browserToolsDefaultEnabled'>;
+  /** Does the commit declare a preview stack? */
   previewConfig: PreviewConfigProbe;
   /** From `findProjectQaAgent`. */
   qaAgent: Pick<Agent, 'browserToolsEnabled'> | null;
+}
+
+/**
+ * What QA would boot at a commit, and everything the project is missing for
+ * it. A run is skipped for the first gap; the settings screens list them all.
+ */
+export function checkFinalizeQaSetup(input: FinalizeQaSetupInput): {
+  environment: FinalizeQaEnvironmentSource | null;
+  gaps: FinalizeQaGapCode[];
+} {
+  const { project, previewConfig, qaAgent } = input;
+  const gaps: FinalizeQaGapCode[] = [];
+  let environment: FinalizeQaEnvironmentSource | null = null;
+  // The dev server is the fallback only when there is known to be no preview
+  // stack; guessing could test a different app than the one the commit declares.
+  if (previewConfig === 'unresolved') gaps.push('preview_config_unreadable');
+  else if (previewConfig === 'present') environment = 'preview';
+  else if (isDevServerConfigured(project.prEnv?.devServer)) environment = 'dev_server';
+  else gaps.push('no_environment');
+  if (!qaAgent) gaps.push('no_qa_agent');
+  else if (!effectiveBrowserToolsEnabled(qaAgent, project)) gaps.push('browser_tools_off');
+  return { environment, gaps };
+}
+
+export interface FinalizeQaDecisionInput extends FinalizeQaSetupInput {
+  project: Pick<Project, 'finalizeQa' | 'prEnv' | 'browserToolsDefaultEnabled'>;
+  runMode: FinalizeRunMode;
 }
 
 export type FinalizeQaDecision =
@@ -68,8 +88,8 @@ export type FinalizeQaDecision =
 
 /** Whether this Finalize run gets a QA stage, and which config it boots from. */
 export function decideFinalizeQa(input: FinalizeQaDecisionInput): FinalizeQaDecision {
-  const { project, runMode, previewConfig, qaAgent } = input;
-  const policy = resolveFinalizeQaPolicy(project.finalizeQa);
+  const { runMode } = input;
+  const policy = resolveFinalizeQaPolicy(input.project.finalizeQa);
   const skip = (code: FinalizeQaSkipCode): FinalizeQaDecision => ({
     kind: 'skip',
     policy,
@@ -78,16 +98,9 @@ export function decideFinalizeQa(input: FinalizeQaDecisionInput): FinalizeQaDeci
 
   if (policy.mode === 'off') return skip('mode_off');
   if (runMode === 'review') return skip('review_only_run');
-  // The dev server is the fallback only when there is known to be no preview
-  // stack; guessing could test a different app than the one the commit declares.
-  if (previewConfig === 'unresolved') return skip('preview_config_unreadable');
-  const hasPreview = previewConfig === 'present';
-  if (!hasPreview && !isDevServerConfigured(project.prEnv?.devServer)) {
-    return skip('no_environment');
-  }
-  if (!qaAgent) return skip('no_qa_agent');
-  if (!effectiveBrowserToolsEnabled(qaAgent, project)) return skip('browser_tools_off');
-  return { kind: 'run', policy, environment: hasPreview ? 'preview' : 'dev_server' };
+  const { environment, gaps } = checkFinalizeQaSetup(input);
+  if (gaps.length > 0 || !environment) return skip(gaps[0] ?? 'no_environment');
+  return { kind: 'run', policy, environment };
 }
 
 /**
@@ -112,7 +125,7 @@ export function parseFinalizeQaPatch(
   for (const key of ['maxCases', 'maxFixRounds', 'timeoutMinutes'] as const) {
     const value = body[key];
     if (value === undefined) continue;
-    if (!isWithinLimit(key, value)) {
+    if (!isWithinFinalizeQaLimit(key, value)) {
       const { min, max } = FINALIZE_QA_LIMITS[key];
       return {
         ok: false,

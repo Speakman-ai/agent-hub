@@ -132,6 +132,12 @@ describe('buildUpdateAgentPayload', () => {
   it('never writes engine to the agent row (engine is a per-user pick)', () => {
     expect(buildUpdateAgentPayload(original, { name: 'Old', engine: 'codex-cli' })).toEqual({});
   });
+  it('includes browserToolsEnabled only when it was switched', () => {
+    expect(buildUpdateAgentPayload(original, { browserToolsEnabled: undefined })).toEqual({});
+    expect(buildUpdateAgentPayload(original, { browserToolsEnabled: false })).toEqual({
+      browserToolsEnabled: false,
+    });
+  });
   it('includes computerToolEnabled only when it changes, treating unset as off', () => {
     expect(buildUpdateAgentPayload(original, { computerToolEnabled: false })).toEqual({});
     expect(buildUpdateAgentPayload(original, { computerToolEnabled: true })).toEqual({

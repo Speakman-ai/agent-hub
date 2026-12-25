@@ -30,7 +30,7 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function EnvironmentEditor({
+export function QaEnvironmentEditor({
   projectId,
   initial,
   onSaved,
@@ -243,11 +243,13 @@ function EnvironmentEditor({
           style={[styles.primary, (saving || !dirty) && styles.disabled]}
         >
           <Text style={styles.primaryText}>
-            {saving ? 'Saving…' : draft.id ? 'Save' : 'Create environment'}
+            {saving ? 'Saving…' : draft.id ? 'Save' : finalize ? 'Create' : 'Create environment'}
           </Text>
         </TouchableOpacity>
         <TouchableOpacity disabled={saving} onPress={remove}>
-          <Text style={styles.remove}>{draft.id ? 'Delete environment' : 'Discard'}</Text>
+          <Text style={styles.remove}>
+            {draft.id ? (finalize ? 'Delete' : 'Delete environment') : 'Discard'}
+          </Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -373,7 +375,7 @@ export default function QaEnvironmentsSettings({ projectId }: { projectId: strin
         </Text>
       ) : null}
       {(saved ?? []).map((env) => (
-        <EnvironmentEditor
+        <QaEnvironmentEditor
           key={env.id}
           projectId={projectId}
           initial={draftFromQaEnvironment(env)}
@@ -393,7 +395,7 @@ export default function QaEnvironmentsSettings({ projectId }: { projectId: strin
         />
       ))}
       {drafts.map(({ key, draft }) => (
-        <EnvironmentEditor
+        <QaEnvironmentEditor
           key={`new-${key}`}
           projectId={projectId}
           initial={draft}

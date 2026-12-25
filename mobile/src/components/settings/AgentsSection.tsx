@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { api } from '../../utils/api';
+import { BROWSER_TOOLS_HINT, browserToolsOn } from '@shared/utils/browserTools';
 import { colors } from '../../theme/colors';
 import ContextFilePanel from '../ContextFilePanel';
 import {
@@ -104,6 +105,24 @@ function ComputerToolToggle({ value, onChange }: any) {
         (screenshots, mouse, keyboard and shell commands). Each session can still switch it on or
         off from the chat header. Off by default.
       </Text>
+    </>
+  );
+}
+function BrowserToolsToggle({ on, onChange }: { on: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <>
+      <Text style={styles.fieldLabel}>Browser tools</Text>
+      <TouchableOpacity
+        testID="agent-browser-tools-toggle"
+        accessibilityRole="switch"
+        accessibilityLabel="Browser tools"
+        accessibilityState={{ checked: on }}
+        style={[styles.chip, on && styles.chipActive]}
+        onPress={() => onChange(!on)}
+      >
+        <Text style={[styles.chipText, on && styles.chipTextActive]}>{on ? 'ON' : 'OFF'}</Text>
+      </TouchableOpacity>
+      <Text style={styles.helpText}>{BROWSER_TOOLS_HINT}</Text>
     </>
   );
 }
@@ -349,6 +368,7 @@ export default function AgentsSection({ projectId: filterProjectId, hideBulk = f
       // value the user didn't set. The toggle's display falls back to
       // effective eligibility via DevToggle's `fallbackOn`.
       isDev: agent.isDev,
+      browserToolsEnabled: agent.browserToolsEnabled,
       computerToolEnabled: agent.computerToolEnabled === true,
     });
   };
@@ -719,6 +739,15 @@ export default function AgentsSection({ projectId: filterProjectId, hideBulk = f
                         locked={isAutonomyLocked(agent)}
                         lockedOn={isAutonomyLockedOn(agent)}
                         fallbackOn={agentAcceptsAutonomousTickets(agent)}
+                      />
+                      <BrowserToolsToggle
+                        on={browserToolsOn(
+                          editForm,
+                          projects.find((p: any) => p.id === agent.projectId),
+                        )}
+                        onChange={(browserToolsEnabled) =>
+                          setEditForm({ ...editForm, browserToolsEnabled })
+                        }
                       />
                       <ComputerToolToggle
                         value={editForm.computerToolEnabled}

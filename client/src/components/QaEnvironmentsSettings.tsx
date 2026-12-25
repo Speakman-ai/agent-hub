@@ -84,7 +84,7 @@ function AccountRow({
   );
 }
 
-function EnvironmentEditor({
+export function QaEnvironmentEditor({
   projectId,
   initial,
   onSaved,
@@ -252,14 +252,14 @@ function EnvironmentEditor({
             onClick={() => void save()}
             className="rounded-md bg-blue-600 px-3 py-1 text-xs text-white hover:bg-blue-500 disabled:opacity-50"
           >
-            {saving ? 'Saving…' : draft.id ? 'Save' : 'Create environment'}
+            {saving ? 'Saving…' : draft.id ? 'Save' : finalize ? 'Create' : 'Create environment'}
           </button>
           <button
             type="button"
             onClick={() => void remove()}
             className="ml-auto rounded-md px-2 py-1 text-xs text-gray-400 hover:bg-gray-800 hover:text-red-400"
           >
-            {draft.id ? 'Delete environment' : 'Discard'}
+            {draft.id ? (finalize ? 'Delete' : 'Delete environment') : 'Discard'}
           </button>
         </div>
       </fieldset>
@@ -420,7 +420,7 @@ export default function QaEnvironmentsSettings({
         </div>
       ) : null}
       {(saved ?? []).map((env) => (
-        <EnvironmentEditor
+        <QaEnvironmentEditor
           key={env.id}
           projectId={projectId}
           initial={draftFromQaEnvironment(env)}
@@ -440,7 +440,7 @@ export default function QaEnvironmentsSettings({
         />
       ))}
       {drafts.map(({ key, draft }) => (
-        <EnvironmentEditor
+        <QaEnvironmentEditor
           key={`new-${key}`}
           projectId={projectId}
           initial={draft}

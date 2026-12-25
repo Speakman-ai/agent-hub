@@ -11,12 +11,15 @@ import { ClipboardCheck, Loader2, AlertCircle, Sparkles, Key } from 'lucide-reac
 import { api } from '../utils/api';
 import { envRowsFromDraftAndSecrets } from '../utils/projectEnvRows';
 import ProjectSecretsEditor from './ProjectSecretsEditor';
+import FinalizeQaSection from './FinalizeQaSection';
 import CiRunsSection from './CiRunsSection';
 
 export default function FinalizeSettingsSection({
   projects = [],
   onProjectsChange,
+  onAgentsChange,
   onOpenSession,
+  onOpenPage,
 }: any) {
   const [projectId, setProjectId] = useState(projects[0]?.id || '');
   const [wizardStarting, setWizardStarting] = useState(false);
@@ -119,6 +122,17 @@ export default function FinalizeSettingsSection({
           in chat.
         </p>
       </div>
+
+      {project && (
+        <FinalizeQaSection
+          key={project.id}
+          projectId={project.id}
+          settings={project.finalizeQa}
+          onProjectsChange={onProjectsChange}
+          onAgentsChange={onAgentsChange}
+          onOpenPage={(page) => onOpenPage?.(page, project.id)}
+        />
+      )}
 
       {/* Run history + CI-on-push config — GHA-style view of every CI
           execution (Finalize and push-triggered) for this project. */}

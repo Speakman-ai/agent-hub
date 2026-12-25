@@ -344,6 +344,7 @@ import { defaultOriginFor } from './desktop-runner/finalize-handoff.js';
 import { resolveFinalizeBaseBranchForCard } from './finalize/resolve-base-branch.js';
 import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.js';
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
+import createFinalizeQaSetupRoutes from './routes/finalize-qa-setup.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
 import createFinalizeCiConfigRoutes from './routes/finalize-ci-config.js';
 import createFeatureMapRoutes from './routes/feature-map.js';
@@ -3328,6 +3329,7 @@ app.use(
 );
 app.use(createFinalizeTestInventoryRoutes(routeDeps));
 app.use(createDefaultBranchHealthRoutes(routeDeps));
+app.use(createFinalizeQaSetupRoutes(routeDeps));
 app.use(createFinalizeWizardRoutes(routeDeps));
 app.use(createFinalizeCiConfigRoutes(routeDeps));
 app.use(createFeatureMapRoutes(routeDeps));

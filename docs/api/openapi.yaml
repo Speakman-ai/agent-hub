@@ -8519,6 +8519,49 @@ components:
         - project_id
         - seeded
         - records
+    FinalizeQaSetup:
+      type: object
+      properties:
+        branch:
+          type: string
+          nullable: true
+          description: The branch that was checked. Null when the project has no readable repo.
+        environment:
+          type: string
+          nullable: true
+          enum:
+            - preview
+            - dev_server
+            - null
+          description: "What QA would boot: the preview stack, or the dev server. Null when nothing is set up or it is unknown."
+        gaps:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+                enum:
+                  - preview_config_unreadable
+                  - no_environment
+                  - no_qa_agent
+                  - browser_tools_off
+              message:
+                type: string
+            required:
+              - code
+              - message
+          description: "Everything missing, in the order a run reports it. Empty: QA can run."
+        configError:
+          type: string
+          nullable: true
+          description: What is wrong with deploy.yaml, when that is why it could not be read.
+      required:
+        - branch
+        - environment
+        - gaps
+        - configError
+      description: Whether Finalize QA could run on the default branch.
     QuarantineError:
       type: object
       properties:
@@ -42900,6 +42943,93 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ParityError"
+  /api/projects/{projectId}/finalize/qa-setup:
+    get:
+      tags:
+        - Finalize
+      summary: Check whether Finalize QA can run
+      description: Evaluates the default branch with the policy a Finalize run uses. Does not depend on the saved `finalizeQa` mode, and never blocks saving one.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The setup and its gaps.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeQaSetup"
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: The setup could not be checked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/agent:
+    post:
+      tags:
+        - QA
+      summary: Add the QA agent to a project
+      description: Creates the same QA agent new projects get. Does nothing when there is one.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The project's QA agent.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agentId:
+                    type: string
+                required:
+                  - agentId
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The project has no agents yet, or another agent has the QA agent id.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/finalize/quarantine:
     get:
       tags:
