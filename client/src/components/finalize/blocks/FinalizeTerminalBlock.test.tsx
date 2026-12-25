@@ -81,6 +81,15 @@ describe('FinalizeTerminalBlock', () => {
     expect(screen.queryByTestId('finalize-terminal-pr-link')).not.toBeInTheDocument();
   });
 
+  it('says whether the review or QA is disputed', () => {
+    const { unmount } = renderTerminal({ status: 'disputed', failureReason: 'review_disputed' });
+    expect(screen.getByText('Review disputed: needs your decision')).toBeInTheDocument();
+    unmount();
+    renderTerminal({ status: 'disputed', failureReason: 'qa_disputed' });
+    expect(screen.getByText('QA result disputed: needs your decision')).toBeInTheDocument();
+    expect(screen.getByText(/Push anyway if the agent is right/)).toBeInTheDocument();
+  });
+
   it('does not render a PR link for non-push terminal statuses', () => {
     renderTerminal({ status: 'failed', prUrl: 'https://github.com/acme/repo/pull/9' });
     expect(screen.queryByTestId('finalize-terminal-pr-link')).not.toBeInTheDocument();

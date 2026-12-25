@@ -215,26 +215,33 @@ if cases and r.get("testedHeadSha") != o.get("headSha"):
 EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 for c in cases:
     title = " ".join((c.get("title") or "").split())
-    verdict = c.get("verdict")
-    print(f'\n=== Case {c["number"]}: {title}: {(verdict or "not tested").replace("_", " ")}')
-    if verdict != "pass":
+    result = c.get("result")
+    print(f'\n=== Case {c["number"]}: {title}: {(result or "not tested").replace("_", " ")}')
+    if result not in ("passed", "withdrawn"):
         quoted("Steps", c.get("steps"))
         quoted("Expected", c.get("expected"))
-    quoted("Actual", c.get("actual"))
-    quoted("QA notes", c.get("notes"))
-    if verdict in ("fail", "needs_change"):
-        e = c.get("evidence")
-        if e:
-            quoted("Console errors during this case", e["consoleErrors"] or ["(none)"])
-            quoted("Failed requests during this case", e["failedRequests"] or ["(none)"])
-        else:
-            print("Console errors and failed requests: not recorded")
-    for n, s in enumerate(c.get("screenshots") or [], 1):
-        ext = EXT.get(s.get("contentType"))
-        if ext:
-            path = os.path.join(out, r["qaRunId"][:8], f'case-{c["number"]}-{n}.{ext}')
-            downloads.append(f'{r["qaRunId"]}/screenshots/{s["id"]}\t{path}')
-            print(f"Screenshot: {path}")
+    dispute = c.get("dispute")
+    if dispute:
+        quoted("QA had reported", dispute.get("finding"))
+        quoted("Disputed by the agent", dispute.get("reason"))
+    for k, a in enumerate(c.get("attempts") or [], 1):
+        verdict = a.get("verdict")
+        print(f'Attempt {k}: {(verdict or "not tested").replace("_", " ")}')
+        quoted("Actual", a.get("actual"))
+        quoted("QA notes", a.get("notes"))
+        if verdict in ("fail", "needs_change"):
+            e = a.get("evidence")
+            if e:
+                quoted("Console errors during this case", e["consoleErrors"] or ["(none)"])
+                quoted("Failed requests during this case", e["failedRequests"] or ["(none)"])
+            else:
+                print("Console errors and failed requests: not recorded")
+        for n, s in enumerate(a.get("screenshots") or [], 1):
+            ext = EXT.get(s.get("contentType"))
+            if ext:
+                path = os.path.join(out, a["qaRunId"][:8], f'case-{c["number"]}-{n}.{ext}')
+                downloads.append(f'{a["qaRunId"]}/screenshots/{s["id"]}\t{path}')
+                print(f"Screenshot: {path}")
 with open(sys.argv[3], "w", encoding="utf-8") as f:
     f.write("".join(x + "\n" for x in downloads))
 PY

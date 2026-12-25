@@ -113,7 +113,6 @@ import type { ReviewHistoryStmtKey } from './review-history.js';
 import {
   computeRootCauseEscalation,
   resolveRootCauseEscalationRounds,
-  type ReviewFinding,
   type ReviewRoundFindings,
 } from './review-cluster-tracker.js';
 import type {
@@ -126,11 +125,13 @@ import type {
 import { evaluatePushGate } from './push-gate.js';
 import {
   describeFinalizeQaOutcome,
+  describeQaDisputeStop,
   type FinalizeQa,
   type FinalizeQaContext,
   type FinalizeQaRoundResult,
   type FinalizeQaStage,
 } from './qa-phase.js';
+import { QA_DISPUTED_REASON } from './qa-dispute.js';
 import type { QaFixFindings } from './qa-fix-message.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
 import { isInterruptedFinalizeRun } from './terminal-statuses.js';
@@ -1419,21 +1420,77 @@ export async function runFinalize(
      * `proceed` goes on to the gate with the outcome as it is, `end` is a
      * terminal.
      *
+     * A fix turn that disputes findings and makes no commit is tested again
+     * right here: review and CI passed on this commit already. That is one more
+     * test per fix round, so the cap on fix rounds bounds it.
+     *
      * In advisory mode only a person can end the run here: whatever becomes of
      * the fix turn, a commit it did not change is still good to push.
      */
     const handleQaResult = async (
       stage: FinalizeQaStage,
+      firstRound: FinalizeQaRoundResult,
+      validated: Parameters<typeof roundIsStale>[1],
+    ): Promise<
+      | { next: 'retry' }
+      | { next: 'proceed'; result: FinalizeQaRoundResult }
+      | { next: 'end'; outcome: OrchestratorOutcome }
+    > => {
+      let round = firstRound;
+      for (;;) {
+        const step = await answerQaRound(stage, round, validated.headSha);
+        if (step.next !== 'retest') return step;
+        if (await roundIsStale(resolveHead, validated, baseDriftPolicy)) return { next: 'retry' };
+        const { headSha, baseSha } = validated;
+        stage.startRound({ round: loopCount, headSha, baseSha });
+        round = await stage.finishRound(() =>
+          setPhase(deps, runId, sessionId, 'qa', 'running', log),
+        );
+        trace('qa', {
+          round: loopCount,
+          retest: true,
+          status: round.outcome.status,
+          reason: round.outcome.reasonCode,
+          qaRun: round.outcome.qaRunId,
+        });
+        if (opts.signal?.aborted) {
+          return { next: 'end', outcome: cancelTerminal(deps, runId, log) };
+        }
+        // A commit that landed meanwhile has had neither review nor CI.
+        if (await headMovedFrom(headSha)) {
+          pendingReloopReason = 'head_sha_moved';
+          return { next: 'retry' };
+        }
+      }
+    };
+
+    /** True as well when HEAD cannot be read: the next round finds out why. */
+    const headMovedFrom = async (sha: string): Promise<boolean> => {
+      try {
+        return (await resolveHead(worktreePath, spawnEnv)) !== sha;
+      } catch {
+        return true;
+      }
+    };
+
+    /** `handleQaResult` for one test. `retest`: the fix turn only disputed. */
+    const answerQaRound = async (
+      stage: FinalizeQaStage,
       round: FinalizeQaRoundResult,
       validatedHead: string,
     ): Promise<
       | { next: 'retry' }
+      | { next: 'retest' }
       | { next: 'proceed'; result: FinalizeQaRoundResult }
       | { next: 'end'; outcome: OrchestratorOutcome }
     > => {
       const plan = stage.planFix(round);
       if (plan.kind === 'none') return { next: 'proceed', result: round };
       const advisory = finalizeQa?.mode === 'advisory';
+      if (plan.kind === 'disputed') {
+        trace('terminal', { result: QA_DISPUTED_REASON, round: loopCount });
+        return { next: 'end', outcome: stopForDisputedQa(deps, runId, sessionId, round, log) };
+      }
       if (plan.kind === 'exhausted') {
         trace('qa_fix', { round: loopCount, decision: 'exhausted' });
         if (advisory) return { next: 'proceed', result: round };
@@ -1448,6 +1505,7 @@ export async function runFinalize(
       let message: Parameters<typeof sendFixTurn>[0] = {
         trigger: buildFixTrigger(deps, runId, null, null, log, undefined, plan.findings),
       };
+      let disputes = 0;
       for (;;) {
         let fix: FixDispatchResult | null = null;
         try {
@@ -1482,21 +1540,21 @@ export async function runFinalize(
         // Every earlier phase had passed, so what is left of the budget says
         // nothing about the new commit. The number of QA fix rounds is capped.
         budgetSeconds = getRunFamilyActiveSeconds(deps.stmts, runId) + baseBudgetSeconds;
-        // A required run without a commit is up to the no-progress guard.
-        if (!advisory) return { next: 'retry' };
-
-        let head: string;
-        try {
-          head = await resolveHead(worktreePath, spawnEnv);
-        } catch {
-          return { next: 'retry' };
+        if (fix?.outcome === 'turn_ended') {
+          disputes += stage.recordDisputes(readFixTurnReply(deps, sessionId, fix.messageId, log));
+          if (disputes > 0) trace('qa_dispute', { round: loopCount, raised: disputes });
         }
-        if (head !== validatedHead) return { next: 'retry' };
+        // A required run with neither a commit nor a dispute is up to the
+        // no-progress guard.
+        if (!advisory && disputes === 0) return { next: 'retry' };
+        if (await headMovedFrom(validatedHead)) return { next: 'retry' };
         const uncommitted =
           fix?.outcome === 'turn_ended' && noProgressNudgesUsed < maxNoProgressNudges
             ? await resolveUncommitted(worktreePath, spawnEnv).catch(() => null)
             : null;
-        if (!uncommitted?.dirty) return { next: 'proceed', result };
+        if (!uncommitted?.dirty) {
+          return disputes > 0 ? { next: 'retest' } : { next: 'proceed', result };
+        }
         noProgressNudgesUsed += 1;
         message = {
           trigger: {},
@@ -2661,14 +2719,14 @@ export async function runFinalize(
         // as they are after it. A round that is stale already is not tested:
         // the gate sends it back to rebase.
         let qaResult: FinalizeQaRoundResult | null = null;
+        const validated = {
+          worktreePath,
+          headSha: headValidatedAgainst,
+          baseSha: baseValidatedAgainst,
+          baseBranch: opts.baseBranch,
+          env: spawnEnv,
+        };
         if (qa) {
-          const validated = {
-            worktreePath,
-            headSha: headValidatedAgainst,
-            baseSha: baseValidatedAgainst,
-            baseBranch: opts.baseBranch,
-            env: spawnEnv,
-          };
           if (await roundIsStale(resolveHead, validated, baseDriftPolicy)) {
             await qa.endRound();
           } else {
@@ -2751,7 +2809,7 @@ export async function runFinalize(
 
         // Before the base-drift gate: the fix re-enters at rebase anyway.
         if (qa && qaResult) {
-          const step = await handleQaResult(qa, qaResult, gateOutcome.validatedHeadSha);
+          const step = await handleQaResult(qa, qaResult, validated);
           if (step.next === 'end') return step.outcome;
           if (step.next === 'retry') continue;
           qaResult = step.result;
@@ -3252,12 +3310,9 @@ export async function runFinalize(
       // as) committing. Pair each dispute with the finding it contests so the
       // next pass can re-check it.
       if (trigger.reviewerVerdict === 'changes_requested') {
-        pendingDisputes = readFixTurnDisputes(
-          deps,
-          sessionId,
-          fix.messageId,
+        pendingDisputes = attachDisputesToFindings(
+          detectReviewDisputeBlock(readFixTurnReply(deps, sessionId, fix.messageId, log)),
           reviewClusterHistory[reviewClusterHistory.length - 1]?.findings ?? [],
-          log,
         );
         if (pendingDisputes.length > 0) {
           trace('review_dispute', { round: loopCount, raised: pendingDisputes.length });
@@ -3994,18 +4049,17 @@ function writeQaOutcomeTimeline(
 }
 
 /**
- * Read the dispute block (if any) from the session agent's reply to a fix
- * dispatch: every assistant message after the dispatch row. Best-effort; a
- * read failure means no disputes.
+ * The session agent's reply to a fix dispatch: every assistant message after
+ * the dispatch row. Best-effort; a read failure is an empty reply, so it holds
+ * no dispute.
  */
-function readFixTurnDisputes(
+function readFixTurnReply(
   deps: OrchestratorDeps,
   sessionId: string | null,
   dispatchMessageId: string,
-  findings: readonly ReviewFinding[],
   log: (msg: string) => void,
-): ReviewDispute[] {
-  if (!sessionId || !dispatchMessageId) return [];
+): string {
+  if (!sessionId || !dispatchMessageId) return '';
   try {
     const rows = deps.stmts.getMessages.all(sessionId) as Array<{
       id: string;
@@ -4013,21 +4067,42 @@ function readFixTurnDisputes(
       content: string | null;
     }>;
     const start = rows.findIndex((r) => r.id === dispatchMessageId);
-    if (start < 0) return [];
-    const reply = rows
+    if (start < 0) return '';
+    return rows
       .slice(start + 1)
       .filter((r) => r.role === 'assistant' && typeof r.content === 'string')
       .map((r) => r.content as string)
       .join('\n\n');
-    return attachDisputesToFindings(detectReviewDisputeBlock(reply), findings);
   } catch (err) {
     log(
       `[finalize-orchestrator] dispute read failed for session=${sessionId}: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );
-    return [];
+    return '';
   }
+}
+
+/**
+ * Stop a run with required QA as `disputed`: QA upheld a finding the agent
+ * disputed. Unlike a disputed review this always goes to a person, also in an
+ * epic: a manager's ruling settles review findings, and QA reads none.
+ */
+function stopForDisputedQa(
+  deps: OrchestratorDeps,
+  runId: string,
+  sessionId: string,
+  { outcome }: FinalizeQaRoundResult,
+  log: (msg: string) => void,
+): OrchestratorOutcome {
+  writeFinalizeTimelineMessage(orchestratorTimelineDeps(deps), {
+    sessionId,
+    kind: 'finalize_qa_outcome',
+    content: describeQaDisputeStop(outcome),
+    payload: { runId, outcome },
+  });
+  const detail = outcome.reason ?? 'QA upheld a disputed finding';
+  return terminate(deps, runId, REVIEW_DISPUTED_STATUS, QA_DISPUTED_REASON, detail, log);
 }
 
 /**

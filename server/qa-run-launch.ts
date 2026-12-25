@@ -111,10 +111,14 @@ export async function launchQaRun(
   plan: QaPlanRow,
   opts: {
     scope?: QaRunScope;
+    /** With scope `failed_only`: only these of the cases that did not pass. */
+    caseIds?: readonly string[];
     startedBy: string | null;
     ownerUserId: string | null;
     /** Extra instructions for the seed (see `buildQaRunSeed`). */
     seedNote?: string;
+    /** Extra lines under a case in the seed, by case id. */
+    caseNotes?: ReadonlyMap<string, string>;
     /**
      * Test this Finalize QA environment instead of the plan's target URL. Only
      * for server callers: no route may take it from a request. It must be ready
@@ -173,7 +177,11 @@ export async function launchQaRun(
     };
   }
 
-  const started = startQaRun(plan.id, { scope: opts.scope, startedBy: opts.startedBy });
+  const started = startQaRun(plan.id, {
+    scope: opts.scope,
+    caseIds: opts.caseIds,
+    startedBy: opts.startedBy,
+  });
   if (opts.environmentId !== undefined && routing.tool === 'environment') {
     s.setQaRunFinalizeEnvironment.run(opts.environmentId, routing.headSha, started.run.id);
   }
@@ -197,6 +205,7 @@ export async function launchQaRun(
         routing.tool === 'environment' ? 'finalize' : 'deployed',
       ),
       note: opts.seedNote,
+      caseNotes: opts.caseNotes,
     });
     const sessionId = randomUUID();
     try {

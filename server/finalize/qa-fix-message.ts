@@ -5,8 +5,12 @@
  * so each of their lines is quoted and their length is bounded. The message is
  * shown as plain text in the clients, so it uses no Markdown beyond that.
  */
-import { isQaFindingVerdict } from '../qa-findings.js';
-import type { FinalizeQaCaseReport, FinalizeQaReport } from './qa-fix-findings.js';
+import { QA_DISPUTE_INSTRUCTIONS } from './qa-dispute.js';
+import type {
+  FinalizeQaAttemptReport,
+  FinalizeQaCaseReport,
+  FinalizeQaReport,
+} from './qa-fix-findings.js';
 
 export interface QaFixFindings {
   report: FinalizeQaReport;
@@ -42,21 +46,37 @@ function evidenceLines(label: string, lines: readonly string[] | undefined): str
   ];
 }
 
-function failingCase(c: FinalizeQaCaseReport): string {
-  const verdict = c.verdict === 'needs_change' ? 'needs change' : 'failed';
+function failedAttempt(a: FinalizeQaAttemptReport, i: number): string[] {
+  const verdict = a.verdict === 'needs_change' ? 'needs change' : 'failed';
   return [
-    `Case ${c.number}: ${title(c)} (${verdict})`,
+    `Attempt ${i + 1} (${verdict}), actual:`,
+    ...quoteText(a.actual),
+    ...(a.notes.trim() ? ['QA notes:', ...quoteText(a.notes)] : []),
+    ...evidenceLines('Console errors during this case', a.evidence?.consoleErrors),
+    ...evidenceLines('Failed requests during this case', a.evidence?.failedRequests),
+    `Screenshots: ${a.screenshots.length || 'none'}`,
+  ];
+}
+
+function failingCase(c: FinalizeQaCaseReport): string {
+  return [
+    `Case ${c.number}: ${title(c)}`,
     'Steps:',
     ...quoteText(c.steps),
     'Expected:',
     ...quoteText(c.expected),
-    'Actual:',
-    ...quoteText(c.actual),
-    ...(c.notes.trim() ? ['QA notes:', ...quoteText(c.notes)] : []),
-    ...evidenceLines('Console errors during this case', c.evidence?.consoleErrors),
-    ...evidenceLines('Failed requests during this case', c.evidence?.failedRequests),
-    `Screenshots: ${c.screenshots.length || 'none'}`,
+    ...c.attempts.flatMap(failedAttempt),
   ].join('\n');
+}
+
+/** Cases that need nothing from the agent, one line each. */
+function listed(heading: string, cases: readonly FinalizeQaCaseReport[], why = false): string[] {
+  if (cases.length === 0) return [];
+  const reason = (c: FinalizeQaCaseReport) =>
+    why
+      ? `: ${clip(c.actual.replace(/\s+/g, ' ').trim() || 'no reason given', LOG_LINE_CHARS)}`
+      : '';
+  return [heading, ...quote(cases.map((c) => `Case ${c.number}: ${title(c)}${reason(c)}`)), ''];
 }
 
 const QUOTED_NOTE =
@@ -96,10 +116,12 @@ export function composeQaFixBody(f: QaFixFindings): string {
     `Finalize Code Changes: phase=qa, ${what} at commit ${sha} (QA fix round ${f.fixRound} of ${f.maxFixRounds}).`;
   if (report.boot) return bootFailureBody(f, header);
 
-  const failing = report.cases.filter((c) => c.verdict && isQaFindingVerdict(c.verdict));
-  const blocked = report.cases.filter((c) => c.verdict === 'blocked');
-  const untested = report.cases.filter((c) => c.verdict === null);
-  const passed = report.cases.filter((c) => c.verdict === 'pass');
+  const by = (...results: FinalizeQaCaseReport['result'][]) =>
+    report.cases.filter((c) => results.includes(c.result));
+  const failing = by('failed');
+  const unverified = by('not_verified');
+  const untested = unverified.filter((c) => c.verdict === null);
+  const passed = by('passed', 'withdrawn');
 
   const details: string[] = [];
   const named: FinalizeQaCaseReport[] = [];
@@ -116,7 +138,7 @@ export function composeQaFixBody(f: QaFixFindings): string {
   return [
     header(`${failing.length} of ${count(report.cases.length, 'QA case')} failed`),
     '',
-    'Everything before QA passed. A separate QA agent then used the running app in a browser, booted at that commit with its own database. This is what it did, expected and saw.',
+    'Everything before QA passed. A separate QA agent then used the running app in a browser, booted at that commit with its own database. A case counts as failed here only after a second QA session failed it too.',
     QUOTED_NOTE,
     '',
     ...details,
@@ -127,18 +149,17 @@ export function composeQaFixBody(f: QaFixFindings): string {
           '',
         ]
       : []),
-    ...(blocked.length > 0
-      ? [
-          'Could not be tested. This is information, not a defect to fix:',
-          ...quote(
-            blocked.map(
-              (c) =>
-                `Case ${c.number}: ${title(c)}: ${clip(c.actual.replace(/\s+/g, ' ').trim() || 'no reason given', LOG_LINE_CHARS)}`,
-            ),
-          ),
-          '',
-        ]
-      : []),
+    ...listed(
+      'You disputed these and QA upheld them. That is on record for a person, so leave them unless you now agree:',
+      by('upheld'),
+      true,
+    ),
+    ...listed(
+      'Could not be tested, or failed only once. This is information, not a defect to fix:',
+      unverified.filter((c) => c.verdict !== null),
+      true,
+    ),
+    ...listed('Failed once and passed when tried again, so not counted as a failure:', by('flaky')),
     ...(untested.length > 0
       ? [`Not reached before QA ended: ${count(untested.length, 'case')}.`]
       : []),
@@ -147,6 +168,6 @@ export function composeQaFixBody(f: QaFixFindings): string {
     '',
     `Fix the cause in the product. The cases stay the same, so do not special-case them or change test data just to satisfy them. ${RERUN} The cases that failed run first.`,
     '',
-    'If the app is right and the expectation is wrong, say so and explain why instead of changing the app, and end your turn without a commit.',
+    QA_DISPUTE_INSTRUCTIONS,
   ].join('\n');
 }

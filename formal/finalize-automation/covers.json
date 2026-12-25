@@ -18,6 +18,8 @@
     "server/finalize/card-lifecycle.ts",
     "server/finalize/orchestrator.ts",
     "server/finalize/qa-phase.ts",
+    "server/finalize/qa-verdict-policy.ts",
+    "server/finalize/qa-dispute.ts",
     "server/finalize/qa-outcome.ts",
     "server/finalize/push-gate.ts",
     "server/finalize/terminal-statuses.ts",
@@ -28,5 +30,5 @@
     "server/git-host/push-ci.ts",
     "server/git-host/push-ci-boot-rerun.ts"
   ],
-  "lastVerifiedCommit": "389154b8805be9a4dd0a3c0c4885fa53ccd82c7f"
+  "lastVerifiedCommit": "20ed994de4058721ac562be4b8a950d29f574847"
 }

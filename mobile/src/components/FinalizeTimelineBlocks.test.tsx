@@ -215,6 +215,17 @@ describe('renderTimelineSystemMessage', () => {
       ),
     );
     expect(allText(terminal)).toContain('Review disputed: needs your decision');
+    const qa = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_run_terminal',
+          runId: 'r1',
+          status: 'disputed',
+          failureReason: 'qa_disputed',
+        }),
+      ),
+    );
+    expect(allText(qa)).toContain('QA result disputed: needs your decision');
   });
 
   it('frames review notices and fix dispatches', () => {

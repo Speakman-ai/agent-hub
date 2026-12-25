@@ -800,6 +800,17 @@ export class EpicManager implements EpicManagerPort {
     } else if (type === 'finalize_run_completed') {
       const status = typeof data.status === 'string' ? data.status : '';
       const runId = typeof data.run_id === 'string' ? data.run_id : '';
+      if (status === 'disputed' && data.failure_reason === 'qa_disputed') {
+        const detail =
+          'the worker and QA disagree on a finding, and the person was asked to decide in the worker session. There is nothing for you to rule on.';
+        this.noteWorkerEvent(card.epic_id, {
+          kind: 'finalize_failed',
+          sessionId,
+          detail,
+          cardId: card.id,
+        });
+        return;
+      }
       if (status === 'disputed' && runId) {
         event = { kind: 'review_disputed', sessionId, detail: runId };
         this.noteWorkerEvent(card.epic_id, { ...event, cardId: card.id });

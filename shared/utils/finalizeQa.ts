@@ -67,11 +67,70 @@ export const FINALIZE_QA_OUTCOME_STATUSES = [
 ] as const;
 
 /**
- * `failed`: a case failed, or the app did not boot at this commit.
+ * `failed`: a case failed twice, or the app did not boot at this commit.
  * `not_verified`: no failure was seen, but QA could not finish either.
  * `skipped`: the project's setup rules QA out for this run.
  */
 export type FinalizeQaOutcomeStatus = (typeof FINALIZE_QA_OUTCOME_STATUSES)[number];
+
+export const FINALIZE_QA_CASE_RESULTS = [
+  'passed',
+  'flaky',
+  'withdrawn',
+  'failed',
+  'upheld',
+  'not_verified',
+] as const;
+
+/**
+ * What a case came to over its attempts (`judgeQaCase` in
+ * `server/finalize/qa-verdict-policy.ts`). Only `failed` and `upheld` are failures.
+ * `flaky`: failed, then passed in the same environment.
+ * `withdrawn`: a finding the session agent disputed, and QA no longer sees it.
+ * `upheld`: QA tested a disputed finding again and still sees it.
+ */
+export type FinalizeQaCaseResult = (typeof FINALIZE_QA_CASE_RESULTS)[number];
+
+/**
+ * Why a case is `not_verified`. `blocked`: QA could not carry it out.
+ * `not_tested`: QA ended first. `recheck_blocked` and `not_rechecked`: it failed
+ * once, and the second attempt could not be carried out or did not happen.
+ */
+export type FinalizeQaCaseUnverifiedCode =
+  | 'blocked'
+  | 'not_tested'
+  | 'recheck_blocked'
+  | 'not_rechecked';
+
+export interface FinalizeQaCaseAttempt {
+  /** The QA run whose result this is; it holds the evidence. */
+  qaRunId: string;
+  /** Null when the run ended before it reached the case. */
+  verdict: 'pass' | 'fail' | 'needs_change' | 'blocked' | null;
+}
+
+/** Both sides of a disputed finding, shortened. */
+export interface FinalizeQaCaseDispute {
+  /** What QA had reported. */
+  finding: string;
+  /** The session agent's argument. */
+  reason: string;
+  /** What QA said after testing again. Empty when it did not get that far. */
+  answer: string;
+}
+
+export interface FinalizeQaCaseOutcome {
+  caseId: string;
+  /** 1-based position in the plan; the same in every round. */
+  number: number;
+  title: string;
+  result: FinalizeQaCaseResult;
+  /** Set when `result` is `not_verified`. */
+  reasonCode: FinalizeQaCaseUnverifiedCode | null;
+  /** Oldest first; a second one only after a failure. */
+  attempts: FinalizeQaCaseAttempt[];
+  dispute: FinalizeQaCaseDispute | null;
+}
 
 /** Result of a Finalize run's QA stage, stored as JSON in `finalize_runs.qa_outcome`. */
 export interface FinalizeQaOutcome {
@@ -84,12 +143,17 @@ export interface FinalizeQaOutcome {
   testedHeadSha: string;
   /** Merge base of `testedHeadSha` with the target branch. */
   testedBaseSha: string | null;
-  /** Stable code behind every status but `passed`, e.g. a skip code. */
+  /** Stable code, e.g. a skip code. Null for a plain pass. */
   reasonCode: string | null;
   /** The same as a sentence for a person. */
   reason: string | null;
   planId: string | null;
+  /** The QA run that tested every case. */
   qaRunId: string | null;
+  /** The QA run that tried the failing cases again in the same environment. */
+  recheckQaRunId?: string | null;
+  /** Per case, in plan order. Absent when no case was judged. */
+  cases?: FinalizeQaCaseOutcome[];
   /** `finalize_qa_environments.id`; its row keeps the boot log. */
   environmentId: string | null;
   /** The run's loop round. */

@@ -1,21 +1,18 @@
 import { MessageSquareWarning } from 'lucide-react';
 import {
+  disputeBlockTitle,
   formatReviewDisputeLocation,
   type ExtractedReviewDisputeBlock,
 } from '@shared/utils/extractReviewDisputeBlocks';
 
 /**
- * Card for an `<agenthub:review-dispute>` block: the agent's pushback on
- * Finalize review findings, one row per disputed file and line range.
+ * Card for an `<agenthub:review-dispute>` or `<agenthub:qa-dispute>` block: the
+ * agent's pushback on Finalize findings, one row per disputed file and line
+ * range or QA case.
  */
 export default function ReviewDisputeCard({ block }: { block: ExtractedReviewDisputeBlock }) {
   const { disputes, raw, partial } = block;
   const count = disputes.length;
-  const title = partial
-    ? 'Disputing review findings…'
-    : count > 0
-      ? `Disputed ${count} review finding${count === 1 ? '' : 's'}`
-      : 'Review dispute';
   return (
     <div
       data-testid="review-dispute-card"
@@ -23,7 +20,7 @@ export default function ReviewDisputeCard({ block }: { block: ExtractedReviewDis
     >
       <div className="flex items-center gap-2 text-amber-300 font-medium">
         <MessageSquareWarning className="h-4 w-4 shrink-0" aria-hidden />
-        <span>{title}</span>
+        <span>{disputeBlockTitle(block)}</span>
       </div>
       {count > 0 ? (
         <ul className="mt-2 space-y-2">

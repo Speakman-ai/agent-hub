@@ -39,7 +39,9 @@
  * session preview (or a loopback port one serves). `finalize_environment_id`
  * and `head_sha` are set together when the run drives a Finalize QA environment
  * (`finalize_qa_environments`, not `qa_environments`) and name it and the
- * commit it was booted at. `auto_rerun_state` records
+ * commit it was booted at. One round of Finalize QA is a `full` run and, when
+ * cases failed, a `failed_only` run in the same environment: the second attempt
+ * at them. `auto_rerun_state` records
  * what the auto-rerun trigger already did about this run (see qa-auto-rerun.ts)
  * so each notice or rerun happens once.
  *

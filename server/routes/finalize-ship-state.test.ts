@@ -645,6 +645,15 @@ describe('GET /api/sessions/:sessionId/finalize-ship-state', () => {
     expect(res.body.failures).toEqual([]);
   });
 
+  it('reports a disputed QA result as the failure, since no finding carries it', async () => {
+    const sessionId = seedSession();
+    seedRun(sessionId, 'disputed', { endedAt: 5_000, failureReason: 'qa_disputed' });
+    const res = await request.get(`/api/sessions/${sessionId}/finalize-ship-state`).expect(200);
+    expect(res.body.failures).toEqual([
+      expect.objectContaining({ jobId: null, message: 'qa_disputed' }),
+    ]);
+  });
+
   it('reports a run that failed outside a job, and folds steps into jobs without job rows', async () => {
     const sessionId = seedSession();
     const runId = seedRun(sessionId, 'failed', {

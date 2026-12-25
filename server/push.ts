@@ -112,6 +112,14 @@ export function reviewDisputedPush(args: { sessionName?: string }): {
   };
 }
 
+export function qaDisputedPush(args: { sessionName?: string }): { title: string; body: string } {
+  const subject = args.sessionName ? `"${args.sessionName}"` : 'A session';
+  return {
+    title: 'Finalize stopped: QA result disputed',
+    body: `${subject}: the agent and QA disagree on a finding. Decide who is right.`,
+  };
+}
+
 export function pushedPush(args: { sessionName?: string; prNumber?: number }): {
   title: string;
   body: string;
@@ -651,14 +659,17 @@ export function mapBroadcastToPush(data: BroadcastData): {
       if (
         failureReason === 'review_stalled' ||
         failureReason === 'review_not_converging' ||
-        failureReason === 'review_disputed'
+        failureReason === 'review_disputed' ||
+        failureReason === 'qa_disputed'
       ) {
         const { title, body } =
           failureReason === 'review_stalled'
             ? reviewStalledPush({ sessionName })
             : failureReason === 'review_disputed'
               ? reviewDisputedPush({ sessionName })
-              : reviewNotConvergingPush({ sessionName });
+              : failureReason === 'qa_disputed'
+                ? qaDisputedPush({ sessionName })
+                : reviewNotConvergingPush({ sessionName });
         return {
           event: 'awaiting_feedback',
           payload: {

@@ -172,6 +172,16 @@ describe('Finalize status bar text', () => {
       'warning',
     ],
     [
+      finished({
+        status: 'disputed',
+        phase: 'qa',
+        outcome: 'disputed',
+        failureReason: 'qa_disputed',
+      }),
+      '$(warning) Finalize: QA disputed',
+      'warning',
+    ],
+    [
       finished({ status: 'cancelled', phase: null, outcome: 'cancelled' }),
       '$(circle-slash) Finalize cancelled',
       'idle',

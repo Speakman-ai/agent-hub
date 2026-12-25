@@ -246,9 +246,34 @@ describe('applyDisputeRuling', () => {
     });
     expect(res).toMatchObject({ status: 409, body: { error: 'not_disputed' } });
   });
+
+  it('refuses a run that stopped on a disputed QA result', async () => {
+    const w = world();
+    getDb()
+      .prepare(`UPDATE finalize_runs SET failure_reason = 'qa_disputed' WHERE id = ?`)
+      .run(w.runId);
+    const { d, startFinalize } = deps();
+    const res = await applyDisputeRuling(d, {
+      sessionId: w.workerId,
+      runId: w.runId,
+      ruling: 'agent',
+      note: '',
+      callerSessionId: w.managerId,
+    });
+    expect(res).toMatchObject({ status: 409, body: { error: 'qa_dispute' } });
+    expect(startFinalize).not.toHaveBeenCalled();
+  });
 });
 
 describe('needs input for a disputed epic worker', () => {
+  it('is always the person’s when QA is disputed', () => {
+    const w = world();
+    getDb()
+      .prepare(`UPDATE finalize_runs SET failure_reason = 'qa_disputed' WHERE id = ?`)
+      .run(w.runId);
+    expect(computeSessionNeedsInput(getStmts(), w.workerId)).toBe('review_disputed');
+  });
+
   it('is the manager’s to handle while the epic runs, and the person’s once it is paused', () => {
     const w = world();
     expect(computeSessionNeedsInput(getStmts(), w.workerId)).toBeNull();

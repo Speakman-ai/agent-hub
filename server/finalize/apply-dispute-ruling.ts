@@ -126,6 +126,14 @@ export async function applyDisputeRuling(
     );
   }
 
+  if (latest.failure_reason === 'qa_disputed') {
+    return fail(
+      409,
+      'qa_dispute',
+      'That run stopped on a disputed QA result, which takes no ruling. A person pushes it anyway, or has the change made and runs Finalize again.',
+    );
+  }
+
   const findings = readDisputedFindings(deps.db, args.sessionId, args.runId);
   if (findings.length === 0) {
     return fail(409, 'no_disputes', 'No disputed findings are recorded for that run.');

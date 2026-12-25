@@ -679,8 +679,14 @@ async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void>
     | FinalizeRunRow
     | undefined;
   if (latest?.status === 'pushed') return;
-  // A disputed review waits for the epic manager's ruling, which restarts it.
-  if (latest?.status === 'disputed' && !disputes.getDisputeRulingForRun(db.getDb(), latest.id)) {
+  // A disputed review waits for the epic manager's ruling, which restarts it. A
+  // disputed QA result takes no ruling, so the commit that answers it restarts
+  // Finalize as after any failed run.
+  if (
+    latest?.status === 'disputed' &&
+    latest.failure_reason !== 'qa_disputed' &&
+    !disputes.getDisputeRulingForRun(db.getDb(), latest.id)
+  ) {
     console.log(
       `[finalize-automation] Skipping auto-start session=${session.id}: run ${latest.id} is disputed and has no ruling yet.`,
     );

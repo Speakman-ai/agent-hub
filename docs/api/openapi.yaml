@@ -1677,6 +1677,31 @@ components:
                     type: string
                   expected:
                     type: string
+                  result:
+                    type: string
+                    enum:
+                      - passed
+                      - flaky
+                      - withdrawn
+                      - failed
+                      - upheld
+                      - not_verified
+                    description: What the case came to. A failure counts (`failed`) only after a second attempt failed too; `flaky` passed the second time. `withdrawn` and `upheld` are findings the session agent disputed.
+                  dispute:
+                    type: object
+                    nullable: true
+                    properties:
+                      finding:
+                        type: string
+                      reason:
+                        type: string
+                      answer:
+                        type: string
+                    required:
+                      - finding
+                      - reason
+                      - answer
+                    description: What QA had reported, the session agent's argument, and what QA said after testing again; all shortened.
                   verdict:
                     type: string
                     nullable: true
@@ -1721,16 +1746,78 @@ components:
                         - id
                         - filename
                         - contentType
+                  attempts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        qaRunId:
+                          type: string
+                        verdict:
+                          type: string
+                          nullable: true
+                          enum:
+                            - pass
+                            - fail
+                            - needs_change
+                            - blocked
+                            - null
+                        actual:
+                          type: string
+                        notes:
+                          type: string
+                        evidence:
+                          type: object
+                          nullable: true
+                          properties:
+                            consoleErrors:
+                              type: array
+                              items:
+                                type: string
+                            failedRequests:
+                              type: array
+                              items:
+                                type: string
+                          required:
+                            - consoleErrors
+                            - failedRequests
+                          description: What the browser recorded while the case ran, credentials masked; `null` when it was not recorded.
+                        screenshots:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id:
+                                type: string
+                              filename:
+                                type: string
+                              contentType:
+                                type: string
+                            required:
+                              - id
+                              - filename
+                              - contentType
+                      required:
+                        - qaRunId
+                        - verdict
+                        - actual
+                        - notes
+                        - evidence
+                        - screenshots
+                    description: Oldest first; a second one only after a failure. `qaRunId` is the run to read its screenshots from. The fields beside `attempts` repeat the newest attempt with a verdict.
                 required:
                   - number
                   - title
                   - steps
                   - expected
+                  - result
+                  - dispute
                   - verdict
                   - actual
                   - notes
                   - evidence
                   - screenshots
+                  - attempts
             boot:
               type: object
               nullable: true
@@ -42650,7 +42737,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/FinalizeDisputeRulingError"
         "409":
-          description: Not the latest disputed run, no recorded disputes, already ruled, or Finalize could not start.
+          description: Not the latest disputed run, no recorded disputes, stopped on a QA result (`qa_dispute`, which takes no ruling), already ruled, or Finalize could not start.
           content:
             application/json:
               schema:

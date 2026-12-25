@@ -154,12 +154,14 @@ describe('finalize.sh API output parsing', () => {
   it('prints QA results and saves their screenshots under names of its own', async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff, 0x0a]);
     const dir = mkdtempSync(path.join(os.tmpdir(), 'finalize-qa-'));
-    const base = {
-      steps: 'Open it',
-      expected: 'Listed',
+    const attempt = {
+      qaRunId: 'qarun-123456',
       notes: '',
       evidence: { consoleErrors: ['boom'], failedRequests: [] },
+      screenshots: [],
     };
+    const base = { steps: 'Open it', expected: 'Listed' };
+    const shot = (id: string) => ({ id, filename: '../../evil.png', contentType: 'image/png' });
     const report = {
       outcome: { status: 'failed', headSha: 'a'.repeat(40), reason: '1 of 2 cases failed: Add.' },
       qaRunId: 'qarun-123456',
@@ -170,11 +172,31 @@ describe('finalize.sh API output parsing', () => {
           ...base,
           number: 1,
           title: 'Add',
-          verdict: 'fail',
-          actual: 'line one\nline two',
-          screenshots: [{ id: 'art-1', filename: '../../evil.png', contentType: 'image/png' }],
+          result: 'flaky',
+          dispute: { finding: 'Unsorted', reason: 'On purpose', answer: 'Fine' },
+          attempts: [
+            {
+              ...attempt,
+              verdict: 'fail',
+              actual: 'line one\nline two',
+              screenshots: [shot('art-1')],
+            },
+            {
+              ...attempt,
+              qaRunId: 'second-123456',
+              verdict: 'pass',
+              actual: 'Fine',
+              screenshots: [shot('art-2')],
+            },
+          ],
         },
-        { ...base, number: 2, title: 'Move', verdict: 'pass', actual: 'Fine', screenshots: [] },
+        {
+          ...base,
+          number: 2,
+          title: 'Move',
+          result: 'passed',
+          attempts: [{ ...attempt, verdict: 'pass', actual: 'Fine' }],
+        },
       ],
     };
     const paths: string[] = [];
@@ -197,9 +219,13 @@ describe('finalize.sh API output parsing', () => {
     expect(paths).toEqual([
       '/api/sessions/session-1/finalize-qa',
       '/api/sessions/session-1/finalize-qa/qarun-123456/screenshots/art-1',
+      '/api/sessions/session-1/finalize-qa/second-123456/screenshots/art-2',
     ]);
     expect(readFileSync(file)).toEqual(png);
-    expect(result!.stdout).toContain('=== Case 1: Add: fail');
+    expect(result!.stdout).toContain('=== Case 1: Add: flaky');
+    expect(result!.stdout).toContain('Attempt 1: fail\nActual:');
+    expect(result!.stdout).toContain('Attempt 2: pass\nActual:\n> Fine');
+    expect(result!.stdout).toContain('Disputed by the agent:\n> On purpose');
     expect(result!.stdout).toContain('> line one\n> line two');
     expect(result!.stdout).toContain('Console errors during this case:\n> boom');
     expect(result!.stdout).toContain(`Screenshot: ${file}`);

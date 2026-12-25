@@ -16,6 +16,7 @@ import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
 import { QA_VERDICTS } from '../qa-schema.js';
+import { FINALIZE_QA_CASE_RESULTS } from '../../shared/utils/finalizeQa.js';
 import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
 
 const FINALIZE_RUN_STATUSES = [
@@ -359,6 +360,23 @@ registerPath({
   },
 });
 
+const FinalizeQaAttemptFields = {
+  verdict: z.enum(QA_VERDICTS).nullable(),
+  actual: z.string(),
+  notes: z.string(),
+  evidence: z
+    .object({
+      consoleErrors: z.array(z.string()),
+      failedRequests: z.array(z.string()),
+    })
+    .nullable()
+    .openapi({
+      description:
+        'What the browser recorded while the case ran, credentials masked; `null` when it was not recorded.',
+    }),
+  screenshots: z.array(z.object({ id: z.string(), filename: z.string(), contentType: z.string() })),
+};
+
 const FinalizeQaReportResponseSchema = registerComponent(
   'FinalizeQaReportResponse',
   z.object({
@@ -381,22 +399,24 @@ const FinalizeQaReportResponseSchema = registerComponent(
             title: z.string(),
             steps: z.string(),
             expected: z.string(),
-            verdict: z.enum(QA_VERDICTS).nullable(),
-            actual: z.string(),
-            notes: z.string(),
-            evidence: z
-              .object({
-                consoleErrors: z.array(z.string()),
-                failedRequests: z.array(z.string()),
-              })
+            result: z.enum(FINALIZE_QA_CASE_RESULTS).openapi({
+              description:
+                'What the case came to. A failure counts (`failed`) only after a second attempt failed too; `flaky` passed the second time. `withdrawn` and `upheld` are findings the session agent disputed.',
+            }),
+            dispute: z
+              .object({ finding: z.string(), reason: z.string(), answer: z.string() })
               .nullable()
               .openapi({
                 description:
-                  'What the browser recorded while the case ran, credentials masked; `null` when it was not recorded.',
+                  "What QA had reported, the session agent's argument, and what QA said after testing again; all shortened.",
               }),
-            screenshots: z.array(
-              z.object({ id: z.string(), filename: z.string(), contentType: z.string() }),
-            ),
+            ...FinalizeQaAttemptFields,
+            attempts: z
+              .array(z.object({ qaRunId: z.string(), ...FinalizeQaAttemptFields }))
+              .openapi({
+                description:
+                  'Oldest first; a second one only after a failure. `qaRunId` is the run to read its screenshots from. The fields beside `attempts` repeat the newest attempt with a verdict.',
+              }),
           }),
         ),
         boot: z

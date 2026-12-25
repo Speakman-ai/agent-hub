@@ -551,7 +551,7 @@ async function executePush(args: {
       project,
       sessionId: session.id,
       authorUserId,
-      qaNote: qaPrNote(run, validatedHeadSha),
+      qaNote: qaPrNote(stmts, run, validatedHeadSha),
       onBranchRenamed: async (to) => {
         await recordRenamedPushBranch({ stmts, session, sourcePath, from: pushBranch, to });
       },

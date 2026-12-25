@@ -8,7 +8,7 @@ native (Hub-hosted) PR:
   for the same head on an `agent_block` kickoff;
 - a person's Finalize click (`ui_button`), which opens a fresh attempt even for a finished head;
 - run outcomes from the orchestrator: ready to push (the head is validated), failed, disputed
-  (`review-dispute.ts`), and infra failures with retry generations (`infra-retry.ts`);
+  (`review-dispute.ts` for review findings, `qa-dispute.ts` for required QA), and infra failures with retry generations (`infra-retry.ts`);
 - auto-push of the latest parked run (`autoPushReadyFinalizeRun`) and a person's Push, which
   overrides the turn-error and flake gates;
 - the restart of a parked run whose automatic push was refused because the base or HEAD moved
@@ -66,7 +66,7 @@ of runs that are no longer active, so its effect on a live run is an infra failu
 | `NoMergeAfterErroredTurn`          | No automated merge lands while the session's last turn is errored, judged at the base ref update                                                                                                                  |
 | `AtMostOneMergePerHead`            | A head lands in the base at most once                                                                                                                                                                             |
 | `ReapedRunNeverStrandsCard`        | A card In Progress whose runs are all finished (none active or parked) always has a comment saying how the last one ended                                                                                         |
-| `NoAutoPushPastDispute`            | Automation never pushes a head whose review ended in an upheld dispute. Only a person's re-run of that head, which the model tracks, may lead to a push                                                           |
+| `NoAutoPushPastDispute`            | Automation never pushes a head whose review or required QA ended in an upheld dispute. Only a person's re-run of that head, which the model tracks, may lead to a push                                            |
 | `NoAutoPushOfReapedRun`            | Automation never pushes a run the stuck-run reaper ended, even after that run's own orchestrator wakes up and tries to park it                                                                                    |
 | `RequiredQaNeverBypassed`          | When a project requires Finalize QA, automation never pushes a run whose QA outcome holds it back, and never merges a commit that only such runs published. A person's Push and Merge clicks are not automation   |
 | `MergeIntentPreserved`             | An automated merge an Auto Merge PR is owed is never dropped: not by a resolve push, and not by a Hub restart while it is queued, in flight, or waiting on the PR head's checks. It still passes every gate above |
@@ -182,7 +182,11 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
   is stored for the commit that parks, before the run parks, that a pass kept over a rebase needs
   an unchanged branch diff, and that every way out tears the environment down are covered by
   `server/finalize/qa-phase.test.ts`. So is the QA fix loop: the run stays active through a fix
-  turn, as it does for review and CI ones, and pushes nothing until it parks. `server/finalize-automation-gates-conformance.test.ts` drives
+  turn, as it does for review and CI ones, and pushes nothing until it parks. A dispute without a
+  commit tests the same commit again inside that active run. When required QA upholds it the run
+  ends as `disputed`, which is `RunDisputed`: automation reuses that run for the head, and only a
+  click starts another. No ruling exists for it, so it has no other way back. In advisory mode an
+  upheld dispute parks like any QA failure. `server/finalize-automation-gates-conformance.test.ts` drives
   the real gates over every stored outcome.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
   The parked-run sweep, the restart limit and the parked notice are liveness aids and are covered

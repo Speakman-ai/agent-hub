@@ -30,23 +30,6 @@ export function writeFinalizeQaOutcome(
   }
 }
 
-/**
- * What the pull request says when this commit ships although QA failed on it.
- * Null when it did not fail, undefined when the run had no QA stage.
- */
-export function qaPrNote(run: RunWithQa, headSha: string): string | null | undefined {
-  const outcome = parseFinalizeQaOutcome(run.qa_outcome);
-  if (!outcome) return undefined;
-  if (outcome.status !== 'failed' || outcome.headSha !== headSha) return null;
-  const rounds = outcome.fixRounds ?? 0;
-  const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
-  // Case titles are free text: keep them on one line, and from pinging anyone.
-  const reason = (outcome.reason ?? 'No details were recorded.')
-    .replace(/\s+/g, ' ')
-    .replaceAll('@', '@\u200b');
-  return `## QA\nFinalize QA failed on ${headSha.slice(0, 12)}${after}, and the change was pushed with this known.\n\n> ${reason}`;
-}
-
 type QaProject = Pick<Project, 'finalizeQa'>;
 type RunWithQa = Pick<
   FinalizeRunRow,
@@ -67,6 +50,47 @@ function qaBearingRun(
   return checks?.validated_head_sha && checks.validated_head_sha === run.validated_head_sha
     ? checks
     : null;
+}
+
+/** Free text from cases and agents: kept on one line, and from pinging anyone. */
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').replaceAll('@', '@\u200b');
+
+/**
+ * What the pull request says when this commit ships although QA failed on it.
+ * Null when it did not fail, undefined when no QA stage covers the commit.
+ * Reads the same run as the push gate, so a review-only run neither hides nor
+ * removes the result of its session's checks run.
+ */
+export function qaPrNote(
+  stmts: Pick<Stmts, 'getLatestChecksRunForSession'>,
+  run: RunWithQa,
+  headSha: string,
+): string | null | undefined {
+  const outcome = parseFinalizeQaOutcome(qaBearingRun(stmts, run)?.qa_outcome);
+  if (!outcome) return undefined;
+  if (outcome.status !== 'failed' || outcome.headSha !== headSha) return null;
+  const rounds = outcome.fixRounds ?? 0;
+  const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
+  const reason = oneLine(outcome.reason ?? 'No details were recorded.');
+  const disputes = (outcome.cases ?? []).flatMap((c) =>
+    c.result === 'upheld' && c.dispute
+      ? [
+          '',
+          `The agent and QA disagree on "${oneLine(c.title)}":`,
+          '',
+          `> Agent: ${oneLine(c.dispute.reason)}`,
+          '>',
+          `> QA: ${oneLine(c.dispute.answer)}`,
+        ]
+      : [],
+  );
+  return [
+    '## QA',
+    `Finalize QA failed on ${headSha.slice(0, 12)}${after}, and the change was pushed with this known.`,
+    '',
+    `> ${reason}`,
+    ...disputes,
+  ].join('\n');
 }
 
 function refusal(

@@ -77,7 +77,7 @@ VARIABLES
     mergeCount,  \* git merges landed per head
     badMerge,    \* history: a merge landed a head without passing checks
     errMerge,    \* history: an automated merge landed while the turn had errored
-    disputePush, \* history: automation pushed a head a reviewer dispute stopped
+    disputePush, \* history: automation pushed a head an upheld dispute stopped
     col,         \* card column: "inprogress" | "review" | "done"
     silent,      \* the latest run was reaped, not re-run, and the card says nothing
     restarts,
@@ -172,7 +172,8 @@ RunEnds(r, s) ==
 
 RunFails(r) == RunEnds(r, "failed")
 
-\* review-dispute.ts: the reviewer upheld a disputed finding; a person decides.
+\* review-dispute.ts, qa-dispute.ts: the reviewer, or required QA, upheld a
+\* disputed finding; a person decides.
 RunDisputed(r) == RunEnds(r, "disputed")
 
 \* infra-retry.ts: an infra failure (container_unavailable, a reaped container)
@@ -711,8 +712,8 @@ AtMostOneMergePerHead == \A h \in AllHeads : mergeCount[h] <= 1
 \* always says why its last run ended.
 ReapedRunNeverStrandsCard == ~(col = "inprogress" /\ nRuns > 0 /\ ~LiveOrParked /\ silent)
 
-\* NoAutoPushPastDispute: automation never pushes a head whose review ended
-\* in an upheld dispute; only a person's re-run of that head may.
+\* NoAutoPushPastDispute: automation never pushes a head whose review or
+\* required QA ended in an upheld dispute; only a person's re-run of that head may.
 NoAutoPushPastDispute == ~disputePush
 
 \* NoAutoPushOfReapedRun: automation never pushes a run the stuck-run reaper

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  disputeBlockTitle,
   extractReviewDisputeBlocks,
   formatReviewDisputeLocation,
 } from './extractReviewDisputeBlocks.js';
@@ -65,6 +66,20 @@ describe('extractReviewDisputeBlocks', () => {
     );
     expect(blocks[0].disputes).toEqual([]);
     expect(blocks[0].raw).toBe('not json');
+  });
+
+  it('tells QA disputes from review disputes', () => {
+    const { strippedText, blocks } = extractReviewDisputeBlocks(
+      `Both.\n<agenthub:qa-dispute>{"disputes":[{"case":2,"reason":"Sorted on purpose."}]}</agenthub:qa-dispute>\n<agenthub:review-dispute>${BODY}</agenthub:review-dispute>`,
+    );
+    expect(strippedText).toBe('Both.');
+    expect(blocks.map(disputeBlockTitle)).toEqual([
+      'Disputed 2 review findings',
+      'Disputed 1 QA finding',
+    ]);
+    expect(blocks[1]!.disputes).toEqual([
+      { filePath: 'QA case 2', lineStart: null, lineEnd: null, reason: 'Sorted on purpose.' },
+    ]);
   });
 
   it('leaves text without a block untouched', () => {

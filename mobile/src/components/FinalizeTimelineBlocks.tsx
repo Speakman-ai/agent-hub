@@ -490,7 +490,9 @@ function terminalLabel(status: any, failureReason: any, hostLabel: string) {
     case 'stalled_no_response':
       return 'Stalled: no response';
     case 'disputed':
-      return 'Review disputed: needs your decision';
+      return failureReason === 'qa_disputed'
+        ? 'QA result disputed: needs your decision'
+        : 'Review disputed: needs your decision';
     default:
       return failureReason ? `Failed (${failureReason})` : `Ended (${status})`;
   }

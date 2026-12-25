@@ -185,7 +185,7 @@ const NEEDS_INPUT_LABELS: Record<NeedsInputKind, string> = {
   credential: 'Needs your input: enter a password or secret',
   approval: 'Needs your input: approve an action',
   sign_in: 'Needs your input: sign in to a site',
-  review_disputed: 'Needs your input: decide a disputed review',
+  review_disputed: 'Needs your input: decide a disputed review or QA result',
 };
 
 /** Specific label for a `needs_input` session, or the generic one. */
