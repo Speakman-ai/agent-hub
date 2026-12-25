@@ -28,6 +28,9 @@ const RunningEnvironment = registerComponent(
         description:
           '`hidden` when the caller has no access to the project, or it was removed; its commit, links and errors are then null.',
       }),
+      purpose: z.enum(['finalize', 'readiness']).nullable().openapi({
+        description: 'QA: started for a Finalize run, or for a readiness check. Null for a PR.',
+      }),
       runId: z.string().nullable().openapi({ description: 'QA: the Finalize run.' }),
       session: z.object({ id: z.string(), agentId: z.string() }).nullable(),
       prNumber: z.number().int().nullable(),

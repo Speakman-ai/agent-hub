@@ -1,5 +1,6 @@
 /**
- * Boots, tracks and removes the isolated environment a Finalize QA run tests:
+ * Boots, tracks and removes the isolated environment a Finalize QA run or a
+ * readiness check tests:
  * the project's own stack at exactly one commit, in a container of its own.
  *
  * The number of live environments is limited (qa-environment-slots.ts). One over
@@ -27,6 +28,7 @@ import { sleepUnlessAborted } from './abortable-sleep.js';
 import type {
   QaEnvironment,
   QaEnvironmentOwnerGone,
+  QaEnvironmentOwnerKind,
   QaEnvironmentPort,
   QaEnvironmentStopReason,
   QaEnvironmentStore,
@@ -104,6 +106,8 @@ export class QaEnvironmentOwnerGoneError extends Error {
 }
 
 export interface QaEnvironmentStartInput {
+  /** What `runId` is the id of. Defaults to a Finalize run. */
+  ownerKind?: QaEnvironmentOwnerKind;
   runId: string;
   sessionId: string | null;
   project: Project;
@@ -341,7 +345,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
         showWait(env.id, reason);
       },
       admit: () => {
-        const gone = store.ownerGone(env.runId, env.sessionId);
+        const gone = store.ownerGone(env);
         if (gone) return void endWaiting(env.id, 'stopped', gone, null);
         // The slot may have come free after the wait was over.
         if (expireWait(env)) return;
@@ -519,7 +523,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
     }
     // Checked after the last await: a run cancelled meanwhile had no row yet
     // for its cancel to stop.
-    const gone = store.ownerGone(input.runId, input.sessionId);
+    const gone = store.ownerGone(input);
     if (gone) throw new QaEnvironmentOwnerGoneError(gone);
 
     const runner = deps.runner();
@@ -527,6 +531,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
     const createdAt = now();
     store.insert({
       id,
+      ownerKind: input.ownerKind,
       runId: input.runId,
       sessionId: input.sessionId,
       projectId: input.project.id,
@@ -569,8 +574,7 @@ export function createQaEnvironmentService(deps: QaEnvironmentServiceDeps): QaEn
       if ((env.cleanupNextAt ?? 0) <= now()) await runTeardown(env.id);
       return;
     }
-    const gone =
-      store.ownerGone(env.runId, env.sessionId) ?? (own.has(env.id) ? null : 'hub_restarted');
+    const gone = store.ownerGone(env) ?? (own.has(env.id) ? null : 'hub_restarted');
     if (gone) {
       await stop(env.id, gone);
     } else if (env.waitingReason === null && now() >= env.deadlineAt) {

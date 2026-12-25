@@ -27,7 +27,7 @@ import {
   readTestSelection,
   selectionChipLabel,
 } from '@shared/utils/testSelectionDisplay';
-import type { FinalizeQaSettings } from '@shared/utils/finalizeQa';
+import type { FinalizeQaPatch } from '@shared/utils/finalizeQa';
 import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 const STATUS_COLOR: Record<string, any> = {
   success: colors.emerald400,
@@ -122,7 +122,7 @@ export default function RunnersScreen({ route, navigation }: any) {
     const updated = await api.updateProject(projectId, { baseDrift: patch });
     if (updated?.id) setProject(updated);
   };
-  const saveFinalizeQa = async (patch: FinalizeQaSettings) => {
+  const saveFinalizeQa = async (patch: FinalizeQaPatch) => {
     const updated = await api.updateProject(projectId, { finalizeQa: patch });
     if (updated?.id) setProject(updated);
   };

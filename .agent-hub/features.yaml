@@ -159,18 +159,32 @@ features:
 
   - id: finalize-qa-settings
     name: Finalize QA settings
-    aliases: [qa before push, finalize qa, advisory qa, required qa, finalize test accounts]
+    aliases:
+      [
+        qa before push,
+        finalize qa,
+        advisory qa,
+        required qa,
+        finalize test accounts,
+        qa readiness check,
+        is qa ready,
+      ]
     description: >-
       Turns on the QA stage of Finalize for a project (off, advisory or required), sets its limits and test accounts,
-      and says whether QA can run on the default branch and what is missing.
+      and says whether QA can run on the default branch and what is missing. Turning it on needs a readiness check
+      that found the project testable: the app starts, a test account signs in, and the main screens show data.
     route: /#/runners%3Aagent-hub
     steps:
       - In the sidebar, open the Settings group and choose "Finalize CI"
       - Under "QA before push", choose "Advisory"
+      - If it says "QA is still off", press "Run readiness check" and wait, or press "Turn on anyway"
     proof:
+      - A project that was never checked, or whose check failed, stays Off and shows which check failed and the next step
+      - While the check runs its step is shown with "Cancel check"; once it passed the button reads "Turn on QA"
+      - Pressing "Turn on anyway" turns the chosen mode on; a project that already has QA on changes modes without a check
       - Off shows only the three modes; Advisory and Required also show whether QA can run, three limits and "Test accounts (optional)"
       - The choice and saved limits are still there after a reload; a limit out of range is refused with a message
-      - A project with no preview stack and no dev server shows "QA cannot run yet" with links to Previews and Deployments, and the mode still saves
+      - A project with no preview stack and no dev server shows "QA cannot run yet" with links to Previews and Deployments
       - With "Browser tools" switched off for the QA agent on the Agents page, the section says so and links there
       - A project whose QA agent was deleted shows "Add QA agent", which adds it again
       - Required shows a note about GitHub merge queues
@@ -180,7 +194,12 @@ features:
       - mobile/src/components/settings/FinalizeQa*.tsx
       - mobile/src/screens/RunnersScreen.tsx
       - server/routes/finalize-qa-setup*.ts
+      - server/finalize/qa-setup*.ts
+      - server/qa-readiness*.ts
+      - server/qa-sign-in-diagnosis.ts
+      - server/routes/qa-readiness*.ts
       - shared/utils/finalizeQaSettings.ts
+      - shared/utils/qaReadiness.ts
       - shared/utils/browserTools.ts
 
   - id: running-environments

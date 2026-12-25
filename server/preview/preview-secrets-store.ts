@@ -23,6 +23,7 @@
  * "never log or echo decrypted values").
  */
 
+import { createHash } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { encryptSecret, decryptSecret, MASK } from '../secret-crypto.js';
 import { getDb } from '../db.js';
@@ -223,6 +224,29 @@ export function listPreviewSecrets(projectId: string): PreviewSecretRow[] {
     )
     .all(projectId) as RawRow[];
   return rows.map(rowToPublic);
+}
+
+/**
+ * Changes when one of these values does, or is added or removed. It holds no
+ * secret: those count by their stored ciphertext, so one that is saved again
+ * reads as changed. Plain values are saved again with every bulk edit, so they
+ * count by what they say.
+ */
+export function projectSecretsFingerprint(projectId: string, keys: readonly string[]): string {
+  const stored = new Map(
+    (
+      getDb()
+        .prepare('SELECT * FROM worktree_preview_secrets WHERE project_id = ?')
+        .all(projectId) as RawRow[]
+    ).map((row) => [row.key, row]),
+  );
+  const parts = [...new Set(keys)].sort().map((key) => {
+    const row = stored.get(key);
+    if (!row) return [key, null];
+    const value = row.kind === 'plain' ? rowToPublic(row).value : row.value_ciphertext;
+    return [key, row.kind, value];
+  });
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
 /**

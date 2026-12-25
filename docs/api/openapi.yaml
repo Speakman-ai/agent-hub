@@ -19060,6 +19060,9 @@ components:
           minimum: 1
           maximum: 180
           description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
+        productionLikeData:
+          type: boolean
+          description: The project says its QA environment runs on data like production's. Decides between the readiness levels `testable` and `production_like`.
       description: Finalize QA stage setting.
     BaseDriftSettings:
       type: object
@@ -19605,6 +19608,217 @@ components:
       required:
         - projectId
         - autoQaDelayMinutes
+    QaReadinessCheck:
+      type: object
+      properties:
+        id:
+          type: string
+        projectId:
+          type: string
+        sessionId:
+          type: string
+          nullable: true
+          description: "The session whose own commit was checked. Null: the default branch."
+        branch:
+          type: string
+          nullable: true
+        headSha:
+          type: string
+        status:
+          type: string
+          enum:
+            - running
+            - finished
+            - could_not_check
+            - cancelled
+          description: "`could_not_check`: the runner, the QA agent or the Hub let it down. It says nothing about the project, so it has no level."
+        step:
+          type: string
+          enum:
+            - setup
+            - boot
+            - test
+        waitingReason:
+          type: string
+          nullable: true
+        level:
+          type: string
+          nullable: true
+          enum:
+            - none
+            - app_runs
+            - testable
+            - production_like
+            - null
+        checks:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                enum:
+                  - boot
+                  - seed
+                  - sign_in
+                  - screens
+                  - data
+              status:
+                type: string
+                enum:
+                  - passed
+                  - failed
+                  - skipped
+                  - not_checked
+              detail:
+                type: string
+              nextStep:
+                type: string
+                nullable: true
+                description: Set for a failed check.
+              blocker:
+                type: string
+                enum:
+                  - secure_cookie
+                  - allow_list
+                  - wrong_password
+                  - no_account
+                description: Why signing in failed, when the evidence shows it.
+            required:
+              - id
+              - status
+              - detail
+              - nextStep
+          description: All five checks in order, once finished. Empty before.
+        screens:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              route:
+                type: string
+              loaded:
+                type: boolean
+              hasData:
+                type: boolean
+              emptyByDesign:
+                type: boolean
+              missing:
+                type: string
+                nullable: true
+              screenshotArtifactId:
+                type: string
+                nullable: true
+            required:
+              - name
+              - route
+              - loaded
+              - hasData
+              - emptyByDesign
+              - missing
+              - screenshotArtifactId
+        error:
+          type: object
+          nullable: true
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+          required:
+            - code
+            - message
+        promotedAt:
+          type: number
+          nullable: true
+          description: When a session's result began to count for the project, its work merged.
+        startedAt:
+          type: number
+        finishedAt:
+          type: number
+          nullable: true
+      required:
+        - id
+        - projectId
+        - sessionId
+        - branch
+        - headSha
+        - status
+        - step
+        - waitingReason
+        - level
+        - checks
+        - screens
+        - error
+        - promotedAt
+        - startedAt
+        - finishedAt
+      description: One QA readiness check. Times are epoch ms.
+    QaReadinessState:
+      type: object
+      properties:
+        level:
+          type: string
+          nullable: true
+          enum:
+            - none
+            - app_runs
+            - testable
+            - production_like
+            - null
+        outOfDate:
+          type: boolean
+          description: The environment, seed, test accounts or data setting changed since the result. A new commit alone does not count.
+        result:
+          allOf:
+            - $ref: "#/components/schemas/QaReadinessCheck"
+            - nullable: true
+        running:
+          allOf:
+            - $ref: "#/components/schemas/QaReadinessCheck"
+            - nullable: true
+              description: The project's one running check, whatever commit it is of.
+        lastAttempt:
+          allOf:
+            - $ref: "#/components/schemas/QaReadinessCheck"
+            - nullable: true
+              description: The newest check that ended, also when it has no result.
+        canTurnOn:
+          type: boolean
+          description: Whether `finalizeQa.mode` may be turned on. Always about the default branch.
+        gap:
+          type: object
+          nullable: true
+          properties:
+            check:
+              type: string
+              nullable: true
+              enum:
+                - boot
+                - seed
+                - sign_in
+                - screens
+                - data
+                - null
+            message:
+              type: string
+            nextStep:
+              type: string
+          required:
+            - check
+            - message
+            - nextStep
+      required:
+        - level
+        - outOfDate
+        - result
+        - running
+        - lastAttempt
+        - canTurnOn
+        - gap
+      description: Whether Finalize QA can test a project.
     QaReleaseSweepSettings:
       type: object
       properties:
@@ -19975,7 +20189,8 @@ components:
             - manual
             - release_sweep
             - finalize
-          description: "`release_sweep` plans are generated by the server after a deploy, `finalize` plans for one unmerged change. The server approves both; they are hidden from the plan list and refuse edits, approval, sign-off, and reruns (409 `release_sweep_plan` / `finalize_plan`)."
+            - readiness
+          description: "`release_sweep` plans are generated by the server after a deploy, `finalize` plans for one unmerged change, `readiness` plans for a QA readiness check. The server approves them; they are hidden from the plan list and refuse edits, approval, sign-off, and reruns (409 `<kind>_plan`)."
         createdAt:
           type: string
         updatedAt:
@@ -21825,6 +22040,14 @@ components:
               required:
                 - state
           description: "`hidden` when the caller has no access to the project, or it was removed; its commit, links and errors are then null."
+        purpose:
+          type: string
+          nullable: true
+          enum:
+            - finalize
+            - readiness
+            - null
+          description: "QA: started for a Finalize run, or for a readiness check. Null for a PR."
         runId:
           type: string
           nullable: true
@@ -21899,6 +22122,7 @@ components:
         - kind
         - id
         - project
+        - purpose
         - runId
         - session
         - prNumber
@@ -70783,32 +71007,15 @@ paths:
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
                 finalizeQa:
-                  type: object
-                  nullable: true
-                  properties:
-                    mode:
-                      type: string
-                      enum:
-                        - off
-                        - advisory
-                        - required
-                      description: "`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes."
-                    maxCases:
-                      type: integer
-                      minimum: 1
-                      maximum: 50
-                      description: Most test cases in one run. Reads as 8 when unset.
-                    maxFixRounds:
-                      type: integer
-                      minimum: 0
-                      maximum: 10
-                      description: Most times failing cases go back to the session for a fix. Reads as 3 when unset.
-                    timeoutMinutes:
-                      type: integer
-                      minimum: 1
-                      maximum: 180
-                      description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
-                  description: Merged over the stored value; `null` clears it.
+                  allOf:
+                    - $ref: "#/components/schemas/FinalizeQaSettings"
+                    - type: object
+                      nullable: true
+                      properties:
+                        overrideReadiness:
+                          type: boolean
+                          description: Turn QA on although the readiness check does not allow it. Refused (403) for agents. Not stored.
+                  description: Merged over the stored value; `null` clears it. Turning `mode` on from `off` is rejected with `409` `finalize_qa_not_ready` while the QA readiness check is below `testable`.
                 baseDrift:
                   type: object
                   nullable: true
@@ -71516,32 +71723,15 @@ paths:
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
                 finalizeQa:
-                  type: object
-                  nullable: true
-                  properties:
-                    mode:
-                      type: string
-                      enum:
-                        - off
-                        - advisory
-                        - required
-                      description: "`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes."
-                    maxCases:
-                      type: integer
-                      minimum: 1
-                      maximum: 50
-                      description: Most test cases in one run. Reads as 8 when unset.
-                    maxFixRounds:
-                      type: integer
-                      minimum: 0
-                      maximum: 10
-                      description: Most times failing cases go back to the session for a fix. Reads as 3 when unset.
-                    timeoutMinutes:
-                      type: integer
-                      minimum: 1
-                      maximum: 180
-                      description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
-                  description: Merged over the stored value; `null` clears it.
+                  allOf:
+                    - $ref: "#/components/schemas/FinalizeQaSettings"
+                    - type: object
+                      nullable: true
+                      properties:
+                        overrideReadiness:
+                          type: boolean
+                          description: Turn QA on although the readiness check does not allow it. Refused (403) for agents. Not stored.
+                  description: Merged over the stored value; `null` clears it. Turning `mode` on from `off` is rejected with `409` `finalize_qa_not_ready` while the QA readiness check is below `testable`.
                 baseDrift:
                   type: object
                   nullable: true
@@ -71740,32 +71930,15 @@ paths:
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
                 finalizeQa:
-                  type: object
-                  nullable: true
-                  properties:
-                    mode:
-                      type: string
-                      enum:
-                        - off
-                        - advisory
-                        - required
-                      description: "`off` (default when unset) runs no QA. `advisory` sends failing cases back to the session and never withholds the push. `required` also withholds automated push and merge until QA passes."
-                    maxCases:
-                      type: integer
-                      minimum: 1
-                      maximum: 50
-                      description: Most test cases in one run. Reads as 8 when unset.
-                    maxFixRounds:
-                      type: integer
-                      minimum: 0
-                      maximum: 10
-                      description: Most times failing cases go back to the session for a fix. Reads as 3 when unset.
-                    timeoutMinutes:
-                      type: integer
-                      minimum: 1
-                      maximum: 180
-                      description: Time limit for the QA run. Environment boot has its own limit from the preview or dev-server config. Reads as 30 when unset.
-                  description: Merged over the stored value; `null` clears it.
+                  allOf:
+                    - $ref: "#/components/schemas/FinalizeQaSettings"
+                    - type: object
+                      nullable: true
+                      properties:
+                        overrideReadiness:
+                          type: boolean
+                          description: Turn QA on although the readiness check does not allow it. Refused (403) for agents. Not stored.
+                  description: Merged over the stored value; `null` clears it. Turning `mode` on from `off` is rejected with `409` `finalize_qa_not_ready` while the QA readiness check is below `testable`.
                 baseDrift:
                   type: object
                   nullable: true
@@ -72686,9 +72859,277 @@ paths:
                         - message
                 required:
                   - error
-  /api/projects/{projectId}/qa/release-sweeps:
+  /api/projects/{projectId}/qa/readiness:
     get:
       tags: &a10
+        - QA
+      summary: Read how ready a project is for Finalize QA
+      description: The newest finished check of the default branch, or with `sessionId` of that session's own commit. A session's result counts for the project once its work is merged.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+          required: false
+          name: sessionId
+          in: query
+      responses:
+        "200":
+          description: The state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaReadinessState"
+        "400":
+          description: Invalid query.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or session not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: It could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    post:
+      tags: *a10
+      summary: Start a QA readiness check
+      description: "Boots the QA environment and has the QA agent sign in and open the main screens. It takes minutes and runs in the background: read the state, or listen for `qa_update` events with action `readiness_updated`. A project has one check at a time; a second request joins it (200, `joined: true`), so compare `headSha` and `sessionId`."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sessionId:
+                  type: string
+                  minLength: 1
+                  description: Check this session's own commit (the HEAD of its worktree, without uncommitted edits) instead of the default branch. The caller must own the session.
+      responses:
+        "200":
+          description: Joined the running check.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  check:
+                    $ref: "#/components/schemas/QaReadinessCheck"
+                  joined:
+                    type: boolean
+                required:
+                  - check
+                  - joined
+        "202":
+          description: Started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  check:
+                    $ref: "#/components/schemas/QaReadinessCheck"
+                  joined:
+                    type: boolean
+                required:
+                  - check
+                  - joined
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or session not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: There is no commit to check.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: It could not be started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/readiness/cancel:
+    post:
+      tags: *a10
+      summary: Cancel the running QA readiness check
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: "`cancelled` is false when none was running."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cancelled:
+                    type: boolean
+                required:
+                  - cancelled
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: It could not be cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/readiness/{checkId}/screenshots/{artifactId}:
+    get:
+      tags: *a10
+      summary: Read a screenshot of a QA readiness check
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: checkId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: artifactId
+          in: path
+      responses:
+        "200":
+          description: The image.
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Not a screenshot of this check.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "503":
+          description: The artifact store is unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/release-sweeps:
+    get:
+      tags: &a11
         - QA
       summary: List the project's recent release sweeps, newest first
       parameters:
@@ -72732,7 +73173,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a10
+      tags: *a11
       summary: Start a release sweep of an environment now
       description: Walks the feature map against the environment's target URL, labelled with its latest successful deploy. The environment must be opted in.
       parameters:
@@ -72819,7 +73260,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps/settings:
     get:
-      tags: *a10
+      tags: *a11
       summary: Get the project's release sweep settings
       parameters:
         - schema:
@@ -72853,7 +73294,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a10
+      tags: *a11
       summary: Update the project's release sweep settings
       parameters:
         - schema:
@@ -72956,7 +73397,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps/{sweepId}:
     get:
-      tags: *a10
+      tags: *a11
       summary: Get one release sweep
       parameters:
         - schema:
@@ -72996,7 +73437,7 @@ paths:
                   - error
   /api/sessions/{sessionId}/qa-request:
     get:
-      tags: &a11
+      tags: &a12
         - QA
       summary: Read the session's "Run QA Tests" state
       parameters:
@@ -73058,7 +73499,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a11
+      tags: *a12
       summary: Tick or untick "Run QA Tests" before the session merges
       parameters:
         - schema:
@@ -73157,7 +73598,7 @@ paths:
                   - error
   /api/sessions/{sessionId}/qa-request/run:
     post:
-      tags: *a11
+      tags: *a12
       summary: Run QA tests for the session now
       description: Creates a plan from the session's context, lets the QA agent draft its cases, approves it, and runs it on the default QA environment once the project's delay after the merge has passed. Auto-rerun and auto-fix stay off.
       parameters:
@@ -73233,7 +73674,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/plans:
     get:
-      tags: &a12
+      tags: &a13
         - QA
       summary: List the project's QA plans
       parameters:
@@ -73292,7 +73733,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     post:
-      tags: *a12
+      tags: *a13
       summary: Create a draft QA plan
       parameters:
         - schema:
@@ -73376,7 +73817,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}:
     get:
-      tags: *a12
+      tags: *a13
       summary: Get a QA plan with cases, latest verdicts, and runs
       parameters:
         - schema:
@@ -73483,7 +73924,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     patch:
-      tags: *a12
+      tags: *a13
       summary: Update a QA plan
       parameters:
         - schema:
@@ -73575,7 +74016,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a12
+      tags: *a13
       summary: Delete a QA plan and its history
       description: A queued or running run is cancelled and its session stopped first.
       parameters:
@@ -73609,7 +74050,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases:
     post:
-      tags: *a12
+      tags: *a13
       summary: Append a case (revokes approval)
       parameters:
         - schema:
@@ -73672,7 +74113,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/{caseId}:
     patch:
-      tags: *a12
+      tags: *a13
       summary: Edit a case (bumps its version, revokes approval)
       parameters:
         - schema:
@@ -73747,7 +74188,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a12
+      tags: *a13
       summary: Remove a case (revokes approval)
       parameters:
         - schema:
@@ -73794,7 +74235,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/reorder:
     post:
-      tags: *a12
+      tags: *a13
       summary: Reorder the case list (keeps approval)
       parameters:
         - schema:
@@ -73854,7 +74295,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/approve:
     post:
-      tags: *a12
+      tags: *a13
       summary: Approve the case list
       parameters:
         - schema:
@@ -73893,7 +74334,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/authoring-session:
     post:
-      tags: *a12
+      tags: *a13
       summary: Open the plan's authoring session with the project's QA agent
       description: "The first call creates a QA-mode session seeded with the plan id, target URL, goal, and the linked epic / card descriptions, and records it on the plan. Later calls return that session while it is live (200, `created: false`)."
       parameters:
@@ -73962,7 +74403,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/revoke-approval:
     post:
-      tags: *a12
+      tags: *a13
       summary: Return the plan to draft
       parameters:
         - schema:
@@ -74001,7 +74442,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/sign-off:
     post:
-      tags: *a12
+      tags: *a13
       summary: "Human sign-off: moves an all-pass plan to done"
       parameters:
         - schema:
@@ -74040,7 +74481,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs:
     post:
-      tags: *a12
+      tags: *a13
       summary: Start a run in a new QA agent session
       description: Queues the run, opens a QA session seeded with the in-scope cases, target URL, and the tool to drive it with (`preview` for loopback, private, or session-preview targets, `browser` otherwise), and marks it running. 409 when unapproved, a run is active, the project has no QA agent (`no_qa_agent`), a preview-routed target is not served by a session preview in this project (`target_unreachable`), or a failed_only run has nothing to rerun (`nothing_to_rerun`). If the session cannot start, the run is cancelled and the route answers 502.
       parameters:
@@ -74119,7 +74560,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
-      tags: *a12
+      tags: *a13
       summary: Get a run with its results
       parameters:
         - schema:
@@ -74162,7 +74603,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/begin:
     post:
-      tags: *a12
+      tags: *a13
       summary: Mark a queued run as running (no-op when already running)
       parameters:
         - schema:
@@ -74206,7 +74647,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
     post:
-      tags: *a12
+      tags: *a13
       summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
@@ -74250,7 +74691,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/cancel:
     post:
-      tags: *a12
+      tags: *a13
       summary: Cancel a queued or running run and stop its session
       parameters:
         - schema:
@@ -74294,7 +74735,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
     post:
-      tags: *a12
+      tags: *a13
       summary: Record or replace the verdict for one case in a running run
       description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.
       parameters:
@@ -74388,7 +74829,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/override:
     post:
-      tags: *a12
+      tags: *a13
       summary: Override the verdict of one result in a finished run
       description: For a person who judges the agent's verdict wrong. The agent's verdict is kept in `override.originalVerdict`; overriding back to it clears the override. The run's passed/failed status is re-derived, so overriding a run's only failure to `pass` makes the run passed. Overriding to `fail` or `needs_change` files a finding card; overriding to `pass` comments on an existing finding card. 409 `run_not_finished` for a queued, running, or cancelled run; 409 `plan_done` on a signed-off plan.
       parameters:
@@ -74462,7 +74903,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/troubleshoot:
     post:
-      tags: *a12
+      tags: *a13
       summary: Open a dev-agent session to troubleshoot one failed or blocked result
       description: Creates a session on the project's main dev agent seeded with the case steps, expected and actual results, QA notes, screenshot artifact ids, the run session to read, and any finding card. Only `fail`, `needs_change`, and `blocked` results qualify. Every call opens a new session.
       parameters:

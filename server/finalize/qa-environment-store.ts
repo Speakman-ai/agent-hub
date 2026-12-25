@@ -28,6 +28,12 @@ export type QaEnvironmentStopReason =
   /** A person stopped it from the running environments page. QA must not replace it. */
   | 'stopped_by_admin';
 
+/**
+ * What an environment is for, and so which table `runId` is in: a Finalize run,
+ * or a readiness check (`qa_readiness_checks`).
+ */
+export type QaEnvironmentOwnerKind = 'finalize_run' | 'readiness_check';
+
 /** Why an environment has no live owner any more. */
 export type QaEnvironmentOwnerGone = Extract<
   QaEnvironmentStopReason,
@@ -44,6 +50,8 @@ export interface QaEnvironmentPort {
 
 export interface QaEnvironment {
   id: string;
+  ownerKind: QaEnvironmentOwnerKind;
+  /** Id of the owner, by `ownerKind`. */
   runId: string;
   sessionId: string | null;
   projectId: string;
@@ -95,6 +103,8 @@ export type NewQaEnvironment = Pick<
   | 'deadlineAt'
   | 'createdAt'
 > & {
+  /** Defaults to `finalize_run`. */
+  ownerKind?: QaEnvironmentOwnerKind;
   ports?: QaEnvironmentPort[];
   /** Set when the config already ruled the boot out: nothing will be started. */
   notStarted?: { status: 'failed' | 'lost'; detail: string };
@@ -110,7 +120,7 @@ const COLUMNS = `
   cleanup_attempts AS cleanupAttempts, cleanup_next_at AS cleanupNextAt,
   cleanup_error AS cleanupError, cleanup_since AS cleanupSince, created_at AS createdAt, ready_at AS readyAt,
   settled_at AS settledAt, ports AS portsJson, cleaned_up_at AS cleanedUpAt,
-  waiting_reason AS waitingReason, launched_at AS launchedAt`;
+  waiting_reason AS waitingReason, launched_at AS launchedAt, owner_kind AS ownerKind`;
 
 type Row = Omit<QaEnvironment, 'upstream' | 'ports'> & {
   portsJson: string | null;
@@ -159,18 +169,19 @@ export function createQaEnvironmentStore(db: Database.Database) {
     listOwed: () => select("cleanup != 'done'"),
 
     insert(env: NewQaEnvironment): void {
-      const { notStarted, ports = [], ...rest } = env;
+      const { notStarted, ports = [], ownerKind = 'finalize_run', ...rest } = env;
       db.prepare(
         `INSERT INTO finalize_qa_environments
            (id, run_id, session_id, project_id, org_id, head_sha, attempt, source, runner_kind,
             runner_ref, status, detail, stop_reason, deadline_at, cleanup, created_at,
-            settled_at, cleaned_up_at, ports, waiting_reason, launched_at)
+            settled_at, cleaned_up_at, ports, waiting_reason, launched_at, owner_kind)
          VALUES
            (@id, @runId, @sessionId, @projectId, @orgId, @headSha, @attempt, @source, @runnerKind,
             @runnerRef, @status, @detail, @stopReason, @deadlineAt, @cleanup, @createdAt,
-            @endedAt, @endedAt, @ports, @waitingReason, NULL)`,
+            @endedAt, @endedAt, @ports, @waitingReason, NULL, @ownerKind)`,
       ).run({
         ...rest,
+        ownerKind,
         ports: ports.length ? JSON.stringify(ports) : null,
         status: notStarted?.status ?? 'pending',
         detail: notStarted?.detail ?? null,
@@ -324,14 +335,20 @@ export function createQaEnvironmentStore(db: Database.Database) {
     },
 
     /**
-     * Whether the run (and its session) still wants an environment. A parked
-     * `ready_to_push` run is past its QA stage, so it counts as ended.
+     * Whether the run or check (and its session) still wants an environment. A
+     * parked `ready_to_push` run is past its QA stage, so it counts as ended.
      */
-    ownerGone(runId: string, sessionId: string | null): QaEnvironmentOwnerGone | null {
+    ownerGone({
+      ownerKind = 'finalize_run',
+      runId,
+      sessionId,
+    }: Pick<NewQaEnvironment, 'ownerKind' | 'runId' | 'sessionId'>): QaEnvironmentOwnerGone | null {
       const run = db
         .prepare(
-          `SELECT (ended_at IS NOT NULL OR status IN ${FINALIZE_SETTLED_STATUSES_SQL}) AS ended
-             FROM finalize_runs WHERE id = ?`,
+          ownerKind === 'readiness_check'
+            ? `SELECT (status != 'running') AS ended FROM qa_readiness_checks WHERE id = ?`
+            : `SELECT (ended_at IS NOT NULL OR status IN ${FINALIZE_SETTLED_STATUSES_SQL}) AS ended
+                 FROM finalize_runs WHERE id = ?`,
         )
         .get(runId) as { ended: number } | undefined;
       if (!run) return 'run_missing';

@@ -23,6 +23,9 @@ const api = vi.hoisted(() => ({
   addQaAgent: vi.fn(),
   listQaEnvironments: vi.fn(),
   createQaEnvironment: vi.fn(),
+  getQaReadiness: vi.fn(),
+  startQaReadiness: vi.fn(),
+  cancelQaReadiness: vi.fn(),
 }));
 vi.mock('../../utils/api', () => ({ api }));
 
@@ -82,6 +85,35 @@ describe('mobile FinalizeQaSection', () => {
     expect(api.getFinalizeQaSetup).not.toHaveBeenCalled();
     await press(r, 'Advisory');
     expect(onSave).toHaveBeenCalledWith({ mode: 'advisory' });
+  });
+
+  it('explains a refusal, runs the check, and lets a person turn QA on anyway', async () => {
+    const gap = { check: null, message: 'Not checked yet.', nextStep: 'Run the readiness check.' };
+    const state = { gap, running: null, lastAttempt: null };
+    onSave.mockRejectedValueOnce(
+      Object.assign(new Error('409: no'), { code: 'finalize_qa_not_ready', body: { gap } }),
+    );
+    api.getQaReadiness.mockResolvedValue(state);
+    const r = await show();
+    await press(r, 'Advisory');
+    expect(text(r)).toContain('QA is still off. Not checked yet.');
+    expect(text(r)).toContain('Test accounts (optional)');
+    expect(labelled(r, 'Fix rounds')).toHaveLength(0);
+
+    api.getQaReadiness.mockResolvedValue({
+      ...state,
+      running: { status: 'running', step: 'test', waitingReason: null },
+    });
+    await press(r, 'Run readiness check');
+    expect(api.startQaReadiness).toHaveBeenCalledWith('p1');
+    expect(text(r)).toContain('The QA agent is looking at the app.');
+    api.getQaReadiness.mockResolvedValue(state);
+    await press(r, 'Cancel check');
+    expect(api.cancelQaReadiness).toHaveBeenCalledWith('p1');
+
+    await press(r, 'Turn on anyway');
+    expect(onSave).toHaveBeenLastCalledWith({ mode: 'advisory', overrideReadiness: true });
+    expect(text(r)).not.toContain('QA is still off');
   });
 
   it('saves changed limits, refuses invalid ones and shows a server error', async () => {

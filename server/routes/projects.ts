@@ -54,6 +54,7 @@ import { normalizeReplayConfig } from '../replays/replay-config.js';
 import { getOrCreateBoard } from './board.js';
 import { parseTestSelectionPatch } from '../finalize/test-selection-policy.js';
 import { parseFinalizeQaPatch } from '../finalize/qa-gate-policy.js';
+import { finalizeQaTurnOnGate } from '../qa-readiness-gate.js';
 import { createPage } from '../wiki.js';
 import { getEngineAuthStatus } from '../engine-auth-status.js';
 import { userHasEngineCreds, resolveUserCliCredOverride } from '../per-user-cli-spawn.js';
@@ -3471,8 +3472,9 @@ This workspace has no git repo and no PR automation — your job is planning, or
       .then((refusal) => (refusal ? res.status(400).json({ error: refusal }) : next()))
       .catch(next);
   };
-  router.patch('/api/projects/:projectId', checkSecretsAllowlist, patchProjectSettings);
-  router.patch('/api/projects/:projectId/settings', checkSecretsAllowlist, patchProjectSettings);
+  const guards = [checkSecretsAllowlist, finalizeQaTurnOnGate({ findProject })];
+  router.patch('/api/projects/:projectId', guards, patchProjectSettings);
+  router.patch('/api/projects/:projectId/settings', guards, patchProjectSettings);
 
   router.delete('/api/projects/:projectId', (req: Request, res: Response) => {
     const projects = getProjects();

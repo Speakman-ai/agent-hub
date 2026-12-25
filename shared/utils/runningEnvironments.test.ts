@@ -17,6 +17,7 @@ const env = (over: Partial<RunningEnvironmentWire> = {}): RunningEnvironmentWire
   kind: 'qa',
   id: 'e1',
   project: { state: 'known', id: 'p', name: 'Shop' },
+  purpose: 'finalize',
   runId: '0123456789',
   session: null,
   prNumber: null,
@@ -113,6 +114,12 @@ describe('confirms', () => {
     expect(stopEnvironmentConfirm(env({ cleanup: cleanup({}) })).action).toBe('Retry cleanup');
     expect(stopAllQaConfirm(3)).toMatchObject({ title: 'Stop all 3 QA environments?' });
     expect(stopAllQaConfirm(3).message).toContain('PR environments keep running');
+  });
+
+  it('tells a readiness check from a Finalize run', () => {
+    const readiness = env({ purpose: 'readiness', runId: null });
+    expect(view(readiness).source).toBe('QA readiness check');
+    expect(stopEnvironmentConfirm(readiness).message).toContain('ends without a result');
   });
 
   it('counts only the QA environments that still run', () => {

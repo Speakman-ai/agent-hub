@@ -7,52 +7,10 @@
  * that has none.
  */
 import { Router, type Request, type Response } from 'express';
-import { resolveDefaultBranchHistory } from '../agent-quality-stats.js';
 import { currentDbHandle } from '../db.js';
-import { DeployConfigError } from '../deploy/deploy-config-error.js';
-import { loadStoredDeployConfig } from '../deploy/deploy-settings-lazy.js';
-import { checkFinalizeQaSetup } from '../finalize/qa-gate-policy.js';
-import type { PreviewConfigProbe } from '../preview/pr-environment-config.js';
-import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
+import { defaultBranchCommit, readFinalizeQaSetup } from '../finalize/qa-setup.js';
 import { findProjectQaAgent } from '../qa-authoring.js';
-import type { Project, RouteDeps } from '../types.js';
-import {
-  FINALIZE_QA_SKIP_MESSAGES,
-  type FinalizeQaSetupWire,
-} from '../../shared/utils/finalizeQa.js';
-
-async function readSetup(project: Project): Promise<FinalizeQaSetupWire> {
-  const org = currentDbHandle();
-  const history = await resolveDefaultBranchHistory(project);
-  let previewConfig: PreviewConfigProbe;
-  let configError: string | null = null;
-  try {
-    // Saved Deployments settings need no commit, so they count without a repo.
-    const preview = history
-      ? await readPreviewConfigAtSha(project, history.headSha, history.repoPath, org)
-      : (await loadStoredDeployConfig(project.id, org))?.preview;
-    previewConfig = preview ? 'present' : preview === null ? 'absent' : 'unresolved';
-  } catch (err) {
-    previewConfig = 'unresolved';
-    if (err instanceof DeployConfigError) configError = err.message;
-    console.warn(
-      `[finalize-qa] project=${project.id}: preview settings unreadable: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-  }
-  const { environment, gaps } = checkFinalizeQaSetup({
-    project,
-    previewConfig,
-    qaAgent: findProjectQaAgent(project),
-  });
-  return {
-    branch: history?.defaultBranch ?? null,
-    environment,
-    gaps: gaps.map((code) => ({ code, message: FINALIZE_QA_SKIP_MESSAGES[code] })),
-    configError,
-  };
-}
+import type { RouteDeps } from '../types.js';
 
 export default function createFinalizeQaSetupRoutes(
   deps: Pick<RouteDeps, 'findProject' | 'ensureQaAgents'>,
@@ -63,7 +21,9 @@ export default function createFinalizeQaSetupRoutes(
     const project = deps.findProject(req.params.projectId as string);
     if (!project) return res.status(404).json({ error: 'Project not found' });
     try {
-      return res.json(await readSetup(project));
+      const org = currentDbHandle();
+      const { setup } = await readFinalizeQaSetup(project, await defaultBranchCommit(project), org);
+      return res.json(setup);
     } catch (err) {
       console.error(`[finalize-qa] setup check failed for project=${project.id}:`, err);
       return res.status(500).json({ error: 'The QA setup could not be checked.' });
