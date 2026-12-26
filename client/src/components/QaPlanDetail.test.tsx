@@ -20,6 +20,7 @@ const mutations = {
   getDeployEnvironments: vi.fn(),
   getProjectBranches: vi.fn(),
   getFeatureMap: vi.fn(),
+  getQaRunVideo: vi.fn(),
 };
 vi.mock('../utils/api', () => ({
   api: {
@@ -40,6 +41,7 @@ vi.mock('../utils/api', () => ({
     getDeployEnvironments: (...a: unknown[]) => mutations.getDeployEnvironments(...a),
     getProjectBranches: (...a: unknown[]) => mutations.getProjectBranches(...a),
     getFeatureMap: (...a: unknown[]) => mutations.getFeatureMap(...a),
+    getQaRunVideo: (...a: unknown[]) => mutations.getQaRunVideo(...a),
   },
 }));
 
@@ -133,6 +135,7 @@ function detail(over: Partial<QaPlanDetailWire> & { approved?: boolean } = {}): 
 beforeEach(() => {
   getQaPlan.mockReset();
   for (const m of Object.values(mutations)) m.mockReset().mockResolvedValue({});
+  mutations.getQaRunVideo.mockRejectedValue(new Error('no video'));
 });
 
 describe('caseVerdictLabel', () => {
@@ -1430,5 +1433,77 @@ describe('QaPlanDetail delete plan', () => {
   it('can delete a signed-off plan', async () => {
     renderDetail(detail({ plan: { ...detail().plan, status: 'done' } }));
     expect(await screen.findByTestId('qa-plan-delete')).toBeEnabled();
+  });
+});
+
+describe('videos of the runs', () => {
+  const result = (runId: string, verdict: 'pass' | 'fail') => ({
+    id: `res-${runId}`,
+    runId,
+    caseId: 'c1',
+    caseVersion: 1,
+    verdict,
+    actual: '',
+    notes: '',
+    screenshotArtifactIds: [],
+    screenshots: [],
+    findingCardId: null,
+    createdAt: '',
+  });
+  const withVideos = () =>
+    detail({
+      cases: [qaCase('c1')],
+      runs: [
+        run('new', { iteration: 2, results: [result('new', 'pass')] as never }),
+        run('old', { iteration: 1, status: 'failed', results: [result('old', 'fail')] as never }),
+        run('waiting', { startedAt: null, status: 'queued' }),
+      ],
+    });
+
+  beforeEach(() => {
+    vi.spyOn(window.HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(window.HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    mutations.getQaRunVideo.mockImplementation(async (_p: string, runId: string) => ({
+      runId,
+      state: 'ready',
+      reason: null,
+      durationMs: 60_000,
+      sizeBytes: 1,
+      parts: [{ index: 0, startMs: 0, durationMs: 60_000, sizeBytes: 1, url: '/v' }],
+      cases: [{ caseId: 'c1', ranges: [{ startMs: 9_000, endMs: 20_000 }] }],
+      pauses: [],
+      urlsExpireAt: null,
+      deletedAt: null,
+    }));
+  });
+
+  it('has a button on every run that started, and one on each case', async () => {
+    getQaPlan.mockResolvedValue(withVideos());
+    render(<QaPlanDetail projectId="proj" planId="p1" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getAllByTestId('qa-video-watch')).toHaveLength(2));
+    expect(mutations.getQaRunVideo.mock.calls.map((c: unknown[]) => c[1])).toEqual(['new', 'old']);
+    fireEvent.click(screen.getByTestId('qa-video-case-link'));
+    expect(screen.getByTestId('qa-video-time')).toHaveTextContent('0:09 / 1:00');
+    expect(screen.getByTestId('qa-video-case')).toHaveTextContent('Case c1pass');
+  });
+
+  it('opens the run a link names, and says when it is gone', async () => {
+    getQaPlan.mockResolvedValue(withVideos());
+    const open = (runId: string) => (
+      <QaPlanDetail
+        key={runId}
+        projectId="proj"
+        planId="p1"
+        onBack={() => {}}
+        openVideo={{ runId, caseId: 'c1' }}
+      />
+    );
+    const { rerender } = render(open('old'));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Run 1');
+    expect(await screen.findByTestId('qa-video-time')).toHaveTextContent('0:09');
+    expect(screen.getByTestId('qa-video-case')).toHaveTextContent('Case c1fail');
+    rerender(open('deleted'));
+    expect(await screen.findByTestId('qa-video-run-gone')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

@@ -9,6 +9,7 @@
  */
 import type Database from 'better-sqlite3';
 import { parseFinalizeQaOutcome, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import { QA_RUN_VIDEO_TEXT, qaRunVideoTries } from '../../shared/utils/qaRunVideo.js';
 import { summarizeFinalizeQa } from '../../shared/utils/finalizeQaProgress.js';
 import type { FinalizeRunRow, Project, Stmts } from '../types.js';
 import { evaluateQaPushGate } from './push-gate.js';
@@ -77,6 +78,8 @@ export function qaPrNote(
   stmts: Pick<Stmts, 'getLatestChecksRunForSession'>,
   run: RunWithQa,
   headSha: string,
+  /** The Hub page that plays a QA run's video, behind the sign-in; never the file itself. */
+  videoLink: (to: { planId: string; runId: string }) => string | null = () => null,
 ): string | null | undefined {
   const outcome = parseFinalizeQaOutcome(qaBearingRun(stmts, run)?.qa_outcome);
   if (!outcome) return undefined;
@@ -85,7 +88,16 @@ export function qaPrNote(
   if (!summary) return null;
   const at = `on ${headSha.slice(0, 12)}`;
   const cases = summary.cases.map((c) => `- ${oneLine(c.title)}: ${c.label}`);
-  const section = (...lines: string[]) => ['## QA', ...lines].join('\n');
+  const { planId } = outcome;
+  const videos = qaRunVideoTries(outcome).flatMap(({ runId, label }) => {
+    const url = planId ? videoLink({ planId, runId }) : null;
+    return url ? [`[${label ?? QA_RUN_VIDEO_TEXT.watch}](${url})`] : [];
+  });
+  const video =
+    videos.length > 0
+      ? ['', videos.length === 1 ? videos[0]! : `${QA_RUN_VIDEO_TEXT.watch}: ${videos.join(', ')}`]
+      : [];
+  const section = (...lines: string[]) => ['## QA', ...lines, ...video].join('\n');
 
   if (outcome.status === 'nothing_to_test') {
     return section(`Nothing to test: ${oneLine(outcome.reason ?? 'no visible change')}`);

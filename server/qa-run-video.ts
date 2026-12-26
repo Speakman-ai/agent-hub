@@ -68,6 +68,7 @@ import {
 } from './qa-run-video-store.js';
 import { parseQaRunVideoEvents, type QaRunVideoEvents } from './qa-run-video-timeline.js';
 import { qaEnvironmentRunDb } from './qa-run-preview-target.js';
+import type { QaRunVideoCaseRange } from '../shared/utils/qaRunVideo.js';
 import { subscribeQaRunEnded } from './qa-status.js';
 
 export const QA_VIDEO_LIMITS = {
@@ -392,7 +393,9 @@ function finishPart(rec: Recording, part: Part): Promise<void> {
     rec,
     done.then(async () => {
       const row = listVideoParts(rec.org, rec.runId).find((p) => p.idx === part.idx);
-      if (row?.status === 'saving' && deps) await uploadPart(rec.org, deps, row);
+      // The run can be deleted meanwhile; `endRecording` then removes the file.
+      const wanted = !!rec.org.stmts.getQaRun.get(rec.runId);
+      if (row?.status === 'saving' && wanted && deps) await uploadPart(rec.org, deps, row);
     }),
   );
   return done;
@@ -479,11 +482,15 @@ function forget(rec: Recording): void {
 const byRunId = (runId: string) => [...recordings.values()].find((r) => r.runId === runId);
 
 /** The QA agent posted a verdict for a case of this run. Never throws. */
-export function noteQaVerdict(runId: string, caseId: string): void {
+export function noteQaVerdict(
+  runId: string,
+  caseId: string,
+  verdict?: QaRunVideoCaseRange['verdict'],
+): void {
   guarded('storing a verdict time', () => {
     const rec = byRunId(runId);
     if (!rec || rec.ended) return;
-    rec.events.verdicts.push({ caseId, at: Date.now() });
+    rec.events.verdicts.push({ caseId, at: Date.now(), verdict });
     saveEvents(rec);
   });
 }
@@ -566,13 +573,14 @@ export function installQaRunVideo(options: QaRunVideoDeps): void {
   ];
 }
 
-const isLive = (runId: string) => !!byRunId(runId);
+/** Whether the recorder still holds this run's files; the sweep leaves those alone. */
+export const isQaRunVideoLive = (runId: string) => !!byRunId(runId);
 
 /** Sweep now, which also picks up what an earlier process left, and then regularly. */
 export function startQaRunVideoSweeps(): void {
   if (!deps) return;
   const options = deps;
-  const sweep = () => void sweepQaRunVideos(options, isLive);
+  const sweep = () => void sweepQaRunVideos(options, isQaRunVideoLive);
   sweep();
   const timer = setInterval(sweep, SWEEP_INTERVAL_MS);
   timer.unref?.();

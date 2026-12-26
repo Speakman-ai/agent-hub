@@ -28,6 +28,7 @@ import {
 } from '@shared/utils/qaReadiness';
 import { QA_SETUP_LINK_TEXT } from '@shared/utils/qaSetup';
 import { api } from '../utils/api';
+import { QaRunVideoButton } from './QaRunVideo';
 import { QaScreenshotGallery } from './QaRunResults';
 
 const STEP_ICON: Record<QaStepState, [typeof Circle, string]> = {
@@ -246,6 +247,13 @@ function CheckDetails({ check }: { check: QaReadinessCheck }) {
             {check.branch ? `${check.branch} at ` : 'commit '}
             {check.headSha.slice(0, 7)}
           </p>
+          {check.qaRunId && (
+            <QaRunVideoButton
+              projectId={check.projectId}
+              runId={check.qaRunId}
+              title="readiness check"
+            />
+          )}
           <ul className="space-y-1.5">
             {check.checks.map((c) => {
               const [Icon, color, label] = CHECK_STATUS[c.status];

@@ -146,6 +146,18 @@ describe('GET /qa/runs/:runId/video', () => {
     expect((await request.get(videoUrl()).set(login('bob'))).status).toBe(200);
   });
 
+  it('plays a run without an owner on a server that has no sign-in', async () => {
+    getDb().prepare('UPDATE sessions SET owner_user_id = NULL WHERE id = ?').run(run.sessionId);
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    try {
+      const res = await request.get(videoUrl());
+      expect(res.body).toMatchObject({ state: 'ready', urlsExpireAt: null });
+      expect((await request.get(res.body.parts[0].url)).status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('says why there is no video', async () => {
     run = createRunningQaRun();
     setOwner(run.sessionId, 'ann');

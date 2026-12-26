@@ -53,6 +53,7 @@ const check = (over = {}) => ({
   checks: [passed, failedData],
   screens: [],
   error: null,
+  qaRunId: null,
   promotedAt: null,
   startedAt: 1,
   finishedAt: 2,

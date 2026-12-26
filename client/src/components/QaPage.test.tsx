@@ -204,10 +204,18 @@ describe('QaPage', () => {
       signOffBlocker: null,
     });
     const consumed = vi.fn();
-    render(<QaPage projectId="proj" initialPlanId="b" onInitialPlanConsumed={consumed} />);
+    render(
+      <QaPage
+        projectId="proj"
+        initialPlanId="b"
+        initialVideo={{ runId: 'gone', caseId: null }}
+        onInitialPlanConsumed={consumed}
+      />,
+    );
     await screen.findByTestId('qa-plan-detail');
     expect(getQaPlan).toHaveBeenLastCalledWith('proj', 'b');
     expect(consumed).toHaveBeenCalled();
+    expect(await screen.findByTestId('qa-video-run-gone')).toBeInTheDocument();
     expect(screen.queryByTestId('qa-page')).toBeNull();
   });
 

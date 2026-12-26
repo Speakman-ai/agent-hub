@@ -19,6 +19,7 @@ import type {
   FinalizeQaOutcome,
 } from './finalizeQa.js';
 import { lacksFinalizeQaTestData } from './finalizeQa.js';
+import type { QaRunVideoCaseItem } from './qaRunVideo.js';
 import { parseFinalizeTimelineMetadata } from './finalizeTimeline.js';
 
 export const FINALIZE_QA_PROGRESS_EVENT = 'finalize_qa_progress';
@@ -502,7 +503,18 @@ export interface FinalizeQaSummary {
   headline: string;
   tone: FinalizeQaTone;
   reason: string | null;
-  cases: Array<FinalizeQaCaseText & { number: number; title: string }>;
+  cases: Array<
+    FinalizeQaCaseText & {
+      number: number;
+      title: string;
+      /** Absent, like `attempts`, on summaries that name no QA run. */
+      caseId?: string;
+      attempts?: FinalizeQaCaseAttempt[];
+    }
+  >;
+  /** The QA runs behind the result, which have the videos. */
+  qaRunId?: string | null;
+  recheckQaRunId?: string | null;
 }
 
 /** Null when QA did not apply to the run. */
@@ -519,8 +531,12 @@ export function summarizeFinalizeQa(
     cases: (outcome.cases ?? []).map((c) => ({
       number: c.number,
       title: c.title,
+      caseId: c.caseId,
+      attempts: c.attempts,
       ...describeFinalizeQaCase(c),
     })),
+    qaRunId: outcome.qaRunId,
+    recheckQaRunId: outcome.recheckQaRunId ?? null,
   };
 }
 
@@ -573,6 +589,46 @@ export function finalizeQaAttemptHeading(
   const verdict = attempts[index]?.verdict;
   if (attempts.length < 2 || !verdict) return null;
   return `${index === 0 ? 'First try' : 'Second try'}: ${ATTEMPT_VERDICT[verdict]}`;
+}
+
+const VERDICT_RESULT = {
+  pass: { tone: 'ok', result: 'Passed' },
+  fail: { tone: 'bad', result: 'Failed' },
+  needs_change: { tone: 'bad', result: 'Failed' },
+  blocked: { tone: 'warn', result: 'QA could not check this' },
+} as const;
+
+/**
+ * The cases to list beside the video of one QA run. With a second try, each
+ * video shows what QA said on that try, and only the cases it tried.
+ */
+export function finalizeQaVideoCases(
+  cases: ReadonlyArray<
+    FinalizeQaCaseText & {
+      number: number;
+      title: string;
+      caseId?: string;
+      attempts?: FinalizeQaCaseAttempt[];
+    }
+  >,
+  runId: string,
+  severalTries: boolean,
+): QaRunVideoCaseItem[] {
+  return cases.flatMap((c): QaRunVideoCaseItem[] => {
+    if (!c.caseId) return [];
+    const item = { caseId: c.caseId, title: `${c.number}. ${c.title}` };
+    if (!severalTries) return [{ ...item, result: c.label, tone: c.tone }];
+    const attempt = c.attempts?.find((a) => a.qaRunId === runId);
+    if (!attempt) return [];
+    return [
+      {
+        ...item,
+        ...(attempt.verdict
+          ? VERDICT_RESULT[attempt.verdict]
+          : { tone: 'idle' as const, result: 'Not tested' }),
+      },
+    ];
+  });
 }
 
 /** The fixed words of a round's block. */

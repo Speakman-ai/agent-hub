@@ -87,6 +87,8 @@ export interface QaReadinessCheck {
   level: QaReadinessLevel | null;
   checks: QaReadinessCheckResult[];
   screens: QaReadinessScreen[];
+  /** The QA run that opened the screens; it has the video. Null when it did not get that far. */
+  qaRunId: string | null;
   /** Why there is no result, for `could_not_check`. */
   error: { code: string; message: string } | null;
   /** Set once a session's result counts for the project, because its work merged. */

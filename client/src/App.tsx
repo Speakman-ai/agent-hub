@@ -1191,8 +1191,14 @@ function HubApp({
   // ticket was converted into, or a pasted `/projects/<id>/board?card=<id>`
   // deep link). Cleared once the board consumes it.
   // QA plan to open when a badge on an epic or card navigates to the QA page.
-  const [qaFocusPlanId, setQaFocusPlanId] = useState<string | null>(null);
-  const clearQaFocusPlan = useCallback(() => setQaFocusPlanId(null), []);
+  const [qaFocusPlanId, setQaFocusPlanId] = useState<string | null>(
+    initialNavigation.qaPlanId ?? null,
+  );
+  const [qaFocusVideo, setQaFocusVideo] = useState(initialNavigation.qaVideo ?? null);
+  const clearQaFocusPlan = useCallback(() => {
+    setQaFocusPlanId(null);
+    setQaFocusVideo(null);
+  }, []);
   const [kanbanFocusCardId, setKanbanFocusCardId] = useState<string | null>(
     typeof initialNavigation.view === 'string' && initialNavigation.view.startsWith('kanban:')
       ? initialNavigation.cardId || null
@@ -1538,6 +1544,10 @@ function HubApp({
     if (view === 'deployments') setDeploymentsProjectId(route?.projectId || null);
     if (view === 'replays') setReplaysProjectId(route?.projectId || null);
     if (view === 'security') setSecurityProjectId(route?.projectId || null);
+    if (route?.qaPlanId) {
+      setQaFocusPlanId(route.qaPlanId);
+      setQaFocusVideo(route.qaVideo ?? null);
+    }
     if (view === 'design') setActiveDesignId(route?.designId || null);
     setSidebarOpen(false);
   }, []);
@@ -1605,11 +1615,11 @@ function HubApp({
     const parsed = parseNavigationPath(window.location.pathname, window.location.search);
     if (!parsed) return;
     const base = parsed.basePath || '';
-    // The board deep link's `?card=<id>` has already been folded into the
-    // initial navigation state, so drop it here rather than leaving a stale
+    // What a board or QA link names in its query has already been folded into
+    // the initial navigation state, so drop it here rather than leaving a stale
     // query dangling in front of the canonical hash.
     const search = new URLSearchParams(window.location.search);
-    search.delete('card');
+    for (const key of ['card', 'plan', 'run', 'case']) search.delete(key);
     const query = search.toString();
     window.history.replaceState(
       null,
@@ -9518,6 +9528,7 @@ function HubApp({
                           finalizeQa={qaProject?.finalizeQa}
                           onOpenSetup={() => navigateTo(`runners:${qaProjectId}`)}
                           initialPlanId={qaFocusPlanId}
+                          initialVideo={qaFocusVideo}
                           onInitialPlanConsumed={clearQaFocusPlan}
                           onOpenEpic={(epicId: string) => {
                             setCurrentView(`epic:${qaProjectId}:${epicId}`);

@@ -70,6 +70,8 @@ import {
   type GitRunner,
 } from './base-drift.js';
 import { resolveBaseDriftPolicy } from './base-drift-policy.js';
+import { currentDbHandle } from '../db.js';
+import { qaRunVideoLink } from '../qa-run-video-store.js';
 import { qaPrNote, qaRefusesAutomatedPush } from './qa-outcome.js';
 import {
   acquirePushLock,
@@ -572,7 +574,11 @@ async function executePush(args: {
       project,
       sessionId: session.id,
       authorUserId,
-      qaNote: qaPrNote(stmts, run, validatedHeadSha),
+      qaNote: qaPrNote(stmts, run, validatedHeadSha, (to) => {
+        // Only a pull request on the Hub itself can do without its address.
+        const hubUrl = deps.config?.publicUrl ?? (project.gitHost === 'agenthub' ? '' : null);
+        return hubUrl === null ? null : qaRunVideoLink(currentDbHandle(), hubUrl, project.id, to);
+      }),
       onBranchRenamed: async (to) => {
         await recordRenamedPushBranch({ stmts, session, sourcePath, from: pushBranch, to });
       },

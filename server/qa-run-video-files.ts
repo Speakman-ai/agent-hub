@@ -217,6 +217,13 @@ async function deleteStoredFiles(
   return clean;
 }
 
+/** Remove a video whose run was deleted: its files, then its rows. The sweep retries what fails. */
+async function removeRunVideo(org: DbHandle, deps: QaVideoFileDeps, runId: string): Promise<void> {
+  if (await deleteStoredFiles(org, deps, runId)) {
+    org.db.prepare('DELETE FROM qa_run_videos WHERE run_id = ?').run(runId);
+  }
+}
+
 /** Finish a recording nobody adds to any more: use what is on disk, store it, or give it up. */
 export async function settleRunVideo(
   org: DbHandle,
@@ -226,6 +233,7 @@ export async function settleRunVideo(
   const { config } = deps;
   const video = readVideoRow(org, runId);
   if (!video) return;
+  if (!org.stmts.getQaRun.get(runId)) return removeRunVideo(org, deps, runId);
   const days = config.qaVideoRetentionDays;
   const giveUpMs = days > 0 ? days * DAY_MS : UPLOAD_GIVE_UP_MS;
   for (const part of listVideoParts(org, runId)) {
@@ -282,10 +290,8 @@ async function sweepOrg(
           updateVideo(org, runId, { expired_at: Date.now() });
           refreshVideoState(org, runId, broadcast);
         }
-        const clean = await deleteStoredFiles(org, deps, runId);
-        if (clean && video.orphan) {
-          org.db.prepare('DELETE FROM qa_run_videos WHERE run_id = ?').run(runId);
-        }
+        if (video.orphan) await removeRunVideo(org, deps, runId);
+        else await deleteStoredFiles(org, deps, runId);
         continue;
       }
       // Its agent may be woken again, so another part can follow.

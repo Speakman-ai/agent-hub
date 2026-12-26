@@ -21,6 +21,7 @@
  *
  * Leaf module (no runtime imports) so `db.ts` can apply it.
  */
+import type Database from 'better-sqlite3';
 import type { QaRunVideoState } from '../shared/utils/qaRunVideo.js';
 
 export interface QaRunVideoRow {
@@ -93,3 +94,18 @@ export const QA_RUN_VIDEO_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_qa_run_video_parts_open
     ON qa_run_video_parts(status) WHERE status IN ('recording','saving','stored');
 `;
+
+/**
+ * Mark the runs that were over before runs were recorded, once, when the column
+ * is added. In one transaction, so a crash in between cannot lose the mark.
+ */
+export function migrateQaRunsPredatesVideo(db: Database.Database): void {
+  const columns = db.pragma('table_info(qa_runs)') as Array<{ name: string }>;
+  if (columns.some((c) => c.name === 'predates_video')) return;
+  db.transaction(() => {
+    db.exec(
+      'ALTER TABLE qa_runs ADD COLUMN predates_video INTEGER NOT NULL DEFAULT 0 CHECK (predates_video IN (0, 1))',
+    );
+    db.exec("UPDATE qa_runs SET predates_video = 1 WHERE status NOT IN ('queued', 'running')");
+  })();
+}

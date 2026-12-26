@@ -41,6 +41,9 @@ export type NavigationState = {
   cardId?: string | null;
   /** Wiki only: a page to open (`page=` in the hash, or a trailing path segment). */
   wikiSlug?: string | null;
+  /** QA page only: a plan to open, and the run of it whose video to play. */
+  qaPlanId?: string | null;
+  qaVideo?: { runId: string; caseId: string | null } | null;
   /** Hub workspace pane when `view` is `hub`. */
   hubPane?: HubWorkspacePane | null;
   /**
@@ -86,6 +89,17 @@ function splitHash(hash: any) {
   if (!withoutSlash) return { path: '', params: new URLSearchParams() };
   const [path, query = ''] = withoutSlash.split('?');
   return { path, params: new URLSearchParams(query) };
+}
+
+/** Read once and never written back, so a refresh does not reopen the player. */
+function parseQaTarget(params: URLSearchParams): Pick<NavigationState, 'qaPlanId' | 'qaVideo'> {
+  const qaPlanId = cleanSegment(params.get('plan'));
+  if (!qaPlanId) return {};
+  const runId = cleanSegment(params.get('run'));
+  return {
+    qaPlanId,
+    ...(runId ? { qaVideo: { runId, caseId: cleanSegment(params.get('case')) } } : {}),
+  };
 }
 
 export function parseNavigationHash(hash?: any): NavigationState | null {
@@ -162,6 +176,7 @@ export function parseNavigationHash(hash?: any): NavigationState | null {
     ...(finalizeRunId ? { finalizeRunId } : {}),
     ...(cardId ? { cardId } : {}),
     ...(wikiSlug ? { wikiSlug } : {}),
+    ...(view.startsWith('qa:') ? parseQaTarget(params) : {}),
   };
 }
 
@@ -299,6 +314,15 @@ export function parseNavigationPath(
         projectId,
         cardId: cleanSegment(params.get('card')),
       },
+      basePath,
+    };
+  }
+
+  // `qaRunVideoPath` in shared/utils/qaRunVideo.ts builds these.
+  if (view === 'qa') {
+    const params = new URLSearchParams(typeof search === 'string' ? search : '');
+    return {
+      state: { view: `qa:${projectId}`, projectId, ...parseQaTarget(params) },
       basePath,
     };
   }

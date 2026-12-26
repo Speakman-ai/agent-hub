@@ -1,60 +1,26 @@
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Eye,
-  EyeOff,
-  FileText,
-  Loader2,
-  XCircle,
-} from 'lucide-react';
+import { ChevronDown, ChevronRight, Eye, EyeOff, FileText, Loader2 } from 'lucide-react';
 import {
   FINALIZE_QA_TEXT,
   finalizeQaAttemptHeading,
   finalizeQaAttemptsOf,
   finalizeQaRoundView,
+  finalizeQaVideoCases,
   parseFinalizeQaRoundMetadata,
   type FinalizeQaAttemptWire,
   type FinalizeQaCaseView,
   type FinalizeQaProgress,
-  type FinalizeQaTone,
 } from '@shared/utils/finalizeQaProgress';
+import { qaRunVideoTries } from '@shared/utils/qaRunVideo';
 import { isQaSetupSkip } from '@shared/utils/qaNextStep';
 import { api } from '../../../utils/api';
 import { relativeTime } from '../../../utils/time';
 import FinalizeQaSetupLink from '../../FinalizeQaSetupLink';
+import { useQaRunVideos, type QaRunVideos } from '../../QaRunVideo';
 import { QaScreenshotGallery } from '../../QaRunResults';
+import { QA_TONE_TEXT, QaToneIcon } from '../../QaTone';
 import FinalizeQaBrowserView from '../FinalizeQaBrowserView';
 import FinalizeStepLogModal from '../FinalizeStepLogModal';
-
-export const QA_TONE_TEXT: Record<FinalizeQaTone, string> = {
-  ok: 'text-emerald-300',
-  bad: 'text-red-300',
-  warn: 'text-amber-300',
-  active: 'text-indigo-300',
-  idle: 'text-slate-400',
-};
-const TONE_ICON = {
-  ok: CheckCircle2,
-  bad: XCircle,
-  warn: AlertTriangle,
-  active: Loader2,
-  idle: Clock,
-} as const;
-
-export function QaToneIcon({ tone }: { tone: FinalizeQaTone }) {
-  const Icon = TONE_ICON[tone];
-  return (
-    <Icon
-      size={14}
-      aria-hidden
-      className={`shrink-0 ${QA_TONE_TEXT[tone]} ${tone === 'active' ? 'animate-spin' : ''}`}
-    />
-  );
-}
 
 /** One QA round recorded in the session timeline. */
 export default function FinalizeQaRoundBlock({
@@ -83,7 +49,11 @@ export default function FinalizeQaRoundBlock({
   }
   return (
     <FinalizeQaRoundFrame testId="finalize-qa-round-block" messageId={message.id}>
-      <FinalizeQaRound progress={progress} sessionId={message.session_id ?? null} />
+      <FinalizeQaRound
+        progress={progress}
+        sessionId={message.session_id ?? null}
+        projectId={projectId}
+      />
       {message.created_at ? (
         <div className="mt-2 text-[11px] text-gray-600">{relativeTime(message.created_at)}</div>
       ) : null}
@@ -119,12 +89,23 @@ export function FinalizeQaRoundFrame({
 export function FinalizeQaRound({
   progress,
   sessionId,
+  projectId = null,
 }: {
   progress: FinalizeQaProgress;
   /** The session being finalized. Without it there is no evidence to open. */
   sessionId: string | null;
+  /** Without it there are no videos to open. */
+  projectId?: string | null;
 }) {
   const view = useMemo(() => finalizeQaRoundView(progress), [progress]);
+  const tries = qaRunVideoTries(progress.outcome?.qaRunId ? progress.outcome : progress);
+  const videos = useQaRunVideos({
+    projectId,
+    // While it runs, "Watch live" is what there is to see.
+    tries: progress.active || view.quiet ? [] : tries,
+    title: view.title,
+    casesOf: (runId) => finalizeQaVideoCases(view.cases, runId, tries.length > 1),
+  });
   const [logOpen, setLogOpen] = useState(false);
   const [watching, setWatching] = useState(false);
   const { logEnvironmentId } = view;
@@ -143,7 +124,7 @@ export function FinalizeQaRound({
 
   const canWatch = progress.active && !!sessionId && (progress.watchable || watching);
   return (
-    <div data-testid="finalize-qa-round" data-tone={view.tone}>
+    <div ref={videos.ref} data-testid="finalize-qa-round" data-tone={view.tone}>
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <QaToneIcon tone={view.tone} />
         <span className="text-sm font-medium text-slate-200">{view.title}</span>
@@ -162,6 +143,7 @@ export function FinalizeQaRound({
             {watching ? FINALIZE_QA_TEXT.stopWatching : FINALIZE_QA_TEXT.watch}
           </button>
         ) : null}
+        {videos.controls}
       </header>
 
       {view.reason ? (
@@ -222,7 +204,7 @@ export function FinalizeQaRound({
           data-testid="finalize-qa-cases"
         >
           {view.cases.map((c) => (
-            <CaseRow key={c.caseId} qaCase={c} sessionId={sessionId} />
+            <CaseRow key={c.caseId} qaCase={c} sessionId={sessionId} videos={videos} />
           ))}
         </ol>
       ) : null}
@@ -241,34 +223,46 @@ export function FinalizeQaRound({
           onClose={() => setLogOpen(false)}
         />
       ) : null}
+      {videos.dialog}
     </div>
   );
 }
 
-function CaseRow({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId: string | null }) {
+function CaseRow({
+  qaCase,
+  sessionId,
+  videos,
+}: {
+  qaCase: FinalizeQaCaseView;
+  sessionId: string | null;
+  videos: QaRunVideos;
+}) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <li data-testid="finalize-qa-case" data-tone={qaCase.tone}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        aria-controls={bodyId}
-        className="flex w-full items-start gap-2 px-3 py-1.5 text-left text-xs hover:bg-slate-800/40"
-      >
-        <span className="mt-px">
-          <QaToneIcon tone={qaCase.tone} />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-0.5">
-          <span className="min-w-0 break-words text-slate-200">
-            {qaCase.number}. {qaCase.title}
+      <div className="flex flex-wrap items-center">
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-controls={bodyId}
+          className="flex min-w-[12rem] flex-1 items-start gap-2 px-3 py-1.5 text-left text-xs hover:bg-slate-800/40"
+        >
+          <span className="mt-px">
+            <QaToneIcon tone={qaCase.tone} />
           </span>
-          <span className={`sm:ml-auto ${QA_TONE_TEXT[qaCase.tone]}`}>{qaCase.label}</span>
-        </span>
-        <Chevron size={13} className="mt-px shrink-0 text-slate-500" aria-hidden />
-      </button>
+          <span className="flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-0.5">
+            <span className="min-w-0 break-words text-slate-200">
+              {qaCase.number}. {qaCase.title}
+            </span>
+            <span className={`sm:ml-auto ${QA_TONE_TEXT[qaCase.tone]}`}>{qaCase.label}</span>
+          </span>
+          <Chevron size={13} className="mt-px shrink-0 text-slate-500" aria-hidden />
+        </button>
+        {videos.caseLinks(qaCase.caseId, qaCase.title)}
+      </div>
       {open ? (
         <div id={bodyId} className="space-y-3 px-3 pb-3 pt-1 sm:pl-9">
           <Field label={FINALIZE_QA_TEXT.steps} text={qaCase.steps} />

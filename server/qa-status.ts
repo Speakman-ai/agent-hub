@@ -261,6 +261,21 @@ export function deleteQaPlan(planId: string): QaRunRow | undefined {
   })();
 }
 
+/** Delete every plan of a project, ending the runs that are still going first. */
+export function deleteQaPlansOfProject(projectId: string): void {
+  const db = getDb();
+  db.transaction(() => {
+    const active = db
+      .prepare(
+        `SELECT r.id FROM qa_runs r JOIN qa_plans p ON p.id = r.plan_id
+          WHERE p.project_id = ? AND r.status IN ('queued','running')`,
+      )
+      .all(projectId) as Array<{ id: string }>;
+    getStmts().deleteQaPlansByProject.run(projectId);
+    for (const run of active) noteRunEnded(run.id);
+  })();
+}
+
 /**
  * Reorder the case list. `orderedIds` must name every case exactly once.
  * Order does not change what is tested, so approval is kept, but the list is

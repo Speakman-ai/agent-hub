@@ -12,6 +12,11 @@ const err = (description: string) => ({
 });
 const params = z.object({ projectId: z.string(), runId: z.string() });
 const Range = z.object({ startMs: z.number(), endMs: z.number() });
+const CaseRange = Range.extend({
+  verdict: z.enum(['pass', 'fail', 'needs_change', 'blocked']).optional().openapi({
+    description: 'What QA posted at the end of it. Absent when that was not recorded.',
+  }),
+});
 const video = { 'video/webm': { schema: z.string().openapi({ format: 'binary' }) } };
 
 export const QaRunVideoSchema = registerComponent(
@@ -22,7 +27,7 @@ export const QaRunVideoSchema = registerComponent(
       state: z.enum(QA_RUN_VIDEO_STATES),
       reason: z.string().nullable().openapi({
         description:
-          'Why there is no video (`none`), or what is missing from a `ready` one. A sentence for people.',
+          'Why there is no video (`none`), or what is missing from a `ready` one. A sentence for people. Null with `none` when the run is older than recording.',
       }),
       durationMs: z.number(),
       sizeBytes: z.number(),
@@ -45,7 +50,7 @@ export const QaRunVideoSchema = registerComponent(
         .openapi({
           description: 'The files of the video, in order. Empty unless `state` is `ready`.',
         }),
-      cases: z.array(z.object({ caseId: z.string(), ranges: z.array(Range) })).openapi({
+      cases: z.array(z.object({ caseId: z.string(), ranges: z.array(CaseRange) })).openapi({
         description:
           'When each case was tested, from the first browser action after the previous verdict to its own.',
       }),

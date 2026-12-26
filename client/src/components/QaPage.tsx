@@ -6,7 +6,7 @@ import { QA_STATUSES, VERDICT_CLASS, VERDICT_LABELS } from '../utils/qaLabels';
 import { LinkChips, type LinkProps } from './QaLinkChips';
 import NewQaPlanDialog from './NewQaPlanDialog';
 import QaEnvironmentsSettings from './QaEnvironmentsSettings';
-import QaPlanDetail from './QaPlanDetail';
+import QaPlanDetail, { type QaVideoTarget } from './QaPlanDetail';
 import QaReleaseSweepPanel from './QaReleaseSweepPanel';
 import QaSetupSummary from './QaSetupSummary';
 
@@ -134,6 +134,8 @@ export interface QaPageProps extends LinkProps {
   onOpenSession?: (agentId: string | null, sessionId: string) => void;
   /** Open straight into this plan's detail (from an epic or card QA badge). */
   initialPlanId?: string | null;
+  /** With `initialPlanId`: a run of that plan whose video to open. */
+  initialVideo?: QaVideoTarget | null;
   onInitialPlanConsumed?: () => void;
 }
 
@@ -146,9 +148,11 @@ export default function QaPage({
   onOpenCard,
   onOpenSession,
   initialPlanId = null,
+  initialVideo = null,
   onInitialPlanConsumed,
 }: QaPageProps) {
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(initialPlanId);
+  const [openVideo, setOpenVideo] = useState(initialVideo);
   const [plans, setPlans] = useState<QaPlanListItemWire[]>([]);
   const [counts, setCounts] = useState<Record<QaPlanStatus, number>>({
     new: 0,
@@ -241,8 +245,9 @@ export default function QaPage({
   useEffect(() => {
     if (!initialPlanId) return;
     setSelectedPlanId(initialPlanId);
+    setOpenVideo(initialVideo);
     onInitialPlanConsumed?.();
-  }, [initialPlanId, onInitialPlanConsumed]);
+  }, [initialPlanId, initialVideo, onInitialPlanConsumed]);
 
   const grouped = useMemo(() => groupPlansByStatus(plans), [plans]);
 
@@ -253,12 +258,15 @@ export default function QaPage({
   if (selectedPlanId) {
     return (
       <QaPlanDetail
-        key={selectedPlanId}
+        // A link to another run of the plan that is open has to open that one.
+        key={[selectedPlanId, openVideo?.runId, openVideo?.caseId].join(' ')}
         projectId={projectId}
         planId={selectedPlanId}
         notice={detailNotice}
+        openVideo={openVideo}
         onBack={() => {
           setSelectedPlanId(null);
+          setOpenVideo(null);
           setDetailNotice(null);
         }}
         onOpenEpic={onOpenEpic}

@@ -1,6 +1,7 @@
 /** The recorder with fake pages and stores. The database and the files are real. */
 import './test/setup.js';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtifactStore } from './artifacts/artifact-store.js';
@@ -11,17 +12,24 @@ import {
   notifyBrowserSessionPageChanged,
   notifyBrowserToolOpEnded,
 } from './browser.js';
-import { currentDbHandle, getDb } from './db.js';
+import { currentDbHandle, getDb, getStmts, initDb } from './db.js';
+import { deleteProjectScopedRows } from './project-owner-cascade.js';
 import {
   __resetQaRunVideoForTests,
   __waitForQaRunVideosForTests,
   finishQaRunVideos,
   installQaRunVideo,
+  isQaRunVideoLive,
   noteQaVerdict,
   type QaVideoLimits,
 } from './qa-run-video.js';
 import { qaVideoRunDir, qaVideoTmpRoot, sweepQaRunVideos } from './qa-run-video-files.js';
-import { listVideoParts, readVideoRow, viewQaRunVideo } from './qa-run-video-store.js';
+import {
+  listVideoParts,
+  qaRunVideoLink,
+  readVideoRow,
+  viewQaRunVideo,
+} from './qa-run-video-store.js';
 import {
   broken,
   createRunningQaRun,
@@ -32,6 +40,9 @@ import {
   type Fault,
 } from './qa-run-video.testkit.js';
 import { cancelQaRun, completeQaRunIfCovered, finishQaRun, recordQaResult } from './qa-status.js';
+import type { Project } from './types.js';
+
+vi.mock('./project-members-store.js', () => ({ removeAllProjectMembers: vi.fn() }));
 
 const config = openVideoTestDb();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,7 +51,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function step(id: string, fn: () => void = () => {}) {
   incrementBrowserToolOpEntered(id);
   fn();
-  await sleep(2);
+  // Well over the clock's resolution: a case of 0 ms has no range in the video.
+  await sleep(10);
   notifyBrowserToolOpEnded(id);
 }
 
@@ -102,7 +114,7 @@ describe('recording a QA run', () => {
     for (const caseId of run.cases) {
       await step(run.sessionId);
       recordQaResult(run.runId, caseId, { verdict });
-      noteQaVerdict(run.runId, caseId);
+      noteQaVerdict(run.runId, caseId, verdict);
     }
     expect(view(run.runId).state).toBe('recording');
     expect(completeQaRunIfCovered(run.runId)?.status).toBe(status);
@@ -112,6 +124,9 @@ describe('recording a QA run', () => {
     expect(video).toMatchObject({ state: 'ready', reason: null, durationMs: 5000 });
     expect(video.parts).toMatchObject([{ index: 0, startMs: 0, url: '/part/0', width: 1280 }]);
     expect(video.cases.map((c) => c.caseId)).toEqual(run.cases);
+    expect(video.cases.flatMap((c) => c.ranges.map((r) => r.verdict))).toEqual(
+      run.cases.map(() => verdict),
+    );
     expect(page.starts).toEqual([{ width: 1280, height: 720 }]);
     expect(statesSent(run.runId)).toEqual(['recording', 'saving', 'ready']);
     const [part] = listVideoParts(currentDbHandle(), run.runId);
@@ -209,6 +224,59 @@ describe('recording a QA run', () => {
       reason: 'No browser was recorded in this QA run.',
     });
   });
+});
+
+describe('a finished run without a recording', () => {
+  // A database of its own: no other run may have been recorded in it.
+  beforeEach(() => void openVideoTestDb());
+  afterEach(() => void initDb(config.dataDir));
+  /** Start the Hub again on this data. An open database is not set up twice, so on a copy. */
+  const restart = () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ah-qa-video-'));
+    getDb().prepare('VACUUM INTO ?').run(path.join(dir, 'agent-hub.db'));
+    initDb(dir);
+  };
+  const videos = () => getDb().prepare('SELECT COUNT(*) FROM qa_run_videos').pluck().get();
+
+  it('says so, also when nothing was ever recorded here', () => {
+    const run = createRunningQaRun();
+    cancelQaRun(run.runId);
+    expect(videos()).toBe(0);
+    const expected = { state: 'none', reason: 'No browser was recorded in this QA run.' };
+    expect(view(run.runId)).toMatchObject(expected);
+    restart();
+    expect(view(run.runId)).toMatchObject(expected);
+  });
+
+  it('says nothing when it was over before runs were recorded', () => {
+    const [old, going] = [createRunningQaRun(), createRunningQaRun()];
+    cancelQaRun(old.runId);
+    getDb().exec('ALTER TABLE qa_runs DROP COLUMN predates_video');
+    restart();
+    cancelQaRun(going.runId);
+    expect(view(old.runId)).toMatchObject({ state: 'none', reason: null });
+    expect(view(going.runId).reason).toMatch(/No browser/);
+  });
+});
+
+it('links to the page that plays a run while there is a video, or will be', async () => {
+  install();
+  const run = createRunningQaRun();
+  const link = () =>
+    qaRunVideoLink(currentDbHandle(), 'https://hub.example/', 'proj', {
+      planId: run.planId,
+      runId: run.runId,
+    });
+  expect(link()).toBeNull();
+  openFakeBrowser(run.sessionId, fakePage());
+  await step(run.sessionId);
+  const url = `https://hub.example/projects/proj/qa?plan=${run.planId}&run=${run.runId}`;
+  expect(link()).toBe(url);
+  cancelQaRun(run.runId);
+  await __waitForQaRunVideosForTests();
+  expect(link()).toBe(url);
+  getDb().prepare('UPDATE qa_run_videos SET expired_at = 1 WHERE run_id = ?').run(run.runId);
+  expect(link()).toBeNull();
 });
 
 describe('a recorder that breaks', () => {
@@ -419,6 +487,36 @@ describe('sweepQaRunVideos', () => {
     expect(existsSync(file)).toBe(false);
     expect(readVideoRow(currentDbHandle(), runId)).toBeUndefined();
   });
+
+  it.each(['while it is recorded', 'while its file is being completed'])(
+    'deleting the project %s stops the recording and removes its files',
+    async (when) => {
+      install();
+      const run = createRunningQaRun();
+      const other = createRunningQaRun();
+      const page = fakePage({}, { encodeMs: 20 });
+      openFakeBrowser(run.sessionId, page);
+      await step(run.sessionId);
+      getDb()
+        .prepare("UPDATE qa_plans SET project_id = 'elsewhere' WHERE id = ?")
+        .run(other.planId);
+      const dir = qaVideoRunDir(config, run.runId);
+      expect(isQaRunVideoLive(run.runId)).toBe(true);
+      expect(listVideoParts(currentDbHandle(), run.runId)).toHaveLength(1);
+      if (when.includes('completed')) cancelQaRun(run.runId);
+
+      deleteProjectScopedRows(getStmts(), { id: 'proj', agents: [] } as unknown as Project);
+      await __waitForQaRunVideosForTests();
+      expect(page.screencast.stop).toHaveBeenCalled();
+      expect(isQaRunVideoLive(run.runId)).toBe(false);
+      await sweepQaRunVideos({ config, broadcast }, isQaRunVideoLive, handle);
+      expect(existsSync(dir)).toBe(false);
+      expect(readVideoRow(currentDbHandle(), run.runId)).toBeUndefined();
+      const stored = path.join(config.dataDir, 'artifacts', run.sessionId);
+      expect(existsSync(stored) ? readdirSync(stored) : []).toEqual([]);
+      expect(getStmts().getQaRun.get(other.runId)?.status).toBe('running');
+    },
+  );
 
   it('after a crash stores finished files and removes the rest', async () => {
     const parts = ['saving', 'recording', 'recording'];

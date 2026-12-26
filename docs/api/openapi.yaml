@@ -19832,6 +19832,10 @@ components:
               - emptyByDesign
               - missing
               - screenshotArtifactId
+        qaRunId:
+          type: string
+          nullable: true
+          description: The QA run that opened the screens. Its video is at `/qa/runs/{runId}/video`.
         error:
           type: object
           nullable: true
@@ -19864,6 +19868,7 @@ components:
         - level
         - checks
         - screens
+        - qaRunId
         - error
         - promotedAt
         - startedAt
@@ -20141,7 +20146,7 @@ components:
         reason:
           type: string
           nullable: true
-          description: Why there is no video (`none`), or what is missing from a `ready` one. A sentence for people.
+          description: Why there is no video (`none`), or what is missing from a `ready` one. A sentence for people. Null with `none` when the run is older than recording.
         durationMs:
           type: number
         sizeBytes:
@@ -20194,6 +20199,14 @@ components:
                       type: number
                     endMs:
                       type: number
+                    verdict:
+                      type: string
+                      enum:
+                        - pass
+                        - fail
+                        - needs_change
+                        - blocked
+                      description: What QA posted at the end of it. Absent when that was not recorded.
                   required:
                     - startMs
                     - endMs

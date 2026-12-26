@@ -495,7 +495,13 @@ function ChatMessage({
       return <FinalizeReadyToPushBlock message={message} hosted={hosted} />;
     }
     if (finalizeKind === 'finalize_run_summary') {
-      return <FinalizeRunSummaryBlock message={message} onStartFollowUp={onStartFollowUp} />;
+      return (
+        <FinalizeRunSummaryBlock
+          message={message}
+          projectId={projectId}
+          onStartFollowUp={onStartFollowUp}
+        />
+      );
     }
     if (finalizeKind === 'finalize_run_terminal') {
       return (

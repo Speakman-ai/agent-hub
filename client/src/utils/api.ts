@@ -16,6 +16,7 @@ import type {
   ForwardCardCancel,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
+import type { QaRunVideo } from '@shared/utils/qaRunVideo';
 import { gatewayProjectHeaders } from './gatewayProject';
 import type { StoredTourState as StoredTourStateWire } from '../tour/types';
 import { noteHubAuthFailure } from './hubGatewayStatus';
@@ -3721,6 +3722,11 @@ export const api = {
     fetchJSON<QaPlanListWire>(`/projects/${encodeURIComponent(projectId)}/qa/plans`),
   getQaPlan: (projectId: string, planId: string) =>
     fetchJSON<QaPlanDetailWire>(qaPlanPath(projectId, planId)),
+  getQaRunVideo: (projectId: string, runId: string, opts: { signal?: AbortSignal } = {}) =>
+    fetchJSON<QaRunVideo>(
+      `/projects/${encodeURIComponent(projectId)}/qa/runs/${encodeURIComponent(runId)}/video`,
+      { signal: opts.signal },
+    ),
   createQaPlan: (projectId: string, input: QaCreatePlanInput) =>
     fetchJSON<{ plan: QaPlanWire }>(`/projects/${encodeURIComponent(projectId)}/qa/plans`, {
       method: 'POST',

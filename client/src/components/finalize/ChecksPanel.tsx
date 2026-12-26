@@ -118,7 +118,11 @@ export default function ChecksPanel({
       ) : null}
       {qaProgress ? (
         <div className="border-t border-slate-700/60 px-4 py-2" data-testid="finalize-panel-qa">
-          <FinalizeQaRound progress={qaProgress} sessionId={sessionId} />
+          <FinalizeQaRound
+            progress={qaProgress}
+            sessionId={sessionId}
+            projectId={projectId ?? run.project_id}
+          />
         </div>
       ) : null}
       <FinalizeResourceUsage projectId={projectId ?? run.project_id} runId={run.id} />

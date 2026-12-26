@@ -28,6 +28,7 @@ import { removeAllProjectMembers } from './project-members-store.js';
 import { purgeProjectWikiFiles } from './wiki-files.js';
 import { queueDesktopWorktreeCleanupsForAgent } from './desktop-runner/worktree-cleanup.js';
 import { getDb } from './db.js';
+import { deleteQaPlansOfProject } from './qa-status.js';
 import { deleteProjectTransferImports } from './project-transfer.js';
 import { deleteProjectGroupLabelsForProject } from './project-groups-store.js';
 
@@ -75,7 +76,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   }
   // qa_plans has no FK to the project; a reused id must not inherit plans.
   stmts.deleteFinalizeQaPlansByProject.run(project.id);
-  stmts.deleteQaPlansByProject.run(project.id);
+  deleteQaPlansOfProject(project.id);
   // One that is still running loses its row, which ends its environment.
   getDb().prepare('DELETE FROM qa_readiness_checks WHERE project_id = ?').run(project.id);
   getDb().prepare('DELETE FROM qa_setup WHERE project_id = ?').run(project.id);

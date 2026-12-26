@@ -2289,6 +2289,8 @@ export interface QaRunRow {
   head_sha: string | null;
   /** What the auto-rerun trigger already did about this run; NULL = nothing yet. */
   auto_rerun_state: string | null;
+  /** 1: it was over before runs were recorded, so it cannot have a video. */
+  predates_video: 0 | 1;
   session_id: string | null;
   started_by: string | null;
   started_at: string | null;

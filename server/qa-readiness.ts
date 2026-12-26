@@ -178,6 +178,7 @@ function viewCheck(org: DbHandle, row: QaReadinessCheckRow): QaReadinessCheck {
     level: row.level,
     checks: JSON.parse(row.checks) as QaReadinessCheckResult[],
     screens: JSON.parse(row.screens) as QaReadinessScreen[],
+    qaRunId: row.qa_run_id,
     error: row.error_code ? { code: row.error_code, message: row.error ?? '' } : null,
     promotedAt: row.promoted_at,
     startedAt: row.created_at,

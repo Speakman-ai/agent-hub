@@ -230,6 +230,7 @@ export const QA_SCHEMA = `
     finalize_environment_id TEXT,
     head_sha    TEXT,
     auto_rerun_state TEXT,
+    predates_video INTEGER NOT NULL DEFAULT 0 CHECK (predates_video IN (0, 1)),
     started_by  TEXT,
     started_at  TEXT,
     finished_at TEXT,

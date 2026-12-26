@@ -116,6 +116,7 @@ import {
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
+import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
 import {
   createPreviewFixtureReadiness,
@@ -4819,7 +4820,14 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           baseUrl: `http://127.0.0.1:${actualPort}`,
           apiKey: (config.apiKey as string | null) ?? undefined,
           localMode: LOCAL_MODE,
-        }).then((request) => seedPreviewFixture({ request, cwd: path.resolve(__dirname, '..') })),
+        }).then(async (request) => {
+          const seeded = await seedPreviewFixture({ request, cwd: path.resolve(__dirname, '..') });
+          // Not waited for: it records a browser, and nothing else needs it.
+          void seedFixtureQaVideos({ projectId: seeded.projectId }).catch((err: unknown) =>
+            console.error('[preview-fixture] QA videos:', err),
+          );
+          return seeded;
+        }),
       );
     }
     // Container desktops: registers the backend when selected (or when

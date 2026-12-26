@@ -17,11 +17,17 @@ import {
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
 } from '@shared/utils/finalizeSummaryCopy';
-import { parseFinalizeQaSummary } from '@shared/utils/finalizeQaProgress';
+import {
+  finalizeQaVideoCases,
+  parseFinalizeQaSummary,
+  type FinalizeQaSummary,
+} from '@shared/utils/finalizeQaProgress';
+import { qaRunVideoTries } from '@shared/utils/qaRunVideo';
 import { boardCardPath } from '@shared/utils/testSelectionDisplay';
 import { parseFinalizeRunSummaryMetadata } from '../../../utils/finalizeTimeline';
 import { relativeTime } from '../../../utils/time';
-import { QA_TONE_TEXT, QaToneIcon } from './FinalizeQaRoundBlock';
+import { useQaRunVideos } from '../../QaRunVideo';
+import { QA_TONE_TEXT, QaToneIcon } from '../../QaTone';
 
 function formatAnchor(finding: any) {
   if (finding.lineStart == null) return 'file-level';
@@ -99,6 +105,23 @@ function Section({ icon: Icon, title, count, children, testId, highlighted = fal
   );
 }
 
+/** The videos behind the QA result, in the summary's QA section. */
+function SummaryQaVideos({ qa, projectId }: { qa: FinalizeQaSummary; projectId: string | null }) {
+  const tries = qaRunVideoTries(qa);
+  const videos = useQaRunVideos({
+    projectId,
+    tries,
+    title: 'Finalize summary',
+    casesOf: (runId) => finalizeQaVideoCases(qa.cases, runId, tries.length > 1),
+  });
+  return (
+    <div ref={videos.ref} className="flex min-h-px flex-wrap gap-2">
+      {videos.controls}
+      {videos.dialog}
+    </div>
+  );
+}
+
 /**
  * @param onStartFollowUp Called with NO arguments when the operator asks for a
  *   follow-up session. The block has no session id — the metadata payload does
@@ -108,7 +131,11 @@ function Section({ icon: Icon, title, count, children, testId, highlighted = fal
  *   look like a valid wiring when it would in fact have sent the array where a
  *   session id belongs.
  */
-export default function FinalizeRunSummaryBlock({ message, onStartFollowUp }: any) {
+export default function FinalizeRunSummaryBlock({
+  message,
+  projectId = null,
+  onStartFollowUp,
+}: any) {
   const meta = useMemo(() => parseFinalizeRunSummaryMetadata(message.metadata), [message.metadata]);
 
   const roundsWithFindings = useMemo(
@@ -320,6 +347,7 @@ export default function FinalizeRunSummaryBlock({ message, onStartFollowUp }: an
               ) : qa.cases.length === 0 ? (
                 <p>{qa.headline}</p>
               ) : null}
+              <SummaryQaVideos qa={qa} projectId={projectId} />
               {qa.cases.length ? (
                 <ul className="space-y-1">
                   {qa.cases.map((c) => (

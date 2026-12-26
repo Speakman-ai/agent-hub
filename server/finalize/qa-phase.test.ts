@@ -820,6 +820,16 @@ describe('a failed round goes back to the session', () => {
     const note = qaPrNote(getStmts(), latest(), head);
     expect(note).toContain('after 2 fix rounds');
     expect(note).toContain('Move a card');
+    expect(note).not.toContain('](');
+    const { planId, qaRunId, recheckQaRunId } = outcome()!;
+    const link = vi.fn(({ runId }: { runId: string }) => `https://hub/${runId}`);
+    expect(qaPrNote(getStmts(), latest(), head, link)).toMatch(
+      `Watch video: [First try](https://hub/${qaRunId}), [Second try](https://hub/${recheckQaRunId})`,
+    );
+    expect(link).toHaveBeenCalledWith({ planId, runId: qaRunId });
+    expect(
+      qaPrNote(getStmts(), latest(), head, (to) => (to.runId === qaRunId ? '/x' : null)),
+    ).toMatch(/\n\n\[First try\]\(\/x\)$/);
     await expectNothingLeft();
   });
 

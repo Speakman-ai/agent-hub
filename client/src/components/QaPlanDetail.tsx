@@ -36,7 +36,8 @@ import {
 import { formatDateTime, parseDate } from '../utils/time';
 import Checkbox from './Checkbox';
 import { LinkChips, type LinkProps } from './QaLinkChips';
-import QaRunResults from './QaRunResults';
+import { useQaRunVideos } from './QaRunVideo';
+import QaRunResults, { orderRunResults } from './QaRunResults';
 import QaFeatureMapPicker from './QaFeatureMapPicker';
 import type { FeatureQaCaseDraft } from '@shared/utils/featureMap';
 
@@ -1003,15 +1004,15 @@ function RerunSettings({
   );
 }
 
-function RunHistory({
-  runs,
-  cases,
-  approved,
-  onOpenSession,
-  onOpenCard,
-  onTroubleshoot,
-  onOverride,
-}: {
+/** A run whose video a link asked to open. */
+export interface QaVideoTarget {
+  runId: string;
+  caseId: string | null;
+}
+
+interface RunHistoryProps {
+  projectId: string;
+  openVideo: QaVideoTarget | null;
   runs: QaRunWire[];
   cases: QaCaseWire[];
   approved: boolean;
@@ -1020,7 +1021,19 @@ function RunHistory({
   onTroubleshoot?: (runId: string, caseId: string) => Promise<void>;
   /** Absent once the plan is signed off: its evidence is frozen. */
   onOverride?: (runId: string, caseId: string, verdict: QaVerdict) => Promise<void>;
-}) {
+}
+
+function RunHistory({
+  projectId,
+  openVideo,
+  runs,
+  cases,
+  approved,
+  onOpenSession,
+  onOpenCard,
+  onTroubleshoot,
+  onOverride,
+}: RunHistoryProps) {
   // Newest run open by default; the user's toggles win afterwards.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   if (runs.length === 0) {
@@ -1035,72 +1048,121 @@ function RunHistory({
   }
   return (
     <ul className="rounded-lg border border-gray-800" data-testid="qa-run-list">
-      {runs.map((r, i) => {
-        const duration = runDuration(r);
-        const resultCount = r.results?.length ?? 0;
-        const expanded = toggled[r.id] ?? i === 0;
-        return (
-          <li
-            key={r.id}
-            data-testid={`qa-run-row-${r.id}`}
-            className="border-b border-gray-800 last:border-b-0"
-          >
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 text-xs">
-              <button
-                type="button"
-                data-testid="qa-run-toggle"
-                aria-expanded={expanded}
-                onClick={() => setToggled((cur) => ({ ...cur, [r.id]: !expanded }))}
-                className="inline-flex items-center gap-1 text-sm text-gray-100 hover:text-white"
-              >
-                {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                Run {r.iteration}
-              </button>
-              <span className="text-gray-400">
-                {r.scope === 'failed_only' ? 'Failed only' : 'Full'}
-              </span>
-              <span className={RUN_STATUS_CLASS[r.status]} data-testid="qa-run-status">
-                {r.status}
-              </span>
-              <span className="text-gray-500">
-                {resultCount} result{resultCount === 1 ? '' : 's'}
-              </span>
-              <span className="text-gray-500">
-                {r.startedAt ? `Started ${formatDateTime(r.startedAt)}` : 'Not started'}
-                {duration ? ` · ${duration}${r.finishedAt ? '' : ' so far'}` : ''}
-              </span>
-              {r.sessionId && r.sessionAgentId && (
-                <button
-                  type="button"
-                  data-testid="qa-run-session"
-                  className="ml-auto inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 disabled:text-gray-500"
-                  disabled={!onOpenSession}
-                  onClick={() => onOpenSession?.(r.sessionAgentId, r.sessionId!)}
-                >
-                  <MessageSquare size={12} />
-                  Session
-                </button>
-              )}
-            </div>
-            {expanded && (
-              <div className="border-t border-gray-800 bg-gray-950/40">
-                <QaRunResults
-                  run={r}
-                  cases={cases}
-                  onOpenCard={onOpenCard}
-                  onTroubleshoot={
-                    onTroubleshoot ? (caseId) => onTroubleshoot(r.id, caseId) : undefined
-                  }
-                  onOverride={
-                    onOverride ? (caseId, verdict) => onOverride(r.id, caseId, verdict) : undefined
-                  }
-                />
-              </div>
-            )}
-          </li>
-        );
-      })}
+      {runs.map((r, i) => (
+        <RunRow
+          key={r.id}
+          run={r}
+          projectId={projectId}
+          cases={cases}
+          expanded={toggled[r.id] ?? (openVideo ? r.id === openVideo.runId : i === 0)}
+          onToggle={(open) => setToggled((cur) => ({ ...cur, [r.id]: open }))}
+          openVideo={r.id === openVideo?.runId ? openVideo : null}
+          onOpenSession={onOpenSession}
+          onOpenCard={onOpenCard}
+          onTroubleshoot={onTroubleshoot}
+          onOverride={onOverride}
+        />
+      ))}
     </ul>
+  );
+}
+
+const VERDICT_TONE = { pass: 'ok', fail: 'bad', needs_change: 'bad', blocked: 'warn' } as const;
+
+function RunRow({
+  run: r,
+  projectId,
+  cases,
+  expanded,
+  onToggle,
+  openVideo,
+  onOpenSession,
+  onOpenCard,
+  onTroubleshoot,
+  onOverride,
+}: Pick<
+  RunHistoryProps,
+  'projectId' | 'cases' | 'onOpenSession' | 'onOpenCard' | 'onTroubleshoot' | 'onOverride'
+> & {
+  run: QaRunWire;
+  expanded: boolean;
+  onToggle: (open: boolean) => void;
+  openVideo: QaVideoTarget | null;
+}) {
+  const duration = runDuration(r);
+  const resultCount = r.results?.length ?? 0;
+  const videos = useQaRunVideos({
+    projectId,
+    tries: r.startedAt ? [{ runId: r.id, label: null }] : [],
+    title: `Run ${r.iteration}`,
+    finished: r.status !== 'queued' && r.status !== 'running',
+    openAt: openVideo,
+    casesOf: () =>
+      orderRunResults(r.results ?? [], cases).map(({ result, qaCase }) => ({
+        caseId: result.caseId,
+        title: qaCase?.title ?? `Deleted case ${result.caseId}`,
+        result: VERDICT_LABELS[result.verdict],
+        tone: VERDICT_TONE[result.verdict],
+      })),
+  });
+  return (
+    <li
+      ref={videos.ref}
+      data-testid={`qa-run-row-${r.id}`}
+      className="border-b border-gray-800 last:border-b-0"
+    >
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 text-xs">
+        <button
+          type="button"
+          data-testid="qa-run-toggle"
+          aria-expanded={expanded}
+          onClick={() => onToggle(!expanded)}
+          className="inline-flex items-center gap-1 text-sm text-gray-100 hover:text-white"
+        >
+          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          Run {r.iteration}
+        </button>
+        <span className="text-gray-400">{r.scope === 'failed_only' ? 'Failed only' : 'Full'}</span>
+        <span className={RUN_STATUS_CLASS[r.status]} data-testid="qa-run-status">
+          {r.status}
+        </span>
+        <span className="text-gray-500">
+          {resultCount} result{resultCount === 1 ? '' : 's'}
+        </span>
+        <span className="text-gray-500">
+          {r.startedAt ? `Started ${formatDateTime(r.startedAt)}` : 'Not started'}
+          {duration ? ` · ${duration}${r.finishedAt ? '' : ' so far'}` : ''}
+        </span>
+        {videos.controls}
+        {r.sessionId && r.sessionAgentId && (
+          <button
+            type="button"
+            data-testid="qa-run-session"
+            className={`${videos.controls ? '' : 'ml-auto '}inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 disabled:text-gray-500`}
+            disabled={!onOpenSession}
+            onClick={() => onOpenSession?.(r.sessionAgentId, r.sessionId!)}
+          >
+            <MessageSquare size={12} />
+            Session
+          </button>
+        )}
+      </div>
+      {expanded && (
+        <div className="border-t border-gray-800 bg-gray-950/40">
+          <QaRunResults
+            run={r}
+            cases={cases}
+            videoLinks={videos.caseLinks}
+            onOpenCard={onOpenCard}
+            onTroubleshoot={onTroubleshoot ? (caseId) => onTroubleshoot(r.id, caseId) : undefined}
+            onOverride={
+              onOverride ? (caseId, verdict) => onOverride(r.id, caseId, verdict) : undefined
+            }
+          />
+        </div>
+      )}
+      {videos.dialog}
+    </li>
   );
 }
 
@@ -1109,6 +1171,8 @@ export interface QaPlanDetailProps extends LinkProps {
   planId: string;
   /** Message from the page, e.g. the authoring chat failed to open after create. */
   notice?: string | null;
+  /** Open the video of one of its runs. */
+  openVideo?: QaVideoTarget | null;
   onBack: () => void;
   onOpenSession?: (agentId: string | null, sessionId: string) => void;
 }
@@ -1117,6 +1181,7 @@ export default function QaPlanDetail({
   projectId,
   planId,
   notice,
+  openVideo = null,
   onBack,
   onOpenEpic,
   onOpenCard,
@@ -1572,7 +1637,14 @@ export default function QaPlanDetail({
                 onSave={(patch) => void act(() => api.updateQaPlan(projectId, planId, patch))}
               />
             )}
+            {openVideo && !detail.runs.some((r) => r.id === openVideo.runId) && (
+              <div className="text-sm text-amber-300" data-testid="qa-video-run-gone">
+                The QA run this link opens no longer exists.
+              </div>
+            )}
             <RunHistory
+              projectId={projectId}
+              openVideo={openVideo}
               runs={detail.runs}
               cases={detail.cases}
               approved={plan.approved}

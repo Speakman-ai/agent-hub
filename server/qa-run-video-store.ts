@@ -2,6 +2,7 @@
 import { getDb, type DbHandle } from './db.js';
 import {
   QA_RUN_VIDEO_EVENT_ACTION,
+  qaRunVideoPath,
   type QaRunVideo,
   type QaRunVideoEvent,
   type QaRunVideoState,
@@ -123,6 +124,24 @@ export function refreshVideoState(
   } satisfies QaRunVideoEvent);
 }
 
+/**
+ * The address people can open to watch a run, for text outside the app. Null
+ * when it has no video, now or soon.
+ */
+export function qaRunVideoLink(
+  org: DbHandle,
+  /** Public address of the Hub, or '' for text that is only read on it. */
+  hubUrl: string,
+  projectId: string,
+  to: { planId: string; runId: string },
+): string | null {
+  const video = readVideoRow(org, to.runId);
+  if (!video) return null;
+  const state = currentState(org, video, listVideoParts(org, to.runId));
+  if (state === 'none' || state === 'expired') return null;
+  return `${hubUrl.replace(/\/+$/, '')}${qaRunVideoPath(projectId, to)}`;
+}
+
 export function viewQaRunVideo(
   org: DbHandle,
   run: QaRunRow,
@@ -146,12 +165,11 @@ export function viewQaRunVideo(
     deletedAt: null,
   };
   if (!video) {
-    return {
-      ...empty,
-      reason: isActiveQaRun(run)
-        ? 'QA has not opened a browser yet.'
-        : 'No browser was recorded in this QA run.',
-    };
+    if (run.predates_video) return empty;
+    const reason = isActiveQaRun(run)
+      ? 'QA has not opened a browser yet.'
+      : 'No browser was recorded in this QA run.';
+    return { ...empty, reason };
   }
   const parts = listVideoParts(org, run.id);
   const state = currentState(org, video, parts);

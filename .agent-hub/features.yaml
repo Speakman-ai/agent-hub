@@ -140,6 +140,8 @@ features:
       - When QA lacks test data, the QA block reads "Test data is missing for N of M cases", the case says which data, and the agent is asked to extend the seed; it is never shown as a failed case
       - In an Auto Merge session, pressing Push on a run that is ready to push opens the PR and then merges it like the automatic push does; when it stays open, a chat note says why and how to turn auto-merge on
       - The "Finalize summary" block and the pull request description list the QA result per case; the Code view's checks popover shows the latest QA round
+      - When a QA round is over, passed or failed, its result line has "Watch video", or one button each for "first try" and "second try"; until the recording is stored it reads "Saving video" and changes by itself, and without a video it says why
+      - Each case the video shows has a link that opens the player there; the "Finalize summary" block and the pull request's QA section link to the video too
       - With `finalizeQa` off no QA block appears; when the project's setup rules QA out, one line says why
       - On mobile the running QA round shows after the chat's messages and under the checks on the Changes screen; tapping a case opens its steps, tries and screenshots, "View start log" shows the end of the log in place, and returning from the background shows the current state
     paths:
@@ -444,6 +446,29 @@ features:
       - server/qa-*.ts
       - server/routes/qa*.ts
       - server/finalize/qa-plan-*.ts
+
+  - id: qa-run-video
+    name: QA video
+    aliases: [watch video, qa recording, qa player, screen recording]
+    description: The recording of what the QA agent did in the browser during one QA run, kept for a limited time, with its cases beside the player.
+    route: /#/qa%3Aagent-hub
+    steps:
+      - Open a QA plan that has a finished run, or the "QA" block of a Finalize run in its session's chat
+      - Click "Watch video" on the run or in the QA result line
+      - Press play, then click a case in the list to jump to it
+    proof:
+      - Nothing is loaded before play is pressed; the video then goes on over all its parts as one timeline
+      - Stretches without activity are skipped with a short "Skipped" note, unless "Skip pauses" is switched off; speed and that switch are remembered on the device
+      - Space plays and pauses, the arrow keys move 5 seconds, Escape closes the player
+      - The files can be downloaded; several parts are listed separately
+      - '`/projects/<project-id>/qa?plan=<plan-id>&run=<run-id>` opens the plan with the player on that run, after signing in'
+      - Someone who may not see the run's session gets a message instead of the video
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has recorded runs within a minute, in the session "Keep card order after a drag" and the QA plan "Cards keep their order"
+    paths:
+      - client/src/components/QaRunVideo.tsx
+      - shared/utils/qaRunVideo*.ts
+      - server/qa-run-video*.ts
+      - server/routes/qa-run-video*.ts
 
   - id: qa-release-sweep
     name: QA release sweep

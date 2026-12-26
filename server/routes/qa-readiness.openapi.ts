@@ -68,6 +68,10 @@ const Check = registerComponent(
           screenshotArtifactId: z.string().nullable(),
         }),
       ),
+      qaRunId: z.string().nullable().openapi({
+        description:
+          'The QA run that opened the screens. Its video is at `/qa/runs/{runId}/video`.',
+      }),
       error: z.object({ code: z.string(), message: z.string() }).nullable(),
       promotedAt: z.number().nullable().openapi({
         description: "When a session's result began to count for the project, its work merged.",

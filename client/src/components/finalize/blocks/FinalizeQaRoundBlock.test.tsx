@@ -9,10 +9,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
     getQaSetupLink: vi.fn(),
     setQaSetupLinkHidden: vi.fn(),
     startQaSetup: vi.fn(),
+    getQaRunVideo: vi.fn(),
   },
 }));
 (vi as any).mock('../../../hooks/useFinalizeRun.js', () => ({ useFinalizeRun: vi.fn() }));
 
+import { summarizeFinalizeQa } from '@shared/utils/finalizeQaProgress';
 import { useFinalizeRun } from '../../../hooks/useFinalizeRun';
 import { api } from '../../../utils/api';
 import ChatMessage from '../../ChatMessage';
@@ -376,5 +378,102 @@ describe('the "Set up QA" link of a skipped round', () => {
     (api.getQaSetupLink as any).mockResolvedValue({ mayStart: true, hidden: true, offered: false });
     await send();
     expect(screen.queryByText('Set up QA')).toBeNull();
+  });
+});
+
+describe('the video of a round', () => {
+  const ready = (runId: string) => ({
+    runId,
+    state: 'ready',
+    reason: null,
+    durationMs: 60_000,
+    sizeBytes: 1,
+    parts: [{ index: 0, startMs: 0, durationMs: 60_000, sizeBytes: 1, url: `/${runId}` }],
+    cases: [{ caseId: 'c1', ranges: [{ startMs: 9_000, endMs: 20_000 }] }],
+    pauses: [],
+    urlsExpireAt: null,
+    deletedAt: null,
+  });
+  beforeEach(() => {
+    vi.spyOn(window.HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(window.HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    (api.getQaRunVideo as any).mockImplementation(async (_p: string, id: string) => ready(id));
+  });
+
+  it.each(['passed', 'failed'])('has its button in the result line when QA %s', async (status) => {
+    show(
+      progress({
+        outcome: outcome(status, { qaRunId: 'q1', cases: [judged(1, status)] }),
+      }),
+      { projectId: 'proj' },
+    );
+    const button = await screen.findByTestId('qa-video-watch');
+    expect(button).toHaveTextContent('Watch video');
+    expect(button.closest('header')).toContainElement(screen.getByTestId('finalize-qa-headline'));
+    // The link on the row does not open the row.
+    fireEvent.click(screen.getByRole('button', { name: 'Watch video: Case 1' }));
+    expect(screen.queryByText('Steps 1')).toBeNull();
+    expect(screen.getByTestId('qa-video-time')).toHaveTextContent('0:09 / 1:00');
+    expect(screen.getByTestId('qa-video-case')).toHaveTextContent(
+      status === 'passed' ? '1. Case 1Passed' : '1. Case 1Failed twice',
+    );
+  });
+
+  it('shows both tries, each with what QA said on it', async () => {
+    show(
+      progress({
+        cases: [
+          caseOf(1, attempt('q1', 'fail'), attempt('q2', 'pass')),
+          caseOf(2, attempt('q1', 'pass')),
+        ],
+        outcome: outcome('passed', {
+          qaRunId: 'q1',
+          recheckQaRunId: 'q2',
+          cases: [
+            judged(1, 'flaky', { attempts: [attempt('q1', 'fail'), attempt('q2', 'pass')] }),
+            judged(2, 'passed', { attempts: [attempt('q1', 'pass')] }),
+          ],
+        }),
+      }),
+      { projectId: 'proj' },
+    );
+    const buttons = await screen.findAllByTestId('qa-video-watch');
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      'Watch video, first try',
+      'Watch video, second try',
+    ]);
+    const listed = () => screen.getAllByTestId('qa-video-case').map((c) => c.textContent);
+    fireEvent.click(buttons[0]!);
+    expect(listed()).toEqual(['1. Case 1Failed0:09', '2. Case 2PassedNot in the video']);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Second try' }));
+    expect(listed()).toEqual(['1. Case 1Passed0:09']);
+  });
+
+  it('asks for none while the round runs', () => {
+    show(progress({ active: true }), { projectId: 'proj' });
+    expect(api.getQaRunVideo).not.toHaveBeenCalled();
+  });
+
+  it('is in the run summary too', async () => {
+    render(
+      <ChatMessage
+        projectId="proj"
+        message={{
+          id: 'm2',
+          role: 'system',
+          content: '',
+          metadata: JSON.stringify({
+            kind: 'finalize_run_summary',
+            runId: 'run-1',
+            qa: summarizeFinalizeQa(
+              outcome('passed', { qaRunId: 'q1', cases: [judged(1, 'passed')] }) as any,
+            ),
+          }),
+        }}
+      />,
+    );
+    const section = screen.getByTestId('finalize-summary-qa');
+    fireEvent.click(await within(section).findByTestId('qa-video-watch'));
+    expect(screen.getByTestId('qa-video-case')).toHaveTextContent('1. Case 1Passed');
   });
 });

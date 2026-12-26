@@ -2,14 +2,18 @@
  * Case and pause times of a QA run's video, from what the server saw while the
  * run was going. Pure.
  */
-import type { QaRunVideoCase, QaRunVideoRange } from '../shared/utils/qaRunVideo.js';
+import type {
+  QaRunVideoCase,
+  QaRunVideoCaseRange,
+  QaRunVideoRange,
+} from '../shared/utils/qaRunVideo.js';
 
 /** Epoch ms throughout. */
 export interface QaRunVideoEvents {
   /** Browser tool actions, `[start, end]`; `end` is null while one is going. */
   actions: Array<[number, number | null]>;
   /** Verdicts the QA agent posted. */
-  verdicts: Array<{ caseId: string; at: number }>;
+  verdicts: Array<{ caseId: string; at: number; verdict?: QaRunVideoCaseRange['verdict'] }>;
 }
 
 export interface TimelinePart {
@@ -72,7 +76,7 @@ export function buildQaRunVideoTimeline(
     .map(([start, end]) => ({ start, end: end ?? endOfVideo }))
     .sort((a, b) => a.start - b.start);
 
-  const cases = new Map<string, QaRunVideoRange[]>();
+  const cases = new Map<string, QaRunVideoCaseRange[]>();
   let previousVerdict = Number.NEGATIVE_INFINITY;
   /** Verdicts posted together were judged from the same actions. */
   let start: number | null = null;
@@ -83,7 +87,10 @@ export function buildQaRunVideoTimeline(
     const range = { startMs: at(start), endMs: at(v.at) };
     // Nothing of it was recorded.
     if (range.endMs <= range.startMs) continue;
-    cases.set(v.caseId, [...(cases.get(v.caseId) ?? []), round(range)]);
+    cases.set(v.caseId, [
+      ...(cases.get(v.caseId) ?? []),
+      { ...round(range), ...(v.verdict ? { verdict: v.verdict } : {}) },
+    ]);
   }
 
   const pauses: QaRunVideoRange[] = [];

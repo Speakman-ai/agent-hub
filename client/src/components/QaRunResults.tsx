@@ -1,5 +1,5 @@
 import { workbenchOverlay } from './codeview/workbenchOverlay';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Check, ImageIcon, Stethoscope, Undo2, X } from 'lucide-react';
 import { artifactRenderKind, isGenericArtifactType } from '@shared/utils/artifactView';
 import type {
@@ -223,6 +223,7 @@ export default function QaRunResults({
   onOpenCard,
   onTroubleshoot,
   onOverride,
+  videoLinks,
 }: {
   run: Pick<QaRunWire, 'id' | 'sessionId' | 'results'> & Partial<Pick<QaRunWire, 'status'>>;
   cases: Pick<QaCaseWire, 'id' | 'title' | 'expected' | 'version'>[];
@@ -231,6 +232,8 @@ export default function QaRunResults({
   onTroubleshoot?: (caseId: string) => Promise<void>;
   /** Overrides one verdict; rejects with the error to show. Offered on finished runs only. */
   onOverride?: (caseId: string, verdict: QaVerdict) => Promise<void>;
+  /** Links that open the run's video at a case. */
+  videoLinks?: (caseId: string, title: string) => ReactNode;
 }) {
   const [pending, setPending] = useState<string | null>(null);
   const [overriding, setOverriding] = useState(false);
@@ -307,6 +310,7 @@ export default function QaRunResults({
                   set by a person · agent said {VERDICT_LABELS[result.override.originalVerdict]}
                 </span>
               )}
+              {videoLinks?.(result.caseId, qaCase?.title ?? 'Deleted case')}
               {canOverride && (
                 <span className="ml-auto inline-flex items-center gap-2">
                   {result.override && (

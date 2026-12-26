@@ -58,8 +58,11 @@ export default function createQaRunVideoRoutes(
   };
 
   const ticketFor = (req: Request, runId: string): string | null => {
+    const { authUserId: userId, authLocalOrgBypass } = req as AuthenticatedRequest;
+    // A desktop app admits everyone to everything. A ticket would narrow that
+    // to one user, who does not own sessions that have no owner.
+    if (authLocalOrgBypass) return null;
     const secret = getAuthRecord()?.jwtSecret;
-    const userId = (req as AuthenticatedRequest).authUserId;
     const user = secret && userId ? getUserById(userId) : null;
     if (!secret || !user) return null;
     return mintQaVideoTicket(

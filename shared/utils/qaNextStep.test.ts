@@ -23,6 +23,7 @@ const check = (over: Partial<QaReadinessCheck> = {}): QaReadinessCheck => ({
   checks: [],
   screens: [],
   error: null,
+  qaRunId: null,
   promotedAt: null,
   startedAt: 1,
   finishedAt: 2,
