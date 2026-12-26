@@ -515,6 +515,9 @@ export async function mergeIntoLocalRepo(args: {
     staleWorktrees,
     note:
       `merged ${headBranch} into ${baseBranch} in ${repoPath} sha=${result.mergedSha.slice(0, 12)}` +
+      (result.messageRedactions.length
+        ? `; redacted from the commit message: ${result.messageRedactions.join(', ')}`
+        : '') +
       (stale.length
         ? `; ${stale.join(', ')} checked out ${baseBranch} at its old commit while it moved: run \`${staleWorktreeCommand(baseShaLanded)}\` there to bring it level`
         : ''),

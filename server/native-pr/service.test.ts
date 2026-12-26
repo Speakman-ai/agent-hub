@@ -750,4 +750,46 @@ describe('NativePrService', () => {
       /locked/,
     );
   });
+
+  it('records on the PR that its merge message was redacted', async () => {
+    const { BANNED_TOKENS_PATH } = await import('../banned-tokens.js');
+    const { bannedTokensFile } = await import('../test/banned-tokens-fixture.js');
+    const projectId = `npr-${uuidv4().slice(0, 8)}`;
+    const project = makeProject(projectId);
+    const branch = 'agent-hub/dev/session-redact01';
+    const work = path.join(os.tmpdir(), `npr-redact-${projectId}`);
+    mkdirSync(path.join(work, '.agent-hub'), { recursive: true });
+    execSync('git init --initial-branch=main', { cwd: work, stdio: 'pipe' });
+    git(work, 'config user.email "t@example.com"');
+    git(work, 'config user.name "T"');
+    writeFileSync(path.join(work, BANNED_TOKENS_PATH), bannedTokensFile('acmetracker'));
+    git(work, 'add .');
+    git(work, 'commit -m "ban list"');
+    git(work, `checkout -b ${branch}`);
+    writeFileSync(path.join(work, 'feature.txt'), 'feature\n');
+    git(work, 'add .');
+    git(work, 'commit -m "add feature"');
+    const headSha = git(work, 'rev-parse HEAD');
+    const bare = gitHostRepoPath(projectId);
+    git(work, `clone --bare "${work}" "${bare}"`);
+
+    const service = createNativePrService({ stmts, broadcast: () => {} });
+    service.createOrGetOpenPr({
+      project,
+      headBranch: branch,
+      baseBranch: 'main',
+      headSha,
+      title: 'Add feature',
+      body: 'Needed by Acme Tracker.',
+      author: TEST_PR_AUTHOR,
+    });
+    const result = await service.merge({ project, number: 1, mergeMethod: 'squash', actor: 'u1' });
+    expect(result.ok).toBe(true);
+    expect(git(bare, 'log --format=%B -n1 refs/heads/main')).toContain('Needed by [redacted].');
+
+    const { reviews } = await service.getDetail({ project, number: 1 });
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({ state: 'COMMENTED' });
+    expect(reviews[0].body).toContain('test name');
+  });
 });

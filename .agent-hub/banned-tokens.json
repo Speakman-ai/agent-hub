@@ -1,0 +1,16 @@
+{
+  "tokens": [
+    {
+      "sha256": "681b47af83daf9770f594f009bf99042eddd6177bf1b302e3927fbb6842f3831",
+      "length": 13,
+      "rolling": 1965391286,
+      "label": "private project name"
+    },
+    {
+      "sha256": "80c3e375bb00622b77ffd94f74c9b8e231fb5a873c7b24dc453b77a20c091327",
+      "length": 7,
+      "rolling": 646459699,
+      "label": "private org handle"
+    }
+  ]
+}

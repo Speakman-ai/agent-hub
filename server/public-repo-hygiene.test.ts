@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'fs';
 import { dirname, join, relative } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
-import { findInternalTokens } from './test/internal-tokens.js';
+import { BANNED_TOKENS_PATH, findBannedTokens, parseBannedTokens } from './banned-tokens.js';
 
 /**
  * Guard against re-introducing internal-only identifiers into the repo's
@@ -23,6 +23,7 @@ import { findInternalTokens } from './test/internal-tokens.js';
  */
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const BANNED = parseBannedTokens(readFileSync(join(REPO_ROOT, BANNED_TOKENS_PATH), 'utf8'));
 
 // Known internal-only tokens that must not appear in the publishable surface.
 const INTERNAL_PATTERNS: Array<{ label: string; re: RegExp }> = [
@@ -324,7 +325,7 @@ describe('public-repo hygiene', () => {
             offenders.push(`${rel}:${i + 1} [${label}] ${line.trim().slice(0, 120)}`);
           }
         }
-        for (const label of findInternalTokens(line)) {
+        for (const label of findBannedTokens(line, BANNED)) {
           offenders.push(`${rel}:${i + 1} [${label}]`);
         }
       });

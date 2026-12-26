@@ -11,6 +11,7 @@
  */
 
 import type { BroadcastFn, Project, PullRequestRow, Stmts } from '../types.js';
+import { BANNED_TOKENS_PATH } from '../banned-tokens.js';
 import { bareRepoPath, hostedRepoExists, isAgentHubHosted } from './host.js';
 import { buildNativePrUrl } from './url.js';
 import { matchEpicForPrBranches, type EpicBranchRef, type LinkedEpic } from './epic-branch-link.js';
@@ -1006,6 +1007,37 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
     }
   };
 
+  /** Leave a comment on the PR saying its commit message differs from its text. */
+  const noteMessageRedacted = (
+    project: Project,
+    prNumber: number,
+    mergedSha: string,
+    labels: string[],
+  ): void => {
+    try {
+      stmts.insertPullRequestReview.run(
+        randomReviewId(),
+        project.id,
+        prNumber,
+        'agenthub',
+        'commented',
+        `Redacted from the commit message of ${mergedSha.slice(0, 12)}: ${labels.join(', ')}. ` +
+          `The title or description of this pull request contains text banned by \`${BANNED_TOKENS_PATH}\`.`,
+        Date.now(),
+      );
+      broadcast({
+        type: 'native_pr_update',
+        projectId: project.id,
+        prNumber,
+        action: 'reviewed',
+        reviewState: 'commented',
+      });
+    } catch (err: unknown) {
+      // The merge is already in git; a missing note must not fail it.
+      console.warn('[native-pr] could not record the redaction on the PR:', err);
+    }
+  };
+
   /**
    * Finishes or drops one leftover merge intent. Caller holds the PR's merge
    * lock. Only records a merge already in the base; it never lands anything,
@@ -1157,6 +1189,9 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
     }
 
     recordLanded(project, row, { mergedSha: result.mergedSha, actor, mergeMethod });
+    if (result.messageRedactions.length > 0) {
+      noteMessageRedacted(project, row.number, result.mergedSha, result.messageRedactions);
+    }
     return { ok: true as const, mergedSha: result.mergedSha };
   };
 
@@ -1492,7 +1527,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
         if (result.reason === 'conflict' || result.reason === 'not_on_base') {
           return { ok: false as const, status: 409, error: result.detail };
         }
-        if (result.reason === 'empty') {
+        if (result.reason === 'empty' || result.reason === 'refused') {
           return { ok: false as const, status: 409, error: result.detail };
         }
         return { ok: false as const, status: 503, error: result.detail };
