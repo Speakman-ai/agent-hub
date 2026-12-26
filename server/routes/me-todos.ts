@@ -29,7 +29,6 @@
 
 import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
-import { recomputeEpicState } from '../epic-state.js';
 import { canViewProject } from '../project-visibility.js';
 import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
 import { userCanReadSession } from '../session-ownership.js';
@@ -60,7 +59,7 @@ import {
   type TodoSourceType,
   type TodoStatus,
 } from '../user-todos-store.js';
-import { getOrCreateBoard } from './board.js';
+import { getOrCreateBoard, linkCardToEpic } from './board.js';
 import {
   LinkedTodosQuerySchema,
   LinkTodoRequestSchema,
@@ -636,8 +635,7 @@ export default function createMeTodosRoutes(deps: RouteDeps): Router {
           cardId,
         );
         if (resolvedEpicId) {
-          stmts.updateKanbanCardEpic.run(resolvedEpicId, cardId);
-          recomputeEpicState(stmts, resolvedEpicId);
+          linkCardToEpic(stmts, { cardId, boardId: board.id, epicId: resolvedEpicId });
         }
         const updated = completeOnPromote
           ? updateTodo(userId, todo.id, { status: 'done' })

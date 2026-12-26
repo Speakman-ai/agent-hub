@@ -17,9 +17,8 @@
  */
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, getStmts } from './db.js';
-import { getOrCreateBoard } from './routes/board.js';
+import { getOrCreateBoard, linkCardToEpic } from './routes/board.js';
 import { isColumnDone } from './kanban-blockers.js';
-import { recomputeEpicState } from './epic-state.js';
 import { pickMainDevAgent } from './routing.js';
 import { assignKanbanCard, type AssignCardDeps } from './kanban-assign.js';
 import { getSessionOwner } from './session-ownership.js';
@@ -322,8 +321,7 @@ export async function fileQaFindingCards(
         position,
       );
       if (plan.epic_id) {
-        s.updateKanbanCardEpic.run(plan.epic_id, cardId);
-        recomputeEpicState(s, plan.epic_id);
+        linkCardToEpic(s, { cardId, boardId: board.id, epicId: plan.epic_id });
       }
       claimResult.run(cardId, result.id);
       toAssign.push({ caseId: result.case_id, card: s.getKanbanCard.get(cardId) as KanbanCardRow });

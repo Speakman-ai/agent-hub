@@ -14,7 +14,7 @@ import request from 'supertest';
 import { tmpdir } from 'os';
 import { mkdtempSync } from 'fs';
 import path from 'path';
-import type { Project, RouteDeps } from '../types.js';
+import type { KanbanCardRow, Project, RouteDeps } from '../types.js';
 
 let TMP_DIR = '';
 
@@ -425,6 +425,8 @@ describe('POST /api/me/todos/:id/promote', () => {
       0,
       null,
     );
+    const phaseId = 'promote-phase';
+    getStmts().createKanbanPhase.run(phaseId, epicId, board.board.id, 'Build', null, 0);
     const created = await request(mount(userA))
       .post('/api/me/todos')
       .send({ title: 'Custom target', priority: 'low' })
@@ -440,6 +442,8 @@ describe('POST /api/me/todos/:id/promote', () => {
       epic_id: epicId,
       priority: 'urgent',
     });
+    const card = getStmts().getKanbanCard.get(res.body.card.id) as KanbanCardRow;
+    expect(card.phase_id).toBe(phaseId);
   });
 
   it('rejects a column from another board', async () => {

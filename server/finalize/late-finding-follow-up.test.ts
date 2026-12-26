@@ -157,6 +157,23 @@ function world(opts: { epic?: boolean } = {}) {
 }
 
 describe('fileLateFindingFollowUps', () => {
+  it("puts the card in the epic's current phase, not outside the phases", async () => {
+    const w = world({ epic: true });
+    const source = w.stmts.getKanbanCard.get(w.cardId) as KanbanCardRow;
+    const [, current] = ['Site', 'Rides', 'Install'].map((name, i) => {
+      const id = randomUUID();
+      w.stmts.createKanbanPhase.run(id, w.epicId, source.board_id, name, null, i);
+      return id;
+    });
+    w.stmts.updateKanbanCardPhase.run(current, w.cardId);
+    const runId = w.run();
+    w.round(runId, 1, 'approved', [WAIVED]);
+
+    await w.file(runId);
+
+    expect(w.filed()).toMatchObject([{ epic_id: w.epicId, phase_id: current }]);
+  });
+
   it('files a linked card for a finding waived in the final round, and the summary links it', async () => {
     const w = world({ epic: true });
     const runId = w.run();

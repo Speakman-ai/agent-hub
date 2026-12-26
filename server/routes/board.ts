@@ -308,6 +308,21 @@ function resolvePhaseForEpicLink(stmts: Stmts, boardId: string, epicId: string):
 }
 
 /**
+ * Put a card the server files itself on an epic, in the epic's current phase.
+ * Use this instead of `updateKanbanCardEpic`, which leaves the card unphased.
+ */
+export function linkCardToEpic(
+  stmts: Stmts,
+  args: { cardId: string; boardId: string; epicId: string },
+): void {
+  // Resolved before linking so the card cannot influence its own phase.
+  const phaseId = resolvePhaseForEpicLink(stmts, args.boardId, args.epicId);
+  stmts.updateKanbanCardEpic.run(args.epicId, args.cardId);
+  stmts.updateKanbanCardPhase.run(phaseId, args.cardId);
+  recomputeEpicState(stmts, args.epicId);
+}
+
+/**
  * The epic a scoping-mode caller session is linked to, when that epic lives on
  * `boardId`. Null for any other session, a session with no linked epic, or an
  * epic on another board.

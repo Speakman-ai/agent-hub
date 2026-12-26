@@ -20,6 +20,7 @@ import type {
   ChatMessage,
   KanbanCardRow,
   KanbanColumnRow,
+  KanbanPhaseRow,
   Project,
   QaVerdict,
   SessionRow,
@@ -168,6 +169,8 @@ describe('fileQaFindingCards', () => {
       epic_id: epicId,
       priority: 'high',
     });
+    const phases = getStmts().getKanbanPhasesByEpic.all(epicId) as KanbanPhaseRow[];
+    expect(phases.map((p) => p.id)).toEqual([filed.phase_id]);
     expect(filed.description).toContain('fail observed');
     expect(filed.description).toContain('1. Open Pay');
   });

@@ -22,8 +22,7 @@ import type {
   SessionRow,
   Stmts,
 } from '../types.js';
-import { getOrCreateBoard } from '../routes/board.js';
-import { recomputeEpicState } from '../epic-state.js';
+import { getOrCreateBoard, linkCardToEpic } from '../routes/board.js';
 import { isColumnDone } from '../kanban-blockers.js';
 import { parseSourceMeta, serializeSourceMeta } from '../source-provenance.js';
 import { ACCEPTED_FINDING_NOTE_MARKER, waivedFindingText } from './late-finding-note.js';
@@ -404,8 +403,7 @@ export async function fileLateFindingFollowUps(
       // autonomous epic must not start on it before then.
       if (!isDone(sourceCard)) stmts.createBlocker.run(randomUUID(), id, sourceCard.id);
       if (sourceCard.epic_id) {
-        stmts.updateKanbanCardEpic.run(sourceCard.epic_id, id);
-        recomputeEpicState(stmts, sourceCard.epic_id);
+        linkCardToEpic(stmts, { cardId: id, boardId: board.id, epicId: sourceCard.epic_id });
       }
       stmts.createKanbanCardComment.run(
         randomUUID(),
