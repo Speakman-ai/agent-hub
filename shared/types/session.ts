@@ -23,7 +23,13 @@ export interface SessionStateMeta {
 }
 
 /** Why a session in the `needs_input` state is waiting on the human. */
-export type NeedsInputKind = 'question' | 'credential' | 'approval' | 'sign_in' | 'review_disputed';
+export type NeedsInputKind =
+  | 'question'
+  | 'credential'
+  | 'approval'
+  | 'sign_in'
+  | 'review_disputed'
+  | 'review_not_converging';
 
 export interface SessionStateSignals {
   /** Set when the session has stopped to wait on the human; wins over every other signal. */

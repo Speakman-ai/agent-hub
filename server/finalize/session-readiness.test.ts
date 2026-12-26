@@ -33,6 +33,9 @@ describe('assessFinalizeReadiness', () => {
     expect(codes({ latestRun: { id: 'r', status: 'ready_to_push' } })).toEqual([
       'run_ready_to_push',
     ]);
+    expect(codes({ latestRun: { id: 'r', status: 'failed' }, reviewNeedsPerson: true })).toEqual([
+      'review_needs_person',
+    ]);
     expect(codes({ committable: false })).toEqual(['nothing_to_ship']);
     expect(codes({ modeBlocksFinalize: true })).toEqual(['session_mode']);
     expect(codes({ pushedLocked: true })).toEqual(['pushed_locked']);

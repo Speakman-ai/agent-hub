@@ -8348,6 +8348,65 @@ components:
         - scope
         - deleted
       description: Delete outcome.
+    FinalizeConvergenceChoiceRequest:
+      type: object
+      properties:
+        runId:
+          type: string
+          minLength: 1
+          description: The stopped Finalize run.
+        choice:
+          type: string
+          enum:
+            - ship
+            - keep_fixing
+          description: "`ship`: the open findings go on follow-up cards and Finalize runs again without blocking on them. `keep_fixing`: the session agent gets a turn with the findings."
+      required:
+        - runId
+        - choice
+      description: How to go on after review kept blocking on the same file.
+    FinalizeConvergenceChoiceResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        choice:
+          type: string
+          enum:
+            - ship
+            - keep_fixing
+        finalize_run_id:
+          type: string
+          nullable: true
+        follow_up_cards:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+            required:
+              - id
+              - title
+      required:
+        - ok
+        - choice
+        - finalize_run_id
+        - follow_up_cards
+    FinalizeConvergenceChoiceError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
     DefaultBranchHealthError:
       type: object
       properties:
@@ -16298,6 +16357,7 @@ components:
             - approval
             - sign_in
             - review_disputed
+            - review_not_converging
             - null
       required:
         - id
@@ -37474,6 +37534,7 @@ paths:
                             - turn_running
                             - run_in_progress
                             - run_ready_to_push
+                            - review_needs_person
                         message:
                           type: string
                       required:
@@ -43915,6 +43976,60 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FinalizeCiConfigErrorResponse"
+  /api/sessions/{sessionId}/finalize/convergence-choice:
+    post:
+      tags:
+        - Finalize
+      summary: Choose how to go on when review keeps blocking on the same file
+      description: Answers a Finalize run that stopped as `review_not_converging` after a sweep round. Only a person who owns the session may choose; a request with an agent credential (a session key or the global API key) or an `X-Agent-Hub-Session-Id` header is refused. One choice per run; sending the same one again retries a step that failed.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinalizeConvergenceChoiceRequest"
+      responses:
+        "200":
+          description: Choice applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeConvergenceChoiceResponse"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeConvergenceChoiceError"
+        "403":
+          description: Sent by an agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeConvergenceChoiceError"
+        "404":
+          description: Session not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeConvergenceChoiceError"
+        "409":
+          description: Not the latest run, not waiting for this choice, already chosen, the session refused the turn (`not_accepted`), or Finalize could not start.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeConvergenceChoiceError"
+        "500":
+          description: The follow-up cards or the agent turn failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeConvergenceChoiceError"
   /api/projects/{projectId}/finalize/default-branch-health:
     get:
       tags:

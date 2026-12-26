@@ -40,6 +40,10 @@ vi.mock('./push-lock.js', async (importActual) => {
   const actual = await importActual<typeof import('./push-lock.js')>();
   return { ...actual, acquirePushLock: (...a: unknown[]) => acquirePushLock(...a) };
 });
+vi.mock('./worktree-changes.js', async (importActual) => ({
+  ...(await importActual<typeof import('./worktree-changes.js')>()),
+  getSessionCommittableChanges: async () => ({ ok: true }),
+}));
 const noteWorkerEvent = vi.fn();
 vi.mock('../epic-manager.js', () => ({ getEpicManager: () => ({ noteWorkerEvent }) }));
 
@@ -326,6 +330,36 @@ describe('ready run at turn end', () => {
     expect(runFinalizePush).toHaveBeenCalledTimes(1);
     expect(startFinalizeRunBackground).not.toHaveBeenCalled();
   });
+});
+
+describe('a run stopped on a review that kept failing', () => {
+  it.each(['push', 'merge', 'review'])(
+    'is not started again at a turn end until a person chooses (%s)',
+    async (l) => {
+      level = l;
+      run = {
+        ...run,
+        status: 'failed',
+        failure_reason: 'review_not_converging',
+      } as FinalizeRunRow;
+      const round = { stuck_files: '["a.ts"]', person_choice: null as string | null };
+      setFinalizeAutomationRouteDeps({
+        ...currentDeps(),
+        findAgent: () => ({ project: { id: 'p1' } }),
+        stmts: {
+          ...currentDeps().stmts,
+          getLatestFinalizeReviewRoundForRun: { get: () => round },
+        },
+      } as unknown as RouteDeps);
+
+      await maybeAutoStartFinalizeForSession('s1');
+      expect(startFinalizeRunBackground).not.toHaveBeenCalled();
+
+      round.person_choice = 'keep_fixing';
+      await maybeAutoStartFinalizeForSession('s1');
+      expect(startFinalizeRunBackground).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe('landing lock deferral', () => {

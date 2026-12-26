@@ -2488,6 +2488,12 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+  /** Answer a Finalize run that stopped because review kept blocking on the same file. */
+  chooseStuckReview: (sessionId: string, runId: string, choice: 'ship' | 'keep_fixing') =>
+    fetchJSON(`/sessions/${sessionId}/finalize/convergence-choice`, {
+      method: 'POST',
+      body: JSON.stringify({ runId, choice }),
+    }),
   startFinalizeRunForSession: (projectId: any, sessionId: any, body: FinalizeStartBody = {}) =>
     fetchJSON(`/projects/${projectId}/sessions/${sessionId}/finalize`, {
       method: 'POST',

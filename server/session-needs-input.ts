@@ -11,6 +11,8 @@
  *   - review_disputed: Finalize stopped because the reviewer or QA upheld a finding
  *                      the agent disputed (unless a running epic's manager
  *                      handles it)
+ *   - review_not_converging: Finalize stopped because review kept blocking on the
+ *                      same file after a sweep round, also inside an epic
  *
  * Approvals and sign-ins pause a live turn, so they count while the CLI is
  * running. The rest only exist once the turn has ended: while a turn runs the
@@ -21,6 +23,7 @@
  * answer passes through the WebSocket broadcast.
  */
 import type { BroadcastFn, MessageRow, Stmts } from './types.js';
+import { pendingStuckReview } from './finalize/stuck-review.js';
 import {
   isAwaitingUserReply,
   findCredentialRequestIds,
@@ -146,6 +149,7 @@ export function computeSessionNeedsInput(stmts: Stmts, sessionId: string): Needs
     ) {
       return 'review_disputed';
     }
+    if (pendingStuckReview(stmts, sessionId)) return 'review_not_converging';
     return null;
   } catch {
     return null;
@@ -176,6 +180,7 @@ export function needsInputGeneration(
       case 'question':
       case 'credential':
         return latestAssistant(recentMessages(stmts, sessionId))?.id ?? null;
+      case 'review_not_converging':
       case 'review_disputed': {
         const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as
           | { id?: string }

@@ -12,7 +12,8 @@
  *     blocked, or that a later round approved over, is not one), and
  *   - scores below {@link LATE_FINDING_BLOCKING_SEVERITY},
  *
- * is "late": it stays on the review as a note, but cannot keep the round at
+ * is "late" (unless the round was a sweep of its file, see
+ * `review-convergence.ts`): it stays on the review as a note, but cannot keep the round at
  * `changes_requested` on its own. If it is still open when the run finishes,
  * `late-finding-follow-up.ts` files it as a card. Pure module apart from the
  * git read.
@@ -28,7 +29,7 @@ export const LATE_FINDING_BLOCKING_SEVERITY = 8;
 export const INTER_ROUND_LINE_SLACK = 3;
 
 /** File-level prose the reviewer could not anchor; never treated as late. */
-const UNANCHORED_FINDING_PATHS = new Set(['General review feedback']);
+export const UNANCHORED_FINDING_PATHS = new Set(['General review feedback']);
 
 /** New-side changed line ranges per file path, inclusive. */
 export type ChangedLines = Map<string, Array<[number, number]>>;
@@ -245,7 +246,7 @@ function touchesChangedLines(f: Spot, changed: ChangedLines): boolean {
 }
 
 /** A finding that held its own round at `changes_requested`. */
-function wasBlocking(f: Spot): boolean {
+export function blocksItsRound(f: Pick<Spot, 'body'>): boolean {
   return isBlockingScore(f.body) && waivedFindingText(f.body) === null;
 }
 
@@ -260,23 +261,43 @@ export function isLateFinding(
   const score = findingSeverity(f.body);
   if (score === null || score >= LATE_FINDING_BLOCKING_SEVERITY) return false;
   if (touchesChangedLines(f, changed)) return false;
-  return !priorFindings.some((p) => wasBlocking(p) && laterFindingStillRaises(p, f));
+  return !priorFindings.some((p) => blocksItsRound(p) && laterFindingStillRaises(p, f));
+}
+
+/** A JSON list of paths kept on a round row. */
+export function parseFileList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((f): f is string => typeof f === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
  * Findings raised since the run's most recent approval. An approval settles
  * everything raised up to and including its own round, however many blocked
- * rounds follow it.
+ * rounds follow it. A sweep settles the same for the files it swept: a finding
+ * from before it that it did not list again is no longer an open blocker.
  */
-export function unsettledFindings<T extends { round: number }>(
+export function unsettledFindings<T extends { round: number; file_path: string }>(
   findings: readonly T[],
-  rounds: ReadonlyArray<{ round: number; verdict: string }>,
+  rounds: ReadonlyArray<{ round: number; verdict: string; sweep_files?: string | null }>,
 ): T[] {
   const settled = Math.max(
     0,
     ...rounds.filter((r) => r.verdict === 'approved').map((r) => r.round),
   );
-  return findings.filter((f) => f.round > settled);
+  const sweptAt = new Map<string, number>();
+  for (const r of rounds) {
+    for (const file of parseFileList(r.sweep_files)) {
+      sweptAt.set(file, Math.max(r.round, sweptAt.get(file) ?? 0));
+    }
+  }
+  return findings.filter(
+    (f) => f.round > settled && f.round >= (sweptAt.get(f.file_path.trim()) ?? 0),
+  );
 }
 
 /**
@@ -291,6 +312,8 @@ export function scopeRoundFindings<T extends Spot>(args: {
   /** Findings no later round approved over; see {@link unsettledFindings}. */
   priorFindings: readonly Spot[];
   priorRound: number;
+  /** Files this round was asked to sweep: whatever it lists there is in scope. */
+  sweepFiles?: readonly string[];
 }): { verdict: 'approved' | 'changes_requested'; threads: T[]; lateCount: number } {
   const { verdict, changed, priorFindings, priorRound } = args;
   if (verdict !== 'changes_requested') {
@@ -299,8 +322,9 @@ export function scopeRoundFindings<T extends Spot>(args: {
   let lateCount = 0;
   let inScopeBlocking = 0;
   const threads = args.threads.map((t) => {
-    if (!isBlockingScore(t.body)) return t;
-    if (!isLateFinding(t, changed, priorFindings)) {
+    if (!blocksItsRound(t)) return t;
+    const swept = args.sweepFiles?.includes(t.file_path.trim()) === true;
+    if (swept || !isLateFinding(t, changed, priorFindings)) {
       inScopeBlocking += 1;
       return t;
     }

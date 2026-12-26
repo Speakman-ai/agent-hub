@@ -704,6 +704,8 @@ const NEEDS_INPUT_TEXT: Record<NeedsInputKind, string> = {
   approval: 'is waiting for the user to approve an action',
   sign_in: 'is waiting for the user to sign in',
   review_disputed: 'needs the user to rule on a disputed review or QA result',
+  review_not_converging:
+    'needs the user to choose between shipping with follow-up cards and fixing further, because review kept failing on the same file',
 };
 
 export interface RelayWakeItem {

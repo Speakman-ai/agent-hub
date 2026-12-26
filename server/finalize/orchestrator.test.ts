@@ -20,6 +20,11 @@
  *     returns the existing row without re-running.
  *   - Stalled (live mode): the stall watchdog terminal is propagated.
  */
+import { randomUUID } from 'crypto';
+import { getStmts } from '../db.js';
+import { recordReviewRound } from './review-history.js';
+import type { ReviewSweepFile } from './review-convergence.js';
+import type { FinalizeReviewRoundRow } from '../types.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Pass-through by default (the harness worktree has no git, so the real
@@ -1565,6 +1570,117 @@ describe('runFinalize — non-convergence escalation', () => {
     const calls = (deps.dispatchFixMessage as unknown as ReturnType<typeof vi.fn>).mock.calls;
     expect(calls[2][1].trigger.rootCauseEscalation).toBeTruthy();
     expect(calls[3][1].trigger.rootCauseEscalation?.clusters).toEqual(['client/src/App.tsx']);
+  });
+
+  /**
+   * A run whose reviewer raises a new finding in `files[n]` on round n+1, with
+   * the review history kept in the real tables. Past the list it approves.
+   */
+  async function simulateRun(files: string[]) {
+    const real = getStmts();
+    const historyRunId = `sim-${randomUUID()}`;
+    const reviewArgs: Array<{ sweep?: ReviewSweepFile[]; sessionId?: string | null }> = [];
+    let headN = 0;
+    let round = 0;
+    const runReview = vi.fn(async (_deps: unknown, opts: (typeof reviewArgs)[number]) => {
+      reviewArgs.push(opts);
+      const file = files[round];
+      round += 1;
+      recordReviewRound(real, {
+        runId: historyRunId,
+        projectId: 'p',
+        cardId: null,
+        sessionId: opts.sessionId ?? null,
+        verdict: file ? 'changes_requested' : 'approved',
+        loopRound: round,
+        headSha: `sha-${round}`,
+        sweepFiles: opts.sweep?.map((s) => s.file),
+        findings: file
+          ? [
+              {
+                file_path: file,
+                line_start: round * 100,
+                line_end: round * 100,
+                body: `**[6/10]** Input form number ${round} is not handled.`,
+              },
+            ]
+          : [],
+      });
+      return file ? CHANGES : REVIEW_OK;
+    });
+    const { deps, stmts, broadcast } = makeDeps({
+      runReviewerDispatch: runReview as never,
+      // Every fix lands a commit, and the last one stays put for the push gate.
+      resolveHeadSha: vi.fn(async () => `sha-${Math.min((headN += 1), files.length + 1)}`),
+    });
+    const forRun = (all: (id: string) => unknown) => ({ all: () => all(historyRunId) }) as never;
+    Object.assign(deps.stmts, {
+      listFinalizeReviewRoundsForRun: forRun((id) => real.listFinalizeReviewRoundsForRun.all(id)),
+      listFinalizeReviewFindingsForRun: forRun((id) =>
+        real.listFinalizeReviewFindingsForRun.all(id),
+      ),
+      setFinalizeReviewRoundStuckFiles: real.setFinalizeReviewRoundStuckFiles,
+    });
+    const result = await runFinalize(deps, baseOpts());
+    const notices = (stmts.stmts.addMessage.run as ReturnType<typeof vi.fn>).mock.calls
+      .map((call) => ({ content: call[3] as string, meta: JSON.parse(call[7] as string) }))
+      .filter((m) => m.meta.kind === 'finalize_review_not_converging');
+    const rounds = real.listFinalizeReviewRoundsForRun.all(
+      historyRunId,
+    ) as FinalizeReviewRoundRow[];
+    return { result, reviewArgs, notices, rounds, deps, broadcast };
+  }
+
+  it('sweeps a file flagged 3 rounds in a row, then stops for a person when it is flagged again', async () => {
+    const file = 'server/finalize/qa-setup-files.ts';
+    const run = await simulateRun([file, file, file, file, file, file, file]);
+
+    // Rounds 1-3 are ordinary, round 4 sweeps, round 5 still blocks and stops.
+    expect(run.reviewArgs.map((a) => a.sweep?.map((s) => s.file) ?? null)).toEqual([
+      null,
+      null,
+      null,
+      [file],
+      null,
+    ]);
+    expect(run.reviewArgs[3]!.sweep![0]).toMatchObject({ rounds: [1, 2, 3] });
+    expect(run.reviewArgs[3]!.sweep![0]!.findings).toHaveLength(3);
+    // What the sweep listed got its fix turn; the stopped round did not.
+    expect(run.deps.dispatchFixMessage).toHaveBeenCalledTimes(4);
+    expect(run.result).toMatchObject({
+      kind: 'failed',
+      status: 'failed',
+      failureReason: 'review_not_converging',
+    });
+
+    expect(run.notices).toHaveLength(1);
+    expect(run.notices[0]!.content).toContain('Input form number 5 is not handled.');
+    expect(run.notices[0]!.content).toContain('Ship with follow-up cards');
+    expect(run.notices[0]!.content).toContain('Keep fixing');
+    expect(run.notices[0]!.meta.decision).toMatchObject({ files: [file], findingCount: 1 });
+    expect(JSON.parse(run.rounds.at(-1)!.stuck_files!)).toEqual([file]);
+    expect(run.rounds.map((r) => r.sweep_files ?? null)).toEqual([
+      null,
+      null,
+      null,
+      JSON.stringify([file]),
+      null,
+    ]);
+  });
+
+  it('neither sweeps nor stops when the flagged file changes between rounds', async () => {
+    const run = await simulateRun(['a.ts', 'b.ts', 'a.ts', 'b.ts', 'a.ts', 'b.ts']);
+    expect(run.reviewArgs).toHaveLength(7);
+    expect(run.reviewArgs.every((a) => a.sweep === undefined)).toBe(true);
+    expect(run.notices).toEqual([]);
+    expect(run.result.kind).toBe('ready_to_push');
+  });
+
+  it('carries on when the round after the sweep approves', async () => {
+    const run = await simulateRun(['a.ts', 'a.ts', 'a.ts', 'a.ts']);
+    expect(run.reviewArgs[3]!.sweep?.[0]?.file).toBe('a.ts');
+    expect(run.notices).toEqual([]);
+    expect(run.result.kind).toBe('ready_to_push');
   });
 
   it('restores the early-halt when FINALIZE_MAX_NONCONVERGENCE_ROUNDS is set (escape hatch)', async () => {

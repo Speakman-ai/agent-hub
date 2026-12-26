@@ -61,6 +61,42 @@ export function parseFinalizeTimelineMetadata(metadataString: any) {
   return parsed;
 }
 
+export type StuckReviewChoice = 'ship' | 'keep_fixing';
+
+/** The choice a `finalize_review_not_converging` notice asks a person for, or null. */
+export function parseStuckReviewDecision(metadataString: any): {
+  sessionId: string;
+  runId: string;
+  files: string[];
+  choice: StuckReviewChoice | null;
+} | null {
+  const parsed = parseFinalizeTimelineMetadata(metadataString);
+  const decision = parsed?.decision;
+  if (parsed?.kind !== 'finalize_review_not_converging' || !decision) return null;
+  if (typeof parsed.runId !== 'string' || typeof decision.sessionId !== 'string') return null;
+  const { choice } = decision;
+  return {
+    sessionId: decision.sessionId,
+    runId: parsed.runId,
+    files: Array.isArray(decision.files)
+      ? decision.files.filter((f: unknown) => typeof f === 'string')
+      : [],
+    choice: choice === 'ship' || choice === 'keep_fixing' ? choice : null,
+  };
+}
+
+export const STUCK_REVIEW_TITLE = 'Review keeps failing: needs your decision';
+export const STUCK_REVIEW_CHOICES: Array<{ choice: StuckReviewChoice; label: string }> = [
+  { choice: 'ship', label: 'Ship with follow-up cards' },
+  { choice: 'keep_fixing', label: 'Keep fixing' },
+];
+
+export function stuckReviewChosenText(choice: StuckReviewChoice): string {
+  return choice === 'ship'
+    ? 'You chose to ship with follow-up cards. Finalize is running again.'
+    : 'You chose to keep fixing. The agent has the open findings.';
+}
+
 export function isFinalizeStepOutputMessage(metadataString: any) {
   return parseFinalizeTimelineKind(metadataString) === 'finalize_step_output';
 }

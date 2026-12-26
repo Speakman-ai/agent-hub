@@ -206,6 +206,7 @@ const NEEDS_INPUT_LABELS: Record<NeedsInputKind, string> = {
   approval: 'Needs your input: approve an action',
   sign_in: 'Needs your input: sign in to a site',
   review_disputed: 'Needs your input: decide a disputed review or QA result',
+  review_not_converging: 'Needs your input: choose how to finish a review that keeps failing',
 };
 
 /** Specific label for a `needs_input` session, or the generic one. */

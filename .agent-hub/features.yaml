@@ -130,6 +130,7 @@ features:
       - The Changes pane shows "Verification evidence" above the diff, with each changed feature's proof and result
       - Under each reviewer finding in "Reviewer notes", replies and disputes left from the Code mode editor show with author, time, kind and outcome (waiting for the next review pass, withdrawn, upheld); earlier findings with replies are listed after the current ones
       - When the review passed over a late finding that is still open, the "Finalize summary" block shows "Open review findings" with a link to the follow-up card, which sits in To Do blocked by the session's card
+      - When review keeps blocking on the same file after a round that listed everything left there, the run stops with a "Review keeps failing" notice that lists the open findings and has the buttons "Ship with follow-up cards" and "Keep fixing"; nothing restarts Finalize until one is pressed or Finalize is started by hand
       - Opening a failed formal-verify step's log shows "Rule broken" with the rule in words and the numbered counterexample steps, with "View raw log" to see the full output
       - When a local session's review cannot start the reviewer's engine on its machine, the Finalize strip shows "Review with another engine" with the engines that can start there; picking one restarts Finalize's review with it
       - In a project whose `finalizeQa` mode is `advisory` or `required`, a "QA" block appears in the chat next to the running checks once review approves, showing the app starting, the cases being written and then each case's verdict as it comes in; the session's status icon reads "Running QA" after the checks pass, and a reload shows the same state
@@ -144,6 +145,7 @@ features:
     paths:
       - client/src/components/finalize/**
       - mobile/src/components/FinalizeReviewEngine.tsx
+      - mobile/src/components/StuckReviewActions.tsx
       - mobile/src/components/FinalizeChecksCard.tsx
       - mobile/src/components/FinalizeQa*.tsx
       - mobile/src/components/FinalizeTimelineBlocks.tsx

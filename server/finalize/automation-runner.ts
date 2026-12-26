@@ -2,6 +2,7 @@
  * Fire-and-forget Finalize automation — auto-start on session end and
  * auto-push when a run reaches ready_to_push.
  */
+import { pendingStuckReview } from './stuck-review.js';
 import { isLocalLinkedSession } from '../desktop-runner/local-linked-session.js';
 import { isLocalBundledServer } from '../local-mode.js';
 import { isRunnerSessionRow } from '../project-link-transfer.js';
@@ -543,6 +544,20 @@ function sessionPendingChatBlocksAutomation(sessionId: string): boolean {
   return true;
 }
 
+/**
+ * True while the session's last run waits for a person to decide on a review
+ * that would not converge. Restarting it would run the same loop again.
+ */
+function stuckReviewBlocksAutomation(sessionId: string): boolean {
+  if (!routeDeps) return true;
+  const waiting = pendingStuckReview(routeDeps.stmts, sessionId);
+  if (!waiting) return false;
+  console.log(
+    `[finalize-automation] Skipping auto-start session=${sessionId}: run ${waiting.run.id} waits for a person to choose how to go on.`,
+  );
+  return true;
+}
+
 function sessionPostFinalizePushBlocksAutomation(
   sessionId: string,
   action: 'auto-start' | 'auto-push',
@@ -615,6 +630,7 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   // push does not take the worktree lock, so chat in flight must not hold it
   // back. This is the turn-end retry of a push the first attempt deferred.
   if (retryParkedPushAtTurnEnd(sessionId)) return;
+  if (stuckReviewBlocksAutomation(sessionId)) return;
   if (sessionPendingChatBlocksAutomation(sessionId)) return;
   const row = routeDeps.stmts.getSession.get(sessionId) as SessionRow | undefined;
   // A desktop-run session's code is on its owner's machine: Finalize starts

@@ -2138,6 +2138,15 @@ export interface FinalizeReviewRoundRow {
   head_sha?: string | null;
   /** Set when the pass reviewed the diff alone: `no_access` or `reads_failed`. */
   diff_only?: string | null;
+  /** JSON list of files the pass was asked to sweep (`review-convergence.ts`). */
+  sweep_files?: string | null;
+  /** JSON list of files the run stopped on after this pass, for a person to decide. */
+  stuck_files?: string | null;
+  person_choice?: 'ship' | 'keep_fixing' | null;
+  person_choice_by?: string | null;
+  person_choice_at?: number | null;
+  /** Set once the choice was carried out. */
+  person_choice_done_at?: number | null;
 }
 
 /** One finding raised in a review round. Never wiped between rounds. */
@@ -3442,6 +3451,11 @@ export interface Stmts {
   insertFinalizeReviewRound: Stmt;
   setFinalizeReviewRoundHeadSha: Stmt;
   setFinalizeReviewRoundDiffOnly: Stmt;
+  setFinalizeReviewRoundSweepFiles: Stmt;
+  setFinalizeReviewRoundStuckFiles: Stmt;
+  recordFinalizeReviewRoundChoice: Stmt;
+  completeFinalizeReviewRoundChoice: Stmt;
+  listShippedReviewRoundsForSession: Stmt;
   getLatestFinalizeReviewRoundForRun: Stmt;
   listFinalizeReviewRoundsForRun: Stmt;
   listFinalizeReviewRoundsForProject: Stmt;

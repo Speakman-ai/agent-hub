@@ -286,7 +286,14 @@ const HubChannel = registerComponent(
         .openapi({ description: 'Assistant messages since the channel was last marked read.' }),
       needsInput: z.boolean(),
       needsInputKind: z
-        .enum(['question', 'credential', 'approval', 'sign_in', 'review_disputed'])
+        .enum([
+          'question',
+          'credential',
+          'approval',
+          'sign_in',
+          'review_disputed',
+          'review_not_converging',
+        ])
         .nullable(),
     })
     .openapi({ description: "One of the caller's hub-assistant threads." }),

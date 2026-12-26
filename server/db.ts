@@ -4588,6 +4588,22 @@ function initDb(dataDir: string): void {
     if (roundCols.length > 0 && !roundCols.includes('diff_only')) {
       db.exec('ALTER TABLE finalize_review_rounds ADD COLUMN diff_only TEXT');
     }
+    // Loop state for a file that keeps failing review (server/finalize/
+    // review-convergence.ts). sweep_files / stuck_files are JSON path lists: what
+    // the pass was asked to sweep, and what the run stopped on. person_choice is
+    // the answer to that stop; person_choice_done_at is set once it was acted on.
+    for (const [name, type] of [
+      ['sweep_files', 'TEXT'],
+      ['stuck_files', 'TEXT'],
+      ['person_choice', 'TEXT'],
+      ['person_choice_by', 'TEXT'],
+      ['person_choice_at', 'INTEGER'],
+      ['person_choice_done_at', 'INTEGER'],
+    ] as const) {
+      if (roundCols.length > 0 && !roundCols.includes(name)) {
+        db.exec(`ALTER TABLE finalize_review_rounds ADD COLUMN ${name} ${type}`);
+      }
+    }
     db.exec(
       'CREATE INDEX IF NOT EXISTS finalize_review_findings_thread ON finalize_review_findings(thread_id) WHERE thread_id IS NOT NULL',
     );
@@ -9727,6 +9743,24 @@ function initDb(dataDir: string): void {
     ),
     setFinalizeReviewRoundDiffOnly: db.prepare(
       'UPDATE finalize_review_rounds SET diff_only = ? WHERE id = ?',
+    ),
+    setFinalizeReviewRoundSweepFiles: db.prepare(
+      'UPDATE finalize_review_rounds SET sweep_files = ? WHERE id = ?',
+    ),
+    setFinalizeReviewRoundStuckFiles: db.prepare(
+      'UPDATE finalize_review_rounds SET stuck_files = ? WHERE id = ?',
+    ),
+    recordFinalizeReviewRoundChoice: db.prepare(
+      `UPDATE finalize_review_rounds
+          SET person_choice = ?, person_choice_by = ?, person_choice_at = ?
+        WHERE id = ? AND person_choice IS NULL`,
+    ),
+    completeFinalizeReviewRoundChoice: db.prepare(
+      'UPDATE finalize_review_rounds SET person_choice_done_at = ? WHERE id = ?',
+    ),
+    listShippedReviewRoundsForSession: db.prepare(
+      `SELECT * FROM finalize_review_rounds
+        WHERE session_id = ? AND person_choice = 'ship' ORDER BY created_at ASC`,
     ),
     getLatestFinalizeReviewRoundForRun: db.prepare(
       `SELECT * FROM finalize_review_rounds WHERE run_id = ? ORDER BY round DESC LIMIT 1`,
