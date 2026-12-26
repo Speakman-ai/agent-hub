@@ -14,12 +14,9 @@
  */
 
 import { execFile } from 'child_process';
-import {
-  actorForTrailer,
-  prBodyForCommit,
-  redactCommitMessage,
-} from '../commit-message-redaction.js';
 import { promisify } from 'util';
+import { actorForTrailer, prBodyForCommit } from '../commit-message-redaction.js';
+import { checkCommitMessage } from './commit-message-check.js';
 import { git, mergeTree, revParse } from './git-read.js';
 
 const execFileP = promisify(execFile);
@@ -62,7 +59,13 @@ export interface MergeArgs {
 }
 
 export type MergeResult =
-  | { ok: true; mergedSha: string; headSha: string }
+  | {
+      ok: true;
+      mergedSha: string;
+      headSha: string;
+      /** Labels of banned tokens redacted from the commit message. */
+      messageRedactions: string[];
+    }
   | { ok: false; reason: 'conflict'; detail: string }
   | { ok: false; reason: 'missing_ref'; detail: string }
   | { ok: false; reason: 'head_moved'; detail: string }
@@ -129,25 +132,24 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
   }
 
   const trailer = `\n\nMerged-by: Agent Hub (${actorForTrailer(args.actor)})`;
-  let mergedSha: string;
+  let rawMessage: string;
+  let parents: string[];
   if (method === 'squash') {
     const body = prBodyForCommit(args.prBody ?? '').trim();
     const ref = args.prNumber != null ? ` (#${args.prNumber})` : '';
-    const message = `${args.prTitle}${ref}${body ? `\n\n${body}` : ''}${trailer}`;
-    mergedSha = await commitTree(repoPath, tree.treeOid, [baseSha], redactCommitMessage(message));
+    rawMessage = `${args.prTitle}${ref}${body ? `\n\n${body}` : ''}${trailer}`;
+    parents = [baseSha];
   } else {
     const subject =
       args.prNumber != null
         ? `Merge pull request #${args.prNumber} from ${headBranch}`
         : `Merge branch '${headBranch}'`;
-    const message = `${subject}\n\n${args.prTitle}${trailer}`;
-    mergedSha = await commitTree(
-      repoPath,
-      tree.treeOid,
-      [baseSha, headSha],
-      redactCommitMessage(message),
-    );
+    rawMessage = `${subject}\n\n${args.prTitle}${trailer}`;
+    parents = [baseSha, headSha];
   }
+  const checked = await checkCommitMessage(repoPath, tree.treeOid, rawMessage);
+  if (!checked.ok) return { ok: false, reason: 'refused', detail: checked.detail };
+  const mergedSha = await commitTree(repoPath, tree.treeOid, parents, checked.message);
 
   const refused = args.beforeLand?.({ headSha }) ?? null;
   if (refused) return { ok: false, reason: 'refused', detail: refused };
@@ -188,7 +190,7 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
     }
   }
 
-  return { ok: true, mergedSha, headSha };
+  return { ok: true, mergedSha, headSha, messageRedactions: checked.redacted };
 }
 
 /**

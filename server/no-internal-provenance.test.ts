@@ -3,21 +3,22 @@ import { readFileSync, statSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
-import { findInternalTokens } from './test/internal-tokens.js';
+import { BANNED_TOKENS_PATH, findBannedTokens, parseBannedTokens } from './banned-tokens.js';
 
 /**
  * Guard against internal-only identifiers (the private project name and org
  * handle) anywhere in the tracked tree or in this branch's commit messages.
- * The tokens live as hashes in `test/internal-tokens.ts`, so nothing here
+ * The tokens live as hashes in `.agent-hub/banned-tokens.json`, so nothing here
  * names them.
  *
  * Only the branch's own commits are scanned: history already on main is
- * cleaned by `scripts/history-scrub/`, and merge commits written by the Hub
- * pass through `commit-message-redaction.ts`. Scanning main here would fail
- * every branch for a commit none of them wrote.
+ * cleaned by `scripts/history-scrub/`, and the Hub checks the merge commits it
+ * writes against the same list (`native-pr/commit-message-check.ts`). Scanning
+ * main here would fail every branch for a commit none of them wrote.
  */
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const BANNED = parseBannedTokens(readFileSync(join(REPO_ROOT, BANNED_TOKENS_PATH), 'utf8'));
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
@@ -30,6 +31,10 @@ function git(args: string[]): string {
 }
 
 describe('no internal provenance leaks', () => {
+  it('has a ban list to check against', () => {
+    expect(BANNED.length).toBeGreaterThan(0);
+  });
+
   it('no tracked file contains an internal-only identifier', () => {
     const offenders: string[] = [];
     for (const rel of git(['ls-files', '-z']).split('\0').filter(Boolean)) {
@@ -42,7 +47,7 @@ describe('no internal provenance leaks', () => {
         continue; // deleted in the working tree, or a submodule/dir entry
       }
       if (buf.includes(0)) continue; // binary
-      const hits = findInternalTokens(rel + '\n' + buf.toString('utf8'));
+      const hits = findBannedTokens(rel + '\n' + buf.toString('utf8'), BANNED);
       if (hits.length) offenders.push(`${rel} [${hits.join(', ')}]`);
     }
     expect(offenders, `Internal identifiers found in:\n${offenders.join('\n')}`).toEqual([]);
@@ -61,7 +66,7 @@ describe('no internal provenance leaks', () => {
     const offenders: string[] = [];
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const sha = parts[i].trim();
-      const hits = findInternalTokens(parts[i + 1]);
+      const hits = findBannedTokens(parts[i + 1], BANNED);
       if (hits.length) offenders.push(`${sha.slice(0, 12)} [${hits.join(', ')}]`);
     }
     expect(

@@ -27,6 +27,8 @@ import { mkdtemp, rm } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import { actorForTrailer } from '../commit-message-redaction.js';
+import { checkCommitMessage } from './commit-message-check.js';
 import { git, revParse } from './git-read.js';
 
 const execFileP = promisify(execFile);
@@ -51,6 +53,7 @@ export type RevertResult =
   | { ok: false; reason: 'not_on_base'; detail: string }
   | { ok: false; reason: 'conflict'; detail: string }
   | { ok: false; reason: 'empty'; detail: string }
+  | { ok: false; reason: 'refused'; detail: string }
   | { ok: false; reason: 'race'; detail: string };
 
 const COMMITTER_ENV = {
@@ -227,14 +230,16 @@ async function tryRevertOnce(args: RevertArgs): Promise<RevertResult> {
     }
 
     const subject = (await git(repoPath, ['log', '--format=%s', '-n', '1', commitSha])).trim();
-    const message =
+    const rawMessage =
       `Revert "${subject || `PR #${args.prNumber}`}"\n\n` +
       `This reverts commit ${commitSha}.\n\n` +
-      `Reverted-by: Agent Hub (${args.actor})`;
+      `Reverted-by: Agent Hub (${actorForTrailer(args.actor)})`;
+    const checked = await checkCommitMessage(repoPath, treeOid, rawMessage);
+    if (!checked.ok) return { ok: false, reason: 'refused', detail: checked.detail };
 
     const { stdout: commitOut } = await execFileP(
       'git',
-      ['-C', repoPath, 'commit-tree', treeOid, '-p', baseSha, '-m', message],
+      ['-C', repoPath, 'commit-tree', treeOid, '-p', baseSha, '-m', checked.message],
       { timeout: GIT_TIMEOUT_MS, env: { ...process.env, ...COMMITTER_ENV } },
     );
     const revertSha = commitOut.trim();

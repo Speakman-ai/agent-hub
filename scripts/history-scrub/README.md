@@ -76,4 +76,5 @@ not the rewrite removed it, and rotate it.
 
 `server/no-internal-provenance.test.ts` checks the tracked tree and commit
 messages for the same identifiers, stored as hashes in
-`server/test/internal-tokens.ts`.
+`.agent-hub/banned-tokens.json`. The Hub redacts them from every merge commit
+message it writes to this repo.

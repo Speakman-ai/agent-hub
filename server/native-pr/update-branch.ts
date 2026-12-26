@@ -9,6 +9,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { actorForTrailer } from '../commit-message-redaction.js';
+import { checkCommitMessage } from './commit-message-check.js';
 import { git, mergeTree, revParse } from './git-read.js';
 
 const execFileP = promisify(execFile);
@@ -33,6 +34,7 @@ export type UpdateBranchResult =
   | { ok: false; reason: 'up_to_date'; detail: string }
   | { ok: false; reason: 'conflict'; detail: string }
   | { ok: false; reason: 'missing_ref'; detail: string }
+  | { ok: false; reason: 'refused'; detail: string }
   | { ok: false; reason: 'race'; detail: string };
 
 /** Commits on `base` that `head` does not contain. */
@@ -69,10 +71,23 @@ export async function updatePullRequestBranch(args: UpdateBranchArgs): Promise<U
     return { ok: false, reason: 'conflict', detail: tree.conflictDetail ?? 'merge conflicts' };
   }
 
-  const message = `Merge branch '${baseBranch}' into ${headBranch}\n\nUpdated-by: Agent Hub (${actorForTrailer(args.actor)})`;
+  const rawMessage = `Merge branch '${baseBranch}' into ${headBranch}\n\nUpdated-by: Agent Hub (${actorForTrailer(args.actor)})`;
+  const checked = await checkCommitMessage(repoPath, tree.treeOid, rawMessage);
+  if (!checked.ok) return { ok: false, reason: 'refused', detail: checked.detail };
   const { stdout } = await execFileP(
     'git',
-    ['-C', repoPath, 'commit-tree', tree.treeOid, '-p', headSha, '-p', baseSha, '-m', message],
+    [
+      '-C',
+      repoPath,
+      'commit-tree',
+      tree.treeOid,
+      '-p',
+      headSha,
+      '-p',
+      baseSha,
+      '-m',
+      checked.message,
+    ],
     { timeout: 60_000, env: { ...process.env, ...COMMITTER_ENV } },
   );
   const newHead = stdout.trim();

@@ -666,6 +666,7 @@ features:
       - The list loads and "New pull request" is available
       - A pull request shows "Files changed", "CI Checks" and a "Merge" action
       - A pull request from a session shows "Verification evidence" above the tabs
+      - Merging one whose title or description has a token listed in .agent-hub/banned-tokens.json redacts it from the commit message and adds a comment saying so
     paths:
       - client/src/components/PullRequestsPage.tsx
       - server/routes/pulls-native.ts
