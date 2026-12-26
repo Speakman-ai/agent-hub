@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'http';
 import type { Request, Response, NextFunction } from 'express';
 import config from './config.js';
 import { verifyJwt } from './jwt.js';
+import { readQaVideoTicket } from './qa-run-video-ticket.js';
 import { getAuthRecord } from './auth-store.js';
 import { getActiveOrgId } from './orgs.js';
 import { getUserById, getUserByUsername } from './users-store.js';
@@ -485,6 +486,22 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
         // header (e.g. Electron), that still authenticates; otherwise the
         // tail of the middleware returns 401 so the SPA can re-mint.
       }
+    }
+  }
+
+  // A video element cannot send a login either; its URL has a ticket for one
+  // QA run's files. The routes check access as the user it was made for.
+  const videoTicket = authRecord && readQaVideoTicket(authRecord.jwtSecret, req);
+  if (videoTicket) {
+    const caller = resolveJwtCaller(videoTicket);
+    if (caller && typeof caller === 'object' && caller.orgId) {
+      const authedReq = req as AuthenticatedRequest;
+      authedReq.authUser = caller.username;
+      authedReq.authUserId = caller.userId;
+      authedReq.authOrgId = caller.orgId;
+      authedReq.authRole = caller.role;
+      next();
+      return;
     }
   }
 

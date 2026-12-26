@@ -1,3 +1,8 @@
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { Readable } from 'stream';
+import { text } from 'stream/consumers';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Capture the command handed to the presigner so we can assert the response
@@ -42,5 +47,34 @@ describe('S3ArtifactStore.presignGet', () => {
     const command = getSignedUrl.mock.calls[0]![1] as { input: Record<string, unknown> };
     expect(command.input.ResponseContentType).toBeUndefined();
     expect(command.input.ResponseContentDisposition).toBeUndefined();
+  });
+});
+
+describe('S3ArtifactStore with large files', () => {
+  it('uploads from disk with a known length, and reads one range', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    let uploaded = '';
+    const send = vi.fn(async (command: { input: Record<string, unknown> }) => {
+      sent.push(command.input);
+      if (!command.input.Body) return { Body: Readable.from(['234']) };
+      uploaded = await text(command.input.Body as Readable);
+      return {};
+    });
+    const store = new S3ArtifactStore({ bucket: 'blobs', client: { send } as never });
+    const file = path.join(mkdtempSync(path.join(tmpdir(), 'ah-s3-')), 'v.webm');
+    writeFileSync(file, '0123456789');
+
+    await store.putFile('sess/v', file, 'video/webm', { size: 10 });
+    expect(uploaded).toBe('0123456789');
+    expect(sent[0]).toMatchObject({
+      Bucket: 'blobs',
+      Key: 'sess/v',
+      ContentLength: 10,
+      ContentType: 'video/webm',
+    });
+    expect(await text(await store.openRead('sess/v', { start: 2, end: 4 }))).toBe('234');
+    expect(sent[1]).toMatchObject({ Range: 'bytes=2-4' });
+    await store.openRead('sess/v');
+    expect(sent[2]).not.toHaveProperty('Range');
   });
 });

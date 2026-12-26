@@ -75,6 +75,7 @@ export const CONFIG_KEY_SCOPES = {
   artifactsBucket: 'hub',
   artifactsBucketRegion: 'hub',
   replayRetentionDays: 'hub',
+  qaVideoRetentionDays: 'hub',
   replayMaskAllEnforced: 'hub',
   skillLessonDedupThreshold: 'hub',
   memoryMaxRetireShare: 'hub',

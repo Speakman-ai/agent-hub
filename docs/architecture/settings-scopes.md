@@ -87,6 +87,7 @@ Global service keys moved out of Account into Hub admin / Global API Keys. The r
 | `artifactsBucketRegion`            | Hub admin     |
 | `replayRetentionDays`              | Hub admin     |
 | `replayMaskAllEnforced`            | Hub admin     |
+| `qaVideoRetentionDays`             | Hub admin     |
 | `skillLessonDedupThreshold`        | Hub admin     |
 | `memoryMaxRetireShare`             | Hub admin     |
 | `skillEvalHistoryLimit`            | Hub admin     |

@@ -76,6 +76,24 @@ describe('POST /api/sessions/:id/artifacts', () => {
     await request.get(`/api/sessions/${id}/artifacts/${artifactId}/content`).expect(404);
   });
 
+  it('serves a byte range, so a player can seek', async () => {
+    const id = await newSessionId();
+    const { body } = await request
+      .post(`/api/sessions/${id}/artifacts`)
+      .set('Content-Type', 'text/plain')
+      .set('x-filename', 'a.txt')
+      .send(Buffer.from('0123456789'))
+      .expect(200);
+    const url = `/api/sessions/${id}/artifacts/${body.id}/content`;
+    expect((await request.get(url).expect(200)).headers['accept-ranges']).toBe('bytes');
+    const part = await request.get(url).set('Range', 'bytes=2-4').expect(206);
+    expect(part.headers['content-range']).toBe('bytes 2-4/10');
+    expect(part.headers['content-type']).toContain('text/plain');
+    expect(part.headers['x-content-type-options']).toBe('nosniff');
+    expect(part.text).toBe('234');
+    await request.get(url).set('Range', 'bytes=10-').expect(416);
+  });
+
   it('accepts a JSON artifact despite the global JSON body parser', async () => {
     // Regression: the app mounts express.json() before the routes. Without the
     // upload-path skip, an application/json body is parsed into an object and

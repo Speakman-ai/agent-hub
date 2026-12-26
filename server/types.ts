@@ -4891,6 +4891,12 @@ export interface AppConfig {
    */
   replayRetentionDays: number;
   /**
+   * Days the recordings of QA runs are kept; 0 keeps them until their plan or
+   * project is deleted. Env: `AGENT_HUB_QA_VIDEO_RETENTION_DAYS`; config.json:
+   * `qaVideoRetentionDays`.
+   */
+  qaVideoRetentionDays: number;
+  /**
    * Whether continuous replay defaults to masking all text and inputs when a
    * project has not explicitly opted out. Env:
    * `AGENT_HUB_REPLAY_MASK_ALL_ENFORCED`; config.json:

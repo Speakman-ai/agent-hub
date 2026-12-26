@@ -37,6 +37,7 @@ import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.
 import { findProjectQaAgent } from '../qa-authoring.js';
 import { waitForQaRun } from '../qa-environment-runs.js';
 import { launchQaRun, type QaRunLaunchDeps } from '../qa-run-launch.js';
+import { finishQaRunVideos } from '../qa-run-video.js';
 import { isLocalBundledServer } from '../local-mode.js';
 import { qaMissingData } from '../qa-status.js';
 import type {
@@ -589,6 +590,8 @@ export function beginFinalizeQa(
       } finally {
         const cut = signal.aborted;
         closeQaRun(held);
+        // A few seconds at most, and only while a video is being completed.
+        await finishQaRunVideos([held.qaRunId, held.recheckQaRunId]);
         // Before the abort below, which would record every stop as `cancelled`.
         stopHeldEnvironments(held, cut ? 'cancelled' : 'qa_finished');
         // Stops the drafting session, a wait nobody needs any more, and an

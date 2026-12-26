@@ -78,6 +78,8 @@ describe('/uploads active content from the object store', () => {
     const objectStore = {
       kind: 's3' as const,
       put: vi.fn().mockResolvedValue(undefined),
+      putFile: vi.fn(),
+      openRead: vi.fn(),
       getBuffer,
       delete: vi.fn().mockResolvedValue(undefined),
       presignGet: vi.fn().mockResolvedValue('https://storage.test/signed-object'),

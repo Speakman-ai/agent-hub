@@ -488,13 +488,13 @@ class ScreencastFeed {
     // shield it from capacity eviction.
     if (browserScreencastSurfaceOf(this.browserSessionId) === 'script') return;
     this.holdActive = true;
-    incrementBrowserToolOpEntered(this.browserSessionId);
+    incrementBrowserToolOpEntered(this.browserSessionId, { viewer: true });
   }
 
   private releaseHold(): void {
     if (!this.holdActive) return;
     this.holdActive = false;
-    notifyBrowserToolOpEnded(this.browserSessionId);
+    notifyBrowserToolOpEnded(this.browserSessionId, { viewer: true });
   }
 
   private onSessionClosed(): void {

@@ -78,6 +78,8 @@ describe('S3-backed uploads', () => {
     const objectStore = {
       kind: 's3' as const,
       put: vi.fn().mockResolvedValue(undefined),
+      putFile: vi.fn(),
+      openRead: vi.fn(),
       getBuffer: vi.fn(),
       delete: vi.fn().mockResolvedValue(undefined),
       presignGet: vi.fn().mockResolvedValue('https://storage.test/signed-object'),
@@ -99,6 +101,8 @@ describe('S3-backed uploads', () => {
     const objectStore = {
       kind: 's3' as const,
       put: vi.fn().mockResolvedValue(undefined),
+      putFile: vi.fn(),
+      openRead: vi.fn(),
       getBuffer: vi.fn(),
       delete: vi.fn().mockResolvedValue(undefined),
       presignGet: vi.fn().mockResolvedValue(null),

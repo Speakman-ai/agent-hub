@@ -271,15 +271,23 @@ export type BrowserSessionLifecycleEvent =
 
 const lifecycleListeners = new Set<(ev: BrowserSessionLifecycleEvent) => void>();
 
-export type BrowserToolOpActivityEvent =
-  | { type: 'entered'; id: string }
-  | { type: 'ended'; id: string };
+export interface BrowserToolOpActivityEvent {
+  type: 'entered' | 'ended';
+  id: string;
+  /** Not an agent step: a person watching holds the browser open. */
+  viewer?: boolean;
+}
 
 const opActivityListeners = new Set<(ev: BrowserToolOpActivityEvent) => void>();
 
 /** Work a launch waits for before returning the browser, each bounded by this. */
 export const BROWSER_LAUNCH_HOOK_TIMEOUT_MS = 3000;
-const launchHooks = new Set<(session: BrowserSession) => Promise<unknown>>();
+type BrowserHook = (session: BrowserSession) => Promise<unknown>;
+const launchHooks = new Set<BrowserHook>();
+/** How long closing a browser waits for the close hooks. */
+export const BROWSER_CLOSE_HOOK_TIMEOUT_MS = 5000;
+const closeHooks = new Set<BrowserHook>();
+let artifactsDirFor: ((id: string) => string | undefined) | null = null;
 
 /**
  * Run `hook` on every launched browser before the launch returns it, so the
@@ -287,25 +295,60 @@ const launchHooks = new Set<(session: BrowserSession) => Promise<unknown>>();
  * first navigation). Bounded and best effort: a slow or failing hook never
  * fails the launch. Returns the unregister.
  */
-export function addBrowserLaunchHook(
-  hook: (session: BrowserSession) => Promise<unknown>,
-): () => void {
+export function addBrowserLaunchHook(hook: BrowserHook): () => void {
   launchHooks.add(hook);
   return () => {
     launchHooks.delete(hook);
   };
 }
 
-async function runLaunchHooks(session: BrowserSession): Promise<void> {
+/**
+ * Run `hook` on every browser from {@link launchBrowserSession} while its page
+ * is still open, before it closes for any reason. Bounded and best effort: the
+ * browser closes when the time is up. Returns the unregister.
+ */
+export function addBrowserCloseHook(hook: BrowserHook): () => void {
+  closeHooks.add(hook);
+  return () => {
+    closeHooks.delete(hook);
+  };
+}
+
+/**
+ * Where Playwright keeps the files of the browser about to be launched under
+ * an id. It leaves a directory given here alone when the browser closes or
+ * dies, and deletes its own.
+ */
+export function setBrowserArtifactsDirResolver(
+  resolve: ((id: string) => string | undefined) | null,
+): void {
+  artifactsDirFor = resolve;
+}
+
+function resolveArtifactsDir(id: string): string | undefined {
+  try {
+    return artifactsDirFor?.(id);
+  } catch (err) {
+    console.warn(`[browser] artifacts directory for ${id} failed: ${String(err)}`);
+    return undefined;
+  }
+}
+
+async function runHooks(
+  what: string,
+  hooks: ReadonlySet<BrowserHook>,
+  session: BrowserSession,
+  timeoutMs: number,
+): Promise<void> {
   await Promise.all(
-    [...launchHooks].map((hook) => {
+    [...hooks].map((hook) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       return Promise.race([
         Promise.resolve()
           .then(() => hook(session))
-          .catch((err: unknown) => console.warn(`[browser] launch hook failed: ${String(err)}`)),
+          .catch((err: unknown) => console.warn(`[browser] ${what} hook failed: ${String(err)}`)),
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, BROWSER_LAUNCH_HOOK_TIMEOUT_MS);
+          timer = setTimeout(resolve, timeoutMs);
         }),
       ]).finally(() => clearTimeout(timer));
     }),
@@ -454,23 +497,30 @@ export function holdBrowserSessionOpen(id: string): () => void {
 
 /**
  * Mark the beginning of `runBrowserReActStep`; pairs with {@link notifyBrowserToolOpEnded}.
+ * `viewer`: a watching person's hold, not an agent step. Pass it to both.
  */
-export function incrementBrowserToolOpEntered(chatSessionId: string): void {
+export function incrementBrowserToolOpEntered(
+  chatSessionId: string,
+  opts: { viewer?: boolean } = {},
+): void {
   activeBrowserToolOpsBySessionId.set(
     chatSessionId,
     (activeBrowserToolOpsBySessionId.get(chatSessionId) ?? 0) + 1,
   );
-  emitBrowserToolOpActivity({ type: 'entered', id: chatSessionId });
+  emitBrowserToolOpActivity({ type: 'entered', id: chatSessionId, ...opts });
 }
 
 /** Mark the end of `runBrowserReActStep` and restart the idle countdown from completion. */
-export function notifyBrowserToolOpEnded(chatSessionId: string): void {
+export function notifyBrowserToolOpEnded(
+  chatSessionId: string,
+  opts: { viewer?: boolean } = {},
+): void {
   const prior = activeBrowserToolOpsBySessionId.get(chatSessionId) ?? 0;
   const n = Math.max(0, prior - 1);
   if (n <= 0) activeBrowserToolOpsBySessionId.delete(chatSessionId);
   else activeBrowserToolOpsBySessionId.set(chatSessionId, n);
   bumpBrowserSessionActivity(chatSessionId);
-  emitBrowserToolOpActivity({ type: 'ended', id: chatSessionId });
+  emitBrowserToolOpActivity({ type: 'ended', id: chatSessionId, ...opts });
 }
 
 /**
@@ -513,6 +563,7 @@ type PlaywrightChromium = {
     headless?: boolean;
     executablePath?: string;
     args?: string[];
+    artifactsDir?: string;
     proxy?: { server: string; bypass?: string };
     handleSIGINT?: boolean;
     handleSIGTERM?: boolean;
@@ -587,7 +638,7 @@ async function launchWithHooks(opts: BrowserSessionOptions): Promise<BrowserSess
   if (launchHooks.size === 0) return session;
   const release = holdBrowserSessionOpen(session.id);
   try {
-    await runLaunchHooks(session);
+    await runHooks('launch', launchHooks, session, BROWSER_LAUNCH_HOOK_TIMEOUT_MS);
   } finally {
     release();
   }
@@ -664,11 +715,13 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
     let egressProxy: BrowserEgressProxy | undefined;
     try {
       if (opts.hubGuard) egressProxy = await startBrowserEgressProxy(opts.hubGuard.allowedOrigin);
+      const artifactsDir = resolveArtifactsDir(id);
       browser = await chromium.launch({
         headless:
           effectiveOpts.headless ?? DEFAULT_STAGEHAND_OPTIONS.localBrowserLaunchOptions.headless,
         executablePath: effectiveOpts.executablePath,
         args: [...(effectiveOpts.args ?? DEFAULT_CHROMIUM_ARGS)],
+        ...(artifactsDir ? { artifactsDir } : {}),
         // Chromium skips a proxy for loopback unless told not to.
         ...(egressProxy ? { proxy: { server: egressProxy.url, bypass: '<-loopback>' } } : {}),
         // Playwright's own signal handlers kill Chromium before our shutdown
@@ -762,6 +815,7 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
       ...(profileBinding ? { profile: profileBinding } : {}),
       close: async () => {
         releaseRegistration(id, session);
+        await runHooks('close', closeHooks, session, BROWSER_CLOSE_HOOK_TIMEOUT_MS);
         // Save before tearing the context down; storageState needs it alive.
         try {
           await profileBinding?.close();

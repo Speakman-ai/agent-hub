@@ -785,6 +785,13 @@ const config: AppConfig = {
     resolveInt('AGENT_HUB_REPLAY_RETENTION_DAYS', 'replayRetentionDays', 14),
   ),
 
+  // How long the recordings of QA runs are kept, in days. 0 keeps them until
+  // their plan or project is deleted.
+  qaVideoRetentionDays: Math.max(
+    0,
+    resolveInt('AGENT_HUB_QA_VIDEO_RETENTION_DAYS', 'qaVideoRetentionDays', 30),
+  ),
+
   // Continuous replay normally enforces mask-all as a strong privacy default.
   // Terraform can turn that default off for a non-production environment (for
   // example staging/test); a project-level explicit value still wins.

@@ -86,6 +86,7 @@ function makeConfig(): AppConfig {
     artifactsBucket: null,
     artifactsBucketRegion: null,
     replayRetentionDays: 0,
+    qaVideoRetentionDays: 0,
     replayMaskAllEnforced: true,
     skillLessonDedupThreshold: 0.8,
     previewSubdomainBase: null,

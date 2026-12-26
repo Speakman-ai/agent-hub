@@ -386,6 +386,8 @@ import createOrgTodosRoutes from './routes/org-todos.js';
 import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
 import createQaRoutes from './routes/qa.js';
+import createQaRunVideoRoutes from './routes/qa-run-video.js';
+import { installQaRunVideo, startQaRunVideoSweeps } from './qa-run-video.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
 import { endInterruptedQaReadinessChecks } from './qa-readiness.js';
 import {
@@ -3505,6 +3507,7 @@ app.use(createOrgTodosRoutes(routeDeps));
 app.use(createMeRemindersRoutes(routeDeps));
 app.use(createNotificationsRoutes(routeDeps));
 app.use(createQaRoutes(routeDeps));
+app.use(createQaRunVideoRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
@@ -4104,6 +4107,8 @@ browserDemoRecorder.configure({
 });
 // Agent and preview browsers record console, errors and network for the inspection ops.
 installCloudCapture();
+// QA run browsers are also recorded as video.
+installQaRunVideo({ config, broadcast });
 // One registry listener per event, fanned out to every pane socket.
 const chromeConnectionListeners = new Set<() => void>();
 const notifyChromeConnectionListeners = (): void => {
@@ -5031,6 +5036,8 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         }
       };
       recoverTick();
+      // After the runs of the previous process were ended.
+      startQaRunVideoSweeps();
       // Orgs whose database could not be read at boot are tried again.
       cron.schedule(FINALIZE_REAPER_CRON, recoverTick, { name: 'qa-environment-run-recovery' });
       void sweepQaTurnOns(routeDeps).catch((e) =>

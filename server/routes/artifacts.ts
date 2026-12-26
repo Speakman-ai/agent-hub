@@ -25,6 +25,7 @@ import {
   getArtifactStoreForLocation,
   ArtifactStoreUnavailableError,
 } from '../artifacts/artifact-store.js';
+import { sendStoredObject } from '../artifacts/send-stored-object.js';
 import {
   saveSessionArtifact,
   toArtifactView,
@@ -281,6 +282,18 @@ export default function createArtifactRoutes(deps: RouteDeps): Router {
         }
       }
       try {
+        res.setHeader('Accept-Ranges', 'bytes');
+        if (req.headers.range && !needsSniff) {
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('Content-Disposition', contentDisposition(disposition, row.filename));
+          await sendStoredObject(req, res, {
+            store,
+            key: row.storage_key,
+            size: row.size,
+            etag: row.id,
+          });
+          return;
+        }
         const buf = await store.getBuffer(row.storage_key);
         const sniffed = needsSniff ? sniffContentType(buf) : null;
         if (sniffed) {
@@ -299,6 +312,9 @@ export default function createArtifactRoutes(deps: RouteDeps): Router {
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         console.error('Artifact storage read failed:', message);
+        if (res.headersSent) return void res.destroy();
+        res.removeHeader('Content-Type');
+        res.removeHeader('Content-Disposition');
         res.status(500).json({ error: 'Failed to read artifact' });
       }
     },

@@ -86,6 +86,30 @@ export class QaStatusError extends Error {
   }
 }
 
+const runEndedListeners = new Set<(runId: string) => void>();
+
+/**
+ * Observe QA runs reaching passed, failed or cancelled, wherever that happens.
+ * Called right after the change, which can be inside a transaction that still
+ * rolls back, so read the run later before relying on it.
+ */
+export function subscribeQaRunEnded(listener: (runId: string) => void): () => void {
+  runEndedListeners.add(listener);
+  return () => {
+    runEndedListeners.delete(listener);
+  };
+}
+
+function noteRunEnded(runId: string): void {
+  for (const listener of [...runEndedListeners]) {
+    try {
+      listener(runId);
+    } catch (err) {
+      console.warn(`[qa] run-ended listener failed run=${runId}:`, err);
+    }
+  }
+}
+
 const TRANSITIONS: Record<QaPlanEvent, Partial<Record<QaPlanStatus, QaPlanStatus>>> = {
   run_started: { new: 'in_progress', in_progress: 'in_progress', done: 'in_progress' },
   signed_off: { in_progress: 'done' },
@@ -228,7 +252,10 @@ export function deleteQaPlan(planId: string): QaRunRow | undefined {
   return getDb().transaction(() => {
     requirePlan(planId);
     const run = activeRun(planId);
-    if (run) getStmts().setQaRunStatus.run({ status: 'cancelled', id: run.id });
+    if (run) {
+      getStmts().setQaRunStatus.run({ status: 'cancelled', id: run.id });
+      noteRunEnded(run.id);
+    }
     getStmts().deleteQaPlan.run(planId);
     return run;
   })();
@@ -510,6 +537,7 @@ export function finishQaRun(runId: string): QaRunRow {
     }
     const { passed } = qaRunCoverage(run);
     getStmts().setQaRunStatus.run({ status: passed ? 'passed' : 'failed', id: runId });
+    noteRunEnded(runId);
     return requireRun(runId);
   })();
 }
@@ -526,6 +554,7 @@ export function completeQaRunIfCovered(runId: string): QaRunRow | null {
     const { covered, passed } = qaRunCoverage(run);
     if (!covered) return null;
     getStmts().setQaRunStatus.run({ status: passed ? 'passed' : 'failed', id: runId });
+    noteRunEnded(runId);
     return requireRun(runId);
   })();
 }
@@ -538,6 +567,7 @@ export function cancelQaRun(runId: string): QaRunRow {
       throw new QaStatusError('illegal_transition', `Cannot cancel a ${run.status} QA run`);
     }
     getStmts().setQaRunStatus.run({ status: 'cancelled', id: runId });
+    noteRunEnded(runId);
     return requireRun(runId);
   })();
 }

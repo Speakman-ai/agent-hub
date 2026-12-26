@@ -22,6 +22,7 @@
 import { randomUUID } from 'crypto';
 import { getDb, withDbHandle, type DbHandle } from './db.js';
 import { closeBrowserSession } from './browser.js';
+import { finishQaRunVideos } from './qa-run-video.js';
 import { FEATURE_MAP_RELATIVE_PATH, parseFeatureMap, type FeatureEntry } from './feature-map.js';
 import { worktreeGitRunner } from './finalize/base-drift.js';
 import {
@@ -333,6 +334,7 @@ async function runCheck(
   timer.unref?.();
 
   let outcome: Outcome | 'cancelled';
+  let qaRunId: string | null = null;
   try {
     // The caller gets the row before anything else happens.
     await Promise.resolve();
@@ -349,6 +351,7 @@ async function runCheck(
     }
   } finally {
     closeRun();
+    await finishQaRunVideos([qaRunId]);
     stopHeldEnvironments(held, signal.aborted ? 'cancelled' : 'qa_finished');
     // Also stops an environment whose row was not written yet.
     abort.abort(new Error('the check ended'));
@@ -509,7 +512,10 @@ async function runCheck(
           },
           held,
           signal: AbortSignal.any([signal, limit.signal]),
-          onCreated: (created) => void updateRunning(org, id, { qa_run_id: created.id }),
+          onCreated: (created) => {
+            qaRunId = created.id;
+            updateRunning(org, id, { qa_run_id: created.id });
+          },
           onStarted: () => (clock = setTimeout(() => limit.abort(), use.timeoutMs)),
         });
         signal.throwIfAborted();

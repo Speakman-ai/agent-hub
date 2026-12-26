@@ -16,19 +16,36 @@
  * `getBuffer`. The DB (`artifacts` table) is the metadata index — the store
  * is content-addressed only by the opaque `key` we mint.
  */
-import { mkdir, readFile, writeFile, rm } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { copyFile, mkdir, open, readFile, rename, writeFile, rm } from 'fs/promises';
 import path from 'path';
+import type { Readable } from 'stream';
 import type { AppConfig } from '../types.js';
 import { S3ArtifactStore } from './artifact-store-s3.js';
 
 export type ArtifactStorageKind = 'local' | 's3';
 
+export interface ByteRange {
+  start: number;
+  /** Inclusive, as in HTTP. */
+  end: number;
+}
+
 export interface ArtifactStore {
   readonly kind: ArtifactStorageKind;
   /** Upload `body` under `key`, tagging it with `contentType`. */
   put(key: string, body: Buffer, contentType: string): Promise<void>;
+  /** Upload the file at `filePath` without reading it into memory. */
+  putFile(
+    key: string,
+    filePath: string,
+    contentType: string,
+    opts: { size: number; signal?: AbortSignal },
+  ): Promise<void>;
   /** Read the full object back into memory. Throws if the key is missing. */
   getBuffer(key: string): Promise<Buffer>;
+  /** Stream the object, or the bytes `start..end` (inclusive). Rejects if the key is missing. */
+  openRead(key: string, range?: ByteRange): Promise<Readable>;
   /** Remove the object. Missing keys are a no-op (idempotent delete). */
   delete(key: string): Promise<void>;
   /**
@@ -96,8 +113,33 @@ export class LocalArtifactStore implements ArtifactStore {
     await writeFile(full, body);
   }
 
+  async putFile(
+    key: string,
+    filePath: string,
+    _contentType: string,
+    opts: { size: number; signal?: AbortSignal },
+  ): Promise<void> {
+    const full = this.resolve(key);
+    await mkdir(path.dirname(full), { recursive: true });
+    // Renamed into place, so a half-copied file is never served.
+    const partial = `${full}.${randomUUID()}.partial`;
+    try {
+      await copyFile(filePath, partial);
+      opts.signal?.throwIfAborted();
+      await rename(partial, full);
+    } catch (err) {
+      await rm(partial, { force: true });
+      throw err;
+    }
+  }
+
   async getBuffer(key: string): Promise<Buffer> {
     return readFile(this.resolve(key));
+  }
+
+  async openRead(key: string, range?: ByteRange): Promise<Readable> {
+    const handle = await open(this.resolve(key), 'r');
+    return handle.createReadStream(range);
   }
 
   async delete(key: string): Promise<void> {

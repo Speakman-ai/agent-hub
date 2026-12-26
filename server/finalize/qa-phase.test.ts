@@ -5,16 +5,23 @@
  */
 import '../test/setup.js';
 import { randomUUID } from 'crypto';
-import { mkdtempSync } from 'fs';
+import { mkdtempSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  __resetBrowserRegistryForTests,
+  incrementBrowserToolOpEntered,
+  notifyBrowserToolOpEnded,
+} from '../browser.js';
 import { getDb, getStmts, initDb } from '../db.js';
 import { evaluateQaAutoRerun } from '../qa-auto-rerun.js';
 import { createQaEnvironmentRunRecovery, waitForQaRun } from '../qa-environment-runs.js';
 import { currentDbHandle } from '../db.js';
 import { launchQaRun } from '../qa-run-launch.js';
 import type { QaRunFinishedDeps } from '../qa-run-finished.js';
+import { listVideoParts } from '../qa-run-video-store.js';
+import { fakePage, fakeWebm, openFakeBrowser } from '../qa-run-video.testkit.js';
 import { unbindQaEnvironmentRun } from '../qa-run-preview-target.js';
 import {
   addQaCase,
@@ -76,6 +83,12 @@ import { runStuckRunReaper } from './stuck-run-reaper.js';
 import type { StepRunResult } from './step-runner.js';
 
 const holder = vi.hoisted(() => ({ service: null as unknown, drift: [] as unknown[] }));
+/** Every file of a run's video is complete before its environment goes. */
+const finishVideos = vi.hoisted(() => vi.fn(async (_ids: ReadonlyArray<string | null>) => {}));
+vi.mock('../qa-run-video.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../qa-run-video.js')>()),
+  finishQaRunVideos: finishVideos,
+}));
 vi.mock('./qa-environment-setup.js', () => ({ finalizeQaEnvironments: () => holder.service }));
 vi.mock('./qa-fix-findings.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./qa-fix-findings.js')>();
@@ -433,6 +446,18 @@ describe('a passing round', () => {
     expect(parseFinalizeQaOutcome(storedWhenParked)?.status).toBe('passed');
     expect(phases().filter((p) => p === 'qa' || p === 'tasks')).toEqual(['tasks', 'qa']);
     expect(automationHook).toHaveBeenCalledTimes(1);
+    await expectNothingLeft();
+  });
+
+  it('completes the video of its QA run before the environment is stopped', async () => {
+    let stopped: boolean | null = null;
+    finishVideos.mockImplementationOnce(async (ids) => {
+      expect(ids).toContain(qaRuns()[0]!.id);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      stopped = events.includes('teardown') || environments()[0]!.cleanup !== 'none';
+    });
+    await finalize();
+    expect(stopped).toBe(false);
     await expectNothingLeft();
   });
 
@@ -1409,6 +1434,97 @@ describe('every way out stops what the round started', () => {
     expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'timeout' });
     expect(handleCancel).toHaveBeenCalledWith(qaRuns()[0]!.session_id);
     await expectNothingLeft();
+  });
+
+  describe('with its video being recorded', () => {
+    const video = fakeWebm(5000);
+    let dataDir: string;
+    let recorder: typeof import('../qa-run-video.js');
+
+    beforeEach(async () => {
+      dataDir = mkdtempSync(path.join(tmpdir(), 'ah-qa-phase-video-'));
+      recorder = await vi.importActual('../qa-run-video.js');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      finishVideos.mockImplementation(async (ids) => {
+        await recorder.finishQaRunVideos(ids);
+        events.push('video_done');
+      });
+      recorder.installQaRunVideo({
+        config: {
+          dataDir,
+          artifactsBucket: null,
+          artifactsBucketRegion: null,
+          qaVideoRetentionDays: 30,
+        },
+        limits: { stopMs: 50, recoverMs: 0, closeMs: 200 },
+      });
+    });
+    afterEach(async () => {
+      await recorder.__waitForQaRunVideosForTests();
+      recorder.__resetQaRunVideoForTests();
+      __resetBrowserRegistryForTests();
+      finishVideos.mockReset();
+    });
+
+    /** The agent opens the app, which is recorded from then on. */
+    const openApp = (run: QaRunRow, stop?: 'hangs') => {
+      const id = `preview:${run.session_id}`;
+      openFakeBrowser(id, fakePage({ stop }));
+      incrementBrowserToolOpEntered(id);
+      notifyBrowserToolOpEnded(id);
+    };
+    const storedFiles = (runId: string) =>
+      listVideoParts(currentDbHandle(), runId)
+        .filter((p) => p.status === 'stored')
+        .map((p) => readFileSync(path.join(dataDir, 'artifacts', p.storage_key!)));
+    const oneMinuteTakes = (ms: number) => {
+      const real = globalThis.setTimeout;
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, t?: number) =>
+        real(fn, t === 60_000 ? ms : t)) as typeof setTimeout);
+    };
+
+    it.each([undefined, 'hangs'] as const)(
+      'keeps it when QA times out, and ends the same when stopping it %s',
+      async (stop) => {
+        oneMinuteTakes(40);
+        qaAgent = (run) => {
+          openApp(run, stop);
+          answer(run, ['pass']);
+        };
+        const begun = performance.now();
+        await finalize({ qa: { mode: 'required', timeoutMinutes: 1 } });
+        expect(performance.now() - begun).toBeLessThan(3000);
+        expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'timeout' });
+        await expectNothingLeft();
+        expect(events.indexOf('video_done')).toBeLessThan(events.indexOf('teardown'));
+        expect(storedFiles(qaRuns()[0]!.id)).toEqual(stop ? [] : [video]);
+      },
+    );
+
+    it.each([undefined, 'hangs'] as const)(
+      'keeps it when both environments are lost, and ends the same when stopping it %s',
+      async (stop) => {
+        oneMinuteTakes(40);
+        boots = [READY, READY];
+        let tests = 0;
+        qaAgent = (run) => {
+          openApp(run, stop);
+          boots[tests++] = down('lost', 'spot');
+          answer(run, ['fail']);
+        };
+        const begun = performance.now();
+        await finalize({ qa: { mode: 'required', timeoutMinutes: 1 } });
+        expect(performance.now() - begun).toBeLessThan(3000);
+        expect(outcome()).toMatchObject({
+          status: 'not_verified',
+          reasonCode: 'environment_lost',
+        });
+        await expectNothingLeft();
+        await recorder.__waitForQaRunVideosForTests();
+        expect(qaRuns()).toHaveLength(2);
+        for (const run of qaRuns()) expect(storedFiles(run.id)).toEqual(stop ? [] : [video]);
+      },
+    );
   });
 
   it('a drafting turn chat never accepts or refuses', async () => {

@@ -24,6 +24,7 @@ import {
   loadQaAuthoringContext,
 } from '../qa-authoring.js';
 import { captureQaCaseEvidence } from '../qa-case-evidence.js';
+import { noteQaVerdict } from '../qa-run-video.js';
 import { noteReadinessAnswer, readinessAnswerProblem } from '../qa-readiness-answers.js';
 import { launchQaRun } from '../qa-run-launch.js';
 import { listQaEnvironments } from '../qa-environments.js';
@@ -881,6 +882,7 @@ export default function createQaRoutes(deps: RouteDeps): Router {
       const result = recordQaResult(run.id, caseId, input);
       // Before the run can finish, which closes its browser.
       captureQaCaseEvidence(run.id, caseId);
+      noteQaVerdict(run.id, caseId);
       if (readinessCase) noteReadinessAnswer(run);
       emit(plan.project_id, plan.id, { action: 'result_recorded', runId: run.id, caseId });
       const finished = completeQaRunIfCovered(run.id);

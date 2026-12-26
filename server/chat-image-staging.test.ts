@@ -108,6 +108,8 @@ describe('ObjectUploadStore.getBytes', () => {
     const objectStore = {
       kind: 's3' as const,
       put: vi.fn(),
+      putFile: vi.fn(),
+      openRead: vi.fn(),
       getBuffer: vi.fn(),
       delete: vi.fn(),
       presignGet: vi.fn(),
@@ -124,6 +126,8 @@ describe('ObjectUploadStore.getBytes', () => {
     const objectStore = {
       kind: 's3' as const,
       put: vi.fn(),
+      putFile: vi.fn(),
+      openRead: vi.fn(),
       getBuffer: vi.fn().mockResolvedValue(Buffer.from('object-bytes')),
       delete: vi.fn(),
       presignGet: vi.fn(),

@@ -1898,6 +1898,7 @@ export function localRedirectLocation(
 const FILE_ROUTES: Array<[method: string, re: RegExp]> = [
   ['POST', /^\/api\/sessions\/[^/]+\/artifacts\/?$/],
   ['GET', /^\/api\/sessions\/[^/]+\/artifacts\/[^/]+\/content\/?$/],
+  ['GET', /^\/api\/projects\/[^/]+\/qa\/runs\/[^/]+\/video\/parts\/[^/]+\/?$/],
   ['POST', /^\/api\/projects\/[^/]+\/wiki-files\/?$/],
   ['GET', /^\/api\/projects\/[^/]+\/wiki-files\/[^/]+\/download\/?$/],
   ['POST', /^\/api\/projects\/[^/]+\/support-tickets\/[^/]+\/attachments\/?$/],

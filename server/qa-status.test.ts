@@ -105,6 +105,8 @@ describe('QA schema migration', () => {
       'qa_release_sweep_targets',
       'qa_release_sweeps',
       'qa_results',
+      'qa_run_video_parts',
+      'qa_run_videos',
       'qa_runs',
       'qa_session_requests',
       'qa_setup',

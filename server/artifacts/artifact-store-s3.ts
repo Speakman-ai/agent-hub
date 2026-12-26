@@ -12,8 +12,9 @@ import {
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { createReadStream } from 'fs';
 import type { Readable } from 'stream';
-import type { ArtifactStore, PresignGetOptions } from './artifact-store.js';
+import type { ArtifactStore, ByteRange, PresignGetOptions } from './artifact-store.js';
 
 export interface S3ArtifactStoreOptions {
   bucket: string;
@@ -54,6 +55,41 @@ export class S3ArtifactStore implements ArtifactStore {
         ContentType: contentType || 'application/octet-stream',
       }),
     );
+  }
+
+  async putFile(
+    key: string,
+    filePath: string,
+    contentType: string,
+    opts: { size: number; signal?: AbortSignal },
+  ): Promise<void> {
+    const body = createReadStream(filePath);
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: body,
+          ContentLength: opts.size,
+          ContentType: contentType,
+        }),
+        { abortSignal: opts.signal },
+      );
+    } finally {
+      body.destroy();
+    }
+  }
+
+  async openRead(key: string, range?: ByteRange): Promise<Readable> {
+    const res = await this.client.send(
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+      }),
+    );
+    if (!res.Body) throw new Error(`S3 get ${key} returned no body`);
+    return res.Body as Readable;
   }
 
   async getBuffer(key: string): Promise<Buffer> {
