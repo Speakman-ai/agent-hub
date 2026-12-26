@@ -167,10 +167,12 @@ describe('desktop runner protocol', () => {
       systemPrompt: 'P',
       newConversation: true,
       sessionMode: 'consult',
+      finalizeAutomation: 'merge',
     });
     expect(parsedTurn.ok && parsedTurn.frame).toMatchObject({
       newConversation: true,
       sessionMode: 'consult',
+      finalizeAutomation: 'merge',
     });
     // An unknown reason is dropped, leaving a plain Stop.
     expect(parseHubToRunnerFrame({ type: 'cancel', turnId: 't1', reason: 'other' })).toEqual({

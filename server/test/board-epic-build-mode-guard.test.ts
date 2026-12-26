@@ -16,12 +16,12 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('epicBuildModeRefusal', () => {
-  it('refuses a Build mode session without the user confirmation', () => {
+  it('refuses a Chat mode session without the user confirmation', () => {
     expect(epicBuildModeRefusal({ session_mode: 'chat' }, undefined)).toBe(EPIC_BUILD_MODE_REFUSAL);
     expect(epicBuildModeRefusal({ session_mode: null }, false)).toBe(EPIC_BUILD_MODE_REFUSAL);
   });
 
-  it('allows Build mode with confirmation, and other modes or no session', () => {
+  it('allows Chat mode with confirmation, and other modes or no session', () => {
     expect(epicBuildModeRefusal({ session_mode: 'chat' }, true)).toBeNull();
     expect(epicBuildModeRefusal({ session_mode: 'scoping' }, undefined)).toBeNull();
     expect(epicBuildModeRefusal(undefined, undefined)).toBeNull();
@@ -85,7 +85,7 @@ describe('POST /board/epics from an agent session', () => {
     return { projectId, sessionId: session.id as string };
   }
 
-  it('refuses a Build mode session that did not ask the user', async () => {
+  it('refuses a Chat mode session that did not ask the user', async () => {
     const { projectId, sessionId } = await sessionIn();
     const res = await request
       .post(`/api/projects/${projectId}/board/epics`)

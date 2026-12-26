@@ -314,7 +314,11 @@ export interface LocalRunnerHostDeps {
     sessionId: string,
     prompt: string,
     access: DesktopTurnAccess | null,
-    opts?: { sessionMode?: string | null; rules?: TurnRulesContext | null },
+    opts?: {
+      sessionMode?: string | null;
+      finalizeAutomation?: string | null;
+      rules?: TurnRulesContext | null;
+    },
   ): void;
   /**
    * Where skill placeholders in a Hub prompt resolve: this app's bundled
@@ -2037,6 +2041,7 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       }
       deps.setSystemPrompt(sessionId, localSystemPrompt(frame, folder), frame.access ?? null, {
         sessionMode: frame.sessionMode ?? null,
+        finalizeAutomation: frame.finalizeAutomation ?? null,
         rules: frame.rules ?? null,
       });
       // An error that looks like the engine failing to start or sign in is

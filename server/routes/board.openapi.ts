@@ -656,7 +656,7 @@ export const CreateEpicRequestSchema = z.preprocess(
     // no epic linked yet, the new epic is linked to it so the scoping pane
     // selects it on creation. `null` opts out.
     sessionId: z.string().nullable().optional(),
-    // Required when the calling session is in Build mode: the user answered
+    // Required when the calling session is in Chat mode: the user answered
     // yes to creating an epic. Without it the create is refused with 409.
     confirmedByUser: z.boolean().optional(),
   }),
@@ -1251,7 +1251,7 @@ registerPath({
     200: { description: 'New feature.', content: jsonContent(KanbanEpicComponent) },
     400: errorResponse('Validation failed.'),
     409: errorResponse(
-      'The calling session is in Build mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic.',
+      'The calling session is in Chat mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic.',
     ),
   },
 });

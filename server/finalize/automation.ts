@@ -1,15 +1,22 @@
 /**
  * Per-session Finalize automation levels. The wire/DB keys are stable; the
- * UI labels (see `client/src/utils/finalizeAutomation.js`) are:
+ * UI labels (see `shared/utils/sessionLabels.ts`) are:
  *
  *   manual → "Build"          — everything runs manually; back-and-forth with the agent
  *   review → "Build and Review" — auto-run reviewer + checks after every turn; stop at ready_to_push
  *   push   → "Build and Push"   — auto build/review/test, then auto-push when gates pass (no GH auto-merge)
  *   merge  → "Auto Merge"          — auto build/review/test/push, enable GitHub native auto-merge if available
  */
-export const FINALIZE_AUTOMATION_LEVELS = ['manual', 'review', 'push', 'merge'] as const;
+import {
+  FINALIZE_AUTOMATION_LABELS,
+  FINALIZE_AUTOMATION_LEVELS,
+  finalizeAutomationLabel,
+  isFinalizeAutomationLevel,
+  type FinalizeAutomationLevel,
+} from '../../shared/utils/sessionLabels.js';
 
-export type FinalizeAutomationLevel = (typeof FINALIZE_AUTOMATION_LEVELS)[number];
+export { FINALIZE_AUTOMATION_LEVELS, finalizeAutomationLabel };
+export type { FinalizeAutomationLevel };
 
 /**
  * Default for board-assign and autonomous-dispatch sessions. Assigned cards
@@ -31,10 +38,7 @@ export function assignedFinalizeAutomationLevel(
 }
 
 export function parseFinalizeAutomation(raw: string | null | undefined): FinalizeAutomationLevel {
-  if (raw && (FINALIZE_AUTOMATION_LEVELS as readonly string[]).includes(raw)) {
-    return raw as FinalizeAutomationLevel;
-  }
-  return 'manual';
+  return isFinalizeAutomationLevel(raw) ? raw : 'manual';
 }
 
 export function resolveSessionFinalizeAutomation(
@@ -60,24 +64,8 @@ export function allowsUngatedHumanPush(level: FinalizeAutomationLevel): boolean 
   return level === 'manual';
 }
 
-export const UNGATED_PUSH_REQUIRES_MANUAL_MESSAGE =
-  'Pushing without Finalize is only available in Build sessions. Run Finalize, or switch this session to Build to push anyway.';
+export const UNGATED_PUSH_REQUIRES_MANUAL_MESSAGE = `Pushing without Finalize is only available in ${FINALIZE_AUTOMATION_LABELS.manual} sessions. Run Finalize, or switch this session to ${FINALIZE_AUTOMATION_LABELS.manual} to push anyway.`;
 
 export function shouldEnableAutoMergeForAutomation(level: FinalizeAutomationLevel): boolean {
   return level === 'merge';
-}
-
-export function finalizeAutomationLabel(level: FinalizeAutomationLevel): string {
-  switch (level) {
-    case 'manual':
-      return 'Build';
-    case 'review':
-      return 'Build and Review';
-    case 'push':
-      return 'Build and Push';
-    case 'merge':
-      return 'Auto Merge';
-    default:
-      return 'Build';
-  }
 }

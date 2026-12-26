@@ -14,6 +14,7 @@ import {
   SESSION_CONTROL_OPTIONS,
   sessionControlValueForProject,
   finalizeAutomationFromSession,
+  finalizeAutomationLabel,
 } from '../../utils/finalizeAutomation';
 
 type Session = {
@@ -177,7 +178,8 @@ function SessionStatus(
     automation: finalizeAutomationFromSession(session),
   });
   const mode =
-    SESSION_CONTROL_OPTIONS.find((option) => option.value === modeValue)?.label ?? 'Build';
+    SESSION_CONTROL_OPTIONS.find((option) => option.value === modeValue)?.label ??
+    finalizeAutomationLabel(modeValue);
   const engine =
     (
       {

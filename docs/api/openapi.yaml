@@ -32720,7 +32720,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
         "409":
-          description: "The calling session is in Build mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic."
+          description: "The calling session is in Chat mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic."
           content:
             application/json:
               schema:

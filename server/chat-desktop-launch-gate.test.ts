@@ -404,6 +404,7 @@ describe('desktop-run turns and mode changes', () => {
   it('sends the mode on the frame, untagged, to an app that tags it itself', async () => {
     const t = setup(['turn-access', 'turn-mode']);
     t.stmts.updateSessionMode.run('consult', t.sessionId);
+    t.stmts.updateSessionFinalizeAutomation.run('push', t.sessionId);
     const run = t.handleChat(t.ws as never, {
       type: 'chat',
       agentId: t.agentId,
@@ -418,6 +419,7 @@ describe('desktop-run turns and mode changes', () => {
       { type: 'turn' }
     >;
     expect(turn.sessionMode).toBe('consult');
+    expect(turn.finalizeAutomation).toBe('push');
     expect(turn.message).not.toContain('this turn runs in');
     registration!.handleFrame({ type: 'turn-done', turnId: turn.turnId, sessionId: t.sessionId });
     await run;

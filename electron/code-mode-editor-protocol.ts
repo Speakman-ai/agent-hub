@@ -4,6 +4,13 @@ import type {
   CommitFiles,
   SessionCommit,
 } from '../shared/utils/sessionChangesModel.js';
+import {
+  FINALIZE_AUTOMATION_LABELS,
+  FINALIZE_AUTOMATION_LEVELS,
+  finalizeAutomationLabel,
+  isFinalizeAutomationLevel,
+  type FinalizeAutomationLevel,
+} from '../shared/utils/sessionLabels.js';
 /**
  * Messages between the bundled Agent Hub editor extension and Electron main.
  *
@@ -19,8 +26,8 @@ import type {
  * response open, reconnecting with backoff. Each `data:` line is one
  * EditorBridgeEvent as JSON.
  *
- * This file is bundled into the extension and has no runtime dependencies.
- * Shared type-only imports are erased during the build.
+ * This file is bundled into the extension, so it imports only dependency-free
+ * shared modules.
  */
 
 /** Env vars the runtime passes to code-server. Only names with this prefix are accepted. */
@@ -240,8 +247,8 @@ const COMMIT_RE = /^[0-9a-f]{7,64}$/;
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 
 /** The session's Finalize automation levels, in the order the Hub lists them. */
-export const FINALIZE_LEVELS = ['manual', 'review', 'push', 'merge'] as const;
-export type FinalizeLevel = (typeof FINALIZE_LEVELS)[number];
+export const FINALIZE_LEVELS = FINALIZE_AUTOMATION_LEVELS;
+export type FinalizeLevel = FinalizeAutomationLevel;
 
 /** The labels and descriptions the Hub's level picker shows. */
 export const FINALIZE_LEVEL_OPTIONS: ReadonlyArray<{
@@ -249,30 +256,34 @@ export const FINALIZE_LEVEL_OPTIONS: ReadonlyArray<{
   label: string;
   description: string;
 }> = [
-  { level: 'manual', label: 'Build', description: 'Review and checks run; you push.' },
+  {
+    level: 'manual',
+    label: FINALIZE_AUTOMATION_LABELS.manual,
+    description: 'Review and checks run; you push.',
+  },
   {
     level: 'review',
-    label: 'Build and Review',
+    label: FINALIZE_AUTOMATION_LABELS.review,
     description: 'Tests and a review run after every turn; you push.',
   },
   {
     level: 'push',
-    label: 'Build and Push',
+    label: FINALIZE_AUTOMATION_LABELS.push,
     description: 'Review, checks, then push and open a pull request. No merge.',
   },
   {
     level: 'merge',
-    label: 'Auto Merge',
+    label: FINALIZE_AUTOMATION_LABELS.merge,
     description: 'Review, checks, push, and merge when everything passes.',
   },
 ];
 
 export function isFinalizeLevel(value: unknown): value is FinalizeLevel {
-  return FINALIZE_LEVELS.includes(value as FinalizeLevel);
+  return isFinalizeAutomationLevel(value);
 }
 
 export function finalizeLevelLabel(level: string | null | undefined): string {
-  return FINALIZE_LEVEL_OPTIONS.find((o) => o.level === level)?.label ?? 'Build';
+  return finalizeAutomationLabel(level);
 }
 
 /** What the Hub said when it accepted a start or cancel. */

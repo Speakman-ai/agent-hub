@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { describe, it, expect } from 'vitest';
+import { FINALIZE_AUTOMATION_LABELS, SESSION_MODE_LABELS } from '@shared/utils/sessionLabels';
 import {
   FINALIZE_AUTOMATION_LEVELS,
   parseFinalizeAutomation,
@@ -240,5 +241,18 @@ describe('No Guardrails session control', () => {
         'push',
       ),
     ).toEqual({ session_mode: 'chat', finalize_automation: 'push' });
+  });
+});
+
+describe('shared label source', () => {
+  it('names every picker option from the shared session labels', () => {
+    const shared: Record<string, string> = {
+      ...SESSION_MODE_LABELS,
+      ...FINALIZE_AUTOMATION_LABELS,
+    };
+    for (const option of SESSION_CONTROL_OPTIONS) {
+      expect(option.label).toBe(shared[option.value]);
+      expect(sessionControlLabel(option.value)).toBe(shared[option.value]);
+    }
   });
 });

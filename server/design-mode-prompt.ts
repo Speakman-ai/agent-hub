@@ -318,7 +318,7 @@ export function buildDesignModePreamble(opts: DesignModePreambleOpts): string {
         '',
         'This session is in **Design mode**, but it has no isolated git worktree.',
         `Design mode writes artifacts under \`${subdir}/\` in the session worktree so`,
-        'they carry over to Build mode; without a worktree those files would land in',
+        'they carry over to a Build level; without a worktree those files would land in',
         'the shared project checkout and pollute it, so **design mode is inactive for',
         'this session**.',
         '',
@@ -360,7 +360,7 @@ export function buildDesignModePreamble(opts: DesignModePreambleOpts): string {
         '  point.',
         '',
         `Design artifacts must live under \`${subdir}/\` in this worktree so the live`,
-        'canvas can render them and Build mode inherits them — do not write them',
+        'canvas can render them and a Build level inherits them — do not write them',
         'elsewhere.',
       ].join('\n'),
     );
@@ -387,7 +387,7 @@ export function buildDesignModePreamble(opts: DesignModePreambleOpts): string {
       '',
       `- Canonical entry point: \`${subdir}/index.html\`. The live canvas renders this file.`,
       `- Write every design file under \`${subdir}/\` so it is both renderable now and`,
-      '  naturally present when you flip this session to Build mode (same worktree).',
+      '  naturally present when you flip this session to a Build level (same worktree).',
       '- This is a normal session: commit, test, and Finalize work exactly as usual.',
     ].join('\n'),
   );

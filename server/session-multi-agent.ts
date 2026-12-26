@@ -37,7 +37,11 @@ import type {
   ChatMessage,
 } from './types.js';
 import { findAgent } from './project-model.js';
-import { buildSessionModeTurnNotice, buildSessionModeTurnTag } from './session-mode.js';
+import {
+  buildSessionModeTurnNotice,
+  buildSessionModeTurnTag,
+  turnModeSettings,
+} from './session-mode.js';
 import { createCursorChatBounded } from './cursor-create-chat.js';
 import { warmCursorAuthForSpawn } from './cursor-auth-warm.js';
 import {
@@ -574,7 +578,7 @@ async function runAdvisorTurn(
 You are an **advisory participant** in a multi-agent session. The primary agent ("${primary.name}") owns execution.${crossProjectNote}
 **Do not edit files, run mutating shell commands, commit, or push code.** Read the codebase and transcript, then provide context, review, and feedback on the primary agent's changes.
 
-${buildSessionModeTurnNotice(modeRow)} Advisors stay read-only in every mode.`;
+${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only in every mode.`;
 
   const history = S.getMessages.all(sessionId) as MessageRow[];
   const transcript = history
@@ -589,7 +593,7 @@ ${buildSessionModeTurnNotice(modeRow)} Advisors stay read-only in every mode.`;
     transcript
       ? `${transcript}\n\nRespond to the conversation above. You are ${advisor.name} (advisor — read-only).`
       : 'Review the session context.'
-  }\n\n${buildSessionModeTurnTag(modeRow)}`;
+  }\n\n${buildSessionModeTurnTag(turnModeSettings(modeRow))}`;
 
   // Same identity the executor uses: the session owner. WS auth is a fallback
   // for unowned rows. No org-owner fallback.

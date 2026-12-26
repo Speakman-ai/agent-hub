@@ -2,8 +2,9 @@
  * Consult session mode — sessions that answer questions and mutate Agent Hub
  * project surfaces (board, wiki, workflows, agents, skills, settings)
  * without code ship or Finalize. Available on both dev and workflow projects;
- * on dev projects, switch to a Build mode to edit code and run Finalize.
+ * on dev projects, switch to a Build level to edit code and run Finalize.
  */
+import { finalizeAutomationLevelList } from '../shared/utils/sessionLabels.js';
 import { isConsultBehaviorActive } from './session-mode.js';
 import type { Project } from './types.js';
 
@@ -99,7 +100,7 @@ export function buildConsultModePreamble(args: {
             '}',
             '```',
             '',
-            '`mode` is only your suggestion: Build (`manual`), Build and Review (`review`), Build and Push (`push`), or Auto Merge (`merge`). They can change it, then press Session forward. That button starts the session. Keep talking here. To check on it later, read the session or the board. Still no code edits, git ship, or Finalize from this chat.',
+            `\`mode\` is only your suggestion: ${finalizeAutomationLevelList()}. They can change it, then press Session forward. That button starts the session. Keep talking here. To check on it later, read the session or the board. Still no code edits, git ship, or Finalize from this chat.`,
           ].join('\n'),
     '',
   ].join('\n');

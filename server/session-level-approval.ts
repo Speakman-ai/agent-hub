@@ -25,7 +25,7 @@ import { isAgentCredentialRequest, type AuthenticatedRequest } from './auth.js';
 import { consumeApproval, findGrantedApproval } from './approvals-store.js';
 import { getSessionOwner } from './session-ownership.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from './kanban-caller-session.js';
-import { parseFinalizeAutomation } from './finalize/automation.js';
+import { finalizeAutomationLabel, parseFinalizeAutomation } from './finalize/automation.js';
 
 export type GatedLevel = 'push' | 'merge';
 export type LevelApprovalKind = 'set_level' | 'finalize';
@@ -48,8 +48,6 @@ export function levelApprovalAction(kind: LevelApprovalKind, level: GatedLevel):
   return SESSION_LEVEL_APPROVAL_ACTIONS[kind][level];
 }
 
-const LEVEL_LABEL: Record<GatedLevel, string> = { push: 'Build and Push', merge: 'Auto Merge' };
-
 export interface LevelApprovalRefusal {
   status: 403;
   body: { error: string; message: string; action: string; target: string };
@@ -65,8 +63,8 @@ function refusal(kind: LevelApprovalKind, level: GatedLevel, sessionId: string, 
   const action = levelApprovalAction(kind, level);
   const what =
     kind === 'set_level'
-      ? `Setting this session to ${LEVEL_LABEL[level]} (\`${level}\`)`
-      : `Starting Finalize on this session at ${LEVEL_LABEL[level]} (\`${level}\`)`;
+      ? `Setting this session to ${finalizeAutomationLabel(level)} (\`${level}\`)`
+      : `Starting Finalize on this session at ${finalizeAutomationLabel(level)} (\`${level}\`)`;
   return {
     ok: false as const,
     refusal: {
