@@ -1795,12 +1795,18 @@ describe('unpatched advisories (containment guards)', () => {
     },
     // Patched but incompatible. Twenty-two node-tar advisories (PAX header
     // parsing, symlink containment escapes, extraction deadlocks and DoS) are
-    // fixed only in tar 8, a rewrite to promises and web streams that drops
-    // callbacks, Node streams and the `sync` option. node-gyp (`^7.5.4`) and
-    // app-builder-lib (`^7.5.7`) call the 7.x stream API, so an override would
-    // install and then break native rebuilds and Electron packaging. Both
-    // only extract archives they download themselves (Node headers, Electron
-    // and builder binaries); no user-supplied tarball reaches either.
+    // fixed only in tar 8, which drops callbacks, Node streams and `sync`.
+    // app-builder-lib (`^7.5.7`) only uses the promise API with `file`, which
+    // still works on 8. The blocker is node-gyp 12 (`^7.5.4`), which pipes the
+    // Node headers download into `tar.extract()`; on 8 that throws "extract
+    // needs input or file" and native rebuilds fail. node-gyp 13.2 takes tar 8
+    // but needs Node ^22.22.2: our engines floor and .nvmrc are lower, and its
+    // undici 8 crashes on load under the Node 20 that the desktop installer and
+    // release workflows use. Once those move to Node 22.22.2+, overriding tar
+    // to ^8.0.2 and node-gyp to ^13.2.0 together clears this entry.
+    // Until then, both only extract archives they download themselves (Node
+    // headers, Electron and builder binaries); no user-supplied tarball reaches
+    // either.
     {
       workspace: 'root',
       pkg: 'tar',
@@ -1831,7 +1837,7 @@ describe('unpatched advisories (containment guards)', () => {
       vulnerableRange: '< 8.0.2',
       dependents: ['app-builder-lib', 'node-gyp'],
       flags: { dev: true },
-      why: 'the fixes are only on the tar 8 rewrite (promises/web streams, no callbacks or Node streams) and node-gyp / app-builder-lib declare ^7.5.x; dev-only extraction of archives those tools download themselves',
+      why: 'the fixes are only on tar 8, which breaks the node-gyp 12 header download, and node-gyp 13 needs Node ^22.22.2, above our supported floor and the Node 20 release workflows; dev-only extraction of archives those tools download themselves',
     },
     // Not affected in code. GHSA-rwwr-mcmf-whxp is exponential recursion in
     // plist's binary parser (`parseBinary`), fixed in 5.0.1. The advisory range
