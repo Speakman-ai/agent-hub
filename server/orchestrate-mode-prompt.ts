@@ -5,6 +5,7 @@
  * sessions the person starts from an `agenthub:forward` card. Those workers
  * show up on the parent's right rail.
  */
+import { finalizeAutomationLevelList } from '../shared/utils/sessionLabels.js';
 import { isOrchestrateModeActive } from './session-mode.js';
 import { devMarkedAgents } from './background-agent-session.js';
 import type { Agent, Project } from './types.js';
@@ -31,7 +32,7 @@ export function buildOrchestrateModePreamble(args: {
   const host = devs.find((agent) => agent.id === agentId) ?? devs[0];
   const modeLine = workflow
     ? 'This is a **workflow** project, so the card has no build levels: set `"mode": "consult"`.'
-    : 'Set `mode` to your suggestion — Build (`manual`), Build and Review (`review`), Build and Push (`push`), or Auto Merge (`merge`). They can change it before pressing Session forward. Do not ask the level with `agenthub:ask`.';
+    : `Set \`mode\` to your suggestion — ${finalizeAutomationLevelList()}. They can change it before pressing Session forward. Do not ask the level with \`agenthub:ask\`.`;
   const who = host
     ? [
         '### Who runs it',

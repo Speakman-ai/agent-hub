@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { FINALIZE_AUTOMATION_LABELS, SESSION_MODE_LABELS } from '@shared/utils/sessionLabels';
 import {
   FINALIZE_AUTOMATION_LEVELS,
   parseFinalizeAutomation,
@@ -411,5 +412,18 @@ describe('sessionControlOptionsForProject work-in-place', () => {
   it('keeps every ship level for a hosted dev project', () => {
     const values = sessionControlOptionsForProject({}, agent).map((o: any) => o.value);
     expect(values).toEqual(expect.arrayContaining(['manual', 'review', 'push', 'merge']));
+  });
+});
+
+describe('shared label source', () => {
+  it('names every picker option from the shared session labels', () => {
+    const shared: Record<string, string> = {
+      ...SESSION_MODE_LABELS,
+      ...FINALIZE_AUTOMATION_LABELS,
+    };
+    for (const option of SESSION_CONTROL_OPTIONS) {
+      expect(option.label).toBe(shared[option.value]);
+      expect(sessionControlLabel(option.value)).toBe(shared[option.value]);
+    }
   });
 });

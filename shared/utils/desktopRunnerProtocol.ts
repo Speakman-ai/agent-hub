@@ -18,6 +18,7 @@ import {
   type EngineStartFailure,
 } from './engineStartFailure.js';
 import { isReviewBranchName } from './reviewBranchName.js';
+import { isFinalizeAutomationLevel, type FinalizeAutomationLevel } from './sessionLabels.js';
 import {
   DEVTOOLS_ACTION_KINDS,
   type DevtoolsActionKind,
@@ -1095,6 +1096,8 @@ export interface HubTurnFrame {
    * runners that list `turn-mode`; older apps get the tag in `message`.
    */
   sessionMode?: string;
+  /** The Hub session's Finalize automation level, sent and stated with `sessionMode`. */
+  finalizeAutomation?: FinalizeAutomationLevel;
   /**
    * The Hub answers `site-policy` and `site-approval` for this session. A
    * Hub that does not set it is too old: the machine refuses devtools reads
@@ -2849,6 +2852,9 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(o.newConversation === true ? { newConversation: true } : {}),
         ...(typeof o.sessionMode === 'string' && /^[a-z][a-z-]{0,31}$/.test(o.sessionMode)
           ? { sessionMode: o.sessionMode }
+          : {}),
+        ...(isFinalizeAutomationLevel(o.finalizeAutomation)
+          ? { finalizeAutomation: o.finalizeAutomation }
           : {}),
         ...(typeof o.sessionName === 'string' && o.sessionName.trim()
           ? { sessionName: o.sessionName.trim().slice(0, SESSION_NAME_MAX) }

@@ -198,7 +198,7 @@ describe('Card/epic lead defaults', () => {
         name: `agent epic ${Date.now()}`,
         description: '',
         color: '#6366F1',
-        // A Build mode session needs the user's yes before it creates an epic.
+        // A Chat mode session needs the user's yes before it creates an epic.
         confirmedByUser: true,
       })
       .expect(200);

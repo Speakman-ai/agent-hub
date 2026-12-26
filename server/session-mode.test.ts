@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   sessionModeChanged,
   buildSessionModeTurnNotice,
+  buildSessionModeTurnTag,
+  turnModeSettings,
   SESSION_MODES,
   DEFAULT_SESSION_MODE,
   isSessionMode,
@@ -359,13 +361,34 @@ describe('sessionModeChanged', () => {
 
 describe('buildSessionModeTurnNotice', () => {
   it('names the current mode and tells the agent to check it every turn', () => {
-    const notice = buildSessionModeTurnNotice({ session_mode: 'consult' });
+    const notice = buildSessionModeTurnNotice(turnModeSettings({ session_mode: 'consult' }));
     expect(notice).toContain('**Consult** mode (`consult`)');
     expect(notice).toContain('every turn');
   });
 
-  it('reads unknown or missing modes as Build', () => {
-    expect(buildSessionModeTurnNotice({ session_mode: null })).toContain('**Build** mode (`chat`)');
+  it('reads unknown or missing modes as Chat', () => {
+    expect(buildSessionModeTurnNotice(turnModeSettings({ session_mode: null }))).toContain(
+      '**Chat** mode (`chat`)',
+    );
+  });
+
+  it.each([
+    ['manual', 'Build (`manual`)'],
+    ['review', 'Build and Review (`review`)'],
+    ['push', 'Build and Push (`push`)'],
+    ['merge', 'Auto Merge (`merge`)'],
+    [null, 'Build (`manual`)'],
+  ])('states the automation level stored as %s', (level, text) => {
+    const settings = turnModeSettings({ session_mode: 'chat', finalize_automation: level });
+    const expected = `this session's Finalize automation level is ${text}.`;
+    expect(buildSessionModeTurnNotice(settings)).toContain(expected);
+    expect(buildSessionModeTurnTag(settings)).toContain(expected);
+  });
+
+  it('leaves the level out when it is not known, instead of claiming manual', () => {
+    const tag = buildSessionModeTurnTag({ session_mode: 'chat', finalize_automation: undefined });
+    expect(tag).toContain('Chat mode (`chat`)');
+    expect(tag).not.toContain('automation level');
   });
 });
 

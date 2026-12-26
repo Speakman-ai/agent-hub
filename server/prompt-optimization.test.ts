@@ -617,7 +617,7 @@ describe('buildEnrichedPrompt — first message gating', () => {
     expect(planning).not.toContain('correction-to-check');
   });
 
-  it('tells Build mode sessions to ask before creating an epic', () => {
+  it('tells Chat mode sessions to ask before creating an epic', () => {
     const build = buildEnrichedPrompt(makeProject(), makeAgent(), {
       isFirstMessage: true,
       epicNeedsConfirmation: true,

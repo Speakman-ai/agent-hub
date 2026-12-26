@@ -1,8 +1,10 @@
+import { finalizeAutomationLevelList } from '../shared/utils/sessionLabels.js';
+
 /**
- * Session forward card guidance for ordinary (Build / chat) sessions.
+ * Session forward card guidance for ordinary (Chat mode) sessions.
  *
  * Hub, Consult and Orchestrate preambles already tell the model to start
- * another session through an `agenthub:forward` card. A plain Build session
+ * another session through an `agenthub:forward` card. A plain Chat mode session
  * got no such guidance, so "forward this" / "spin up a new session for X"
  * made the agent call the dispatch API itself, which
  * starts the session without the person ever seeing the card. Sent on every
@@ -17,7 +19,7 @@ export function buildSessionForwardGuidance(args: {
   const agentId = args.agentId || '<this agent id>';
   const modeLine = args.workflow
     ? 'This is a **workflow** project with no build levels, so set `"mode": "consult"`.'
-    : '`mode` is only your suggestion: Build (`manual`), Build and Review (`review`), Build and Push (`push`), or Auto Merge (`merge`). The person can change it on the card. Do not ask the level with `agenthub:ask`.';
+    : `\`mode\` is only your suggestion: ${finalizeAutomationLevelList()}. The person can change it on the card. Do not ask the level with \`agenthub:ask\`.`;
   return [
     '## Starting Another Session (Session forward card)',
     'When the user asks you to forward this session, spin up / start / open a new session, hand work to another session or agent, or split work off into its own session, do **not** call the sessions/forward API or start it any other way yourself. Write one short sentence, emit **one** fenced `agenthub:forward` block, and stop. Web, mobile and Electron render it as a Session forward card; the person reviews the prompt, picks the level, and presses **Session forward**, which starts the session as them.',

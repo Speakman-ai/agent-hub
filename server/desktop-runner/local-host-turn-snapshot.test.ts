@@ -127,7 +127,12 @@ describe('turn snapshots for Code mode', () => {
     const t = setup({ setSystemPrompt, setEngineSessionId });
     t.host.handleMessage({
       ...inbound,
-      frame: { ...turn, newConversation: true, sessionMode: 'consult' },
+      frame: {
+        ...turn,
+        newConversation: true,
+        sessionMode: 'consult',
+        finalizeAutomation: 'merge',
+      },
     });
     await vi.waitFor(() => expect(t.log).toContain('snapshot:start'));
     t.answer('start');
@@ -137,6 +142,7 @@ describe('turn snapshots for Code mode', () => {
     expect(setEngineSessionId).toHaveBeenCalledWith('s1', null);
     expect(setSystemPrompt).toHaveBeenCalledWith('s1', expect.any(String), null, {
       sessionMode: 'consult',
+      finalizeAutomation: 'merge',
       rules: null,
     });
 

@@ -303,7 +303,7 @@ describe('buildDesignModePreamble', () => {
       // No worktree/Build-handoff language, no worktree-unavailable message.
       expect(out).not.toContain('session worktree');
       expect(out).not.toContain('unavailable (no session worktree)');
-      expect(out).not.toContain('flip this session to Build mode');
+      expect(out).not.toContain('flip this session to a Build level');
     });
 
     it('lists current files from the store root (no design/ subdir)', () => {

@@ -1,32 +1,39 @@
-export const FINALIZE_AUTOMATION_LEVELS = ['manual', 'review', 'push', 'merge'];
+import {
+  FINALIZE_AUTOMATION_LABELS,
+  FINALIZE_AUTOMATION_LEVELS,
+  SESSION_MODE_LABELS,
+  finalizeAutomationLabel as sharedFinalizeAutomationLabel,
+  isFinalizeAutomationLevel,
+} from '@shared/utils/sessionLabels';
+
+export { FINALIZE_AUTOMATION_LEVELS };
 
 export const FINALIZE_AUTOMATION_OPTIONS = [
   {
     value: 'manual',
-    label: 'Build',
+    label: FINALIZE_AUTOMATION_LABELS.manual,
     description:
       'Everything runs manually — keep a back-and-forth with the agent to build what you want',
   },
   {
     value: 'review',
-    label: 'Build and Review',
+    label: FINALIZE_AUTOMATION_LABELS.review,
     description: 'Tests and a review run after every turn; you push manually',
   },
   {
     value: 'push',
-    label: 'Build and Push',
+    label: FINALIZE_AUTOMATION_LABELS.push,
     description: 'Build, review, test, and push to GitHub — no auto-merge',
   },
   {
     value: 'merge',
-    label: 'Auto Merge',
+    label: FINALIZE_AUTOMATION_LABELS.merge,
     description: 'Build, review, test, push, and enable GitHub auto-merge if available',
   },
 ];
 
 export function parseFinalizeAutomation(value: any) {
-  if (value && FINALIZE_AUTOMATION_LEVELS.includes(value)) return value;
-  return 'manual';
+  return isFinalizeAutomationLevel(value) ? value : 'manual';
 }
 
 export function finalizeAutomationFromSession(session: any) {
@@ -39,45 +46,45 @@ export function sessionAllowsUngatedPush(session: any): boolean {
 }
 
 export function finalizeAutomationLabel(value: any) {
-  return FINALIZE_AUTOMATION_OPTIONS.find((o: any) => o.value === value)?.label ?? 'Build';
+  return sharedFinalizeAutomationLabel(value);
 }
 
 export const DESIGN_AUTOMATION_OPTION = {
   value: 'design',
-  label: 'Design',
+  label: SESSION_MODE_LABELS.design,
   description: 'Iterate on a live canvas with the app as context — nothing ships',
 } as Record<string, any>;
 
 export const SCOPING_AUTOMATION_OPTION = {
   value: 'scoping',
-  label: 'Epic mode',
+  label: SESSION_MODE_LABELS.scoping,
   description:
     'Plan an epic in this session. Planning on scopes tickets; turning planning off starts the epic here',
 } as Record<string, any>;
 
 export const SKILL_BUILDER_AUTOMATION_OPTION = {
   value: 'skill-builder',
-  label: 'Skill Builder',
+  label: SESSION_MODE_LABELS['skill-builder'],
   description: 'Author or refine project skills conversationally — nothing ships',
 } as Record<string, any>;
 
 export const CONSULT_AUTOMATION_OPTION = {
   value: 'consult',
-  label: 'Consult',
+  label: SESSION_MODE_LABELS.consult,
   description:
     'Answer questions and update Agent Hub project data — board, wiki, workflows — without code ship or Finalize',
 } as Record<string, any>;
 
 export const ORCHESTRATE_AUTOMATION_OPTION = {
   value: 'orchestrate',
-  label: 'Orchestrate',
+  label: SESSION_MODE_LABELS.orchestrate,
   description:
     'One chat that starts other sessions. Those sessions stay off the sidebar and show on the rail — nothing ships from this chat',
 } as Record<string, any>;
 
 export const NO_GUARDRAILS_AUTOMATION_OPTION = {
   value: 'no-guardrails',
-  label: 'No Guardrails',
+  label: SESSION_MODE_LABELS['no-guardrails'],
   description:
     'The agent can push and open PRs on its own at any point, for one-off builds and deploys',
 } as Record<string, any>;
@@ -184,7 +191,10 @@ export function sessionControlValue({ sessionMode, askMode, automation }: any = 
 }
 
 export function sessionControlLabel(value: any) {
-  return SESSION_CONTROL_OPTIONS.find((o: any) => o.value === value)?.label ?? 'Build';
+  return (
+    SESSION_CONTROL_OPTIONS.find((o: any) => o.value === value)?.label ??
+    finalizeAutomationLabel(value)
+  );
 }
 
 export function planSessionControlChange(current: any, target: any, options: any = {}) {

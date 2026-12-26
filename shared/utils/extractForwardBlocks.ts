@@ -17,6 +17,12 @@
  * closer. A block with no closer is left in the text (a partial stream).
  */
 
+import {
+  FINALIZE_AUTOMATION_LABELS,
+  SESSION_MODE_LABELS,
+  finalizeAutomationLabel,
+} from './sessionLabels.js';
+
 export const SESSION_FORWARD_MODES = ['manual', 'review', 'push', 'merge', 'consult'] as const;
 
 export type SessionForwardMode = (typeof SESSION_FORWARD_MODES)[number];
@@ -39,27 +45,27 @@ export const SESSION_FORWARD_MODE_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: 'manual',
-    label: 'Build',
+    label: FINALIZE_AUTOMATION_LABELS.manual,
     description: 'Stay in the loop with the agent and ship it yourself',
   },
   {
     value: 'review',
-    label: 'Build and Review',
+    label: FINALIZE_AUTOMATION_LABELS.review,
     description: 'Tests and a review run after every turn; you push',
   },
   {
     value: 'push',
-    label: 'Build and Push',
+    label: FINALIZE_AUTOMATION_LABELS.push,
     description: 'Build, review, test, and push — no auto-merge',
   },
   {
     value: 'merge',
-    label: 'Auto Merge',
+    label: FINALIZE_AUTOMATION_LABELS.merge,
     description: 'Build, review, test, push, and auto-merge when it is available',
   },
   {
     value: 'consult',
-    label: 'Consult',
+    label: SESSION_MODE_LABELS.consult,
     description: 'A chat on that workflow project; nothing is built or shipped',
   },
 ];
@@ -95,7 +101,10 @@ export interface ForwardExtractionResult {
 const OPENER_RE = /(?:```+|~~~+)[^\n]*agenthub:forward(?![\w:-])|<agenthub:forward>/gi;
 
 export function sessionForwardModeLabel(mode: string | null | undefined): string {
-  return SESSION_FORWARD_MODE_OPTIONS.find((option) => option.value === mode)?.label ?? 'Build';
+  return (
+    SESSION_FORWARD_MODE_OPTIONS.find((option) => option.value === mode)?.label ??
+    finalizeAutomationLabel(mode)
+  );
 }
 
 export function isSessionForwardMode(value: unknown): value is SessionForwardMode {

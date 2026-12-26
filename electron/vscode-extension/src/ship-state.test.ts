@@ -160,7 +160,7 @@ describe('extension ship state', () => {
 });
 
 describe('bundled protocol', () => {
-  it('bundles without runtime dependencies while allowing erased type imports', async () => {
+  it('bundles only itself and the shared labels, with no runtime dependencies', async () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const result = await build({
       entryPoints: [path.join(here, '..', '..', 'code-mode-editor-protocol.ts')],
@@ -171,8 +171,12 @@ describe('bundled protocol', () => {
       write: false,
       metafile: true,
     });
-    // A shared type must not add code to the bundle or an external runtime import.
-    expect(Object.keys(result.metafile.inputs)).toHaveLength(1);
+    // Other shared modules may only be imported as types, which add no code to the bundle.
+    expect(
+      Object.keys(result.metafile.inputs)
+        .map((file) => path.basename(file))
+        .sort(),
+    ).toEqual(['code-mode-editor-protocol.ts', 'sessionLabels.ts']);
     for (const output of Object.values(result.metafile.outputs)) {
       expect(output.imports).toEqual([]);
     }

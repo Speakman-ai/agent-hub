@@ -24,6 +24,13 @@
  * functions only here so they unit-test without a DB.
  */
 
+import { SESSION_MODE_LABELS } from '../shared/utils/sessionLabels.js';
+import {
+  finalizeAutomationLabel,
+  parseFinalizeAutomation,
+  resolveSessionFinalizeAutomation,
+} from './finalize/automation.js';
+
 /** Canonical, ordered list of session modes. Order is display order. */
 export const SESSION_MODES = [
   'chat',
@@ -401,21 +408,34 @@ export function sessionModeChanged(
   );
 }
 
-const SESSION_MODE_LABELS: Record<SessionMode, string> = {
-  chat: 'Build',
-  design: 'Design',
-  scoping: 'Epic mode',
-  'skill-builder': 'Skill Builder',
-  consult: 'Consult',
-  orchestrate: 'Orchestrate',
-  hub: 'Hub',
-  qa: 'QA',
-  'no-guardrails': 'No Guardrails',
-};
-
-/** Picker label for a stored mode value. Unknown values read as Build. */
+/** Label for a stored mode value. Unknown values read as `chat`. */
 export function sessionModeLabel(mode: string | null | undefined): string {
-  return SESSION_MODE_LABELS[normalizeSessionMode(mode)];
+  const labels: Record<SessionMode, string> = SESSION_MODE_LABELS;
+  return labels[normalizeSessionMode(mode)];
+}
+
+/** The session settings a turn is stamped with. */
+export interface TurnModeSettings {
+  session_mode?: string | null;
+  /** Undefined when this machine runs a Hub's session and the Hub did not send its level. */
+  finalize_automation: string | undefined;
+}
+
+/** The settings to stamp for a session whose row lives on this server. */
+export function turnModeSettings(row: {
+  session_mode?: string | null;
+  finalize_automation?: string | null;
+}): TurnModeSettings {
+  return {
+    session_mode: row.session_mode,
+    finalize_automation: resolveSessionFinalizeAutomation(row),
+  };
+}
+
+function automationLevelSentence(level: string | undefined): string {
+  if (level === undefined) return '';
+  const value = parseFinalizeAutomation(level);
+  return ` Separately from the mode, this session's Finalize automation level is ${finalizeAutomationLabel(value)} (\`${value}\`).`;
 }
 
 /**
@@ -424,20 +444,20 @@ export function sessionModeLabel(mode: string | null | undefined): string {
  * its history), so the agent is told which mode this turn runs in and that
  * it overrides older mode instructions.
  */
-export function buildSessionModeTurnNotice(session: { session_mode?: string | null }): string {
+export function buildSessionModeTurnNotice(session: TurnModeSettings): string {
   const mode = normalizeSessionMode(session.session_mode);
   return [
     '## Current session mode',
-    `This turn runs in **${sessionModeLabel(mode)}** mode (\`${mode}\`). Check this section at the start of every turn: the user can switch modes between turns, and the current mode's rules override instructions from earlier turns that ran in a different mode. Switching modes stops the run in progress, so a new turn always starts here.`,
+    `This turn runs in **${sessionModeLabel(mode)}** mode (\`${mode}\`). Check this section at the start of every turn: the user can switch modes between turns, and the current mode's rules override instructions from earlier turns that ran in a different mode. Switching modes stops the run in progress, so a new turn always starts here.${automationLevelSentence(session.finalize_automation)}`,
   ].join('\n');
 }
 
 /**
  * One line added to the user message of every turn. The system prompt is not
  * re-sent on a resumed CLI thread, so this is what tells the model the mode
- * on every turn, on every engine.
+ * and the automation level on every turn, on every engine.
  */
-export function buildSessionModeTurnTag(session: { session_mode?: string | null }): string {
+export function buildSessionModeTurnTag(session: TurnModeSettings): string {
   const mode = normalizeSessionMode(session.session_mode);
-  return `[Agent Hub: this turn runs in ${sessionModeLabel(mode)} mode (\`${mode}\`). Its rules override instructions from earlier turns in another mode.]`;
+  return `[Agent Hub: this turn runs in ${sessionModeLabel(mode)} mode (\`${mode}\`). Its rules override instructions from earlier turns in another mode.${automationLevelSentence(session.finalize_automation)}]`;
 }

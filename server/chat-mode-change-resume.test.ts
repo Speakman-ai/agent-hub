@@ -182,7 +182,7 @@ async function nextTurn(sessionId: string): Promise<{ sent: string; resumed: boo
 }
 
 const FULL_CONSULT_PROMPT = 'This turn runs in **Consult** mode';
-const FULL_BUILD_PROMPT = 'This turn runs in **Build** mode';
+const FULL_BUILD_PROMPT = 'This turn runs in **Chat** mode';
 
 function switchTo(sessionId: string, mode: string) {
   return request.put(`/api/sessions/${sessionId}/mode`).send({ mode }).expect(200);
@@ -193,8 +193,26 @@ describe('mode switches and the CLI conversation', () => {
     const turn = await nextTurn(resumedSession());
     expect(turn.resumed).toBe(true);
     expect(turn.sent).toContain('next step');
-    expect(turn.sent).toContain('this turn runs in Build mode (`chat`)');
+    expect(turn.sent).toContain('this turn runs in Chat mode (`chat`)');
     expect(turn.sent).not.toContain('## Current session mode');
+  });
+
+  it("states the session row's automation level on a resumed turn and in a new prompt", async () => {
+    const sessionId = resumedSession();
+    await request
+      .patch(`/api/sessions/${sessionId}`)
+      .send({ finalize_automation: 'merge' })
+      .expect(200);
+    const level = "this session's Finalize automation level is Auto Merge (`merge`)";
+    const resumed = await nextTurn(sessionId);
+    expect(resumed.resumed).toBe(true);
+    expect(resumed.sent).toContain(level);
+
+    getStmts().updateSessionEngineSessionId.run(null, sessionId);
+    const fresh = await nextTurn(sessionId);
+    expect(fresh.sent).toMatch(
+      /## Current session mode\n.*\*\*Chat\*\* mode.*level is Auto Merge \(`merge`\)/,
+    );
   });
 
   it('starts a new conversation with the new mode prompt after a switch', async () => {
@@ -412,11 +430,13 @@ describe('desktop app running a Hub turn', () => {
     const sessionId = resumedSession();
     setDesktopRunnerSystemPrompt(sessionId, 'HUB PROMPT FOR CONSULT', null, {
       sessionMode: 'consult',
+      finalizeAutomation: 'push',
     });
     try {
       const first = await nextTurn(sessionId);
       expect(first.sent).toContain('this turn runs in Consult mode (`consult`)');
-      expect(first.sent).not.toContain('Build mode');
+      expect(first.sent).not.toContain('Chat mode');
+      expect(first.sent).toContain('Finalize automation level is Build and Push (`push`)');
 
       // A ReAct follow-up the machine builds itself, while the Hub turn runs.
       const h = handler();
@@ -434,6 +454,7 @@ describe('desktop app running a Hub turn', () => {
       await vi.waitFor(() => expect(h.activeProcesses.size).toBe(0), { timeout: 10_000 });
       const followUp = `${spawns[index].join('\n')}\n${procs[index].stdinText}`;
       expect(followUp).toContain('this turn runs in Consult mode (`consult`)');
+      expect(followUp).toContain('Finalize automation level is Build and Push (`push`)');
     } finally {
       clearDesktopRunnerSystemPrompt(sessionId);
     }

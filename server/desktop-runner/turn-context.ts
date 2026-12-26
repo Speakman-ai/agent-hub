@@ -22,6 +22,9 @@ const hubPrompts = new Map<string, string>();
 // it, so every CLI message of the turn (ReAct follow-ups too) is tagged from
 // here. Held and cleared with the prompt.
 const hubModes = new Map<string, string>();
+// The Hub session's Finalize automation level, held with the mode. Absent when
+// the Hub is too old to send it; the local row's level is not the session's.
+const hubLevels = new Map<string, string>();
 // The Hub's inputs for this turn's rules (owner's personal rules, card text),
 // when it left the rules for this machine to resolve against its checkout.
 const hubRules = new Map<string, TurnRulesContext>();
@@ -37,13 +40,19 @@ export function setDesktopRunnerSystemPrompt(
   sessionId: string,
   prompt: string,
   access: DesktopTurnAccess | null = null,
-  opts: { sessionMode?: string | null; rules?: TurnRulesContext | null } = {},
+  opts: {
+    sessionMode?: string | null;
+    finalizeAutomation?: string | null;
+    rules?: TurnRulesContext | null;
+  } = {},
 ): void {
   hubPrompts.set(sessionId, prompt);
   if (opts.rules) hubRules.set(sessionId, opts.rules);
   else hubRules.delete(sessionId);
   if (opts.sessionMode) hubModes.set(sessionId, opts.sessionMode);
   else hubModes.delete(sessionId);
+  if (opts.finalizeAutomation) hubLevels.set(sessionId, opts.finalizeAutomation);
+  else hubLevels.delete(sessionId);
   if (access) hubAccess.set(sessionId, { ...access });
   else hubAccess.delete(sessionId);
   cloudRunSessions.add(sessionId);
@@ -68,9 +77,15 @@ export function desktopRunnerSessionModeFor(sessionId: string): string | undefin
   return hubModes.get(sessionId);
 }
 
+/** The Hub session's Finalize automation level for the running turn, when the Hub sent it. */
+export function desktopRunnerFinalizeAutomationFor(sessionId: string): string | undefined {
+  return hubLevels.get(sessionId);
+}
+
 export function clearDesktopRunnerSystemPrompt(sessionId: string): void {
   hubPrompts.delete(sessionId);
   hubModes.delete(sessionId);
+  hubLevels.delete(sessionId);
   hubAccess.delete(sessionId);
   hubRules.delete(sessionId);
 }

@@ -18,6 +18,7 @@ import {
   engineStartFailureMessage,
   sanitizeFailureText,
 } from '../../shared/utils/engineStartFailure.js';
+import type { FinalizeAutomationLevel } from '../../shared/utils/sessionLabels.js';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapGuestChatProcess, type ActiveChatProcess } from '../active-chat-process.js';
 import { takeReactChainCancelNotice } from '../react-chain-cancel.js';
@@ -125,6 +126,8 @@ export interface DesktopTurnArgs {
   access?: DesktopTurnAccess | null;
   /** Sent only to runners that list `turn-mode` (see the frame field). */
   sessionMode?: string;
+  /** Sent with `sessionMode`. */
+  finalizeAutomation?: FinalizeAutomationLevel;
   /**
    * The mode changed since the machine's last turn, so it must start a new CLI
    * conversation. Only an app with `turn-mode` does; an older one would resume
@@ -591,7 +594,10 @@ async function runDesktopRunnerTurnUnsignalled(
       ...(args.newConversation ? { newConversation: true } : {}),
       ...(args.sessionMode &&
       deps.registry.supports(args.ownerUserId, target.machineId, 'turn-mode')
-        ? { sessionMode: args.sessionMode }
+        ? {
+            sessionMode: args.sessionMode,
+            ...(args.finalizeAutomation ? { finalizeAutomation: args.finalizeAutomation } : {}),
+          }
         : {}),
       ...(args.automation && automationSourceKnown(deps, args, target, args.automation)
         ? { automation: args.automation }

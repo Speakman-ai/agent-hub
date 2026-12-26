@@ -1,9 +1,12 @@
 import {
+  FINALIZE_LEVEL_OPTIONS,
+  finalizeLevelLabel,
   SHIP_STATE_VERSION,
   type ShipJob,
   type ShipRun,
   type ShipState,
 } from '../../code-mode-editor-protocol.js';
+import { FINALIZE_AUTOMATION_LABELS } from '../../../shared/utils/sessionLabels.js';
 import { memento } from '../test/vscode-mock.js';
 import {
   createRunNotifier,
@@ -670,5 +673,14 @@ describe('a diff-only review in the Finalize status', () => {
     const view = finalizeStatus(approved());
     expect(view.text).toBe('$(check) Finalize: approved on Ana Mac');
     expect(view.tooltip).not.toContain('Diff-only');
+  });
+});
+
+describe('level names', () => {
+  it('come from the shared session labels', () => {
+    for (const [level, label] of Object.entries(FINALIZE_AUTOMATION_LABELS)) {
+      expect(finalizeLevelLabel(level)).toBe(label);
+      expect(FINALIZE_LEVEL_OPTIONS.find((o) => o.level === level)?.label).toBe(label);
+    }
   });
 });

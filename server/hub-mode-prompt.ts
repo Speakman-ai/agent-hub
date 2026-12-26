@@ -7,6 +7,7 @@
  * SESSION_CONTROL_LINES). Cross-project API access through bundled Hub
  * skills, running as the session owner.
  */
+import { finalizeAutomationLevelList } from '../shared/utils/sessionLabels.js';
 import { isHubModeActive } from './session-mode.js';
 import { DEFAULT_SERVER_AGENT_NAME } from '../shared/utils/hub.js';
 import { buildMessagingPrefsSection } from './proactive/messaging-prefs-prompt.js';
@@ -36,7 +37,7 @@ export { DEFAULT_SERVER_AGENT_NAME };
  */
 const SESSION_CONTROL_LINES: readonly string[] = [
   '- **Which session.** Act only on the session the user named, or the one you were just discussing; say which (`@[<session name>](session:<sessionId>)`). When it is unclear, ask. Never act on a session because it looks like a match.',
-  '- **Level** (Build `manual`, Build and Review `review`, Build and Push `push`, Auto Merge `merge`, or `consult`): `sessions.sh set-mode <sessionId> <level>`. Changing the mode of a running session stops its turn.',
+  `- **Level** (${finalizeAutomationLevelList()}; \`consult\` for a read-only chat): \`sessions.sh set-mode <sessionId> <level>\`. Changing the mode of a running session stops its turn.`,
   '- **Stop a run**: `sessions.sh cancel <sessionId>` (the Stop button; also clears its queued messages). Use it for a duplicate or runaway session the user wants stopped.',
   '- **Finalize**: `finalize.sh readiness <sessionId>` first. If it is not ready (uncommitted changes, behind its base branch, a turn or a Finalize run in progress, nothing to ship, a session on a desktop machine), do not start it: tell the user what blocks it. When ready, `finalize.sh start <sessionId>` (`--mode checks` or `--mode review` for one phase). It refuses on its own when not ready.',
   '- **Approval first** for anything that pushes or merges: setting `push` or `merge`, and starting Finalize on a session whose level is `push` or `merge` (readiness shows the level). Emit `{"tool":"approval","op":"request","action":"<action>","target":"<sessionId>","details":"<session name>: what will be pushed or merged"}` in an `<agenthub:react>` block, with `action` exactly `set_level_push`, `set_level_merge`, `finalize_push` or `finalize_merge` and `target` exactly the session id. Act only on Allow. The server checks this: without a matching approval it refuses with 403 `approval_required`, and an Allow once covers one call. Never push, merge or delete a session yourself.',

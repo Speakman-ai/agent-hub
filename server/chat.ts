@@ -14,6 +14,7 @@ import type { TurnRulesContext } from '../shared/utils/desktopRunnerProtocol.js'
 import {
   desktopRunnerRulesFor,
   desktopRunnerSystemPromptFor,
+  desktopRunnerFinalizeAutomationFor,
   desktopRunnerSessionModeFor,
   desktopRunnerTurnAccessFor,
   desktopRunnerWorktreeFor,
@@ -103,6 +104,7 @@ import type { ChildProcess } from 'child_process';
 import { readFileSync, existsSync, mkdirSync, copyFileSync } from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
+import { resolveSessionFinalizeAutomation } from './finalize/automation.js';
 import { getDb, stmts as _stmts } from './db.js';
 import {
   recordContextTurn,
@@ -345,6 +347,7 @@ import {
   resolveCliWorkspaceAccess,
   buildSessionModeTurnNotice,
   buildSessionModeTurnTag,
+  turnModeSettings,
   normalizeSessionMode,
 } from './session-mode.js';
 import {
@@ -724,7 +727,7 @@ interface BuildEnrichedPromptOptions {
    */
   planningOnly?: boolean;
   /**
-   * Build mode session: tell the agent to ask before creating an epic. The
+   * Chat mode session: tell the agent to ask before creating an epic. The
    * epic create route refuses these sessions without `confirmedByUser`.
    */
   epicNeedsConfirmation?: boolean;
@@ -4799,7 +4802,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         })}`;
       }
 
-      enrichedPrompt += `\n\n${buildSessionModeTurnNotice(session!)}`;
+      enrichedPrompt += `\n\n${buildSessionModeTurnNotice(turnModeSettings(session!))}`;
       // The system prompt is skipped on resumed CLI threads, so the mode also
       // rides on every CLI message, tagged where the CLI runs:
       // - a Hub turn sent to a desktop app that takes `turn-mode` is tagged
@@ -4818,9 +4821,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           'turn-mode',
         );
       if (hubModeHere !== undefined) {
-        cliContent = `${cliContent}\n\n${buildSessionModeTurnTag({ session_mode: hubModeHere })}`;
+        cliContent = `${cliContent}\n\n${buildSessionModeTurnTag({
+          session_mode: hubModeHere,
+          finalize_automation: desktopRunnerFinalizeAutomationFor(sessionId),
+        })}`;
       } else if (!runningHubTurnHere && !machineTagsIt) {
-        cliContent = `${cliContent}\n\n${buildSessionModeTurnTag(session!)}`;
+        cliContent = `${cliContent}\n\n${buildSessionModeTurnTag(turnModeSettings(session!))}`;
       }
       // Messages a Stop held back from the queue ride the next turn the user
       // starts, with their attachments. Their flag clears once the CLI has the
@@ -5102,6 +5108,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 }
               : {}),
             sessionMode: normalizeSessionMode(session!.session_mode),
+            finalizeAutomation: resolveSessionFinalizeAutomation(session),
             cliSessionId: session!.engine_session_id || null,
             // A new worktree on the machine starts from the PR target, as a
             // Hub worktree does.
