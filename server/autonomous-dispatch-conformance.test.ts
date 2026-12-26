@@ -163,6 +163,7 @@ const manager: EpicManagerPort = {
   },
   isOffered: (cardId) => current().offers.includes(cardId),
   isHeld: () => false,
+  isAwaitingDecision: () => false,
   isAtRetryCap: () => false,
   noteWorkerStarted: () => {},
   handOver: () => false,

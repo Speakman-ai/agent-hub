@@ -966,6 +966,316 @@ describe('EpicManager ready offers', () => {
   });
 });
 
+describe('EpicManager waiting on a decision', () => {
+  /** The manager's reply, stored the way the chat handler stores it. */
+  function reply(h: Harness, opts: { asks?: boolean; forwards?: string } = {}): void {
+    const id = opts.forwards
+      ? plantUnstartedForward(h.managerId!, opts.forwards)
+      : (() => {
+          const messageId = uuidv4();
+          getStmts().addMessage.run(
+            messageId,
+            h.managerId,
+            'assistant',
+            'reply',
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+          );
+          return messageId;
+        })();
+    if (opts.asks) {
+      getDb()
+        .prepare('UPDATE messages SET metadata = ? WHERE id = ?')
+        .run(JSON.stringify({ awaitingUserInput: true, awaitingUserInputKinds: ['ask'] }), id);
+    }
+    h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: h.managerId });
+  }
+
+  function personSays(h: Harness, content: string): void {
+    getStmts().addMessage.run(
+      uuidv4(),
+      h.managerId,
+      'user',
+      content,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    );
+    h.manager.notePersonMessage(h.managerId!);
+  }
+
+  /** What the tick does: offers cards that are not already offered or waiting. */
+  function tick(h: Harness, ...cards: KanbanCardRow[]): void {
+    const ready = cards
+      .filter((c) => !h.manager.isOffered(c.id) && !h.manager.isAwaitingDecision(c.id))
+      .map((card) => ({ card, agentId: 'dev-1', phaseId: card.phase_id ?? null }));
+    if (!ready.length) return;
+    h.manager.offerReady({
+      projectId: h.projectId,
+      epic: h.epic(),
+      phase: null,
+      ready,
+      ownerUserId: OWNER,
+    });
+  }
+
+  function offerCount(cardId: string): number | undefined {
+    return (
+      getDb()
+        .prepare('SELECT offer_count FROM epic_manager_offers WHERE card_id = ?')
+        .get(cardId) as { offer_count: number } | undefined
+    )?.offer_count;
+  }
+
+  function wakes(h: Harness): string[] {
+    return h.dispatchChat.mock.calls.map((c) => (c[0] as { content: string }).content);
+  }
+
+  function addPhase(h: Harness, ...cards: KanbanCardRow[]): string {
+    const phaseId = uuidv4();
+    getDb()
+      .prepare(
+        "INSERT INTO kanban_phases (id, epic_id, board_id, name, position) VALUES (?, ?, ?, 'P5', 0)",
+      )
+      .run(phaseId, h.epic().id, h.epic().board_id);
+    for (const card of cards) {
+      getDb().prepare('UPDATE kanban_cards SET phase_id = ? WHERE id = ?').run(phaseId, card.id);
+    }
+    return phaseId;
+  }
+
+  it('an unanswered ask stops offers for the card it declined, however long it stays open', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Phase 5 contract');
+    tick(h, card);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    reply(h, { asks: true });
+
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(true);
+    expect(h.manager.liveOffers(h.epic().id)).toEqual([]);
+    for (let i = 0; i < EPIC_MANAGER_MAX_UNUSED_OFFERS + 2; i++) {
+      h.now.value += 31 * 60_000;
+      tick(h, card);
+      h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+      await h.runTimers();
+    }
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(offerCount(card.id)).toBe(0);
+    expect(h.persistSystemMessage).not.toHaveBeenCalled();
+    // Not a refusal: a start the person asks for still goes through.
+    expect(h.manager.isHeld(card.id)).toBe(false);
+  });
+
+  it('holds the declined card when the turn ends before the wake delivery settles', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Declined in flight');
+    let release: () => void = () => {};
+    h.dispatchChat.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    tick(h, card);
+    await h.runTimers();
+    reply(h, { asks: true });
+    release();
+    await h.runTimers();
+
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(true);
+    expect(h.manager.isOffered(card.id)).toBe(false);
+  });
+
+  it('keeps offering other cards, and a wake for them does not count as the answer', async () => {
+    const h = setup();
+    await briefed(h);
+    const held = h.card('Held');
+    tick(h, held);
+    await h.runTimers();
+    reply(h, { asks: true });
+
+    const other = h.card('Other');
+    tick(h, held, other);
+    await h.runTimers();
+    expect(wakes(h)).toHaveLength(2);
+    expect(wakes(h)[1]).toContain(other.id);
+    expect(wakes(h)[1]).not.toContain(held.id);
+
+    // The manager starts it and says nothing more about the question.
+    reply(h, { forwards: other.id });
+    expect(h.manager.isAwaitingDecision(other.id)).toBe(false);
+    expect(h.manager.isAwaitingDecision(held.id)).toBe(true);
+
+    // A card declined in prose while the question is still open waits too.
+    const third = h.card('Third');
+    tick(h, held, third);
+    await h.runTimers();
+    reply(h);
+    expect(h.manager.isAwaitingDecision(third.id)).toBe(true);
+  });
+
+  it('a card forwarded in the asking turn is not held', async () => {
+    const h = setup();
+    await briefed(h);
+    const started = h.card('Started');
+    const declined = h.card('Declined');
+    tick(h, started, declined);
+    await h.runTimers();
+    reply(h, { asks: true, forwards: started.id });
+    expect(h.manager.isAwaitingDecision(started.id)).toBe(false);
+    expect(h.manager.isAwaitingDecision(declined.id)).toBe(true);
+  });
+
+  it('a card still queued for the manager is not taken as declined', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const card = h.card('Not seen yet');
+    h.busy.add(manager.id);
+    tick(h, card);
+    await h.runTimers();
+    h.busy.delete(manager.id);
+    reply(h, { asks: true });
+    await h.runTimers();
+    expect(wakes(h)).toHaveLength(1);
+    expect(wakes(h)[0]).toContain(card.id);
+  });
+
+  it("offers resume with a clean count after the person's message", async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Phase 5 contract');
+    tick(h, card);
+    await h.runTimers();
+    reply(h, { asks: true });
+    h.now.value += 3 * 60 * 60_000;
+    h.requestReevaluation.mockClear();
+
+    personSays(h, 'Build it as planned');
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(false);
+    reply(h);
+    expect(h.requestReevaluation).toHaveBeenCalledWith(h.projectId);
+    tick(h, card);
+    await h.runTimers();
+    expect(wakes(h)).toHaveLength(2);
+    expect(wakes(h)[1]).toContain('### Ready to start');
+    expect(wakes(h)[1]).toContain(card.id);
+    expect(offerCount(card.id)).toBe(0);
+  });
+
+  it('asking again after the person asks what the question was keeps the card held', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const card = h.card('Phase 5 contract');
+    tick(h, card);
+    await h.runTimers();
+    reply(h, { asks: true });
+
+    personSays(h, "What's the question?");
+    h.busy.add(manager.id);
+    // A tick lands mid-turn: the card is queued behind the manager's reply.
+    tick(h, card);
+    await h.runTimers();
+    h.busy.delete(manager.id);
+    reply(h, { asks: true });
+    await h.runTimers();
+
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(true);
+    expect(wakes(h)).toHaveLength(1);
+  });
+
+  it('an unrelated new question does not re-hold a phase the manager just started on', async () => {
+    const h = setup();
+    await briefed(h);
+    const first = h.card('First');
+    const second = h.card('Second');
+    const phaseId = addPhase(h, first, second);
+    h.manager.hold(h.epic().id, { phaseId }, 'Build phase 5?');
+    reply(h);
+    personSays(h, 'Yes, build it');
+    reply(h, { asks: true, forwards: first.id });
+    expect(h.manager.isAwaitingDecision(second.id)).toBe(false);
+  });
+
+  it('an explicit phase hold covers its cards until the person speaks, with no ask', async () => {
+    const h = setup();
+    await briefed(h);
+    const inPhase = h.card('In phase');
+    const later = h.card('Later in phase');
+    const outside = h.card('Outside');
+    const phaseId = addPhase(h, inPhase, later);
+    tick(h, inPhase);
+    await h.runTimers();
+    const hold = h.manager.hold(h.epic().id, { phaseId }, 'Build phase 5 or set it aside?')!;
+    reply(h);
+
+    expect(h.manager.openHolds(h.epic().id)).toEqual([hold]);
+    expect(hold.question).toBe('Build phase 5 or set it aside?');
+    expect(h.manager.isOffered(inPhase.id)).toBe(false);
+    expect(h.manager.isAwaitingDecision(inPhase.id)).toBe(true);
+    expect(h.manager.isAwaitingDecision(later.id)).toBe(true);
+    expect(h.manager.isAwaitingDecision(outside.id)).toBe(false);
+
+    personSays(h, 'Go ahead');
+    expect(h.manager.isAwaitingDecision(inPhase.id)).toBe(false);
+    expect(h.manager.openHolds(h.epic().id)).toEqual([]);
+  });
+
+  it('a hold leaves its card out of a wake that was already queued', async () => {
+    const h = setup();
+    const manager = await briefed(h);
+    const held = h.card('Held');
+    const other = h.card('Other');
+    h.busy.add(manager.id);
+    tick(h, held, other);
+    await h.runTimers();
+    h.manager.hold(h.epic().id, { cardId: held.id }, 'Do we want this?');
+    h.busy.delete(manager.id);
+    reply(h);
+    await h.runTimers();
+    expect(wakes(h)).toHaveLength(1);
+    expect(wakes(h)[0]).toContain(other.id);
+    expect(wakes(h)[0]).not.toContain(held.id);
+  });
+
+  it('releasing a hold, starting its card, or pausing the epic ends it', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Held');
+    const epicId = h.epic().id;
+    const hold = () => h.manager.hold(epicId, { cardId: card.id }, 'Do we want this?')!;
+
+    expect(h.manager.releaseHold(epicId, hold().id)).toBe(true);
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(false);
+    hold();
+    h.manager.noteWorkerStarted(card.id, epicId);
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(false);
+    hold();
+    h.manager.pause(epicId);
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(false);
+  });
+
+  it('a hold left by a replaced manager does not bind its successor', async () => {
+    const h = setup();
+    await briefed(h);
+    const card = h.card('Held');
+    h.manager.hold(h.epic().id, { cardId: card.id }, 'Do we want this?');
+    linkManager(h.epic().id, 'New manager');
+    expect(h.manager.isAwaitingDecision(card.id)).toBe(false);
+  });
+});
+
 describe('EpicManager worker events', () => {
   function worker(h: Harness, manager: SessionRow, column = 'In Progress') {
     const card = h.card('Payment form', column);

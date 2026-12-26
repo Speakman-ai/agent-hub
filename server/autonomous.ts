@@ -494,6 +494,11 @@ export interface EpicManagerPort {
   isOffered(cardId: string): boolean;
   /** Held by the manager, at the retry cap, or reported stalled. */
   isHeld(cardId: string): boolean;
+  /**
+   * The manager is waiting on a person's decision about the card or its phase.
+   * Stops offers only; unlike `isHeld` it never refuses a start.
+   */
+  isAwaitingDecision(cardId: string): boolean;
   isAtRetryCap(cardId: string): boolean;
   noteWorkerStarted(cardId: string, epicId: string): void;
   /** An explicit kickoff by a different person makes the manager theirs. */
@@ -1571,7 +1576,12 @@ async function runAutonomousLoopInner(
   });
   if (machineGate && !machineGate.ok) {
     const waiting = eligible
-      .filter((card) => !manager.isOffered(card.id) && !cardStartRefusal(card, epic, todoColId))
+      .filter(
+        (card) =>
+          !manager.isOffered(card.id) &&
+          !manager.isAwaitingDecision(card.id) &&
+          !cardStartRefusal(card, epic, todoColId),
+      )
       .slice(0, offerSlots)
       .map((card) => card.id);
     noteEpicMachineWait(projectId, epic, waiting, machineGate);
@@ -1590,7 +1600,7 @@ async function runAutonomousLoopInner(
   const ready: ReadyCardOffer[] = [];
   for (const card of eligible) {
     if (ready.length >= readyLimit) break;
-    if (manager.isOffered(card.id)) continue;
+    if (manager.isOffered(card.id) || manager.isAwaitingDecision(card.id)) continue;
     const refusal = cardStartRefusal(card, epic, todoColId);
     if (refusal) {
       // A card back in To Do after its last allowed worker needs a person;

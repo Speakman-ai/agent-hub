@@ -315,6 +315,7 @@ import {
   EPIC_MANAGER_HOLD_LABEL,
   EPIC_MANAGER_MAX_WORKER_ATTEMPTS,
   EPIC_WORKER_NO_CODE_CLOSE_NOTE,
+  getEpicManager,
 } from './epic-manager.js';
 import { buildSessionForwardGuidance } from './session-forward-prompt.js';
 import { buildQaModePreamble } from './qa-mode-prompt.js';
@@ -4170,6 +4171,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           msg._epicManagerMessage ||
           msg._hubRelayWake,
       });
+
+      // A crash-resume replays the interrupted turn; nobody answered anything.
+      if (isRealUserTurn && !msg._autoResume) getEpicManager()?.notePersonMessage(sessionId);
 
       // Auto-rename while the title is still owned by the automatic title flow.
       // Manual/hook titles and human-named cards are not clobbered.

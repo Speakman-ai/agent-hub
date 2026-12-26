@@ -103,6 +103,22 @@ describe('board target selection in the agent-hub wrappers', () => {
     });
   });
 
+  it('epics.sh records, lists and releases an epic manager hold', async () => {
+    await withServer(ok, async (base, seen) => {
+      const env = { AGENT_HUB_URL: base, PROJECT_ID: 'p1' };
+      const question = 'Build "phase 5"?';
+      expect((await run('epics.sh', ['hold', 'e1', 'phase', 'ph1', question], env)).status).toBe(0);
+      expect((await run('epics.sh', ['holds', 'e1'], env)).status).toBe(0);
+      expect((await run('epics.sh', ['release', 'e1', 'h1'], env)).status).toBe(0);
+      expect((await run('epics.sh', ['hold', 'e1', 'column', 'x', question], env)).status).toBe(2);
+      expect(seen).toEqual([
+        'POST /api/projects/p1/board/epics/e1/holds',
+        'GET /api/projects/p1/board/epics/e1/holds',
+        'DELETE /api/projects/p1/board/epics/e1/holds/h1',
+      ]);
+    });
+  });
+
   it('sends notes.sh reads to the board target in a linked session and stays local otherwise', async () => {
     await withServer(
       () => ({ status: 200, body: [] }),

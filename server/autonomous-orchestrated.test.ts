@@ -115,6 +115,7 @@ function instantForwardManager(): EpicManagerPort & { offered: ReadyCardOffer[][
     withdrawOffer: () => {},
     isOffered: () => false,
     isHeld: () => false,
+    isAwaitingDecision: () => false,
     isAtRetryCap: () => false,
     noteWorkerStarted: () => {},
     handOver: () => false,
@@ -458,6 +459,7 @@ function recordingManager(overrides: Partial<Record<keyof EpicManagerPort, Mock>
     withdrawOffer: vi.fn(),
     isOffered: vi.fn(() => false),
     isHeld: vi.fn(() => false),
+    isAwaitingDecision: vi.fn(() => false),
     isAtRetryCap: vi.fn(() => false),
     noteWorkerStarted: vi.fn(),
     handOver: vi.fn(() => false),
@@ -538,6 +540,22 @@ describe('autonomous tick with an epic manager', () => {
     await runAutonomousLoop('proj-1');
 
     expect(manager.offerReady).not.toHaveBeenCalled();
+  });
+
+  it('gives the only slot to the next card while one waits on a decision', async () => {
+    const waiting = makeCard({ id: 'waiting' });
+    const next = makeCard({ id: 'next' });
+    const epic = { ...ACTIVE_EPIC, autonomous_max_concurrent: 1 } as KanbanEpicRow;
+    const { deps } = epicDeps([waiting, next], epic);
+    const manager = recordingManager({
+      isAwaitingDecision: vi.fn((id: string) => id === 'waiting'),
+    });
+    initAutonomous({ ...deps, epicManager: manager } as never);
+
+    await runAutonomousLoop('proj-1');
+
+    const ready = (manager.offerReady.mock.calls[0][0] as { ready: ReadyCardOffer[] }).ready;
+    expect(ready.map((r) => r.card.id)).toEqual(['next']);
   });
 
   it('skips cards the manager holds', async () => {
