@@ -34,6 +34,7 @@ import { generateLlmPrSummary } from './pr-summary-llm.js';
 import { PrePushHookError, resolvePrePushHook, runPrePushHook } from './pre-push-hook.js';
 import type { PrTitleHooks } from './pr-title-hooks.js';
 import { isLowSignalTitle, type TitleCompleter } from '../session-title.js';
+import { isTransientLocalError } from '../transient-local-error.js';
 import { redactCardDescriptionForGit } from '../pr-body-redaction.js';
 import type {
   PushAndCreatePrArgs,
@@ -96,7 +97,8 @@ const PUSH_TIMEOUT_MS = 5 * 60 * 1000;
  * `pre-push-rebase.ts` + `auto-git.ts buildPushArgs` pattern used by the
  * auto-commit pipeline.
  *
- * Returns `null` for a brand-new branch (empty `ls-remote`) or any `ls-remote`
+ * Throws when this machine could not run `ls-remote` at all. Returns `null` for
+ * a brand-new branch (empty `ls-remote`) or any other `ls-remote`
  * failure (network/auth) — callers then use an empty-expect lease
  * (`--force-with-lease=<branch>:`) so the push requires the remote ref to be
  * absent. A bare `--force-with-lease` is wrong here: a session checkout can
@@ -122,7 +124,10 @@ export async function resolveExpectedRemoteSha(
     const firstLine = stdout.split(/\r?\n/, 1)[0]?.trim() ?? '';
     const shaMatch = firstLine.match(/^([0-9a-f]{40,64})\s/i);
     return shaMatch ? shaMatch[1] : null;
-  } catch {
+  } catch (err) {
+    // The remote was never asked. Reading that as "no such branch" would turn
+    // a retryable failure into a rejected lease.
+    if (isTransientLocalError(err)) throw err;
     return null;
   }
 }

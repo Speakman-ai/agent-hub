@@ -93,4 +93,21 @@ describe('finalize push claim SQL', () => {
     expect(claim.changes).toBe(1);
     expect(statusOf('run-ready')).toBe('pushing');
   });
+
+  it('gives a claimed push back without touching the parked time, and only while pushing', () => {
+    seedRun({ id: 'run-ready', status: 'ready_to_push' });
+    getDb().prepare("UPDATE finalize_runs SET ended_at = 42 WHERE id = 'run-ready'").run();
+    getStmts().claimFinalizeRunPush.run('run-ready', 'sha-1');
+
+    expect(getStmts().returnFinalizeRunToReadyToPush.run('run-ready').changes).toBe(1);
+    expect(getStmts().getFinalizeRun.get('run-ready')).toMatchObject({
+      status: 'ready_to_push',
+      phase: null,
+      ended_at: 42,
+    });
+
+    seedRun({ id: 'run-cancelled', status: 'cancelled' });
+    expect(getStmts().returnFinalizeRunToReadyToPush.run('run-cancelled').changes).toBe(0);
+    expect(statusOf('run-cancelled')).toBe('cancelled');
+  });
 });

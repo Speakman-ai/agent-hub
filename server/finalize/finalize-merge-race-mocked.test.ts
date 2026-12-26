@@ -267,7 +267,7 @@ describe('Finalize push racing a sibling merge (git mocked)', () => {
 
     expect(headPushRefusal(stmts, w.project.id, A)).toBeNull();
     expect(headPushRefusal(stmts, w.project.id, B)).toBe(
-      `no Finalize push of ${B.slice(0, 12)} is on record; merge it by hand`,
+      `no Finalize push of ${B.slice(0, 12)} is on record`,
     );
   });
 });

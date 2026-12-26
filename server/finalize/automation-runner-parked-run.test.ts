@@ -51,6 +51,7 @@ import {
   maybeAutoStartFinalizeForSession,
   setFinalizeAutomationRouteDeps,
   sweepParkedFinalizeRuns,
+  TRANSIENT_PUSH_RETRY_DELAYS_MS,
 } from './automation-runner.js';
 import { PARKED_NOTICE_KIND, PARKED_RESTART_KIND } from './parked-run.js';
 
@@ -425,6 +426,77 @@ describe('parked-run sweep', () => {
     expect(runFinalizePush).toHaveBeenCalledTimes(1);
     await sweepParkedFinalizeRuns(PARKED_AT + 3 * 60_000 + 61_000);
     expect(runFinalizePush).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a push that failed on a transient local error', () => {
+  const exhausted = () =>
+    new Error(
+      'git status --porcelain exited 128: fatal: unable to create threaded lstat: Resource temporarily unavailable',
+    );
+
+  it('is retried and goes through without a person', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    runFinalizePush
+      .mockRejectedValueOnce(exhausted())
+      .mockResolvedValueOnce({
+        ...refused('push_transient_failure'),
+        message: 'Push failed: Cannot fork',
+        transient: true,
+      })
+      .mockResolvedValue({ ok: true });
+
+    const push = autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(runFinalizePush).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(TRANSIENT_PUSH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0));
+
+    expect(await push).toEqual({ kind: 'pushed' });
+    expect(runFinalizePush).toHaveBeenCalledTimes(3);
+    expect(messages).toHaveLength(0);
+  });
+
+  it('stops when a person pushed the run between attempts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    runFinalizePush.mockRejectedValue(exhausted());
+    const push = autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    run = { ...run, status: 'pushed' } as FinalizeRunRow;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await push).kind).toBe('deferred');
+    expect(runFinalizePush).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays with the sweep at a short interval through a long outage', async () => {
+    runFinalizePush.mockRejectedValue(exhausted());
+    const HOUR = 60 * 60_000;
+    for (let t = 3 * 60_000; t <= HOUR; t += 60_000) await sweepParkedFinalizeRuns(PARKED_AT + t);
+
+    const notices = messages.filter((m) => m.meta.kind === PARKED_NOTICE_KIND);
+    expect(notices).toHaveLength(1);
+    expect(notices[0].content).toMatch(/Resource temporarily unavailable/);
+    expect(notices[0].content).toMatch(/Automation keeps retrying/);
+
+    // The host recovers: the next few minutes are enough.
+    runFinalizePush.mockReset();
+    runFinalizePush.mockResolvedValue({ ok: true });
+    for (let t = HOUR + 60_000; t <= HOUR + 4 * 60_000; t += 60_000) {
+      await sweepParkedFinalizeRuns(PARKED_AT + t);
+    }
+    expect(runFinalizePush).toHaveBeenCalled();
+  });
+
+  it('a permanent error is tried once and parks with the plain message', async () => {
+    runFinalizePush.mockRejectedValue(new Error('fatal: not a git repository'));
+    const outcome = await autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' });
+    expect(outcome).toMatchObject({ kind: 'push_failed', transient: false });
+    expect(runFinalizePush).toHaveBeenCalledTimes(1);
+
+    await sweepParkedFinalizeRuns(PARKED_AT + NOTICE_AFTER);
+    expect(messages.at(-1)!.content).toBe(
+      'Finalize: this run has been ready to push for 5 min and automation has not pushed it: ' +
+        'the push failed (fatal: not a git repository). Push it, or start Finalize again.',
+    );
   });
 });
 

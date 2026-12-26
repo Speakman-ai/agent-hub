@@ -2172,9 +2172,10 @@ function initDb(dataDir: string): void {
   } catch {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN pushed_automation_level TEXT');
   }
-  // pushed_by_automation: 1 when Finalize automation made the push, 0 when a
-  // person did. Boot finishes a merge a restart dropped only for automated
-  // pushes; a person's push of a validated head waits for a person.
+  // pushed_by_automation: 1 when Finalize automation made the push, or a
+  // person's Push stood in for it (a passed run in a session whose level
+  // pushes by itself), 0 for any other push. Boot finishes a merge a restart
+  // dropped only when it is 1; other pushes wait for a person.
   try {
     db.prepare('SELECT pushed_by_automation FROM finalize_runs LIMIT 1').get();
   } catch {
@@ -9172,6 +9173,15 @@ function initDb(dataDir: string): void {
     // Also re-anchors the stuck-run reaper's idle clock (see phase_changed_at
     // above): a phase write is proof-of-life from the orchestrator, so idleness
     // is measured from here rather than from the run's INSERT.
+    // Give a claimed push back after a transient local failure. ended_at stays,
+    // so the run keeps its parked age. Only a run still pushing moves.
+    returnFinalizeRunToReadyToPush: db.prepare(
+      `UPDATE finalize_runs
+          SET status = 'ready_to_push',
+              phase = NULL,
+              failure_reason = NULL
+        WHERE id = ? AND status = 'pushing'`,
+    ),
     // Neither this nor failFinalizeRun touches a run the reaper or boot sweep
     // already ended: those are late writes from an orchestrator that was given
     // up on, and must not revive the row or replace its interrupted reason.

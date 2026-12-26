@@ -49,8 +49,12 @@ vi.mock('./finalize/resolve-base-branch.js', () => ({
   resolveFinalizeGateBase: () => ({ kind: 'branch', ref: 'main' }),
 }));
 
-const { autoPushReadyFinalizeRun, maybeAutoMergeAfterChecks, setFinalizeAutomationRouteDeps } =
-  await import('./finalize/automation-runner.js');
+const {
+  autoPushReadyFinalizeRun,
+  maybeAutoMergeAfterChecks,
+  pushReadyRunAsPerson,
+  setFinalizeAutomationRouteDeps,
+} = await import('./finalize/automation-runner.js');
 const { buildNativePrUrl } = await import('./native-pr/url.js');
 const { MERGE_CHECKS_RUNNING } = await import('./native-pr/merge-drift.js');
 
@@ -64,6 +68,7 @@ const BRANCH = 'agent-hub/dev/session-s1';
 
 type Command =
   | { k: 'autoPush' }
+  | { k: 'personPush' }
   | { k: 'turn'; error: boolean }
   | { k: 'checksPassed' }
   | { k: 'mergeChecks'; running: boolean }
@@ -73,6 +78,7 @@ type Command =
 
 const commandArb: fc.Arbitrary<Command> = fc.oneof(
   { weight: 2, arbitrary: fc.constant({ k: 'autoPush' as const }) },
+  { weight: 1, arbitrary: fc.constant({ k: 'personPush' as const }) },
   { weight: 3, arbitrary: fc.record({ k: fc.constant('turn' as const), error: fc.boolean() }) },
   { weight: 3, arbitrary: fc.constant({ k: 'checksPassed' as const }) },
   {
@@ -151,7 +157,7 @@ describe('formal/finalize-automation conformance: session gates', () => {
               },
             );
 
-            setFinalizeAutomationRouteDeps({
+            const deps = {
               stmts: {
                 getSession: { get: () => session },
                 countQueuedMessages: { get: () => ({ n: 0 }) },
@@ -182,7 +188,8 @@ describe('formal/finalize-automation conformance: session gates', () => {
               activeProcesses: new Map(),
               broadcast: () => undefined,
               config: {},
-            } as unknown as RouteDeps);
+            } as unknown as RouteDeps;
+            setFinalizeAutomationRouteDeps(deps);
             onPush = () => {
               run.status = 'pushed';
               if (pr.status === 'none') pr.status = 'open';
@@ -196,6 +203,19 @@ describe('formal/finalize-automation conformance: session gates', () => {
                 switch (c.k) {
                   case 'autoPush':
                     tasks.push(autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run1' }));
+                    break;
+                  case 'personPush':
+                    if (run.status === 'ready_to_push') {
+                      tasks.push(
+                        pushReadyRunAsPerson({
+                          deps,
+                          project: PROJECT as never,
+                          run: run as never,
+                          card: { id: 'c1' } as never,
+                          session: { ...session },
+                        }).then((r) => r.merge),
+                      );
+                    }
                     break;
                   case 'turn':
                     session.last_turn_error = c.error ? 'API Error: socket closed' : null;

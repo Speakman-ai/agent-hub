@@ -23,6 +23,7 @@
  * base first; `defaultNetDiffProbe` keeps the auto-detect-default behavior for
  * callers with no resolved base.
  */
+import { isTransientGitOutput } from '../transient-local-error.js';
 import { resolveDefaultBranchIn } from '../git-default-branch.js';
 import type { SessionWorktreeIo } from '../session-env/worktree-io.js';
 
@@ -30,6 +31,7 @@ const GIT_TIMEOUT_MS = 15_000;
 
 interface GitResult {
   stdout: string;
+  stderr?: string;
   code: number;
 }
 
@@ -37,13 +39,13 @@ interface GitResult {
 export type GitRunner = (args: string[], io: SessionWorktreeIo) => Promise<GitResult>;
 
 const runGitReal: GitRunner = async (args, io) => {
-  const { stdout, exitCode } = await io.git(args, {
+  const { stdout, stderr, exitCode } = await io.git(args, {
     timeoutMs: GIT_TIMEOUT_MS,
     env: { GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
   });
   // A signal kill reports `null`; treat it as a generic failure rather than
   // letting `code === 0` read as "identical".
-  return { stdout, code: exitCode ?? 1 };
+  return { stdout, stderr, code: exitCode ?? 1 };
 };
 
 /**
@@ -85,6 +87,8 @@ export interface NetDiffProbeDeps {
   runGit?: GitRunner;
   /** Injectable default-branch resolver (tests). */
   resolveDefault?: (io: SessionWorktreeIo) => Promise<string | null>;
+  /** Throw when git failed because the machine is out of resources, instead of reporting `null`. */
+  throwOnTransient?: boolean;
 }
 
 /**
@@ -96,7 +100,14 @@ export function makeNetDiffProbe(
   baseBranch?: string | null,
   deps: NetDiffProbeDeps = {},
 ): NetDiffProbe {
-  const runGit = deps.runGit ?? runGitReal;
+  const baseRunGit = deps.runGit ?? runGitReal;
+  const runGit: GitRunner = async (args, io) => {
+    const result = await baseRunGit(args, io);
+    if (deps.throwOnTransient && result.code !== 0 && isTransientGitOutput(result.stderr ?? '')) {
+      throw new Error(`git ${args[0]} exited ${result.code}: ${result.stderr!.trim()}`);
+    }
+    return result;
+  };
   const resolveDefault = deps.resolveDefault ?? resolveDefaultBranchIn;
   const explicitBase = baseBranch ?? null;
   return async (io) => {

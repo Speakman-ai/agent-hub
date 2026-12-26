@@ -147,13 +147,23 @@ export function writeParkedRestartTimeline(
 /** One notice per parked run: why automation has not pushed it. */
 export function writeParkedNoticeTimeline(
   deps: { stmts: TimelineStmts; broadcast: BroadcastFn },
-  args: { sessionId: string; runId: string; reason: string; parkedMinutes: number },
+  args: {
+    sessionId: string;
+    runId: string;
+    reason: string;
+    parkedMinutes: number;
+    /** The failure is expected to pass and automation is still trying. */
+    retrying?: boolean;
+  },
 ): void {
   writeSystemMessage(
     deps,
     args.sessionId,
     `Finalize: this run has been ready to push for ${args.parkedMinutes} min and automation ` +
-      `has not pushed it: ${args.reason}. Push it, or start Finalize again.`,
+      `has not pushed it: ${args.reason}. ` +
+      (args.retrying
+        ? 'Automation keeps retrying. You can also push it yourself.'
+        : 'Push it, or start Finalize again.'),
     { kind: PARKED_NOTICE_KIND, runId: args.runId, reason: args.reason },
   );
 }

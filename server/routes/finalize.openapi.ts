@@ -1379,7 +1379,7 @@ registerPath({
   tags: ['Finalize'],
   summary: 'Push to GitHub after checks pass',
   description:
-    'Runs git push + gh pr create for a `ready_to_push` finalize run. Requires an explicit operator click — Finalize itself does not push.',
+    'Runs git push + gh pr create for a `ready_to_push` finalize run. Requires an explicit operator click — Finalize itself does not push. In a session at Push or Auto Merge the click stands in for the automatic push, so an Auto Merge PR is then merged automatically, after this responds and through the same gates.',
   request: {
     params: z.object({ projectId: z.string(), runId: z.string() }),
     body: { content: jsonContent(PushFinalizeRunRequest) },
@@ -1394,6 +1394,9 @@ registerPath({
       'Run is not ready_to_push (unless force=true, which only a Build session may send: `finalize_required` otherwise), HEAD moved since checks passed, the worktree is on the repository default or PR base branch (`push_base_branch`) or on a branch another session in the repository holds (`push_branch_held`), Finalize is running for the session (`finalize_active`), another push of the session is in progress (`push_in_flight`), or an agent turn is running (`session_busy`), or the session is a spike (`spike_session`).',
     ),
     502: errorResponse('GitHub push or PR creation failed.'),
+    503: errorResponse(
+      'The push failed because the Hub host was briefly out of resources or a git lock was busy (`push_transient_failure`). The run is still `ready_to_push`.',
+    ),
   },
 });
 
@@ -1441,6 +1444,9 @@ registerPath({
       'Finalize checks have not passed (confirm with force=true), `force` was sent from a session that is not Build (`finalize_required`), the worktree is on the repository default or PR base branch (`push_base_branch`) or on a branch another session in the repository holds (`push_branch_held`), Finalize is running for the session (`finalize_active`), another push of the session is in progress (`push_in_flight`), or an agent turn is running (`session_busy`), or the session is a spike (`spike_session`).',
     ),
     502: errorResponse('GitHub push or PR creation failed.'),
+    503: errorResponse(
+      'The push failed because the Hub host was briefly out of resources or a git lock was busy (`push_transient_failure`). The run is still `ready_to_push`.',
+    ),
   },
 });
 

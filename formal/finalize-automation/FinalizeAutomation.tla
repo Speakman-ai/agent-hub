@@ -265,14 +265,17 @@ AutoPush ==
     /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, hook, mergeVars, restarts, zombies,
                    revived>>
 
-\* A person clicks Push: overrides the turn-error, flake and QA gates.
+\* A person clicks Push: overrides the turn-error, flake and QA gates. At
+\* Merge Automatically the click stands in for auto-push (pushReadyRunAsPerson),
+\* so the same merge step follows, with its own gates.
 HumanPush ==
     LET r == nRuns IN
     /\ nRuns > 0
     /\ runs[r].st = "ready"
     /\ Push(r)
-    /\ prAuto' = FALSE
-    /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, apc, hook, mergeVars,
+    /\ prAuto' = (Level = "merge" /\ AutoPushed)
+    /\ apc' = IF Level = "merge" THEN "pushed" ELSE "idle"
+    /\ UNCHANGED <<head, turnErr, nRuns, validated, armed, hook, mergeVars,
                    disputePush, restarts>>
 
 \* autoPushReadyFinalizeRun when the push of the latest parked run is refused

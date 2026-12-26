@@ -44,7 +44,7 @@ export async function execGit(
     const stdout = e.stdout ? String(e.stdout).trim() : '';
     const detail = stderr || stdout;
     const base = `${file} ${argv[0] ?? ''} failed: ${e.message ?? 'unknown error'}`;
-    throw new Error(detail ? `${base}\n${detail}` : base);
+    throw new Error(detail ? `${base}\n${detail}` : base, { cause: err });
   }
 }
 

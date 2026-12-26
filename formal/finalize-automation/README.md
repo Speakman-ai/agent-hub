@@ -10,7 +10,8 @@ native (Hub-hosted) PR:
 - run outcomes from the orchestrator: ready to push (the head is validated), failed, disputed
   (`review-dispute.ts` for review findings, `qa-dispute.ts` for required QA), and infra failures with retry generations (`infra-retry.ts`);
 - auto-push of the latest parked run (`autoPushReadyFinalizeRun`) and a person's Push, which
-  overrides the turn-error and flake gates;
+  overrides the turn-error and flake gates. At Merge Automatically the click stands in for
+  auto-push (`pushReadyRunAsPerson`), so auto-push's merge step follows it with its own gates;
 - the restart of a parked run whose automatic push was refused because the base or HEAD moved
   (`AutoRestartParked`): a new run for the same head, past the parked one, credited to whoever
   started the parked run. The base is not modeled, so any parked run may be refused;
@@ -112,15 +113,15 @@ three models, takes about 80 s with `FORMAL_TLC_WORKERS=2`.
 
 | Config                                     | Setup                                                    | Expect                             | Distinct states | Depth | Wall time |
 | ------------------------------------------ | -------------------------------------------------------- | ---------------------------------- | --------------- | ----- | --------- |
-| `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 834,568         | 20    | 13 s      |
-| `FinalizeAutomation.resolve.cfg`           | Auto-resolve on; 1 commit, 2 runs, 1 restart, no infra   | pass                               | 276,644         | 21    | 5 s       |
-| `FinalizeAutomation.qa.cfg`                | Required QA; 2 commits, 2 runs, 1 restart, no infra      | pass                               | 196,328         | 18    | 4 s       |
+| `FinalizeAutomation.cfg`                   | The code as fixed (auto-resolve off)                     | pass                               | 786,076         | 20    | 22 s      |
+| `FinalizeAutomation.resolve.cfg`           | Auto-resolve on; 1 commit, 2 runs, 1 restart, no infra   | pass                               | 288,852         | 22    | 7 s       |
+| `FinalizeAutomation.qa.cfg`                | Required QA; 2 commits, 2 runs, 1 restart, no infra      | pass                               | 277,810         | 18    | 8 s       |
 | `no-qa-push-gate.expect-fail`              | Mutation: auto-push ignores the QA outcome               | `RequiredQaNeverBypassed`          | 66              | 4     | < 1 s     |
 | `no-qa-land-guard.expect-fail`             | Mutation: automated merges ignore the QA outcome         | `RequiredQaNeverBypassed`          | 2,111           | 7     | < 1 s     |
 | `restart-drops-merge.expect-fail`          | `BootRecoversMerge = FALSE`: before the fix              | `MergeIntentPreserved`             | 79              | 5     | < 1 s     |
 | `restart-strands-checks.expect-fail`       | `BootRerunsChecks = FALSE`: before the fix               | `MergeIntentPreserved`             | 410             | 7     | < 1 s     |
-| `resolve-drops-intent.expect-fail`         | `ResolveKeepsIntent = FALSE`: before the fix             | `MergeIntentPreserved`             | 1,081           | 8     | < 1 s     |
-| `hook-guards-origin-session.expect-fail`   | `HookGuardsHeadSession = FALSE`: before the fix          | `NoMergeAfterErroredTurn`          | 20,406          | 13    | 1 s       |
+| `resolve-drops-intent.expect-fail`         | `ResolveKeepsIntent = FALSE`: before the fix             | `MergeIntentPreserved`             | 3,943           | 10    | < 1 s     |
+| `hook-guards-origin-session.expect-fail`   | `HookGuardsHeadSession = FALSE`: before the fix          | `NoMergeAfterErroredTurn`          | 34,532          | 15    | 2 s       |
 | `unpinned-merge.expect-fail`               | `PinMergeHead = FALSE`: the code before the fix          | `NoMergeWithFailedOrPendingChecks` | 6,267           | 8     | < 1 s     |
 | `no-checks-gate.expect-fail`               | Mutation: branch protection ignores checks               | `NoMergeWithFailedOrPendingChecks` | 6,230           | 8     | < 1 s     |
 | `hook-ignores-turn-error.expect-fail`      | Hook gate and land guard off: before the fix             | `NoMergeAfterErroredTurn`          | 6,949           | 8     | < 1 s     |
