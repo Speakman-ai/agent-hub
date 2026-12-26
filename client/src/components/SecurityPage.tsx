@@ -30,15 +30,20 @@ import {
   type SecurityAutofixConfig,
 } from '../utils/securityAutofix';
 import {
+  autofixControl,
+  autofixStartedMessage,
   filterFindingsByTab,
   findingCategory,
+  fixAllMessage,
+  fixCategoriesForTab,
   openCountsByTab,
   scanInProgress,
   scanNowControl,
   SECURITY_EMPTY_HINT,
   tabLabel,
   tabShowsAiTriage,
-  tabShowsDependencyActions,
+  tabShowsDependencyRescan,
+  tabShowsFixActions,
   withCategoryEnabled,
   type SecurityCategory,
   type SecurityTab,
@@ -121,12 +126,12 @@ export function countBySeverity(list: any) {
 
 const EMPTY_COUNTS = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 } as Record<string, any>;
 
-// "Fix all ▾" split control: dispatches a session to resolve the open findings
-// scoped to a chosen severity threshold. Distinct from Autofix, which rescans
-// first then resolves everything; this acts on the CURRENT findings without a
-// rescan. The menu closes on pick or outside click; `busy` disables it while a
-// fix is in flight, `disabled` while any scan/fix is running.
-function FixAllMenu({ disabled, busy, onPick }: any) {
+// "Fix all ▾" split control: dispatches a session per category of the open tab
+// to resolve its open findings, scoped to a chosen severity threshold. Distinct
+// from Autofix, which rescans first; this acts on the CURRENT findings. The menu
+// closes on pick or outside click; `busy` disables it while a fix is in flight,
+// `disabled` while any scan/fix is running.
+function FixAllMenu({ disabled, busy, hint, onPick }: any) {
   const [open, setOpen] = useState(false);
   const ref = useRef<any>(null);
 
@@ -145,7 +150,7 @@ function FixAllMenu({ disabled, busy, onPick }: any) {
         onClick={() => setOpen((v) => !v)}
         disabled={disabled}
         data-testid="security-fixall"
-        title="Start a session to resolve all open findings, optionally by severity"
+        title={hint}
         className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
       >
         <Wrench size={12} className={busy ? 'animate-pulse' : ''} />
@@ -307,7 +312,7 @@ function ScheduleControl({ projectId, onNotify }: any) {
             onChange={(e) => onAutofixChange(e.target.value)}
             disabled={saving}
             data-testid="security-autofix-select"
-            title="Whether a scan that finds new vulnerabilities starts a session to fix them, and how far that fix ships on its own"
+            title="Whether a scan that finds new vulnerable dependencies starts a session to fix them, and how far that fix ships on its own"
             className="bg-gray-800 border border-gray-700 rounded text-[11px] text-gray-200 px-1.5 py-1 disabled:opacity-50"
           >
             {SECURITY_AUTOFIX_OPTIONS.map((opt) => (
@@ -551,19 +556,12 @@ function SecurityPageForProject({
     if (scanMode) return;
     setScanMode('fixall');
     try {
-      const result = await api.fixAllSecurityFindings(projectId, { minSeverity });
-      const n = result?.findingCount ?? 0;
-      const scope = minSeverity ? `${minSeverity}+ ` : '';
-      if (result?.sessionId) {
-        onNotify?.(
-          result.reused
-            ? 'A fix session is already running for this project; see the sidebar'
-            : `Started a session to resolve ${n} ${scope}dependenc${n === 1 ? 'y' : 'ies'}; see the sidebar`,
-          result.reused ? 'info' : 'success',
-        );
-      } else {
-        onNotify?.(`No ${scope || ''}findings to resolve`, 'info');
-      }
+      const result = await api.fixAllSecurityFindings(projectId, {
+        minSeverity,
+        categories: fixCategoriesForTab(tab),
+      });
+      const message = fixAllMessage(result, minSeverity);
+      onNotify?.(message.text, message.tone);
       await refreshFindings();
     } catch (err: any) {
       onNotify?.(err.message || 'Failed to start a fix session', 'error');
@@ -576,6 +574,25 @@ function SecurityPageForProject({
   const cloudMissingProfile = scanControl.cloudMissingProfile;
   const scanning = scanStarting || scanInProgress(runs);
   const scanBlocked = scanControl.blocked;
+
+  // Scan what the open tab shows, then fix it. Dependencies alone use the
+  // synchronous scan, which reports the session it started; anything else scans
+  // in the background and the sessions appear when it ends.
+  const autofix = autofixControl(tab, runs);
+  const runAutofix = async () => {
+    if (scanning || scanMode || autofix.blocked) return;
+    if (tab === 'dependency') return runScan('autofix');
+    setScanMode('autofix');
+    try {
+      await api.startSecurityScan(projectId, autofix.categories, { autoPr: true });
+      onNotify?.(autofixStartedMessage(autofix.categories), 'info');
+    } catch (err: any) {
+      onNotify?.(err?.message || 'Failed to autofix', 'error');
+    } finally {
+      await refreshRuns();
+      setScanMode(null);
+    }
+  };
 
   // Scan the current tab's category, or every enabled category on All. The
   // request returns at once; the security_scan_update event refreshes the page
@@ -663,7 +680,8 @@ function SecurityPageForProject({
     severityFilter === 'all' ? inTab : inTab.filter((f: any) => f.severity === severityFilter);
   const totalCriticalHigh = openCriticalHigh(tabCounts.all);
   const severityCounts = countBySeverity(inTab);
-  const showDependencyActions = tabShowsDependencyActions(tab);
+  const showDependencyRescan = tabShowsDependencyRescan(tab);
+  const showFixActions = tabShowsFixActions(tab);
   const showCloudConnect = tab === 'cloud' && cloudMissingProfile;
   const showTriageToggle = !!project && tabShowsAiTriage(tab);
 
@@ -682,34 +700,37 @@ function SecurityPageForProject({
         ) : null}
         <div className="flex items-center gap-1 ml-auto flex-wrap justify-end">
           <ScheduleControl projectId={projectId} onNotify={onNotify} />
-          {showDependencyActions ? (
+          {showFixActions ? (
             <>
               <FixAllMenu
                 disabled={!!scanMode || scanning}
                 busy={scanMode === 'fixall'}
+                hint={`Start a session per category to resolve open findings, optionally by severity: ${fixCategoriesForTab(tab).map(tabLabel).join(', ')}`}
                 onPick={(minSeverity: any) => fixAll(minSeverity)}
               />
               <button
-                onClick={() => runScan('autofix')}
-                disabled={!!scanMode || scanning}
+                onClick={runAutofix}
+                disabled={!!scanMode || scanning || autofix.blocked}
                 data-testid="security-autofix"
-                title="Rescan dependencies, then start a session to resolve every fixable finding"
+                title={autofix.hint}
                 className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 <Wrench size={12} className={scanMode === 'autofix' ? 'animate-pulse' : ''} />
                 {scanMode === 'autofix' ? 'Fixing...' : 'Autofix'}
               </button>
-              <button
-                onClick={() => runScan('rescan')}
-                disabled={!!scanMode || scanning}
-                data-testid="security-rescan"
-                title="Re-run the dependency security scan now"
-                className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-gray-300 hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                <RefreshCw size={12} className={scanMode === 'rescan' ? 'animate-spin' : ''} />
-                {scanMode === 'rescan' ? 'Scanning...' : 'Rescan'}
-              </button>
             </>
+          ) : null}
+          {showDependencyRescan ? (
+            <button
+              onClick={() => runScan('rescan')}
+              disabled={!!scanMode || scanning}
+              data-testid="security-rescan"
+              title="Re-run the dependency security scan now"
+              className="flex items-center gap-1 text-[11px] px-2 py-1 rounded text-gray-300 hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            >
+              <RefreshCw size={12} className={scanMode === 'rescan' ? 'animate-spin' : ''} />
+              {scanMode === 'rescan' ? 'Scanning...' : 'Rescan'}
+            </button>
           ) : null}
           <button
             onClick={scanNow}

@@ -10,8 +10,12 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  autofixControl,
+  autofixStartedMessage,
   filterFindingsByTab,
   findingCategory,
+  fixAllMessage,
+  fixCategoriesForTab,
   openCountsByTab,
   readSecurityAiTriage,
   buildSecurityAiTriagePatch,
@@ -20,7 +24,8 @@ import {
   scanNowControl,
   SECURITY_EMPTY_HINT,
   tabShowsAiTriage,
-  tabShowsDependencyActions,
+  tabShowsDependencyRescan,
+  tabShowsFixActions,
   withCategoryEnabled,
   type SecurityCategory,
   type SecurityTab,
@@ -249,17 +254,11 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
     setFixMenuOpen(false);
     setScanMode('fixall');
     try {
-      const result: any = await api.fixAllSecurityFindings(projectId, { minSeverity });
-      const n = result?.findingCount ?? 0;
-      const scope = minSeverity ? `${minSeverity}+ ` : '';
-      Alert.alert(
-        'Fix all',
-        !result?.sessionId
-          ? `No ${scope}findings to resolve.`
-          : result.reused
-            ? 'A fix session is already running. See the sessions list.'
-            : `Started a session to resolve ${n} ${scope}dependenc${n === 1 ? 'y' : 'ies'}. See the sessions list.`,
-      );
+      const result: any = await api.fixAllSecurityFindings(projectId, {
+        minSeverity,
+        categories: fixCategoriesForTab(tab),
+      });
+      Alert.alert('Fix all', fixAllMessage(result, minSeverity).text);
       await refreshFindings();
     } catch (err: any) {
       Alert.alert('Fix all failed', err?.message || 'Failed to start a fix session');
@@ -270,6 +269,25 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
 
   const scanControl = scanNowControl(tab, runs);
   const scanning = scanStarting || scanInProgress(runs);
+
+  // Scan what the open chip shows, then fix it. Dependencies alone use the
+  // synchronous scan, which reports the session it started; anything else scans
+  // in the background and the sessions appear when it ends.
+  const autofix = autofixControl(tab, runs);
+  const runAutofix = async () => {
+    if (scanning || scanMode || autofix.blocked) return;
+    if (tab === 'dependency') return runScan('autofix');
+    setScanMode('autofix');
+    try {
+      await api.startSecurityScan(projectId, autofix.categories, { autoPr: true });
+      Alert.alert('Autofix', autofixStartedMessage(autofix.categories));
+    } catch (err: any) {
+      Alert.alert('Autofix failed', err?.message || 'Scan request failed');
+    } finally {
+      await refreshRuns();
+      if (aliveRef.current) setScanMode(null);
+    }
+  };
 
   // Scan the current chip's category, or every enabled one on All. The request
   // returns at once; security_scan_update refreshes the screen when it ends.
@@ -336,7 +354,8 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
     severityFilter === 'all' ? inTab : inTab.filter((f: any) => f.severity === severityFilter);
   const severityCounts = countBySeverity(inTab);
   const totalCriticalHigh = openCriticalHigh(tabCounts.all);
-  const showDependencyActions = tabShowsDependencyActions(tab);
+  const showDependencyRescan = tabShowsDependencyRescan(tab);
+  const showFixActions = tabShowsFixActions(tab);
   const showCloudConnect = tab === 'cloud' && scanControl.cloudMissingProfile;
   const selected = selectedId ? (findings.find((f: any) => f.id === selectedId) ?? null) : null;
 
@@ -358,7 +377,7 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
         >
           <Text style={styles.actionText}>{scanning ? 'Scanning...' : scanControl.label}</Text>
         </TouchableOpacity>
-        {showDependencyActions ? (
+        {showFixActions ? (
           <>
             <TouchableOpacity
               testID="security-fixall"
@@ -376,33 +395,36 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
             </TouchableOpacity>
             <TouchableOpacity
               testID="security-autofix"
-              onPress={() => runScan('autofix')}
-              disabled={!!scanMode || scanning}
+              onPress={runAutofix}
+              disabled={!!scanMode || scanning || autofix.blocked}
+              accessibilityHint={autofix.hint}
               style={[
                 styles.actionButton,
                 styles.autofixButton,
-                (!!scanMode || scanning) && styles.actionDisabled,
+                (!!scanMode || scanning || autofix.blocked) && styles.actionDisabled,
               ]}
             >
               <Text style={[styles.actionText, styles.autofixText]}>
                 {scanMode === 'autofix' ? 'Fixing...' : 'Autofix'}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              testID="security-rescan"
-              onPress={() => runScan('rescan')}
-              disabled={!!scanMode || scanning}
-              style={[styles.actionButton, (!!scanMode || scanning) && styles.actionDisabled]}
-            >
-              <Text style={styles.actionText}>
-                {scanMode === 'rescan' ? 'Scanning...' : 'Rescan'}
-              </Text>
-            </TouchableOpacity>
           </>
+        ) : null}
+        {showDependencyRescan ? (
+          <TouchableOpacity
+            testID="security-rescan"
+            onPress={() => runScan('rescan')}
+            disabled={!!scanMode || scanning}
+            style={[styles.actionButton, (!!scanMode || scanning) && styles.actionDisabled]}
+          >
+            <Text style={styles.actionText}>
+              {scanMode === 'rescan' ? 'Scanning...' : 'Rescan'}
+            </Text>
+          </TouchableOpacity>
         ) : null}
       </View>
 
-      {fixMenuOpen && showDependencyActions ? (
+      {fixMenuOpen && showFixActions ? (
         <View style={styles.fixMenuRow} testID="security-fixall-menu">
           {FIX_ALL_OPTIONS.map((opt) => (
             <TouchableOpacity
@@ -418,7 +440,7 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
         </View>
       ) : null}
 
-      {showDependencyActions ? (
+      {showDependencyRescan ? (
         <SecurityAutomationControls project={project} projectId={projectId} />
       ) : null}
 

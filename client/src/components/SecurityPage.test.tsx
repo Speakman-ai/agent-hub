@@ -276,6 +276,7 @@ describe('SecurityPage', () => {
     const onNotify = vi.fn();
     render(<SecurityPage projectId="proj-1" refreshNonce={0} onNotify={onNotify} />);
     await waitFor(() => expect(api.listSecurityFindings).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('security-tab-dependency'));
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('security-autofix'));
@@ -297,6 +298,7 @@ describe('SecurityPage', () => {
     const onNotify = vi.fn();
     render(<SecurityPage projectId="proj-1" refreshNonce={0} onNotify={onNotify} />);
     await waitFor(() => expect(api.listSecurityFindings).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('security-tab-dependency'));
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('security-autofix'));
@@ -306,6 +308,66 @@ describe('SecurityPage', () => {
       expect.stringContaining('No agent is available'),
       'error',
     );
+  });
+
+  it('Autofix on a scanner tab scans and fixes only that category', async () => {
+    (api.listSecurityFindings as any).mockResolvedValue({ findings: [], openCounts: counts() });
+    (api.startSecurityScan as any).mockResolvedValue({ runGroupId: 'g' });
+    const onNotify = vi.fn();
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} onNotify={onNotify} />);
+    await waitFor(() => expect(api.listSecurityFindings).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('security-tab-code'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('security-autofix'));
+    });
+    expect(api.startSecurityScan).toHaveBeenCalledWith('proj-1', ['code'], { autoPr: true });
+    expect(api.runSecurityScan).not.toHaveBeenCalled();
+    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('scanning Code'), 'info');
+  });
+
+  it('Autofix on All covers every enabled category except cloud', async () => {
+    (api.listSecurityFindings as any).mockResolvedValue({ findings: [], openCounts: counts() });
+    (api.getSecurityScanRuns as any).mockResolvedValue({
+      inProgress: null,
+      categories: Object.fromEntries(
+        ['dependency', 'secret', 'code', 'iac', 'cloud'].map((c) => [
+          c,
+          { enabled: true, latest: [] },
+        ]),
+      ),
+      tools: [],
+    });
+    (api.startSecurityScan as any).mockResolvedValue({ runGroupId: 'g' });
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    await waitFor(() => expect(screen.getByTestId('security-autofix')).toBeEnabled());
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('security-autofix'));
+    });
+    expect(api.startSecurityScan).toHaveBeenCalledWith(
+      'proj-1',
+      ['dependency', 'secret', 'code', 'iac'],
+      { autoPr: true },
+    );
+    (api.getSecurityScanRuns as any).mockReset();
+  });
+
+  it('Fix all sends the open tab, and Cloud has no fix actions', async () => {
+    (api.listSecurityFindings as any).mockResolvedValue({ findings: [], openCounts: counts() });
+    (api.fixAllSecurityFindings as any).mockResolvedValue({ sessions: [], skipped: [] });
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    await waitFor(() => expect(api.listSecurityFindings).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('security-tab-iac'));
+    fireEvent.click(screen.getByTestId('security-fixall'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('security-fixall-all'));
+    });
+    expect(api.fixAllSecurityFindings).toHaveBeenCalledWith('proj-1', {
+      minSeverity: null,
+      categories: ['iac'],
+    });
+    fireEvent.click(screen.getByTestId('security-tab-cloud'));
+    expect(screen.queryByTestId('security-fixall')).toBeNull();
+    expect(screen.queryByTestId('security-autofix')).toBeNull();
   });
 
   it('surfaces a scan failure via onNotify', async () => {
@@ -375,10 +437,8 @@ describe('SecurityPage', () => {
   it('Fix all → Critical & High calls fixAllSecurityFindings with minSeverity:high', async () => {
     (api.listSecurityFindings as any).mockResolvedValue({ findings: [], openCounts: counts() });
     (api.fixAllSecurityFindings as any).mockResolvedValue({
-      sessionId: 'sess-1',
-      agentId: 'dev-1',
-      findingCount: 2,
-      session: { id: 'sess-1' },
+      sessions: [{ category: 'dependency', sessionId: 'sess-1', findingCount: 2, reused: false }],
+      skipped: [],
     });
     const onNotify = vi.fn();
     render(<SecurityPage projectId="proj-1" refreshNonce={0} onNotify={onNotify} />);
@@ -389,7 +449,10 @@ describe('SecurityPage', () => {
       fireEvent.click(screen.getByTestId('security-fixall-high'));
     });
 
-    expect(api.fixAllSecurityFindings).toHaveBeenCalledWith('proj-1', { minSeverity: 'high' });
+    expect(api.fixAllSecurityFindings).toHaveBeenCalledWith('proj-1', {
+      minSeverity: 'high',
+      categories: ['dependency', 'secret', 'code', 'iac'],
+    });
     expect(onNotify).toHaveBeenCalledWith(
       expect.stringContaining('Started a session to resolve 2 high+ dependencies'),
       'success',
@@ -401,10 +464,8 @@ describe('SecurityPage', () => {
   it('Fix all → All severities calls fixAllSecurityFindings with no minSeverity', async () => {
     (api.listSecurityFindings as any).mockResolvedValue({ findings: [], openCounts: counts() });
     (api.fixAllSecurityFindings as any).mockResolvedValue({
-      sessionId: 'sess-1',
-      agentId: 'dev-1',
-      findingCount: 2,
-      session: { id: 'sess-1' },
+      sessions: [{ category: 'dependency', sessionId: 'sess-1', findingCount: 2, reused: false }],
+      skipped: [],
     });
     const onNotify = vi.fn();
     render(<SecurityPage projectId="proj-1" refreshNonce={0} onNotify={onNotify} />);
@@ -415,7 +476,10 @@ describe('SecurityPage', () => {
       fireEvent.click(screen.getByTestId('security-fixall-all'));
     });
 
-    expect(api.fixAllSecurityFindings).toHaveBeenCalledWith('proj-1', { minSeverity: null });
+    expect(api.fixAllSecurityFindings).toHaveBeenCalledWith('proj-1', {
+      minSeverity: null,
+      categories: ['dependency', 'secret', 'code', 'iac'],
+    });
     expect(onNotify).toHaveBeenCalledWith(
       expect.stringContaining('Started a session to resolve 2 dependencies'),
       'success',
@@ -425,10 +489,8 @@ describe('SecurityPage', () => {
   it('Fix all reports "no findings" when nothing matched the threshold', async () => {
     (api.listSecurityFindings as any).mockResolvedValue({ findings: [], openCounts: counts() });
     (api.fixAllSecurityFindings as any).mockResolvedValue({
-      sessionId: null,
-      agentId: null,
-      findingCount: 0,
-      session: null,
+      sessions: [],
+      skipped: [],
     });
     const onNotify = vi.fn();
     render(<SecurityPage projectId="proj-1" refreshNonce={0} onNotify={onNotify} />);
@@ -439,7 +501,10 @@ describe('SecurityPage', () => {
       fireEvent.click(screen.getByTestId('security-fixall-critical'));
     });
 
-    expect(api.fixAllSecurityFindings).toHaveBeenCalledWith('proj-1', { minSeverity: 'critical' });
+    expect(api.fixAllSecurityFindings).toHaveBeenCalledWith('proj-1', {
+      minSeverity: 'critical',
+      categories: ['dependency', 'secret', 'code', 'iac'],
+    });
     expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('No critical+ findings'), 'info');
   });
 });

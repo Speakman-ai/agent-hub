@@ -162,6 +162,31 @@ export const FixSessionResultSchema = z.object({
   }),
 });
 
+export const FixableCategorySchema = z.enum(['dependency', 'secret', 'code', 'iac']);
+
+/** Batch fix answer: the first session's fields plus one entry per category. */
+export const BatchFixResultSchema = FixSessionResultSchema.extend({
+  sessions: z
+    .array(
+      z.object({
+        category: FixableCategorySchema,
+        sessionId: z.string(),
+        agentId: z.string(),
+        findingCount: z.number().openapi({ description: 'Findings handed to the session.' }),
+        omittedCount: z.number().openapi({
+          description:
+            'Matching findings left out because the category has more than one session takes. Run the fix again once this session is done.',
+        }),
+        reused: z.boolean(),
+        cardId: z.string().nullable(),
+      }),
+    )
+    .openapi({ description: 'One session per category that had matching open findings.' }),
+  skipped: z.array(z.object({ category: FixableCategorySchema, error: z.string() })).openapi({
+    description: 'Categories with matching open findings whose session could not be started.',
+  }),
+});
+
 export const CloudFixRefusalSchema = z.object({
   error: z.string(),
   guidance: z.string().optional().openapi({
@@ -240,6 +265,15 @@ export const BatchFixRequestSchema = z
         '`high` fixes critical AND high. Omit to fix every fixable finding ' +
         'regardless of severity.',
     }),
+    categories: z
+      .array(FixableCategorySchema)
+      .min(1)
+      .optional()
+      .openapi({
+        description:
+          'Finding categories to fix, one session each. Omit for dependencies only. Cloud ' +
+          'findings are fixed in AWS and are not accepted.',
+      }),
   })
   .strict();
 
@@ -261,7 +295,10 @@ export const ScanRequestSchema = z
         description:
           'Dispatch an agent session to resolve fixable findings after the scan, even ' +
           'when the project has not set securityAutoPr.enabled. An explicit Autofix click ' +
-          'is its own opt-in. Requires gitHost: agenthub; ignored otherwise.',
+          'is its own opt-in. Requires gitHost: agenthub; ignored otherwise. With `categories`, ' +
+          'one session starts per category (cloud excepted) for the open findings this scan ' +
+          'confirmed; a failed, unavailable or dry-run scan starts none. Sessions start once ' +
+          'the background scan ends; 409 when the project has no agent to run them.',
       }),
     categories: z
       .array(FindingCategorySchema)
@@ -475,9 +512,9 @@ registerPath({
   method: 'post',
   path: '/api/projects/{projectId}/security-audit/fix',
   tags: ['Projects'],
-  summary: 'Dispatch an agent session to resolve all findings, optionally by severity',
+  summary: 'Dispatch agent sessions to resolve all findings, by category and severity',
   description:
-    'Dispatches an agent session to resolve every open finding for the project, optionally narrowed to a severity threshold (`high` = critical AND high; omit to include all). The agent bumps + re-resolves lockfiles + runs tests; Finalize opens the PR. Idempotent: an already-running fix session is reused (200, reused:true) rather than duplicated. Requires gitHost: agenthub and the Admin role. Returns 201 with a newly-dispatched session, or 200 when a session was reused or no finding matched the threshold (null session).',
+    'Dispatches one agent session per requested category (dependencies only when `categories` is omitted) to resolve its open findings, optionally narrowed to a severity threshold (`high` = critical AND high; omit to include all). Finalize opens each PR. `sessions` lists what was started, `skipped` what could not be. Idempotent: an already-running fix session for the category is reused (200, reused:true) rather than duplicated. Requires gitHost: agenthub and the Admin role. Returns 201 with a newly-dispatched session, or 200 when a session was reused or no finding matched the threshold (null session).',
   request: {
     params: z.object({ projectId: z.string() }),
     body: { required: false, content: jsonContent(BatchFixRequestSchema) },
@@ -486,11 +523,11 @@ registerPath({
     200: {
       description:
         'An already-running session was reused (reused:true), or no finding matched the threshold (null session).',
-      content: jsonContent(FixSessionResultSchema),
+      content: jsonContent(BatchFixResultSchema),
     },
     201: {
       description: 'A new session was dispatched to resolve the findings.',
-      content: jsonContent(FixSessionResultSchema),
+      content: jsonContent(BatchFixResultSchema),
     },
     400: {
       description: 'Invalid request body (e.g. an unknown key or bad minSeverity).',
@@ -499,7 +536,8 @@ registerPath({
     403: { description: 'Caller lacks the Admin role.', content: jsonContent(ErrorResponse) },
     404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
     409: {
-      description: 'Project is not Hub-hosted, or no eligible agent is available.',
+      description:
+        'Project is not Hub-hosted, or no requested category with findings could start a session.',
       content: jsonContent(ErrorResponse),
     },
   },

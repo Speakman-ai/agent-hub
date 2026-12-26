@@ -3312,10 +3312,11 @@ export const api = {
   getSecurityScanRuns: (projectId: any) => fetchJSON(`/projects/${projectId}/security-audit/runs`),
   // Start a scan of the given categories. Returns 202 at once; progress
   // arrives as security_scan_update WebSocket events and on /runs.
-  startSecurityScan: (projectId: any, categories: string[]) =>
+  // `autoPr` also starts a fix session per scanned category once it ends.
+  startSecurityScan: (projectId: any, categories: string[], { autoPr }: any = {}) =>
     fetchJSON(`/projects/${projectId}/security-audit/scan`, {
       method: 'POST',
-      body: JSON.stringify({ categories }),
+      body: JSON.stringify(autoPr ? { categories, autoPr: true } : { categories }),
     }),
   // Run a dependency security scan now. Admin-only, Hub-hosted projects only.
   // Pass { autoPr: true } (the "Autofix" action) to also dispatch an agent
@@ -3333,14 +3334,17 @@ export const api = {
     fetchJSON(`/projects/${projectId}/security-audit/findings/${id}/fix`, {
       method: 'POST',
     }),
-  // Dispatch a session to resolve ALL open findings, optionally scoped to a
-  // severity threshold. `minSeverity` is a threshold, not an exact match: 'high'
-  // covers critical AND high. Omit it to resolve everything. Admin-only,
-  // Hub-hosted projects only. Returns { sessionId, agentId, findingCount, session }.
-  fixAllSecurityFindings: (projectId: any, { minSeverity }: any = {}) =>
+  // Dispatch one session per category to resolve ALL its open findings,
+  // optionally scoped to a severity threshold. `minSeverity` is a threshold, not
+  // an exact match: 'high' covers critical AND high. Admin-only, Hub-hosted
+  // projects only. Returns { sessions: [{ category, sessionId, ... }], skipped }.
+  fixAllSecurityFindings: (projectId: any, { minSeverity, categories }: any = {}) =>
     fetchJSON(`/projects/${projectId}/security-audit/fix`, {
       method: 'POST',
-      body: JSON.stringify(minSeverity ? { minSeverity } : {}),
+      body: JSON.stringify({
+        ...(minSeverity ? { minSeverity } : {}),
+        ...(categories ? { categories } : {}),
+      }),
     }),
   // Dismiss (and, unless suppress:false, suppress on future re-scans) a finding.
   // Requires Admin server-side. Returns the updated finding.

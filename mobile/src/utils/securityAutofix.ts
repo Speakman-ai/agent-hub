@@ -27,19 +27,19 @@ export const SECURITY_AUTOFIX_OPTIONS: {
   {
     value: 'off',
     label: 'Off',
-    title: 'Scans only report findings. Use Autofix or Fix to resolve them by hand.',
+    title: 'Scans only report findings. Use Autofix or Fix to start a fix yourself.',
   },
   {
     value: 'pr',
     label: 'Open PR',
     title:
-      'Every scan that finds something new starts a session to fix it, then opens a pull request for review.',
+      'Every scan that finds a new vulnerable dependency starts a session to fix it, then opens a pull request for review.',
   },
   {
     value: 'merge',
     label: 'Auto-merge',
     title:
-      'Every scan that finds something new starts a session to fix it, opens a pull request, and merges it automatically once checks pass.',
+      'Every scan that finds a new vulnerable dependency starts a session to fix it, opens a pull request, and merges it automatically once checks pass.',
   },
 ];
 

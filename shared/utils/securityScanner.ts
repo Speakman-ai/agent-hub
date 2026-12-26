@@ -465,8 +465,99 @@ export function tabShowsAiTriage(tab: SecurityTab): boolean {
   return tab === 'all' || tab === 'secret' || tab === 'code' || tab === 'iac';
 }
 
-/** Dependency-only actions (Fix all, Autofix, Rescan) show on these tabs. */
-export function tabShowsDependencyActions(tab: SecurityTab): boolean {
+/** Categories an agent session can fix. Cloud findings are fixed in AWS. */
+export const FIXABLE_CATEGORIES: readonly SecurityCategory[] = [
+  'dependency',
+  'secret',
+  'code',
+  'iac',
+];
+
+/** Categories Fix all covers on a tab: the tab's own, or every fixable one on All. */
+export function fixCategoriesForTab(tab: SecurityTab): SecurityCategory[] {
+  return FIXABLE_CATEGORIES.filter((c) => tab === 'all' || c === tab);
+}
+
+/** Fix all and Autofix show wherever an agent can fix something. */
+export function tabShowsFixActions(tab: SecurityTab): boolean {
+  return fixCategoriesForTab(tab).length > 0;
+}
+
+export interface AutofixControl {
+  /** Categories the click scans and then fixes. */
+  categories: SecurityCategory[];
+  blocked: boolean;
+  hint: string;
+}
+
+/** Everything the Autofix button needs for a tab, from the /runs response. */
+export function autofixControl(tab: SecurityTab, runs: any): AutofixControl {
+  const scan = scanNowControl(tab, runs);
+  const categories = scan.categories.filter((c) => FIXABLE_CATEGORIES.includes(c));
+  const blocked = scan.blocked || categories.length === 0;
+  const names = categories.map((c) => tabLabel(c)).join(', ');
+  return {
+    categories,
+    blocked,
+    hint: scan.blocked
+      ? scan.hint
+      : blocked
+        ? 'No category an agent can fix is enabled.'
+        : `Rescan, then start a session per category to fix open findings: ${names}`,
+  };
+}
+
+/** Message once an Autofix of `categories` has started its scan. */
+export function autofixStartedMessage(categories: SecurityCategory[]): string {
+  const names = categories.map((c) => tabLabel(c)).join(', ');
+  return categories.length === 1
+    ? `Autofix: scanning ${names}. A fix session starts after the scan if it finds something to fix.`
+    : `Autofix: scanning ${names}. A fix session starts after the scan for each one where it finds something to fix.`;
+}
+
+function findingNoun(category: SecurityCategory, count: number): string {
+  const one = count === 1;
+  if (category === 'dependency') return one ? 'dependency' : 'dependencies';
+  if (category === 'secret') return one ? 'secret' : 'secrets';
+  return `${tabLabel(category)} finding${one ? '' : 's'}`;
+}
+
+/** Message and tone for a Fix all answer, which has one session per category. */
+export function fixAllMessage(
+  result: any,
+  minSeverity: string | null,
+): { text: string; tone: 'success' | 'info' | 'error' } {
+  const scope = minSeverity ? `${minSeverity}+ ` : '';
+  const sessions: any[] = Array.isArray(result?.sessions) ? result.sessions : [];
+  const skipped: any[] = Array.isArray(result?.skipped) ? result.skipped : [];
+  const started = sessions.filter((s) => !s.reused);
+  const reused = sessions.filter((s) => s.reused);
+  const parts: string[] = [];
+  if (started.length > 0) {
+    const what = started
+      .map((s) => `${s.findingCount} ${scope}${findingNoun(s.category, s.findingCount)}`)
+      .join(', ');
+    parts.push(
+      `Started ${started.length === 1 ? 'a session' : `${started.length} sessions`} to resolve ${what}.`,
+    );
+    const omitted = started.reduce((sum, s) => sum + (Number(s.omittedCount) || 0), 0);
+    if (omitted > 0) parts.push(`${omitted} more left for the next Fix all.`);
+  }
+  if (reused.length > 0) {
+    parts.push(
+      `A fix session is already running for ${reused.map((s) => tabLabel(s.category)).join(', ')}.`,
+    );
+  }
+  for (const s of skipped) parts.push(`${tabLabel(s.category)} not started: ${s.error}`);
+  if (parts.length === 0) return { text: `No ${scope}findings to resolve.`, tone: 'info' };
+  return {
+    text: parts.join(' '),
+    tone: skipped.length > 0 ? 'error' : started.length > 0 ? 'success' : 'info',
+  };
+}
+
+/** The dependency-only Rescan shows on these tabs. */
+export function tabShowsDependencyRescan(tab: SecurityTab): boolean {
   return tab === 'all' || tab === 'dependency';
 }
 

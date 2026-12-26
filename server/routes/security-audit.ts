@@ -47,9 +47,17 @@ import {
   cloudFindingFixGuidance,
   dispatchScanFindingFixSession,
   dispatchSecurityFixSession,
+  resolveSecurityFixAgentId,
   scanFindingFixProjectRefusal,
   selectFixableFindings,
 } from '../security-audit/fix-session.js';
+import {
+  autofixScopeAfterScan,
+  dispatchCategoryFixes,
+  dispatchScanBatchFixSession,
+  isFixableCategory,
+  type FixableCategory,
+} from '../security-audit/fix-batch.js';
 import {
   maybeDispatchAutofixAfterScan,
   resolveSecurityFixAutomation,
@@ -179,6 +187,8 @@ export interface SecurityAuditRouteOptions {
   dispatchFixSession?: typeof dispatchSecurityFixSession;
   /** Override scanner-finding dispatch (tests). Defaults to {@link dispatchScanFindingFixSession}. */
   dispatchScanFixSession?: typeof dispatchScanFindingFixSession;
+  /** Override the category batch dispatch (tests). Defaults to {@link dispatchScanBatchFixSession}. */
+  dispatchScanBatchSession?: typeof dispatchScanBatchFixSession;
   /** Overrides for full scans (tests): scanners, export, card, clock. */
   runAllDeps?: Partial<RunAllDeps>;
   /** Engine availability override (tests). Defaults to {@link checkSecurityTools}. */
@@ -206,6 +216,7 @@ export default function createSecurityAuditRoutes(
   const runScan = opts.runScan ?? runSecurityScan;
   const dispatchFixSession = opts.dispatchFixSession ?? dispatchSecurityFixSession;
   const dispatchScanFixSession = opts.dispatchScanFixSession ?? dispatchScanFindingFixSession;
+  const dispatchScanBatchSession = opts.dispatchScanBatchSession ?? dispatchScanBatchFixSession;
   const checkTools = opts.checkTools ?? checkSecurityTools;
 
   // Dispatch collaborators, shared by the per-finding Fix route, the batch
@@ -233,6 +244,24 @@ export default function createSecurityAuditRoutes(
       // Same PR-vs-auto-merge choice the unattended scans honour, so a manual
       // Fix click behaves like the automatic one for the same project.
       automation: resolveSecurityFixAutomation(project),
+    });
+
+  const fixCategories = (
+    project: Project,
+    categories: FixableCategory[],
+    ownerUserId: string | null,
+    filter: { minSeverity?: Severity | null; confirmedByRuns?: ReadonlySet<string> } = {},
+  ) =>
+    dispatchCategoryFixes(dispatchDeps(), {
+      project,
+      categories,
+      ...filter,
+      ownerUserId,
+      automation: resolveSecurityFixAutomation(project),
+      store: store(),
+      scanStore: scanStore(),
+      dispatchDependency: dispatchFixSession,
+      dispatchScanBatch: dispatchScanBatchSession,
     });
 
   // Project ACCESS (view) is enforced upstream by the project-visibility gate
@@ -343,6 +372,12 @@ export default function createSecurityAuditRoutes(
         if (project.gitHost !== 'agenthub' && categories.some((c) => c !== 'cloud')) {
           return res.status(409).json({ error: 'Project is not Agent Hub-hosted.' });
         }
+        const toFix = explicitAutofix ? categories.filter(isFixableCategory) : [];
+        // The scan answers before it ends, so a fix that can never start has to
+        // be refused here or the click would silently do nothing.
+        if (toFix.length > 0 && !resolveSecurityFixAgentId(project)) {
+          return res.status(409).json({ error: NO_FIX_AGENT_ERROR });
+        }
         const started = beginSecurityScan(
           {
             stmts: deps.stmts,
@@ -358,7 +393,26 @@ export default function createSecurityAuditRoutes(
         if (!started) return busy();
         void started.done
           .then((all) => {
-            if (all.dependency) autofixAfter(all.dependency);
+            if (!explicitAutofix) {
+              if (all.dependency) autofixAfter(all.dependency);
+              return;
+            }
+            const scope = autofixScopeAfterScan(toFix, all);
+            const unconfirmed = toFix.filter((c) => !scope.categories.includes(c));
+            if (unconfirmed.length > 0) {
+              console.warn(
+                `[security-audit] autofix in ${project.id} left out ${unconfirmed.join(', ')}: ` +
+                  'the scan did not complete there',
+              );
+            }
+            const { skipped } = fixCategories(project, scope.categories, createdBy, {
+              confirmedByRuns: scope.confirmedByRuns,
+            });
+            for (const s of skipped) {
+              console.error(
+                `[security-audit] autofix of ${s.category} in ${project.id} skipped: ${s.error}`,
+              );
+            }
           })
           .catch((err: unknown) => {
             console.error(
@@ -532,11 +586,12 @@ export default function createSecurityAuditRoutes(
     },
   );
 
-  // Batch "fix all by severity": dispatch a session over EVERY open finding,
+  // Batch fix: one session per requested category over its open findings,
   // optionally narrowed to a severity threshold.
   //
-  //   {}                      → fix all open findings (any severity)
-  //   { minSeverity: 'high' } → fix critical AND high (threshold, not exact)
+  //   {}                                      → open dependency findings
+  //   { categories: ['code'] }                → open code findings
+  //   { minSeverity: 'high' }                 → critical AND high (threshold)
   //
   // Threshold (vs. exact-severity) semantics are deliberate: you would never
   // want to fix all high while leaving the more-urgent criticals stranded. Same
@@ -554,33 +609,26 @@ export default function createSecurityAuditRoutes(
       if (!parsed.success) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid body' });
       }
-      const minSeverity = (parsed.data.minSeverity ?? null) as Severity | null;
-      const group = selectFixableFindings(store().listFindings(project.id, { status: 'open' }), {
-        minSeverity,
-      });
-      const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
-      const dispatched = dispatchFix(project, group, createdBy);
-      if (!dispatched) {
-        // No agent → 409; no matching finding → 200 with a null session (nothing
-        // to do is not an error, mirroring the old empty-`opened` response).
-        if (group.length === 0) {
-          return res.json({
-            sessionId: null,
-            agentId: null,
-            findingCount: 0,
-            reused: false,
-            session: null,
-          });
-        }
-        return res.status(409).json({ error: NO_FIX_AGENT_ERROR });
+      const { sessions, skipped } = fixCategories(
+        project,
+        parsed.data.categories ?? ['dependency'],
+        (req as AuthenticatedRequest).authUserId ?? null,
+        { minSeverity: parsed.data.minSeverity ?? null },
+      );
+      const first = sessions[0];
+      if (!first && skipped[0]) {
+        return res.status(409).json({ error: skipped[0].error });
       }
-      // 200 when an already-running fix session was reused, 201 when new.
-      res.status(dispatched.reused ? 200 : 201).json({
-        sessionId: dispatched.sessionId,
-        agentId: dispatched.agentId,
-        findingCount: dispatched.findingCount,
-        reused: dispatched.reused,
-        session: dispatched.session,
+      // 201 when any session is new. Nothing to fix, or only running sessions
+      // reused, is a 200 and not an error.
+      res.status(sessions.some((s) => !s.reused) ? 201 : 200).json({
+        sessionId: first?.sessionId ?? null,
+        agentId: first?.agentId ?? null,
+        findingCount: first?.findingCount ?? 0,
+        reused: first?.reused ?? false,
+        session: first?.session ?? null,
+        sessions: sessions.map(({ session: _row, ...rest }) => rest),
+        skipped,
       });
     },
   );

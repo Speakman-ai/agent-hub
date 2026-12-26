@@ -34,6 +34,7 @@ function makeApp(opts: {
   runScan?: RouteOpts['runScan'];
   dispatchFixSession?: RouteOpts['dispatchFixSession'];
   dispatchScanFixSession?: RouteOpts['dispatchScanFixSession'];
+  dispatchScanBatchSession?: RouteOpts['dispatchScanBatchSession'];
   runAllDeps?: RouteOpts['runAllDeps'];
   checkTools?: RouteOpts['checkTools'];
   broadcast?: ReturnType<typeof vi.fn>;
@@ -76,6 +77,7 @@ function makeApp(opts: {
       runScan: opts.runScan,
       dispatchFixSession: opts.dispatchFixSession,
       dispatchScanFixSession: opts.dispatchScanFixSession,
+      dispatchScanBatchSession: opts.dispatchScanBatchSession,
       runAllDeps: opts.runAllDeps,
       checkTools: opts.checkTools,
     }),
@@ -1185,6 +1187,265 @@ describe('full scans: POST /security-audit/scan with categories, GET /security-a
     });
     expect(runs.body.categories.cloud).toEqual({ enabled: false, latest: [] });
     expect(runs.body.tools[0]).toMatchObject({ engine: 'gitleaks', available: true });
+  });
+
+  describe('fixing by category', () => {
+    const devProject = {
+      id: 'p1',
+      name: 'P1',
+      gitHost: 'agenthub',
+      agents: [{ id: 'dev', name: 'Dev', role: 'dev' }],
+    } as unknown as Project;
+    const codeScanner: Scanner = {
+      category: 'code',
+      scanner: 'opengrep',
+      run: async () => ({
+        findings: [
+          {
+            ruleId: 'sql-injection',
+            severity: 'medium',
+            title: 'SQL injection',
+            description: 'd',
+            filePath: 'a.ts',
+            line: 1,
+            fingerprint: 'fp-code',
+            controls: [],
+          },
+        ],
+      }),
+    };
+    const batchDispatch = () =>
+      vi.fn((_deps: unknown, args: { category: string; findings: unknown[] }) => ({
+        sessionId: `sess-${args.category}`,
+        agentId: 'dev',
+        findingCount: args.findings.length,
+        omittedCount: 0,
+        reused: false,
+        cardId: 'card-1',
+        session: { id: `sess-${args.category}` },
+      }));
+
+    it('Autofix with categories fixes what the scan found, not only dependencies', async () => {
+      const batch = batchDispatch();
+      const { dispatchFixSession } = fakeDispatch();
+      const { app } = fullScanApp([codeScanner], {
+        findProject: () => devProject,
+        dispatchFixSession,
+        dispatchScanBatchSession: batch as unknown as RouteOpts['dispatchScanBatchSession'],
+      });
+      await request(app)
+        .post('/api/projects/p1/security-audit/scan')
+        .send({ categories: ['code'], autoPr: true })
+        .expect(202);
+      await vi.waitFor(() => expect(batch).toHaveBeenCalledOnce());
+      expect(batch.mock.calls[0]![1]).toMatchObject({
+        category: 'code',
+        findings: [{ rule_id: 'sql-injection' }],
+        ownerUserId: 'u1',
+      });
+      expect(dispatchFixSession).not.toHaveBeenCalled();
+
+      const res = await request(app)
+        .post('/api/projects/p1/security-audit/fix')
+        .send({ categories: ['code', 'secret'] })
+        .expect(201);
+      expect(res.body.sessions).toEqual([
+        {
+          category: 'code',
+          sessionId: 'sess-code',
+          agentId: 'dev',
+          findingCount: 1,
+          omittedCount: 0,
+          reused: false,
+          cardId: 'card-1',
+        },
+      ]);
+      expect(res.body.skipped).toEqual([]);
+    });
+
+    describe('with findings left open by an earlier scan', () => {
+      const ok = codeScanner.run;
+      function seed() {
+        store.recordScanResults({
+          projectId: 'p1',
+          scannedManifests: ['package-lock.json'],
+          findings: [
+            {
+              dependency: {
+                ecosystem: 'npm',
+                name: 'lodash',
+                version: '4.17.11',
+                manifestPath: 'package-lock.json',
+              },
+              advisory: {
+                id: 'GHSA-a',
+                summary: 's',
+                severity: 'high',
+                aliases: [],
+                fixedVersion: '4.17.21',
+                url: '',
+              },
+            },
+          ],
+          ref: 'main',
+          now: 1000,
+        });
+        scanStore.recordRun({
+          projectId: 'p1',
+          scanner: 'opengrep',
+          category: 'code',
+          ref: 'old',
+          startedAt: 1,
+          finishedAt: 2,
+          result: {
+            findings: [
+              {
+                ruleId: 'ssrf',
+                severity: 'critical',
+                title: 'SSRF',
+                description: 'd',
+                filePath: 'old.ts',
+                line: 1,
+                fingerprint: 'fp-old',
+                controls: [],
+              },
+            ],
+          },
+        });
+      }
+
+      /** Autofix dependencies and code, then report what was dispatched. */
+      async function autofix(
+        run: Scanner['run'],
+        runScan: unknown,
+        runAll: Partial<NonNullable<RouteOpts['runAllDeps']>> = {},
+      ) {
+        seed();
+        const batch = batchDispatch();
+        const { dispatchFixSession } = fakeDispatch();
+        const cleanup = vi.fn().mockResolvedValue(undefined);
+        const { app } = fullScanApp([], {
+          findProject: () => devProject,
+          dispatchFixSession,
+          dispatchScanBatchSession: batch as unknown as RouteOpts['dispatchScanBatchSession'],
+          runScan: runScan as RouteOpts['runScan'],
+          runAllDeps: {
+            scanners: [{ ...codeScanner, run }],
+            exportRepo: async () => ({ dir: '/tmp/x', commit: 'abc123', cleanup }),
+            defaultBranch: async () => 'main',
+            branchTip: async () => 'abc123',
+            isHosted: () => true,
+            cardGenerator: vi.fn().mockReturnValue({ card: null, created: false }),
+            log: () => {},
+            ...runAll,
+          },
+        });
+        await request(app)
+          .post('/api/projects/p1/security-audit/scan')
+          .send({ categories: ['dependency', 'code'], autoPr: true })
+          .expect(202);
+        await whenSecurityScanIdle('p1');
+        await new Promise((resolve) => setImmediate(resolve));
+        // The earlier findings are still open, so only the gate can hold them back.
+        expect(store.listFindings('p1', { status: 'open' })).toHaveLength(1);
+        return {
+          dependencyCalls: vi.mocked(dispatchFixSession!).mock.calls.length,
+          codeRules: batch.mock.calls.map((c) =>
+            (c[1].findings as Array<{ rule_id: string }>).map((f) => f.rule_id),
+          ),
+          openCode: scanStore.listFindings('p1', { status: 'open', category: 'code' }).length,
+        };
+      }
+      const depOk = () => vi.fn().mockResolvedValue(depResult);
+
+      it('fixes both categories when both scans succeed', async () => {
+        expect(await autofix(ok, depOk())).toMatchObject({
+          dependencyCalls: 1,
+          codeRules: [['sql-injection']],
+        });
+      });
+
+      it('leaves dependencies alone after a dry run', async () => {
+        const dry = vi.fn().mockResolvedValue({ ...depResult, dryRun: true });
+        expect(await autofix(ok, dry)).toMatchObject({
+          dependencyCalls: 0,
+          codeRules: [['sql-injection']],
+        });
+      });
+
+      it('leaves dependencies alone when their scan fails', async () => {
+        const failed = vi.fn().mockRejectedValue(new Error('OSV down'));
+        expect(await autofix(ok, failed)).toMatchObject({
+          dependencyCalls: 0,
+          codeRules: [['sql-injection']],
+        });
+      });
+
+      it.each<[string, Scanner['run']]>([
+        [
+          'fails',
+          async () => {
+            throw new Error('timed out');
+          },
+        ],
+        ['is unavailable', async () => ({ findings: [], unavailable: 'not installed' })],
+      ])('starts no code fix when the scanner %s', async (_name, run) => {
+        expect(await autofix(run, depOk())).toEqual({
+          dependencyCalls: 1,
+          codeRules: [],
+          openCode: 1,
+        });
+      });
+
+      it('starts no code fix when a push overtakes the scan', async () => {
+        const out = await autofix(ok, depOk(), { branchTip: async () => 'def456' });
+        expect(out).toMatchObject({ codeRules: [], openCode: 1 });
+      });
+
+      it('leaves out findings a successful run could not confirm', async () => {
+        const partial: Scanner['run'] = async (ctx) => ({
+          ...(await ok(ctx)),
+          incompletePaths: ['old.ts'],
+        });
+        expect(await autofix(partial, depOk())).toMatchObject({
+          codeRules: [['sql-injection']],
+          openCode: 2,
+        });
+      });
+    });
+
+    it('a categories scan without autoPr starts no fix session', async () => {
+      const batch = batchDispatch();
+      const { app } = fullScanApp([codeScanner], {
+        findProject: () => devProject,
+        dispatchScanBatchSession: batch as unknown as RouteOpts['dispatchScanBatchSession'],
+      });
+      await request(app)
+        .post('/api/projects/p1/security-audit/scan')
+        .send({ categories: ['code'] })
+        .expect(202);
+      await whenSecurityScanIdle('p1');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(scanStore.listFindings('p1', { status: 'open' })).toHaveLength(1);
+      expect(batch).not.toHaveBeenCalled();
+    });
+
+    it('refuses Autofix up front when no agent can run the fix', async () => {
+      const { app } = fullScanApp([codeScanner]);
+      await request(app)
+        .post('/api/projects/p1/security-audit/scan')
+        .send({ categories: ['code'], autoPr: true })
+        .expect(409);
+      expect(securityScanInProgress('p1')).toBeNull();
+    });
+
+    it('rejects cloud as a category to fix', async () => {
+      const { app } = fullScanApp([]);
+      await request(app)
+        .post('/api/projects/p1/security-audit/fix')
+        .send({ categories: ['cloud'] })
+        .expect(400);
+    });
   });
 
   it('answers 409 while a scan runs, for full and dependency-only requests alike', async () => {

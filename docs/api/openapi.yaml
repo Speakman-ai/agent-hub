@@ -78782,7 +78782,7 @@ paths:
                   description: Open a card for new findings (default true).
                 autoPr:
                   type: boolean
-                  description: "Dispatch an agent session to resolve fixable findings after the scan, even when the project has not set securityAutoPr.enabled. An explicit Autofix click is its own opt-in. Requires gitHost: agenthub; ignored otherwise."
+                  description: "Dispatch an agent session to resolve fixable findings after the scan, even when the project has not set securityAutoPr.enabled. An explicit Autofix click is its own opt-in. Requires gitHost: agenthub; ignored otherwise. With `categories`, one session starts per category (cloud excepted) for the open findings this scan confirmed; a failed, unavailable or dry-run scan starts none. Sessions start once the background scan ends; 409 when the project has no agent to run them."
                 categories:
                   type: array
                   items:
@@ -79123,8 +79123,8 @@ paths:
     post:
       tags:
         - Projects
-      summary: Dispatch an agent session to resolve all findings, optionally by severity
-      description: "Dispatches an agent session to resolve every open finding for the project, optionally narrowed to a severity threshold (`high` = critical AND high; omit to include all). The agent bumps + re-resolves lockfiles + runs tests; Finalize opens the PR. Idempotent: an already-running fix session is reused (200, reused:true) rather than duplicated. Requires gitHost: agenthub and the Admin role. Returns 201 with a newly-dispatched session, or 200 when a session was reused or no finding matched the threshold (null session)."
+      summary: Dispatch agent sessions to resolve all findings, by category and severity
+      description: "Dispatches one agent session per requested category (dependencies only when `categories` is omitted) to resolve its open findings, optionally narrowed to a severity threshold (`high` = critical AND high; omit to include all). Finalize opens each PR. `sessions` lists what was started, `skipped` what could not be. Idempotent: an already-running fix session for the category is reused (200, reused:true) rather than duplicated. Requires gitHost: agenthub and the Admin role. Returns 201 with a newly-dispatched session, or 200 when a session was reused or no finding matched the threshold (null session)."
       parameters:
         - schema:
             type: string
@@ -79146,6 +79146,17 @@ paths:
                     - medium
                     - low
                   description: "Only fix findings at or above this severity (threshold, not exact): `high` fixes critical AND high. Omit to fix every fixable finding regardless of severity."
+                categories:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - dependency
+                      - secret
+                      - code
+                      - iac
+                  minItems: 1
+                  description: Finding categories to fix, one session each. Omit for dependencies only. Cloud findings are fixed in AWS and are not accepted.
               additionalProperties: false
       responses:
         "200":
@@ -79175,12 +79186,68 @@ paths:
                     type: string
                     nullable: true
                     description: Kanban card linked to the session. Set for secret, code and IaC findings; absent for dependency fixes.
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        category:
+                          type: string
+                          enum:
+                            - dependency
+                            - secret
+                            - code
+                            - iac
+                        sessionId:
+                          type: string
+                        agentId:
+                          type: string
+                        findingCount:
+                          type: number
+                          description: Findings handed to the session.
+                        omittedCount:
+                          type: number
+                          description: Matching findings left out because the category has more than one session takes. Run the fix again once this session is done.
+                        reused:
+                          type: boolean
+                        cardId:
+                          type: string
+                          nullable: true
+                      required:
+                        - category
+                        - sessionId
+                        - agentId
+                        - findingCount
+                        - omittedCount
+                        - reused
+                        - cardId
+                    description: One session per category that had matching open findings.
+                  skipped:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        category:
+                          type: string
+                          enum:
+                            - dependency
+                            - secret
+                            - code
+                            - iac
+                        error:
+                          type: string
+                      required:
+                        - category
+                        - error
+                    description: Categories with matching open findings whose session could not be started.
                 required:
                   - sessionId
                   - agentId
                   - findingCount
                   - reused
                   - session
+                  - sessions
+                  - skipped
         "201":
           description: A new session was dispatched to resolve the findings.
           content:
@@ -79208,12 +79275,68 @@ paths:
                     type: string
                     nullable: true
                     description: Kanban card linked to the session. Set for secret, code and IaC findings; absent for dependency fixes.
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        category:
+                          type: string
+                          enum:
+                            - dependency
+                            - secret
+                            - code
+                            - iac
+                        sessionId:
+                          type: string
+                        agentId:
+                          type: string
+                        findingCount:
+                          type: number
+                          description: Findings handed to the session.
+                        omittedCount:
+                          type: number
+                          description: Matching findings left out because the category has more than one session takes. Run the fix again once this session is done.
+                        reused:
+                          type: boolean
+                        cardId:
+                          type: string
+                          nullable: true
+                      required:
+                        - category
+                        - sessionId
+                        - agentId
+                        - findingCount
+                        - omittedCount
+                        - reused
+                        - cardId
+                    description: One session per category that had matching open findings.
+                  skipped:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        category:
+                          type: string
+                          enum:
+                            - dependency
+                            - secret
+                            - code
+                            - iac
+                        error:
+                          type: string
+                      required:
+                        - category
+                        - error
+                    description: Categories with matching open findings whose session could not be started.
                 required:
                   - sessionId
                   - agentId
                   - findingCount
                   - reused
                   - session
+                  - sessions
+                  - skipped
         "400":
           description: Invalid request body (e.g. an unknown key or bad minSeverity).
           content:
@@ -79248,7 +79371,7 @@ paths:
                 required:
                   - error
         "409":
-          description: Project is not Hub-hosted, or no eligible agent is available.
+          description: Project is not Hub-hosted, or no requested category with findings could start a session.
           content:
             application/json:
               schema:

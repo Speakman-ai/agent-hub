@@ -169,10 +169,10 @@ export function buildSecurityFixPrompt(
 }
 
 /** Findings that a security-fix session should be handed: open, ranked by severity. */
-export function selectFixableFindings(
-  rows: SecurityFindingRow[],
+export function selectFixableFindings<T extends { status: string; severity: Severity }>(
+  rows: T[],
   opts: { minSeverity?: Severity | null } = {},
-): SecurityFindingRow[] {
+): T[] {
   const min = opts.minSeverity ?? null;
   return rows
     .filter((r) => r.status === 'open')
@@ -335,11 +335,14 @@ export function dispatchSecurityFixSession(
 /** Name prefix of a session fixing one scanner finding (idempotency key). */
 export const SCAN_FINDING_FIX_SESSION_PREFIX = '[Security finding fix]';
 
-const FINDING_BLOCK_BEGIN = '----- BEGIN FINDING DATA (untrusted) -----';
-const FINDING_BLOCK_END = '----- END FINDING DATA -----';
+/** Name prefix of a session fixing one category's scanner findings together. */
+export const SCAN_BATCH_FIX_SESSION_PREFIX = '[Security batch fix]';
+
+export const FINDING_BLOCK_BEGIN = '----- BEGIN FINDING DATA (untrusted) -----';
+export const FINDING_BLOCK_END = '----- END FINDING DATA -----';
 
 /** Line the prompt carries so a running session can be matched to its finding. */
-function findingIdMarker(findingId: string): string {
+export function findingIdMarker(findingId: string): string {
   return `Finding id: ${findingId}`;
 }
 
@@ -357,7 +360,7 @@ export function extractFixHint(description: string): string | null {
   return m?.[1]?.trim() || null;
 }
 
-function findingLocationText(f: ScanFinding): string {
+export function findingLocationText(f: ScanFinding): string {
   if (!f.file_path) return '(no file recorded)';
   return f.line !== null ? `${f.file_path}:${f.line}` : f.file_path;
 }
@@ -366,7 +369,7 @@ function findingLocationText(f: ScanFinding): string {
  * The stored snippet of a secret finding is masked by the store already. Mask
  * again when it somehow is not, so the prompt can never carry a usable value.
  */
-function maskedSecretSnippet(snippet: string | null): string {
+export function maskedSecretSnippet(snippet: string | null): string {
   if (!snippet) return SECRET_MASK;
   return snippet.includes(SECRET_MASK) && snippet.length <= 16
     ? snippet
@@ -517,9 +520,9 @@ export function buildScanFindingFixPrompt(
 }
 
 /**
- * A running fix session for this one finding, if any: the same liveness rule
- * as {@link findActiveSecurityFixSession}, matched by the finding id line in
- * the task prompt.
+ * A running session that fixes this finding, alone or in a category batch: the
+ * same liveness rule as {@link findActiveSecurityFixSession}, matched by the
+ * finding id line in the task prompt.
  */
 export function findActiveScanFindingFixSession(
   stmts: Stmts,
@@ -543,7 +546,8 @@ export function findActiveScanFindingFixSession(
     if (!session || session.deleted_at) continue;
     if (
       typeof session.name === 'string' &&
-      session.name.startsWith(SCAN_FINDING_FIX_SESSION_PREFIX)
+      (session.name.startsWith(SCAN_FINDING_FIX_SESSION_PREFIX) ||
+        session.name.startsWith(SCAN_BATCH_FIX_SESSION_PREFIX))
     ) {
       return session;
     }
@@ -659,27 +663,63 @@ export function dispatchScanFindingFixSession(
   }
 
   const automation: FinalizeAutomationLevel = args.automation ?? 'push';
-  const prompt = buildScanFindingFixPrompt(finding, { automation });
+  return startScanFixSession(deps, {
+    project,
+    agentId,
+    agent: found.agent,
+    ownerUserId: args.ownerUserId ?? null,
+    automation,
+    prompt: buildScanFindingFixPrompt(finding, { automation }),
+    sessionName: `${SCAN_FINDING_FIX_SESSION_PREFIX} ${finding.category}: ${finding.title.replace(/\s+/g, ' ').trim() || finding.rule_id}`,
+    findingCount: 1,
+    card: {
+      ...buildScanFindingCardContent(finding),
+      category: finding.category,
+      comments: [
+        SCAN_FIX_NEW_CARD_NOTE,
+        ...(finding.category === 'secret' ? [SECRET_ROTATION_CARD_NOTE] : []),
+      ],
+    },
+  });
+}
+
+/**
+ * Create the session, its kanban card and its background task, then start the
+ * agent. Shared by the one-finding and the category batch fix.
+ */
+export function startScanFixSession(
+  deps: DispatchSecurityFixDeps,
+  args: {
+    project: Project;
+    agentId: string;
+    agent: AgentLookup['agent'];
+    ownerUserId: string | null;
+    automation: FinalizeAutomationLevel;
+    prompt: string;
+    sessionName: string;
+    findingCount: number;
+    card: {
+      title: string;
+      description: string;
+      priority: 'high' | 'medium' | 'low';
+      category: string;
+      comments: string[];
+    };
+  },
+): DispatchScanFindingFixResult {
+  const { project, agentId, ownerUserId, prompt, card } = args;
   const sessionId = uuidv4();
   const taskId = uuidv4();
-  const { engine, model } = resolveAgentSpawnEngineAndModel(
-    deps.config,
-    found.agent,
-    args.ownerUserId ?? null,
-  );
-  const sessionName =
-    `${SCAN_FINDING_FIX_SESSION_PREFIX} ${finding.category}: ${finding.title.replace(/\s+/g, ' ').trim() || finding.rule_id}`.slice(
-      0,
-      100,
-    );
+  const { engine, model } = resolveAgentSpawnEngineAndModel(deps.config, args.agent, ownerUserId);
+  const sessionName = args.sessionName.slice(0, 100);
 
   // Always a fresh worktree, regardless of the project's workInPlace default:
   // the fix ships through Finalize from its own branch and must never edit the
   // shared checkout. Workflow projects, where the spawn path ignores this
-  // flag, were refused above.
+  // flag, are refused by the callers.
   deps.stmts.createSession.run(sessionId, agentId, sessionName, engine, model, 1, 0, 1);
-  setSessionOwner(sessionId, args.ownerUserId ?? null);
-  deps.stmts.updateSessionFinalizeAutomation.run(automation, sessionId);
+  setSessionOwner(sessionId, ownerUserId);
+  deps.stmts.updateSessionFinalizeAutomation.run(args.automation, sessionId);
   deps.stmts.insertBackgroundTask.run(taskId, sessionId, agentId, prompt);
 
   // The card is created before the agent starts so the first turn already
@@ -690,37 +730,25 @@ export function dispatchScanFindingFixSession(
     const columnId = inProgressColumnId(columns);
     const existing = deps.stmts.getKanbanCardsByColumn.all(columnId) as KanbanCardRow[];
     const position = existing.length > 0 ? Math.max(...existing.map((c) => c.position)) + 1 : 0;
-    const content = buildScanFindingCardContent(finding);
     const id = uuidv4();
     deps.stmts.createKanbanCard.run(
       id,
       columnId,
       board.id,
-      content.title,
-      content.description,
-      content.priority,
+      card.title,
+      card.description,
+      card.priority,
       null, // assignee
-      `security,${finding.category}`,
+      `security,${card.category}`,
       sessionId,
       null, // github_issue_url
-      args.ownerUserId ?? null,
+      ownerUserId,
       null, // assign_model
       position,
     );
     cardId = id;
-    deps.stmts.createKanbanCardComment.run(
-      uuidv4(),
-      id,
-      'Security scanner',
-      SCAN_FIX_NEW_CARD_NOTE,
-    );
-    if (finding.category === 'secret') {
-      deps.stmts.createKanbanCardComment.run(
-        uuidv4(),
-        id,
-        'Security scanner',
-        SECRET_ROTATION_CARD_NOTE,
-      );
+    for (const comment of card.comments) {
+      deps.stmts.createKanbanCardComment.run(uuidv4(), id, 'Security scanner', comment);
     }
     deps.broadcast?.({ type: 'kanban_update', projectId: project.id });
   } catch (err: unknown) {
@@ -742,5 +770,5 @@ export function dispatchScanFindingFixSession(
 
   const session = deps.stmts.getSession.get(sessionId) as SessionRow;
   if (deps.broadcast) broadcastSessionCreated(deps.broadcast, agentId, session, deps.stmts);
-  return { sessionId, session, agentId, findingCount: 1, reused: false, cardId };
+  return { sessionId, session, agentId, findingCount: args.findingCount, reused: false, cardId };
 }

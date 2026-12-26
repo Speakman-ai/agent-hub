@@ -16,7 +16,11 @@ import {
   notEvaluatedLabel,
   scanNowControl,
   tabShowsAiTriage,
-  tabShowsDependencyActions,
+  tabShowsDependencyRescan,
+  tabShowsFixActions,
+  fixCategoriesForTab,
+  autofixControl,
+  fixAllMessage,
   fixWithAgentMessage,
   fixFailureText,
   buildSecurityCategoryPatch,
@@ -489,16 +493,76 @@ describe('scanNowControl', () => {
 });
 
 describe('tab rules and copy', () => {
-  it('shows AI triage and dependency actions on the right tabs', () => {
+  it('shows AI triage, fix actions and the dependency rescan on the right tabs', () => {
     expect(SECURITY_TABS.filter((t) => tabShowsAiTriage(t.key)).map((t) => t.key)).toEqual([
       'all',
       'secret',
       'code',
       'iac',
     ]);
-    expect(SECURITY_TABS.filter((t) => tabShowsDependencyActions(t.key)).map((t) => t.key)).toEqual(
-      ['all', 'dependency'],
-    );
+    expect(SECURITY_TABS.filter((t) => tabShowsDependencyRescan(t.key)).map((t) => t.key)).toEqual([
+      'all',
+      'dependency',
+    ]);
+    expect(SECURITY_TABS.filter((t) => tabShowsFixActions(t.key)).map((t) => t.key)).toEqual([
+      'all',
+      'dependency',
+      'secret',
+      'code',
+      'iac',
+    ]);
+  });
+  it('fixes the open tab, or every category but cloud on All', () => {
+    expect(fixCategoriesForTab('all')).toEqual(['dependency', 'secret', 'code', 'iac']);
+    expect(fixCategoriesForTab('iac')).toEqual(['iac']);
+    expect(fixCategoriesForTab('cloud')).toEqual([]);
+  });
+  it('autofixes the enabled fixable categories on All and waits for the settings', () => {
+    const runs = {
+      categories: {
+        dependency: { enabled: true },
+        secret: { enabled: false },
+        code: { enabled: true },
+        iac: { enabled: true },
+        cloud: { enabled: true },
+      },
+    };
+    expect(autofixControl('all', runs)).toMatchObject({
+      categories: ['dependency', 'code', 'iac'],
+      blocked: false,
+    });
+    expect(autofixControl('secret', runs)).toMatchObject({
+      categories: ['secret'],
+      blocked: false,
+    });
+    expect(autofixControl('all', null).blocked).toBe(true);
+    expect(autofixControl('all', { categories: { cloud: { enabled: true } } }).blocked).toBe(true);
+    expect(autofixControl('cloud', runs).blocked).toBe(true);
+  });
+  it('words a Fix all answer per category', () => {
+    expect(
+      fixAllMessage(
+        {
+          sessions: [
+            { category: 'dependency', findingCount: 1, omittedCount: 0, reused: false },
+            { category: 'iac', findingCount: 100, omittedCount: 7, reused: false },
+            { category: 'code', findingCount: 3, omittedCount: 0, reused: true },
+          ],
+          skipped: [],
+        },
+        'high',
+      ),
+    ).toEqual({
+      text: 'Started 2 sessions to resolve 1 high+ dependency, 100 high+ IaC findings. 7 more left for the next Fix all. A fix session is already running for Code.',
+      tone: 'success',
+    });
+    expect(fixAllMessage({ sessions: [], skipped: [] }, null)).toEqual({
+      text: 'No findings to resolve.',
+      tone: 'info',
+    });
+    expect(
+      fixAllMessage({ sessions: [], skipped: [{ category: 'secret', error: 'No agent' }] }, null),
+    ).toEqual({ text: 'Secrets not started: No agent', tone: 'error' });
   });
   it('has an empty hint for every tab without dashes', () => {
     for (const t of SECURITY_TABS) {
