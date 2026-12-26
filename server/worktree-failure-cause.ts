@@ -11,7 +11,10 @@
 // a one-line human explanation and a concrete prevention step. Pure (no I/O)
 // so it can run in the hot failure path without side effects.
 
+import { isExhaustionOutput } from './transient-local-error.js';
+
 export type WorktreeFailureCause =
+  | 'host-exhausted'
   | 'auth'
   | 'not-a-git-repo'
   | 'network'
@@ -28,16 +31,38 @@ export interface WorktreeFailureDiagnosis {
   reason: string;
   /** Concrete action that prevents this specific failure from recurring. */
   prevention: string;
+  /**
+   * The host could not run the command at all, so the failure says nothing about
+   * the project or the session. Never disable a session's worktree for it.
+   */
+  transient: boolean;
 }
+
+/**
+ * Only the text of the error is left here, so error codes and our own
+ * `HostExhaustedError` wording count besides what the shared detector knows.
+ */
+const EXHAUSTION_TEXT = /\b(?:EAGAIN|ENOMEM|EMFILE|ENFILE)\b|host is out of processes/i;
 
 // Ordering matters: the first matching rule wins, so more-specific/likely
 // causes (auth, disk, permissions) are checked before the broad network net.
+// Host exhaustion comes first: git wraps it in clone/fetch errors that would
+// otherwise read as network or auth failures.
 const RULES: ReadonlyArray<{
   cause: WorktreeFailureCause;
-  test: RegExp;
+  test: { test(text: string): boolean };
   reason: string;
   prevention: string;
+  transient?: boolean;
 }> = [
+  {
+    cause: 'host-exhausted',
+    test: { test: (text) => isExhaustionOutput(text) || EXHAUSTION_TEXT.test(text) },
+    reason: 'The host ran out of processes, memory or file handles while setting up the worktree.',
+    prevention:
+      'Nothing is wrong with the project or the session. If it keeps happening, raise the process and open-file limits on the Agent Hub host or run fewer sessions at once.',
+    transient: true,
+  },
   {
     cause: 'auth',
     test: /could not read Username|Authentication failed|HTTP\s+40[13]\b|access denied|expected flush after ref listing|terminal prompts disabled|Repository not found|Permission denied \(publickey\)/i,
@@ -106,7 +131,12 @@ export function classifyWorktreeFailure(errorMessage: string): WorktreeFailureDi
   const haystack = errorMessage ?? '';
   for (const rule of RULES) {
     if (rule.test.test(haystack)) {
-      return { cause: rule.cause, reason: rule.reason, prevention: rule.prevention };
+      return {
+        cause: rule.cause,
+        reason: rule.reason,
+        prevention: rule.prevention,
+        transient: rule.transient === true,
+      };
     }
   }
   return {
@@ -114,5 +144,6 @@ export function classifyWorktreeFailure(errorMessage: string): WorktreeFailureDi
     reason: 'The worktree clone failed for an unrecognised reason.',
     prevention:
       'Check the [worktree-failed] server log line for the full error, then investigate the host git/network/disk state before starting a new session.',
+    transient: false,
   };
 }

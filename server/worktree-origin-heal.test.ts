@@ -68,6 +68,8 @@ describe('ensureOriginPointsAtHostedRepo', () => {
   it('never throws on a non-repo directory (best-effort)', async () => {
     const notRepo = path.join(tmpRoot, 'plain');
     mkdirSync(notRepo, { recursive: true });
-    await expect(ensureOriginPointsAtHostedRepo(notRepo, bare)).resolves.toBeUndefined();
+    await expect(ensureOriginPointsAtHostedRepo(notRepo, bare)).resolves.toEqual(
+      expect.any(String),
+    );
   });
 });

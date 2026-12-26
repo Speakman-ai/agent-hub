@@ -55,7 +55,7 @@ type TimelineStmts = Pick<
   'addMessage' | 'touchSession' | 'getMessageById' | 'countSessionSystemMessagesByKind'
 >;
 
-function countMessages(
+export function countSystemMessages(
   stmts: Pick<Stmts, 'countSessionSystemMessagesByKind'>,
   sessionId: string,
   kind: string,
@@ -72,7 +72,7 @@ export function countParkedRestarts(
   stmts: Pick<Stmts, 'countSessionSystemMessagesByKind'>,
   sessionId: string,
 ): number {
-  return countMessages(stmts, sessionId, PARKED_RESTART_KIND, null);
+  return countSystemMessages(stmts, sessionId, PARKED_RESTART_KIND, null);
 }
 
 /** Whether this run already posted its parked notice. */
@@ -81,7 +81,7 @@ export function parkedNoticePosted(
   sessionId: string,
   runId: string,
 ): boolean {
-  return countMessages(stmts, sessionId, PARKED_NOTICE_KIND, runId) > 0;
+  return countSystemMessages(stmts, sessionId, PARKED_NOTICE_KIND, runId) > 0;
 }
 
 function refusalLabel(reason: string): string {
@@ -90,7 +90,7 @@ function refusalLabel(reason: string): string {
     : 'the base branch moved onto files this branch also changes';
 }
 
-function writeSystemMessage(
+export function writeSystemMessage(
   deps: { stmts: TimelineStmts; broadcast: BroadcastFn },
   sessionId: string,
   content: string,
