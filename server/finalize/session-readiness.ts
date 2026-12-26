@@ -25,6 +25,7 @@ export const FINALIZE_READINESS_BLOCKER_CODES = [
   'turn_running',
   'run_in_progress',
   'run_ready_to_push',
+  'review_needs_person',
 ] as const;
 
 export type FinalizeReadinessBlockerCode = (typeof FINALIZE_READINESS_BLOCKER_CODES)[number];
@@ -51,6 +52,8 @@ export interface FinalizeReadinessFacts {
   baseUnresolvedReason?: string | null;
   turnRunning: boolean;
   latestRun: { id: string; status: FinalizeRunStatus | string } | null;
+  /** The latest run waits for a person's choice on a review that kept failing. */
+  reviewNeedsPerson?: boolean;
 }
 
 export interface FinalizeReadiness {
@@ -133,6 +136,11 @@ export function assessFinalizeReadiness(facts: FinalizeReadinessFacts): Finalize
     );
   } else if (run && !SETTLED.has(run.status)) {
     add('run_in_progress', `Finalize run ${run.id} is still ${run.status}.`);
+  } else if (facts.reviewNeedsPerson) {
+    add(
+      'review_needs_person',
+      'Finalize stopped because review kept blocking on the same file. A person has to choose in the session: ship with follow-up cards, or keep fixing.',
+    );
   }
   return { ready: blockers.length === 0, blockers };
 }

@@ -23,6 +23,9 @@ vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate })
 vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
 vi.mock('./SessionArtifactViewerModal', () => ({ default: nativeHost('ArtifactViewer') }));
 
+const chooseStuckReview = vi.fn();
+vi.mock('../utils/api', () => ({ api: { chooseStuckReview } }));
+
 const { renderTimelineSystemMessage } = await import('./FinalizeTimelineBlocks');
 const { FINALIZE_TIMELINE_KINDS } = await import('@shared/utils/finalizeTimeline');
 
@@ -227,6 +230,25 @@ describe('renderTimelineSystemMessage', () => {
       ),
     );
     expect(allText(qa)).toContain('QA result disputed: needs your decision');
+  });
+
+  it('offers the stuck review choice and sends it', async () => {
+    chooseStuckReview.mockResolvedValue({ ok: true });
+    const r = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_review_not_converging',
+          runId: 'r1',
+          decision: { sessionId: 's1', files: ['a.ts'] },
+        }),
+      ),
+    );
+    const [ship] = byTestId(r, 'stuck-review-ship');
+    expect(byTestId(r, 'stuck-review-keep_fixing')).toHaveLength(1);
+    await act(async () => ship.props.onPress());
+    expect(chooseStuckReview).toHaveBeenCalledWith('s1', 'r1', 'ship');
+    expect(allText(r)).toContain('You chose to ship with follow-up cards.');
+    expect(byTestId(r, 'stuck-review-ship')).toHaveLength(0);
   });
 
   it('frames review notices and fix dispatches', () => {

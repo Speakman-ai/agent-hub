@@ -87,9 +87,18 @@ import {
 import { recordReviewRound, type ReviewHistoryWriteStmts } from './review-history.js';
 import {
   collectInterRoundChangedLines,
+  parseFileList,
   scopeRoundFindings,
   unsettledFindings,
 } from './review-round-scope.js';
+import {
+  blockingFindings,
+  renderAcceptedForReviewer,
+  renderSweepForReviewer,
+  waiveAcceptedFindings,
+  type AcceptedReview,
+  type ReviewSweepFile,
+} from './review-convergence.js';
 import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-infra-stall.js';
 import { isReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { isReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
@@ -288,6 +297,10 @@ export interface ReviewerLocalDiffInputs {
   settledDisputes?: SettledDispute[];
   /** Plain replies people left on the previous pass's findings, shown as context. */
   findingComments?: FindingComment[];
+  /** Files this pass must sweep for every remaining failure; see `review-convergence.ts`. */
+  sweep?: ReviewSweepFile[];
+  /** What a person already agreed to ship as follow-up work. */
+  accepted?: AcceptedReview;
   /**
    * Dynamic test selection state (`testSelection.mode: dynamic` only). When
    * set, the prompt lists the tests the session ran and the job inventory and
@@ -390,6 +403,7 @@ export interface ReviewerDispatchDeps {
         | 'updateFinalizeRunReviewerDiffOnly'
         | 'listFinalizeReviewRoundsForRun'
         | 'listFinalizeReviewFindingsForRun'
+        | 'listShippedReviewRoundsForSession'
       >
     >;
   broadcast: BroadcastFn;
@@ -465,6 +479,8 @@ export interface ReviewerDispatchOptions {
   settledDisputes?: SettledDispute[];
   /** People's replies on findings; see {@link ReviewerLocalDiffInputs.findingComments}. */
   findingComments?: FindingComment[];
+  /** Files to sweep this pass; see {@link ReviewerLocalDiffInputs.sweep}. */
+  sweep?: ReviewSweepFile[];
   /** Dynamic-mode selection context; see {@link ReviewerLocalDiffInputs.testSelection}. */
   testSelection?: ReviewerSelectionContext;
 }
@@ -578,6 +594,13 @@ export async function runReviewerDispatch(
   if (opts.findingComments && opts.findingComments.length > 0) {
     inputs = { ...inputs, findingComments: opts.findingComments };
   }
+  if (opts.sweep && opts.sweep.length > 0) {
+    inputs = { ...inputs, sweep: opts.sweep };
+  }
+  const accepted = readAcceptedReview(stmts, opts.sessionId ?? null);
+  if (accepted) {
+    inputs = { ...inputs, accepted };
+  }
   if (opts.testSelection) {
     inputs = { ...inputs, testSelection: opts.testSelection };
   }
@@ -673,6 +696,9 @@ export async function runReviewerDispatch(
     ...result,
     verdict: coerceEnvironmentOnlyReviewVerdict(result.verdict, sanitised),
   };
+  const kept = waiveAcceptedFindings({ verdict: result.verdict, threads: sanitised, accepted });
+  sanitised = kept.threads;
+  result = { ...result, verdict: kept.verdict };
   if (result.verdict === 'changes_requested') {
     const scoped = await scopeToInterRoundDiff(deps, opts, runGit, inputs, sanitised);
     if (scoped) {
@@ -814,6 +840,7 @@ async function scopeToInterRoundDiff(
     changed,
     priorFindings,
     priorRound: prior.round,
+    sweepFiles: opts.sweep?.map((s) => s.file),
   });
   if (scoped.lateCount > 0) {
     console.log(
@@ -859,6 +886,7 @@ function recordReviewHistory(
         newId,
         headSha,
         diffOnly,
+        sweepFiles: opts.sweep?.map((s) => s.file),
       }),
     );
   } catch (err) {
@@ -898,7 +926,44 @@ function pickReviewHistoryStmts(
     ...(stmts.setFinalizeReviewRoundHeadSha
       ? { setFinalizeReviewRoundHeadSha: stmts.setFinalizeReviewRoundHeadSha }
       : {}),
+    ...(stmts.setFinalizeReviewRoundDiffOnly
+      ? { setFinalizeReviewRoundDiffOnly: stmts.setFinalizeReviewRoundDiffOnly }
+      : {}),
+    ...(stmts.setFinalizeReviewRoundSweepFiles
+      ? { setFinalizeReviewRoundSweepFiles: stmts.setFinalizeReviewRoundSweepFiles }
+      : {}),
   };
+}
+
+/** What a person accepted for this session, across its runs, or null. */
+function readAcceptedReview(
+  stmts: ReviewerDispatchDeps['stmts'],
+  sessionId: string | null,
+): AcceptedReview | null {
+  const { listShippedReviewRoundsForSession, listFinalizeReviewFindingsForRun } = stmts;
+  if (!sessionId || !listShippedReviewRoundsForSession || !listFinalizeReviewFindingsForRun) {
+    return null;
+  }
+  try {
+    const rounds = listShippedReviewRoundsForSession.all(sessionId) as FinalizeReviewRoundRow[];
+    if (rounds.length === 0) return null;
+    return {
+      files: rounds.flatMap((r) => parseFileList(r.stuck_files)),
+      findings: rounds.flatMap((r) =>
+        blockingFindings(
+          listFinalizeReviewFindingsForRun.all(r.run_id) as FinalizeReviewFindingRow[],
+          r.round,
+        ),
+      ),
+    };
+  } catch (err) {
+    console.warn(
+      `[reviewer-dispatch] accepted findings read failed for session=${sessionId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return null;
+  }
 }
 
 function clearReviewerStateForFailedPass(
@@ -2098,6 +2163,8 @@ the card never stated.**`;
   const settled = inputs.settledDisputes ?? [];
   const comments = inputs.findingComments ?? [];
   const disputeSection =
+    (inputs.sweep?.length ? `${renderSweepForReviewer(inputs.sweep)}\n` : '') +
+    (inputs.accepted ? `${renderAcceptedForReviewer(inputs.accepted)}\n` : '') +
     (settled.length > 0 ? `${renderSettledDisputesForReviewer(settled)}\n` : '') +
     (disputes.length > 0 ? `${renderDisputesForReviewer(disputes)}\n` : '') +
     (comments.length > 0 ? `${renderFindingCommentsForReviewer(comments)}\n` : '');

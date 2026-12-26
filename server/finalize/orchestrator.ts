@@ -69,6 +69,8 @@ import type {
   BroadcastFn,
   FinalizeRunMode,
   FinalizeRunPhase,
+  FinalizeReviewFindingRow,
+  FinalizeReviewRoundRow,
   FinalizeRunRow,
   FinalizeRunJobRow,
   FinalizeRunStatus,
@@ -115,6 +117,15 @@ import {
   resolveRootCauseEscalationRounds,
   type ReviewRoundFindings,
 } from './review-cluster-tracker.js';
+import {
+  blockingFindings,
+  findStuckReview,
+  planReviewSweep,
+  REVIEW_NOT_CONVERGING_REASON,
+  type ReviewSweepFile,
+  type StuckReview,
+} from './review-convergence.js';
+import { buildStuckReviewNotice, type StuckReviewDecision } from './convergence-choice.js';
 import type {
   CancelSignal,
   FixDispatchOptions,
@@ -535,6 +546,8 @@ export interface OrchestratorDeps {
         // Lesson crediting at the terminal outcome write (see lesson-credit.ts).
         | 'listFinalizeReviewRoundsForRun'
         | 'listFinalizeReviewFindingsForRun'
+        | 'listShippedReviewRoundsForSession'
+        | 'setFinalizeReviewRoundStuckFiles'
         | 'listSessionInjectedLessons'
         | 'insertLessonCredit'
         | 'listPendingLessonCredits'
@@ -2183,6 +2196,10 @@ export async function runFinalize(
                 log,
               )
             : undefined;
+        const sweep = nextReviewSweep(deps, runId, rootCauseEscalationRounds, log);
+        if (sweep.length > 0) {
+          trace('reviewer', { round: loopCount, sweep: sweep.map((s) => s.file) });
+        }
         try {
           lastReviewerOutcome = await runReview(
             {
@@ -2212,6 +2229,7 @@ export async function runFinalize(
               findingComments:
                 humanFeedback.comments.length > 0 ? humanFeedback.comments : undefined,
               settledDisputes: readSettledDisputes(deps, sessionId, log),
+              ...(sweep.length > 0 ? { sweep } : {}),
               ...(reviewerTestSelection ? { testSelection: reviewerTestSelection } : {}),
               ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
             },
@@ -2355,6 +2373,21 @@ export async function runFinalize(
             trace('terminal', { result: REVIEW_DISPUTED_REASON, round: loopCount });
             return stopForDisputedReview(deps, runId, sessionId, upheld, log);
           }
+        }
+      }
+
+      // A file that a sweep round could not settle goes to a person, at every
+      // automation level: the run ends here and nothing restarts it until
+      // they choose (see `convergence-choice.ts`).
+      if (reviewerChangesRequested) {
+        const stuck = readStuckReview(deps, runId, log);
+        if (stuck) {
+          trace('terminal', {
+            result: REVIEW_NOT_CONVERGING_REASON,
+            round: loopCount,
+            stuckFiles: stuck.review.files,
+          });
+          return stopForStuckReview(deps, runId, sessionId, stuck, log);
         }
       }
 
@@ -4080,6 +4113,105 @@ function escalateNonConvergentReview(
     'failed',
     'review_not_converging',
     `reviewer requested changes ${rounds} consecutive rounds${cluster ? ` (recurring cluster: ${cluster})` : ''}`,
+    log,
+  );
+}
+
+function readReviewHistory(
+  deps: OrchestratorDeps,
+  runId: string,
+  log: (msg: string) => void,
+): { rounds: FinalizeReviewRoundRow[]; findings: FinalizeReviewFindingRow[] } | null {
+  const { listFinalizeReviewRoundsForRun, listFinalizeReviewFindingsForRun } = deps.stmts;
+  if (!listFinalizeReviewRoundsForRun || !listFinalizeReviewFindingsForRun) return null;
+  try {
+    return {
+      rounds: listFinalizeReviewRoundsForRun.all(runId) as FinalizeReviewRoundRow[],
+      findings: listFinalizeReviewFindingsForRun.all(runId) as FinalizeReviewFindingRow[],
+    };
+  } catch (err) {
+    log(
+      `[finalize-orchestrator] review history read failed for run=${runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return null;
+  }
+}
+
+/** Files the round about to be reviewed must sweep. */
+function nextReviewSweep(
+  deps: OrchestratorDeps,
+  runId: string,
+  escalationRounds: number,
+  log: (msg: string) => void,
+): ReviewSweepFile[] {
+  const history = readReviewHistory(deps, runId, log);
+  return history ? planReviewSweep(history.rounds, history.findings, escalationRounds) : [];
+}
+
+interface StuckRound {
+  review: StuckReview;
+  round: FinalizeReviewRoundRow;
+  findings: FinalizeReviewFindingRow[];
+}
+
+/** Set when the round just reviewed still blocks on a file an earlier round swept. */
+function readStuckReview(
+  deps: OrchestratorDeps,
+  runId: string,
+  log: (msg: string) => void,
+): StuckRound | null {
+  const history = readReviewHistory(deps, runId, log);
+  const round = history?.rounds[history.rounds.length - 1];
+  if (!history || !round) return null;
+  const review = findStuckReview(history.rounds, history.findings);
+  if (!review) return null;
+  return { review, round, findings: blockingFindings(history.findings, round.round) };
+}
+
+/**
+ * End the run and ask a person. The stop is recorded on the round before the
+ * terminal broadcast, because needs-input and the automation gate read it.
+ */
+function stopForStuckReview(
+  deps: OrchestratorDeps,
+  runId: string,
+  sessionId: string | null,
+  { review, round, findings }: StuckRound,
+  log: (msg: string) => void,
+): OrchestratorOutcome {
+  let decision: StuckReviewDecision | null = null;
+  try {
+    if (sessionId && deps.stmts.setFinalizeReviewRoundStuckFiles) {
+      deps.stmts.setFinalizeReviewRoundStuckFiles.run(JSON.stringify(review.files), round.id);
+      decision = { sessionId, files: review.files, findingCount: findings.length };
+    }
+  } catch (err) {
+    log(
+      `[finalize-orchestrator] stuck review write failed for run=${runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+  writeFinalizeTimelineMessage(orchestratorTimelineDeps(deps), {
+    sessionId,
+    kind: 'finalize_review_not_converging',
+    content: buildStuckReviewNotice(review, findings),
+    payload: {
+      runId,
+      reason: REVIEW_NOT_CONVERGING_REASON,
+      rounds: review.rounds,
+      cluster: review.files.join(', '),
+      ...(decision ? { decision } : {}),
+    },
+  });
+  return terminate(
+    deps,
+    runId,
+    'failed',
+    REVIEW_NOT_CONVERGING_REASON,
+    `review still blocks on ${review.files.join(', ')} after a sweep round`,
     log,
   );
 }

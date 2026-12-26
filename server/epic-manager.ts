@@ -59,6 +59,7 @@ import {
   FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT,
   infraRetryDecision,
 } from './finalize/infra-retry.js';
+import { pendingStuckReview } from './finalize/stuck-review.js';
 import { readDisputedFindings, summarizeDisputesForManager } from './finalize/dispute-ruling.js';
 import { listEpicWorkers } from './epic-session-close.js';
 import {
@@ -1000,6 +1001,10 @@ export class EpicManager implements EpicManagerPort {
         // unavailable (infrastructure, not the change).
         const why = describeFinalizePhaseDetail(run.phase_detail, run.status);
         if (why) reason = `${reason}: ${why}`;
+      }
+      if (pendingStuckReview(this.deps.stmts, sessionId)) {
+        reason =
+          'review kept blocking on the same file after a sweep round, and the person was asked in the worker session to ship with follow-up cards or keep fixing. Finalize waits for that choice; there is nothing for you to decide.';
       }
       event = { kind: 'finalize_failed', sessionId, detail: reason };
     } else if (type === FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT) {

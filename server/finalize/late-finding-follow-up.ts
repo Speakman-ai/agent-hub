@@ -26,7 +26,8 @@ import { getOrCreateBoard } from '../routes/board.js';
 import { recomputeEpicState } from '../epic-state.js';
 import { isColumnDone } from '../kanban-blockers.js';
 import { parseSourceMeta, serializeSourceMeta } from '../source-provenance.js';
-import { waivedFindingText } from './late-finding-note.js';
+import { ACCEPTED_FINDING_NOTE_MARKER, waivedFindingText } from './late-finding-note.js';
+import { blockingFindings } from './review-convergence.js';
 import {
   findingBodySimilarity,
   laterFindingStillRaises,
@@ -61,6 +62,8 @@ export interface FileLateFindingFollowUpsArgs {
   /** The commit that passed. */
   headSha: string;
   env?: NodeJS.ProcessEnv;
+  /** A round whose blocking findings a person chose to ship with; all are filed. */
+  acceptedRound?: number;
 }
 
 type Finding = FinalizeReviewFindingRow;
@@ -215,10 +218,12 @@ export function buildLateFindingCard(args: {
   runId: string;
   session: Pick<SessionRow, 'id' | 'agent_id' | 'name'> | null;
   sourceCard: Pick<KanbanCardRow, 'title'> | null;
+  /** A person chose to ship with these findings. */
+  accepted?: boolean;
 }): { title: string; description: string } {
   const { findings, runId, session, sourceCard } = args;
   const from = sourceCard?.title ?? session?.name ?? 'a Finalize run';
-  const first = (waivedFindingText(findings[0]!.body) ?? '')
+  const first = (waivedFindingText(findings[0]!.body) ?? findings[0]!.body)
     .replace(/\*\*\[\d+\s*\/\s*10\]\*\*/, '')
     .replace(/[*_`]/g, (c) => (c === '_' ? c : ''))
     .replace(/\s+/g, ' ')
@@ -235,7 +240,9 @@ export function buildLateFindingCard(args: {
       ).toString()}) (\`${session.id}\`)`
     : null;
   const description = [
-    'Finalize review raised this late, on code that had not changed since the previous round, so it did not block the run. It was still open when the run passed.',
+    args.accepted
+      ? 'Finalize review kept finding problems in the same file, and a person chose to ship with these findings open and follow up here.'
+      : 'Finalize review raised this late, on code that had not changed since the previous round, so it did not block the run. It was still open when the run passed.',
     '',
     ...findings.flatMap((f) => [
       `### \`${f.file_path}\` ${formatFindingAnchor({ lineStart: f.line_start, lineEnd: f.line_end })}`,
@@ -277,7 +284,11 @@ export async function fileLateFindingFollowUps(
   const findings = chain
     .flatMap((id) => stmts.listFinalizeReviewFindingsForRun.all(id) as Finding[])
     .map((f): LocatedFinding => ({ ...f, head_sha: headShas.get(f.round_id) ?? null }));
-  if (!findings.some((f) => waivedFindingText(f.body) !== null)) return [];
+  const accepted =
+    args.acceptedRound === undefined
+      ? []
+      : blockingFindings(findings, args.acceptedRound).filter((f) => f.run_id === args.reviewRunId);
+  if (accepted.length === 0 && !findings.some((f) => waivedFindingText(f.body) !== null)) return [];
 
   const diffs = new Map<string, ReturnType<typeof collectLineEditsSince>>();
   const editsSince = (sha: string): ReturnType<typeof collectLineEditsSince> => {
@@ -294,13 +305,14 @@ export async function fileLateFindingFollowUps(
     }
     return diff;
   };
-  const open = (
-    await selectOpenLateFindings({
+  const open = [
+    ...accepted,
+    ...(await selectOpenLateFindings({
       rounds,
       findings,
       editsSince,
-    })
-  ).filter((f) => !isWithdrawn(db, f));
+    })),
+  ].filter((f) => !isWithdrawn(db, f));
   if (open.length === 0) return [];
 
   const result = db.transaction((): { cards: FinalizeFollowUpCard[]; changed: boolean } => {
@@ -357,6 +369,8 @@ export async function fileLateFindingFollowUps(
       runId: args.reviewRunId,
       session,
       sourceCard,
+      accepted:
+        accepted.length > 0 || unfiled.some((f) => f.body.includes(ACCEPTED_FINDING_NOTE_MARKER)),
     });
     const id = randomUUID();
     stmts.createKanbanCard.run(

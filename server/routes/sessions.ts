@@ -1,3 +1,4 @@
+import { pendingStuckReview } from '../finalize/stuck-review.js';
 import { localSessionFolderRefusal } from '../local-session-folder.js';
 import {
   postBranchSwitchNote,
@@ -1656,6 +1657,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       // turn-end tail commits and rebases after that.
       turnRunning: activeProcesses.has(id) || agentActivity.isActive(id) || isTurnTailPending(id),
       latestRun: latest ? { id: latest.id, status: latest.status } : null,
+      reviewNeedsPerson: pendingStuckReview(stmts, id) !== null,
     };
     // A desktop-run worktree lives on its machine; the Hub cannot read it.
     if (session.worktree_path && !target) {

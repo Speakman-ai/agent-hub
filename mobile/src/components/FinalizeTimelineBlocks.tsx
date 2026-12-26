@@ -17,6 +17,7 @@ import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'rea
 import AppIcon from './AppIcon';
 import FinalizeChecksCard from './FinalizeChecksCard';
 import { isQaSetupSkip } from '@shared/utils/qaNextStep';
+import StuckReviewActions from './StuckReviewActions';
 import FinalizeQaSetupLink from './FinalizeQaSetupLink';
 import FinalizeQaRound, { QA_TONE_COLOR, QaToneIcon } from './FinalizeQaRound';
 import RepeatedFindingSuggestions from './RepeatedFindingSuggestions';
@@ -40,6 +41,8 @@ import {
   parseFinalizeRunStartedMetadata,
   parseFinalizeRunSummaryMetadata,
   parseFinalizeTerminalMetadata,
+  parseStuckReviewDecision,
+  STUCK_REVIEW_TITLE,
   finalizeRanOnLabel,
 } from '@shared/utils/finalizeTimeline';
 import {
@@ -497,6 +500,7 @@ function FinalizeQaNoteBlock({ message }: any) {
 
 export function FinalizeReviewNoticeBlock({ message }: any) {
   const content = typeof message?.content === 'string' ? message.content : '';
+  const decision = parseStuckReviewDecision(message?.metadata);
   return (
     <Card tone="amber" testID="finalize-review-notice-block" createdAt={message?.created_at}>
       <HeaderRow
@@ -506,7 +510,9 @@ export function FinalizeReviewNoticeBlock({ message }: any) {
           message?.metadata &&
           parseFinalizeTimelineKind(message.metadata) === 'finalize_review_disputed'
             ? 'Review disputed: needs your decision'
-            : 'Finalize paused'
+            : decision
+              ? STUCK_REVIEW_TITLE
+              : 'Finalize paused'
         }
         titleColor={TONES.amber.text}
       />
@@ -514,6 +520,13 @@ export function FinalizeReviewNoticeBlock({ message }: any) {
         <Text style={styles.subAmber} selectable>
           {content}
         </Text>
+      ) : null}
+      {decision ? (
+        <StuckReviewActions
+          sessionId={decision.sessionId}
+          runId={decision.runId}
+          choice={decision.choice}
+        />
       ) : null}
     </Card>
   );

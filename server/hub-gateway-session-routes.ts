@@ -90,6 +90,7 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'GET /api/sessions/:sessionId/finalize-ship-gate': 'hub',
   'GET /api/sessions/:sessionId/finalize-ship-state': 'hub',
   'POST /api/sessions/:sessionId/finalize/dispute-ruling': 'hub',
+  'POST /api/sessions/:sessionId/finalize/convergence-choice': 'hub',
   'POST /api/sessions/:sessionId/epic-manager-message': 'hub',
   'POST /api/sessions/:sessionId/finalize-findings/:findingId/replies': 'hub',
   // The Hub keeps the review record and sends the reviewer run to this

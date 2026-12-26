@@ -3302,6 +3302,12 @@ export const api = {
           : {}),
       }),
     }),
+  /** Answer a Finalize run that stopped because review kept blocking on the same file. */
+  chooseStuckReview: (sessionId: string, runId: string, choice: 'ship' | 'keep_fixing') =>
+    fetchJSON(`/sessions/${sessionId}/finalize/convergence-choice`, {
+      method: 'POST',
+      body: JSON.stringify({ runId, choice }),
+    }),
   /**
    * Kick off Finalize for an ad-hoc session. Creates a kanban card on first
    * use when the session is not already card-linked. See `startFinalizeRun`
